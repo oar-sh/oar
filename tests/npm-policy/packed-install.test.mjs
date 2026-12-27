@@ -1,7 +1,7 @@
 /**
  * What a global install of a release gets: the tarball
  * scripts/pack-release.mjs writes (HEAD with npm-shrinkwrap.json made from
- * package-lock.json), installed with `npm i -g @oar-sh/oar@<version>` into a
+ * pnpm-lock.yaml), installed with `npm i -g @oar-sh/oar@<version>` into a
  * temp prefix the way the oar.sh installers and `oar update` run it.
  *
  * npm follows a package's shrinkwrap only when the registry's manifest says
@@ -17,7 +17,9 @@
  *  - npm 12 ignores a shrinkwrap inside a package: the direct dependencies
  *    are the exact pins of package.json, the rest resolves afresh (how far it
  *    is from the shrinkwrap is printed, not judged);
- *  - on both: no installed package declares an install script and (outside
+ *  - on both: the package's bin is linked (the shrinkwrap carries no in:
+ *    npm reads it from the package), no installed package declares an install
+ *    script and (outside
  *    Windows) npm starts none; better-sqlite3's prebuilt binary loads without
  *    a node-gyp build.
  *
@@ -170,7 +172,7 @@ test("a global install of the published package gets the tested runtime tree", S
   const { stdout: listing } = await run(TAR, ["-tzf", tgz]);
   const files = listing.split(/\r?\n/);
   assert.ok(files.includes("package/npm-shrinkwrap.json"), "the tarball holds npm-shrinkwrap.json");
-  for (const absent of ["package/.npmrc", "package/package-lock.json"]) assert.ok(!files.includes(absent), `the tarball holds ${absent}`);
+  for (const absent of ["package/.npmrc", "package/package-lock.json", "package/pnpm-lock.yaml", "package/pnpm-workspace.yaml"]) assert.ok(!files.includes(absent), `the tarball holds ${absent}`);
   const unpacked = path.join(root, "unpacked");
   fs.mkdirSync(unpacked, { recursive: true });
   await run(TAR, ["-xzf", tgz, "-C", unpacked, "package/package.json", "package/npm-shrinkwrap.json"]);
@@ -224,6 +226,14 @@ test("a global install of the published package gets the tested runtime tree", S
   } else {
     const differs = [...new Set([...installed.keys(), ...runtime.keys()])].filter((key) => installed.get(key) !== runtime.get(key));
     t.diagnostic(`npm ${version} ignores the shrinkwrap: ${installed.size} packages installed, ${differs.length} differ from it${differs.length ? ` (${differs.slice(0, 10).map((key) => `${key} ${installed.get(key) ?? "-"} vs ${runtime.get(key) ?? "-"}`).join(", ")})` : ""}`);
+  }
+
+  // The bin npm links from the package's own package.json.
+  assert.deepEqual(Object.keys(manifest.bin || {}), ["oar"], "the package has one bin, oar");
+  if (process.platform === "win32") { // host-platform: the packed install runs on this host
+    assert.ok(fs.existsSync(path.join(prefix, "oar.cmd")), "npm linked no oar.cmd into the prefix");
+  } else {
+    assert.equal(fs.realpathSync(path.join(prefix, "bin", "oar")), fs.realpathSync(path.join(pkg, manifest.bin.oar)), "prefix/bin/oar is not the package's bin");
   }
 
   // No install script: none declared, none run.

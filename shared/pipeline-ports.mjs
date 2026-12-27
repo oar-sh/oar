@@ -41,12 +41,15 @@
 
 import { controlPortType, declaredControl } from './pipeline-controls.mjs';
 import { PIPELINE_SEGMENT_TYPE, checkPipelineOutputs } from './pipeline-calls.mjs';
-import { FANOUT_ITEMS_INPUT, FANOUT_TYPE, JOIN_TYPE, checkFanouts } from './pipeline-fanout.mjs';
-import { IMPLICIT_OUTPUTS, ROUTING_SEGMENT_TYPES, checkPipelineProperties } from './pipeline-properties.mjs';
+import { FANOUT_ITEMS_INPUT, FANOUT_TYPE, JOIN_TYPE, checkFanouts, fanoutPlan } from './pipeline-fanout.mjs';
+import { FINALLY_REFUSED_TYPES, IMPLICIT_OUTPUTS, ROUTING_SEGMENT_TYPES, SEGMENT_TYPE_PROPERTIES, checkPipelineProperties, effectiveExecutor } from './pipeline-properties.mjs';
+import { placeholderNames } from './pipeline-placeholders.mjs';
 
 export const PORT_TYPES = Object.freeze(['text', 'number', 'boolean', 'json', 'file', 'image', 'model3d', 'audio', 'video', 'folder', 'list']);
 export const FILE_PORT_TYPES = Object.freeze(['file', 'image', 'model3d', 'audio', 'video']);
 export const MODEL3D_EXTENSIONS = Object.freeze(['glb', 'gltf', 'vrm', 'fbx', 'obj']);
+// The segment types whose steps fill their executor's cwd.
+const EXECUTOR_CWD_TYPES = Object.freeze(['agent', 'check', 'script']);
 export const PORT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 export const REFERENCE_RE = /^([A-Za-z0-9][A-Za-z0-9_-]*)\.([A-Za-z_][A-Za-z0-9_-]*)$/;
 // A control of the pipeline (shared/pipeline-controls.mjs): its key follows the segment-key rule.
@@ -998,6 +1001,30 @@ function wiredSourcePort(model, raw, seen = new Set()) {
 }
 
 /**
+ * `finally: <segment>`: the segment a cancelled or stopped run still runs,
+ * once for the run. A name that is no segment is the property table's
+ * problem. Here: a type that does no cleanup of its own (a gate, a branch,
+ * a fanout or join), and a segment in a fanout body, which has its inputs
+ * only per item (it reads <fanout>.item, .index or a body segment), never
+ * once for the run. Wires point only upstream (a cycle is refused), so a
+ * segment outside every body can always get what its sources gave.
+ */
+function checkFinally(model) {
+  const key = model.finally;
+  const segment = typeof key === 'string' && isMap(model.segments) ? model.segments[key] : null;
+  if (!isMap(segment)) return [];
+  const out = [];
+  if (FINALLY_REFUSED_TYPES.includes(segment.type)) {
+    out.push({ code: 'finally_segment', message: `finally: segment ${key} is of type ${segment.type}, which does no cleanup of its own; name a segment that does the work (${FINALLY_REFUSED_TYPES.join(', ')} are refused)`, path: ['finally'] });
+  }
+  const fanout = fanoutPlan(model, readSegmentInput).bodyOf.get(key)?.[0];
+  if (fanout) {
+    out.push({ code: 'finally_inputs', message: `finally: segment ${key} is in the body of fanout ${fanout}, so it gets its inputs only per item, never once for the run; read the join's lists instead`, path: ['finally'] });
+  }
+  return out;
+}
+
+/**
  * Checks a pipeline model: its properties against the property table
  * (shared/pipeline-properties.mjs, routes included), its ports and schemas
  * as written, every wire (the source exists, the types match, required
@@ -1103,6 +1130,30 @@ export function checkPipelineModel(model, context = null) {
     }
   }
 
+  // {{ inputs.<port> }} reads the segment's own input ports, never the
+  // pipeline's: each one its prompt, its placeholder fields or its executor's
+  // cwd uses must be mapped under its inputs:.
+  for (const [key, segment] of segments) {
+    const mapped = new Set(isMap(segment.inputs) ? Object.keys(segment.inputs) : []);
+    const own = Object.hasOwn(SEGMENT_TYPE_PROPERTIES, segment.type) ? SEGMENT_TYPE_PROPERTIES[segment.type].properties : {};
+    const fields = [['prompt', segment.prompt, ['segments', key, 'prompt']]];
+    for (const [prop, spec] of Object.entries(own)) {
+      if (spec.placeholders === true || spec.values?.placeholders === true) fields.push([prop, segment[prop], ['segments', key, prop]]);
+    }
+    if (EXECUTOR_CWD_TYPES.includes(segment.type)) {
+      const ownCwd = isMap(segment.executor) && typeof segment.executor.cwd === 'string';
+      fields.push(['executor.cwd', effectiveExecutor(model, key).cwd, ownCwd ? ['segments', key, 'executor', 'cwd'] : ['executor', 'cwd']]);
+    }
+    for (const [field, value, path] of fields) {
+      for (const name of placeholderNames(value)) {
+        const [root, port] = name.split('.');
+        if (root !== 'inputs' || (port && mapped.has(port))) continue;
+        const hint = port ? ` (map it under inputs:, e.g. ${port}: inputs.${port})` : '';
+        add('placeholder_unmapped', `segment ${key}, ${field}: {{ ${name} }} names no input of this segment${hint}`, path);
+      }
+    }
+  }
+
   // Cycles through plain wires: each one is told once, at the wire that closes it.
   const state = new Map();
   const stack = [];
@@ -1124,6 +1175,7 @@ export function checkPipelineModel(model, context = null) {
   }
   // Fan-out and join: bodies, joins, wires and routes across them.
   out.push(...checkFanouts(model, { readInput: readSegmentInput, sourcePortOf: (key, raw) => wiredSourcePort(model, raw) }));
+  out.push(...checkFinally(model));
   // The pipeline's outputs; those read from a pipeline segment only for their shape here.
   out.push(...checkPipelineOutputs(model, {
     helpers: { readInput: readSegmentInput, outputPorts: segmentOutputPorts, checkPortDef, checkPortValue, portTypesMatch, portTypeText },

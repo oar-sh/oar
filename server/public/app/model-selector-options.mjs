@@ -14,9 +14,11 @@ export function composerPlaceholderFor({ modelId = '', providerType = '' } = {})
   const providerFallback = () => {
     if (provider === 'claude' || provider === 'claude-api' || provider === 'claude-cloud') return 'Message Claude…';
     if (provider === 'grok') return 'Message Grok…';
-    if (provider === 'openai' || provider === 'openai-byok') return 'Message OpenAI…';
+    if (provider === 'openai' || provider === 'openai-byok' || provider === 'openai-api' || provider === 'openai-codex') return 'Message OpenAI…';
+    if (provider === 'codex-plan') return 'Message Codex…';
     if (provider === 'cursor') return 'Message Cursor…';
     if (provider === 'deepseek') return 'Message DeepSeek…';
+    if (provider === 'gemini-plan' || provider === 'gemini') return 'Message Gemini…';
     if (provider === 'github') return 'Message Copilot…';
     return 'Send a message…';
   };

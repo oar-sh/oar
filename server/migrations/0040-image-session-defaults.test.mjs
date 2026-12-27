@@ -86,7 +86,9 @@ test('the CLI entry point migrates a database file', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-0040-'));
   try {
     const file = path.join(dir, 'fixture.db');
-    before0040(new Database(file)).close();
+    const fixture = new Database(file);
+    fixture.pragma('synchronous = OFF');
+    before0040(fixture).close();
     assert.deepEqual(migrate(file), { applied: true, columnsAdded: 2 });
     assert.deepEqual(migrate(file), { applied: false, columnsAdded: 0 });
   } finally {

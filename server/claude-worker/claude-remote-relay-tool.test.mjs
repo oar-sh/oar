@@ -42,7 +42,7 @@ function wrongTypeFor(property) {
 }
 
 test('the definition carries the contract name/description and the shape as a loose object', () => {
-  const definition = createRemoteRelayToolDefinition({ api: recordingApi().api });
+  const definition = createRemoteRelayToolDefinition({ api: recordingApi().api, notify: false });
   assert.equal(definition.name, 'relay_tool');
   assert.equal(definition.description, REMOTE_RELAY_TOOL_DESCRIPTION);
   assert.equal(definition.inputSchema, REMOTE_RELAY_TOOL_ZOD_SCHEMA);
@@ -84,7 +84,7 @@ async function connectRelayMcpServer(definition) {
 
 test('through the SDK\'s MCP server: every field is advertised, and unknown keys reach the contract', async () => {
   const stub = recordingApi({ ok: true, status: 'stopped' });
-  const mcp = await connectRelayMcpServer(createRemoteRelayToolDefinition({ api: stub.api, getConversationId: () => 'conv-1' }));
+  const mcp = await connectRelayMcpServer(createRemoteRelayToolDefinition({ api: stub.api, getConversationId: () => 'conv-1', notify: false }));
   try {
     const listed = await mcp.request('tools/list', {});
     assert.deepEqual(listed.result.tools.map((listedTool) => listedTool.name), ['relay_tool'], 'the old name is not listed');

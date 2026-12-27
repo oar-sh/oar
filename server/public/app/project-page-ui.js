@@ -25,7 +25,7 @@ import { closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
   claimHolderText, closeBlockText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
   MILESTONE_FILTER_POPOVER_ID, pageSearch, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
-  releaseDialogNode, releaseNote, reopenDialogNode, searchHidesSlice, setFoldAllButton, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSlicesUnfolded,
+  releaseDialogNode, releaseNote, reopenDialogNode, dismissWarningDialogNode, searchHidesSlice, setFoldAllButton, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSlicesUnfolded,
   writeSliceUnfolded,
 } from './project-page-view.mjs';
 import { projectThereUrl } from './projects-view.mjs';
@@ -289,6 +289,7 @@ const REMOTE_OPS = Object.freeze([
   ['POST', /^\/slices\/([^/]+)\/check-again$/, 'slice.check_again', 'sliceId'],
   ['POST', /^\/slices\/([^/]+)\/reopen$/, 'slice.reopen', 'sliceId'],
   ['POST', /^\/slices\/([^/]+)\/move$/, 'slice.move', 'sliceId'],
+  ['POST', /^\/slices\/([^/]+)\/warnings\/(?:dismiss|undismiss)$/, 'slice.warning_dismiss', 'sliceId'],
   ['PATCH', /^\/slices\/([^/]+)$/, 'slice.change', 'sliceId'],
   ['POST', /^\/slices$/, 'slice.add'],
   ['POST', /^\/milestones\/order$/, 'milestones.order'],
@@ -1362,6 +1363,45 @@ function openRemoveLink(opener) {
   });
 }
 
+// A slice's warning button (Dismiss… or Undo) on the page as drawn now.
+function warningButtonOf(action, sliceId, kind) {
+  return [...document.querySelectorAll(`.project-page [data-page-action="${action}"]`)]
+    .find((node) => node.dataset.sliceId === sliceId && node.dataset.kind === kind) || null;
+}
+
+// Dismiss…: a commit-check warning dismissed or marked confirmed, with a note.
+// Focus goes to its Undo, else the slice's ⋮.
+function openDismissWarning(opener) {
+  const data = { ...opener.dataset };
+  const sliceId = data.sliceId || '';
+  const kind = data.kind || '';
+  const slice = rawSlice(sliceId);
+  const warning = (Array.isArray(slice?.warnings) ? slice.warnings : []).find((item) => item?.kind === kind);
+  openForm(dismissWarningDialogNode(document, { sliceKey: slice?.key, warningText: warning?.text }), {
+    send: async (values, say) => {
+      const note = String(values.note || '').trim();
+      if (!note) return void say('Say why you dismiss it.', 'note');
+      const mode = values.mode === 'confirmed' ? 'confirmed' : 'dismissed';
+      // The commit the page shows: another one since answers a conflict, and the page reloads.
+      const commit = String((slice?.state === 'verified' ? slice?.verified?.commit : slice?.implemented?.commit) || '');
+      return pageCall(data.projectId || projectId, `/slices/${encodeURIComponent(sliceId)}/warnings/dismiss`, { method: 'POST', body: { kind, mode, note, commit } });
+    },
+    done: () => showTransientRelayNotice('Warning dismissed for this commit.', 4000),
+    focus: () => focusBack(() => warningButtonOf('warning-undismiss', sliceId, kind) || sliceMenuOf(sliceId), opener),
+  });
+}
+
+// Undo: the dismissal goes, and the warning shows again while it holds.
+async function undoDismissal(data) {
+  const sliceId = data.sliceId || '';
+  // The commit of the dismissal the page shows: another one since is a conflict.
+  const commit = String((Array.isArray(rawSlice(sliceId)?.dismissedWarnings) ? rawSlice(sliceId).dismissedWarnings : []).find((item) => item?.kind === data.kind)?.commit || '');
+  const result = await pageCall(data.projectId || projectId, `/slices/${encodeURIComponent(sliceId)}/warnings/undismiss`, { method: 'POST', body: { kind: data.kind || '', commit, undo: true } });
+  if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The undo did not go through. Try again.', 6000);
+  await reload();
+  if (result.ok) showTransientRelayNotice('Dismissal undone.', 4000);
+}
+
 // Drop: asks why (the history keeps it), then planned/ready/… → dropped.
 function openDropDialog(opener, sliceId) {
   const slice = rawSlice(sliceId);
@@ -1569,6 +1609,7 @@ async function act(target, { back }) {
   if (action === 'milestone-menu') return menuShutBy(target) ? null : openMilestoneMenu(target);
   if (action === 'slice-menu') return menuShutBy(target) ? null : openSliceMenu(target);
   if (action === 'remove-link') return openRemoveLink(target);
+  if (action === 'warning-dismiss') return openDismissWarning(target);
   if (action === 'add-milestone') return openMilestoneDialog(target);
   if (action === 'page-filter') return filterPopover ? closePageFilter({ focus: true }) : openPageFilter(target);
   if (action === 'milestone-filter') {
@@ -1580,11 +1621,12 @@ async function act(target, { back }) {
   if (homeRelayId && (action === 'settings' || action.startsWith('settings-') || action.startsWith('import-'))) return null;
   if (action === 'settings') return openSettingsDialog(target.closest('.project-page')?.parentElement, page);
   const card = target.closest('.inbox-item');
-  const single = action === 'check-again' || action === 'older' || action.startsWith('settings-');
+  const single = action === 'check-again' || action === 'warning-undismiss' || action === 'older' || action.startsWith('settings-');
   const buttons = single ? [target] : [...(card?.querySelectorAll('button') || [target])];
   for (const node of buttons) node.disabled = true;
   try {
     if (action === 'check-again') await checkAgain(data);
+    else if (action === 'warning-undismiss') await undoDismissal(data);
     else if (action.startsWith('import-')) await answerImport(data, action.slice(7), back);
     else if (action.startsWith('settings-')) await settingsAct(target, { projectId, page, request, reload: () => reload(), paint: () => paint() });
     else if (action === 'older') {

@@ -135,9 +135,12 @@ test('without the provider the modal looks exactly as before', async () => {
 
 test('picking Claude Cloud swaps the effort row for Repository and Branch', async () => {
   await journal.newConversation();
-  assert.deepEqual(optionValues('new-conversation-provider-select'), ['github', 'claude-cloud']);
-  assert.equal(el('new-conversation-provider-select').selectedOptions[0].value, 'github');
+  // Providers in A to Z order by name: Claude Cloud before Copilot.
+  assert.deepEqual(optionValues('new-conversation-provider-select'), ['claude-cloud', 'github']);
   assert.equal(el('new-conversation-provider-row').hidden, false);
+  // Start from Copilot, then pick Claude Cloud.
+  await selectProvider('github');
+  assert.equal(el('new-conversation-provider-select').selectedOptions[0].value, 'github');
   assert.equal(el('new-conversation-cloud-row').hidden, true);
 
   await selectProvider('claude-cloud');
@@ -236,10 +239,12 @@ test('a started cloud chat opens with its cloud field and leaves the last-used m
 
 test('the next open starts from empty cloud fields, and Copilot keeps its effort row', async () => {
   // The provider a chat was started on is preselected next time; without
-  // one, the first listed.
+  // one, the first listed (Claude Cloud, A to Z). Copilot is picked here.
   assert.equal(localStorage.getItem('oar_new_chat_provider'), 'claude-cloud');
   localStorage.removeItem('oar_new_chat_provider');
   await journal.newConversation();
+  assert.equal(el('new-conversation-provider-select').value, 'claude-cloud');
+  await selectProvider('github');
   assert.equal(el('new-conversation-provider-select').value, 'github');
   assert.equal(el('new-conversation-cloud-row').hidden, true);
   assert.equal(el('new-conversation-reasoning-row').hidden, false);
@@ -280,6 +285,9 @@ const type = (field, value) => {
 const key = (field, name) => el(`new-conversation-cloud-${field}`).dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
 
 test('the Repository field offers the reachable repositories, filtered by what is typed, and a pick brings the default branch', async () => {
+  // Count this open's reads only: the open before preselected Claude Cloud
+  // (first in A to Z order) and read the list for itself.
+  requests.length = 0;
   await journal.newConversation();
   await selectProvider('claude-cloud');
   await flush();

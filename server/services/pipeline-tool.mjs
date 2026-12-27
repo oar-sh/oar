@@ -63,6 +63,7 @@ import { PIPELINE_PROPERTY_SCOPES, SEGMENT_TYPE_PROPERTIES } from '../../shared/
 import { parsePipelineText } from '../../shared/pipeline-format.mjs';
 import { CALL_PROBLEMS, callKeys, callsAdded } from '../../shared/pipeline-calls.mjs';
 import { remoteCalls, remoteCallsAdded } from '../../shared/pipeline-relay-rules.mjs';
+import { maintainerRefusedKeys } from '../../shared/pipeline-graph-equal.mjs';
 import { failure, homePermissionRefusal, isMissingRemoteRoute, isRemoteRelayError, shortId } from './remote-relay-replies.mjs';
 import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { REMOTE_INBOUND_DISABLED_RESPONSE, readRemoteRelayRequest, remoteRelayInboundEnabled } from './remote-relay-inbound.mjs';
@@ -121,6 +122,8 @@ export function pairedRunTexts(value, relay, depth = 0) {
 
 /** The engine's control word for a contract one (they are the same today). */
 const controlOf = (control) => text(control);
+// The run controls the pipeline's maintainer may use (S16.5; close_case is its own; keep_waiting on a stall case only).
+const MAINTAINER_CONTROLS = Object.freeze(['retry_step', 'retry_item', 'send_back', 'cancel_step', 'nudge', 'keep_waiting']);
 
 /**
  * The key a grant for a pipeline of a paired relay is kept under here: its
@@ -176,6 +179,8 @@ function createPipelineActions({ parts, logger = console } = {}) {
       agentsMayRun: view.agentsMayRun === true,
       // The header's use line: when to run it and with which inputs.
       ...(useLineOf(view) ? { use: useLineOf(view) } : {}),
+      // Its maintainer's state ("maintainer waiting for the owner's Allow" until allowed).
+      ...(view.maintainer ? { maintainer: view.maintainer } : {}),
     };
   }
 
@@ -289,8 +294,15 @@ function createPipelineActions({ parts, logger = console } = {}) {
   async function readRun(args) {
     const engine = parts.engine();
     if (args.run && args.view === 'compact') return withFiles(engine.readRun(args.run, { view: 'compact' }));
-    if (args.run) return withLogTails(withFiles(engine.readRun(args.run, { view: 'full' })));
+    if (args.run) return withCases(await withLogTails(withFiles(engine.readRun(args.run, { view: 'full' }))));
     return engine.listRuns({ pipeline: args.pipeline, ...(args.limit ? { limit: args.limit } : {}), ...(args.before ? { before: args.before } : {}) });
+  }
+
+  // The full view's maintainer cases of the run (S16.11), when it has any.
+  function withCases(view) {
+    let cases = [];
+    try { cases = parts.maintainer?.().casesOfRun(view.run.id) || []; } catch {}
+    return cases.length ? { ...view, cases } : view;
   }
 
   // The full view's script steps: `logTail` (the end of the log here) or
@@ -418,6 +430,24 @@ function createPipelineActions({ parts, logger = console } = {}) {
     };
   }
 
+  function maintainerRepins(call, done) {
+    const { model } = parts.service().read(done.pipelineId);
+    const { repinned, notRepinned } = parts.cases().afterMaintainerSave({ pipelineId: done.pipelineId, rev: done.version, model, actor: call.actor });
+    if (!repinned.length && !notRepinned.length) return null;
+    return {
+      ...(repinned.length ? { repinned } : {}),
+      ...(notRepinned.length ? { notRepinned, newRunsOnly: `the graph changed (${notRepinned.map((one) => one.changed).join(', ')}): this revision applies to new runs only; the case's run keeps its revision` } : {}),
+    };
+  }
+
+  // Before any card: the maintainer deletes, reverts and changes none of the owner's keys (the service checks again as it writes).
+  function checkMaintainerSave(view, args) {
+    if (args.delete || args.revert) throw ownerKeeps(`${args.delete ? 'delete' : 'revert'} the pipeline`);
+    const next = args.text ? safeModel(args.text) : null;
+    const keys = next ? maintainerRefusedKeys(view.model, next) : [];
+    if (keys.length) throw ownerKeeps(`change ${keys.join(', ')}`);
+  }
+
   async function updatePipeline(call, args) {
     if (args.script) return updateScript(call, args);
     const service = parts.service();
@@ -445,19 +475,24 @@ function createPipelineActions({ parts, logger = console } = {}) {
     }
     const view = service.read(args.pipeline);
     checkVersion(view, args.version);
+    const asMaintainer = maintainerActs(call, view, 'update_pipeline');
+    if (asMaintainer) checkMaintainerSave(view, args);
     await call.needGrant('update_pipeline', view, scriptsOf(view.model, args.text), remoteCallLabels(view.model, args.text));
     const newText = args.revert ? service.revision(view.id, args.revert).text : !args.delete && args.text;
     if (newText) await needLinkRight(call, view.model, newText);
     // Every save but a delete, a state-only one too (activate).
     if (!args.delete) await needCalls(call, view.model, newText ? safeModel(newText) : view.model);
     // The version read before the card: a change meanwhile is a conflict.
-    const opts = { version: view.version, ...(args.note ? { note: args.note } : {}) };
+    const opts = { version: view.version, ...(args.note ? { note: args.note } : {}), ...(asMaintainer ? { asMaintainer } : {}) };
     let done;
     if (args.delete) done = { ...service.remove(call.actor, view.id, opts), deleted: true };
     else if (args.revert) done = { ...service.revert(call.actor, view.id, { ...opts, rev: args.revert, ...(args.state ? { state: args.state } : {}) }), reverted: args.revert };
     else done = service.update(call.actor, view.id, { ...opts, ...(args.text ? { text: args.text } : {}), ...(args.state ? { state: args.state } : {}) });
+    // The maintainer's save moves the runs of its cases when it keeps their graph (S16.6).
+    const moved = asMaintainer && !done.unchanged ? maintainerRepins(call, done) : null;
     return {
       pipeline: { id: done.pipelineId, key: done.key, state: done.state, version: done.version },
+      ...(moved || {}),
       ...(done.unchanged ? { unchanged: true } : {}),
       ...(done.deleted ? { deleted: true } : {}),
       ...(done.reverted ? { revertedTo: done.reverted } : {}),
@@ -549,10 +584,49 @@ function createPipelineActions({ parts, logger = console } = {}) {
     return { run, view };
   }
 
+  // The pipeline's allowed maintainer acting on it (S16.5): its session on this relay, holding no
+  // ordinary grant for the action (that session acts as any granted one). Its writes are filtered
+  // here, before any card: the owner is never asked for what stays the owner's.
+  function maintainerActs(call, view, action) {
+    if (call.actor?.kind !== 'agent') return false;
+    if (!parts.maintainer?.()?.resolver?.({ pipelineId: view.id, conversationId: call.conversationId, level: 'edit' })) return false;
+    const held = call.levels?.(view) || [];
+    return !pipelineGrantLevelsFor(action).some((level) => held.includes(level));
+  }
+
+  const ownerKeeps = (what) => new Refusal(403, REMOTE_RELAY_ERROR_CODES.forbidden,
+    `The maintainer may not ${what}: that stays the owner's; if the owner must do it, close the case as give_up with your recommendation. Nothing was changed.`);
+
+  // The maintainer's run controls: those of its case's step, while the case is open.
+  function checkMaintainerControl(run, control, args) {
+    if (!MAINTAINER_CONTROLS.includes(control)) throw ownerKeeps(`${control.replace(/_/g, ' ')} a run`);
+    const holds = Array.isArray(run.holds) ? run.holds : [];
+    const hold = control === 'retry_item'
+      ? holds.find((entry) => entry.kind === 'failure' && text(entry.itemKey) === text(args.item))
+      : holds.find((entry) => ['failure', 'route_loop'].includes(entry.kind));
+    const stepId = text(args.step) || text(hold?.stepId);
+    const maintainer = parts.maintainer();
+    if (control === 'keep_waiting' && maintainer.openCaseOfStep(stepId)?.reason !== 'stalled') {
+      throw new Refusal(403, REMOTE_RELAY_ERROR_CODES.forbidden, `keep_waiting goes with a stall case: step ${stepId || '(none)'} has no open stall case. Nothing was changed.`);
+    }
+    if (stepId && !maintainer.openCaseOfStep(stepId) && maintainer.stepHadCase(stepId)) {
+      throw new Refusal(403, REMOTE_RELAY_ERROR_CODES.forbidden, `case closed: the case on step ${stepId} was closed, so its hold is the owner's now. Nothing was changed.`);
+    }
+    const open = (maintainer.casesOfRun(run.id) || []).filter((one) => one?.state === 'open');
+    if (!open.length) {
+      throw new Refusal(403, REMOTE_RELAY_ERROR_CODES.forbidden, `The maintainer acts on a run only while it has an open case there: run ${run.id} has none. Nothing was changed.`);
+    }
+    if (!open.some((one) => one.stepId === stepId)) {
+      throw new Refusal(403, REMOTE_RELAY_ERROR_CODES.forbidden,
+        `The maintainer acts only on its case's step (${open.map((one) => one.stepId).join(', ')}), not on ${stepId ? `step ${stepId}` : 'the run as a whole'}. Nothing was changed.`);
+    }
+  }
+
   // control_run {pipeline, controls}: the pipeline's switches, on the grant that controls its runs.
   async function setControls(call, args) {
     const service = parts.service();
     const view = service.read(args.pipeline);
+    if (maintainerActs(call, view, 'control_run')) throw ownerKeeps('set the pipeline\'s switches');
     await needRunGrant(call, 'control_run', view);
     const done = service.setControls(call.actor, view.id, args.controls);
     return {
@@ -565,6 +639,11 @@ function createPipelineActions({ parts, logger = console } = {}) {
   async function controlRun(call, args) {
     if (args.controls) return setControls(call, args);
     const { run, view } = pipelineOfRun(args.run);
+    const control = controlOf(args.control);
+    if (control === 'close_case') return closeCase(call, args, run, view);
+    const asMaintainer = maintainerActs(call, view, 'control_run');
+    if (asMaintainer) checkMaintainerControl(run, control, args);
+    if (control === 'nudge') return nudge(call, args, run, view, asMaintainer);
     await needRunGrant(call, 'control_run', view);
     const done = parts.engine().controlRun(run.id, {
       action: controlOf(args.control),
@@ -573,10 +652,49 @@ function createPipelineActions({ parts, logger = console } = {}) {
       ...(args.item ? { item: args.item } : {}),
       actor: call.actor,
     });
+    if (control === 'keep_waiting') parts.cases?.()?.keptWaiting?.({ runId: run.id, stepId: args.step, actor: call.actor });
     return { pipeline: { id: view.id, key: view.key }, run: { id: done.runId, state: done.state }, control: args.control };
   }
 
+  // close_case: only the session the case was given to closes it (no grant is asked; the case names its session).
+  function closeCase(call, args, run, view) {
+    const done = parts.cases().closeByMaintainer({
+      runId: run.id,
+      stepId: args.step,
+      outcome: args.outcome,
+      note: args.note || '',
+      recommendation: args.recommendation || '',
+      actor: call.actor,
+    });
+    if (!done.ok) {
+      const [status, code] = { forbidden: [403, REMOTE_RELAY_ERROR_CODES.forbidden], notFound: [404, REMOTE_RELAY_ERROR_CODES.notFound] }[done.code] || [400, REMOTE_RELAY_ERROR_CODES.invalidInput];
+      throw new Refusal(status, code, `${done.error}. Nothing was changed.`);
+    }
+    return { pipeline: { id: view.id, key: view.key }, run: { id: run.id }, control: 'close_case', case: done.case };
+  }
+
+  // nudge: the maintainer's text into a running step's session, marked as the maintainer's.
+  async function nudge(call, args, run, view, asMaintainer) {
+    if (!asMaintainer) throw new Refusal(403, REMOTE_RELAY_ERROR_CODES.forbidden, 'Only the pipeline\'s maintainer nudges a step. Nothing was changed.');
+    const done = await parts.cases().nudge({ runId: run.id, stepId: args.step, text: args.text, pipeline: { id: view.id, key: view.key } });
+    if (!done.ok) throw new Refusal(400, REMOTE_RELAY_ERROR_CODES.invalidInput, `${done.error}. Nothing was changed.`);
+    return { pipeline: { id: view.id, key: view.key }, run: { id: run.id }, control: 'nudge', step: done.stepId, messageId: done.messageId };
+  }
+
+  // A step held at a maintainer_gate with an open gate case: the case's session answers it here (pipeline-maintainer-cases.mjs answerGate).
+  function gateAnswer(call, args) {
+    const done = parts.cases?.()?.answerGate?.({ runId: text(args.run), stepId: text(args.step), outputs: args.outputs, status: args.status || 'ok', actor: call.actor });
+    if (!done) return null;
+    if (!done.ok) {
+      const [status, code] = { forbidden: [403, REMOTE_RELAY_ERROR_CODES.forbidden], notFound: [404, REMOTE_RELAY_ERROR_CODES.notFound] }[done.code] || [400, REMOTE_RELAY_ERROR_CODES.invalidInput];
+      throw new Refusal(status, code, `${done.error}. Nothing was changed.`);
+    }
+    return { run: text(args.run), step: text(args.step), state: 'answered', choice: done.choice, case: done.case };
+  }
+
   function stepResult(call, args) {
+    const gate = gateAnswer(call, args);
+    if (gate) return gate;
     const answer = parts.engine().submitStepResult({
       run: args.run,
       step: args.step,

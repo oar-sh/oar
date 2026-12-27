@@ -27,6 +27,7 @@ import {
   createProjectDriftWatch,
 } from './project-drift-watch.mjs';
 import { commitCheckAnswer } from './project-peer.mjs';
+import { createProjectCommitPendingCard } from './project-commit-pending-card.mjs';
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { asOwner, peerPrincipal } from './relay-principal-test-harness.mjs';
@@ -71,7 +72,7 @@ function makeRelay(w, name) {
       relay.checkArgs = args;
       await w.during?.(name);
       const next = w.results.length > 1 ? w.results.shift() : w.results[0];
-      return { result: next, ...(next === 'pending' ? { reason: 'ref_missing' } : {}), remote: 'origin', ref: `refs/remotes/origin/${args?.repo?.branch || 'main'}`, checkedAt: new Date(w.clock.now).toISOString() };
+      return { result: next, ...(next === 'pending' ? { reason: w.reason || 'ref_missing' } : {}), remote: 'origin', ref: `refs/remotes/origin/${args?.repo?.branch || 'main'}`, checkedAt: new Date(w.clock.now).toISOString() };
     },
   };
   relay.parts = createProjectParts({
@@ -764,6 +765,28 @@ test('"Check again" from an older verifier (no slice target, no ref): it checked
     await w.oak.outbox.pass();
     assert.equal(w.stored().commit_check, 'pending', result);
   }
+});
+
+test('a commit_pending warning of a commit in another repository (remote_mismatch), dismissed by the owner, stays gone after "Check again" and from the Inbox', async () => {
+  const w = world();
+  w.reason = 'remote_mismatch';
+  await verifiedPending(w);
+  w.clock.now += 2 * HOUR;
+  const warnings = w.tin.parts.warnings();
+  const kinds = () => warnings.evaluate(w.quince.id).all.map((item) => item.kind);
+  const inbox = () => createProjectCommitPendingCard({ parts: w.tin.parts, now: () => w.clock.now }).items();
+  assert.deepEqual(kinds(), ['commit_pending']);
+  assert.equal(JSON.parse(w.stored().verified_json).check.reason, 'remote_mismatch');
+  assert.equal(inbox().length, 1);
+  w.tin.parts.service().dismissWarning(owner, 'quince', 's1', { kind: 'commit_pending', note: 'its commit is in another repository', commit: COMMIT });
+  assert.deepEqual(kinds(), []);
+  assert.deepEqual(inbox(), []);
+  w.results = ['pending'];
+  const answer = await w.tin.tool().checkAgain(owner, 'quince', 's1');
+  assert.equal(answer.result, 'pending');
+  w.clock.now += 2 * HOUR;
+  assert.deepEqual(kinds(), [], 'still dismissed after Check again');
+  assert.deepEqual(inbox(), []);
 });
 
 // ─── A project on this relay ─────────────────────────────────────────────────

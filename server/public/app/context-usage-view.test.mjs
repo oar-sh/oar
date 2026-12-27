@@ -364,6 +364,23 @@ test('the thinking control defaults to On + Summarized', () => {
   assert.doesNotMatch(html, /Host default/);
 });
 
+test('the thinking control follows the provider registry: Codex and Gemini show the text row only, others none', () => {
+  for (const providerType of ['claude', 'claude-api']) {
+    const html = renderThinkingControlHtml({ providerType });
+    assert.equal((html.match(/data-thinking-axis="enabled"/g) || []).length, 2, providerType);
+  }
+  for (const providerType of ['openai-codex', 'gemini', 'gemini-plan']) {
+    const html = renderThinkingControlHtml({ providerType, thinkingDisplay: 'omitted' });
+    assert.equal((html.match(/data-thinking-axis="enabled"/g) || []).length, 0, providerType);
+    assert.match(html, /data-thinking-value="omitted"[^>]*aria-pressed="true"/s, providerType);
+    assert.match(html, /reasons either way/, providerType);
+    assert.doesNotMatch(html, /next CLI session/, providerType);
+  }
+  for (const providerType of ['github', 'cursor', 'grok', 'openai-api', 'claude-cloud', '']) {
+    assert.equal(renderThinkingControlHtml({ providerType }), '', providerType || '(none)');
+  }
+});
+
 test('the thinking note states the asymmetric semantics and that hiding is not a cost control', () => {
   const html = renderThinkingControlHtml({});
   assert.match(html, /next message/);

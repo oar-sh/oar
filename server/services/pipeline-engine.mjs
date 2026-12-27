@@ -49,7 +49,9 @@
 // conversation), onStepEnded, onRunEnded (at least once:
 // a boot runs them again for rows not settled), onStall with stallAfterMs,
 // beforeOwnerCard(step, card, run) -> null | { defer, note } (not asked for
-// an owner_gate step's card), beforeResult(step, outputs, { ports, run }) ->
+// an owner_gate step's card; a note without defer goes into the card),
+// onHoldEnded(hold, run, { actor }) (a failure or route-loop hold ended
+// short of the run's end; actor is the control's, or null), beforeResult(step, outputs, { ports, run }) ->
 // null | { outputs, problems }: after the port checks, before the result is
 // taken; outputs replace the step's, problems refuse it like a port check.
 
@@ -62,6 +64,7 @@ import { parsePipelineText } from '../../shared/pipeline-format.mjs';
 import { scriptUses } from '../../shared/pipeline-local-segments.mjs';
 import { FANOUT_ITEM_PORTS, FANOUT_TYPE, JOIN_TYPE, compareItemKeys, fanoutPlan, itemKeyOf, readItemKey } from '../../shared/pipeline-fanout.mjs';
 import { checkPortValue, readSegmentInput, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
+import { FINALLY_REFUSED_TYPES } from '../../shared/pipeline-properties.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
 import { createPipelineActiveSessions } from './pipeline-active-sessions.mjs';
 import { fanoutState, gatherJoin, itemProgress, progressText, withDropped } from './pipeline-fanout.mjs';
@@ -71,8 +74,10 @@ import { SKIPPED_AFTER_FAILURE, failureMaySkip, skippedAfterFailure, skippedByPo
 export const PIPELINE_RUN_ID_PREFIX = 'run_';
 export const PIPELINE_STEP_ID_PREFIX = 'stp_';
 export const PIPELINE_TRIGGER_KINDS = Object.freeze(['manual', 'agent', 'schedule', 'webhook', 'event', 'pipeline', 'chat', 'mail']);
-export const PIPELINE_CONTROL_ACTIONS = Object.freeze(['pause', 'resume', 'cancel', 'retry_step', 'send_back', 'stop', 'cancel_step', 'continue', 'retry_item', 'drop_item']);
+export const PIPELINE_CONTROL_ACTIONS = Object.freeze(['pause', 'resume', 'cancel', 'retry_step', 'send_back', 'stop', 'cancel_step', 'continue', 'retry_item', 'drop_item', 'keep_waiting']);
 export const PIPELINE_CARD_SYSTEM = 'pipeline_hold';
+// A stalled step's card (Keep waiting / Cancel step / Stop run); its hold entry does not hold the run.
+export const PIPELINE_STALL_SYSTEM = 'pipeline_stall';
 // An owner_gate step's own card: no beforeOwnerCard hook defers it.
 export const PIPELINE_GATE_SYSTEM = 'pipeline_gate';
 export const PIPELINE_CHANGED_SOCKET_EVENT = 'pipelines_changed';
@@ -150,13 +155,19 @@ function fail(code, message, details) {
 }
 
 const ACTIVE_STEP_STATES = Object.freeze(['ready', 'waiting', 'running', 'held']);
+// Step error codes of a placeholder that cannot be filled: they hold the run, never retry or send back.
+const TEMPLATE_ERROR_CODES = Object.freeze(['placeholder', 'executor_placeholder']);
 const ENDED_RUN_STATES = Object.freeze(['succeeded', 'failed', 'cancelled', 'skipped']);
+// A run held only on these steps' answers takes no `parallel` slot.
+const GATE_SEGMENT_TYPES = Object.freeze(['owner_gate', 'maintainer_gate']);
 // A step's deadline that comes during a storage hold is tried again this much later.
 const HELD_RETRY_MS = 30_000;
+// read_run compact: a step's error message is clipped to this many characters.
+const COMPACT_ERROR_CHARS = 300;
 // Hold kinds tied to one step row; they end when the row is superseded.
 const SUPERSEDED_HOLD_KINDS = Object.freeze(['failure', 'route_loop', 'step', 'stall']);
 // Hold kinds the owner answers on a card (or in the run view).
-const CARD_HOLD_KINDS = Object.freeze(['failure', 'route_loop', 'step']);
+const CARD_HOLD_KINDS = Object.freeze(['failure', 'route_loop', 'step', 'stall']);
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 const json = (value) => (value === undefined || value === null ? null : JSON.stringify(value));
@@ -322,7 +333,9 @@ export function createPipelineEngine({
   const measure = fileMeasure(measureFile);
   const iso = () => new Date(now()).toISOString();
   const handlers = new Map();
-  const hooks = { beforeStart: [], beforeStartLast: [], onStepStarted: [], onStepSession: [], onStepEnded: [], onRunEnded: [], onStall: [], beforeOwnerCard: [], beforeResult: [] };
+  const hooks = { beforeStart: [], beforeStartLast: [], onStepStarted: [], onStepSession: [], onStepEnded: [], onRunEnded: [], onStall: [], beforeOwnerCard: [], onHoldEnded: [], beforeResult: [] };
+  // The actor of the control being applied (onHoldEnded tells it).
+  let holdActor = null;
   const warn = (message) => logger?.warn?.(`[pipelines] ${message}`);
   // The sessions a run's live steps work in, for the socket payloads (the browsers' pipeline pill).
   const activeSessions = createPipelineActiveSessions(db, { warn });
@@ -575,6 +588,7 @@ export function createPipelineEngine({
         change,
         ...(extra.from ? { from: extra.from, to: extra.to } : {}),
         ...(extra.actor ? { actor: extra.actor } : {}),
+        ...(extra.caseId ? { caseId: extra.caseId, caseState: extra.caseState || '' } : {}),
         ...(run.parent_run_id ? { parentRun: run.parent_run_id } : {}),
         // A run's edge told with the step that caused it is still a run edge.
       }, { level: String(change).startsWith('step_') ? 'step' : 'run' });
@@ -665,6 +679,12 @@ export function createPipelineEngine({
   function touch(stepId) {
     activity.set(stepId, now());
     stallTold.delete(stepId);
+  }
+  /** Activity from outside the step's own events (a maintainer's nudge): a running step's quiet period starts again. */
+  function noteActivity(stepId) {
+    if (!activity.has(stepId)) return false;
+    touch(stepId);
+    return true;
   }
 
   // -- the step context -----------------------------------------------------------
@@ -833,6 +853,11 @@ export function createPipelineEngine({
       } else keep.push(entry);
     }
     if (keep.length !== list.length) writeHolds(runId, keep);
+    const ended = list.filter((entry) => !keep.includes(entry) && ['failure', 'route_loop'].includes(entry.kind));
+    if (ended.length) {
+      const view = runView(repo.runById(runId));
+      for (const entry of ended) callHooks('onHoldEnded', { kind: entry.kind, stepId: entry.stepId }, view, { actor: holdActor });
+    }
     return list.length - keep.length;
   }
 
@@ -881,6 +906,7 @@ export function createPipelineEngine({
           question: card.question.slice(0, 500),
           options: card.options.slice(0, 8),
           detail: String(card.detail || '').slice(0, 2000),
+          ...(card.recommendation ? { recommendation: card.recommendation } : {}),
         });
         if (id) return id;
       } catch (error) {
@@ -902,20 +928,22 @@ export function createPipelineEngine({
     let question;
     if (entry.kind === 'route_loop') question = `Pipeline ${key}, run ${run.seq}: ${step?.segment} routed back ${PIPELINE_ENGINE_LIMITS.routeLoops} times. Continue?`;
     else if (entry.kind === 'step') question = entry.question || `Pipeline ${key}, run ${run.seq}: step ${step?.segment} needs you`;
+    else if (entry.kind === 'stall') question = `Pipeline ${key}, run ${run.seq}: step ${step?.segment} has shown no activity for ${entry.quietMinutes || '?'} min. What now?`;
     else question = `Pipeline ${key}, run ${run.seq}: step ${step?.segment} failed (attempt ${step?.attempt}). What now?`;
     // A card of an item step names its item ("split item 3 of 10").
     const label = itemLabel(step);
     if (label) question = `${question} [${label}]`;
-    const detail = entry.kind === 'step'
-      ? String(entry.detail || '')
-      : [error.message ? `${error.code || 'error'}: ${error.message}` : '', text(entry.deferNote)].filter(Boolean).join('\n\n');
-    return { kind: entry.kind, system: entry.gate ? PIPELINE_GATE_SYSTEM : PIPELINE_CARD_SYSTEM, question, options: (entry.options || []).map((option) => (typeof option === 'string' ? option : option.label)), detail };
+    // A step hold's own detail (a maintainer_gate's note from its case after it), else the error.
+    const detail = [entry.kind === 'step' ? String(entry.detail || '') : error.message ? `${error.code || 'error'}: ${error.message}` : '', text(entry.deferNote)].filter(Boolean).join('\n\n');
+    const system = entry.gate ? PIPELINE_GATE_SYSTEM : entry.kind === 'stall' ? PIPELINE_STALL_SYSTEM : PIPELINE_CARD_SYSTEM;
+    return { kind: entry.kind, system, question, options: (entry.options || []).map((option) => (typeof option === 'string' ? option : option.label)), detail };
   }
 
   /** Raises the entry's card unless a beforeOwnerCard hook defers it; an owner_gate's card is not asked. */
-  function raiseHoldCard(run, entry, { askHooks = true, skip = [] } = {}) {
+  function raiseHoldCard(run, entry, { askHooks = true, skip = [], recommendation = '' } = {}) {
     const step = entry.stepId ? repo.stepById(entry.stepId) : null;
     const card = cardFor(run, entry);
+    if (card.options.includes(text(recommendation))) card.recommendation = text(recommendation);
     if (askHooks && step && !entry.gate) {
       for (const hook of hooks.beforeOwnerCard) {
         try {
@@ -924,6 +952,7 @@ export function createPipelineEngine({
             updateHold(run.id, entry.id, { cardDeferred: true, deferNote: text(answer.note) || null, cardId: null });
             return null;
           }
+          if (text(answer?.note)) card.detail = [card.detail, text(answer.note)].filter(Boolean).join('\n\n');
         } catch (error) {
           warn(`beforeOwnerCard hook failed: ${error?.message || error}`);
         }
@@ -970,19 +999,42 @@ export function createPipelineEngine({
     schedule(run.id);
   }
 
-  /** Raise a deferred hold card now (the maintainer gave up or timed out). */
-  function raiseOwnerCard(runId, stepId = null, { note = '' } = {}) {
+  /** Raise a deferred hold card now (the maintainer gave up or timed out); a recommendation names one of its options. */
+  function raiseOwnerCard(runId, stepId = null, { note = '', recommendation = '' } = {}) {
     const run = loadRun(runId);
     const entry = holdsOf(run).find((hold) => hold.cardDeferred && (!stepId || hold.stepId === stepId));
     if (!entry) return { ok: false, reason: 'no deferred card' };
     if (text(note)) updateHold(run.id, entry.id, { deferNote: text(note) });
-    const cardId = raiseHoldCard(repo.runById(run.id), { ...entry, deferNote: text(note) || entry.deferNote }, { askHooks: false });
+    const cardId = raiseHoldCard(repo.runById(run.id), { ...entry, deferNote: text(note) || entry.deferNote }, { askHooks: false, recommendation });
     return { ok: true, cardId };
+  }
+
+  /**
+   * A stalled running step's card (S16.4): a `stall` hold entry, one per step,
+   * that shows but does not hold the run; it ends with the step or keep_waiting.
+   */
+  function raiseStallCard(runId, stepId, { note = '', recommendation = '', quietMinutes = null } = {}) {
+    const run = loadRun(runId);
+    const step = stepOf(run, stepId);
+    if (ENDED_RUN_STATES.includes(run.state) || step.superseded_at || step.state !== 'running') return { ok: false, reason: `the step is ${step.state}` };
+    if (holdsOf(run).some((hold) => hold.kind === 'stall' && hold.stepId === step.id)) return { ok: false, reason: 'a stall card is up' };
+    const quiet = quietMinutes ?? Math.max(1, Math.round((now() - (activity.get(step.id) ?? now())) / 60_000));
+    const options = [{ label: 'Keep waiting', action: 'keep_waiting', step: step.id }, { label: 'Cancel step', action: 'cancel_step', step: step.id }, { label: 'Stop run', action: 'stop' }];
+    const entry = addHold(run, { kind: 'stall', stepId: step.id, itemKey: step.item_key, options, quietMinutes: quiet, ...(text(note) ? { deferNote: text(note) } : {}) });
+    const cardId = raiseHoldCard(repo.runById(run.id), entry, { askHooks: false, recommendation });
+    tell('step_stalled', repo.runById(run.id), repo.stepById(step.id));
+    return { ok: true, cardId, holdId: entry.id };
+  }
+
+  /** A maintainer case opened or closed: a run-level pipeline_changed edge with its id and state. */
+  function noteCase(runId, stepId, change, { caseId, caseState } = {}) {
+    const run = repo.runById(runId);
+    if (run) tell(change, run, stepId ? repo.stepById(stepId) : null, { caseId, caseState });
   }
 
   // -- step transitions -----------------------------------------------------------
 
-  function insertStep(run, { segment, itemKey = '', parentStepId = null, state = 'ready', feedback = null, activation = false }) {
+  function insertStep(run, { segment, itemKey = '', parentStepId = null, state = 'ready', feedback = null, activation = false, error = null }) {
     const at = iso();
     const row = {
       id: randomId(PIPELINE_STEP_ID_PREFIX),
@@ -1000,7 +1052,7 @@ export function createPipelineEngine({
       relay: null,
       inputs_json: null,
       outputs_json: null,
-      error_json: null,
+      error_json: error ? json(error) : null,
       feedback_json: feedback && feedback.length ? json(feedback) : null,
       route: null,
       handler_json: activation ? json({ __activation: true }) : null,
@@ -1032,7 +1084,7 @@ export function createPipelineEngine({
 
   function settleStep(step, run, change) {
     tell(change, run, step);
-    callHooks('onStepEnded', stepView(step), runView(run));
+    callHooks('onStepEnded', stepView(step), runView(run), { actor: holdActor });
     repo.updateStep(step.id, { settled_at: iso() }, iso());
   }
 
@@ -1138,7 +1190,7 @@ export function createPipelineEngine({
       return { ok: false, state: 'failed', problems: [{ code: 'route_unknown', message: `route ${chosen} is not among the segment's routes` }] };
     }
     const ended = endStep(step, 'succeeded', { outputs_json: json(outputs), route: chosen });
-    if (routeEntry?.backward) routeBack(ended, chosen, segment.type, note);
+    if (routeEntry?.backward && !endingOf(run)) routeBack(ended, chosen, segment.type, note);
     schedule(step.run_id);
     return { ok: true, state: 'succeeded' };
   }
@@ -1242,7 +1294,7 @@ export function createPipelineEngine({
    * cancelled mid-way was still spent.
    */
   function addRunCounts(runId, key, amounts = {}) {
-    if (!/^[a-z][a-z0-9_]{0,31}$/.test(String(key || '')) || ['sendbacks', 'routeLoops'].includes(key) || !isMap(amounts)) return false;
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(String(key || '')) || ['sendbacks', 'routeLoops', 'ending'].includes(key) || !isMap(amounts)) return false;
     const run = repo.runById(runId);
     if (!run) return false;
     const count = counters(run);
@@ -1284,7 +1336,7 @@ export function createPipelineEngine({
   // failure.skip for a step failing with `code`: the run goes on, the code may skip and no retry is left.
   function skipsAfterFailure(step, code, retry) {
     const run = repo.runById(step.run_id);
-    if (!['running', 'holding'].includes(run.state)) return false;
+    if (!['running', 'holding'].includes(run.state) || endingOf(run)) return false;
     const policy = stepModel(step, run).segments?.[step.segment]?.failure;
     if (!skipsOnFailure(policy) || !failureMaySkip(code)) return false;
     const retries = Number.isInteger(policy.retries) ? policy.retries : PIPELINE_ENGINE_DEFAULTS.retries;
@@ -1293,18 +1345,23 @@ export function createPipelineEngine({
 
   function applyFailurePolicy(step, { retry = true } = {}) {
     const run = repo.runById(step.run_id);
-    if (!['running', 'holding'].includes(run.state)) return;
+    // A run that ends with its finally segment retries and sends back nothing.
+    if (!['running', 'holding'].includes(run.state) || endingOf(run)) return;
     const segment = stepModel(step, run).segments?.[step.segment] || {};
     const policy = isMap(segment.failure) ? segment.failure : {};
     const retries = Number.isInteger(policy.retries) ? policy.retries : PIPELINE_ENGINE_DEFAULTS.retries;
     const then = text(policy.then) || PIPELINE_ENGINE_DEFAULTS.then;
     const maxSendbacks = Number.isInteger(policy.max_sendbacks) ? policy.max_sendbacks : PIPELINE_ENGINE_DEFAULTS.maxSendbacks;
-    const lost = parseJson(step.error_json, {})?.code === 'lost_on_restart';
-    if (lost || (retry && failedInARow(step) <= retries)) {
+    const code = parseJson(step.error_json, {})?.code;
+    const lost = code === 'lost_on_restart';
+    // A template error (a placeholder with no value) is the pipeline's own:
+    // no retry or send-back fixes it, so the run holds at once.
+    const template = TEMPLATE_ERROR_CODES.includes(code);
+    if (lost || (!template && retry && failedInARow(step) <= retries)) {
       insertStep(run, { segment: step.segment, itemKey: step.item_key, parentStepId: step.parent_step_id, feedback: feedbackOf(step) });
       return;
     }
-    if (then !== 'stop' && graphOf(run).has(then)) {
+    if (!template && then !== 'stop' && graphOf(run).has(then)) {
       const count = counters(run);
       const key = counterKey(step.segment, step.item_key);
       const made = Number(count.sendbacks[key]) || 0;
@@ -1645,6 +1702,8 @@ export function createPipelineEngine({
     if (isHeld()) return;
     let run = repo.runById(runId);
     if (!run || !['running', 'holding'].includes(run.state)) return;
+    const ending = endingOf(run);
+    if (ending) return advanceFinally(run, ending);
     const graph = graphOf(run);
     const plan = planOf(run);
     const topSegments = graph.order.filter((key) => !plan.bodyOf.has(key));
@@ -1755,7 +1814,10 @@ export function createPipelineEngine({
       const failed = [...current.values()].find((row) => row.state === 'failed' && !dropped.has(row.item_key));
       if (failed) endRun(run, 'failed', { code: 'step_failed', message: `step ${failed.segment} failed`, stepId: failed.id });
       else endSucceeded(run, current);
+      return;
     }
+    // A run that now waits only on a gate frees its slot: the queue moves at once.
+    if (repo.countInStates(run.pipeline_id, ['queued']) && !takesSlot(run)) promoteQueued(run.pipeline_id);
   }
 
   /** A run ends as a success; one whose pipeline declares `outputs:` ends with them, or failed when one is missing. */
@@ -1800,11 +1862,129 @@ export function createPipelineEngine({
     return ended;
   }
 
+  // -- finally: the segment a cancelled or stopped run still runs ----------------------
+
+  /** The run's `finally:` segment, or null (none, or one the check refuses). */
+  function finallyOf(run) {
+    const key = text(runRevision(run).model?.finally);
+    const graph = graphOf(run);
+    if (!key || !graph.has(key) || planOf(run).bodyOf.has(key) || FINALLY_REFUSED_TYPES.includes(graph.segment(key)?.type)) return null;
+    return key;
+  }
+
+  /** How a run that runs its finally segment ends: { state, error, actor, segment }, or null. */
+  function endingOf(run) {
+    const value = counters(run).ending;
+    return isMap(value) ? value : null;
+  }
+
+  /**
+   * Cancel and stop: the run ends as `state`, after its finally segment ran
+   * once with the outputs there are so far. A finally segment whose step
+   * already ended (it ran where the graph puts it) is not started again; a
+   * missing required input skips it. Every other active step is cancelled.
+   */
+  function endOrFinally(run, state, error, actor) {
+    const key = finallyOf(run);
+    let current = currentSteps(repo.stepsOfRun(run.id));
+    let row = key ? current.get(scopeKey(key, '')) : null;
+    if (!key || (row && !ACTIVE_STEP_STATES.includes(row.state))) return endRun(run, state, error, actor);
+    const ending = { state, error, actor, segment: key };
+    // The finally step itself waits on its card or stalls (that card's Stop, the stall card's Stop run): it is cut, not kept.
+    const stuck = row && (row.state === 'held' || holdsOf(run).some((entry) => entry.kind === 'stall' && entry.stepId === row.id));
+    repo.updateRun(run.id, { state: 'running', wait_reason: endingReason(ending), counters_json: json({ ...counters(run), ending }) }, iso());
+    // Every hold but the finally step's own card and stall entry ends (its card withdrawn, onHoldEnded told).
+    dropHolds(run.id, (entry) => !(row && entry.stepId === row.id && ['step', 'stall'].includes(entry.kind)));
+    for (const other of repo.stepsOfRun(run.id)) {
+      const fresh = repo.stepById(other.id);
+      if (fresh.id !== row?.id && !fresh.superseded_at && ACTIVE_STEP_STATES.includes(fresh.state)) cancelStep(fresh);
+    }
+    if (!row) {
+      current = currentSteps(repo.stepsOfRun(run.id));
+      const fresh = repo.runById(run.id);
+      const { problems } = resolveInputs(fresh, { segment: key, item_key: '', parent_step_id: null, rev: fresh.rev }, current);
+      const missing = problems.filter((problem) => problem.code === 'input_missing').map((problem) => problem.message);
+      row = insertStep(fresh, missing.length
+        ? { segment: key, state: 'skipped', error: { code: 'input_missing', message: `finally segment skipped: ${missing.join('; ')}`.slice(0, 2000) } }
+        : { segment: key });
+    }
+    tell('run_ending', repo.runById(run.id), row, { actor, to: state });
+    if (stuck) cutFinally(repo.runById(run.id), ending, { code: `${error.code === 'stopped' ? 'stopped' : 'cancelled'}_by_control`, message: 'the finally step was held or stalled when the run ended; cut short' });
+    schedule(run.id);
+    return repo.runById(run.id);
+  }
+
+  /** Stop on a run that ends: the finally step is cut short (failed, its handler told, its card and stall entry gone); the run then ends. */
+  function cutFinally(run, ending, error = { code: 'stopped_by_control', message: 'the finally segment was cut short by stop' }) {
+    const row = currentSteps(repo.stepsOfRun(run.id)).get(scopeKey(ending.segment, ''));
+    if (row && ACTIVE_STEP_STATES.includes(row.state)) {
+      if (row.state === 'running' || row.state === 'held') callHandler(row.id, 'cancel');
+      failStep(repo.stepById(row.id), error);
+    }
+    schedule(run.id);
+  }
+
+  const endingReason = (ending) => `${ending.error?.code === 'stopped' ? 'stopped' : 'cancelled'}: running finally segment ${ending.segment}`;
+
+  /** advance() for a run that ends: start the finally step, or end the run once it has ended. */
+  function advanceFinally(run, ending) {
+    const row = currentSteps(repo.stepsOfRun(run.id)).get(scopeKey(ending.segment, ''));
+    if (!row || !ACTIVE_STEP_STATES.includes(row.state)) {
+      const error = parseJson(row?.error_json, null);
+      const outcome = row ? { segment: row.segment, step: row.id, state: row.state, ...(error ? { error: { code: error.code, message: error.message } } : {}) } : { segment: ending.segment, state: 'missing' };
+      return endRun(run, ending.state, { ...ending.error, finally: outcome }, ending.actor || null);
+    }
+    // As in advance(): the finally step's own card (ctx.hold) makes the run hold for the owner.
+    const holds = holdsOf(run).filter((entry) => entry.kind === 'step' && entry.stepId === row.id);
+    const wanted = holding(holds) ? 'holding' : 'running';
+    const reason = wanted === 'holding' ? `${endingReason(ending)}; ${holdReason(holds)}` : endingReason(ending);
+    if (wanted !== run.state || (run.wait_reason || null) !== reason) {
+      repo.updateRun(run.id, { state: wanted, wait_reason: reason }, iso());
+      if (wanted !== run.state) tell(wanted === 'holding' ? 'run_holding' : 'run_resumed', repo.runById(run.id));
+    }
+    if (row.state !== 'ready' && row.state !== 'waiting') return;
+    const wait = beforeStart(row, run);
+    if (wait) {
+      if (row.state !== 'waiting' || row.wait_reason !== wait) {
+        repo.updateStep(row.id, { state: 'waiting', wait_reason: wait }, iso());
+        tell('step_waiting', run, repo.stepById(row.id));
+      }
+      return;
+    }
+    startStep(run, row, currentSteps(repo.stepsOfRun(run.id)));
+  }
+
   function effectiveParallel(pipeline) {
     const model = pipeline.model || {};
     if (hasPermanentExecutor(model)) return 1;
     const value = model.run?.parallel;
     return Number.isInteger(value) && value > 0 ? value : PIPELINE_ENGINE_DEFAULTS.parallel;
+  }
+
+  /**
+   * Whether a live run takes one of its pipeline's `parallel` slots. A run
+   * whose only open steps are gate holds (an owner_gate or maintainer_gate
+   * step held on its answer, a wait_control step waiting on its switch; a
+   * fanout counts by its items) waits on a person and does not. Any other
+   * open step, or any other hold (a failure, a pause, a route loop), keeps
+   * the slot; an answered gate or a flipped switch takes it again.
+   */
+  function takesSlot(run) {
+    if (!['running', 'holding'].includes(run.state)) return false;
+    const gates = new Set();
+    for (const row of currentSteps(repo.stepsOfRun(run.id)).values()) {
+      if (!ACTIVE_STEP_STATES.includes(row.state)) continue;
+      const type = stepModel(row, run).segments?.[row.segment]?.type;
+      if ((row.state === 'held' && GATE_SEGMENT_TYPES.includes(type)) || (row.state === 'waiting' && type === WAIT_CONTROL_TYPE)) gates.add(row.id);
+      else if (!(row.state === 'running' && type === FANOUT_TYPE && handlerState(row).__children)) return true;
+    }
+    return !gates.size || holdsOf(run).some((entry) => entry.kind !== 'stall' && !(entry.kind === 'step' && gates.has(entry.stepId)));
+  }
+
+  // A permanent executor's runs share one session: there every live run keeps its slot.
+  function slotsTaken(pipeline) {
+    const live = repo.runsInStates(pipeline.id, ['running', 'holding']);
+    return hasPermanentExecutor(pipeline.model || {}) ? live.length : live.filter(takesSlot).length;
   }
 
   /**
@@ -1895,7 +2075,7 @@ export function createPipelineEngine({
         note(run, 'waiting for a manual start');
         continue;
       }
-      if (repo.countInStates(pipelineId, ['running', 'holding']) < parallel) {
+      if (slotsTaken(top) < parallel) {
         startQueuedRun(run, top);
       } else {
         place += 1;
@@ -1986,7 +2166,7 @@ export function createPipelineEngine({
       // is no trigger; everything else obeys autostart.
       const manual = kind !== 'manual' && kind !== 'pipeline' && !autostart;
       const parallel = effectiveParallel(top);
-      const active = repo.countInStates(top.id, ['running', 'holding']);
+      const active = slotsTaken(top);
       const waiting = repo.runsInStates(top.id, ['queued']);
       const startsNow = !manual && active < parallel && !waiting.some((run) => !run.manual_start);
       if (!startsNow && !parentRun) {
@@ -2033,7 +2213,17 @@ export function createPipelineEngine({
    * The run controls (control_run, the hold card, the run view): pause,
    * resume, cancel, retry_step, send_back, stop, cancel_step, continue.
    */
-  function controlRun(runId, { action, step: stepId = null, segment = null, item = null, actor = null } = {}) {
+  function controlRun(runId, options = {}) {
+    const before = holdActor;
+    holdActor = options.actor || null;
+    try {
+      return applyControl(runId, options);
+    } finally {
+      holdActor = before;
+    }
+  }
+
+  function applyControl(runId, { action, step: stepId = null, segment = null, item = null, actor = null } = {}) {
     if (!PIPELINE_CONTROL_ACTIONS.includes(action)) fail(PIPELINE_RUN_ERRORS.invalid, `action must be one of ${PIPELINE_CONTROL_ACTIONS.join(', ')}`, { field: 'action' });
     const run = loadRun(runId);
     if (!['queued', 'running', 'holding'].includes(run.state)) fail(PIPELINE_RUN_ERRORS.runState, `run ${run.seq} has ended (${run.state})`, { state: run.state });
@@ -2041,6 +2231,10 @@ export function createPipelineEngine({
     const needsStarted = () => {
       if (run.state === 'queued') fail(PIPELINE_RUN_ERRORS.runState, `run ${run.seq} has not started`, { state: run.state });
     };
+    const ending = endingOf(run);
+    if (ending && !['stop', 'cancel_step', 'keep_waiting'].includes(action)) {
+      fail(PIPELINE_RUN_ERRORS.runState, `run ${run.seq} is ending already: its finally segment ${ending.segment} runs; stop cuts it short`, { state: run.state });
+    }
     switch (action) {
       case 'pause': {
         needsStarted();
@@ -2064,12 +2258,13 @@ export function createPipelineEngine({
           promoteQueued(run.pipeline_id);
           break;
         }
-        endRun(run, 'cancelled', { code: 'cancelled', message: 'the run was cancelled' }, actorClass);
+        endOrFinally(run, 'cancelled', { code: 'cancelled', message: 'the run was cancelled' }, actorClass);
         break;
       }
       case 'stop': {
         needsStarted();
-        endRun(run, 'failed', { code: 'stopped', message: 'the run was stopped' }, actorClass);
+        if (ending) cutFinally(run, ending);
+        else endOrFinally(run, 'failed', { code: 'stopped', message: 'the run was stopped' }, actorClass);
         break;
       }
       case 'retry_step': {
@@ -2141,6 +2336,15 @@ export function createPipelineEngine({
         dropHolds(run.id, (entry) => entry.itemKey === itemKey && ['failure', 'route_loop', 'step'].includes(entry.kind));
         tell('item_dropped', repo.runById(run.id), repo.stepById(fanoutStep.id), { actor: actorClass, itemKey });
         schedule(run.id);
+        break;
+      }
+      case 'keep_waiting': {
+        // A stalled step: its stall card goes and its quiet period starts again.
+        needsStarted();
+        const step = stepOf(run, stepId || holdsOf(run).find((entry) => entry.kind === 'stall')?.stepId || null);
+        if (step.state !== 'running' || step.superseded_at) fail(PIPELINE_RUN_ERRORS.stepNotRunning, `step ${step.segment} is ${step.state}`, { state: step.state });
+        dropHolds(run.id, (entry) => entry.kind === 'stall' && entry.stepId === step.id);
+        touch(step.id);
         break;
       }
       case 'cancel_step': {
@@ -2613,8 +2817,11 @@ export function createPipelineEngine({
   }
   let stallTimer = null;
 
-  /** A run re-pinned to another revision of its pipeline; one write. Running steps keep theirs. */
-  function repinRun(runId, rev, actor = null) {
+  /**
+   * A run re-pinned to another revision of its pipeline; one write. Running steps keep theirs.
+   * `inTx`: inside the caller's transaction, which calls the answer's `after()` once it committed.
+   */
+  function repinRun(runId, rev, actor = null, { inTx = false } = {}) {
     const run = loadRun(runId);
     const wanted = Number(rev);
     if (!Number.isInteger(wanted) || wanted < 1) fail(PIPELINE_RUN_ERRORS.invalid, 'rev must be a revision number', { field: 'rev' });
@@ -2622,9 +2829,22 @@ export function createPipelineEngine({
     // The scripts it keeps stay; one only the new revision names is taken now.
     const scripts = run.state === 'queued' ? {} : { scripts_json: json(scriptPins(run.pipeline_id, model, parseJson(run.scripts_json, null))) };
     repo.updateRun(run.id, { rev: wanted, ...scripts }, iso());
-    tell('run_repinned', repo.runById(run.id), null, { from: String(run.rev), to: String(wanted), ...(actor?.kind ? { actor: actor.kind } : {}) });
-    schedule(run.id);
-    return { ok: true, runId: run.id, rev: wanted };
+    const after = () => {
+      tell('run_repinned', repo.runById(run.id), null, { from: String(run.rev), to: String(wanted), ...(actor?.kind ? { actor: actor.kind } : {}) });
+      schedule(run.id);
+    };
+    if (!inTx) after();
+    return { ok: true, runId: run.id, rev: wanted, from: run.rev, ...(inTx ? { after } : {}) };
+  }
+
+  /** A maintainer's nudge (S16.5): the session of the step's live running row, else refused. */
+  function nudgeTarget(runId, stepId) {
+    const run = loadRun(runId);
+    const step = stepOf(run, stepId);
+    if (ENDED_RUN_STATES.includes(run.state) || step.superseded_at || step.state !== 'running' || !text(step.conversation_id)) {
+      fail(PIPELINE_RUN_ERRORS.runState, step.superseded_at ? 'the step was superseded: nudge its newer attempt' : `the step is ${step.state}, not running: only a running step's session takes a nudge`, { state: step.state });
+    }
+    return { runId: run.id, stepId: step.id, segment: step.segment, conversationId: live(step.conversation_id), relay: text(step.relay) };
   }
 
   // -- reading runs ---------------------------------------------------------------------
@@ -2641,10 +2861,14 @@ export function createPipelineEngine({
     if (view === 'compact') {
       // A fanout's item steps fold into counts per body segment and
       // state (the newest attempt per item); the fanout's own step shows
-      // its result ({ count }) as a result, not as ports.
-      const compact = steps.filter((step) => !step.itemKey).map(({ id, segment, itemKey, attempt, state, waitReason, superseded, conversationId, outputs }) => ({
+      // its result ({ count }) as a result, not as ports. A step with an
+      // error shows its code and a clipped message, a routed step its route.
+      const clip = (message) => (message.length > COMPACT_ERROR_CHARS ? `${message.slice(0, COMPACT_ERROR_CHARS)}… [clipped, ${message.length} chars]` : message);
+      const compact = steps.filter((step) => !step.itemKey).map(({ id, segment, itemKey, attempt, state, waitReason, superseded, conversationId, outputs, error, route }) => ({
         id, segment, itemKey, attempt, state, waitReason, superseded, conversationId,
         ...(graphOf(run).segment(segment)?.type === FANOUT_TYPE && state === 'succeeded' ? { result: outputs } : {}),
+        ...(isMap(error) ? { error: { ...(error.code ? { code: String(error.code) } : {}), ...(typeof error.message === 'string' ? { message: clip(error.message) } : {}) } } : {}),
+        ...(route ? { route } : {}),
       }));
       const folded = new Map();
       for (const row of currentSteps(repo.stepsOfRun(run.id)).values()) {
@@ -2736,7 +2960,7 @@ export function createPipelineEngine({
   }
 
   function use(entries = {}) {
-    for (const name of ['beforeStart', 'onStepStarted', 'onStepSession', 'onStepEnded', 'onRunEnded', 'beforeOwnerCard', 'beforeResult']) {
+    for (const name of ['beforeStart', 'onStepStarted', 'onStepSession', 'onStepEnded', 'onRunEnded', 'beforeOwnerCard', 'onHoldEnded', 'beforeResult']) {
       if (typeof entries[name] !== 'function') continue;
       if (name === 'beforeStart' && entries.last === true) hooks.beforeStartLast.push(entries[name]);
       else hooks[name].push(entries[name]);
@@ -2838,10 +3062,14 @@ export function createPipelineEngine({
       return runRevision(row);
     },
     repinRun,
+    nudgeTarget,
     treeScriptPins,
     /** A kept revision of a pipeline's script: { name, code } or null. */
     scriptRevision: (scriptId, rev) => pipelines.scripts?.revisionCode?.(scriptId, rev) ?? null,
     raiseOwnerCard,
+    raiseStallCard,
+    noteActivity,
+    noteCase,
     pipelineChanged,
     answerCard,
     cardCancelled,

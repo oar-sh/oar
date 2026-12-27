@@ -11,7 +11,7 @@
 // shown as JSON until the file view registers itself with
 // useFileRefView: images inline, file links with their size, 3D previews.
 
-import { edgesOf } from './pipeline-model-edit.mjs';
+import { INPUTS_NODE, edgesOf } from './pipeline-model-edit.mjs';
 import { wireKey } from './pipeline-canvas.mjs';
 
 export const RUN_STATE_TEXT = Object.freeze({
@@ -164,6 +164,7 @@ export function stepStateText(step, segmentType = '') {
   if (step.superseded) return 'superseded';
   if (skippedAfterFailure(step)) return SKIPPED_AFTER_FAILURE_TEXT;
   if (step.state === 'held' && segmentType === 'owner_gate') return 'waiting for the owner';
+  if (step.state === 'held' && segmentType === 'maintainer_gate') return 'waiting for the maintainer';
   if ((step.state === 'waiting' || step.state === 'held') && toText(step.waitReason)) return `${STEP_STATE_TEXT[step.state]}: ${toText(step.waitReason)}`;
   return STEP_STATE_TEXT[step.state] || toText(step.state);
 }
@@ -180,10 +181,28 @@ export function stepStatesFor(model, steps) {
     out.set(segment, {
       state: step.superseded ? 'superseded' : step.state,
       attempt: Number(step.attempt) || 1,
-      label: step.state === 'held' && type === 'owner_gate' && !step.superseded ? 'waiting' : (step.superseded ? 'superseded' : (skippedAfterFailure(step) ? SKIPPED_AFTER_FAILURE_TEXT : STEP_STATE_TEXT[step.state] || step.state)),
+      label: step.state === 'held' && (type === 'owner_gate' || type === 'maintainer_gate') && !step.superseded ? 'waiting' : (step.superseded ? 'superseded' : (skippedAfterFailure(step) ? SKIPPED_AFTER_FAILURE_TEXT : STEP_STATE_TEXT[step.state] || step.state)),
     });
   }
   return out;
+}
+
+/**
+ * The hover card's step (segmentCardFacts's step) for `segment`: its newest
+ * step's { state, label, attempt, times, wait } as text, or null.
+ */
+export function stepCardFor(model, steps, segment) {
+  const step = newestSteps(steps).get(segment);
+  if (!step) return null;
+  const type = toText(model?.segments?.[segment]?.type);
+  const label = step.superseded ? 'superseded' : stepStateText(step, type);
+  const times = [
+    step.startedAt ? `started ${runTime(step.startedAt)}` : '',
+    step.endedAt ? `ended ${runTime(step.endedAt)}` : '',
+    step.startedAt && step.endedAt ? `took ${durationText(step.startedAt, step.endedAt)}` : '',
+  ].filter(Boolean).join(' · ');
+  const wait = (step.state === 'waiting' || step.state === 'held') && toText(step.waitReason) && !label.includes(toText(step.waitReason)) ? toText(step.waitReason) : '';
+  return { state: step.superseded ? 'superseded' : step.state, label, attempt: Number(step.attempt) || 1, times, wait };
 }
 
 /** The wires into a running step (renderCanvas's activeWires). */
@@ -195,6 +214,43 @@ export function activeWiresFor(model, steps) {
     if (edge.kind === 'wire' && running.has(edge.to.node)) out.add(wireKey(edge));
   }
   return out;
+}
+
+// The states of a segment the run went through (or stands at).
+const ON_PATH = new Set(['succeeded', 'running', 'held', 'failed']);
+const timeOf = (value) => {
+  const at = Date.parse(value || '');
+  return Number.isFinite(at) ? at : null;
+};
+
+/**
+ * The path the run took, for the canvas (renderCanvas's activePath): {
+ * nodes, wires, routes }. A segment is on it when its newest step succeeded,
+ * runs, is held or failed (the pipeline's inputs once any step is); a wire
+ * when its source succeeded (the inputs: always) and its target is on it; a
+ * route (`<from>><to>`) when its source succeeded and its target's newest step
+ * started after the source's ended, so a redo that was not taken stays pale.
+ */
+export function activePathFor(model, steps) {
+  const newest = new Map();
+  for (const [segment, step] of newestSteps(steps)) if (!step.superseded) newest.set(segment, step);
+  const nodes = new Set();
+  for (const [segment, step] of newest) if (ON_PATH.has(step.state)) nodes.add(segment);
+  if (nodes.size) nodes.add(INPUTS_NODE);
+  const done = (node) => (node === INPUTS_NODE ? nodes.size > 0 : newest.get(node)?.state === 'succeeded');
+  const wires = new Set();
+  const routes = new Set();
+  for (const edge of edgesOf(model || {})) {
+    if (!done(edge.from.node) || !nodes.has(edge.to.node)) continue;
+    if (edge.kind === 'wire') {
+      wires.add(wireKey(edge));
+    } else {
+      const ended = timeOf(newest.get(edge.from.node)?.endedAt);
+      const started = timeOf(newest.get(edge.to.node)?.startedAt);
+      if (ended !== null && started !== null && started >= ended) routes.add(`${edge.from.node}>${edge.to.node}`);
+    }
+  }
+  return { nodes, wires, routes };
 }
 
 /** The step to show: the one picked in the list, else the newest of the segment picked on the canvas. */
@@ -255,6 +311,24 @@ export function holdText(run) {
   const holds = Array.isArray(run?.holds) ? run.holds.filter((entry) => !entry?.pending) : [];
   const texts = [...new Set(holds.map((entry) => HOLD_TEXT[entry?.kind] || toText(entry?.kind)).filter(Boolean))];
   return texts.join('; ');
+}
+
+/**
+ * The run's maintainer cases, from its holds: a hold whose card waits for
+ * the pipeline's maintainer (deferred) is the maintainer's case until it
+ * answers, gives up or runs out of time. One line per case.
+ */
+export function caseLines(run, { steps = [], model = null } = {}) {
+  if (!run || ENDED_RUN.has(run.state)) return [];
+  const holds = (Array.isArray(run.holds) ? run.holds : []).filter((entry) => entry?.cardDeferred && !entry.pending && !entry.answeredAt);
+  return holds.map((entry) => {
+    const segment = toText((Array.isArray(steps) ? steps : []).find((one) => one?.id === entry.stepId)?.segment);
+    const gate = toText(model?.segments?.[segment]?.type) === 'maintainer_gate';
+    const name = segment ? ` ${segment}` : '';
+    return gate
+      ? `The maintainer answers the gate${name}; the card comes to you if it gives up or runs out of time.`
+      : `The maintainer has a case on${name || ' a step'}; the card comes to you if it gives up or runs out of time.`;
+  });
 }
 
 /** The holds the person answers here as on their card: a gate, a failure, a route loop. */
@@ -318,6 +392,68 @@ export function renderHoldAnswers(doc, run, { busy = '', notes = {}, drafts = {}
   return root;
 }
 
+const RUN_CONTROL_TEXT = Object.freeze({ pause: 'Pause', resume: 'Resume', retry_step: 'Retry', stop: 'Stop', cancel: 'Cancel' });
+
+/** The question asked before a control that ends the run (cancel, stop); '' for the rest. */
+export function runControlConfirm(action, run) {
+  const label = Number(run?.seq) ? `run ${Number(run.seq)}` : 'the run';
+  if (action === 'cancel') return `Cancel ${label}? It ends as cancelled, and its running steps are stopped.`;
+  if (action === 'stop') return `Stop ${label}? It ends as failed, and its running steps are stopped.`;
+  return '';
+}
+
+/**
+ * The controls the run takes now, as control_run does: a queued run can only
+ * be cancelled; a started one pauses or resumes, retries each failed step it
+ * holds for, and stops or is cancelled; an ended one takes none.
+ * Each: { action, step?, text }.
+ */
+export function runControlsFor(run, steps = []) {
+  if (!run || ENDED_RUN.has(run.state) || !RUN_STATE_TEXT[run.state]) return [];
+  const cancel = { action: 'cancel', text: RUN_CONTROL_TEXT.cancel };
+  if (run.state === 'queued') return [cancel];
+  const holds = Array.isArray(run.holds) ? run.holds : [];
+  const paused = holds.some((entry) => entry?.kind === 'paused');
+  const out = [paused ? { action: 'resume', text: RUN_CONTROL_TEXT.resume } : { action: 'pause', text: RUN_CONTROL_TEXT.pause }];
+  const rows = Array.isArray(steps) ? steps : [];
+  const failures = holds.filter((entry) => ['failure', 'route_loop'].includes(entry?.kind) && toText(entry?.stepId));
+  for (const entry of failures) {
+    const step = rows.find((one) => one?.id === entry.stepId);
+    if (!step || step.state !== 'failed' || step.superseded) continue;
+    const segment = toText(step.segment);
+    out.push({ action: 'retry_step', step: step.id, text: failures.length > 1 && segment ? `${RUN_CONTROL_TEXT.retry_step} ${segment}` : RUN_CONTROL_TEXT.retry_step });
+  }
+  out.push({ action: 'stop', text: RUN_CONTROL_TEXT.stop }, cancel);
+  return out;
+}
+
+/**
+ * The run's control buttons (null when it takes none). `busy`: the control
+ * on its way (every button waits); `note`: a line under them (a refusal).
+ */
+export function renderRunControls(doc, run, steps = [], { busy = '', note = '' } = {}) {
+  const controls = runControlsFor(run, steps);
+  if (!controls.length && !toText(note)) return null;
+  const root = el(doc, 'div', 'pipeline-run-controls');
+  root.setAttribute('role', 'group');
+  root.setAttribute('aria-label', 'Run controls');
+  for (const control of controls) {
+    const node = button(doc, `chat-title-action-btn pipeline-run-control${['stop', 'cancel'].includes(control.action) ? ' is-danger' : ''}`, control.text, {
+      runControl: control.action,
+      ...(control.step ? { runControlStep: control.step } : {}),
+    });
+    node.disabled = !!busy;
+    root.append(node);
+  }
+  if (toText(note)) {
+    const line = el(doc, 'p', 'pipelines-problem', toText(note));
+    line.setAttribute('role', 'status');
+    line.setAttribute('aria-live', 'polite');
+    root.append(line);
+  }
+  return root;
+}
+
 // ─── One run ─────────────────────────────────────────────────────────────────
 
 /**
@@ -325,7 +461,7 @@ export function renderHoldAnswers(doc, run, { busy = '', notes = {}, drafts = {}
  * times and pinned revision, the run it is a child of, what it holds or
  * waits on, its error, its inputs, and the call tree it is in.
  */
-export function renderRunHead(doc, { run, tree = null, headVersion = null, loading = false, failed = '', answering = {} } = {}) {
+export function renderRunHead(doc, { run, tree = null, steps = [], model = null, headVersion = null, loading = false, failed = '', answering = {}, controls = {} } = {}) {
   const root = el(doc, 'div', 'pipeline-run-head');
   const line = el(doc, 'div', 'pipeline-editor-title');
   line.append(button(doc, 'chat-title-action-btn', '← Runs', { runBack: '1' }));
@@ -357,9 +493,21 @@ export function renderRunHead(doc, { run, tree = null, headVersion = null, loadi
   const skipped = Number(run.skippedAfterFailure) || 0;
   if (skipped) facts.append(el(doc, 'span', 'pipeline-run-error-text', `${skipped} ${skipped === 1 ? 'step' : 'steps'} skipped after failure`));
   root.append(facts);
+  const buttons = renderRunControls(doc, run, steps, controls);
+  if (buttons) root.append(buttons);
   const hold = holdText(run);
   const answers = renderHoldAnswers(doc, run, answering);
-  if (hold) root.append(el(doc, 'p', 'pipeline-banner is-warn', `Held: ${hold}. ${answers ? 'Answer here or on its card in the Inbox.' : 'Answer the card in the Inbox.'}`));
+  const cases = caseLines(run, { steps, model });
+  // Every hold waits for the maintainer: no card is in the Inbox yet.
+  const open = (Array.isArray(run.holds) ? run.holds : []).filter((entry) => !entry?.pending && !entry?.answeredAt);
+  const withMaintainer = cases.length > 0 && open.every((entry) => entry.cardDeferred);
+  const how = withMaintainer ? (answers ? 'Answer here, or leave it to the maintainer.' : 'The maintainer has it.') : (answers ? 'Answer here or on its card in the Inbox.' : 'Answer the card in the Inbox.');
+  if (hold) root.append(el(doc, 'p', 'pipeline-banner is-warn', `Held: ${hold}. ${how}`));
+  for (const line of cases) {
+    const note = el(doc, 'p', 'pipeline-banner pipeline-case-line', line);
+    note.setAttribute('role', 'status');
+    root.append(note);
+  }
   if (answers) root.append(answers);
   if (toText(run.waitReason)) root.append(el(doc, 'p', 'pipeline-banner', `Waiting: ${toText(run.waitReason)}`));
   if (run.error) root.append(renderError(doc, run.error, 'The run ended with an error'));
@@ -599,9 +747,9 @@ export function stepScript(run, model, step) {
  * picked step's detail beside it, or (narrow, no canvas) the steps or the
  * picked step's detail below it.
  */
-export function renderRunBody(doc, { run, tree = null, steps = [], model = null, step = null, log = null, headVersion = null, narrow = false, loading = false, failed = '', canvas = null, answering = {} } = {}) {
+export function renderRunBody(doc, { run, tree = null, steps = [], model = null, step = null, log = null, headVersion = null, narrow = false, loading = false, failed = '', canvas = null, answering = {}, controls = {} } = {}) {
   const root = el(doc, 'div', 'pipeline-run-view');
-  root.append(renderRunHead(doc, { run, tree, headVersion, loading, failed, answering }));
+  root.append(renderRunHead(doc, { run, tree, steps, model, headVersion, loading, failed, answering, controls }));
   if (!run) return root;
   const detail = step ? renderStepDetail(doc, {
     step,
@@ -667,4 +815,8 @@ export const PIPELINE_RUN_VIEWER_CSS = `
   .pipeline-hold-choice, .pipeline-hold-send { min-height: 44px; min-width: 44px; white-space: normal; overflow-wrap: anywhere; }
   .pipeline-hold-text { flex: 1 1 14em; min-width: 0; min-height: 44px; padding: calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); background: var(--bg); color: var(--text); font: inherit; resize: vertical; }
   @media (max-width: 640px) { .pipeline-hold-choice { flex: 1 1 100%; } .pipeline-hold-send { flex: 1 1 100%; } }
+  .pipeline-run-controls { display: flex; flex-wrap: wrap; align-items: center; gap: calc(6px * var(--ui-scale)); }
+  .pipeline-run-controls > .pipelines-problem { flex-basis: 100%; margin: 0; }
+  .pipeline-run-control { min-height: 44px; min-width: 44px; }
+  .pipeline-run-control.is-danger { color: var(--danger); }
 `;

@@ -231,6 +231,8 @@ export function registerPipelineRoutes(app, {
       ...(body.title != null ? { title: toText(body.title) } : {}),
       ...(body.state != null ? { state: body.state } : {}),
       ...(body.note != null ? { note: body.note } : {}),
+      // The owner's own save: it allows the maintainer the text names (pipeline-maintainer.mjs).
+      maintainerAllow: true,
     });
   }));
 
@@ -252,6 +254,8 @@ export function registerPipelineRoutes(app, {
       ...(body.state != null ? { state: body.state } : {}),
       ...(body.note != null ? { note: body.note } : {}),
       version: versionRead(body.version),
+      // The owner's own save: it allows the maintainer the text names (pipeline-maintainer.mjs).
+      maintainerAllow: true,
     });
   }));
 

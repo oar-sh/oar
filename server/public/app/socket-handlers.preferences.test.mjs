@@ -97,3 +97,42 @@ test('news of a field with a write of this page still out keeps the pick and ask
   assert.equal(conversations['kiln-news-4'].preferredReasoningEffort, 'xhigh');
   assert.equal(conversations['kiln-news-4'].preferredModel, 'clay-5');
 });
+
+// Codex's switch needs keyConfigured: a key saved on the OpenAI API tab, here
+// or on another device, and a Settings opened later both read Codex's state
+// again, so the switch does not stay greyed out with "Set the API key".
+async function withCodexReads(run) {
+  const reads = [];
+  const before = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('/api/settings/openai-codex')) reads.push(target);
+    const body = target.includes('/api/settings/openai-codex')
+      ? { keyConfigured: true, enabled: false, bridgeChats: false }
+      : {};
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+  };
+  try {
+    await run();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    globalThis.fetch = before;
+  }
+  return reads;
+}
+
+test('an OpenAI key saved (openai_settings_updated) reads Codex\'s state again: its switch can be turned on', async () => {
+  const toggle = document.getElementById('openai-codex-enabled-toggle');
+  toggle.disabled = true;
+  const reads = await withCodexReads(() => socketHandlers.get('openai_settings_updated')({ configured: true, enabled: true }));
+  assert.equal(reads.length, 1);
+  assert.equal(toggle.disabled, false);
+});
+
+test('opening Settings reads Codex\'s state again', async () => {
+  for (const name of Object.getOwnPropertyNames(window).filter((key) => /^HTML\w*Element$/.test(key))) globalThis[name] ??= window[name];
+  const { openSettingsModal, closeSettingsModal } = await import('./settings-modal.js');
+  const reads = await withCodexReads(() => openSettingsModal('providers', 'openai'));
+  closeSettingsModal?.();
+  assert.ok(reads.length >= 1, 'the Codex state is read on open');
+});

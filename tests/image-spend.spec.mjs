@@ -36,7 +36,7 @@ test.afterAll(() => settleFakeWorkers());
 
 // --- Selectors (one place to adjust) ------------------------------------
 const SEL = Object.freeze({
-  // Settings → Providers → OpenAI
+  // Settings → Providers → OpenAI API
   openaiPanel: "#settings-provider-panel-openai",
   openaiKey: "#openai-api-key-input",
   openaiBaseUrl: "#openai-base-url-input",
@@ -193,7 +193,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     await expect(page.locator(SEL.composerModel)).toHaveValue(IMAGE_MODEL);
   }
 
-  /** Settings → Providers → OpenAI, after its state was read. */
+  /** Settings → Providers → OpenAI API, after its state was read. */
   async function openOpenAISettings(page) {
     const loaded = page.waitForResponse((response) => isPath(response, "/api/settings/openai", "GET"));
     await page.evaluate(() => window.openSettingsModal("providers", "openai"));

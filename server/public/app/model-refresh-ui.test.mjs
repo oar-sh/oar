@@ -349,7 +349,7 @@ test('Select Models builds the OpenAI rows and checkboxes with the tested helper
 });
 
 test('Save leaves the OpenAI rows out of Copilot\'s and sends what each tab showed', () => {
-  assert.match(bootstrapSource, /:not\(\[data-claude-api-model\]\):not\(\[data-openai-model\]\)'\)\)/);
+  assert.match(bootstrapSource, /:not\(\[data-claude-api-model\]\):not\(\[data-openai-model\]\)\$\{NEW_PROVIDER_MODEL_TABS\.map\(\(entry\) => `:not\(\[\$\{entry\.attribute\}\]\)`\)\.join\(''\)\}`\)\)/);
   // Read from the rendered rows, never the catalog state.
   assert.match(bootstrapSource, /const inputs = Array\.from\(body\.querySelectorAll\(`\.model-variant-checkbox\[\$\{attribute\}\]`\)\);\n\s*return \{ inputs, \.\.\.modelCheckboxSelection\(inputs, attribute\) \};/);
   assert.match(bootstrapSource, /modelCheckboxSelection\(renderedVariantCheckboxes, 'data-variant-id'\)/);
@@ -403,4 +403,90 @@ test('a models_updated re-renders an open modal only when what it shows changed,
   assert.ok(body.indexOf('applyUnsavedModelTicks(') > render);
   // The signature of each render is what the next update compares with.
   assert.match(bootstrapSource, /selectModelsRenderedSignature = modelSelectionSignature\(modelVariantCatalogState\);\n\s*renderSummaryModalContent\(\{\n\s*title: '🤗 Select Models',\n\s*subtitle: "Choose model variants/);
+});
+
+test('the 0.9.49 providers\' tabs: blocks read defensively, rows of their own, checkboxes with their own attribute', async () => {
+  const { NEW_PROVIDER_MODEL_TABS, normalizeNewProviderModelBlock, buildNewProviderModelRows, modelTabLabel } = await import('./model-refresh-ui.mjs');
+  assert.deepEqual(NEW_PROVIDER_MODEL_TABS.map((entry) => entry.tab), ['gemini-plan', 'gemini', 'openai-api', 'openai-codex', 'codex-plan']);
+  assert.deepEqual(NEW_PROVIDER_MODEL_TABS.map((entry) => modelTabLabel(entry.tab)), ['Gemini (Google AI plan)', 'Gemini API', 'OpenAI API (Claude Code engine)', 'OpenAI API (Codex engine)', 'Codex']);
+  assert.equal(normalizeNewProviderModelBlock(null), null, 'off: no block, the tab is disabled');
+  const block = normalizeNewProviderModelBlock({ availableModels: ['m-a', ' m-b ', ''], enabledModels: ['m-b'], modelNames: { 'm-a': 'Model A', 'm-b': '' } });
+  assert.deepEqual(block, { availableModels: ['m-a', 'm-b'], enabledModels: ['m-b'], modelNames: { 'm-a': 'Model A' }, autoEnableNew: null, unseen: [], fallback: false });
+  // No switch: modelTabAutoEnableNew answers null, so no switch row.
+  assert.equal(modelTabAutoEnableNew({ geminiApiModels: block }, 'gemini'), null);
+  const entry = NEW_PROVIDER_MODEL_TABS.find((candidate) => candidate.tab === 'gemini');
+  const rows = buildNewProviderModelRows(entry, block);
+  assert.deepEqual(rows.map((row) => [row.variantId, row.provider, row.label, row.enabled, row.geminiApiModelId]), [
+    ['m-a--provider-gemini', 'gemini', 'Model A', false, 'm-a'],
+    ['m-b--provider-gemini', 'gemini', 'm-b', true, 'm-b'],
+  ]);
+  assert.equal(modelRowSdkModelId(rows[1]), 'm-b');
+  const html = renderModelVariantCheckboxHtml(rows[1], new Set());
+  assert.match(html, /data-gemini-api-model="m-b"/);
+  assert.match(html, / checked /);
+  // An unseen id would still be tagged "New" in that tab.
+  assert.equal(mergeUnseenByTab(new Map(), { geminiApiModels: { ...block, unseen: ['M-A'] } }).get('gemini').has('m-a'), true);
+  // An open modal re-renders when such a block changes.
+  assert.notEqual(modelSelectionSignature({ openaiCodexModels: block }), modelSelectionSignature({ openaiCodexModels: { ...block, enabledModels: [] } }));
+});
+
+test('Select Models wires the four tabs: rows, tab buttons, Save through each provider\'s own route', () => {
+  assert.match(bootstrapSource, /for \(const entry of NEW_PROVIDER_MODEL_TABS\) \{\n\s*const block = modelVariantCatalogState\[entry\.block\];\n\s*if \(block\?\.availableModels\?\.length\) grouped\.set\(entry\.tab, buildNewProviderModelRows\(entry, block\)\);/);
+  assert.match(bootstrapSource, /if \(NEW_PROVIDER_TAB_IDS\.includes\(activeTab\) \|\| NEW_PROVIDER_TAB_IDS\.includes\(entryProvider\)\) return entryProvider === activeTab;/);
+  assert.match(bootstrapSource, /\.\.\.Object\.fromEntries\(NEW_PROVIDER_MODEL_TABS\.map\(\(entry\) => \[entry\.tab, providerOrder\.some/);
+  assert.match(bootstrapSource, /\$\{renderModelProviderTabsHtml\(tabHas, modelVariantCatalogProviderTab\)\}/);
+  assert.match(bootstrapSource, /'gemini-plan': \(ids\) => updateGeminiPlanSettings\(\{ enabledModels: ids \}\),/);
+  assert.match(bootstrapSource, /gemini: \(ids\) => updateGeminiApiSettings\(\{ enabledModels: ids \}\),/);
+  assert.match(bootstrapSource, /'openai-api': \(ids\) => updateOpenAIApiSettings\(\{ enabledModels: ids \}\),/);
+  assert.match(bootstrapSource, /'openai-codex': \(ids\) => updateOpenAICodexEnabledModels\(ids\),/);
+  assert.match(bootstrapSource, /'codex-plan': \(ids\) => updateCodexPlanSettings\(\{ enabledModels: ids \}\),/);
+});
+
+test('Select Models\' provider tabs go A to Z by caption; a tab without models is greyed out', async () => {
+  const { modelProviderTabs, renderModelProviderTabsHtml } = await import('./model-refresh-ui.mjs');
+  const { sortTabsByLabel } = await import('./tab-strip-fade.mjs');
+  const tabs = modelProviderTabs();
+  assert.deepEqual(tabs, sortTabsByLabel(tabs));
+  assert.deepEqual(tabs.map((entry) => entry.label), [
+    'Claude API', 'Claude SDK', 'Codex', 'Copilot', 'Cursor SDK', 'DeepSeek', 'Gemini (Google AI plan)', 'Gemini API', 'Grok',
+    'OpenAI', 'OpenAI API (Claude Code engine)', 'OpenAI API (Codex engine)',
+  ]);
+  const html = renderModelProviderTabsHtml({ grok: true, 'openai-codex': true }, 'grok');
+  const buttons = [...html.matchAll(/<button [^>]*data-model-provider-tab="([^"]+)"([^>]*)>([^<]*)</g)];
+  assert.deepEqual(buttons.map((match) => match[1]), tabs.map((entry) => entry.tab));
+  assert.deepEqual(buttons.filter((match) => !/disabled/.test(match[2])).map((match) => match[1]), ['grok', 'openai-codex']);
+  assert.match(html, /class="summary-btn model-provider-tab active" data-model-provider-tab="grok" >Grok</);
+  // With Copilot's tab empty, the open tab falls back to the first one with models in that order.
+  assert.match(bootstrapSource, /if \(modelVariantCatalogProviderTab === 'copilot' && !hasCopilotTab\) modelVariantCatalogProviderTab = modelProviderTabs\(\)\.find\(\(\{ tab \}\) => tabHas\[tab\]\)\?\.tab \|\| 'copilot';/);
+});
+
+test('buildSelectionModelRows: one row per offered model, on when turned on, its id in the named field', async () => {
+  const { buildSelectionModelRows } = await import('./model-refresh-ui.mjs');
+  const rows = buildSelectionModelRows('cursor', 'cursorModelId', { availableModels: ['a-1', 'b-2'], enabledModels: ['b-2'] }, (id) => id.toUpperCase());
+  assert.deepEqual(rows, [
+    { variantId: 'a-1--provider-cursor', baseModelId: 'a-1', provider: 'cursor', label: 'A-1', releaseStatus: null, reasoningEffort: null, selectable: true, enabled: false, cursorModelId: 'a-1', sortOrder: 0 },
+    { variantId: 'b-2--provider-cursor', baseModelId: 'b-2', provider: 'cursor', label: 'B-2', releaseStatus: null, reasoningEffort: null, selectable: true, enabled: true, cursorModelId: 'b-2', sortOrder: 1 },
+  ]);
+  assert.deepEqual(buildSelectionModelRows('grok', 'grokModelId', null), []);
+  assert.match(bootstrapSource, /grouped\.set\('claude-api', buildSelectionModelRows\('claude-api', 'claudeApiModelId', claudeApiCatalog, \(id\) => claudeApiLabels\.get\(id\) \|\| id\)\);/);
+});
+
+test('modelDiscoveryFailureNotices: one notice per failed refresh, the 0.9.49 providers included; skipped and ok ones none', async () => {
+  const { modelDiscoveryFailureNotices } = await import('./model-refresh-ui.mjs');
+  assert.deepEqual(modelDiscoveryFailureNotices({
+    openAIModelDiscovery: { ok: false, error: 'HTTP 500' },
+    claudeModelDiscovery: { ok: false, skipped: true },
+    cursorModelDiscovery: { ok: true },
+    geminiPlanModelDiscovery: { ok: false, error: 'agy did not start' },
+    geminiApiModelDiscovery: { ok: false, error: null },
+    openaiApiModelDiscovery: { ok: false, error: 'HTTP 401' },
+  }), [
+    'GitHub models refreshed, but OpenAI model discovery failed. Cached OpenAI models were kept: HTTP 500',
+    'Gemini (Google AI plan) model discovery failed. Cached Gemini (Google AI plan) models were kept: agy did not start',
+    'Gemini API model discovery failed. Cached Gemini API models were kept: unknown error',
+    'OpenAI API model discovery failed. Cached OpenAI API models were kept: HTTP 401',
+  ]);
+  assert.deepEqual(modelDiscoveryFailureNotices(null), []);
+  assert.deepEqual(modelDiscoveryFailureNotices({ claudeApiModelDiscovery: { ok: false, error: 'x' } }), ['Claude API model discovery failed. Cached Claude API models were kept: x']);
+  assert.match(bootstrapSource, /for \(const notice of modelDiscoveryFailureNotices\(payload\)\) showTransientRelayNotice\(notice, 8000\);/);
 });

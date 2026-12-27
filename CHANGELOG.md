@@ -3,6 +3,333 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
+## [0.9.49] — 2026-12-27
+
+Highlights: four new providers. **Codex** runs OpenAI's Codex on your own
+ChatGPT plan, with no API key, and a usage card shows the plan's limits.
+**OpenAI API** chats now run on OpenAI's
+own Codex engine, which OAR installs and checks, and which never sees your
+key. **Gemini (Google AI plan)** runs Google's `agy` CLI on your own
+Plus, Pro or Ultra plan, with a usage card, a quota check on a click and a
+pause when the plan's limit is hit. **Gemini API** runs Claude Code on
+Google's Gemini models with an AI Studio key. Pipelines can name a
+**maintainer**, a session that looks after a run when a step is held or
+stalls, and that answers the new `maintainer_gate`. A slice's commit-check
+warning can be dismissed with a note. A git checkout now installs with pnpm;
+installs from npm do not change. One database migration: going back to
+0.9.48 means restoring the backup made before the update. Read the Known
+issues before you use plan mode in Codex or OpenAI API chats.
+
+### Added
+
+- **Codex (ChatGPT plan):** **Codex** in New Chat runs OpenAI's Codex on the
+  relay host on your own ChatGPT plan: no API key, and its usage counts
+  against the plan's 5-hour and weekly limits. Sign in under Settings →
+  Providers → Codex with **Sign in with ChatGPT**: a code and a link to open
+  on any device, a phone included. The sign-in stays in one private folder
+  of the relay, and signing out deletes it. **Codex chats in New Chat** there
+  switches the chats on and off, and **🤗 Select Models → Codex** picks the
+  models of your account. It runs the same Codex build as OpenAI API chats
+  (Linux x64 and Windows x64, checked before every start), with the same
+  chat features and plan mode; Settings → Tools has a **Codex** column for
+  shell commands and file edits. See the Known issues for plan mode.
+- **OpenAI API (Codex engine):** **OpenAI API** in New Chat starts a chat on
+  Codex 0.174.0 (`codex app-server`) with the OpenAI key saved in Settings →
+  Providers → OpenAI API (switch **OpenAI API chats in New Chat** on there).
+  Turning that switch on installs Codex (Linux x64 and Windows x64; other platforms say why not);
+  saving the key alone downloads nothing,
+  and OAR checks its sha256 and version before every start. Codex never gets
+  the key: its calls to OpenAI go through OAR, which adds the key and books
+  each call's estimated cost for the chat. Steering, **Stop**, `/compact`,
+  model and effort, image attachments, the four relay modes, `relay_tool`
+  and `preview` work as in other chats; commands Codex leaves running and
+  sub-agents it starts are rows in the background task panel, and their late
+  results come back to the chat. Plan mode lets Codex run only reading
+  commands from a fixed list and declines every file change; ask, agent and
+  autopilot run without per-call questions, as a Claude chat in agent mode
+  does. Settings → Tools has a **OpenAI API · Codex engine** column for shell commands
+  and file edits. See the Known issues for plan mode and cost.
+- **OpenAI API (Claude Code engine):** Claude Code on OpenAI's models with
+  the same key, through a bridge in the chat's worker, in a folded **Claude
+  Code engine (beta)** group of the OpenAI API tab. New chats of it are
+  offered only with **Also offer the Claude Code engine in New Chat (beta)**
+  (`openai_bridge_chats`, off by default).
+- **Gemini (Google AI plan):** a new provider that runs Google's `agy` CLI
+  over ACP on the relay host, on your own Plus, Pro or Ultra plan (Settings →
+  Providers → Gemini → Google AI plan (agy)). You install agy yourself with
+  Google's installer; OAR does not ship or download it, and runs only builds
+  on its list, checked by exact version and checksum before every start
+  (this release: agy 1.6.4 on Linux x64 and Windows x64). Sign in from the
+  panel, a phone included: open Google's link, paste the code back. agy keeps
+  its sign-in in a private folder of the relay or the system keyring, and OAR
+  never reads it. Chats run with agy's telemetry off, and models Google
+  allows only with telemetry on are left out. Chats get streaming, mid-turn
+  steering, **Stop**, resume after restarts, the four relay modes,
+  `/compact`, `relay_tool` and `preview`; attachments go as file paths for
+  now. A **Gemini plan** tab in Check Usage shows the tokens for today, this
+  month and all time, with charts by day, and the context fill; **Check quota
+  now** reads the plan's quota once per click. A turn that hits what looks
+  like the plan limit pauses the chat until you press **Resume now**.
+- **Gemini API:** Claude Code on Google's Gemini models with a Gemini API key
+  from Google AI Studio (Settings → Providers → Gemini → API key, switch it
+  on there), through a bridge in the chat's worker. The key stays in the
+  relay and the worker; Claude Code and its shells never see it, and only a
+  key of AI Studio's shape is saved or sent. Chats get Claude Code's tools,
+  modes, question cards, steering and background tasks, Gemini's reasoning
+  carried across turns, web search as Google Search, cost levers (sub-agents
+  on Gemini 3.5 Flash-Lite, compaction at 250,000 tokens by default), and
+  each turn's estimated cost on a Gemini card in Check Usage. Google's Gen AI
+  SDK is downloaded when you switch the provider on.
+- **🤗 Select Models** has tabs for Codex, Gemini (Google AI plan), Gemini
+  API, OpenAI API (Claude Code engine) and OpenAI API (Codex engine): each chooses which
+  of its models New Chat offers, and the composer too except for the Google
+  AI plan; every model is on until you save a choice.
+- Check Usage has a **Codex** card for Codex on your ChatGPT plan: the
+  5-hour and weekly limits as used and left, when each resets, your plan,
+  credits when the plan has a balance, and **Check now**. Opening the tab
+  reads the limits when the last reading is more than 5 minutes old; Codex
+  chats update them as they run. Signing out hides the card, and another
+  account's figures are dropped.
+- **Pipeline maintainer:** a pipeline can name a `maintainer:`, a session
+  that looks after it when a step is held (a failure or a route loop) or
+  stalls, and that may edit and run this pipeline only. It is temporary (a
+  new session per case), spawned (one the pipeline keeps) or permanent (one
+  of your sessions), with `stalled_minutes`, `give_up_minutes` and
+  `max_cases_per_run`. Each problem opens a case for the maintainer and holds
+  back your card; when the maintainer gives up or runs out of time, the card
+  comes to you with its note. Your own save allows a maintainer at once; an
+  agent's choice of one waits for your **Allow** in the Inbox. A stalled step
+  gets a card with **Keep waiting**, **Cancel step** and **Stop run**. The
+  run view lists the cases, and `read_run` and `read_pipeline` show them.
+- Pipelines: a `maintainer_gate` segment, a gate the pipeline's maintainer
+  answers instead of you, with the same options, routes and outputs as an
+  `owner_gate`. You can still answer it yourself from the run view.
+- Pipelines: `finally: <segment>` in the header names a cleanup segment
+  that still runs, once, when a run is cancelled or stopped, with the outputs
+  there are so far; a missing required input skips it, and its failure does
+  not hold the run. The run still ends cancelled or stopped, with the
+  cleanup's outcome in its error. A run that ends on its own runs it where
+  the graph puts it, as before.
+- Projects: the owner can dismiss a commit-check warning on a slice, or mark
+  it confirmed, with a note (**Dismiss…** beside the warning). The warning
+  leaves the page, the Inbox and the warning events for that commit; a new
+  commit or another kind of warning brings it back, and **Undo** takes the
+  dismissal back. `read_project` shows the slice's `dismissedWarnings`.
+- **Developers:** `pnpm run smoke:relay` boots a throwaway relay from the
+  checkout and checks each provider end to end through its HTTP API;
+  `DEVELOPING.md` says how.
+- **Thoughts in OpenAI API, Gemini API and Gemini plan chats:** the model's
+  reasoning shows as thoughts, and the context settings modal can hide them
+  (**Thinking text**). OpenAI sends reasoning summaries to verified
+  organizations only: when it refuses them for a key, OAR sends the call
+  again without one, says so once in the chat, and asks that key for no
+  summaries from then on.
+
+### Changed
+
+- **Developers:** a git checkout now installs with pnpm 11.29.1 (`pnpm
+  install --frozen-lockfile`, from `pnpm-lock.yaml`), and its scripts run as
+  `pnpm test`, `pnpm start` and so on; `package-lock.json` is gone and
+  refused. npm stays for the agent SDK pins and for packing the release.
+  Installs from npm do not change (see Upgrade notes).
+- On Windows, agent SDK installs, `oar update` and `oar uninstall` use the
+  npm that comes with the Node running OAR, started directly, instead of
+  whichever `npm.cmd` comes first on PATH, so they work whatever folder OAR
+  runs from. An npm you upgraded globally is no longer used for them; a Node
+  without its bundled npm falls back to `npm.cmd` by full path.
+- OpenAI's model list (the key test and Select Models) no longer follows an
+  HTTP redirect from the base URL, so the key is never sent to another
+  address: if your base URL redirects, set the address it redirects to.
+- The npm package's CHANGELOG.md holds the newest ten releases and a link to
+  the full history on GitHub; the repository keeps the full file. The
+  package is about 380 KB smaller.
+- `docs/security.md` is rewritten. It starts with how to report a
+  vulnerability (privately, through GitHub's private vulnerability
+  reporting; only the latest release gets fixes), then covers sign-in and
+  tokens, files, credentials, agents and their rights, remote relays, each
+  provider's keys and boundaries (the new ones included), pipelines,
+  install and supply chain, logs and telemetry.
+- **Settings → Providers → OpenAI is now OpenAI API,** in this order: the
+  key with **Test key** and **Refresh models**; **OpenAI image and text
+  models in New Chat** (the Copilot-key models and OpenAI Image); the Codex
+  agent with its own switch, **OpenAI API chats in New Chat (Codex engine)**;
+  the monthly spend cap with its own **Save cap**; and the folded **Claude
+  Code engine (beta)** group. Every switch says on the line under it what it
+  costs. OpenAI API chats now have a switch of their own: until you use it,
+  it follows the Claude Code engine's switch, so nothing that ran before
+  stops.
+- The provider tabs in Check Usage, Settings → Providers, Select Models and
+  New Chat are now in A to Z order by name. Copilot's tab is still the one Settings
+  opens on while Copilot is on.
+- The pipeline canvas looks new: each segment type has its own icon and
+  colour (light and dark), zoom goes out to 10 % so **Fit** shows a large
+  pipeline whole, and zoomed out the lines get thinner and the titles
+  larger. A run shows the path it took bright and the rest pale, with a
+  mark on each succeeded, failed and held step.
+- A card shows on the pipeline canvas when you rest the mouse on a segment
+  (or focus it, or tap it on a touch screen): its name, type, what it runs
+  on, its inputs with where they are wired from, its outputs and problems,
+  and in a run its step's state, attempt and times.
+- The pipeline canvas opens in a window of its own (the ⧉ button by the
+  zoom buttons) for a second screen. Edits there go to the editor's tab,
+  which checks and saves them, and the editor's changes show there; with
+  the editor's tab closed it shows the saved revision, read-only. A run's
+  canvas opens the same way. On a phone the ⛶ button shows the canvas
+  over the whole screen.
+- A run in the Runs tab has buttons to pause, resume, stop or cancel it and
+  to retry the failed step it holds for; stop and cancel ask first.
+- **Developers:** the npm pack guard's ceilings are the 0.9.49 package's
+  size plus a few: 1175 entries (1053 in 0.9.48) and 18,343,177 bytes
+  unpacked (17 MiB in 0.9.48).
+
+### Fixed
+
+- Check Usage's **OpenAI API** card left out OpenAI API chats: it counted only
+  Claude Code engine chats. It now counts both on the one key, today and
+  this month, with each engine's share and its Tokens sections
+  (**OpenAI API · Codex engine**, **OpenAI API · Claude Code engine (beta)**). It shows as
+  soon as the key is set ($0.00, and the cap if one is set, until the first
+  turn), from any chat, not only from an OpenAI API chat, and says it is
+  switched off only when neither engine's switch is on.
+- OpenAI API chats booked only a few of their model calls: OAR counted a call
+  when OpenAI's answer stream ended, but Codex hangs up as soon as it has
+  read the answer, so most calls were never counted. Their tokens and cost
+  were far too low in the chat, in Check Usage and in the month's total.
+  Every call is now counted as its answer arrives, and a booking the relay
+  did not take is sent again.
+- OpenAI API chats and Claude Code engine chats had no spend cap. Settings →
+  OpenAI API now has a **monthly spend cap** in US dollars for both together:
+  once this month's booked cost reaches it, OAR refuses their calls to
+  OpenAI, with an error that says so, until the 1st of the next month.
+  Empty means no cap. If OAR cannot read the month's cost, it refuses the
+  call too. Check Usage's **OpenAI API** card shows the cap.
+- Claude Cloud chats could fail to start on installed relays since 0.9.32:
+  their worker stopped at once because it loaded the Claude Agent SDK, which
+  Claude Cloud does not use.
+- Pipelines: the check now reports a `{{ inputs.<port> }}` placeholder that
+  the segment's `inputs:` do not map (`placeholder_unmapped`), in the prompt,
+  the placeholder fields and the executor's cwd of every segment type. Before,
+  such a pipeline showed no problems and its step failed at run time. A
+  placeholder that cannot be filled at run time now holds the run at once,
+  without a retry, a send-back or a skip (`failure: { skip: true }`), so it
+  no longer spends the step's retries and send-backs on work that cannot fix
+  it.
+- A pipeline's check step could not book a slice as verified, and its
+  maintainer could not book it as merged: the project refused with *the
+  line is unknown*, because the session a step runs in was made by the
+  pipeline engine, not by a conversation. On this relay a step session's
+  line now goes on at the session that started its run, or ends at the
+  engine when no session did (a schedule, a hook, an event, a start by
+  hand), so a check step can verify what another step implemented. The
+  implement step, the sessions it started, and the steps of a run that the
+  implementing session started are still refused, and no conversation can
+  take the engine's id. A kept (`spawned`) step session counts only the
+  starters of the runs it serves now, so it no longer fails as *the line is
+  unknown* once it has served runs of eight or more starters; it still
+  cannot verify a slice it implemented itself. A step that failed with a
+  note but without findings (such as a refused booking) now hands that note
+  to the next attempt as feedback, where it used to arrive as none.
+- Pipelines: a gate's card and a maintainer gate's case now show the gate's
+  whole section with its placeholders filled, not only its first line. A
+  section too long for the card is cut with a line that says so.
+- Pipelines: `read_run` with `view: compact` now shows each step's error
+  code and its message, clipped at 300 characters, and the route a step
+  took, so a failed step's reason no longer needs the full view.
+- Pipelines: a run that waits only on a gate (an `owner_gate` card, a
+  `maintainer_gate` case, or a `wait_control` step waiting on its switch) no
+  longer takes one of the pipeline's `parallel` slots, so runs waiting for a
+  decision do not block the queue. The next queued run starts as soon as a
+  run reaches such a gate; an answered gate or a flipped switch goes on at
+  once and counts again.
+
+### Upgrade notes
+
+- **Pipelines:** an active pipeline whose `{{ inputs.<port> }}` placeholder
+  its segment does not map now shows a `placeholder_unmapped` problem and
+  starts no new runs until the port is mapped under that segment's `inputs:`
+  (for a pipeline input `base`: `base: inputs.base`).
+
+- **One database migration, 0081;** the schema version is 81. It adds the
+  pipeline maintainer's cases table and a column for its Allow, and changes
+  no data. With backups on, the relay first writes a copy of the database
+  named for 0.9.48 (`oar-0.9.48-<date and time>-pre-update.db`); it is what
+  going back to 0.9.48 takes (see Downgrade notes). If backups are off, run
+  `oar backup` before the update.
+- **Nothing new is on by default:** Codex, OpenAI API, Gemini (Google AI
+  plan) and Gemini API stay off until you switch them on with their key or
+  sign-in, and new Claude Code engine chats need `openai_bridge_chats`.
+  The Codex engine, the OpenAI SDK and Google's Gen AI SDK are downloaded into the
+  agent SDK folder only when a switch that needs them goes on; a saved key
+  alone downloads nothing.
+- **Installs from npm see no change:** the installers, `npm install -g
+  @oar-sh/oar`, **Update** and `oar update` use npm as before, and the
+  package still ships an `npm-shrinkwrap.json`. 0.9.48's **Update** button
+  and `oar update` install 0.9.49.
+- **From a git checkout:** after `git pull`, delete the npm-made
+  `node_modules` once and run `pnpm install --frozen-lockfile`;
+  `DEVELOPING.md` says how to get pnpm 11.29.1.
+- **Coming from 0.9.47 or older,** the 0.9.48 upgrade notes apply as well.
+
+### Downgrade notes
+
+Going back to 0.9.48 is possible: `oar update --to 0.9.48` or `npm install
+-g @oar-sh/oar@0.9.48` (in a git checkout: `git checkout v0.9.48`, `npm ci`,
+then a relay restart). 0.9.48 reads the schema stamp: on the database 0.9.49
+has run on (schema 81) it does not start, stops with exit code 78 and
+`DB_SCHEMA_NEWER`, and changes nothing. So restore the backup the relay
+wrote before 0.9.49 first ran, `oar-0.9.48-<date and time>-pre-update.db`
+(from a git checkout the name ends in `-pre-update-<7 hex>.db`), as
+[Restore a database backup](docs/troubleshooting.md#restore-a-database-backup)
+says, then start 0.9.48. Everything since that backup is not in it. What
+else changes:
+
+- **No Codex, OpenAI API, Gemini (Google AI plan) or Gemini API:** 0.9.48 does
+  not know these providers, and their chats do not go on there.
+- **No pipeline maintainer and no `maintainer_gate`:** held and stalled
+  steps come to you as cards.
+- **No dismissed commit-check warnings.**
+- **Going back to 0.9.47 or older,** the 0.9.48 downgrade notes apply as
+  well.
+
+### Known issues
+
+- **Plan mode in Codex and OpenAI API chats is enforced by OAR's command
+  allow-list, not by the OS sandbox,** until 0.9.50: a command OAR accepts may run outside Codex's
+  sandbox. **On Windows, and on Linux hosts without a working OS sandbox (no
+  user namespaces), plan mode declines every shell command.**
+- **In that plan mode, a repository's own git config can run programs**
+  (fixed in 0.9.50): a git read OAR allows (`git log`, `diff`, `show`,
+  `grep`, `blame` and so on) follows the repository's config, where entries
+  such as `core.fsmonitor`, a clean or process filter, a diff driver's
+  `textconv` or `diff.external` name programs to run. Use plan mode on
+  repositories you trust, or check their `.git/config` first.
+- The OpenAI spend cap counts the cost OAR books, an estimate from the usage
+  OpenAI reports; calls already running when the cap is reached finish, so
+  the month can end a little over it. Models OAR has no price for count
+  nothing toward it.
+- New **Claude Code engine** chats need the `openai_bridge_chats`
+  feature, off by default.
+- Gemini (Google AI plan): **Check quota now** runs `agy usage`, which sends
+  Google telemetry; agy has no switch to turn that off, so OAR runs it only
+  on your click. agy is installed by you; OAR checks its version and hash
+  before every start.
+- Gemini (Google AI plan): attachments reach agy as file paths, not images;
+  there are no question cards; commands agy runs in the background are not
+  in OAR's task panel.
+- Tool selection: Grok's own built-in tools and Cursor's skills cannot be
+  switched; a Cursor sub-agent keeps its own tools unless sub-agents are
+  off too.
+- Grok's own sub-agents have no Stop in the background-tasks panel: Grok
+  offers no way to stop a single sub-agent.
+- Safe folders apply to sessions that run Claude Code only (Claude, Claude
+  API, DeepSeek, Gemini API and the OpenAI API Claude Code engine); Copilot,
+  Codex, Cursor, Grok, OpenAI API (Codex engine) and Gemini (Google AI plan) sessions
+  raise no Safety
+  check card.
+- On a phone, the ⋮ menu buttons and a milestone's funnel and fold-all
+  button on a project's page are smaller (38 px wide, 24 px high) than the
+  page's other 44 px touch targets.
+
 ## [0.9.48] — 2026-12-25
 
 Highlights: sessions that never rest move to new code too. After an

@@ -17,6 +17,7 @@
 import { isValidBranchName, normalizeGitHubRepoUrl } from './claude-cloud/repo-url.mjs';
 import { AUTO_COMPACT_WINDOW_STOPS } from './auto-compact-window.mjs';
 import { THINKING_DISPLAY_MODES } from './claude-thinking.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES } from './model-bridge-providers.mjs';
 import { SESSION_TOOL_KEYS, SESSION_TOOLS_DEFAULT, readAgentToolsArgument } from './session-tools.mjs';
 import {
   RELAY_EVENT_LIMITS,
@@ -253,6 +254,7 @@ export const REMOTE_OWNER_WRITE_OPS = Object.freeze({
   'group.detach': 'prompt',
   'verification.answer': 'prompt',
   'rule_proposal.answer': 'prompt',
+  'slice.warning_dismiss': 'prompt',
 });
 // An owner write's id on the home: `<viewer's relay id>:owner:<sent>`. The
 // agents' paths refuse a sent write id that starts with this mark.
@@ -437,7 +439,8 @@ export const REMOTE_RELAY_PROMPT_ACTIONS = Object.freeze(['send', 'create_sessio
 export const REMOTE_RELAY_APPROVAL_MODES = Object.freeze(['ask', 'plan']);
 
 export const REMOTE_RELAY_SESSION_SCOPES = Object.freeze(['active', 'recent', 'all']);
-export const REMOTE_RELAY_PROVIDERS = Object.freeze(['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api']);
+// The bridge kinds (openai-api, gemini) come from their registry.
+export const REMOTE_RELAY_PROVIDERS = Object.freeze(['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api', ...MODEL_BRIDGE_PROVIDER_TYPES, 'gemini-plan', 'openai-codex', 'codex-plan']);
 export const REMOTE_RELAY_MODES = Object.freeze(['plan', 'ask', 'agent', 'autopilot']);
 // What `send` may name as `provider`: a Claude session's billing, the
 // subscription or the API key. Naming the other one switches the session.
@@ -620,6 +623,10 @@ export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
   'GET /api/settings/cursor',
   'GET /api/settings/deepseek',
   'GET /api/settings/claude-api',
+  ...MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => `GET /api/settings/${kind}`),
+  'GET /api/settings/gemini-plan',
+  'GET /api/settings/openai-codex',
+  'GET /api/settings/codex-plan',
   'GET /api/settings/claude-cloud',
   'GET /api/conversation-groups',
   'GET /api/conversations',
@@ -978,8 +985,12 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'need your session\'s grant for that pipeline: the user\'s Allow on a card (once, or for this session); a run grant covers run_pipeline and control_run, an edit grant every write, and a save of a pipeline that calls others needs a run grant for each of them (on a paired relay a save that adds a call is refused); the session that created it has edit for as long as it runs; with agentsMayRun true (the owner\'s switch, list_pipelines and read_pipeline show it) run_pipeline and control_run need none. '
   + 'run_pipeline {pipeline, inputs?, dedupe_key?, wait_seconds?} starts a run of an active pipeline and answers its id (with run.autostart false it waits queued for the user\'s start); with wait_seconds it also answers status: ok, failed, cancelled or skipped with the run\'s outputs when it ends in time, held with its cards [{id, text}] or paused as soon as it holds, else queued or running; read_run {run, view?} reads a run, its steps and their '
   + 'outputs (a script step also logTail, the last lines of its log here, or logWhere, the relay that runs it) and its call tree (parent, root, children), read_run {pipeline, before?, limit?} lists its runs; control_run {run, control, step?, segment?, item?} pauses, resumes, cancels, stops, retries a failed step, '
-  + 'sends the work back to a segment, cancels a step, retries or drops a fanout item; control_run {pipeline, controls: {<key>: on|off}} sets the pipeline\'s switches (the controls its file declares; read_pipeline shows them with their values), which its runs read when a step starts and its wait_control segments wait on. step_result {run, step, outputs, status?, note?} hands in the result of a step your session was given '
-  + '(only that session can). '
+  + 'sends the work back to a segment, cancels a step, retries or drops a fanout item; '
+  + 'a pipeline\'s maintainer (its maintainer: key, once the owner allowed it) gets each case as a prompt, sees its cases in read_run {run} (cases) and works on its own pipeline only: '
+  + 'control_run {run, control: close_case, step, outcome: fixed | give_up, note, recommendation?} closes a case (give_up hands the hold\'s card to the owner with note and recommendation), '
+  + 'nudge {run, step, text} writes to a running step\'s session, keep_waiting {run, step} ends a stall case and starts the quiet period again, and a maintainer_gate case is answered with step_result {outputs: {choice, note}}; '
+  + 'gates of the owner, stop, cancel, pause, resume, drop_item and the switches stay the owner\'s; control_run {pipeline, controls: {<key>: on|off}} sets the pipeline\'s switches (the controls its file declares; read_pipeline shows them with their values), which its runs read when a step starts and its wait_control segments wait on. step_result {run, step, outputs, status?, note?} hands in the result of a step your session was given '
+  + '(only that session can; at a maintainer_gate, the session its case went to). '
   + 'Browser: browser {relay, op, tab?, args?, timeout_ms?, browser_link?} works in the user\'s own Chrome, which the OAR browser '
   + 'extension links to a relay: "this", or a paired relay (unlocked here, permission full) whose owner lets this relay use its linked '
   + 'browsers. The user shares single tabs there, each in mode look (dom, styles, layout, scroll, screenshot, '
@@ -995,7 +1006,9 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'the relay of your session\'s own project, else "this"; a paired relay needs a mention, except for your session\'s own project there): '
   + `list_projects lists them with their progress and warnings (a count; drafts and archived ones left out; relay "${REMOTE_RELAY_PROJECT_ALL}": this relay and the paired relays open here). read_project {project, milestone?, view?, states?, slice?} reads one: `
   + 'its milestones and their slices in order, links, recent history, pending verifications and warnings (the project\'s, each with '
-  + 'kind, sliceKey, since and text; a slice that has any lists its own): stale_in_progress, stale_implemented, commit_check, '
+  + 'kind, sliceKey, since and text; a commit_check, commit_pending or commit_drift the owner dismissed on the slice\'s commit is left out, '
+  + 'and that slice lists it in dismissedWarnings (kind, commit, mode dismissed or confirmed, note, at, by; only the owner dismisses, '
+  + 'a new commit raises it again); a slice that has any lists its own): stale_in_progress, stale_implemented, commit_check, '
   + 'commit_pending (a verified slice whose commit check is still pending 2 hours after the verify; verified again with its commit, from a fetched checkout, checks it now), '
   + 'commit_drift (a verified commit no longer on the target branch; it stays verified), unverified_dependency, working_while_paused, '
   + 'reopened (the owner reopened the verified slice and it is not verified or dropped since; the sessions that implemented and verified it get a project_reopened relay event), '
@@ -1079,7 +1092,8 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     text: {
       type: 'string',
       description: 'send / create_session: the prompt for the other agent. schedule: the prompt to queue at the time. propose_rule: the one standing rule to propose. '
-        + 'update_pipeline: the whole pipeline file as read_pipeline shows it (it replaces the text; with create, the new pipeline\'s file); with script, the whole code of that script.',
+        + 'update_pipeline: the whole pipeline file as read_pipeline shows it (it replaces the text; with create, the new pipeline\'s file); with script, the whole code of that script. '
+        + 'control_run nudge: the message for the running step\'s session (clipped at 2000 characters).',
     },
     message_id: { type: 'string', description: 'wait: the message_id that send or create_session returned.' },
     wait_seconds: {
@@ -1225,7 +1239,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     thinking_display: {
       type: 'string',
       enum: [...THINKING_DISPLAY_MODES],
-      description: 'update_session: whether a Claude session\'s thinking text shows in its transcript (summarized) or not (omitted).',
+      description: 'update_session: whether the thinking text of a Claude, OpenAI API, Gemini API or Gemini plan session shows in its transcript (summarized) or not (omitted).',
     },
     images: {
       type: 'array',
@@ -1397,7 +1411,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       enum: [...REMOTE_RELAY_PROJECT_VIEWS],
       description: 'read_project: full (default) or compact: per milestone its key, title, state and slice counts, per slice its key, '
         + 'title, state, claimer and warning kinds; no notes, links, history or usage. For a project too big to read in full. '
-        + 'read_pipeline: compact leaves out the text and the property table. read_run with run: compact lists the steps without their outputs and log tails.',
+        + 'read_pipeline: compact leaves out the text and the property table. read_run with run: compact lists the steps without their outputs and log tails, a failed step with its error code and a clipped message, a routed one with its route.',
     },
     states: {
       type: 'array',
@@ -1532,7 +1546,8 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     note: {
       type: 'string',
       description: 'update_slice with state: the reason for the move (needed to give a slice back, drop it, or take implemented back to in_progress). '
-        + 'update_pipeline: what the change is for, kept with the revision. step_result: a short note for the run, e.g. why the step failed.',
+        + 'update_pipeline: what the change is for, kept with the revision. step_result: a short note for the run, e.g. why the step failed. '
+        + 'control_run close_case: what you did (fixed), or why you give up and what the owner should know (give_up).',
     },
     notes: { type: 'string', description: 'update_slice: the slice\'s notes (markdown), replacing what it has (needs the agent right to plan slices).' },
     append_note: {
@@ -1663,7 +1678,7 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   update_pipeline: Object.freeze(['pipeline', 'script', 'create', 'text', 'name', 'state', 'delete', 'revert', 'note', 'version']),
   run_pipeline: Object.freeze(['pipeline', 'inputs', 'dedupe_key', 'wait_seconds']),
   read_run: Object.freeze(['run', 'pipeline', 'view', 'before', 'limit']),
-  control_run: Object.freeze(['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls']),
+  control_run: Object.freeze(['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls', 'outcome', 'note', 'recommendation', 'text']),
   step_result: Object.freeze(['run', 'step', 'outputs', 'status', 'note']),
 });
 

@@ -7,6 +7,7 @@ import { isRelayAutomatedMessageKind } from '../../shared/relay-events.mjs';
 import { isImportSessionProjectRef } from '../../shared/import-session-guard.mjs';
 import { isRelayShutdownQueued, relayShutdownGateReply } from '../services/relay-shutdown-gate.mjs';
 import { buildClaudeCloudDelivery, isClaudeCloudProviderType } from '../services/claude-cloud-session-service.mjs';
+import { openAICodexNativeSessionIdOf } from './openai-codex-worker-routes.mjs';
 import { normalizeClaudeBilling } from '../services/claude-billing-switch-service.mjs';
 import {
   copilotClaimRefusal,
@@ -530,7 +531,11 @@ export function buildDequeuedRelayMessage({
     claudeNativeSessionId: String(runtimeSession?.claude_native_session_id || '').trim() || null,
     cursorAgentId: String(runtimeSession?.cursor_agent_id || '').trim() || null,
     cursorSubagentModels,
-    grokNativeSessionId: String(runtimeSession?.grok_native_session_id || '').trim() || null,
+    // grok_native_session_id holds the session id of both ACP providers and of
+    // Codex; the row's provider says whose it is, so each worker gets its own only.
+    grokNativeSessionId: providerType === 'gemini-plan' || providerType === 'openai-codex' || providerType === 'codex-plan' ? null : String(runtimeSession?.grok_native_session_id || '').trim() || null,
+    ...(providerType === 'gemini-plan' ? { geminiPlanNativeSessionId: String(runtimeSession?.grok_native_session_id || '').trim() || null } : {}),
+    openaiCodexNativeSessionId: openAICodexNativeSessionIdOf(runtimeSession),
     ...(isClaudeCloudProviderType(providerType) ? { claudeCloud } : {}),
     reasoningEffort: String(msg.reasoning_effort || '').trim() || null,
     contextTier: String(msg.context_tier || '').trim() || 'default',

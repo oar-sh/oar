@@ -184,9 +184,35 @@ export class AcpClient extends EventEmitter {
    * @param {Array<object>} [opts.mcpServers] ACP McpServer entries every
    *   session/new and session/load carries (see toAcpStdioMcpServer)
    * @param {typeof spawn} [opts.spawnImpl]
+   *
+   * Options for agents other than Grok (all optional; left out, the client
+   * behaves as it always has for Grok):
+   * @param {object} [opts.clientCapabilities] what initialize advertises
+   *   instead of fs read/write + terminal
+   * @param {(env: object) => object} [opts.childEnv] builds the child's
+   *   environment from `env` instead of buildGrokChildEnv (an agent whose
+   *   environment is built from an allow-list passes it through as it is)
+   * @param {(msg: object) => (string|{outcome: string, optionId?: string}|null)} [opts.permissionPolicy]
+   *   answers a session/request_permission that no 'permission' listener
+   *   takes, instead of the one-shot allow: an option id, an outcome object,
+   *   or null for `cancelled`
+   * @param {string} [opts.agentLabel] the agent's name in the stall errors
+   * @param {(sessionId: string) => void} [opts.beforeCancel] runs before
+   *   every session/cancel this client sends, the watchdog's included (an
+   *   agent that must have its open permission requests answered first)
+   * @param {number} [opts.killGraceMs] after dispose's SIGTERM, a SIGKILL
+   *   once this long has passed without an exit (0: none, as for Grok)
    */
   constructor(opts = {}) {
     super();
+    this.beforeCancel = typeof opts.beforeCancel === 'function' ? opts.beforeCancel : null;
+    this.killGraceMs = Number(opts.killGraceMs) > 0 ? Number(opts.killGraceMs) : 0;
+    this.clientCapabilities = opts.clientCapabilities && typeof opts.clientCapabilities === 'object'
+      ? opts.clientCapabilities
+      : null;
+    this.childEnv = typeof opts.childEnv === 'function' ? opts.childEnv : buildGrokChildEnv;
+    this.permissionPolicy = typeof opts.permissionPolicy === 'function' ? opts.permissionPolicy : null;
+    this.agentLabel = String(opts.agentLabel || '').trim() || 'Grok';
     this.mcpServers = Array.isArray(opts.mcpServers) ? opts.mcpServers.map((server) => ({ ...server })) : [];
     this.command = whichCommand(opts.command || 'grok');
     this.args = Array.isArray(opts.args) ? [...opts.args] : ['agent', '--no-leader', 'stdio'];
@@ -325,7 +351,7 @@ export class AcpClient extends EventEmitter {
 
     this.proc = this.spawnImpl(this.command, this.args, {
       cwd: this.spawnCwd,
-      env: buildGrokChildEnv(this.env),
+      env: this.childEnv(this.env),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       shell: false,
@@ -398,6 +424,10 @@ export class AcpClient extends EventEmitter {
         // get a reply — an unanswered agent→client request deadlocks the
         // agent, the exact failure the -32601 fallback below exists for.
         if (this.listenerCount('permission') === 0) {
+          if (this.permissionPolicy) {
+            this.respond(msg.id, { outcome: this._policyOutcome(msg) });
+            return;
+          }
           const optionId = pickAllowOnceOptionId(msg?.params?.options);
           this.respond(msg.id, { outcome: { outcome: 'selected', optionId } });
           return;
@@ -422,6 +452,22 @@ export class AcpClient extends EventEmitter {
           (error) => this.respondError(msg.id, error?.message || 'request handler failed', -32603),
         );
     }
+  }
+
+  // The permissionPolicy's answer as an ACP outcome; a policy that throws or
+  // answers nothing usable cancels the request, it never allows.
+  _policyOutcome(msg) {
+    let answer = null;
+    try {
+      answer = this.permissionPolicy(msg);
+    } catch {
+      answer = null;
+    }
+    if (typeof answer === 'string' && answer.trim()) return { outcome: 'selected', optionId: answer.trim() };
+    if (answer && typeof answer === 'object' && answer.outcome === 'selected' && String(answer.optionId || '').trim()) {
+      return { outcome: 'selected', optionId: String(answer.optionId).trim() };
+    }
+    return { outcome: 'cancelled' };
   }
 
   _rejectAll(err) {
@@ -497,7 +543,7 @@ export class AcpClient extends EventEmitter {
       // must be attached via setRequestHandler before the first prompt. An
       // advertised-but-unanswered request deadlocks the agent's turn (the
       // 0117fb12 stall: terminal/create waited forever on a reply).
-      clientCapabilities: {
+      clientCapabilities: this.clientCapabilities || {
         fs: { readTextFile: true, writeTextFile: true },
         terminal: true,
       },
@@ -621,7 +667,7 @@ export class AcpClient extends EventEmitter {
         try { this.sessionCancel(sessionId); } catch { /* ignore */ }
         const verdict = quiet();
         reject(createTurnStalledError({
-          agentLabel: 'Grok',
+          agentLabel: this.agentLabel,
           quietMs: verdict.quietMs,
           phase: verdict.phase,
           tools: liveness.toolsInFlight(),
@@ -659,7 +705,7 @@ export class AcpClient extends EventEmitter {
         const now = Date.now();
         if (maxTurnMs > 0 && now - startedAt >= maxTurnMs) {
           try { this.sessionCancel(sessionId); } catch { /* ignore */ }
-          reject(new Error(`grok turn exceeded the ${Math.round(maxTurnMs / 60000)}-minute turn ceiling`));
+          reject(new Error(`${this.agentLabel.toLowerCase()} turn exceeded the ${Math.round(maxTurnMs / 60000)}-minute turn ceiling`));
           return;
         }
         if (hasPendingWork()) return;
@@ -693,7 +739,22 @@ export class AcpClient extends EventEmitter {
   }
 
   sessionCancel(sessionId) {
+    if (this.beforeCancel) {
+      try { this.beforeCancel(sessionId); } catch { /* the cancel still goes */ }
+    }
     this.notify('session/cancel', { sessionId });
+  }
+
+  // dispose's SIGKILL for a child that outlives its SIGTERM (killGraceMs).
+  _escalateKill(proc) {
+    if (!this.killGraceMs || !proc || typeof proc.kill !== 'function') return;
+    const timer = setTimeout(() => {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill('SIGKILL'); } catch { /* gone */ }
+      }
+    }, this.killGraceMs);
+    timer.unref?.();
+    proc.once?.('exit', () => clearTimeout(timer));
   }
 
   async dispose() {
@@ -704,8 +765,9 @@ export class AcpClient extends EventEmitter {
       /* ignore */
     }
     const windows = process.platform === 'win32';
-    if (this.proc && !this.proc.killed && (!this.proc.pid || checkKillTarget(this.proc.pid, { tree: windows, by: 'grok acp-client' }))) {
+    if (this.proc && !this.proc.killed && (!this.proc.pid || checkKillTarget(this.proc.pid, { tree: windows, by: `${this.agentLabel.toLowerCase()} acp-client` }))) {
       this.proc.kill();
+      this._escalateKill(this.proc);
       if (process.platform === 'win32' && this.proc.pid) {
         try {
           this.spawnImpl(windowsSystemToolPath('taskkill'), ['/pid', String(this.proc.pid), '/t', '/f'], {

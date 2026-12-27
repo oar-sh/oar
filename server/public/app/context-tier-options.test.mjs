@@ -294,6 +294,19 @@ test('a DeepSeek chat has one tier, its 1M window, whatever the merged metadata 
   );
 });
 
+test('a native OpenAI chat has one tier, the model\'s own window, and no Claude tiers', () => {
+  // The relay's table says 1,050,000 for its models; metadata wins when it has one.
+  assert.deepEqual(buildContextTierOptions({ modelId: 'gpt-6.2-sol', providerType: 'openai-api' }), [{ value: 'default', label: '1.05M' }]);
+  assert.deepEqual(
+    buildContextTierOptions({ modelId: 'gpt-6.2-sol', providerType: 'openai-api', metadata: { contextWindowTokens: 400000, longContextLimitTokens: 1050000 } }),
+    [{ value: 'default', label: '400K' }],
+  );
+  assert.deepEqual(
+    buildContextTierOptions({ modelId: 'gpt-6.2-sol', providerType: 'openai-api', claudeTiers: { 'gpt-6.2-sol': [{ value: 'long_context' }] } }),
+    [{ value: 'default', label: '1.05M' }],
+  );
+});
+
 test('a Claude API chat reads its own folded tiers, as a Claude chat does', () => {
   // Claude API's list (claudeApiContextTiersByModel) can differ from the Claude tab's.
   const claudeApiTiers = { 'claude-opus-5': [{ value: 'default' }, { value: 'long_context' }] };

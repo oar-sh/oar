@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { MODEL_BRIDGE_PROVIDER_TYPES } from '../../shared/model-bridge-providers.mjs';
 import { recordRelayEventInTx, runAfterCommit } from '../services/relay-event-delivery.mjs';
 import path from 'path';
 import { FAILURE_NOTE_LEAD_MAX } from '../../shared/failure-note-text.mjs';
@@ -25,6 +26,7 @@ import { sanitizeRunHeaderPatch } from '../services/subagent-timeline-service.mj
 import { SUBAGENT_TASK_TYPES, isTerminalSubagentRunStatus, normalizeSubagentRunStatus } from '../../shared/subagent-timeline.mjs';
 import { createSubagentTimelinePublisher } from '../services/subagent-viewer-rooms.mjs';
 import { normalizeClaudeBilling } from '../services/claude-billing-switch-service.mjs';
+import { quotaResetOf } from '../gemini-plan/agy-usage-check.mjs';
 import {
   CLAUDE_API_CAP_STOP_SOURCE,
   OPAQUE_RESPONSE_RECOVERY_POLL_MS,
@@ -46,6 +48,18 @@ import {
 // generated images), the continuation turns its runtime starts on its own,
 // the live lanes (activity, stream, thoughts, sub-agent runs and their
 // timelines) and its background tasks.
+
+// Providers whose workers turn runtime-initiated activity into continuation
+// rows: the Claude worker (background tasks/agents) and the Copilot SDK
+// worker (detached background shells) serving both Copilot-CLI providers.
+// A Claude Cloud session can take a turn of its own too: one the agent
+// starts when its background work reports back, or one started on
+// claude.ai; the cloud worker follows it and registers it here. The Claude
+// API worker is the Claude one on an API key; the model bridge's workers
+// (openai-api, gemini: every bridge kind) are the Claude one on the bridge.
+// The gemini-plan worker turns agy's frames outside a turn (a background
+// command waking the agent) into a continuation turn of their own.
+export const CONTINUATION_PROVIDER_TYPES = Object.freeze(new Set(['claude', 'github', 'openai', 'claude-cloud', 'claude-api', ...MODEL_BRIDGE_PROVIDER_TYPES, 'gemini-plan', 'openai-codex', 'codex-plan']));
 
 const OPAQUE_RESPONSE_TEXT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -923,6 +937,8 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
         chatProviderType: stmts.getRuntimeSessionByConversation?.get(targetConversationId)?.provider_type,
         queueRow: q,
         partialText: req.body?.partialText,
+        // Gemini (Google AI plan): the reset the owner's last "Check quota now" showed.
+        quotaReset: quotaResetOf(deps.geminiPlanSettingsService?.lastQuota?.()),
       }) || null)
       : null;
     if (usageLimitPause) {
@@ -1439,15 +1455,6 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     cancelPendingRelayQuestionsForMessage(messageId);
     res.json({ ok: true });
   });
-
-  // Providers whose workers turn runtime-initiated activity into continuation
-  // rows: the Claude worker (background tasks/agents) and the Copilot SDK
-  // worker (detached background shells) serving both Copilot-CLI providers.
-  // A Claude Cloud session can take a turn of its own too: one the agent
-  // starts when its background work reports back, or one started on
-  // claude.ai; the cloud worker follows it and registers it here. The Claude
-  // API worker is the Claude one on an API key.
-  const CONTINUATION_PROVIDER_TYPES = new Set(['claude', 'github', 'openai', 'claude-cloud', 'claude-api']);
 
   // POST /api/continuation-turn — a session worker's CLI started a turn on its
   // own (a background task's notification). The synthetic queue row gives that

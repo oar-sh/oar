@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 import { AGENT_SDK_INSTALLING, createAgentSdkLaunchGate, staleWorkerLosesAgentSdk } from './agent-sdk-launch-gate.mjs';
 import { createPendingWorkerPrimer } from './queue-waker.mjs';
-import { agentSdkForWorkerKind } from './session-worker-launch-service.mjs';
+import { agentSdkForWorkerKind, agentSdksForWorkerKind } from './session-worker-launch-service.mjs';
 import { createSessionWorkerRegistry } from './session-worker-registry-service.mjs';
 import { createSessionWorkerSupervisor } from './session-worker-supervisor-service.mjs';
 
@@ -12,7 +12,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 // A store whose install the test ends by hand.
 function fakeStore() {
-  const statuses = { claude: { state: 'missing', label: 'Claude Agent SDK' }, cursor: { state: 'missing', label: 'Cursor SDK' } };
+  const statuses = { claude: { state: 'missing', label: 'Claude Agent SDK' }, cursor: { state: 'missing', label: 'Cursor SDK' }, openai: { state: 'missing', label: 'OpenAI SDK' } };
   const installs = [];
   const dirs = {};
   return {
@@ -44,6 +44,7 @@ function harness(overrides = {}) {
   const gate = createAgentSdkLaunchGate({
     store,
     sdkForWorkerKind: agentSdkForWorkerKind,
+    sdksForWorkerKind: agentSdksForWorkerKind,
     resolveSource: (sdk) => (overrides.checkout ? { source: 'checkout', dir: null } : (store.dirs[sdk] ? { source: 'store', dir: store.dirs[sdk] } : null)),
     noteInstalling: (sid, info) => notes.push({ sid, ...info }),
     onSessionsReleased: (event) => released.push(event),
@@ -68,6 +69,21 @@ test('a missing SDK: the launch is deferred at once, the install started once an
   assert.deepEqual(gate.check('sess-a', 'claude'), { sdk: 'claude', dir: '/sdks/claude/1.0.0-0a1b2c3d' });
 });
 
+test('an OpenAI (model bridge) launch needs the Claude SDK and the openai client: it waits for the missing one', async () => {
+  const { store, notes, gate } = harness();
+  store.statuses.claude = { state: 'ready', label: 'Claude Agent SDK' };
+  store.dirs.claude = '/sdks/claude/1.0.0-0a1b2c3d';
+  assert.deepEqual(agentSdksForWorkerKind('openai-api'), ['claude', 'openai']);
+  assert.deepEqual(gate.checkAll('sess-o', 'openai-api'), { sdk: 'openai', deferred: AGENT_SDK_INSTALLING });
+  assert.deepEqual(store.installs.map((install) => install.sdk), ['openai'], 'the openai SDK installed, on the first chat');
+  assert.deepEqual(notes.map((n) => [n.sid, n.label]), [['sess-o', 'OpenAI SDK']]);
+  store.installs[0].finish('ready');
+  await flush();
+  assert.deepEqual(gate.checkAll('sess-o', 'openai-api'), { folders: [{ sdk: 'claude', dir: '/sdks/claude/1.0.0-0a1b2c3d' }, { sdk: 'openai', dir: '/sdks/openai/1.0.0-0a1b2c3d' }] });
+  // A Claude API launch needs no openai client.
+  assert.deepEqual(gate.checkAll('sess-c', 'claude-api'), { folders: [{ sdk: 'claude', dir: '/sdks/claude/1.0.0-0a1b2c3d' }] });
+});
+
 test('no SDK for the kind, or a checkout, launches without a folder', () => {
   const { gate, store } = harness();
   assert.deepEqual(gate.check('sess-a', 'copilot'), { sdk: null });
@@ -89,6 +105,16 @@ test('a failed install stops the launch with the Settings tab, and a Retry that 
   store.dirs.cursor = '/sdks/cursor/1.3.1-0a1b2c3d';
   assert.deepEqual(gate.onReady('cursor').sort(), ['sess-a', 'sess-b']);
   assert.equal(released.at(-1).reason, 'ready');
+});
+
+test('a failed openai client or Codex engine install points to the OpenAI API tab', () => {
+  const { store, gate } = harness();
+  store.statuses.openai = { state: 'error', label: 'OpenAI SDK', error: 'No connection to the npm registry.' };
+  store.statuses.codex = { state: 'error', label: 'Codex engine', error: 'No connection to the npm registry.' };
+  store.statuses.claude = { state: 'ready', label: 'Claude Agent SDK' };
+  store.dirs.claude = '/sdks/claude/1.0.0-0a1b2c3d';
+  assert.throws(() => gate.checkAll('sess-o', 'openai-api'), /OpenAI SDK could not be installed: .*\(Settings → Providers → OpenAI API\)$/);
+  assert.throws(() => gate.check('sess-x', 'openai-codex'), /Codex engine could not be installed: .*\(Settings → Providers → OpenAI API\)$/);
 });
 
 // The supervisor and the queue's prime with the gate inside the launch, as

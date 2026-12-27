@@ -476,6 +476,107 @@ test('thoughts from the sdk stream reach the relay thought channel', async () =>
   assert.equal(response.body.text, 'All set.');
 });
 
+test('Gemini API with Hidden thoughts: the CLI still streams thinking blocks (it sends no display), the worker leaves them out per turn', async () => {
+  const { createBridgeClaudeBackend } = await import('../model-bridge/bridge-claude-backend.mjs');
+  const backend = createBridgeClaudeBackend({
+    kind: 'gemini',
+    bridge: { baseUrl: 'http://127.0.0.1:43210', token: 'fake-bridge-token-abcdef0123456789' },
+    configDir: nodePathModule.join(osModule.tmpdir(), 'oar-test-gemini-claude'),
+    catalog: { defaultModel: 'gemini-fake-pro', isModel: (id) => id.startsWith('gemini-fake') },
+  });
+  // What the CLI streams back from the bridge: a thinking block, then
+  // narration before a tool call.
+  const thinkingTurn = (sessionId) => fakeTurn([
+    initMessage(sessionId),
+    {
+      type: 'assistant',
+      parent_tool_use_id: null,
+      message: {
+        content: [
+          { type: 'thinking', thinking: 'Weighing the options.' },
+          { type: 'text', text: 'Checking the config first.' },
+          { type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/home/dev/notes.txt' } },
+        ],
+      },
+    },
+    resultMessage('All set.', sessionId),
+  ]);
+  let thinking = { enabled: true, display: 'omitted' };
+  const run = async (id) => {
+    const stub = makeApiStub();
+    const runner = makeRunner({ stub, backend, getThinking: () => thinking, startImpl: () => thinkingTurn('native-1') });
+    await runner.handlePendingPayload({ message: { ...baseMessage, id, model: 'gemini-fake-pro', providerType: 'gemini', providerModel: 'gemini-fake-pro' } });
+    return {
+      thoughts: stub.calls.filter((call) => call.routePath === '/api/thought').map((call) => call.body.text),
+      answer: stub.calls.find((call) => call.routePath === '/api/response')?.body.text,
+    };
+  };
+  const hidden = await run('msg-hidden');
+  assert.equal(hidden.answer, 'All set.');
+  assert.deepEqual(hidden.thoughts, ['Checking the config first.'], 'narration stays, the thinking text does not');
+  thinking = { enabled: true, display: 'summarized' };
+  const shown = await run('msg-shown');
+  assert.deepEqual(shown.thoughts, ['Weighing the options.', 'Checking the config first.']);
+});
+
+test('Gemini API with Hidden thoughts: a sub-agent\'s thinking is neither stored in its timeline nor posted', async () => {
+  const { createBridgeClaudeBackend } = await import('../model-bridge/bridge-claude-backend.mjs');
+  const { createSubagentTimelineRecorder } = await import('./subagent-timeline-recorder.mjs');
+  const backend = createBridgeClaudeBackend({
+    kind: 'gemini',
+    bridge: { baseUrl: 'http://127.0.0.1:43210', token: 'fake-bridge-token-abcdef0123456789' },
+    configDir: nodePathModule.join(osModule.tmpdir(), 'oar-test-gemini-claude'),
+    catalog: { defaultModel: 'gemini-fake-pro', isModel: (id) => id.startsWith('gemini-fake') },
+  });
+  const sub = (event) => ({ type: 'stream_event', parent_tool_use_id: 'toolu-sub', event });
+  const subagentTurn = (sessionId) => fakeTurn([
+    initMessage(sessionId),
+    { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'toolu-sub', name: 'Agent', input: { description: 'look around', prompt: 'look' } }] } },
+    sub({ type: 'message_start', message: { id: 'msg-sub-1' } }),
+    sub({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }),
+    sub({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Private sub-agent reasoning.' } }),
+    sub({ type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig' } }),
+    sub({ type: 'content_block_stop', index: 0 }),
+    sub({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } }),
+    sub({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Found the file.' } }),
+    sub({ type: 'content_block_stop', index: 1 }),
+    {
+      type: 'assistant',
+      parent_tool_use_id: 'toolu-sub',
+      message: { id: 'msg-sub-1', model: 'gemini-fake-pro', content: [
+        { type: 'thinking', thinking: 'Private sub-agent reasoning.' },
+        { type: 'redacted_thinking', data: 'opaque' },
+        { type: 'text', text: 'Found the file.' },
+      ] },
+    },
+    resultMessage('Done.', sessionId),
+  ]);
+  let thinking = { enabled: true, display: 'omitted' };
+  const run = async (id) => {
+    const stub = makeApiStub();
+    const recorder = createSubagentTimelineRecorder({ api: stub.api, conversationId: 'conv-1', setTimer: () => 0, clearTimer: () => {} });
+    const runner = makeRunner({ stub, backend, getThinking: () => thinking, subagentTimelineRecorder: recorder, startImpl: () => subagentTurn('native-1') });
+    await runner.handlePendingPayload({ message: { ...baseMessage, id, model: 'gemini-fake-pro', providerType: 'gemini', providerModel: 'gemini-fake-pro' } });
+    const stored = [...(recorder.runState('toolu-sub')?.pending.values() || [])];
+    await recorder.flush();
+    const posted = stub.calls.filter((call) => call.routePath === '/api/subagent-timeline').flatMap((call) => call.body.entries || []);
+    return {
+      stored: stored.filter((entry) => entry.kind === 'thought'),
+      posted: posted.filter((entry) => entry.kind === 'thought').map((entry) => entry.text),
+      texts: posted.filter((entry) => entry.kind === 'text').map((entry) => entry.text),
+      thoughts: stub.calls.filter((call) => call.routePath === '/api/thought').map((call) => call.body.text),
+    };
+  };
+  const hidden = await run('msg-hidden-sub');
+  assert.deepEqual(hidden.stored, [], 'nothing stored');
+  assert.deepEqual(hidden.posted, [], 'nothing posted to the timeline');
+  assert.deepEqual(hidden.thoughts, [], 'nothing posted as a thought');
+  assert.deepEqual(hidden.texts, ['Found the file.'], 'the sub-agent\'s text stays');
+  thinking = { enabled: true, display: 'summarized' };
+  const shown = await run('msg-shown-sub');
+  assert.ok(shown.posted.includes('Private sub-agent reasoning.'), 'shown thoughts still reach the timeline');
+});
+
 test('ExitPlanMode board falls back to the plan file when input.plan is empty', async (t) => {
   const fs = await import('node:fs');
   const os = await import('node:os');

@@ -10,7 +10,7 @@ import path from 'node:path';
 import { clearGitConfigEnv } from '../tests/helpers/git-env.mjs';
 import {
   EXCEPTIONS_FILE, checkTrust, formatReport, isPrerelease, lockPaths, lockShapeProblems, lockedPackages, main,
-  parseExceptions, readRef, readTree, registryUrl, skippedEntries, trustDowngrade, trustEvidence,
+  parseExceptions, parseLock, readRef, readTree, registryUrl, skippedEntries, trustDowngrade, trustEvidence, trustFailed,
 } from './npm-trust-check.mjs';
 
 // The registry's version-entry shape the check reads (pnpm's trustChecks.ts).
@@ -141,8 +141,8 @@ test('lock parsing: registry entries only, nested and aliased names, no root, no
   for (const bad of [{ ...lock, lockfileVersion: 1 }, { lockfileVersion: 3 }, { lockfileVersion: 3, packages: [] }, null]) {
     assert.match(lockShapeProblems({ file: 'demo-lock.json', lock: bad })[0].problem, /not a lockfileVersion 2 or 3 lock with a "packages" object/);
   }
-  assert.deepEqual(lockPaths(['package-lock.json', 'server/agent-sdks/demo/pin-lock.json', 'server/agent-sdks/demo/pin.json', 'x/package-lock.json']),
-    ['package-lock.json', 'server/agent-sdks/demo/pin-lock.json']);
+  assert.deepEqual(lockPaths(['package-lock.json', 'pnpm-lock.yaml', 'server/agent-sdks/demo/pin-lock.json', 'server/agent-sdks/demo/pin.json', 'x/package-lock.json']),
+    ['pnpm-lock.yaml', 'server/agent-sdks/demo/pin-lock.json'], 'the root lock is pnpm-lock.yaml; a root package-lock.json is not one');
   assert.equal(registryUrl('@demo/scoped'), 'https://registry.npmjs.org/@demo%2Fscoped');
   assert.equal(registryUrl('demo-a'), 'https://registry.npmjs.org/demo-a');
 });
@@ -249,6 +249,12 @@ test('checkTrust: an unknown lock shape and a run that checks no version fail', 
   assert.equal(formatReport(empty, 1).at(-2), 'npm-trust-check: 0 versions of 0 packages in 1 locks: 0 downgrades, 1 unreadable, 0 excepted, 0 lock entries passed over (links, bundled)');
 });
 
+// A root pnpm-lock.yaml holding demo-ok@1.0.0.
+const DEMO_OK_PNPM_LOCK = [
+  "lockfileVersion: '9.0'", '', 'importers:', '  .:', '    dependencies:', '      demo-ok:', '        specifier: 1.0.0', '        version: 1.0.0', '',
+  'packages:', '  demo-ok@1.0.0:', '    resolution: {integrity: sha512-YQ==}', '', 'snapshots:', '  demo-ok@1.0.0: {}', '',
+].join('\n');
+
 function treeFixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-trust-check-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -256,7 +262,7 @@ function treeFixture(t) {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), typeof value === 'string' ? value : JSON.stringify(value));
   };
-  write('package-lock.json', lockOf([['node_modules/demo-ok', '1.0.0']]));
+  write('pnpm-lock.yaml', DEMO_OK_PNPM_LOCK);
   write('server/agent-sdks/demo/pin-lock.json', lockOf([['node_modules/demo-bad', '1.1.0']]));
   write('server/agent-sdks/demo/pin.json', { name: 'demo' });
   write(EXCEPTIONS_FILE, '[]');
@@ -270,7 +276,9 @@ const treeDocs = {
 
 test('readTree and main read the root lock, the pin locks and the exceptions of a tree', async (t) => {
   const { dir, write } = treeFixture(t);
-  assert.deepEqual(readTree(dir).locks.map((l) => l.file), ['package-lock.json', 'server/agent-sdks/demo/pin-lock.json']);
+  assert.deepEqual(readTree(dir).locks.map((l) => l.file), ['pnpm-lock.yaml', 'server/agent-sdks/demo/pin-lock.json']);
+  write('package-lock.json', lockOf([['node_modules/demo-bad', '1.1.0']]));
+  assert.deepEqual(readTree(dir).locks.map((l) => l.file), ['pnpm-lock.yaml', 'server/agent-sdks/demo/pin-lock.json'], 'a root package-lock.json is not read');
   const out = [];
   const err = [];
   const run = (argv) => main(argv, { repo: dir, fetchImpl: fakeFetch(treeDocs), out: (s) => out.push(s), error: (s) => err.push(s) });
@@ -284,7 +292,7 @@ test('readTree and main read the root lock, the pin locks and the exceptions of 
   // Named files: only those, under the tree's exceptions; an exception for
   // another lock is not "unused" there (agent-sdk-lock.mjs names one lock).
   out.length = 0;
-  assert.equal(await run([path.join(dir, 'package-lock.json')]), 0);
+  assert.equal(await run([path.join(dir, 'pnpm-lock.yaml')]), 0);
   assert.match(out.at(-2), /1 versions of 1 packages in 1 locks/);
   assert.deepEqual(out.filter((line) => /unused exception/.test(line)), []);
   assert.deepEqual(err, []);
@@ -306,7 +314,90 @@ test('readRef reads a commit\'s locks and exceptions, not the working tree', (t)
   git('-c', 'user.name=Demo', '-c', 'user.email=demo@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'demo');
   write('server/agent-sdks/demo/pin-lock.json', lockOf([['node_modules/demo-other', '9.0.0']]));
   const { locks, exceptions } = readRef('HEAD', { repo: dir });
-  assert.deepEqual(locks.map((l) => l.file), ['package-lock.json', 'server/agent-sdks/demo/pin-lock.json']);
+  assert.deepEqual(locks.map((l) => l.file), ['pnpm-lock.yaml', 'server/agent-sdks/demo/pin-lock.json']);
   assert.deepEqual(lockedPackages(locks[1].lock), [{ name: 'demo-bad', version: '1.1.0' }]);
   assert.deepEqual(exceptions, []);
+});
+
+// pnpm-lock.yaml (lockfileVersion 9.0):
+// the hand-written fixtures of tests/fixtures/pnpm-lock/.
+const pnpmFixture = (name) => fs.readFileSync(path.resolve(import.meta.dirname, '..', 'tests', 'fixtures', 'pnpm-lock', name), 'utf8');
+
+test('a pnpm lock: every entry of every document counts, scoped and peer-free', () => {
+  const lock = parseLock('pnpm-lock.yaml', pnpmFixture('two-documents.yaml'));
+  assert.deepEqual(lockedPackages(lock), [{ name: 'demo-pm', version: '11.0.0' }, { name: 'demo-a', version: '1.0.0' }]);
+  assert.equal(skippedEntries(lock), 0);
+  assert.deepEqual(lockShapeProblems({ file: 'pnpm-lock.yaml', lock }), []);
+  const plain = parseLock('pnpm-lock.yaml', pnpmFixture('plain.yaml'));
+  assert.equal(lockedPackages(plain).length, 9, 'dev and per-platform entries are checked too');
+  assert.deepEqual(lockPaths(['pnpm-lock.yaml', 'package-lock.json', 'x/pnpm-lock.yaml']), ['pnpm-lock.yaml']);
+  assert.throws(() => parseLock('pnpm-lock.yaml', 'lockfileVersion: 5.4\n'), /lockfileVersion 5\.4, this reader reads '9\.0' only/);
+});
+
+test('a pnpm lock with a tarball, a git or a folder entry, or one without integrity, fails the check', async () => {
+  const fetchImpl = fakeFetch({ 'demo-a': doc('demo-a', [['1.0.0', NONE, 1]]) });
+  const failed = async (text) => (await checkTrust({ locks: [{ file: 'pnpm-lock.yaml', lock: parseLock('pnpm-lock.yaml', text) }], fetchImpl })).failures;
+  assert.deepEqual(await failed(pnpmFixture('tarball-entry.yaml')), [{
+    id: 'pnpm-lock.yaml demo-a@1.0.0',
+    problem: 'resolves to a tarball (https://mirror.example.com/demo-a/-/demo-a-1.0.0.tgz), not https://registry.npmjs.org/',
+  }]);
+  assert.deepEqual((await failed(pnpmFixture('no-integrity.yaml'))).map((f) => f.problem), ['has no sha512 integrity']);
+  const git = await failed(pnpmFixture('git-entry.yaml'));
+  assert.ok(git.some((f) => /^pnpm-lock\.yaml demo-repo@git\+https:.* resolves to a git repository/.test(`${f.id} ${f.problem}`)));
+  assert.ok(git.some((f) => /^pnpm-lock\.yaml demo-git@https:.* resolves to a tarball/.test(`${f.id} ${f.problem}`)));
+  assert.equal(trustFailed({ findings: [], failures: git }), true);
+  // A git reference in a snapshot is no registry version: the lock is not read.
+  const ref = pnpmFixture('plain.yaml').replace('demo-util: 1.2.0\n      demo-view', 'demo-util: git+https://example.com/example-org/demo-util.git#0123abc\n      demo-view');
+  assert.throws(() => parseLock('pnpm-lock.yaml', ref), /not a version from the registry/);
+});
+
+test('a lock pnpm wrote: all 8 entries are checked, a downgrade in it is found', async () => {
+  const lock = parseLock('pnpm-lock.yaml', pnpmFixture('real-trimmed.yaml'));
+  assert.deepEqual(lockShapeProblems({ file: 'pnpm-lock.yaml', lock }), []);
+  const locked = lockedPackages(lock);
+  assert.deepEqual(locked.map(({ name, version }) => `${name}@${version}`).sort(), ['debug@4.4.3', 'fsevents@2.3.2', 'ms@2.1.3',
+    'playwright-core@1.62.1', 'playwright@1.62.1', 'socket.io-adapter@2.5.8', 'ws@8.21.3', 'ws@8.22.1']);
+  const docs = {};
+  for (const { name, version } of locked) docs[name] = doc(name, [...(docs[name] ? Object.keys(docs[name].versions) : []), version].map((v, i) => [v, PROVENANCE, i + 1]));
+  const locks = [{ file: 'pnpm-lock.yaml', lock }];
+  const ok = await checkTrust({ locks, fetchImpl: fakeFetch(docs) });
+  assert.equal(trustFailed(ok), false);
+  assert.deepEqual([ok.packages, ok.versions, ok.levels.provenance], [7, 8, 8]);
+  docs.ws = doc('ws', [['8.21.3', PROVENANCE, 1], ['8.22.1', NONE, 2]]);
+  const bad = await checkTrust({ locks, fetchImpl: fakeFetch(docs) });
+  assert.equal(trustFailed(bad), true);
+  assert.deepEqual(bad.findings.map((f) => f.id), ['ws@8.22.1']);
+  // a packages key with a peer suffix: no name@version the check could read
+  const peered = parseLock('pnpm-lock.yaml', pnpmFixture('real-trimmed.yaml').replace('  ms@2.1.3:\n',
+    '  demo-p@1.0.0(ms@2.1.3):\n    resolution: {integrity: sha512-ZGVtbw==}\n\n  ms@2.1.3:\n'));
+  const result = await checkTrust({ locks: [{ file: 'pnpm-lock.yaml', lock: peered }], fetchImpl: fakeFetch(docs) });
+  assert.deepEqual(result.failures, [{ id: 'pnpm-lock.yaml demo-p@1.0.0(ms@2.1.3)', problem: 'is not a registry name@version' }]);
+  assert.equal(trustFailed(result), true);
+});
+
+test('readTree, readRef and main read pnpm-lock.yaml beside the pin locks', async (t) => {
+  clearGitConfigEnv();
+  const { dir, write } = treeFixture(t);
+  write('pnpm-lock.yaml', pnpmFixture('conflict.yaml'));
+  assert.deepEqual(readTree(dir).locks.map((l) => l.file), ['pnpm-lock.yaml', 'server/agent-sdks/demo/pin-lock.json']);
+  const docs = { ...treeDocs };
+  for (const name of ['demo-a', 'demo-b', 'demo-c', 'demo-d']) docs[name] = doc(name, [['1.0.0', NONE, 1], ['2.0.0', NONE, 2]]);
+  docs['demo-c'] = doc('demo-c', [['1.0.0', TRUSTED, 1], ['2.0.0', NONE, 2]]);
+  const err = [];
+  const run = (argv) => main(argv, { repo: dir, fetchImpl: fakeFetch(docs), out: () => {}, error: (s) => err.push(s) });
+  assert.equal(await run([]), 1);
+  assert.deepEqual(err.filter((line) => line.startsWith('DOWNGRADE')).map((line) => line.split(':')[0]),
+    ['DOWNGRADE demo-bad@1.1.0 (server/agent-sdks/demo/pin-lock.json)', 'DOWNGRADE demo-c@2.0.0 (pnpm-lock.yaml)']);
+  err.length = 0;
+  write('pnpm-lock.yaml', pnpmFixture('tarball-entry.yaml'));
+  assert.equal(await run([path.join(dir, 'pnpm-lock.yaml')]), 1);
+  assert.ok(err.some((line) => /^FAILED \S*pnpm-lock\.yaml demo-a@1\.0\.0: resolves to a tarball/.test(line)));
+  write('pnpm-lock.yaml', pnpmFixture('two-documents.yaml'));
+  const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=Demo', '-c', 'user.email=demo@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'demo');
+  const { locks } = readRef('HEAD', { repo: dir });
+  assert.deepEqual(locks.map((l) => l.file), ['pnpm-lock.yaml', 'server/agent-sdks/demo/pin-lock.json']);
+  assert.deepEqual(lockedPackages(locks[0].lock).map((p) => p.name), ['demo-pm', 'demo-a']);
 });

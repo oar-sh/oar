@@ -1,5 +1,12 @@
 'use strict';
 
+import { reservedConversationId } from '../services/project-slice-rules.mjs';
+
+// An insert by id that leaves out the reserved id, as OR IGNORE leaves out a taken one.
+function reserveEngineId(statement) {
+  return { run: (id, ...rest) => (reservedConversationId(id) ? { changes: 0, lastInsertRowid: 0 } : statement.run(id, ...rest)) };
+}
+
 export function createSessionRepository(db) {
     const runtimeSessionColumns = new Set(
       db.prepare(`PRAGMA table_info(runtime_sessions)`).all().map((column) => String(column?.name || '').trim()),
@@ -75,9 +82,12 @@ export function createSessionRepository(db) {
         conversationsHaveKeepAwake,
         conversationsHaveToolsJson,
         listConvs:      db.prepare(`SELECT c.id, c.title, c.title_source, c.archived, c.compacted_into, c.compacted_from, c.sdk_session_id, c.preferred_relay_mode, c.preferred_model, c.preferred_reasoning_effort, c.configured_workspace_root_path, c.runtime_workspace_root_path, c.draft_text, c.draft_updated_at, c.draft_updated_by_client_id, c.draft_attachments, ${conversationOriginSelect}, ${conversationCloudSelect}, ${conversationGroupSelect}, ${conversationMayCreateSelect}, ${conversationPlanOnlySelect}, ${conversationKeepAwakeSelect}, ${conversationToolsSelect}, ${conversationProjectRefSelect}, ${conversationPipelineRefSelect}, c.created_at, c.updated_at, rs.id AS runtime_session_id, rs.strategy AS runtime_strategy, rs.status AS runtime_status, rs.last_used_at AS runtime_last_used_at, ${runtimeProviderSelect}, COUNT(m.id) as message_count FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id LEFT JOIN runtime_sessions rs ON rs.conversation_id = c.id WHERE c.status != 'deleted' AND (? = 1 OR c.archived = ?) GROUP BY c.id ORDER BY CASE WHEN c.sdk_session_id IS NULL OR c.sdk_session_id = '' THEN 1 ELSE 0 END ASC, c.updated_at DESC`),
-        insertConv:     db.prepare(`INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)`),
+        // The pipeline engine's creator id is no conversation's: a row under it is never made.
+        insertConv:     reserveEngineId(db.prepare(`INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)`)),
         updateConvTime: db.prepare(`UPDATE conversations SET updated_at = ? WHERE id = ?`),
         updateConvTitle: db.prepare(`UPDATE conversations SET title = ?, title_source = 'manual' WHERE id = ?`),
+        // A title an agent proposed, only over a chat that has the default one.
+        updateConvAutoTitle: db.prepare(`UPDATE conversations SET title = ? WHERE id = ? AND title_source != 'manual' AND (title IS NULL OR TRIM(title) = '' OR LOWER(TRIM(title)) = 'new conversation')`),
         updateConvPreferences: db.prepare(`UPDATE conversations SET preferred_relay_mode = ?, preferred_model = ?, preferred_reasoning_effort = ?, updated_at = ? WHERE id = ?`),
         updateConvConfiguredWorkspaceRoot: db.prepare(`UPDATE conversations SET configured_workspace_root_path = ?, updated_at = ? WHERE id = ?`),
         updateConvRuntimeWorkspaceRoot: db.prepare(`UPDATE conversations SET runtime_workspace_root_path = ?, updated_at = ? WHERE id = ?`),
@@ -173,6 +183,7 @@ export function createSessionRepository(db) {
               WHERE conversation_id = ?
             `)
           : null,
+        // The ACP session id of a Grok or gemini-plan row (provider_type says which).
         updateRuntimeSessionGrokNativeSessionId: runtimeSessionColumns.has('grok_native_session_id')
           ? db.prepare(`
               UPDATE runtime_sessions

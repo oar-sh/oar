@@ -38,11 +38,13 @@ import {
   loadDeepSeekSettings,
   loadGrokSettings,
   loadModelCatalog,
+  loadOpenAIApiSettings,
+  loadGeminiApiSettings,
   loadOpenAISettings,
   readableServerError,
 } from './api-client.js';
 import { currentConvId, IS_SHARED_VIEW, setCurrentConv, showTransientRelayNotice } from './store.js';
-import { arrangeAgain, bindCanvas, fitView, nodeSize, PIPELINE_CANVAS_CSS, renderCanvas, renderPalette } from './pipeline-canvas.mjs';
+import { arrangeAgain, bindCanvas, bindHoverCard, fitView, nodeSize, PIPELINE_CANVAS_CSS, renderCanvas, renderPalette, segmentCardFacts } from './pipeline-canvas.mjs';
 import {
   addSegment,
   checkWire,
@@ -65,7 +67,9 @@ import { PIPELINE_TRIGGERS_CSS } from './pipeline-triggers-view.mjs';
 import { PIPELINE_RUN_VIEWER_CSS } from './pipeline-run-viewer.mjs';
 import { createRunViewer } from './pipeline-run-viewer-ui.mjs';
 import {
+  canvasWindowName,
   conflictText,
+  createCanvasLink,
   createControlFlips,
   isNewRevision,
   lineRange,
@@ -73,6 +77,8 @@ import {
   PIPELINES_CSS,
   PIPELINES_NARROW_QUERY,
   PIPELINE_TABS,
+  pipelineCanvasLink,
+  popoutHears,
   readPipelineDeepLink,
   renderCanvasTab,
   renderEditorFrame,
@@ -201,7 +207,7 @@ function counts() {
 function canvasState() {
   return {
     view: editor.view,
-    readOnly: editor.tab === 'runs' || isNarrow() || editor.errors.length > 0 || !editor.model,
+    readOnly: editor.tab === 'runs' || isNarrow() || editor.errors.length > 0 || !editor.model || (!!popout && !linked()),
     positionOf: (node) => layoutOf(editor.model || {}, schema).positions.get(node) || null,
   };
 }
@@ -211,29 +217,35 @@ function editorBody() {
   if (editor.tab === 'text') {
     return renderTextView(document, { text: editor.text, errors: editor.errors, problems: editor.problems, readOnly, checking: editor.checking });
   }
-  if (editor.tab === 'runs') return runs.body(document, { pipeline: editor.pipeline, schema, view: editor.view, narrow: readOnly });
+  if (editor.tab === 'runs') return runs.body(document, { pipeline: editor.pipeline, schema, view: editor.view, narrow: readOnly, windowTool: popout ? '' : 'popout' });
   if (editor.tab === 'history') {
     return renderHistory(document, { ...editor.history, version: editor.pipeline.version, readOnly: readOnly || editor.dirty });
   }
   if (editor.tab === 'triggers') return triggerActions.body({ readOnly });
   if (editor.tab === 'scripts') return scripts.body({ readOnly });
   const textBroken = editor.errors.length > 0 || !editor.model;
+  // A pop-out whose editor's tab is gone shows the saved revision, read-only.
+  const unlinked = !!popout && !linked();
+  const mainLocked = !!popout && linked() && editor.mainReadOnly;
   const canvas = renderCanvas(document, {
     model: editor.model || {},
     schema,
     view: editor.view,
     selection: editor.selection,
     problems: editor.problems,
-    readOnly: readOnly || textBroken,
+    readOnly: readOnly || textBroken || unlinked || mainLocked,
     arrange: true,
-    readOnlyNote: textBroken ? 'The text has errors: fix them in the Text tab to edit the canvas.' : (readOnly ? 'Read-only on a narrow screen.' : ''),
+    readOnlyNote: textBroken ? 'The text has errors: fix them in the Text tab to edit the canvas.'
+      : (readOnly ? 'Read-only on a narrow screen.' : (unlinked ? 'The saved revision, read-only: open this pipeline in the main window to edit it here.'
+        : (mainLocked ? 'Read-only: the main window is too narrow to edit; widen it to edit here.' : ''))),
+    windowTool: popout ? '' : (isNarrow() ? (fullCanvas ? 'close' : 'full') : 'popout'),
   });
   const panel = schema && editor.model ? renderPropertiesPanel(document, {
     model: editor.model,
     schema,
     selection: editor.selection?.segment ? { segment: editor.selection.segment } : null,
     problems: editor.problems,
-    readOnly: readOnly || textBroken,
+    readOnly: readOnly || textBroken || mainLocked,
     picker: pickerSource,
     onChange: (path, value) => changeModel(setAt(editor.model, path, value)),
     onRename: (key) => renameSelected(key),
@@ -253,7 +265,7 @@ function editorBody() {
       void scripts.edit(name);
     },
   }) : null;
-  const palette = readOnly || textBroken ? null : renderPalette(document, schema);
+  const palette = readOnly || textBroken || unlinked || mainLocked ? null : renderPalette(document, schema);
   return renderCanvasTab(document, { palette, canvas, panel });
 }
 
@@ -297,14 +309,44 @@ function restoreSwitch(host, kept) {
 }
 
 function renderNow() {
+  renderView();
+  syncOverlayInert();
+}
+
+// What the pop-out's or full screen's canvas covers takes no focus nor clicks
+// (inert) while it is shown; dialogs and the hover card stay as they are.
+let inerted = [];
+const KEEP_LIVE = 'dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"], .pipeline-hover-card';
+
+function syncOverlayInert() {
+  for (const node of inerted) node.removeAttribute('inert');
+  inerted = [];
+  const host = document.getElementById('messages');
+  const overlay = active && editor?.pipeline && (popout || fullCanvas)
+    ? host?.querySelector('.pipeline-tab-body.is-canvas .pipeline-canvas-tab, .pipeline-tab-body.is-runs .pipeline-canvas')
+    : null;
+  if (!overlay) return;
+  for (let node = overlay; node.parentElement && node !== document.body; node = node.parentElement) {
+    for (const other of node.parentElement.children) {
+      if (other === node || other.hasAttribute('inert') || other.matches(KEEP_LIVE)) continue;
+      other.setAttribute('inert', '');
+      inerted.push(other);
+    }
+  }
+}
+
+function renderView() {
   // Back's entry for a pipeline's editor (session-history-ui.js) follows this class.
   document.body.classList.toggle('pipeline-editor-open', active && !!editor);
+  canvasLinkFollows();
+  if (fullCanvas && !(active && editor && editor.tab === 'canvas' && isNarrow())) leaveFullCanvas();
   if (!active) return;
   const host = document.getElementById('messages');
   if (!host) return;
   const top = host.scrollTop;
   const title = document.getElementById('chat-title');
   if (title) title.textContent = 'Pipelines';
+  if (popout && editor?.pipeline) document.title = `${editor.pipeline.title || editor.pipeline.key || 'Pipeline'} · canvas`;
   const flipped = focusedSwitch(host);
   if (!editor) {
     host.replaceChildren(renderPipelineList(document, { pipelines, loading: !loaded && !failed, failed, creating, createError, narrow: isNarrow() }));
@@ -348,6 +390,7 @@ function renderNow() {
   scripts.restore(host, code);
   restoreSwitch(host, flipped);
   runs.restoreFocus();
+  sendCanvasState();
   const fresh = area ? host.querySelector('[data-pipeline-text]') : null;
   if (fresh && area.value === editor.text) {
     area.readOnly = fresh.readOnly;
@@ -359,6 +402,173 @@ function renderNow() {
       if (area.parentElement) area.parentElement.scrollTop = caret.scroll;
     }
   }
+}
+
+// ─── The canvas in a window of its own, and full screen ─────────────────────
+
+// This window is a pop-out (`&canvas=1`): { run } when it shows a run (no
+// link), else its canvas follows the editor's tab of the same pipeline: that
+// tab holds the draft, checks and saves it; the pop-out's edits go to it and
+// its state comes back. Without that tab, the saved revision, read-only.
+let popout = null;
+let canvasLink = null;
+let canvasLinkOf = '';
+let popLink = { main: '', sent: 0 };
+// A state that came while the pointer was held (a drag): heard again on let go.
+let heldState = null;
+// The editor's tab: each pop-out that greeted it, with the last edit of it answered.
+const listeners = new Map();
+// The editor's tab: each pop-out's draft number right after its last edit was taken.
+const listenerDraft = new Map();
+let sentKey = '';
+// A phone: the canvas over the whole screen (and the browser's full screen when it allows).
+let fullCanvas = false;
+let wentFull = false;
+
+function linked() {
+  return !!popout && !popout.run && !!popLink.main;
+}
+
+// The link follows the open editor: a new pipeline, the list or a closed view ends the old one.
+function canvasLinkFollows() {
+  const id = active && editor?.pipeline && !popout?.run ? editor.id : '';
+  if (canvasLinkOf === id) return;
+  dropCanvasLink();
+  if (!id) return;
+  canvasLink = createCanvasLink({ role: popout ? 'popout' : 'main', pipelineId: id, onMessage: popout ? popoutHeard : mainHeard });
+  canvasLinkOf = id;
+  canvasLink?.post(popout ? 'hello' : 'here');
+}
+
+function dropCanvasLink() {
+  if (canvasLink) {
+    canvasLink.post('bye');
+    canvasLink.close();
+  }
+  canvasLink = null;
+  canvasLinkOf = '';
+  popLink = { main: '', sent: 0 };
+  heldState = null;
+  listeners.clear();
+  listenerDraft.clear();
+  sentKey = '';
+}
+
+// The editor's tab: its draft to every pop-out, when it changed (or asked for).
+function sendCanvasState(force = false) {
+  if (popout || !canvasLink || !listeners.size || !editor?.pipeline) return;
+  const state = {
+    pipelineId: editor.id,
+    model: editor.model,
+    errors: editor.errors,
+    problems: editor.problems,
+    selection: editor.selection,
+    dirty: editor.dirty,
+    version: editor.pipeline.version,
+    draft: editor.draft,
+    readOnly: isNarrow(),
+    ack: Object.fromEntries(listeners),
+  };
+  const key = JSON.stringify(state);
+  if (!force && key === sentKey) return;
+  sentKey = key;
+  canvasLink.post('state', state);
+}
+
+function mainHeard(message) {
+  if (popout || !editor?.pipeline) return;
+  const from = String(message.from || '');
+  if (message.kind === 'bye') {
+    listeners.delete(from);
+    return;
+  }
+  if (!listeners.has(from)) listeners.set(from, 0);
+  if (message.kind === 'hello') {
+    sendCanvasState(true);
+  } else if (message.kind === 'select') {
+    editor.selection = message.selection || null;
+    renderNow();
+  } else if (message.kind === 'edit') {
+    listeners.set(from, Math.max(listeners.get(from), Number(message.seq) || 0));
+    // The text broke here meanwhile, this tab is read-only (narrow), or the
+    // draft changed since the one the edit was made on (not by this pop-out's
+    // own last edit): the pop-out gets the state back instead.
+    const base = Number(message.base);
+    const fresh = base === editor.draft || listenerDraft.get(from) === editor.draft;
+    if (!message.model || typeof message.model !== 'object' || editor.errors.length || !editor.model || isNarrow() || !fresh) {
+      sendCanvasState(true);
+    } else {
+      changeModel(message.model, { selection: message.selection ?? null });
+      listenerDraft.set(from, editor.draft);
+    }
+  }
+}
+
+function popoutHeard(message) {
+  if (!editor?.pipeline || !canvasLink) return;
+  const { link, act } = popoutHears(popLink, message, canvasLink.me);
+  popLink = link;
+  if (act === 'hello') {
+    canvasLink.post('hello');
+  } else if (act === 'unlink') {
+    // Its editor's tab closed or left the pipeline: the saved revision, and another tab may answer.
+    heldState = null;
+    canvasLink.post('hello');
+    void reload();
+  } else if ((act === 'take' || act === 'link') && message.pipelineId === editor.id) {
+    if (pointerHeld) {
+      heldState = message;
+      return;
+    }
+    editor.model = message.model && typeof message.model === 'object' ? message.model : null;
+    editor.errors = Array.isArray(message.errors) ? message.errors : [];
+    editor.problems = Array.isArray(message.problems) ? message.problems : [];
+    editor.selection = message.selection || null;
+    editor.dirty = !!message.dirty;
+    editor.draft = Number(message.draft) || 0;
+    editor.mainReadOnly = !!message.readOnly;
+    renderNow();
+  }
+}
+
+// The pop-out's own edit: shown now, sent to the editor's tab (it checks it and answers with the state).
+function popoutEdit(next, selection) {
+  if (!linked() || !canvasLink || editor.mainReadOnly) return;
+  editor.model = next;
+  if (selection !== undefined) editor.selection = selection;
+  popLink = { ...popLink, sent: popLink.sent + 1 };
+  canvasLink.post('edit', { model: next, selection: editor.selection, seq: popLink.sent, base: editor.draft }, popLink.main);
+  renderNow();
+}
+
+function openCanvasWindow() {
+  if (!editor?.pipeline) return;
+  const run = editor.tab === 'runs' ? runs.openRunId() : '';
+  const base = String(globalThis.location?.href || '').split('#')[0];
+  const opened = globalThis.open?.(pipelineCanvasLink(base, editor.id, run), canvasWindowName(editor.id, run), 'popup,width=1200,height=800');
+  if (opened) opened.focus?.();
+  else showTransientRelayNotice('The browser did not open the window: allow pop-ups for this page.', 6000);
+}
+
+function leaveFullCanvas() {
+  fullCanvas = false;
+  wentFull = false;
+  document.body.classList.remove('pipeline-canvas-full');
+  if (document.fullscreenElement) Promise.resolve(document.exitFullscreen?.()).catch(() => {});
+}
+
+function setFullCanvas(on) {
+  const want = !!on && active && !!editor && editor.tab === 'canvas';
+  if (want === fullCanvas) return;
+  if (want) {
+    fullCanvas = true;
+    document.body.classList.add('pipeline-canvas-full');
+    Promise.resolve(document.documentElement.requestFullscreen?.()).catch(() => {});
+  } else {
+    leaveFullCanvas();
+  }
+  renderNow();
+  fitToCanvas();
 }
 
 // ─── The list ────────────────────────────────────────────────────────────────
@@ -388,14 +598,14 @@ async function loadSchema() {
 let pickerLoads = 0;
 async function loadPickerSource() {
   const mine = (pickerLoads += 1);
-  const [catalog, copilot, openai, claude, claudeApi, claudeCloud, cursor, grok, deepseek] = await Promise.all([
+  const [catalog, copilot, openai, claude, claudeApi, claudeCloud, cursor, grok, deepseek, openaiApi, geminiApi] = await Promise.all([
     loadModelCatalog(), loadCopilotSettings(), loadOpenAISettings(), loadClaudeSettings(), loadClaudeApiSettings(),
-    loadClaudeCloudSettings(), loadCursorSettings(), loadGrokSettings(), loadDeepSeekSettings(),
+    loadClaudeCloudSettings(), loadCursorSettings(), loadGrokSettings(), loadDeepSeekSettings(), loadOpenAIApiSettings(), loadGeminiApiSettings(),
   ].map((loading) => Promise.resolve(loading).catch(() => null)));
   if (mine !== pickerLoads) return null;
   // No catalog: the fields stay as they are (text boxes the first time).
   if (!catalog || !Array.isArray(catalog.models)) return null;
-  return { catalog, settings: { copilot, openai, claude, claudeApi, claudeCloud, cursor, grok, deepseek } };
+  return { catalog, settings: { copilot, openai, claude, claudeApi, claudeCloud, cursor, grok, deepseek, openaiApi, geminiApi } };
 }
 
 // A text box of the panel the person types in: the lists that arrive meanwhile
@@ -460,6 +670,10 @@ function freshEditor(id) {
     scriptPlatform: '',
     scriptWrites: 0,
     heardVersion: 0,
+    // Counts each new draft model (a pop-out's edit names the one it was made on).
+    draft: 0,
+    // A pop-out: its editor's tab is read-only (a narrow screen).
+    mainReadOnly: false,
   };
 }
 
@@ -467,6 +681,7 @@ function takePipeline(pipeline) {
   editor.pipeline = pipeline;
   editor.text = pipeline.text;
   editor.model = pipeline.model ? withAutoLayout(pipeline.model, schema) : null;
+  editor.draft += 1;
   editor.errors = pipeline.errors || [];
   editor.problems = pipeline.problems || [];
   editor.state = pipeline.state;
@@ -541,7 +756,17 @@ function initialView() {
   const host = document.getElementById('messages');
   const width = Math.max(320, (host?.clientWidth || 800) * (isNarrow() ? 1 : 0.62));
   const height = Math.max(320, Math.min(640, (globalThis.innerHeight || 800) * 0.7));
-  return fitView(boxes(), width, height);
+  return fitView(boxes(), width, height, { tools: toolsRoom() || TOOLS_GUESS });
+}
+
+// The canvas's tool buttons (top right): the corner they take from the
+// drawing, so Fit keeps the graph clear of them. Null when not on screen.
+const TOOLS_GUESS = { width: 200, height: 48 };
+function toolsRoom() {
+  const svg = document.querySelector('#messages .pipeline-canvas-svg')?.getBoundingClientRect?.();
+  const tools = document.querySelector('#messages .pipeline-canvas-tools')?.getBoundingClientRect?.();
+  if (!svg?.width || !tools?.width) return null;
+  return { width: Math.max(0, svg.right - tools.left + 4), height: Math.max(0, tools.bottom - svg.top + 4) };
 }
 
 function boxes() {
@@ -555,7 +780,7 @@ function fitToCanvas() {
   const surface = document.querySelector('#messages .pipeline-canvas-svg');
   const rect = surface?.getBoundingClientRect?.();
   if (!editor || !rect?.width || !rect?.height) return;
-  editor.view = fitView(boxes(), rect.width, rect.height);
+  editor.view = fitView(boxes(), rect.width, rect.height, { tools: toolsRoom() });
   renderNow();
 }
 
@@ -579,7 +804,9 @@ export function isPipelineEditorOpen() {
 // The canvas or the panel changed the model: show it now, write it as text.
 function changeModel(next, { selection } = {}) {
   if (!editor || !next) return;
+  if (popout) return popoutEdit(next, selection);
   editor.model = next;
+  editor.draft += 1;
   editor.dirty = true;
   editor.lastEdit = 'model';
   if (selection !== undefined) editor.selection = selection;
@@ -608,7 +835,10 @@ async function checkDraft(payload) {
   editor.errors = result.errors || [];
   editor.problems = result.problems || [];
   // From the text: its model (the canvas follows); a text that does not read keeps the last good one.
-  if (payload.text !== undefined && result.model) editor.model = withAutoLayout(result.model, schema);
+  if (payload.text !== undefined && result.model) {
+    editor.model = withAutoLayout(result.model, schema);
+    editor.draft += 1;
+  }
   if (payload.model !== undefined && result.model) editor.model = result.model;
   if (editor.selection?.segment && !editor.model?.segments?.[editor.selection.segment]) editor.selection = null;
   renderNow();
@@ -720,6 +950,8 @@ async function reload({ keepNotice = false } = {}) {
   const id = editor.id;
   const answer = await request('GET', pipelineUrl(id));
   if (!editor || editor.id !== id) return;
+  // A pop-out linked again meanwhile: that tab's draft is newer than the saved revision.
+  if (linked()) return;
   if (!answer.ok) {
     editor.notice = NOT_HERE[answer.code] || `Could not load it again: ${answer.error}`;
     renderNow();
@@ -906,6 +1138,7 @@ export function leavePipelinesView() {
   creating = null;
   runs.reset('');
   clearTimeout(textTimer);
+  syncOverlayInert();
   document.body.classList.remove('pipelines-view-active', 'pipeline-editor-open');
   document.getElementById('input-area')?.removeAttribute('hidden');
   document.getElementById('pending-question-banner')?.removeAttribute('hidden');
@@ -985,9 +1218,14 @@ export function closePipelinesView({ returnTo = '' } = {}) {
 
 /** Boot, last: `?pipeline=<id or key>` opens that pipeline's editor; the parameter leaves the address first. */
 export async function openPipelineFromAddress({ location = window.location, history = window.history } = {}) {
-  const { pipelineId, runId, cleanedPath } = readPipelineDeepLink(location?.href);
-  if (cleanedPath !== null) history?.replaceState?.(history?.state ?? null, document.title, cleanedPath);
+  const { pipelineId, runId, canvas, cleanedPath } = readPipelineDeepLink(location?.href);
+  // A pop-out keeps its address: loaded again, it is the pop-out again.
+  if (cleanedPath !== null && !canvas) history?.replaceState?.(history?.state ?? null, document.title, cleanedPath);
   if (!pipelineId || IS_SHARED_VIEW || !window.togglePipelinesView) return false;
+  if (canvas) {
+    popout = { run: runId };
+    document.body.classList.add('pipeline-popout');
+  }
   await window.togglePipelinesView({ focus: pipelineId });
   // `&run=`: that run, in the Runs tab of the editor just opened.
   if (runId && editor?.pipeline) {
@@ -1010,7 +1248,7 @@ export function notePipelinesChanged(detail) {
   // A write of this editor out (a script write, Save, Revert, the mirror, Delete): weighed once it answers.
   if (editor?.pipeline && (editor.scriptWrites || editor.saving) && isNewRevision(detail, editor.pipeline)) {
     editor.heardVersion = Math.max(Number(editor.heardVersion) || 0, Number(detail.version));
-  } else if (editor?.pipeline && isNewRevision(detail, editor.pipeline)) {
+  } else if (editor?.pipeline && isNewRevision(detail, editor.pipeline) && !linked()) {
     if (editor.dirty) {
       editor.conflict = { text: conflictText({ version: detail.version, by: null }), keep: true };
       renderNow();
@@ -1151,7 +1389,20 @@ function bindHost() {
   host.addEventListener('pointerdown', (event) => {
     if (event.target instanceof Element && event.target.closest('.pipeline-canvas-svg, .pipeline-palette-item')) pointerHeld = true;
   }, true);
-  for (const type of ['pointerup', 'pointercancel']) globalThis.addEventListener(type, () => { pointerHeld = false; }, true);
+  for (const type of ['pointerup', 'pointercancel']) {
+    globalThis.addEventListener(type, () => {
+      pointerHeld = false;
+      // After the drag's own let go (its edit counts first): a state older than that edit is dropped.
+      if (heldState) setTimeout(() => { const held = heldState; heldState = null; if (held) popoutHeard(held); }, 0);
+    }, true);
+  }
+  // The hover card: the editor's segment, or the open run's with its step.
+  bindHoverCard(host, (node) => {
+    if (!editor?.pipeline) return null;
+    if (editor.tab === 'runs') return runs.cardFacts(node, schema);
+    if (editor.tab !== 'canvas' || !editor.model) return null;
+    return segmentCardFacts({ model: editor.model, schema, node, problems: editor.problems });
+  });
   bindCanvas(host, () => (editor?.view ? canvasState() : { view: { x: 0, y: 0, k: 1 }, readOnly: true, positionOf: () => null }), {
     onView: (view) => {
       if (!editor) return;
@@ -1160,7 +1411,7 @@ function bindHost() {
     },
     onFit: (width, height) => {
       if (!editor) return;
-      editor.view = fitView(boxes(), width, height);
+      editor.view = fitView(boxes(), width, height, { tools: toolsRoom() });
       renderNow();
     },
     onSelect: (selection) => {
@@ -1168,6 +1419,7 @@ function bindHost() {
       if (editor.tab === 'runs') return runs.selectSegment(selection?.segment);
       editor.selection = selection;
       renderNow();
+      if (linked()) canvasLink?.post('select', { selection }, popLink.main);
     },
     onMove: (node, at) => {
       if (!editor?.model || canvasState().readOnly) return;
@@ -1219,6 +1471,23 @@ function bindHost() {
       // Added by a tap: it goes next to the others, and the view follows so it shows.
       if (!at) fitToCanvas();
     },
+    onWindowTool: (action) => {
+      if (action === 'popout') openCanvasWindow();
+      else setFullCanvas(action === 'full-screen');
+    },
+  });
+  // Escape ends the full screen first (the browser's own full screen ends by itself).
+  globalThis.addEventListener('keydown', (event) => {
+    if (!fullCanvas || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    setFullCanvas(false);
+  }, true);
+  document.addEventListener('fullscreenchange', () => {
+    if (!fullCanvas) return;
+    if (document.fullscreenElement) wentFull = true;
+    else if (wentFull) return setFullCanvas(false);
+    fitToCanvas();
   });
   document.addEventListener('keydown', (event) => {
     if (!active || !editor || isNarrow() || event.key !== 'Delete' && event.key !== 'Backspace') return;
@@ -1245,9 +1514,11 @@ export function startPipelines() {
   const messages = document.getElementById('messages');
   if (messages && typeof MutationObserver === 'function') new MutationObserver(syncButton).observe(messages, { childList: true });
   window.addEventListener?.('beforeunload', (event) => {
-    if (active && unsaved()) {
+    // A pop-out holds no draft of its own (its editor's tab does).
+    if (active && unsaved() && !popout) {
       event.preventDefault();
       event.returnValue = '';
     }
   });
+  window.addEventListener?.('pagehide', () => dropCanvasLink());
 }

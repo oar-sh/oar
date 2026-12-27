@@ -34,7 +34,7 @@ import {
   describeAgentSdks, describeRelayAddress, DOCTOR_PROBE_TIMEOUT_MS, DOCTOR_PROBES,
   listSystemdDropIns, ownerTokenState, parseCliArgs, parseSystemdVersion, primaryLanAddress, removeGeneratedCopilotWrapper, renderAgentSdkLines,
   renderDoctorReport,
-  resolveNpmInvocation, selfUpdateInstallArgs, systemdUnitMarkerRoot, systemdUnitRunsCheckout, usageText,
+  npmSpawnSpec, resolveNpmInvocation, selfUpdateInstallArgs, systemdUnitMarkerRoot, systemdUnitRunsCheckout, usageText,
 } from '../server/services/oar-cli-helpers.mjs';
 import { describeConfiguredTunnel, describeTunnelState } from '../server/services/cloudflared-tunnel-service.mjs';
 import { createPrompter, PromptAborted, runMenu } from '../server/services/oar-cli-menu.mjs';
@@ -1147,7 +1147,7 @@ export async function runStart(options = {}) {
   const { logger } = ctx;
   // A checkout starts only through its service; anywhere else it runs in a terminal.
   if (paths.layout.checkout && !['active', 'installed'].includes(await serviceState(ctx, paths))) {
-    logger.error('[oar] This is a git checkout — start the relay with: npm start, or run it as a service: node bin/oar.js service install');
+    logger.error('[oar] This is a git checkout — start the relay with: pnpm start, or run it as a service: node bin/oar.js service install');
     return { code: 1, reason: 'git-checkout' };
   }
   const missing = requireConfig(ctx, paths);
@@ -1922,7 +1922,7 @@ export async function runService(options = {}) {
   const command = oarCommand(paths);
   if (!systemdUserAvailable(ctx)) {
     const wslHint = isWsl(ctx) ? ' In WSL, switch systemd on: systemd=true under [boot] in /etc/wsl.conf, then restart the distro (from Windows: wsl --terminate <distro>).' : '';
-    const start = paths.layout.checkout ? 'npm start' : 'oar start';
+    const start = paths.layout.checkout ? 'pnpm start' : 'oar start';
     logger.error(`[oar] No systemd user session here, so there is no service to install.${wslHint} Start the relay with: ${start}`);
     return { code: 1, reason: 'no-systemd' };
   }
@@ -1949,7 +1949,7 @@ export async function runService(options = {}) {
     runQuiet('systemctl', ['--user', 'disable', '--now', 'oar'], ctx);
     try { fs.unlinkSync(unit.path); } catch {}
     runQuiet('systemctl', ['--user', 'daemon-reload'], ctx);
-    logger.log(`[oar] Removed ${unit.path}; the relay is stopped. Start it by hand with: ${paths.layout.checkout ? 'npm start' : 'oar start'}`);
+    logger.log(`[oar] Removed ${unit.path}; the relay is stopped. Start it by hand with: ${paths.layout.checkout ? 'pnpm start' : 'oar start'}`);
     return { code: 0, reason: 'service-remove' };
   }
   const missing = requireConfig(ctx, paths);
@@ -2032,7 +2032,7 @@ export async function runSetup(options = {}) {
   let paths = installPaths(ctx);
   const { layout } = paths;
   if (autostartFlag && layout.checkout) {
-    logger.error('[oar] --autostart is for global installs; a git checkout has no autostart (start it with: npm start). Nothing was changed.');
+    logger.error('[oar] --autostart is for global installs; a git checkout has no autostart (start it with: pnpm start). Nothing was changed.');
     return { code: 1, reason: 'git-checkout' };
   }
   if (!layout.checkout) {
@@ -2195,7 +2195,7 @@ export async function runSetup(options = {}) {
   }
   if (outcome) return { code: outcome.ok ? 0 : 1, reason: outcome.ok ? 'setup-complete' : outcome.reason };
   if (layout.checkout) {
-    logger.log('[oar] Start the relay with: npm start');
+    logger.log('[oar] Start the relay with: pnpm start');
   } else if (!running) {
     const atLogin = (await serviceState(ctx, paths)) === 'none' ? '  (at every login: oar service install)' : '';
     logger.log(`[oar] Start the relay with: oar start${atLogin}`);
@@ -2218,7 +2218,10 @@ export const UNINSTALL_HELPER_SOURCE = [
   'const until = Date.now() + 120000;',
   'const run = () => {',
   '  if (alive() && Date.now() < until) return setTimeout(run, 250);',
-  '  const result = require("child_process").spawnSync(command, args, { encoding: "utf8", shell: process.platform === "win32", windowsHide: true });',
+  // Only a batch file (npm.cmd by full path) runs through cmd.exe, every token quoted.
+  '  const batch = process.platform === "win32" && /\\.(cmd|bat)$/i.test(command);',
+  '  const quote = (value) => "\\"" + String(value).replace(/"/g, "\\"\\"") + "\\"";',
+  '  const result = require("child_process").spawnSync(batch ? [command, ...args].map(quote).join(" ") : command, batch ? [] : args, { encoding: "utf8", shell: batch, windowsHide: true });',
   '  let text = new Date().toISOString() + " " + [command, ...args].join(" ") + ": exit " + result.status + "\\n"',
   '    + (result.stdout || "") + (result.stderr || "") + (result.error ? result.error.message + "\\n" : "");',
   // npm moves the package to a hidden .oar-* folder in its scope and deletes
@@ -2506,7 +2509,7 @@ export async function runUninstall(options = {}) {
   try {
     if (!plan) fs.mkdirSync(paths.logDir, { recursive: true });
     const child = ctx.spawnImpl(ctx.nodeBin, [
-      '-e', UNINSTALL_HELPER_SOURCE, String(ctx.pid), logPath, path.dirname(ctx.packageRoot), npm.command, 'uninstall', '-g', ...npm.prefixArgs, PACKAGE_NAME,
+      '-e', UNINSTALL_HELPER_SOURCE, String(ctx.pid), logPath, path.dirname(ctx.packageRoot), npm.command, ...npm.leadArgs, 'uninstall', '-g', ...npm.prefixArgs, PACKAGE_NAME,
     ], { cwd: ctx.homeDir, env: npm.env, detached: true, stdio: 'ignore', windowsHide: true });
     child.unref?.();
   } catch (error) {
@@ -2698,14 +2701,14 @@ export async function runBackup(options = {}) {
 async function runUpdate({
   argv = [], env = process.env, logger = console, fetchImpl = globalThis.fetch, spawnImpl = spawn,
   packageRoot = resolvePackageRoot(), homeDir = os.homedir(),
-  platform = process.platform, arch = process.arch,
+  platform = process.platform, arch = process.arch, nodeBin = process.execPath, existsImpl = fs.existsSync,
   selfUpdateNative = { prepare: prepareSelfUpdateBuild, finish: finishSelfUpdateBuild, discard: discardSavedSqliteBinding },
 } = {}) {
   const { channelForVersion, compareSemverIsh, parseSemverIsh } = await import('../shared/update-semver.mjs');
   const runningVersion = readPackageVersion(packageRoot);
 
   if (isGitCheckout(packageRoot)) {
-    logger.error('[oar] This install runs from a git checkout — update with git pull, then restart the relay.');
+    logger.error('[oar] This install runs from a git checkout — update with git pull and pnpm install, then restart the relay.');
     return { code: 1, reason: 'git-checkout' };
   }
 
@@ -2750,13 +2753,11 @@ async function runUpdate({
   }
 
   logger.log(`[oar] Updating @oar-sh/oar ${runningVersion} -> ${target} ...`);
-  const npm = resolveNpmInvocation({ packageRoot, env });
+  const npm = resolveNpmInvocation({ packageRoot, env, platform, execPath: nodeBin, existsImpl });
   const npmInstall = (version) => new Promise((resolve) => {
-    const child = spawnImpl(npm.command, selfUpdateInstallArgs(npm, `@oar-sh/oar@${version}`), {
-      stdio: 'inherit',
-      env: npm.env,
-      ...(process.platform === 'win32' ? { shell: true, windowsHide: true } : {}),
-    });
+    const spec = npmSpawnSpec(npm, selfUpdateInstallArgs(npm, `@oar-sh/oar@${version}`), { platform });
+    const child = spawnImpl(spec.command, spec.args, { stdio: 'inherit', env: npm.env,
+      ...(platform === 'win32' ? { windowsHide: true, ...(spec.shell ? { shell: true } : {}) } : {}) });
     child.on('error', (error) => {
       logger.error(`[oar] npm spawn failed: ${error?.message || error}`);
       resolve({ ok: false, error: error?.message || String(error) });

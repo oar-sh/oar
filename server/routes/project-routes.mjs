@@ -37,6 +37,11 @@
 //                                            verified slice ({ state:
 //                                            in_progress | implemented, note,
 //                                            version }); answers who is told
+//   POST   /api/projects/:projectId/slices/:sliceId/warnings/{dismiss,undismiss}
+//                                            the owner's dismissal of a
+//                                            commit-check warning ({ kind,
+//                                            mode?, note }) and its undo
+//                                            ({ kind })
 //   POST   /api/projects/:projectId/slices/:sliceId/move
 //                                            the owner's "Move to milestone…"
 //                                            ({ milestone, after?, version,
@@ -477,6 +482,21 @@ export function registerProjectRoutes(app, {
   app.post('/api/projects/:projectId/slices/:sliceId/reopen', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
     return ownerOp(res, 'slice.reopen', req.params.projectId, { sliceId: req.params.sliceId }, req.body, 'reopen');
+  });
+
+  // POST /api/projects/:projectId/slices/:sliceId/warnings/dismiss — the
+  // owner's "Dismiss" or "Mark confirmed" of a commit-check warning ({ kind,
+  // mode?, note, commit }: the commit the page showed; another one since is
+  // a conflict); .../warnings/undismiss its "Undo" ({ kind, commit }).
+  app.post('/api/projects/:projectId/slices/:sliceId/warnings/dismiss', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    const body = isPlainObject(req.body) ? req.body : {};
+    return ownerOp(res, 'slice.warning_dismiss', req.params.projectId, { sliceId: req.params.sliceId }, { kind: body.kind, mode: body.mode, note: body.note, commit: body.commit }, 'dismiss warning');
+  });
+  app.post('/api/projects/:projectId/slices/:sliceId/warnings/undismiss', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    const body = isPlainObject(req.body) ? req.body : {};
+    return ownerOp(res, 'slice.warning_dismiss', req.params.projectId, { sliceId: req.params.sliceId }, { kind: body.kind, commit: body.commit, undo: true }, 'undo dismissal');
   });
 
   // POST /api/projects/:projectId/slices/:sliceId/move — the owner's "Move to

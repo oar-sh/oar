@@ -10,6 +10,7 @@ import {
   AGENT_TOKEN_KINDS,
   agentKeyBytes,
   mintAgentTokenWithKey,
+  mintStepTokenWithKey,
 } from "../relay-credentials.mjs";
 
 const SHARED_SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "server");
@@ -127,6 +128,26 @@ export function loadAgentToken({ env = process.env, configPath = "", conversatio
     return subject
       ? mintAgentTokenWithKey(key, { kind: AGENT_TOKEN_KINDS.session, subject })
       : mintAgentTokenWithKey(key, { kind: AGENT_TOKEN_KINDS.cli });
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The step token of `conversationId` (`oart1_`), derived from the relay's
+ * agent key the way loadAgentToken derives a session token: what the MCP
+ * server of a step_result-only session calls the relay with. It opens
+ * step_result for that conversation and nothing else. Never read from the
+ * environment, and never an agent token: '' when it cannot be made.
+ */
+export function loadStepToken({ env = process.env, configPath = "", conversationId = "", serverDir = SHARED_SERVER_DIR, fsImpl = fs } = {}) {
+  const subject = String(conversationId || "").trim();
+  if (!subject) return "";
+  try {
+    const dataDir = resolveDataDir({ env, configPath, serverDir });
+    const parsed = JSON.parse(fsImpl.readFileSync(path.join(dataDir, "relay-secrets.json"), "utf8"));
+    const key = agentKeyBytes(parsed?.agentKey);
+    return key ? mintStepTokenWithKey(key, subject) : "";
   } catch {
     return "";
   }

@@ -25,6 +25,8 @@
 export const NODE_GEOMETRY = Object.freeze({ width: 200, head: 40, row: 22, pad: 10, port: 5 });
 /** Arrange's gaps: between columns, between boxes in a column, and the margin to the origin. */
 export const LAYOUT_GAPS = Object.freeze({ column: 120, row: 48, margin: 40 });
+/** Arrange's shape: a long chain wraps into bands (rows of columns) near this width over height. */
+export const LAYOUT_ASPECT = 1.7;
 /** The free room a line keeps around every box. */
 export const PADDING = 12;
 
@@ -37,6 +39,15 @@ const MIN_GAP = 12;
 const SPREAD = 10;
 const CORNER = 8;
 const DUMMY_HEIGHT = 16;
+// The gap next to a placeholder (a long line's way through a column), and the widest gap between columns.
+const DUMMY_GAP = 16;
+const MAX_COLUMN_GAP = 140;
+// Between two bands; how much better a wrapped layout must fit to be taken, and
+// how wide one row must be before it wraps at all (about a wide window at half size).
+const BAND_GAP = 64;
+const BAND_GAIN = 1.15;
+const WRAP_WIDTH = 2400;
+const BAND_PULL = 0.3;
 // A seeded layout: shuffled starts tried, and how many more crossings than the plain order it may have.
 const SEED_TRIES = 6;
 const SEED_SLACK = 0.25;
@@ -79,9 +90,12 @@ function shuffledUnits(col, groupOf, random) {
  * `sizeOf(id)` → { width, height }. `groups`: [[id, …]] kept next to each
  * other within a column (a fan-out, its body and its join). `seed`: 0 is
  * the plain layout; any other number orders the columns from a shuffled
- * start, the same seed the same way.
+ * start, the same seed the same way. `aspect`: with a number, the layout is
+ * compact (narrower gaps beside long lines) and a long row of columns wraps
+ * into bands stacked downwards, as many as fit that width over height best;
+ * left out, one roomy row (where Arrange+ starts).
  */
-export function layeredLayout({ nodes, edges, sizeOf, groups = [], first = null, seed = 0 }) {
+export function layeredLayout({ nodes, edges, sizeOf, groups = [], first = null, seed = 0, aspect = null }) {
   const ids = [...new Set(nodes)];
   const known = new Set(ids);
   const links = edges.filter((edge) => known.has(edge.from) && known.has(edge.to) && edge.from !== edge.to);
@@ -250,33 +264,32 @@ export function layeredLayout({ nodes, edges, sizeOf, groups = [], first = null,
     }
   }
 
-  // 5. x per column; a gap grows with the lines that pass it.
-  const columnX = [];
-  let x = LAYOUT_GAPS.margin;
-  for (let i = 0; i < best.length; i++) {
-    columnX[i] = x;
-    const width = Math.max(NODE_GEOMETRY.width, ...best[i].filter((id) => !vertices.get(id).dummy).map((id) => size.get(id).width));
-    const passing = segments.filter((segment) => vertices.get(segment.from).layer === i).length;
-    x += width + Math.max(LAYOUT_GAPS.column, 40 + passing * SPREAD * 2);
-  }
+  // 5. Widths per column; a gap grows with the lines (box to box) that pass it, up to MAX_COLUMN_GAP.
+  const widths = best.map((col) => Math.max(NODE_GEOMETRY.width, ...col.filter((id) => !vertices.get(id).dummy).map((id) => size.get(id).width)));
+  const gaps = best.map((_, i) => {
+    const passing = new Set(segments.filter((segment) => vertices.get(segment.from).layer === i).map((segment) => `${segment.from}\u0000${segment.to}`)).size;
+    const lines = aspect ? passing : segments.filter((segment) => vertices.get(segment.from).layer === i).length;
+    return Math.min(aspect ? MAX_COLUMN_GAP : Infinity, Math.max(LAYOUT_GAPS.column, 40 + lines * SPREAD * 2));
+  });
+  const gapBetween = (a, b) => (aspect && (vertices.get(a).dummy || vertices.get(b).dummy) ? DUMMY_GAP : LAYOUT_GAPS.row);
 
   // 6. y: each box as near the ports it is wired to as the gap allows (pool adjacent violators per column).
   const y = new Map();
   for (const col of best) {
     let top = LAYOUT_GAPS.margin;
-    for (const id of col) {
+    col.forEach((id, i) => {
       y.set(id, top);
-      top += vertices.get(id).height + LAYOUT_GAPS.row;
-    }
+      if (i + 1 < col.length) top += vertices.get(id).height + gapBetween(id, col[i + 1]);
+    });
   }
   const settle = (col, wanted) => {
     // Minimises Σ (y_i − wanted_i)² with y_{i+1} ≥ y_i + h_i + gap.
     const offset = [];
     let sum = 0;
-    for (const id of col) {
+    col.forEach((id, i) => {
       offset.push(sum);
-      sum += vertices.get(id).height + LAYOUT_GAPS.row;
-    }
+      if (i + 1 < col.length) sum += vertices.get(id).height + gapBetween(id, col[i + 1]);
+    });
     const blocks = [];
     col.forEach((id, i) => {
       blocks.push({ value: wanted[i] - offset[i], weight: 1, count: 1 });
@@ -295,25 +308,86 @@ export function layeredLayout({ nodes, edges, sizeOf, groups = [], first = null,
     arriving.get(segment.to).push(segment);
     leaving.get(segment.from).push(segment);
   }
-  const anchorsOf = (id, which) => (which === 'up' ? arriving : leaving).get(id)
+  // `band`: column → band; a line to another band does not pull.
+  const anchorsOf = (id, which, band) => (which === 'up' ? arriving : leaving).get(id)
+    .filter((segment) => !band || band[vertices.get(segment.from).layer] === band[vertices.get(segment.to).layer])
     .map((segment) => (which === 'up' ? y.get(segment.from) + segment.fromY - segment.toY : y.get(segment.to) + segment.toY - segment.fromY));
-  for (let round = 0; round < 8; round++) {
-    const range = round % 2 === 0 ? best.map((_, i) => i) : best.map((_, i) => i).reverse();
-    for (const i of range) {
-      const col = best[i];
-      const wanted = col.map((id) => {
-        const near = [...anchorsOf(id, 'up'), ...(round > 0 ? anchorsOf(id, 'down') : [])];
-        if (!near.length) return y.get(id);
-        near.sort((a, b) => a - b);
-        const mid = near.length >> 1;
-        return near.length % 2 ? near[mid] : (near[mid - 1] + near[mid]) / 2;
-      });
-      settle(col, wanted);
+  // In bands, each box is also pulled a little towards its band's middle, so a band stays low.
+  const middleOf = (band, k) => {
+    const boxes = best.flatMap((col, i) => (band[i] === k ? col : [])).filter((id) => !vertices.get(id).dummy);
+    return boxes.reduce((sum, id) => sum + y.get(id) + vertices.get(id).height / 2, 0) / boxes.length;
+  };
+  const settleAll = (band = null) => {
+    for (let round = 0; round < 8; round++) {
+      const range = round % 2 === 0 ? best.map((_, i) => i) : best.map((_, i) => i).reverse();
+      const middles = band ? [...new Set(band)].map((k) => middleOf(band, k)) : [];
+      for (const i of range) {
+        const col = best[i];
+        const wanted = col.map((id) => {
+          const near = [...anchorsOf(id, 'up', band), ...(round > 0 ? anchorsOf(id, 'down', band) : [])];
+          if (!near.length) return y.get(id);
+          near.sort((a, b) => a - b);
+          const mid = near.length >> 1;
+          const at = near.length % 2 ? near[mid] : (near[mid - 1] + near[mid]) / 2;
+          return band ? at + (middles[band[i]] - vertices.get(id).height / 2 - at) * BAND_PULL : at;
+        });
+        settle(col, wanted);
+      }
+    }
+  };
+  settleAll();
+  // 7. Bands: the columns cut into runs, each run from the left margin, stacked downwards.
+  const spanOf = (from, to) => {
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (let i = from; i < to; i++) for (const id of best[i].filter((one) => !vertices.get(one).dummy)) { top = Math.min(top, y.get(id)); bottom = Math.max(bottom, y.get(id) + vertices.get(id).height); }
+    return { top, bottom };
+  };
+  const bandsOf = (count) => {
+    const total = widths.reduce((sum, width, i) => sum + width + (i + 1 < widths.length ? gaps[i] : 0), 0);
+    const cuts = [0];
+    let run = 0;
+    for (let i = 0; i < best.length; i++) {
+      const add = widths[i] + (run ? gaps[i - 1] : 0);
+      // A new band once this one is as wide as its share and enough columns are left.
+      if (run && cuts.length < count && run + add / 2 > total / count && best.length - i >= count - cuts.length) { cuts.push(i); run = widths[i]; } else run += add;
+    }
+    cuts.push(best.length);
+    return cuts.slice(1).map((to, k) => ({ from: cuts[k], to }));
+  };
+  const placed = (bands) => {
+    const columnX = [];
+    const shift = [];
+    let top = LAYOUT_GAPS.margin;
+    let width = 0;
+    for (const { from, to } of bands) {
+      let x = LAYOUT_GAPS.margin;
+      for (let i = from; i < to; i++) { columnX[i] = x; x += widths[i] + (i + 1 < to ? gaps[i] : 0); }
+      width = Math.max(width, x - LAYOUT_GAPS.margin);
+      const span = spanOf(from, to);
+      for (let i = from; i < to; i++) shift[i] = top - span.top;
+      top += span.bottom - span.top + BAND_GAP;
+    }
+    return { columnX, shift, width, height: top - BAND_GAP - LAYOUT_GAPS.margin, y: new Map(y) };
+  };
+  let layout = placed([{ from: 0, to: best.length }]);
+  if (aspect && layout.width > WRAP_WIDTH) {
+    const fit = ({ width, height }) => Math.min(aspect / width, 1 / height);
+    let score = fit(layout);
+    const single = layout.y;
+    for (let count = 2; count <= Math.ceil(best.length / 2); count++) {
+      const bands = bandsOf(count);
+      const band = [];
+      bands.forEach(({ from, to }, k) => { for (let i = from; i < to; i++) band[i] = k; });
+      // Each band settles again on its own lines, from the one-band places.
+      for (const [id, at] of single) y.set(id, at);
+      settleAll(band);
+      const tried = placed(bands);
+      if (fit(tried) > score * BAND_GAIN) { layout = tried; score = fit(tried); }
     }
   }
-  const lowest = Math.min(...[...y.values()]);
   const positions = new Map();
-  for (const id of ids) positions.set(id, [Math.round(columnX[layer.get(id)]), Math.round(y.get(id) - lowest + LAYOUT_GAPS.margin)]);
+  for (const id of ids) positions.set(id, [Math.round(layout.columnX[layer.get(id)]), Math.round(layout.y.get(id) + layout.shift[layer.get(id)])]);
   return positions;
 }
 

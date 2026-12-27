@@ -966,6 +966,7 @@ test('calls: two saves on two connections; the call check runs inside the write,
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-pipeline-calls-'));
   const file = path.join(root, 'relay.db');
   const one = new Database(file);
+  one.pragma('synchronous = OFF');
   applySchema(one);
   const two = new Database(file);
   try {

@@ -134,15 +134,16 @@ export function staleHolderText(lock, nowMs = Date.now()) {
  * A process's start as the system keeps it, which no later clock step moves:
  * Windows' creation time (exact), Linux's start in ticks since boot with the
  * boot id, elsewhere `ps` (to the second). Null when it cannot be told.
+ * `loadKoffi` names where Windows takes koffi from (default: the relay's store).
  */
-export function processIdentity(pid, { platform = process.platform, readFile = fs.readFileSync } = {}) {
+export function processIdentity(pid, { platform = process.platform, readFile = fs.readFileSync, loadKoffi } = {}) {
   try {
     if (platform === "linux") {
       const stat = String(readFile(`/proc/${Number(pid)}/stat`, "utf8"));
       const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]; // field 22, starttime
       return /^\d+$/.test(ticks) ? { start: `ticks:${ticks}`, bootId: currentBootId({ platform, readFile }) } : null;
     }
-    const ms = processStartedAt(pid, { platform });
+    const ms = processStartedAt(pid, { platform, ...(loadKoffi ? { loadKoffi } : {}) });
     if (ms === null) return null;
     return { start: platform === "win32" ? `win:${ms}` : ms };
   } catch {

@@ -410,11 +410,11 @@ test('registerSegmentHandlers registers image with the executors and the image d
   const registered = new Map();
   const engine = { registerHandler: (type, handler) => registered.set(type, handler), readRun: () => ({ steps: [] }) };
   const image = { imageHold: { reserve() {}, release() {}, onAnswer: () => null }, imageSpend: { sendRefusal: () => null }, db: new Database(':memory:'), logger: QUIET };
-  assert.deepEqual(registerSegmentHandlers(engine, { executors: () => ({}), image }), ['owner_gate', 'branch', 'http', 'agent', 'check', 'image']);
+  assert.deepEqual(registerSegmentHandlers(engine, { executors: () => ({}), image }), ['owner_gate', 'maintainer_gate', 'branch', 'http', 'agent', 'check', 'image']);
   assert.equal(typeof registered.get('image').start, 'function');
   registered.clear();
-  assert.deepEqual(registerSegmentHandlers(engine, { executors: () => ({}) }), ['owner_gate', 'branch', 'http', 'agent', 'check']);
+  assert.deepEqual(registerSegmentHandlers(engine, { executors: () => ({}) }), ['owner_gate', 'maintainer_gate', 'branch', 'http', 'agent', 'check']);
   assert.equal(registered.has('image'), false);
-  assert.deepEqual(registerSegmentHandlers(engine, { image }), ['owner_gate', 'branch', 'http']);
+  assert.deepEqual(registerSegmentHandlers(engine, { image }), ['owner_gate', 'maintainer_gate', 'branch', 'http']);
   assert.equal(registered.has('image'), false);
 });

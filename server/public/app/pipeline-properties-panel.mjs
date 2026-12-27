@@ -35,6 +35,7 @@ import {
   segmentKeyProblem,
   segmentOutputPorts,
 } from './pipeline-model-edit.mjs';
+import { MODEL_BRIDGE_KINDS } from './model-bridge-kinds.mjs';
 
 // The same shape as REFERENCE_RE of shared/pipeline-ports.mjs: such a text is always a reference.
 const REFERENCE_RE = /^([A-Za-z0-9][A-Za-z0-9_-]*)\.([A-Za-z_][A-Za-z0-9_-]*)$/;
@@ -42,7 +43,7 @@ const VALUE_SOURCE = '=value';
 // The providers whose sessions apply an auto-compact window: the twin of
 // PIPELINE_WINDOW_PROVIDERS of server/services/pipeline-executors.mjs, which
 // the browser cannot import (pipeline-properties-panel.test.mjs compares).
-export const PIPELINE_WINDOW_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek']);
+export const PIPELINE_WINDOW_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek', ...MODEL_BRIDGE_KINDS]);
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));

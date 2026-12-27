@@ -21,12 +21,16 @@ import {
   UNREPORTED_BACKGROUND_TASK_DESCRIPTION,
   UNREPORTED_BACKGROUND_TASK_ID,
 } from './session-activity-tracker.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES } from '../../shared/model-bridge-providers.mjs';
 
 // Providers whose worker lists every running background sub-agent in its
 // task set, by the run's id. Others may run background agents no set lists
 // (their run rows are their only trace), so a set says nothing about a row.
-// The Claude API worker is the Claude one on an API key.
-const RUN_LISTING_PROVIDERS = new Set(['claude', 'claude-api']);
+// The Claude API worker is the Claude one on an API key, the model bridge's
+// workers (every bridge kind) the Claude one on the bridge.
+// The gemini-plan worker runs no sub-agents of OAR's, so no set of its leaves
+// a run row behind.
+export const RUN_LISTING_PROVIDERS = Object.freeze(new Set(['claude', 'claude-api', ...MODEL_BRIDGE_PROVIDER_TYPES, 'gemini-plan', 'openai-codex', 'codex-plan']));
 
 function toText(value) {
   return String(value ?? '').trim();

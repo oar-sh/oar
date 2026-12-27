@@ -383,8 +383,13 @@
     --provider-claude-cloud: #7dd3fc;
     /* DeepSeek's blue, toward indigo so it reads apart from Copilot's. */
     --provider-deepseek: #8b9dff;
+    --provider-gemini-plan: #7cc4a4;
     /* Claude on an API key: gold, beside the subscription's terracotta. */
     --provider-claude-api: #e3b341;
+    /* Native OpenAI (Claude Code over its API): lime, apart from the
+       Copilot-key OpenAI's green. */
+    --provider-openai-api: #a3d65c;
+    --provider-gemini: #8ab4f8;
     /* The usage charts' series, in a fixed order (blue, orange, green,
        amber, magenta, deep green, violet, red; grey for "other" and past the
        eighth), stepped for the dark surface. Neighbours in the order are far
@@ -473,7 +478,10 @@
     --provider-grok: #a21caf;
     --provider-claude-cloud: #0369a1;
     --provider-deepseek: #3b5bdb;
+    --provider-gemini-plan: #1f7a54;
     --provider-claude-api: #8a6100;
+    --provider-openai-api: #4f7a12;
+    --provider-gemini: #1a5fb4;
     /* The same series order, stepped for the white surface; some slots
        (amber, magenta, green) are under 3:1 against white, so the names and
        figures beside the charts carry them. */
@@ -1420,8 +1428,12 @@
   .conv-provider-indicator[data-provider="cursor"] { color: var(--provider-cursor); }
   .conv-provider-indicator[data-provider="grok"] { color: var(--provider-grok); }
   .conv-provider-indicator[data-provider="deepseek"] { color: var(--provider-deepseek); }
+  .conv-provider-indicator[data-provider="gemini-plan"] { color: var(--provider-gemini-plan); }
+  .conv-provider-indicator[data-provider="openai-codex"] { color: var(--provider-openai); }
   .conv-provider-indicator[data-provider="claude-cloud"] { color: var(--provider-claude-cloud); }
   .conv-provider-indicator[data-provider="claude-api"] { color: var(--provider-claude-api); }
+  .conv-provider-indicator[data-provider="openai-api"] { color: var(--provider-openai-api); }
+  .conv-provider-indicator[data-provider="gemini"] { color: var(--provider-gemini); }
   /* The row's ⓘ (an agent started it, it is watched, a schedule fires into
      it): opens a small menu, never the row. A 28px target: the negative
      margins keep the meta line's height (the target sits 2px high: 9px
@@ -2147,6 +2159,8 @@
   /* The provider tabs' keys, base URL and number fields take the text
      inputs' look (an input left to the browser is a white box in dark). */
   #settings-provider-panel-openai input[type="password"],
+  #openai-native-compact-input,
+  #openai-native-cap-input,
   #settings-provider-panel-grok input[type="password"],
   #settings-provider-panel-grok input[type="number"],
   #settings-provider-panel-cursor input[type="password"],
@@ -2165,9 +2179,33 @@
   }
   /* A select is as wide as its longest option (the commit attribution's
      runs to ~290 px): kept inside the panel on a narrow phone. */
-  #settings-provider-panel-deepseek select {
+  #settings-provider-panel-deepseek select,
+  #openai-native-section select {
     max-width: 100%;
   }
+  /* The OpenAI API tab's collapsed "Claude Code engine (beta)" group. */
+  .openai-engine-group > summary {
+    cursor: pointer;
+    font-weight: 600;
+    margin-bottom: calc(6px * var(--ui-scale));
+  }
+  /* The native OpenAI section's models and cost levers (openai-api-settings-ui.js). */
+  .openai-native-models-list {
+    margin: calc(2px * var(--ui-scale)) 0 0;
+    padding-left: calc(18px * var(--ui-scale));
+    font-size: var(--fs-meta-md);
+  }
+  .openai-native-levers {
+    border: 1px solid var(--border);
+    border-radius: calc(6px * var(--ui-scale));
+    padding: calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale));
+    margin: calc(8px * var(--ui-scale)) 0 0;
+    display: flex;
+    flex-direction: column;
+    gap: calc(4px * var(--ui-scale));
+  }
+  .openai-native-levers legend { font-weight: 600; padding: 0 calc(4px * var(--ui-scale)); }
+  .openai-native-levers .settings-row { margin-bottom: 0; }
   /* Its links in the accent colour, as the usage card's: the browser's own
      blue is unreadable on the dark panel. */
   #settings-provider-panel-claude-api .settings-help a { color: var(--accent); text-decoration: none; }
@@ -4219,6 +4257,13 @@
   }
   .plan-usage-link { color: var(--accent); text-decoration: none; }
   .plan-usage-link:hover { text-decoration: underline; }
+  /* A card's buttons (plan-usage-view.mjs renderCardActions), e.g. "Check quota now". */
+  .plan-usage-action { margin-left: auto; font-size: 0.74rem; }
+  .plan-usage-action[disabled] { opacity: 0.6; cursor: progress; }
+  /* Neutral while the quota is fine: scoped with .relay-toast-action so it
+     wins over the toast button's amber wherever that rule sits. */
+  .relay-toast-action.plan-usage-action-neutral { border-color: var(--border); color: var(--text); }
+  .relay-toast-action.plan-usage-action-neutral:hover { background: var(--bg3); }
   /* Usage charts (plan-usage-view.mjs renderChart): stacked columns and
      bars from the theme's series colours; text stays in the text colours. */
   .plan-usage-chart {
@@ -4804,8 +4849,12 @@
   #model-lock-note[data-provider="cursor"] { color: var(--provider-cursor); }
   #model-lock-note[data-provider="grok"] { color: var(--provider-grok); }
   #model-lock-note[data-provider="deepseek"] { color: var(--provider-deepseek); }
+  #model-lock-note[data-provider="gemini-plan"] { color: var(--provider-gemini-plan); }
+  #model-lock-note[data-provider="openai-codex"] { color: var(--provider-openai); }
   #model-lock-note[data-provider="claude-cloud"] { color: var(--provider-claude-cloud); }
   #model-lock-note[data-provider="claude-api"] { color: var(--provider-claude-api); }
+  #model-lock-note[data-provider="openai-api"] { color: var(--provider-openai-api); }
+  #model-lock-note[data-provider="gemini"] { color: var(--provider-gemini); }
   /* The billing toggle of a Claude chat, in the ⚙ panel: a compact two-way
      segmented switch in the provider colours, with what a pending switch
      waits for under it. */
@@ -10203,7 +10252,18 @@
             aria-controls="settings-provider-panel-openai"
             tabindex="-1"
             data-settings-provider-tab="openai"
-          >OpenAI</button>
+          >OpenAI API</button>
+          <button
+            id="settings-provider-tab-codex"
+            class="settings-tab settings-subtab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="settings-provider-panel-codex"
+            tabindex="-1"
+            data-settings-provider-tab="codex"
+            hidden
+          >Codex</button>
           <button
             id="settings-provider-tab-claude"
             class="settings-tab settings-subtab"
@@ -10264,6 +10324,16 @@
             tabindex="-1"
             data-settings-provider-tab="deepseek"
           >DeepSeek</button>
+          <button
+            id="settings-provider-tab-gemini"
+            class="settings-tab settings-subtab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="settings-provider-panel-gemini"
+            tabindex="-1"
+            data-settings-provider-tab="gemini"
+          >Gemini</button>
         </div>
         <div
           id="settings-provider-panel-copilot"
@@ -10314,21 +10384,18 @@
           data-settings-provider-panel="openai"
           hidden
         >
-          <!-- OpenAI chats run in the Copilot SDK worker, so they need the
-               Copilot CLI (not a Copilot login, and not the Copilot switch).
-               cli-install-ui.js shows this while the CLI is missing. -->
+          <!-- OpenAI image and text models run in the Copilot SDK worker, so they
+               need the Copilot CLI (not a Copilot login, and not the Copilot
+               switch). cli-install-ui.js shows this while the CLI is missing. -->
           <div id="openai-copilot-cli-row" class="settings-row settings-gap" hidden>
-            <span id="openai-copilot-cli-note" class="settings-help settings-provider-status" data-state="unconfigured" style="flex: 1 1 auto;">Needs the GitHub Copilot CLI: OpenAI chats run in its worker. No Copilot login is needed.</span>
+            <span id="openai-copilot-cli-note" class="settings-help settings-provider-status" data-state="unconfigured" style="flex: 1 1 auto;">Needs the GitHub Copilot CLI: OpenAI image and text models run in its worker. No Copilot login is needed.</span>
             <div class="settings-inline-actions">
               <button id="openai-copilot-cli-install-btn" type="button" class="summary-btn" onclick="confirmCliInstall('copilot', 'install')">Install</button>
             </div>
           </div>
+          <!-- The one OpenAI key: every OpenAI API section below uses it. -->
           <div class="settings-row settings-row-column settings-gap">
             <label for="openai-api-key-input">OpenAI API key</label>
-            <div class="settings-row settings-row-full settings-row-lead">
-              <label for="openai-enabled-toggle">Enable OpenAI API key for New Chat model selection</label>
-              <input id="openai-enabled-toggle" type="checkbox" onchange="toggleOpenAIProvider(this.checked)" disabled>
-            </div>
             <input
               id="openai-api-key-input"
               type="password"
@@ -10347,9 +10414,127 @@
             <div class="settings-actions">
               <button id="openai-save-btn" type="button" class="summary-btn" onclick="saveOpenAISettings()">Save OpenAI settings</button>
               <button id="openai-remove-btn" type="button" class="summary-btn" onclick="removeOpenAISettings()">Remove saved key</button>
+              <button id="openai-native-test-btn" type="button" class="summary-btn" onclick="testOpenAIApiSettings()" disabled>Test key</button>
+              <button id="openai-native-refresh-btn" type="button" class="summary-btn" onclick="refreshOpenAIApiModels()" disabled>Refresh models</button>
             </div>
-            <div class="settings-help">Leave the key blank to keep the saved key, or enter a new one to replace it. Chats keep their provider when the key is removed or OpenAI is switched off. The Base URL is useful for OpenAI-compatible endpoints or for pointing to the capture proxy (<code>node server/tools/capture-proxy.mjs</code>) to inspect requests.</div>
+            <div id="openai-key-test-status" class="settings-help settings-provider-status" role="status" hidden></div>
+            <div class="settings-help">Leave the key blank to keep the saved key, or enter a new one to replace it. Chats keep their provider when the key is removed or a switch is turned off. The Base URL is useful for OpenAI-compatible endpoints or for pointing to the capture proxy (<code>node server/tools/capture-proxy.mjs</code>) to inspect requests.</div>
+            <div class="settings-row settings-row-full settings-row-lead settings-gap-sm">
+              <label for="openai-enabled-toggle">OpenAI image and text models in New Chat</label>
+              <input id="openai-enabled-toggle" type="checkbox" onchange="toggleOpenAIProvider(this.checked)" disabled>
+            </div>
+            <div class="settings-help settings-cost-line">Billed per call to your API key.</div>
           </div>
+          <!-- OpenAI API chats: OpenAI's Codex engine on the key (provider
+               openai-codex, openai-codex-settings-ui.js), "OpenAI API" in New Chat. -->
+          <div id="openai-codex-section" class="settings-row settings-row-column settings-gap" data-testid="openai-codex-section" tabindex="-1">
+            <label for="openai-codex-enabled-toggle">OpenAI API · Codex engine</label>
+            <div class="settings-help">Runs OpenAI's Codex engine on the relay host. Pick "OpenAI API" in New Chat to use it. It needs the key above and the Codex engine installed (the row below, or on the first chat).</div>
+            <div id="agent-sdk-openai-codex-row" data-agent-sdk="codex"></div>
+            <div class="settings-row settings-row-full settings-row-lead">
+              <label for="openai-codex-enabled-toggle">OpenAI API chats in New Chat (Codex engine)</label>
+              <input id="openai-codex-enabled-toggle" type="checkbox" disabled>
+            </div>
+            <div class="settings-help settings-cost-line">Billed per call to your API key.</div>
+            <div id="openai-codex-settings-status" class="settings-help settings-provider-status" data-state="unconfigured">Loading…</div>
+          </div>
+          <!-- The monthly cap of OpenAI API chats and Claude Code engine chats
+               (openai-api-settings-ui.js saves it with the openai-api settings). -->
+          <div id="openai-spend-cap-section" class="settings-row settings-row-column settings-gap" data-testid="openai-spend-cap-section">
+            <label for="openai-native-cap-input">Monthly spend cap (USD)</label>
+            <div class="openai-image-cap-row">
+              <input
+                id="openai-native-cap-input"
+                type="number"
+                inputmode="decimal"
+                min="0"
+                max="1000000"
+                step="0.01"
+                placeholder="No cap"
+                aria-describedby="openai-native-cap-help"
+              >
+              <button id="openai-native-cap-save-btn" type="button" class="summary-btn" disabled>Save cap</button>
+            </div>
+            <div id="openai-native-cap-help" class="settings-help">For OpenAI API chats and Claude Code engine chats together: once this month's cost reaches it, OAR refuses their calls to OpenAI until the next month. Empty: no cap.</div>
+          </div>
+          <!-- The Claude Code engine: Claude Code on OpenAI's Responses API through
+               the relay's local bridge (provider openai-api, openai-api-settings-ui.js).
+               It uses the key and base URL above: the relay keeps one OpenAI key. -->
+          <details id="openai-native-section" class="settings-gap openai-engine-group" data-testid="openai-native-section" tabindex="-1">
+            <summary>Claude Code engine (beta)</summary>
+            <div class="settings-row settings-row-column">
+              <div class="settings-help">Runs Claude Code on OpenAI's own API (the Responses API) through a bridge on the relay host. With both switches below on, pick "OpenAI API (Claude Code engine)" in New Chat to use it.</div>
+              <div id="agent-sdk-openai-native-claude-row" data-agent-sdk="claude"></div>
+              <div id="agent-sdk-openai-native-openai-row" data-agent-sdk="openai"></div>
+              <div class="settings-row settings-row-full settings-row-lead">
+                <label for="openai-bridge-chats-toggle">Also offer the Claude Code engine in New Chat (beta)</label>
+                <input id="openai-bridge-chats-toggle" type="checkbox" disabled>
+              </div>
+              <div class="settings-help settings-cost-line">Billed per call to your API key. Off by default; existing Claude Code engine chats keep working either way.</div>
+              <div class="settings-row settings-row-full settings-row-lead">
+                <label for="openai-native-enabled-toggle">Claude Code engine chats in New Chat</label>
+                <input id="openai-native-enabled-toggle" type="checkbox" onchange="toggleOpenAIApiProvider(this.checked)" disabled>
+              </div>
+              <div class="settings-help settings-cost-line">Billed per call to your API key.</div>
+              <div id="openai-native-key-note" class="settings-help">Loading…</div>
+              <input
+                id="openai-native-key-input"
+                type="password"
+                autocomplete="off"
+                placeholder="sk-proj-..."
+                aria-label="OpenAI API key"
+                aria-describedby="openai-native-key-note"
+                hidden
+              >
+              <div id="openai-native-models-label" class="settings-gap-sm">Models</div>
+              <ul id="openai-native-models-list" class="openai-native-models-list" aria-labelledby="openai-native-models-label"></ul>
+              <fieldset id="openai-native-levers" class="openai-native-levers">
+                <legend>Cost levers</legend>
+                <div class="settings-row">
+                  <label for="openai-native-subagent-select">Sub-agents run on</label>
+                  <select id="openai-native-subagent-select">
+                    <option value="helper">Cheapest model</option>
+                    <option value="session">The session's model</option>
+                  </select>
+                </div>
+                <div class="settings-row">
+                  <input id="openai-native-lever-explorePlanAgents" type="checkbox">
+                  <label for="openai-native-lever-explorePlanAgents">Built-in Explore and Plan agents (they fan out and cost most)</label>
+                </div>
+                <div class="settings-row">
+                  <input id="openai-native-lever-simpleSystemPrompt" type="checkbox">
+                  <label for="openai-native-lever-simpleSystemPrompt">Short system prompt</label>
+                </div>
+                <div class="settings-row">
+                  <input id="openai-native-lever-relayTool" type="checkbox">
+                  <label for="openai-native-lever-relayTool">Offer the relay tool</label>
+                </div>
+                <div class="settings-row">
+                  <input id="openai-native-lever-preview" type="checkbox">
+                  <label for="openai-native-lever-preview">Offer the preview tool</label>
+                </div>
+                <label for="openai-native-compact-input">Compact at (tokens)</label>
+                <input
+                  id="openai-native-compact-input"
+                  type="number"
+                  inputmode="numeric"
+                  min="50000"
+                  max="1000000"
+                  step="1000"
+                  placeholder="Claude Code's default"
+                  aria-describedby="openai-native-compact-help"
+                >
+                <div id="openai-native-compact-help" class="settings-help">A session compacts once its context reaches this. Keep it under 272,000: above that, OpenAI bills a call's input at twice the price. Empty: Claude Code's default.</div>
+                <div class="settings-actions">
+                  <button id="openai-native-levers-reset-btn" type="button" class="summary-btn" onclick="resetOpenAIApiLevers()">Reset to defaults</button>
+                </div>
+              </fieldset>
+              <div id="openai-native-settings-status" class="settings-help settings-provider-status">Loading the Claude Code engine settings…</div>
+              <div class="settings-actions">
+                <button id="openai-native-save-btn" type="button" class="summary-btn" onclick="saveOpenAIApiSettings()">Save</button>
+              </div>
+            </div>
+          </details>
           <!-- Image turns: the daily cap, today's spend and the presets (openai-image-cost-ui.js). -->
           <div id="openai-image-spend-section" class="settings-row settings-row-column settings-gap" data-testid="openai-image-spend-section">
             <label for="openai-image-cap-input">Daily image cap (USD)</label>
@@ -10404,6 +10589,29 @@
             <div id="openai-audio-cap-help" class="settings-help">What the pipelines' audio steps (OpenAI speech) may cost this relay per day (relay time), estimates included. Past it, audio steps fail until tomorrow or until you allow more for today. 0 means no cap.</div>
             <div id="openai-audio-spend-line" data-testid="openai-audio-spend-line" class="settings-help settings-provider-status" role="status">Today's audio spend is not known yet.</div>
             <div id="openai-audio-spend-status" class="settings-help" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+        <!-- Codex: OpenAI's Codex on a ChatGPT plan (provider codex-plan). Hidden
+             until its sign-in exists; the sign-in flow un-hides the tab and the
+             panel and fills the status line. -->
+        <div
+          id="settings-provider-panel-codex"
+          class="settings-panel"
+          role="tabpanel"
+          tabindex="0"
+          aria-labelledby="settings-provider-tab-codex"
+          data-settings-provider-panel="codex"
+          hidden
+        >
+          <div id="codex-plan-section" class="settings-row settings-row-column settings-gap" data-testid="codex-plan-section">
+            <div id="codex-plan-status" class="settings-help settings-provider-status" data-state="unconfigured">Not signed in. Sign in with your ChatGPT account to use Codex on your plan.</div>
+            <div id="codex-plan-signin" data-testid="codex-plan-signin"></div>
+            <div class="settings-row settings-row-full settings-row-lead">
+              <label for="codex-plan-enabled-toggle">Codex chats in New Chat</label>
+              <input id="codex-plan-enabled-toggle" type="checkbox" disabled>
+            </div>
+            <div class="settings-help settings-cost-line">Uses your ChatGPT plan limits (5-hour and weekly, shared with ChatGPT). No API charges.</div>
+            <div class="settings-help">Pick its models in Select Models → Codex.</div>
           </div>
         </div>
         <div
@@ -10907,6 +11115,121 @@
               <div id="deepseek-usage-import-status" class="settings-help settings-provider-status deepseek-usage-import-status" role="status" aria-live="polite"></div>
             </div>
           </div>
+        </div>
+        <!-- Gemini: two providers in one tab. The Google AI plan section
+             (gemini-plan-settings-ui.js) runs Gemini through the user's own,
+             unmodified agy CLI; the API key section has its own slot below. -->
+        <div
+          id="settings-provider-panel-gemini"
+          class="settings-panel"
+          role="tabpanel"
+          tabindex="0"
+          aria-labelledby="settings-provider-tab-gemini"
+          data-settings-provider-panel="gemini"
+          hidden
+        >
+          <section id="gemini-plan-section" class="settings-row settings-row-column settings-gap" aria-labelledby="gemini-plan-section-title">
+            <!-- What a new session of this provider gets (tools-settings-ui.js fills it). -->
+            <div class="settings-help settings-gap-xs tools-provider-line" data-tools-provider-line="gemini-plan" hidden><span data-tools-provider-line-text></span> (<a href="#" data-tools-settings-link>change in Settings → Tools</a>)</div>
+            <label id="gemini-plan-section-title" for="gemini-plan-enabled-toggle">Google AI plan (agy)</label>
+            <div class="settings-help">Gemini chats on your own Google AI plan, through Google's agy CLI on the relay host. agy runs its own agent; OAR starts it, sends your messages and shows its answers. You install agy yourself; OAR checks its version and checksum before every start.</div>
+            <div class="settings-row settings-row-full settings-row-lead">
+              <label for="gemini-plan-enabled-toggle">Enable Gemini (Google AI plan) for New Chat</label>
+              <input id="gemini-plan-enabled-toggle" type="checkbox">
+            </div>
+            <div id="gemini-plan-agy-status" class="settings-help settings-provider-status" role="status">Loading Google AI plan settings…</div>
+            <div id="gemini-plan-install" class="settings-help" hidden>
+              Install agy with Google's installer: <a id="gemini-plan-install-docs" href="#" target="_blank" rel="noopener noreferrer">install page</a> ·
+              <a id="gemini-plan-install-releases" href="#" target="_blank" rel="noopener noreferrer">releases</a>
+              <pre id="gemini-plan-install-command" class="settings-help"></pre>
+            </div>
+            <label for="gemini-plan-agy-path-input" class="settings-gap-sm">agy path (optional)</label>
+            <input id="gemini-plan-agy-path-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Found on the relay host's PATH" aria-label="agy path">
+            <div class="settings-row settings-row-full settings-row-lead settings-gap-sm">
+              <label for="gemini-plan-pin-copy-toggle">Run a read-only pinned copy of agy</label>
+              <input id="gemini-plan-pin-copy-toggle" type="checkbox">
+            </div>
+            <div class="settings-actions">
+              <button id="gemini-plan-save-btn" type="button" class="summary-btn">Save</button>
+            </div>
+            <div id="gemini-plan-login-status" class="settings-help settings-provider-status settings-gap-sm" role="status"></div>
+            <div class="settings-actions">
+              <button id="gemini-plan-signin-btn" type="button" class="summary-btn" hidden>Sign in with Google</button>
+              <button id="gemini-plan-check-btn" type="button" class="summary-btn">Check sign-in</button>
+              <button id="gemini-plan-signout-btn" type="button" class="summary-btn" hidden>Sign out</button>
+            </div>
+            <div id="gemini-plan-login-flow" class="settings-row settings-row-column settings-gap-sm" hidden>
+              <div id="gemini-plan-login-flow-status" class="settings-help" role="status" aria-live="polite"></div>
+              <a id="gemini-plan-login-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open Google sign-in</a>
+              <label for="gemini-plan-login-code" class="settings-gap-sm">Code or landing address</label>
+              <textarea id="gemini-plan-login-code" rows="4" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Sign-in code or the address your browser landed on"></textarea>
+              <div class="settings-actions">
+                <button id="gemini-plan-login-send-btn" type="button" class="summary-btn">Send code</button>
+                <button id="gemini-plan-login-new-link-btn" type="button" class="summary-btn" hidden>Get a new link</button>
+                <button id="gemini-plan-login-cancel-btn" type="button" class="summary-btn">Cancel</button>
+              </div>
+            </div>
+          </section>
+          <!-- The Gemini API (provider gemini, gemini-api-settings-ui.js):
+               Claude Code on a Gemini API key through the relay's local bridge.
+               Its own key, never read back. -->
+          <section id="gemini-api-section" class="settings-row settings-row-column settings-gap" aria-labelledby="gemini-api-section-title" data-testid="gemini-api-section" tabindex="-1">
+            <label id="gemini-api-section-title" for="gemini-api-enabled-toggle">API key</label>
+            <div class="settings-help">Runs Claude Code on Google's Gemini API through a bridge on the relay host, billed to a Gemini API key from Google AI Studio. The key stays in the relay; Claude Code and its shells never see it. Pick "Gemini API" in New Chat to use it.</div>
+            <div class="settings-help settings-gap-xs tools-provider-line" data-tools-provider-line="gemini" hidden><span data-tools-provider-line-text></span> (<a href="#" data-tools-settings-link>change in Settings → Tools</a>)</div>
+            <div id="agent-sdk-gemini-api-claude-row" data-agent-sdk="claude"></div>
+            <div id="agent-sdk-gemini-api-gemini-row" data-agent-sdk="gemini"></div>
+            <div class="settings-row settings-row-full settings-row-lead">
+              <label for="gemini-api-enabled-toggle">Enable Gemini API for New Chat</label>
+              <input id="gemini-api-enabled-toggle" type="checkbox" disabled>
+            </div>
+            <label for="gemini-api-key-input" class="settings-gap-sm">Gemini API key</label>
+            <input id="gemini-api-key-input" type="password" autocomplete="off" placeholder="AIza..." aria-label="Gemini API key" aria-describedby="gemini-api-key-note">
+            <div id="gemini-api-key-note" class="settings-help">Loading…</div>
+            <label for="gemini-api-base-url-input" class="settings-gap-sm">Base URL (optional)</label>
+            <input id="gemini-api-base-url-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://generativelanguage.googleapis.com" aria-label="Gemini API base URL">
+            <div id="gemini-api-models-label" class="settings-gap-sm">Models</div>
+            <ul id="gemini-api-models-list" class="openai-native-models-list" aria-labelledby="gemini-api-models-label"></ul>
+            <fieldset id="gemini-api-levers" class="openai-native-levers">
+              <legend>Cost levers</legend>
+              <div class="settings-row">
+                <label for="gemini-api-subagent-select">Sub-agents run on</label>
+                <select id="gemini-api-subagent-select">
+                  <option value="helper">Cheapest model</option>
+                  <option value="session">The session's model</option>
+                </select>
+              </div>
+              <div class="settings-row">
+                <input id="gemini-api-lever-explorePlanAgents" type="checkbox">
+                <label for="gemini-api-lever-explorePlanAgents">Built-in Explore and Plan agents (they fan out and cost most)</label>
+              </div>
+              <div class="settings-row">
+                <input id="gemini-api-lever-simpleSystemPrompt" type="checkbox">
+                <label for="gemini-api-lever-simpleSystemPrompt">Short system prompt</label>
+              </div>
+              <div class="settings-row">
+                <input id="gemini-api-lever-relayTool" type="checkbox">
+                <label for="gemini-api-lever-relayTool">Offer the relay tool</label>
+              </div>
+              <div class="settings-row">
+                <input id="gemini-api-lever-preview" type="checkbox">
+                <label for="gemini-api-lever-preview">Offer the preview tool</label>
+              </div>
+              <label for="gemini-api-compact-input">Compact at (tokens)</label>
+              <input id="gemini-api-compact-input" type="number" inputmode="numeric" min="50000" max="1000000" step="1000" placeholder="Claude Code's default" aria-describedby="gemini-api-compact-help">
+              <div id="gemini-api-compact-help" class="settings-help">A session compacts once its context reaches this. Empty: Claude Code's default.</div>
+              <div class="settings-actions">
+                <button id="gemini-api-levers-reset-btn" type="button" class="summary-btn">Reset to defaults</button>
+              </div>
+            </fieldset>
+            <div id="gemini-api-settings-status" class="settings-help settings-provider-status" role="status">Loading Gemini API settings…</div>
+            <div class="settings-actions">
+              <button id="gemini-api-save-btn" type="button" class="summary-btn">Save</button>
+              <button id="gemini-api-test-btn" type="button" class="summary-btn" disabled>Test key</button>
+              <button id="gemini-api-refresh-btn" type="button" class="summary-btn" disabled>Refresh models</button>
+              <button id="gemini-api-remove-btn" type="button" class="summary-btn" disabled>Remove key</button>
+            </div>
+          </section>
         </div>
       </div>
       <!-- Settings → Tools (tools-settings-ui.js): the tool selection's defaults

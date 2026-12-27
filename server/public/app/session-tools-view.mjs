@@ -10,14 +10,21 @@
 export const OAR_TOOL_KEYS = Object.freeze(['relay_tool', 'preview']);
 const BUILTIN_TOOL_KEYS = Object.freeze(['builtin.shell', 'builtin.edit', 'builtin.read', 'builtin.web', 'builtin.subagents', 'builtin.skills']);
 export const SESSION_TOOL_KEYS = Object.freeze([...OAR_TOOL_KEYS, ...BUILTIN_TOOL_KEYS]);
-export const SESSION_TOOL_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek', 'github', 'cursor', 'grok']);
+export const SESSION_TOOL_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan', 'github', 'cursor', 'grok']);
 const SWITCHABLE = Object.freeze({
   claude: SESSION_TOOL_KEYS,
   'claude-api': SESSION_TOOL_KEYS,
   deepseek: SESSION_TOOL_KEYS,
+  'openai-api': SESSION_TOOL_KEYS,
+  gemini: SESSION_TOOL_KEYS,
   github: SESSION_TOOL_KEYS,
   cursor: SESSION_TOOL_KEYS.filter((key) => key !== 'builtin.skills'),
   grok: OAR_TOOL_KEYS,
+  // agy has no sub-agents or skills to switch.
+  'gemini-plan': SESSION_TOOL_KEYS.filter((key) => key !== 'builtin.subagents' && key !== 'builtin.skills'),
+  // Codex declines commands and file changes; its reads and web search are not switchable.
+  'openai-codex': [...OAR_TOOL_KEYS, 'builtin.shell', 'builtin.edit'],
+  'codex-plan': [...OAR_TOOL_KEYS, 'builtin.shell', 'builtin.edit'],
 });
 
 /** The keys a provider's sessions can switch, in display order ([] for none). */
@@ -96,9 +103,14 @@ export const TOOLS_PROVIDER_LABELS = Object.freeze({
   claude: 'Claude',
   'claude-api': 'Claude API',
   deepseek: 'DeepSeek',
+  'openai-api': 'OpenAI API (Claude Code engine)',
+  gemini: 'Gemini API',
   github: 'Copilot',
   cursor: 'Cursor',
   grok: 'Grok',
+  'gemini-plan': 'Gemini plan',
+  'openai-codex': 'OpenAI API · Codex engine',
+  'codex-plan': 'Codex',
 });
 const MATRIX_PROVIDERS = SESSION_TOOL_PROVIDERS;
 

@@ -105,7 +105,7 @@ export function openAIImageModelNeedsOpenAIText(model = '') {
 
 export function openAIImageNoModelText(where = 'this relay') {
   return `The OpenAI model list on ${where} has no gpt-image model, so an image session has none to start on: `
-    + 'name a model the list has, or turn a gpt-image model on in Settings → Providers → OpenAI.';
+    + 'name a model the list has, or turn a gpt-image model on in Settings → Providers → OpenAI API.';
 }
 
 /**

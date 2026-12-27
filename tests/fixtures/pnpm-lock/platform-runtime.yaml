@@ -1,0 +1,29 @@
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      demo-a:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  demo-a@1.0.0:
+    resolution: {integrity: sha512-YQ==}
+
+  demo-native-linux-x64@1.0.0:
+    resolution: {integrity: sha512-bmF0aXZl}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+snapshots:
+
+  demo-a@1.0.0:
+    optionalDependencies:
+      demo-native-linux-x64: 1.0.0
+
+  demo-native-linux-x64@1.0.0:
+    optional: true

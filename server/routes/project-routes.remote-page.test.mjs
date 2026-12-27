@@ -80,6 +80,7 @@ test('every owner op goes oak → owner_write on tin → back, as oak\'s person 
     ['milestone.unpark', () => [{ milestoneId: 'm2' }, { version: fx.milestone('m2').version }]],
     ['milestone.reopen', () => [{ milestoneId: 'm3' }, { version: fx.milestone('m3').version }]],
     ['verification.answer', () => [{ verificationId: 'vrf_pending1' }, { decision: 'verify', note: '', version: fx.slice('s1').version }]],
+    ['slice.warning_dismiss', () => [{ sliceId: 's1' }, { kind: 'commit_check', note: 'checked by hand', commit: 'a'.repeat(40) }]],
     ['slice.check_again', () => [{ sliceId: 's1' }, {}]],
     ['slice.reopen', () => [{ sliceId: 's1' }, { state: 'implemented', note: 'One more row.', version: fx.slice('s1').version }]],
     ['link.remove', () => [{ linkId: String(linkId) }, {}]],

@@ -13,7 +13,9 @@ import { buildUsageLimitFailure } from '../../shared/claude-usage-limit.mjs';
 import { WORKING_DIRECTORY_MISSING_CODE, isWorkingDirectoryMissingError } from '../../shared/worker-runtime/working-directory.mjs';
 import { TURN_STALLED_ERROR_CODE, describeTurnStall } from '../../shared/worker-runtime/turn-liveness.mjs';
 import { claudeBillingTotals, claudeSearchTotals, claudeTokenTotals, claudeToolRequests, claudeUsageTotals } from './claude-usage-totals.mjs';
-import { scanPlanBehaviors } from './claude-sdk-adapter.mjs';
+// The adapter loads the Claude Agent SDK when it is imported: loaded only for
+// a scan, so a worker that runs without that SDK (Claude Cloud) can start.
+export const scanPlanBehaviorsOnDemand = async (...args) => (await import('./claude-sdk-adapter.mjs')).scanPlanBehaviors(...args);
 import { createTurnStartReporter } from '../../shared/worker-runtime/turn-started.mjs';
 
 /**
@@ -106,7 +108,7 @@ export function createClaudeTurnPublisher({
   // The full `/usage` read with the transcript scan, in a Claude Code
   // process of its own (claude-sdk-adapter.mjs), made only when the relay's
   // reply hands this worker the scan.
-  scanPlanBehaviorsImpl = scanPlanBehaviors,
+  scanPlanBehaviorsImpl = scanPlanBehaviorsOnDemand,
   // The Claude API booking (POST /api/claude-api-usage), which both Claude
   // workers report to after every turn, whatever else they report: a chat
   // moves between the subscription and the key and keeps its session.
@@ -118,8 +120,11 @@ export function createClaudeTurnPublisher({
   // 'claude-api', 'deepseek'), null for none. `turnTokenCost(entry, at)`
   // prices a model's share of a turn where Claude Code's own estimate does
   // not fit (DeepSeek: `{ costUsd, costSource }`, costUsd null when unknown).
+  // `turnTokensBooked(priced)` gets those prices back once a post of the
+  // turn went through (the bridge's ledger holds them for the cap till then).
   turnTokenProvider = null,
   turnTokenCost = null,
+  turnTokensBooked = null,
 } = {}) {
   const turnStarts = turnStartReporter || createTurnStartReporter({ api, dbg });
 
@@ -198,6 +203,8 @@ export function createClaudeTurnPublisher({
       return;
     }
     if (channel === 'thought') {
+      // Hidden thoughts never get here: withoutHiddenThoughts takes them out
+      // of the SDK frame first (claude-session-process.mjs).
       await api('POST', '/api/thought', {
         messageId: message.id,
         conversationId: message.conversationId,
@@ -597,6 +604,8 @@ export function createClaudeTurnPublisher({
   const tokenRun = { key: '', results: 0, lastSession: new Map() };
   const tokenStates = new WeakSet();
   const turnTokens = new Map();
+  // Per turn, the prices `turnTokenCost` gave that no post went through with yet.
+  const turnHeld = new Map();
   const ownRunId = randomUUID();
   const TOKEN_FIELDS = ['inputTokens', 'cacheWriteTokens', 'cacheReadTokens', 'outputTokens'];
   const TURN_TOKENS_KEPT = 20;
@@ -617,6 +626,7 @@ export function createClaudeTurnPublisher({
       turn = new Map();
       turnTokens.set(turnKey, turn);
       while (turnTokens.size > TURN_TOKENS_KEPT) turnTokens.delete(turnTokens.keys().next().value);
+      while (turnHeld.size > TURN_TOKENS_KEPT) turnHeld.delete(turnHeld.keys().next().value);
     }
     if (!tokenStates.has(state)) {
       tokenStates.add(state);
@@ -635,6 +645,7 @@ export function createClaudeTurnPublisher({
         });
       for (const entry of grown) {
         const priced = typeof turnTokenCost === 'function' ? turnTokenCost(entry, at) : null;
+        if (priced && typeof turnTokensBooked === 'function') turnHeld.set(turnKey, [...(turnHeld.get(turnKey) || []), priced]);
         const costUsd = priced ? priced.costUsd : entry.costUsd;
         const costSource = priced ? priced.costSource : (entry.costUsd === null ? null : 'claude-code');
         const current = turn.get(entry.model) || {
@@ -647,6 +658,8 @@ export function createClaudeTurnPublisher({
         // models are unknown to Claude Code's table, yet OAR prices them).
         const unknown = priced ? priced.costUsd === null || priced.costUsd === undefined : (entry.costUnknown || costUsd === null || costUsd === undefined);
         current.costUnknown = current.costUnknown || unknown;
+        // Counts only the backend knows (a bridge vendor's reasoning tokens).
+        if (Number.isInteger(priced?.reasoningTokens)) current.reasoningTokens = (current.reasoningTokens ?? 0) + priced.reasoningTokens;
         turn.set(entry.model, current);
       }
       // The baseline only rises: a late result of an older turn below it
@@ -681,6 +694,8 @@ export function createClaudeTurnPublisher({
    * Advisory and fire-and-forget: it never throws and nothing waits on it.
    */
   async function publishTurnTokens({ message, state, runId = '', resumedSessionId = '' }) {
+    let held = [];
+    let heldKey = '';
     try {
       const result = state.result;
       const turnId = String(message?.id || '').trim();
@@ -696,6 +711,11 @@ export function createClaudeTurnPublisher({
         modelKey,
       });
       if (!models.length) return;
+      // The prices this post carries: handed back once it went through; a
+      // failed post leaves them to the turn's next post (its totals hold them).
+      heldKey = `${run}\n${turnId}`;
+      held = turnHeld.get(heldKey) || [];
+      turnHeld.delete(heldKey);
       await api('POST', '/api/turn-token-usage', {
         conversationId: message.conversationId,
         turnId,
@@ -705,7 +725,11 @@ export function createClaudeTurnPublisher({
         at: new Date().toISOString(),
         models,
       });
+      const booked = held;
+      held = [];
+      if (booked.length) turnTokensBooked(booked);
     } catch (error) {
+      if (held.length) turnHeld.set(heldKey, [...held, ...(turnHeld.get(heldKey) || [])]);
       dbg('turn token publish failed', error?.message || String(error));
     }
   }

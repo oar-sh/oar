@@ -11,7 +11,7 @@ import {
   resolveTestSdkDir,
   writeAgentSdkLease,
 } from './services/agent-sdk-paths.mjs';
-import { currentBootId, processIdentity } from './services/relay-singleton-guard.mjs';
+import { currentBootId, loadRelayKoffi, processIdentity } from './services/relay-singleton-guard.mjs';
 
 /**
  * Loads an agent SDK the relay installs on demand (agent-sdk-store.mjs),
@@ -24,7 +24,7 @@ import { currentBootId, processIdentity } from './services/relay-singleton-guard
  *   3. in the relay itself, the store's ready folder (setAgentSdkStore);
  *   4. in a git checkout outside the relay (a test, a script), the pinned
  *      folder of its test SDK folder (resolveTestSdkDir, filled by
- *      `npm run test:sdks`), never the relay's store. Nothing is downloaded
+ *      `pnpm run test:sdks`), never the relay's store. Nothing is downloaded
  *      here.
  *
  * Otherwise AgentSdkMissingError. A folder is imported through its entry
@@ -71,18 +71,30 @@ const CHECKOUT_IMPORTS = {
     main: () => import('@cursor/sdk'),
     sqlite: () => import('@cursor/sdk/sqlite'),
   },
+  // The entry's shape (server/agent-sdks/openai/entry.mjs).
+  openai: {
+    main: async () => {
+      const sdk = await import('openai');
+      return { default: sdk.default, OpenAI: sdk.OpenAI, APIError: sdk.APIError };
+    },
+  },
 };
 
-function importFromDir(descriptor, dir, entry, { lease, env }) {
+// The lease's holder: this process's start. On Windows that comes through
+// koffi, which a test takes from its own test folder (`testRoot`), never from
+// the relay's store, so a test writes nothing outside the test folder.
+function leaseHolder({ testRoot, platform }) {
+  const loadKoffi = testRoot ? () => loadRelayKoffi({ env: { OAR_SDK_DIR: testRoot }, fromCheckout: false }) : undefined;
+  try { return processIdentity(process.pid, { platform, loadKoffi }); } catch { return null; }
+}
+
+function importFromDir(descriptor, dir, entry, { lease, testRoot, platform }) {
   if (!isValidAgentSdkInstall(dir, { id: descriptor.id })) {
     throw new AgentSdkMissingError(descriptor.id, `${dir} is not a finished install`);
   }
   if (lease && !leased.has(dir)) {
     leased.add(dir);
-    writeAgentSdkLease(dir, {
-      holder: (() => { try { return processIdentity(process.pid); } catch { return null; } })(),
-      bootId: currentBootId(),
-    });
+    writeAgentSdkLease(dir, { holder: leaseHolder({ testRoot, platform }), bootId: currentBootId() });
   }
   return import(pathToFileURL(path.join(dir, descriptor.entries[entry])).href);
 }
@@ -123,13 +135,16 @@ function testSdkRootFor({ env, store, fromCheckout, packageRoot }) {
  * The SDK's module namespace (`entry`: 'main', or 'sqlite' for Cursor's
  * local store). Claude's carries `z`, the zod its tools are written with.
  */
-export async function loadAgentSdk(sdk, { entry = 'main', env = process.env, store = relayStore, fromCheckout, packageRoot = AGENT_SDK_PACKAGE_ROOT } = {}) {
+export async function loadAgentSdk(sdk, { entry = 'main', env = process.env, store = relayStore, fromCheckout, packageRoot = AGENT_SDK_PACKAGE_ROOT, platform = process.platform } = {}) {
   const descriptor = getAgentSdkDescriptor(sdk);
   if (!descriptor || !descriptor.entries[entry]) throw new Error(`Unknown agent SDK entry: ${sdk}/${entry}`);
   const found = resolveAgentSdkSource(descriptor.id, { env, store, fromCheckout, packageRoot });
   if (!found) {
-    throw new AgentSdkMissingError(descriptor.id, testSdkRootFor({ env, store, fromCheckout, packageRoot })
-      ? 'a checkout\'s tests load it from the test SDK folder; fill it once with: npm run test:sdks'
+    // A test that moves HOME or the cache folders before the import moves the
+    // test folder with them: the message names the folder looked in.
+    const testRoot = testSdkRootFor({ env, store, fromCheckout, packageRoot });
+    throw new AgentSdkMissingError(descriptor.id, testRoot
+      ? `a checkout's tests load it from the test SDK folder, looked for in ${testRoot}; that folder follows HOME, XDG_CACHE_HOME and LOCALAPPDATA unless OAR_TEST_SDK_DIR names it, so a test that moves them must read the folder first (resolveAgentSdkSource) and pass it as ${agentSdkDirEnvName(descriptor.id)}; fill it once with: pnpm run test:sdks`
       : '');
   }
   const key = `${descriptor.id}:${entry}:${found.source}:${found.dir || ''}`;
@@ -137,9 +152,10 @@ export async function loadAgentSdk(sdk, { entry = 'main', env = process.env, sto
     const loading = found.source === 'checkout'
       ? CHECKOUT_IMPORTS[descriptor.id][entry]()
       // The relay's own import (model discovery) holds the folder for the
-      // relay's life, a worker's for its own: both lease it. A test process
-      // uses the pinned folder, which no clean-up removes.
-      : importFromDir(descriptor, found.dir, entry, { lease: found.source !== 'test', env });
+      // relay's life, a worker's for its own: both lease it. So does a test
+      // process: the test folder is shared by every checkout on the machine,
+      // and a fill from one on other pins cleans up what no lease holds.
+      : importFromDir(descriptor, found.dir, entry, { lease: true, platform, testRoot: found.source === 'test' ? testSdkRootFor({ env, store, fromCheckout, packageRoot }) : null });
     cache.set(key, loading);
     loading.catch(() => { if (cache.get(key) === loading) cache.delete(key); });
   }

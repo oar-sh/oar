@@ -1,6 +1,7 @@
 'use strict';
 
 import { copilotSessionOptions } from '../copilot-sdk-runtime.mjs';
+import { reservedConversationId } from './project-slice-rules.mjs';
 
 function text(value) {
   return String(value || '').trim();
@@ -232,6 +233,8 @@ export function createSdkSessionImportService({
   async function importSession(session, { force = false } = {}) {
     const sdkSessionId = sessionIdOf(session);
     if (!sdkSessionId) return { status: 'skipped', category: 'unchanged', reason: 'missing-session-id' };
+    // The pipeline engine's creator id is no conversation's (project-slice-rules.mjs).
+    if (reservedConversationId(sdkSessionId)) return { sdkSessionId, status: 'skipped', category: 'unchanged', reason: 'reserved-id' };
     if (closing) return { sdkSessionId, status: 'skipped', category: 'unchanged', reason: 'importer-closing' };
     if (isTombstoned(sdkSessionId)) return { sdkSessionId, status: 'skipped', category: 'tombstoned', reason: 'tombstoned' };
     // Sessions the relay created to execute an existing conversation's turns

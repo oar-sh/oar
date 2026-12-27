@@ -33,6 +33,7 @@ test('each settings provider counts as ready when its payload says enabled', () 
     ['cursor', 'cursor'],
     ['grok', 'grok'],
     ['deepseek', 'deepseek'],
+    ['openaiApi', 'openai-api'],
   ];
   for (const [key, providerId] of cases) {
     const readiness = resolveProviderReadiness({ ...nothingReady, [key]: { enabled: true } });
@@ -189,6 +190,29 @@ test('a failed or unavailable SDK makes its providers not ready, with the reason
   ]);
   assert.deepEqual(blockingReadinessReasons(null), []);
   assert.equal(resolveProviderReadiness({ ...sdkProvidersOn, agentSdks: sdkSnapshot({ state: 'error' }) }).reasons.claude.text, 'Claude Agent SDK install failed');
+});
+
+test('native OpenAI needs both Claude\'s SDK and the OpenAI SDK: either one failing blocks it', () => {
+  const input = { ...nothingReady, openaiApi: { enabled: true } };
+  const snapshot = (claude, openai) => {
+    const sdks = sdkSnapshot(claude);
+    sdks.sdks.openai = { id: 'openai', label: 'OpenAI SDK', state: 'ready', ...openai };
+    return sdks;
+  };
+  assert.deepEqual(resolveProviderReadiness({ ...input, agentSdks: snapshot({}, {}) }).ready, ['openai-api']);
+  const openaiFailed = resolveProviderReadiness({ ...input, agentSdks: snapshot({}, { state: 'error', error: 'npm exited with code 1' }) });
+  assert.deepEqual(openaiFailed.ready, []);
+  assert.deepEqual(openaiFailed.reasons['openai-api'], { blocking: true, text: 'OpenAI SDK install failed: npm exited with code 1' });
+  // A blocking one wins over one that only waits.
+  const both = resolveProviderReadiness({ ...input, agentSdks: snapshot({ state: 'missing' }, { state: 'unsupported' }) });
+  assert.deepEqual(both.reasons['openai-api'], { blocking: true, text: 'OpenAI SDK not available on this platform' });
+  const waiting = resolveProviderReadiness({ ...input, agentSdks: snapshot({}, { state: 'installing' }) });
+  assert.deepEqual(waiting.ready, ['openai-api']);
+  assert.equal(waiting.reasons['openai-api'].blocking, false);
+  // A relay that reports no OpenAI SDK yet: nothing to judge.
+  assert.deepEqual(resolveProviderReadiness({ ...input, agentSdks: sdkSnapshot() }).reasons, {});
+  // null is "not offered" (a relay without it), never unknown.
+  assert.equal(resolveProviderReadiness({ ...nothingReady, openaiApi: null }).known, true);
 });
 
 test('only enabled providers are judged, and a failed SDK can be the setup wall', () => {

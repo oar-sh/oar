@@ -655,10 +655,28 @@ test('control_run retry_item and drop_item take item, an item key; item goes wit
   assert.match(validate({ control: 'retry_step', item: 'split#0' }).error, /item goes with control retry_item or drop_item/);
   assert.match(validate({ control: 'drop_item', item: 7 }).error, /item must be a string/);
   assert.match(validate({ control: 'drop_item', item: 'x'.repeat(201) }).error, /longer than 200/);
-  assert.deepEqual(REMOTE_RELAY_ACTION_ARGUMENTS.control_run, ['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls']);
-  assert.deepEqual(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.control.enum.slice(-2), ['retry_item', 'drop_item']);
+  assert.deepEqual(REMOTE_RELAY_ACTION_ARGUMENTS.control_run, ['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls', 'outcome', 'note', 'recommendation', 'text']);
+  assert.deepEqual(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.control.enum.filter((control) => control.endsWith('_item')), ['retry_item', 'drop_item']);
   assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.item.type, 'string');
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /control_run \{run, control, step\?, segment\?, item\?\}/);
+});
+
+test('control_run takes the maintainer\'s close_case, nudge and keep_waiting arguments over the wire', () => {
+  const validate = (input) => validateRemoteRelayToolInput({ action: 'control_run', relay: 'relay-a', run: 'run_1', ...input });
+  assert.deepEqual(validate({ control: 'close_case', step: 'stp_1', outcome: 'give_up', note: 'the fixture is broken', recommendation: 'Stop run' }).args,
+    { relay: 'relay-a', run: 'run_1', control: 'close_case', step: 'stp_1', outcome: 'give_up', note: 'the fixture is broken', recommendation: 'Stop run' });
+  assert.equal(validate({ control: 'close_case', step: 'stp_1', outcome: 'fixed', note: 'retried' }).error, undefined);
+  assert.deepEqual(validate({ control: 'nudge', step: 'stp_1', text: 'still there?' }).args,
+    { relay: 'relay-a', run: 'run_1', control: 'nudge', step: 'stp_1', text: 'still there?' });
+  assert.equal(validate({ control: 'keep_waiting', step: 'stp_1' }).error, undefined);
+  assert.match(validate({ control: 'close_case', step: 'stp_1', outcome: 'give_up' }).error, /give_up needs note/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /control: close_case, step, outcome: fixed \| give_up, note, recommendation\?/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /maintainer_gate case is answered with step_result \{outputs: \{choice, note\}\}/);
+  assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.note.description, /control_run close_case/);
+  assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.text.description, /control_run nudge/);
+  // What the maintainer may not do stays named, and who hands in a gate's step_result.
+  assert.ok(REMOTE_RELAY_TOOL_DESCRIPTION.includes('gates of the owner, stop, cancel, pause, resume, drop_item and the switches stay the owner\'s;'));
+  assert.ok(REMOTE_RELAY_TOOL_DESCRIPTION.includes('hands in the result of a step your session was given (only that session can; at a maintainer_gate, the session its case went to).'));
 });
 
 test('schedule: text and a time, once by default only for at; list and unschedule; relay may be left out', () => {

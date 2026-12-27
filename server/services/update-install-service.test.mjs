@@ -377,20 +377,32 @@ test('a second start while running is a 409 single-flight rejection', async () =
   await first;
 });
 
-test('win32 spawns npm.cmd through a shell', async () => {
-  const store = settingsStore();
-  const commands = [];
-  const { service } = createService(store, {
-    platform: 'win32',
-    spawnImpl: (command, args, options) => {
-      commands.push({ command, shell: options.shell === true });
-      const child = fakeChild();
-      queueMicrotask(() => { child.exitCode = 0; child.emit('close', 0); });
-      return child;
-    },
-  });
-  await service.startUpdate({ version: '0.9.2' });
-  assert.deepEqual(commands, [{ command: 'npm.cmd', shell: true }]);
+test('win32 runs this Node with its npm-cli.js, no shell; without it npm.cmd by full path, quoted, through a shell', async () => {
+  const nodeDir = 'C:\\Program Files\\nodejs';
+  const cli = `${nodeDir}\\node_modules\\npm\\bin\\npm-cli.js`;
+  const run = async (present) => {
+    const commands = [];
+    const { service } = createService(settingsStore(), {
+      platform: 'win32',
+      env: { Path: 'C:\\Windows\\System32' },
+      execPath: `${nodeDir}\\node.exe`,
+      existsImpl: (candidate) => present.includes(candidate),
+      spawnImpl: (command, args, options) => {
+        commands.push({ command, args, shell: options.shell === true });
+        const child = fakeChild();
+        queueMicrotask(() => { child.exitCode = 0; child.emit('close', 0); });
+        return child;
+      },
+    });
+    await service.startUpdate({ version: '0.9.2' });
+    return commands;
+  };
+  assert.deepEqual(await run([cli, `${nodeDir}\\npm.cmd`]), [{
+    command: `${nodeDir}\\node.exe`, args: [cli, 'install', '-g', '--ignore-scripts', '@oar-sh/oar@0.9.2'], shell: false,
+  }]);
+  assert.deepEqual(await run([`${nodeDir}\\npm.cmd`]), [{
+    command: `"${nodeDir}\\npm.cmd" "install" "-g" "--ignore-scripts" "@oar-sh/oar@0.9.2"`, args: [], shell: true,
+  }]);
 });
 
 test('the update runs the npm beside this Node, into the prefix the package sits in', async () => {

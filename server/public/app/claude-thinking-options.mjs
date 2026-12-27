@@ -14,6 +14,25 @@ export const DEFAULT_THINKING_DISPLAY = 'summarized';
 
 export const THINKING_DISPLAY_MODES = Object.freeze(['summarized', 'omitted']);
 
+// The providers whose context settings modal shows the thinking control.
+// toggle: the control can turn thinking off (the Claude CLI); without it the
+// model reasons anyway and only its text can be hidden (Codex's reasoning
+// summary, Gemini's thought summaries, agy's thought chunks).
+export const THINKING_CONTROL_PROVIDERS = Object.freeze({
+  claude: Object.freeze({ toggle: true }),
+  'claude-api': Object.freeze({ toggle: true }),
+  'openai-codex': Object.freeze({ toggle: false }),
+  'codex-plan': Object.freeze({ toggle: false }),
+  gemini: Object.freeze({ toggle: false }),
+  'gemini-plan': Object.freeze({ toggle: false }),
+});
+
+/** The provider's thinking control ({toggle}), or null when it has none. */
+export function thinkingControlFor(providerType) {
+  const key = String(providerType || '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(THINKING_CONTROL_PROVIDERS, key) ? THINKING_CONTROL_PROVIDERS[key] : null;
+}
+
 export function parseThinkingEnabled(value) {
   if (value === false || value === 0) return false;
   if (typeof value === 'string') {

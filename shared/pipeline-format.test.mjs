@@ -42,7 +42,7 @@ const EXAMPLE = lines(
   'segments:',
   '  design:',
   '    type: agent',
-  '    inputs:  { refs: inputs.refs }',
+  '    inputs:  { refs: inputs.refs, id: inputs.id }',
   '    outputs:',
   '      - { name: drawboard, type: image, required: true }',
   '      - { name: facts, type: json, schema: design-facts }',
@@ -56,6 +56,7 @@ const EXAMPLE = lines(
   '    type: script',
   '    relay: this',
   '    needs: [gpu]',
+  '    inputs: { id: inputs.id }',
   '    command: ["python", "scripts/s3_mesh.py", "--id", "{{inputs.id}}"]',
   '    timeout_minutes: 40',
   'schemas:',
@@ -120,9 +121,9 @@ test('lineOf finds header entries, sections and the intro', () => {
   assert.equal(lineOf(['inputs', 1]), 24);
   assert.equal(lineOf(['segments', 'design', 'inputs', 'refs']), 28);
   assert.equal(lineOf(['segments', 'design-gate', 'on', 'redo']), 37);
-  assert.equal(lineOf(['segments', 'design', 'prompt']), 50);
-  assert.equal(lineOf(['segments', 'mesh', 'prompt']), 60);
-  assert.equal(lineOf(['intro']), 47);
+  assert.equal(lineOf(['segments', 'design', 'prompt']), 51);
+  assert.equal(lineOf(['segments', 'mesh', 'prompt']), 61);
+  assert.equal(lineOf(['intro']), 48);
   assert.equal(lineOf(['nothing', 'here']), null);
 });
 
@@ -297,8 +298,8 @@ test('refused with line numbers: the header\'s keys and shapes, all at once', ()
 });
 
 test('the header keys and segment types are the plan\'s', () => {
-  assert.deepEqual([...HEADER_KEYS], ['pipeline', 'title', 'version', 'executor', 'run', 'limits', 'triggers', 'inputs', 'outputs', 'segments', 'schemas', 'mirror', 'layout', 'project', 'controls', 'use']);
-  assert.deepEqual([...SEGMENT_TYPES], ['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
+  assert.deepEqual([...HEADER_KEYS], ['pipeline', 'title', 'version', 'executor', 'run', 'limits', 'triggers', 'inputs', 'outputs', 'segments', 'schemas', 'mirror', 'layout', 'project', 'controls', 'use', 'maintainer', 'finally']);
+  assert.deepEqual([...SEGMENT_TYPES], ['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'maintainer_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
   const every = lines(
     '---', 'pipeline: all', 'title: t', 'version: 1', 'executor: {}', 'run: {}', 'limits: {}', 'triggers: []', 'inputs: []', 'outputs: []',
     'segments: {}', 'schemas: {}', 'mirror: pipelines/all.pipeline.md', 'layout: { a: { x: 1, y: 2 } }', 'project: { key: demo, milestone: per_run }', '---', '',
@@ -387,7 +388,7 @@ test('validatePipelineText adds the property problems with their lines; the file
   ]);
   assert.match(checked.problems[3].message, /unknown property "run\.burst" \(known: autostart, paused, parallel, queue_cap, max_steps\)/);
   assert.match(checked.problems[0].message, /^run\.parallel must be a whole number, 1 or more$/);
-  assert.match(checked.problems[4].message, /^segment a: options is a property of owner_gate segments, not of agent$/);
+  assert.match(checked.problems[4].message, /^segment a: options is a property of owner_gate, maintainer_gate segments, not of agent$/);
   assert.match(checked.problems[5].message, /^segment s: script or command is required$/);
 });
 

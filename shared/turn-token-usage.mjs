@@ -17,9 +17,9 @@ export const TURN_TOKEN_FIELDS = Object.freeze([
   'reasoningTokens',
 ]);
 
-export const TURN_TOKEN_COST_SOURCES = Object.freeze(['claude-code', 'provider', 'oar-deepseek-table']);
+export const TURN_TOKEN_COST_SOURCES = Object.freeze(['claude-code', 'provider', 'oar-deepseek-table', 'oar-bridge-table', 'oar-gemini-table', 'subscription']);
 
-export const TURN_TOKEN_PROVIDERS = Object.freeze(['github', 'claude', 'claude-api', 'claude-cloud', 'deepseek', 'cursor', 'grok']);
+export const TURN_TOKEN_PROVIDERS = Object.freeze(['github', 'claude', 'claude-api', 'claude-cloud', 'deepseek', 'cursor', 'grok', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan']);
 
 // One report names at most this many models; more is not a turn.
 export const TURN_TOKEN_MAX_MODELS = 32;

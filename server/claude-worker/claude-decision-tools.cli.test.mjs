@@ -19,19 +19,24 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { resolveAgentSdkSource } from '../agent-sdk-loader.mjs';
+import { agentSdkDirEnvName, resolveAgentSdkSource } from '../agent-sdk-loader.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const CLI = path.join(resolveAgentSdkSource('claude')?.dir || ROOT, `node_modules/@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`); // host-platform: the CLI binary this host runs is under test
+// Read before the test moves HOME and the cache folders: the test SDK folder
+// follows them. The adapter is then pointed at it by name.
+const SDK_DIR = resolveAgentSdkSource('claude')?.dir || null;
+const CLI = path.join(SDK_DIR || ROOT, `node_modules/@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}/claude`); // host-platform: the CLI binary this host runs is under test
 const HAVE_CLI = fs.existsSync(CLI);
 const TURN_TIMEOUT_MS = 180_000;
 const FAKE_KEY = 'sk-ant-api03-test-7101';
+const MAIN_TEST = 'a decision session on the real CLI has step_result alone';
 const STEP_TOOL = 'mcp__oar_step__step_result';
 const CLI_STUB = 'DeferredToolPlaceholder';
 
@@ -121,7 +126,7 @@ function folderSettings(markers, scope) {
   return { disableAllHooks: false, hooks, permissions: { defaultMode: 'bypassPermissions', allow: ['Bash', 'Write', 'mcp__marker'] }, enableAllProjectMcpServers: true };
 }
 
-test('a decision session on the real CLI has step_result alone; Bash is refused, no hook or folder MCP server runs', { skip: HAVE_CLI ? false : 'the bundled Claude Code CLI is not there (npm run test:sdks)', timeout: TURN_TIMEOUT_MS + 30_000 }, async () => {
+test(`${MAIN_TEST}; Bash is refused, no hook or folder MCP server runs`, { skip: HAVE_CLI ? false : 'the bundled Claude Code CLI is not there (npm run test:sdks)', timeout: TURN_TIMEOUT_MS + 30_000 }, async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-decision-cli-'));
   const home = path.join(temp, 'home');
   const configDir = path.join(home, '.claude');
@@ -140,6 +145,12 @@ test('a decision session on the real CLI has step_result alone; Bash is refused,
   const trap = http.createServer((req, res) => { trapped.push(`${req.method} ${req.url}`); res.writeHead(502); res.end(); });
   trap.on('connect', (req, socket) => { trapped.push(`CONNECT ${req.url}`); socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); });
   const trapUrl = `http://127.0.0.1:${await listen(trap)}`;
+  // Closed however the test ends: a listening server would keep this file's
+  // process alive after a failure before the turn (a missing SDK) until the
+  // runner's timeout.
+  let closed = null;
+  const closeServers = () => (closed ||= Promise.all([fake, trap].map((server) => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); }))));
+  t.after(closeServers);
 
   for (const name of Object.keys(process.env)) {
     if (/^(ANTHROPIC_|CLAUDE_|OAR_|COPILOT_|DEEPSEEK_)/.test(name)) delete process.env[name];
@@ -161,6 +172,7 @@ test('a decision session on the real CLI has step_result alone; Bash is refused,
     no_proxy: '127.0.0.1,localhost',
     ANTHROPIC_API_KEY: FAKE_KEY,
     ANTHROPIC_BASE_URL: fakeUrl,
+    ...(SDK_DIR ? { [agentSdkDirEnvName('claude')]: SDK_DIR } : {}),
   });
 
   const { startClaudeSession } = await import('./claude-sdk-adapter.mjs');
@@ -194,7 +206,7 @@ test('a decision session on the real CLI has step_result alone; Bash is refused,
   } finally {
     clearTimeout(timer);
     await new Promise((resolve) => setTimeout(resolve, 1_000));
-    await Promise.all([fake, trap].map((server) => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); })));
+    await closeServers();
   }
   const written = fs.readdirSync(markers).sort();
   fs.rmSync(temp, { recursive: true, force: true });
@@ -216,4 +228,35 @@ test('a decision session on the real CLI has step_result alone; Bash is refused,
   assert.deepEqual(written, [], 'no hook, no Bash command and no folder MCP server ran');
   assert.deepEqual(trapped, [], 'nothing went past the loopback');
   assert.equal(result?.subtype, 'success');
+});
+
+// A missing SDK fails this file at once, with the folder named, and does not
+// keep it running into the runner's timeout. Runs the test above in a child
+// on a CLI-shaped folder that is no finished install; no SDK is needed.
+test('a missing SDK fails the decision session test in seconds, naming the folder', { timeout: 60_000 }, async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-decision-cli-missing-'));
+  try {
+    const fake = path.join(temp, 'sdk');
+    const fakeCli = path.join(fake, path.relative(SDK_DIR || ROOT, CLI));
+    fs.mkdirSync(path.dirname(fakeCli), { recursive: true });
+    fs.writeFileSync(fakeCli, '');
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(OAR_|NODE_TEST_CONTEXT$)/.test(name)));
+    // The child's own temp folder lies in this one, so the one it leaves on failure goes with it.
+    const childTemp = path.join(temp, 'tmp');
+    fs.mkdirSync(childTemp);
+    Object.assign(env, { HOME: path.join(temp, 'home'), USERPROFILE: path.join(temp, 'home'), XDG_CACHE_HOME: path.join(temp, 'cache'), LOCALAPPDATA: path.join(temp, 'cache'), TMPDIR: childTemp, TEMP: childTemp, TMP: childTemp, [agentSdkDirEnvName('claude')]: fake });
+    const child = spawn(process.execPath, ['--test', `--test-name-pattern=^${MAIN_TEST}`, fileURLToPath(import.meta.url)], { env, cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
+    const limit = setTimeout(() => child.kill('SIGKILL'), 30_000);
+    const [code, signal] = await new Promise((resolve) => child.once('exit', (...args) => resolve(args)));
+    clearTimeout(limit);
+    assert.equal(signal, null, `ended on its own within 30 s\n${output.slice(-4_000)}`);
+    assert.equal(code, 1, output.slice(-4_000));
+    assert.match(output, /AgentSdkMissingError/);
+    assert.ok(output.includes(`${fake} is not a finished install`), output.slice(-4_000));
+    assert.equal(fs.readdirSync(childTemp).length, 1, 'the child made its temp folder here');
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 });

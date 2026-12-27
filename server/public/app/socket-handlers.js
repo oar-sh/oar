@@ -34,6 +34,9 @@ import {
   showTransientRelayNotice,
 } from './store.js';
 import { newModelsToastFor } from './model-refresh-ui.mjs';
+import { applyModelBridgeSettingsEvent, refreshOpenAIApiSettingsState } from './openai-api-settings-ui.js';
+import { applyGeminiApiSettingsEvent } from './gemini-api-settings-ui.js';
+import { refreshOpenAICodexSettingsState } from './openai-codex-settings-ui.js';
 import { reportSignedOut, scheduleContextUsageRefresh, tradeOldCookie } from './api-client.js';
 import { getSessionProof } from './session-proof.mjs';
 import { capFinishedActivityEntries, capLiveActivityEntries, normalizeTurnSeq } from './activity-replay-state.mjs';
@@ -164,6 +167,7 @@ import {
   handleSubagentViewerReconnect,
   refreshSubagentRows,
 } from './subagent-viewer.mjs';
+import { refreshGeminiPlanSettingsState } from './gemini-plan-settings-ui.js';
 
 const FALLBACK_MODE = 'agent';
 
@@ -521,7 +525,22 @@ export async function connectSocket(overrideDeps) {
   socket.on('openai_settings_updated', (payload) => {
     const state = deps?.applyOpenAISettingsState?.(payload || {});
     updateProviderReadinessInputs({ openai: state || payload || null });
+    // The Claude Code engine and Codex use the same key: their key hints and
+    // switches follow (Codex's switch needs keyConfigured).
+    void refreshOpenAIApiSettingsState();
+    void refreshOpenAICodexSettingsState();
   });
+  // A save of a bridge provider (native OpenAI, the Gemini API): its section
+  // and provider readiness, which each apply feeds itself.
+  socket.on('model_bridge_settings_updated', (payload) => {
+    applyModelBridgeSettingsEvent(payload || {});
+    applyGeminiApiSettingsEvent(payload || {});
+    // OpenAI over Codex runs on openai-api's key and switch.
+    if (String(payload?.provider || '').trim().toLowerCase() === 'openai-api') void refreshOpenAICodexSettingsState();
+  });
+  // Settings → Providers → OpenAI API's Codex section (its switch, the bridge-chats flag):
+  // the event names what changed, so the whole state is read again.
+  socket.on('openai_codex_settings_updated', () => { void refreshOpenAICodexSettingsState(); }); socket.on('codex_plan_settings_updated', () => { void refreshOpenAICodexSettingsState(); });
   // Today's OpenAI image spend after every booking and every change of the
   // cap or the override (the banner, Settings, Check Usage), and the image
   // presets after every change (the composer's select, Settings).
@@ -558,8 +577,12 @@ export async function connectSocket(overrideDeps) {
   });
   // Agent SDK installs, the same whole-buffer contract. It also feeds
   // provider readiness (agent-sdk-ui.js passes the snapshot on).
+  let codexSdkState = '';
   socket.on('agent_sdk_state', (payload) => {
     applyAgentSdkState(payload || null);
+    // Codex's state includes its install: read it again when that changes.
+    const codexState = String(payload?.sdks?.codex?.state || '');
+    if (codexState && codexState !== codexSdkState) { codexSdkState = codexState; void refreshOpenAICodexSettingsState(); }
   });
   // Self-update transitions AND npm log chunks; same whole-buffer contract as
   // cli_install_state, so a client connecting mid-update renders the full log.
@@ -852,6 +875,11 @@ export async function connectSocket(overrideDeps) {
   });
   socket.on('share_settings_changed', (payload) => {
     applyShareSettings(payload || null);
+  });
+  // Gemini on the Google AI plan: a save, a sign-in or a sign-out elsewhere.
+  // The event carries no settings; the section reads them again.
+  socket.on('gemini_plan_settings_changed', () => {
+    void refreshGeminiPlanSettingsState().catch(() => {});
   });
   socket.on('share_viewer_ips_forgotten', () => {
     handleViewerIpsForgotten();

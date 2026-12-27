@@ -1,18 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 
 import { createAskUserRoutingService } from './ask-user-routing-service.mjs';
 import { migrate } from '../migrations/0001-add-structured-answer.mjs';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-
 function makeDb() {
-  // Use an on-disk DB in the project tree (temp files in /tmp are disallowed).
-  const dbPath = path.join(here, `.test-relay-${process.pid}-${Math.random().toString(36).slice(2)}.db`);
+  // migrate() takes a database file: one in a folder of its own under os.tmpdir().
+  const dbPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'oar-ask-user-routing-')), 'relay.db');
   const db = new Database(dbPath);
   db.exec(`
     CREATE TABLE relay_questions (
@@ -40,9 +38,7 @@ function makeDb() {
 
 function cleanup(db, dbPath) {
   try { db.close(); } catch { /* noop */ }
-  for (const suffix of ['', '-wal', '-shm']) {
-    try { fs.unlinkSync(dbPath + suffix); } catch { /* noop */ }
-  }
+  fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
 }
 
 function insertQuestion(db, id, schema) {

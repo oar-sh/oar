@@ -86,6 +86,13 @@ test('a model list that answers marks the key working; removing the key forgets 
   assert.equal(fx.lastCall(), undefined);
 });
 
+test('removing the key here switches the OpenAI API chats off too', () => {
+  const fx = setup({ openai_api_key: KEY, openai_enabled: 'true', openai_codex_enabled: 'true' });
+  assert.equal(fx.settings.setOpenAIProviderSettings({ remove: true }).ok, true);
+  assert.equal(fx.values.has('openai_api_key'), false);
+  assert.equal(fx.values.get('openai_codex_enabled'), 'false');
+});
+
 test('openAILastCallView reads what was stored, and nothing it cannot read', () => {
   assert.equal(openAILastCallView('', true).state, 'untested');
   assert.equal(openAILastCallView('not json', true).state, 'untested');

@@ -65,7 +65,8 @@ const CEILINGS = new Map([
   // -15: the GitHub token resolver moved to services/github-token-resolver.mjs, net of the storage hold's wiring (services/storage-hold.mjs).
   // -2: the stale sweep's interval comes with the sweep's import (services/relay-stall-clock.mjs keeps it), and the sweep takes it from there.
   // -2: the relay's own Copilot clients (the session import, the model discovery) share one client factory that gives their CLI the system TEMP back.
-  ['server/server-runtime.mjs', 4457],
+  // -17: the relay-question body sanitizers moved to services/relay-question-context.mjs (-25), and Gemini on the Google AI plan joined the binding chain, the model, the settings service, About, shutdown and compaction (+8).
+  ['server/server-runtime.mjs', 4416],
   // -36: Select Models keeps no default model on; Grok's model save went.
   // +6: the Pipelines view (its import, open entry and view wiring).
   // -8: the preference write keeps its picks in conversation-preferences.mjs.
@@ -73,7 +74,14 @@ const CEILINGS = new Map([
   // -1: after a refused or failed preference write the relay's values are read
   // back; the bookkeeping it replaces went (conversation-preferences.mjs).
   // -1: the keep-awake toggle shares the plan-only change listener.
-  ['server/public/app/bootstrap.js', 6447],
+  // -35: Select Models' Claude SDK, Cursor SDK, Grok, DeepSeek and Claude API rows
+  // come from buildSelectionModelRows in model-refresh-ui.mjs (-87); the tabs of
+  // Gemini (Google AI plan), Gemini API, OpenAI API and Codex came in (+52).
+  // -40: the refresh's discovery-failure notices come from
+  // modelDiscoveryFailureNotices in model-refresh-ui.mjs, which also reports
+  // the Gemini (Google AI plan), Gemini API and OpenAI API refreshes.
+  // -1: the 🧠 modal's thinking control follows the provider registry.
+  ['server/public/app/bootstrap.js', 6354],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
   // -9: the BYOK session options and the switch's rebuild decision moved to
@@ -156,10 +164,17 @@ const CEILINGS = new Map([
   // entries moved to new-chat-cloud-suggest-list.mjs (-22).
   // -1: an open checks for own sends made while it read (own-sends-since-open.mjs,
   // +8), and its last stale-open check is the stillWanted it already had (-7).
-  ['server/public/app/journal-view.js', 3597],
+  // -15: New Chat's payload loads moved to new-chat-payloads.mjs (-19), and
+  // Gemini on the Google AI plan joined the picker's and readiness's inputs (+4).
+  ['server/public/app/journal-view.js', 3557],
   // -6: the explorer's upload UI lives in explorer-upload-view.js (+6 to hook
   // it up), and the inline editors' markup moved to explorer-inline-edit-html.js (-12).
   ['server/public/app/attachments-view.js', 3261],
+  // +87 over MAX_LINES in the 0.9.49 r5 merge: the finally segment, the run read's
+  // errors and the gate slot were each under it alone (from 2944 at the merge base).
+  // The r6 engine slices move this ceiling to their own size; the split follows in 0.9.50.
+  // +1: a run waiting only on a wait_control step takes no parallel slot either.
+  ['server/services/pipeline-engine.mjs', 3088],
 ]);
 
 const SOURCE_DIRS = ['server/', 'shared/', 'bin/'];

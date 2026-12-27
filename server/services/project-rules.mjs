@@ -46,6 +46,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { MODEL_BRIDGE_PROVIDER_TYPES } from '../../shared/model-bridge-providers.mjs';
 import { cleanRuleText } from './project-service.mjs';
 import { importerRef, readProjectRef } from './session-project-ref.mjs';
 import { PROJECT_REF_COLUMN } from '../migrations/0045-session-project-ref.mjs';
@@ -64,12 +65,19 @@ export const RULES_RUNTIMES_KEPT = 8;
 const ID_MAX = 200;
 // Each provider's own session id in runtime_sessions; the rest use
 // sdk_session_id. Claude on the API key resumes the subscription's session.
+// The model-bridge kinds run the Claude CLI and keep its id there too.
 const RUNTIME_ID_COLUMNS = Object.freeze({
   claude: 'claude_native_session_id',
   'claude-api': 'claude_native_session_id',
   deepseek: 'claude_native_session_id',
+  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, 'claude_native_session_id'])),
   cursor: 'cursor_agent_id',
   grok: 'grok_native_session_id',
+  // The column holds the session id of both ACP providers (Grok and
+  // gemini-plan) and Codex's thread id; a row's provider_type says whose it is.
+  'gemini-plan': 'grok_native_session_id',
+  'openai-codex': 'grok_native_session_id',
+  'codex-plan': 'grok_native_session_id',
   'claude-cloud': 'claude_cloud_session_id',
 });
 const RUNTIME_FAMILIES = Object.freeze({ 'claude-api': 'claude' });

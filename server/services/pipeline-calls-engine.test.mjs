@@ -351,6 +351,32 @@ test('every end of the parent cancels its child, queued or running; a child\'s e
   assert.equal(h.runsOf('kid').length, 2);
 });
 
+test('a child cancelled by its parent runs its own finally segment; the parent does not wait for it', async () => {
+  const TIDY_KID = header('kid', 'finally: tidy',
+    'inputs:',
+    '  - { name: topic, type: text }',
+    'segments:',
+    '  write: { type: agent, inputs: { topic: inputs.topic }, outputs: [{ name: draft, type: text }] }',
+    '  tidy: { type: agent, inputs: { topic: inputs.topic, draft: { from: write.draft, required: false } } }',
+    'outputs: [{ name: draft, type: text, from: write.draft }]',
+  );
+  const h = setup([TIDY_KID, CALLER('top', 'kid')]);
+  const root = await h.trigger('top');
+  const child = h.child(root);
+  await h.control(root, { action: 'cancel', actor: OWNER });
+  assert.equal(h.run(root).state, 'cancelled');
+  assert.equal(h.run(child).state, 'running');
+  assert.equal(h.run(child).waitReason, 'cancelled: running finally segment tidy');
+  assert.ok(h.cancelled.includes(h.step(child, 'write').id));
+  const tidy = [...h.seen].reverse().find((ctx) => ctx.run.id === child && ctx.step.segment === 'tidy');
+  assert.deepEqual(tidy.inputs, { topic: 'cats' });
+
+  await h.finish(child, 'tidy');
+  assert.equal(h.run(child).state, 'cancelled');
+  assert.equal(h.run(child).error.finally.state, 'succeeded');
+  assert.equal(h.run(root).state, 'cancelled');
+});
+
 test('a hold card of a child step without a session goes up to the root\'s card home', async () => {
   const GATED = header('gated',
     'outputs: []',

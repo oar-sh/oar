@@ -558,3 +558,65 @@ test('deepseek-plan-usage reports 500 when plan usage storage is absent', async 
   assert.equal(status, 500);
   assert.equal(body.error, 'Plan usage storage is unavailable');
 });
+
+// ─── Codex (ChatGPT plan) ────────────────────────────────────────────────────
+
+test('codex-plan-rate-limits merges a codex-plan chat\'s update; refuses other chats, no id, unknown chats and no storage', async () => {
+  const { deps, planUsageService } = makePlanUsageDeps({
+    stmts: { getRuntimeSessionByConversation: { get: (id) => ({ 'conv-codex': { id: 'rs-9', provider_type: 'codex-plan', provider_model: 'gpt-6.2-sol' }, 'conv-key': { id: 'rs-10', provider_type: 'openai-codex', provider_model: 'gpt-6.2-sol' } })[id] || null } },
+  });
+  const rateLimits = { limitId: 'codex', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1780000000 }, secondary: null, planType: 'plus', credits: null, rateLimitReachedType: null };
+  const ok = await invokePost('/api/codex-plan-rate-limits', deps, { conversationId: 'conv-codex', rateLimits });
+  assert.equal(ok.status, 200);
+  const row = planUsageService.readSnapshot('codex-plan');
+  assert.equal(row.payload.limits.codex.windows['300'].usedPercent, 25);
+  assert.equal(row.source, 'worker');
+  const sparse = await invokePost('/api/codex-plan-rate-limits', deps, { conversationId: 'conv-codex', rateLimits: { ...rateLimits, planType: null, primary: { usedPercent: 30, windowDurationMins: null, resetsAt: null } } });
+  assert.equal(sparse.status, 200);
+  const merged = planUsageService.readSnapshot('codex-plan').payload.limits.codex;
+  assert.deepEqual(merged.windows['300'], { usedPercent: 30, windowDurationMins: 300, resetsAt: 1780000000 });
+  assert.equal(merged.planType, 'plus');
+
+  assert.equal((await invokePost('/api/codex-plan-rate-limits', deps, { conversationId: 'conv-key', rateLimits })).status, 409);
+  assert.equal((await invokePost('/api/codex-plan-rate-limits', deps, { rateLimits })).status, 400);
+  assert.equal((await invokePost('/api/codex-plan-rate-limits', deps, { conversationId: 'conv-none', rateLimits })).status, 404);
+  assert.equal((await invokePost('/api/codex-plan-rate-limits', deps, { conversationId: 'conv-codex' })).status, 400);
+  const bare = makePlanUsageDeps({ planUsageService: null });
+  assert.equal((await invokePost('/api/codex-plan-rate-limits', bare.deps, { conversationId: 'conv-codex', rateLimits })).status, 500);
+});
+
+test('codex-plan-signed-out: a codex-plan chat\'s 401 has the relay check the sign-in once (a forced refresh); other chats are refused', async () => {
+  const checks = [];
+  const account = { refreshIfDue: async (options) => { checks.push(options); return { ok: true }; } };
+  const { deps } = makePlanUsageDeps({
+    openAICodexProvider: { account: () => account },
+    stmts: { getRuntimeSessionByConversation: { get: (id) => ({ 'conv-codex': { id: 'rs-9', provider_type: 'codex-plan' }, 'conv-key': { id: 'rs-10', provider_type: 'openai-codex' } })[id] || null } },
+  });
+  const ok = await invokePost('/api/codex-plan-signed-out', deps, { conversationId: 'conv-codex' });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.checked, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(checks, [{ force: true }]);
+  assert.equal((await invokePost('/api/codex-plan-signed-out', deps, { conversationId: 'conv-key' })).status, 409);
+  assert.equal((await invokePost('/api/codex-plan-signed-out', deps, {})).status, 400);
+  assert.equal((await invokePost('/api/codex-plan-signed-out', deps, { conversationId: 'conv-none' })).status, 404);
+  assert.equal(checks.length, 1, 'refused calls check nothing');
+});
+
+test('codex-plan-signed-out: a refresh that worked minutes ago answers for the sign-in; no forced one runs', async () => {
+  const checks = [];
+  const account = { lastRefreshOkAt: Date.now() - 60_000, refreshIfDue: async (options) => { checks.push(options); return { ok: true }; } };
+  const { deps } = makePlanUsageDeps({
+    openAICodexProvider: { account: () => account },
+    stmts: { getRuntimeSessionByConversation: { get: (id) => (id === 'conv-codex' ? { id: 'rs-9', provider_type: 'codex-plan' } : null) } },
+  });
+  const recent = await invokePost('/api/codex-plan-signed-out', deps, { conversationId: 'conv-codex' });
+  assert.equal(recent.status, 200);
+  assert.equal(recent.body.checked, false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(checks, []);
+  account.lastRefreshOkAt = Date.now() - 10 * 60_000;
+  assert.equal((await invokePost('/api/codex-plan-signed-out', deps, { conversationId: 'conv-codex' })).body.checked, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(checks, [{ force: true }]);
+});

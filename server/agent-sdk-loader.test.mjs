@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { AGENT_SDK_MISSING_CODE, AgentSdkMissingError, agentSdkDirEnvName, loadAgentSdk, resolveAgentSdkSource, setAgentSdkStore } from './agent-sdk-loader.mjs';
-import { hostPlatform, readAgentSdkPin } from './services/agent-sdk-paths.mjs';
+import { hostPlatform, readAgentSdkPin, resolveTestSdkDir } from './services/agent-sdk-paths.mjs';
 
 const tempDirs = [];
 after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -39,7 +39,10 @@ test('a worker takes the folder it was launched with, and leases it', async () =
   assert.equal((await loadAgentSdk('cursor', { entry: 'sqlite', env, fromCheckout: false })).marker, 'launched:sqlite');
   const leases = fs.readdirSync(path.join(path.dirname(dir), '.leases', path.basename(dir)));
   assert.equal(leases.length, 1, 'one lease per folder and process');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(path.dirname(dir), '.leases', path.basename(dir), leases[0]), 'utf8')).pid, process.pid);
+  const lease = JSON.parse(fs.readFileSync(path.join(path.dirname(dir), '.leases', path.basename(dir), leases[0]), 'utf8'));
+  assert.equal(lease.pid, process.pid);
+  // With the holder's start a fill elsewhere tells this process from a later one on its pid; on Windows that needs koffi, which this folder lacks.
+  if (process.platform !== 'win32') assert.ok(lease.holder?.start, `the holder's start: ${JSON.stringify(lease.holder)}`); // host-platform: procfs or ps tell the start without koffi
 });
 
 test('a folder that does not check out is not imported', async () => {
@@ -100,16 +103,55 @@ function handCopy(packageRoot, packageName) {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: packageName, version: '0.0.1' }));
 }
 
-test('a checkout process outside the relay takes its test SDK folder', async () => {
+test('a checkout process outside the relay takes its test SDK folder, and leases it', async () => {
   const packageRoot = checkoutRoot();
-  const dir = pinnedFolder(path.join(packageRoot, '.oar-test-sdks'), 'claude', 'test');
-  assert.deepEqual(resolveAgentSdkSource('claude', { env: {}, packageRoot }), { source: 'test', dir });
-  assert.equal((await loadAgentSdk('claude', { env: {}, packageRoot })).marker, 'test:main');
-  assert.equal(fs.existsSync(path.join(path.dirname(dir), '.leases')), false, 'a test process leases nothing');
+  const cache = tempDir('oar-sdk-loader-cache-');
+  const env = { HOME: cache, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache };
+  const dir = pinnedFolder(resolveTestSdkDir({ env, packageRoot }), 'claude', 'test');
+  assert.deepEqual(resolveAgentSdkSource('claude', { env, packageRoot }), { source: 'test', dir });
+  assert.equal((await loadAgentSdk('claude', { env, packageRoot })).marker, 'test:main');
+  const leases = fs.readdirSync(path.join(path.dirname(dir), '.leases', path.basename(dir)));
+  assert.equal(leases.length, 1, 'other checkouts share the folder: a fill on other pins must keep it');
+  const lease = JSON.parse(fs.readFileSync(path.join(path.dirname(dir), '.leases', path.basename(dir), leases[0]), 'utf8'));
+  assert.equal(lease.pid, process.pid);
+  // With the holder's start a fill elsewhere tells this process from a later one on its pid; on Windows that needs koffi, which this folder lacks.
+  if (process.platform !== 'win32') assert.ok(lease.holder?.start, `the holder's start: ${JSON.stringify(lease.holder)}`); // host-platform: procfs or ps tell the start without koffi
 
   const elsewhere = tempDir('oar-sdk-loader-elsewhere-');
   const named = pinnedFolder(elsewhere, 'claude', 'named');
   assert.deepEqual(resolveAgentSdkSource('claude', { env: { OAR_TEST_SDK_DIR: elsewhere }, packageRoot }), { source: 'test', dir: named }, 'OAR_TEST_SDK_DIR names another folder');
+});
+
+// A finished koffi install with a stand-in for koffi, as the relay's store leaves it.
+function koffiStandIn(root) {
+  const pin = readAgentSdkPin('koffi');
+  const dir = path.join(root, 'koffi', pin.dirName);
+  const files = {};
+  for (const [rel, text] of [['entry.cjs', 'module.exports = { standIn: true };\n'], ['node_modules/koffi/package.json', '{"name":"koffi","version":"0.0.1"}\n']]) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+    files[rel] = fs.statSync(path.join(dir, rel)).size;
+  }
+  fs.writeFileSync(path.join(dir, 'oar-sdk.json'), JSON.stringify({ format: 1, id: 'koffi', version: pin.version, hash: pin.hash, ...pin.host, libc: pin.host.libc || null, installedAt: new Date().toISOString(), files }));
+  return dir;
+}
+
+test('on Windows a test\'s lease reads koffi from its test folder and writes nothing outside it', async (t) => {
+  const packageRoot = checkoutRoot();
+  const testRoot = tempDir('oar-sdk-loader-test-root-');
+  const dir = pinnedFolder(testRoot, 'claude', 'win');
+  const testKoffi = koffiStandIn(testRoot);
+  // The relay's store, as this process's own environment names it.
+  const relayStoreRoot = tempDir('oar-sdk-loader-relay-store-');
+  koffiStandIn(relayStoreRoot);
+  const saved = process.env.OAR_SDK_DIR;
+  process.env.OAR_SDK_DIR = relayStoreRoot;
+  t.after(() => { if (saved === undefined) delete process.env.OAR_SDK_DIR; else process.env.OAR_SDK_DIR = saved; });
+
+  assert.equal((await loadAgentSdk('claude', { env: { OAR_TEST_SDK_DIR: testRoot }, packageRoot, platform: 'win32' })).marker, 'win:main');
+  assert.equal(fs.readdirSync(path.join(testRoot, 'claude', '.leases', path.basename(dir))).length, 1, 'the SDK folder is leased');
+  assert.equal(fs.readdirSync(path.join(testRoot, 'koffi', '.leases', path.basename(testKoffi))).length, 1, 'koffi came from the test folder');
+  assert.deepEqual(fs.readdirSync(path.join(relayStoreRoot, 'koffi')), [path.basename(testKoffi)], 'nothing written in the relay\'s store');
 });
 
 test('a checkout process never reads the store of the state root', async () => {
@@ -118,17 +160,17 @@ test('a checkout process never reads the store of the state root', async () => {
   pinnedFolder(path.join(stateRoot, 'sdks'), 'claude', 'state');
   const sdkDir = tempDir('oar-sdk-loader-sdkdir-');
   pinnedFolder(sdkDir, 'claude', 'sdkdir');
-  const env = { OAR_STATE_ROOT: stateRoot, OAR_SDK_DIR: sdkDir };
+  const empty = tempDir('oar-sdk-loader-empty-');
+  const env = { OAR_STATE_ROOT: stateRoot, OAR_SDK_DIR: sdkDir, OAR_TEST_SDK_DIR: empty };
   assert.equal(resolveAgentSdkSource('claude', { env, packageRoot }), null);
   await assert.rejects(loadAgentSdk('claude', { env, packageRoot }), {
     name: 'AgentSdkMissingError',
-    message: 'Claude Agent SDK is not installed (a checkout\'s tests load it from the test SDK folder; fill it once with: npm run test:sdks).',
+    message: `Claude Agent SDK is not installed (a checkout's tests load it from the test SDK folder, looked for in ${path.resolve(empty)}; that folder follows HOME, XDG_CACHE_HOME and LOCALAPPDATA unless OAR_TEST_SDK_DIR names it, so a test that moves them must read the folder first (resolveAgentSdkSource) and pass it as OAR_AGENT_SDK_DIR_CLAUDE; fill it once with: pnpm run test:sdks).`,
   });
 });
 
 test('a hand copy wins over the test folder and the relay\'s store; OAR_AGENT_SDK_SOURCE=store skips both', () => {
   const packageRoot = checkoutRoot();
-  pinnedFolder(path.join(packageRoot, '.oar-test-sdks'), 'claude', 'test');
   handCopy(packageRoot, '@anthropic-ai/claude-agent-sdk');
   assert.deepEqual(resolveAgentSdkSource('claude', { env: {}, packageRoot }), { source: 'checkout', dir: null });
   const fromStore = installedFolder('claude', 'store');
@@ -139,8 +181,9 @@ test('a hand copy wins over the test folder and the relay\'s store; OAR_AGENT_SD
 
 test('the relay\'s store decides alone; an installed package never reads a test folder', async () => {
   const packageRoot = checkoutRoot();
-  pinnedFolder(path.join(packageRoot, '.oar-test-sdks'), 'claude', 'test');
-  assert.equal(resolveAgentSdkSource('claude', { env: {}, packageRoot, store: { readyDir: () => null } }), null);
+  const shared = tempDir('oar-sdk-loader-shared-');
+  pinnedFolder(shared, 'claude', 'test');
+  assert.equal(resolveAgentSdkSource('claude', { env: { OAR_TEST_SDK_DIR: shared }, packageRoot, store: { readyDir: () => null } }), null);
 
   const installed = tempDir('oar-sdk-loader-installed-');
   const testDir = tempDir('oar-sdk-loader-testdir-');
@@ -150,7 +193,7 @@ test('the relay\'s store decides alone; an installed package never reads a test 
   await assert.rejects(loadAgentSdk('claude', { env, packageRoot: installed }), { name: 'AgentSdkMissingError', message: 'Claude Agent SDK is not installed.' });
 });
 
-// The real SDK, from this checkout's test SDK folder (npm run test:sdks).
+// The real SDK, from the test SDK folder (npm run test:sdks).
 test('in this checkout the Claude entry carries zod as z', async () => {
   const sdk = await loadAgentSdk('claude');
   assert.equal(typeof sdk.query, 'function');

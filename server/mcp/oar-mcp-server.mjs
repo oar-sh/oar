@@ -24,7 +24,7 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { createApiClient } from '../../shared/worker-runtime/api-client.mjs';
-import { loadAgentToken, resolveRelayServerUrl } from '../../shared/worker-runtime/config-loader.mjs';
+import { loadAgentToken, loadStepToken, resolveRelayServerUrl } from '../../shared/worker-runtime/config-loader.mjs';
 import {
   PREVIEW_TOOL_DESCRIPTION,
   PREVIEW_TOOL_INPUT_SCHEMA,
@@ -74,6 +74,67 @@ export const OAR_MCP_RELAY_ENV_KEYS = Object.freeze([
 // How long a host should let one tool call run (for hosts that take a
 // per-server timeout, like the Copilot CLI whose default is 180 s).
 export const OAR_MCP_TOOL_TIMEOUT_MS = REMOTE_RELAY_TOOL_CALL_TIMEOUT_MS;
+
+// The host kind a launch may name (OAR_MCP_CALLER_KIND), and the most
+// seconds one relay_tool call may wait for each. agy (the gemini-plan
+// provider) ends an MCP call after 180 s and takes no per-server timeout over
+// ACP, so its calls wait at most 150 s (wait_seconds; a browser op's
+// timeout_ms likewise) and a longer wait is the "running → call wait again"
+// path. A kind only lowers these; without one (Grok, Copilot) nothing changes.
+// A launch with such a kind also carries the data folder (where the relay's
+// secrets file is), as such a host may start its MCP servers with a stripped
+// environment.
+export const OAR_MCP_CALLER_KIND_ENV = 'OAR_MCP_CALLER_KIND';
+export const OAR_MCP_WAIT_CAPS = Object.freeze({ 'gemini-plan': 150 });
+
+// A step_result-only session (a pipeline step with `tools: decision` or
+// `tools: false`) whose host runs this server out of process (agy): the
+// launch says so with OAR_MCP_STEP_ONLY=1. The server then calls the relay
+// with the conversation's step token alone (made from the secrets file, never
+// an agent token, never one from the environment), lists relay_tool alone,
+// and answers every action but step_result to this relay itself, without a
+// call. The relay holds the step token to step_result as well.
+export const OAR_MCP_STEP_ONLY_ENV = 'OAR_MCP_STEP_ONLY';
+export const OAR_MCP_STEP_ONLY_REFUSED = 'step_only';
+
+/** relay_tool arguments a step-only server sends on, or null when it refuses them. */
+export function stepOnlyRelayArgs(args) {
+  if (toText(args?.action) !== 'step_result') return null;
+  if (!['', 'this', 'self'].includes(toText(args?.relay).toLowerCase())) return null;
+  return { ...args, relay: 'this' };
+}
+
+/** The wait cap in seconds for a caller kind, or null for none. */
+export function oarMcpWaitCap(kind) {
+  const key = toText(kind).toLowerCase();
+  return Object.hasOwn(OAR_MCP_WAIT_CAPS, key) ? OAR_MCP_WAIT_CAPS[key] : null;
+}
+
+/**
+ * relay_tool's arguments with wait_seconds lowered to `cap` seconds and a
+ * browser op's timeout_ms to `cap` × 1000 (never raised; absent stays absent,
+ * the defaults are below the cap).
+ */
+export function capRelayToolWait(args, cap) {
+  if (cap === null || cap === undefined || !(Number(cap) >= 0) || !args || typeof args !== 'object') return args;
+  const limits = [['wait_seconds', Number(cap)], ['timeout_ms', Number(cap) * 1000]];
+  let next = args;
+  for (const [field, limit] of limits) {
+    if (args[field] === undefined) continue;
+    const wanted = Number(args[field]);
+    if (Number.isFinite(wanted) && wanted <= limit) continue;
+    next = { ...next, [field]: limit };
+  }
+  return next;
+}
+
+// The code a call gets when the server could not make its credential.
+export const OAR_MCP_TOOLS_UNAVAILABLE = 'RELAY_TOOLS_UNAVAILABLE';
+
+function waitCapSentence(cap) {
+  return `On this host one call waits at most ${cap} seconds (wait_seconds above ${cap} is lowered to ${cap}, a browser `
+    + `timeout_ms above ${cap * 1000} to ${cap * 1000}): when the answer is status "running", call wait again with its message_id.`;
+}
 
 // Progress heartbeats for a long call, sent only when the client asked for
 // progress. Hosts that reset their timeout on progress keep waiting.
@@ -139,6 +200,10 @@ export function buildOarMcpServerLaunch({
   conversationId = '',
   env = process.env,
   scriptPath = MODULE_PATH,
+  // A host kind with a wait cap (OAR_MCP_WAIT_CAPS); others add nothing.
+  callerKind = '',
+  // A step_result-only session's server (OAR_MCP_STEP_ONLY_ENV).
+  stepOnly = false,
 } = {}) {
   const id = toText(conversationId);
   if (!id) throw new Error('oar-mcp-server: a conversation id is required');
@@ -150,6 +215,17 @@ export function buildOarMcpServerLaunch({
     if (value) launchEnv[key] = value;
   }
   if (remoteRelayNotifyOffered(env)) launchEnv[REMOTE_RELAY_NOTIFY_ENV] = '1';
+  if (oarMcpWaitCap(callerKind) !== null) {
+    launchEnv[OAR_MCP_CALLER_KIND_ENV] = toText(callerKind).toLowerCase();
+    const dataDir = toText(env?.COPILOT_WEB_RELAY_DATA_DIR);
+    if (dataDir) launchEnv.COPILOT_WEB_RELAY_DATA_DIR = dataDir;
+  }
+  if (stepOnly === true) {
+    // The step token is made from the secrets file in the data folder.
+    const dataDir = toText(env?.COPILOT_WEB_RELAY_DATA_DIR);
+    if (dataDir) launchEnv.COPILOT_WEB_RELAY_DATA_DIR = dataDir;
+    launchEnv[OAR_MCP_STEP_ONLY_ENV] = '1';
+  }
   return { command, args: [toText(scriptPath), '--conversation-id', id], env: launchEnv };
 }
 
@@ -165,13 +241,23 @@ function readPackageVersion() {
 /** The tools this server can list, in its order. */
 export const OAR_MCP_TOOL_NAMES = Object.freeze([REMOTE_RELAY_TOOL_NAME, PREVIEW_TOOL_NAME]);
 
-function toolDefinitions(names = null, notify = false) {
+function relayToolDefinition(notify, waitCap) {
+  const description = remoteRelayToolDescription({ notify });
+  const inputSchema = cloneRemoteRelayToolInputSchema({ notify });
+  if (waitCap === null) return { name: REMOTE_RELAY_TOOL_NAME, description, inputSchema };
+  const wait = inputSchema.properties?.wait_seconds;
+  if (wait) {
+    if (!(Number(wait.maximum) <= waitCap)) wait.maximum = waitCap;
+    wait.description = `${wait.description} ${waitCapSentence(waitCap)}`;
+  }
+  const timeout = inputSchema.properties?.timeout_ms;
+  if (timeout && !(Number(timeout.maximum) <= waitCap * 1000)) timeout.maximum = waitCap * 1000;
+  return { name: REMOTE_RELAY_TOOL_NAME, description: `${description} ${waitCapSentence(waitCap)}`, inputSchema };
+}
+
+function toolDefinitions(names = null, notify = false, waitCap = null) {
   return [
-    {
-      name: REMOTE_RELAY_TOOL_NAME,
-      description: remoteRelayToolDescription({ notify }),
-      inputSchema: cloneRemoteRelayToolInputSchema({ notify }),
-    },
+    relayToolDefinition(notify, waitCap),
     {
       name: PREVIEW_TOOL_NAME,
       description: PREVIEW_TOOL_DESCRIPTION,
@@ -201,8 +287,18 @@ export function createOarMcpServer({
   progressIntervalMs = DEFAULT_PROGRESS_INTERVAL_MS,
   tools = null,
   notify = remoteRelayNotifyOffered(),
+  // The most seconds a relay_tool call may wait (oarMcpWaitCap), or null.
+  waitCapSeconds = null,
+  // Why the tools cannot run (no credential could be made), or '': every
+  // call then answers that as an error, and nothing reaches the relay.
+  unavailable = '',
+  // A step_result-only session's server: relay_tool alone, step_result alone.
+  stepOnly = false,
 } = {}) {
   const conversation = toText(conversationId);
+  const waitCap = waitCapSeconds !== null && waitCapSeconds !== undefined && Number(waitCapSeconds) >= 0
+    ? Number(waitCapSeconds)
+    : null;
   const inflight = new Map();
 
   function reply(id, result) {
@@ -214,12 +310,16 @@ export function createOarMcpServer({
   }
 
   async function listTools() {
-    return toolDefinitions(tools, notify === true);
+    return toolDefinitions(stepOnly === true ? [REMOTE_RELAY_TOOL_NAME] : tools, notify === true, waitCap);
   }
 
   async function runTool(name, args, signal) {
     if (name === REMOTE_RELAY_TOOL_NAME) {
-      const result = await executeRemoteRelayTool(args, { api, conversationId: conversation, signal });
+      const allowed = stepOnly === true ? stepOnlyRelayArgs(args) : args;
+      if (!allowed) {
+        return formatRemoteRelayToolResult({ ok: false, code: OAR_MCP_STEP_ONLY_REFUSED, error: 'This session may call relay_tool with action step_result to this relay, and nothing else.' });
+      }
+      const result = await executeRemoteRelayTool(waitCap === null ? allowed : capRelayToolWait(allowed, waitCap), { api, conversationId: conversation, signal });
       return formatRemoteRelayToolResult(result);
     }
     const result = await executePreviewTool(args, { api, conversationId: conversation });
@@ -251,6 +351,12 @@ export function createOarMcpServer({
     const tools = await listTools();
     if (!tools.some((tool) => tool.name === name)) {
       return fail(id, JSON_RPC.invalidParams, `Unknown tool: ${toText(params?.name) || '(none)'}`);
+    }
+    if (toText(unavailable)) {
+      return reply(id, {
+        content: [{ type: 'text', text: formatRemoteRelayToolResult({ ok: false, code: OAR_MCP_TOOLS_UNAVAILABLE, error: toText(unavailable) }) }],
+        isError: true,
+      });
     }
     const args = params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
       ? params.arguments
@@ -405,13 +511,26 @@ export async function runOarMcpServer({
   }
 
   let api;
+  const callerKind = toText(env?.[OAR_MCP_CALLER_KIND_ENV]).toLowerCase();
+  const stepOnly = toText(env?.[OAR_MCP_STEP_ONLY_ENV]) === '1';
+  let unavailable = '';
   try {
     const configPath = toText(env?.COPILOT_WEB_RELAY_CONFIG)
       || path.resolve(path.dirname(MODULE_PATH), '..', 'config.json');
     const serverUrl = resolveRelayServerUrl({ configPath, env });
     // OAR_AGENT_TOKEN when the CLI passed its environment on, else derived
-    // for this server's conversation; never the owner token.
-    const token = loadAgentToken({ env, configPath, conversationId });
+    // for this server's conversation; never the owner token. A step-only
+    // server: the step token alone (OAR_MCP_STEP_ONLY_ENV).
+    const token = stepOnly
+      ? loadStepToken({ env, configPath, conversationId })
+      : loadAgentToken({ env, configPath, conversationId });
+    // A host with a caller kind (agy) starts this server with a stripped
+    // environment: without the data folder there is no secrets file and no
+    // token. Its tools then fail visibly instead of calling without one.
+    if (!token && (stepOnly || oarMcpWaitCap(callerKind) !== null)) {
+      unavailable = 'relay tools unavailable: no data dir (the relay\'s secrets file was not found, so this server has no credential)';
+      log(unavailable);
+    }
     api = createApiClientImpl({
       serverUrl,
       token,
@@ -443,6 +562,9 @@ export async function runOarMcpServer({
     conversationId,
     tools: parseToolsArg(argv),
     notify: remoteRelayNotifyOffered(env),
+    waitCapSeconds: oarMcpWaitCap(env?.[OAR_MCP_CALLER_KIND_ENV]),
+    unavailable,
+    stepOnly,
     version: readPackageVersion(),
     send,
     log,

@@ -325,6 +325,25 @@ export function createPipelineCalls({
     return true;
   }
 
+  /**
+   * A maintainer's graph-equal fix re-pins the run of its case: a child run
+   * and its root's pin of the child's pipeline in one transaction, a root run
+   * alone. Answers the engine's repin answer, `rootPin` added for a child.
+   */
+  function repinCaseRun(runId, rev, actor) {
+    const engine = engineOf();
+    const run = runs.runById(runId);
+    const rootId = run?.root_run_id && run.root_run_id !== run.id ? run.root_run_id : null;
+    if (!rootId) return engine.repinRun(runId, rev, actor);
+    const done = db.transaction(() => {
+      const moved = engine.repinRun(runId, rev, actor, { inTx: true });
+      return { ...moved, rootPin: updateRootPin(rootId, run.pipeline_id, Number(rev)) };
+    }).immediate();
+    done.after?.();
+    const { after: _after, ...answer } = done;
+    return answer;
+  }
+
   // -- the run tree -----------------------------------------------------------------
 
   const runRef = (row) => (row ? { runId: row.id, seq: row.seq, pipelineId: row.pipeline_id, pipelineKey: sql.keyOf.get(row.pipeline_id)?.key || '', state: row.state } : null);
@@ -476,6 +495,7 @@ export function createPipelineCalls({
     pinTree,
     childPin,
     updateRootPin,
+    repinCaseRun,
     guard: (parentRun, pipelineId) => callGuard(guardRuns, parentRun, pipelineId),
     treeOf,
     changeDetail,

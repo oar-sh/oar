@@ -6,7 +6,7 @@
 // source of truth; the copies are committed and server/vendor-browser-libs.test.mjs
 // proves each one is byte-identical to the installed package.
 //
-// Usage: npm ci --ignore-scripts && node scripts/vendor-browser-libs.mjs
+// Usage: pnpm install --frozen-lockfile && node scripts/vendor-browser-libs.mjs
 //
 // Layout: server/public/vendor/<package>@<version>/<path inside the package>,
 // plus server/public/vendor/manifest.json (package, version, path, SHA-256 and
@@ -96,7 +96,7 @@ export function readInstalledPackage(packageName, { root = repoRoot } = {}) {
   try {
     version = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8')).version;
   } catch {
-    throw new Error(`${packageName} is not installed; run npm ci --ignore-scripts first`);
+    throw new Error(`${packageName} is not installed; run pnpm install --frozen-lockfile first`);
   }
   // The version becomes a folder name under vendor/ and part of a URL.
   if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) {
@@ -119,7 +119,7 @@ function assertExactDevDependency(packageName, version) {
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const declared = manifest.devDependencies?.[packageName];
   if (declared !== version) {
-    throw new Error(`package.json pins ${packageName} at ${declared ?? '(nothing)'}, but ${version} is installed; run npm ci --ignore-scripts`);
+    throw new Error(`package.json pins ${packageName} at ${declared ?? '(nothing)'}, but ${version} is installed; run pnpm install --frozen-lockfile`);
   }
 }
 

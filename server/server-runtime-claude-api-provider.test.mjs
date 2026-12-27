@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { bindingKeepsProviderModel, resolveBindingProviderType } from '../shared/provider-routing.mjs';
+
 // server-runtime.mjs boots a live server on import, so these tests read the
 // source as text, like the other provider suites.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -82,7 +84,7 @@ test('a Claude API conversation launches the Claude API worker with the saved ke
   const launchSource = launchEnvSource.slice(from, to);
   // Every launch clears the Claude API variables first, so no other kind
   // inherits the key.
-  assert.match(launchSource, /const cleared = applyClaudeApiProviderEnvironment\(/);
+  assert.match(launchSource, /const cleared = applyCodexPlanProviderEnvironment\(applyOpenAICodexProviderEnvironment\(applyGeminiPlanProviderEnvironment\(applyModelBridgeProviderEnvironment\(applyClaudeApiProviderEnvironment\(/);
   const branch = launchSource.indexOf("if (providerType === 'claude-api') {");
   const copilotFallThrough = launchSource.indexOf('const sdkPath = resolveCopilotSdkLaunchPath({ config, env: sessionWorkerLaunchEnv });');
   assert.notEqual(branch, -1);
@@ -113,8 +115,12 @@ test('a Claude API delivery carries Claude\'s attribution and background command
 
 test('runtime binding knows claude-api, never folded into claude', () => {
   const bindingSource = sliceBetween('function ensureRuntimeSessionBinding(', '\nfunction bootstrapRuntimeSessionBindings(');
-  assert.match(bindingSource, /normalizedRequestedProviderType === 'claude-api'\s*\?\s*'claude-api'/);
-  assert.match(bindingSource, /\|\| resolvedProviderType === 'claude-api'\n/);
+  // The runtime asks shared/provider-routing.mjs, which binds claude-api as
+  // itself and keeps its model.
+  assert.match(bindingSource, /resolveBindingProviderType\(normalizedRequestedProviderType,/);
+  assert.match(bindingSource, /bindingKeepsProviderModel\(resolvedProviderType\)/);
+  assert.equal(resolveBindingProviderType('claude-api', { openAIEnabled: true }), 'claude-api');
+  assert.equal(bindingKeepsProviderModel('claude-api'), true);
 });
 
 test('the billing switch: the delivery fences by the worker\'s kind and fails a Claude API row closed when the key is unusable', () => {

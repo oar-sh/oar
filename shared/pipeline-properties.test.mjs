@@ -15,8 +15,12 @@ import {
   TRIGGER_KINDS,
   TRIGGER_LIMITS,
   TOOLS_POLICY_PROVIDERS,
+  MAINTAINER_CASE_ON,
+  MAINTAINER_THRESHOLD_KEYS,
   checkPipelineProperties,
   effectiveExecutor,
+  effectiveMaintainer,
+  maintainerRuleProblems,
   executorRuleProblems,
   propertyLabelKey,
   scopeProperties,
@@ -83,13 +87,14 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.equal(segmentProperties('magic'), null);
 
   // What pipeline-ports took from its own lists now comes from the table.
-  assert.deepEqual([...ROUTING_SEGMENT_TYPES], ['check', 'owner_gate', 'branch']);
+  assert.deepEqual([...ROUTING_SEGMENT_TYPES], ['check', 'owner_gate', 'maintainer_gate', 'branch']);
   assert.deepEqual(IMPLICIT_OUTPUTS, {
     check: [{ name: 'verdict', type: 'json' }],
     // Item is json here; with the model its type comes from the wired list.
     fanout: [{ name: 'item', type: 'json' }, { name: 'index', type: 'number' }],
     join: [{ name: 'dropped', type: 'list', items: { type: 'number' } }, { name: 'skipped', type: 'list', items: { type: 'number' } }],
     owner_gate: [{ name: 'choice', type: 'text' }, { name: 'note', type: 'text', required: false }],
+    maintainer_gate: [{ name: 'choice', type: 'text' }, { name: 'note', type: 'text', required: false }],
     http: [{ name: 'status', type: 'number' }, { name: 'body', type: 'json' }],
     // Step 5: the value the control had when the gate let the run on.
     wait_control: [{ name: 'value', type: 'boolean' }],
@@ -191,7 +196,7 @@ test('an unknown property, or one of another segment type, is a problem with its
   only((m) => { m.segments.design.failure.backoff = 5; }, 'property_unknown', /^segment design: unknown property "failure\.backoff"/, ['segments', 'design', 'failure', 'backoff']);
   only((m) => { m.segments.design.color = 'red'; }, 'property_unknown', /^segment design: unknown property "color" \(known: type, inputs, outputs, failure, executor, timeout_minutes\)/);
   only((m) => { m.segments.mesh.url = 'https://example.com'; }, 'property_type', /^segment mesh: url is a property of http segments, not of script$/, ['segments', 'mesh', 'url']);
-  only((m) => { m.segments.design.on = { a: 'gate' }; }, 'property_type', /on is a property of check, owner_gate, branch segments/);
+  only((m) => { m.segments.design.on = { a: 'gate' }; }, 'property_type', /on is a property of check, owner_gate, maintainer_gate, branch segments/);
   only((m) => { m.segments.pick.when[0].unless = 'y'; }, 'property_unknown', /"when\[0\]\.unless"/, ['segments', 'pick', 'when', 0, 'unless']);
   only((m) => { m.limits.runs_per_day = 3; }, 'property_unknown', /^unknown property "limits\.runs_per_day" \(known: images_per_run, image_spend_per_day_usd, audio_per_run\)$/, ['limits', 'runs_per_day']);
   only((m) => { m.project.owner = 'x'; }, 'property_unknown', /^unknown property "project\.owner" \(known: key, milestone\)$/, ['project', 'owner']);
@@ -215,7 +220,7 @@ test('an event trigger on session_idle_stopped parses clean; an unknown field of
 test('tools: false and decision, rotate_after_tokens: values and where they hold', () => {
   assert.deepEqual(NOT_BUILT_PROPERTIES, {});
   assert.deepEqual([...EXECUTOR_TOOLS], [true, false, 'decision']);
-  assert.deepEqual([...TOOLS_POLICY_PROVIDERS], ['claude', 'claude-api', 'deepseek']);
+  assert.deepEqual([...TOOLS_POLICY_PROVIDERS], ['claude', 'claude-api', 'deepseek', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan']);
   // The sample's executor: temporary, this relay, claude, scope run.
   for (const tools of [true, false, 'decision']) assert.deepEqual(check((m) => { m.executor.tools = tools; }), []);
   for (const provider of ['claude-api', 'deepseek']) assert.deepEqual(check((m) => { m.executor.tools = 'decision'; m.executor.provider = provider; }), []);
@@ -544,4 +549,80 @@ test('a segment called scripts stays allowed, and nothing about it changes', () 
   const result = validatePipelineText(text, { scripts: [], platform: 'linux' });
   assert.equal(result.ok, true);
   assert.deepEqual(result.problems, []);
+});
+
+test('maintainer: the executor properties plus when and how long, with the plan\'s ranges and defaults', () => {
+  const keys = Object.keys(scopeProperties('maintainer'));
+  assert.deepEqual(keys, ['kind', 'relay', 'provider', 'model', 'effort', 'mode', 'tools', 'cwd', 'title', 'group', 'auto_compact_window', 'session', 'rotate_after_tokens', 'on', 'stalled_minutes', 'give_up_minutes', 'max_cases_per_run']);
+  assert.deepEqual([...MAINTAINER_THRESHOLD_KEYS], ['on', 'stalled_minutes', 'give_up_minutes', 'max_cases_per_run']);
+  const defaults = Object.fromEntries(Object.entries(scopeProperties('maintainer')).filter(([, spec]) => spec.default !== undefined).map(([key, spec]) => [key, spec.default]));
+  assert.deepEqual(JSON.parse(JSON.stringify(defaults)), { kind: 'spawned', on: ['held', 'stalled'], stalled_minutes: 30, give_up_minutes: 60, max_cases_per_run: 3 });
+  assert.deepEqual([...MAINTAINER_CASE_ON], ['held', 'stalled']);
+  assert.equal(scopeProperties('pipeline').maintainer.scope, 'maintainer');
+
+  const ok = (maintainer) => assert.deepEqual(check((m) => { m.maintainer = maintainer; }), [], JSON.stringify(maintainer));
+  ok({});
+  ok({ provider: 'claude', model: 'opus', on: ['held'], stalled_minutes: 5, give_up_minutes: 1440, max_cases_per_run: 0 });
+  ok({ kind: 'permanent', session: 'conv-maintainer', stalled_minutes: 1440, give_up_minutes: 10, max_cases_per_run: 10 });
+  only((m) => { m.maintainer = { stalled_minutes: 4 }; }, 'property_value', /maintainer\.stalled_minutes must be a whole number from 5 to 1440/, ['maintainer', 'stalled_minutes']);
+  only((m) => { m.maintainer = { stalled_minutes: 1441 }; }, 'property_value', /stalled_minutes/);
+  only((m) => { m.maintainer = { give_up_minutes: 9 }; }, 'property_value', /maintainer\.give_up_minutes must be a whole number from 10 to 1440/);
+  only((m) => { m.maintainer = { give_up_minutes: 1441 }; }, 'property_value', /give_up_minutes/);
+  only((m) => { m.maintainer = { max_cases_per_run: 11 }; }, 'property_value', /maintainer\.max_cases_per_run must be a whole number from 0 to 10/);
+  only((m) => { m.maintainer = { max_cases_per_run: 1.5 }; }, 'property_kind', /max_cases_per_run/);
+  only((m) => { m.maintainer = { on: ['held', 'paused'] }; }, 'property_value', /maintainer\.on\[1\] must be one of held, stalled/);
+  only((m) => { m.maintainer = { on: [] }; }, 'property_value', /maintainer\.on needs at least 1 entry/);
+  only((m) => { m.maintainer = { on: ['held', 'held'] }; }, 'property_value', /twice/);
+  only((m) => { m.maintainer = { scope: 'run' }; }, 'property_unknown', /unknown property "maintainer\.scope"/, ['maintainer', 'scope']);
+  only((m) => { m.maintainer = { nudge: true }; }, 'property_unknown', /unknown property "maintainer\.nudge"/);
+  only((m) => { m.maintainer = 'conv-maintainer'; }, 'property_kind', /maintainer must be a map/);
+});
+
+test('maintainer_gate: the owner_gate\'s options and routes, and a problem without a maintainer named', () => {
+  assert.deepEqual(Object.keys(SEGMENT_TYPE_PROPERTIES.maintainer_gate.properties), ['options', 'on']);
+  const gate = { type: 'maintainer_gate', options: ['merged', 'send_back'], on: { send_back: 'design' } };
+  assert.deepEqual(check((m) => { m.segments.merge = { ...gate }; m.maintainer = {}; }), []);
+  only((m) => { m.segments.merge = { ...gate }; }, 'maintainer_gate_unnamed', /^segment merge: a maintainer_gate needs the pipeline's maintainer/, ['segments', 'merge']);
+  only((m) => { m.segments.merge = { type: 'maintainer_gate', options: [] }; m.maintainer = {}; }, 'property_value', /options needs at least 1 entry/);
+  only((m) => { m.segments.merge = { ...gate, on: { stop: 'design' } }; m.maintainer = {}; }, 'route_unknown_option', /on.stop is not among its options/);
+  // An owner_gate needs no maintainer.
+  assert.deepEqual(check(), []);
+});
+
+test('maintainer save checks: tools decision, a permanent maintainer elsewhere or without a session, the maintainer as a segment executor', () => {
+  only((m) => { m.maintainer = { tools: 'decision', provider: 'claude' }; }, 'maintainer_tools', /^maintainer\.tools: decision is refused/, ['maintainer', 'tools']);
+  only((m) => { m.maintainer = { kind: 'permanent', session: 'conv-m', relay: 'peer-a' }; }, 'maintainer_relay', /^maintainer\.relay: a permanent maintainer on another relay is not built yet/, ['maintainer', 'relay']);
+  // This relay by any of its names; a spawned maintainer on a peer is not refused here.
+  ok2({ kind: 'permanent', session: 'conv-m', relay: 'this' });
+  ok2({ kind: 'permanent', session: 'conv-m', relay: '@self' });
+  ok2({ kind: 'spawned', relay: 'peer-a' });
+  only((m) => { m.maintainer = { kind: 'permanent' }; }, 'property_missing', /^maintainer\.session is required for kind permanent/, ['maintainer']);
+  // The maintainer's session runs a segment: refused, by the segment's own executor or by the default it inherits.
+  only((m) => {
+    m.segments.design.executor = { kind: 'permanent', session: 'conv-m' };
+    m.maintainer = { kind: 'permanent', session: ' conv-m ' };
+  }, 'maintainer_is_executor', /^maintainer\.session is the executor of segment design; the maintainer must be another session$/, ['maintainer', 'session']);
+  const inherited = check((m) => {
+    m.executor = { kind: 'permanent', session: 'conv-m' };
+    m.maintainer = { kind: 'permanent', session: 'conv-m' };
+  });
+  assert.deepEqual(inherited.filter((p) => p.code === 'maintainer_is_executor').map((p) => p.message.match(/segment (\w+)/)[1]), ['design', 'review', 'paint']);
+  // Only segments that run in a session count: a script segment under that default does not.
+  const scriptsOnly = { pipeline: 'demo', executor: { kind: 'permanent', session: 'conv-m' }, maintainer: { kind: 'permanent', session: 'conv-m' }, segments: { mesh: { type: 'script', command: ['true'] } } };
+  assert.deepEqual(checkPipelineProperties(scriptsOnly), []);
+  // Another session is fine.
+  ok2({ kind: 'permanent', session: 'conv-other' }, (m) => { m.segments.design.executor = { kind: 'permanent', session: 'conv-m' }; });
+  // The executor rules apply to it too, named as the maintainer's.
+  only((m) => { m.maintainer = { tools: false, provider: 'github' }; }, 'tools_not_enforced', /^maintainer\.tools: false is not enforced by github/);
+});
+
+function ok2(maintainer, also) {
+  assert.deepEqual(check((m) => { also?.(m); m.maintainer = maintainer; }), [], JSON.stringify(maintainer));
+}
+
+test('effectiveMaintainer: its defaults and its own keys, never the pipeline executor, no thresholds', () => {
+  assert.equal(effectiveMaintainer({ pipeline: 'x' }), null);
+  assert.deepEqual(effectiveMaintainer({ executor: { provider: 'claude', model: 'opus' }, maintainer: {} }), { kind: 'spawned', relay: 'this', tools: true });
+  assert.deepEqual(effectiveMaintainer({ maintainer: { provider: 'claude', model: '', on: ['held'], stalled_minutes: 9 } }), { kind: 'spawned', relay: 'this', tools: true, provider: 'claude' });
+  assert.deepEqual(maintainerRuleProblems({ pipeline: 'x' }), []);
 });

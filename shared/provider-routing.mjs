@@ -1,19 +1,27 @@
-/**
- * The single source of truth for which providers run on a dedicated session
- * worker of their own kind.
- */
+// Which provider a new runtime session binds to (ensureRuntimeSessionBinding
+// in server-runtime.mjs). Every provider OAR runs binds as itself: a type
+// missing here falls to the default (OpenAI BYOK when it is on, else GitHub
+// Copilot), so a new provider that is not added binds the wrong worker
+// (the claude-cloud and openai-api bindings once did).
+import { MODEL_BRIDGE_PROVIDER_TYPES } from './model-bridge-providers.mjs';
+import { GEMINI_PLAN_PROVIDER_ID } from './gemini-plan.mjs';
+import { CODEX_PLAN_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID } from './openai-codex.mjs';
 
-// `claude-cloud` is its own provider, never an alias of `claude`: its worker
-// drives a session in Anthropic's cloud and spawns no CLI. `claude-api` is
-// its own too: the Claude worker on a Console API key instead of the host's
-// subscription login.
-export const SESSION_WORKER_PROVIDER_TYPES = Object.freeze(['claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api']);
+// `claude` and `claude-api` stay apart: the two bill different accounts.
+export const SELF_BINDING_PROVIDER_TYPES = Object.freeze(new Set([
+  'github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api',
+  // codex-plan (the ChatGPT plan) binds as itself, never as openai-codex or openai.
+  ...MODEL_BRIDGE_PROVIDER_TYPES, GEMINI_PLAN_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID, CODEX_PLAN_PROVIDER_ID,
+]));
 
-export function isSessionWorkerProviderType(value) {
-  return SESSION_WORKER_PROVIDER_TYPES.includes(String(value || '').trim().toLowerCase());
+/** The provider type a binding asked for `requested` gets. */
+export function resolveBindingProviderType(requested, { openAIEnabled = false } = {}) {
+  const type = String(requested || '').trim().toLowerCase();
+  if (SELF_BINDING_PROVIDER_TYPES.has(type)) return type;
+  return openAIEnabled ? 'openai' : 'github';
 }
 
-/** `'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api'` — for interpolation into SQL NOT IN (...) lists. */
-export function sessionWorkerProviderSqlList() {
-  return SESSION_WORKER_PROVIDER_TYPES.map((provider) => `'${provider}'`).join(', ');
+/** Whether a binding keeps its model: every provider but Copilot (GitHub), whose CLI picks it. */
+export function bindingKeepsProviderModel(providerType) {
+  return SELF_BINDING_PROVIDER_TYPES.has(providerType) && providerType !== 'github';
 }

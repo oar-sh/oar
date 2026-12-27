@@ -35,7 +35,7 @@ const OLD_MODEL = parsePipelineText(TEXT()).model;
 const run = (seq, extra = {}) => ({ id: `run_${seq}`, pipelineId: 'ppl_1', pipelineKey: 'demo', seq, rev: 2, state: 'running', trigger: { kind: 'manual' }, inputs: { id: 'one' }, holds: [], ...extra });
 const step = (segment, attempt, state, extra = {}) => ({ id: `stp_${segment}_${attempt}`, runId: 'run_2', segment, itemKey: '', attempt, state, superseded: false, conversationId: `conv-${segment}`, inputs: { id: 'one' }, outputs: null, error: null, ...extra });
 
-function setup({ steps = [step('design', 1, 'running')], runRev = 2, more = {}, onPaint = null } = {}) {
+function setup({ steps = [step('design', 1, 'running')], runRev = 2, more = {}, onPaint = null, confirm = () => true } = {}) {
   const calls = [];
   const opened = [];
   const elsewhere = [];
@@ -61,6 +61,7 @@ function setup({ steps = [step('design', 1, 'running')], runRev = 2, more = {}, 
     repaint: () => { paints += 1; onPaint?.(); },
     openSession: (id) => opened.push(id),
     openPipelineRun: (pipelineId, runId) => elsewhere.push(`${pipelineId}/${runId}`),
+    confirm,
     timers,
   });
   viewer.reset('ppl_1');
@@ -400,4 +401,94 @@ test('a run of a text without positions is laid out with the schema: tall cards 
     }
   }
   doc.body.replaceChildren();
+});
+
+test('the full run view names a maintainer gate\'s case by its step: the body hands the run\'s steps and model to the head', async () => {
+  const gateHead = { ...HEAD, model: parsePipelineText(TEXT('  gate:\n    type: maintainer_gate\n    inputs: { board: design.board }\n    options: [approve, redo]')).model };
+  const gate = { id: 'h1', kind: 'step', stepId: 'stp_gate_1', cardId: null, cardDeferred: true, since: '2026-12-18T08:00:00.000Z' };
+  const t = setup({
+    more: { 'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: 'holding', holds: [gate] }), steps: [step('design', 1, 'succeeded'), step('gate', 1, 'held')] }) },
+  });
+  t.viewer.openRun('run_2', gateHead);
+  await t.settle();
+  const host = doc.createElement('div');
+  host.append(t.viewer.body(doc, { pipeline: gateHead, schema, view: { x: 0, y: 0, k: 1 } }));
+  assert.deepEqual([...host.querySelectorAll('.pipeline-case-line')].map((line) => line.textContent), [
+    'The maintainer answers the gate gate; the card comes to you if it gives up or runs out of time.',
+  ]);
+});
+
+test('the run head\'s controls: pause posts at once, stop and cancel ask first, a no sends nothing, a refusal shows under the buttons', async () => {
+  const posted = [];
+  const asked = [];
+  let yes = false;
+  let holds = [];
+  const t = setup({
+    confirm: (question) => { asked.push(question); return yes; },
+    more: {
+      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { holds }), steps: [step('design', 1, 'running')] }),
+      'POST /api/pipelines/ppl_1/runs/run_2/control': (body) => {
+        posted.push(body);
+        if (body.action === 'pause') holds = [{ id: 'h9', kind: 'paused', pending: true }];
+        return { ok: true, runId: 'run_2', action: body.action };
+      },
+    },
+  });
+  t.viewer.openRun('run_2', HEAD);
+  await t.settle();
+  let host = t.draw({ narrow: true });
+  const shown = () => [...host.querySelectorAll('[data-run-control]')].map((node) => [node.dataset.runControl, node.textContent, node.disabled]);
+  assert.deepEqual(shown(), [['pause', 'Pause', false], ['stop', 'Stop', false], ['cancel', 'Cancel', false]]);
+  assert.equal(t.click(host, '[data-run-control="pause"]'), true);
+  await t.settle();
+  await t.settle();
+  assert.deepEqual(posted, [{ action: 'pause' }]);
+  assert.deepEqual(asked, []);
+  host = t.draw({ narrow: true });
+  assert.deepEqual(shown().map(([action]) => action), ['resume', 'stop', 'cancel']);
+  // Stop asks; a no sends nothing.
+  t.click(host, '[data-run-control="stop"]');
+  await t.settle();
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /^Stop run 2\?/);
+  assert.deepEqual(posted, [{ action: 'pause' }]);
+  yes = true;
+  t.click(host, '[data-run-control="cancel"]');
+  await t.settle();
+  await t.settle();
+  assert.match(asked[1], /^Cancel run 2\?/);
+  assert.deepEqual(posted, [{ action: 'pause' }, { action: 'cancel' }]);
+  // A refusal: the relay's words under the buttons.
+  const other = setup({
+    more: { 'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2), steps: [step('design', 1, 'running')] }) },
+  });
+  other.viewer.openRun('run_2', HEAD);
+  await other.settle();
+  other.click(other.draw({ narrow: true }), '[data-run-control="pause"]');
+  await other.settle();
+  await other.settle();
+  assert.equal(other.draw({ narrow: true }).querySelector('.pipeline-run-controls .pipelines-problem').textContent, 'Refused: not here');
+});
+
+test('a failed step the run holds for gets Retry with its step; an ended run has no controls', async () => {
+  const posted = [];
+  let state = 'holding';
+  const t = setup({
+    more: {
+      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state, holds: state === 'holding' ? [{ id: 'h2', kind: 'failure', stepId: 'stp_design_1' }] : [] }), steps: [step('design', 1, 'failed')] }),
+      'POST /api/pipelines/ppl_1/runs/run_2/control': (body) => { posted.push(body); state = 'failed'; return { ok: true }; },
+    },
+  });
+  t.viewer.openRun('run_2', HEAD);
+  await t.settle();
+  let host = t.draw({ narrow: true });
+  const retry = host.querySelector('[data-run-control="retry_step"]');
+  assert.equal(retry.textContent, 'Retry');
+  assert.equal(retry.dataset.runControlStep, 'stp_design_1');
+  t.click(host, '[data-run-control="retry_step"]');
+  await t.settle();
+  await t.settle();
+  assert.deepEqual(posted, [{ action: 'retry_step', step: 'stp_design_1' }]);
+  host = t.draw({ narrow: true });
+  assert.equal(host.querySelector('[data-run-control]'), null);
 });

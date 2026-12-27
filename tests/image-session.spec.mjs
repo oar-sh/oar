@@ -38,7 +38,7 @@ test.afterAll(() => settleFakeWorkers());
 
 // --- Selectors (one place to adjust) ------------------------------------
 const SEL = Object.freeze({
-  // Settings → Providers → OpenAI
+  // Settings → Providers → OpenAI API
   openaiPanel: "#settings-provider-panel-openai",
   openaiKey: "#openai-api-key-input",
   openaiBaseUrl: "#openai-base-url-input",

@@ -197,6 +197,23 @@ test('H3: Raise writes a new revision for the runs to come; this run keeps its p
   assert.equal(h.pipelines.read(h.pipelineId).model.limits.image_spend_per_day_usd, 2, 'the other limit stays');
 });
 
+test('H3c: Raise on a pipeline whose maintainer the owner denied keeps it denied: the relay\'s save for the owner allows nothing', () => {
+  const h = setup({ limits: fakeLimits({ used: 4 }) });
+  const head = h.pipelines.read(h.pipelineId);
+  const named = TEXT.replace('segments:', 'maintainer: { kind: permanent, session: conv-m }\nsegments:');
+  h.pipelines.update({ kind: 'agent', relayId: 'relay-a', conversationId: 'conv-a' }, h.pipelineId, { text: named, version: head.version });
+  const pending = JSON.parse(h.db.prepare('SELECT maintainer_allow_json AS a FROM pipelines WHERE id = ?').get(h.pipelineId).a).pending;
+  const denied = JSON.stringify({ pending: { ...pending, denied: true, deniedAt: '2026-12-18T09:00:00.000Z' } });
+  h.db.prepare('UPDATE pipelines SET maintainer_allow_json = ? WHERE id = ?').run(denied, h.pipelineId);
+  assert.equal(h.pipelines.read(h.pipelineId).maintainer.state, 'denied');
+  const ctx = h.ctx();
+  h.hold.reserve(ctx, { images: 2 });
+  assert.equal(h.answer(ctx, 'Raise the pipeline limit to 6 images'), 'resume');
+  assert.equal(h.pipelines.read(h.pipelineId).model.limits.images_per_run, 6, 'the raise was saved');
+  assert.equal(h.pipelines.read(h.pipelineId).maintainer.state, 'denied');
+  assert.equal(h.db.prepare('SELECT maintainer_allow_json AS a FROM pipelines WHERE id = ?').get(h.pipelineId).a, denied);
+});
+
 test('H3b: an Allow before a Raise is not counted twice; the spend limit is raised in dollars', () => {
   const h = setup({ limits: fakeLimits({ spent: 1.9 }) });
   const ctx = h.ctx();

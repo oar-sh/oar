@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { MODEL_BRIDGE_KINDS, isModelBridgeKind, modelBridgeCatalogKind } from './model-bridge-kinds.mjs';
 
 // bootstrap.js touches window/document at module scope, so the mode-selector
 // wiring is exercised through its source rather than imported.
@@ -18,11 +19,17 @@ function sliceBetween(startMarker, endMarker) {
 
 test('every provider scope has a relay-mode list covering the shared vocabulary', () => {
   const tableSource = sliceBetween('const RELAY_MODES_BY_PROVIDER = {', '\nfunction relayModesForProvider(');
-  const modes = new Function(`${tableSource}\nreturn RELAY_MODES_BY_PROVIDER;`)();
-  assert.deepEqual(Object.keys(modes).sort(), ['claude', 'claude-api', 'claude-cloud', 'cursor', 'deepseek', 'github', 'grok', 'openai']);
-  // A DeepSeek or Claude API chat runs Claude Code: all four modes, as for Claude.
+  const modes = new Function('MODEL_BRIDGE_KINDS', `${tableSource}\nreturn RELAY_MODES_BY_PROVIDER;`)(MODEL_BRIDGE_KINDS);
+  assert.deepEqual(Object.keys(modes).sort(), ['claude', 'claude-api', 'claude-cloud', 'codex-plan', 'cursor', 'deepseek', 'gemini', 'github', 'grok', 'openai', 'openai-api', 'openai-codex']);
+  // A DeepSeek, Claude API, native OpenAI or Gemini API chat runs Claude
+  // Code: all four modes, as for Claude.
   assert.deepEqual(modes.deepseek, modes.claude);
   assert.deepEqual(modes['claude-api'], modes.claude);
+  assert.deepEqual(modes['openai-api'], modes.claude);
+  assert.deepEqual(modes.gemini, modes.claude);
+  // A Codex chat maps all four onto its sandbox and approval policy.
+  assert.deepEqual(modes['openai-codex'], modes.claude);
+  assert.deepEqual(modes['codex-plan'], modes.claude);
   // A cloud session ignores relay modes: one entry, and the selector is hidden.
   assert.deepEqual(modes['claude-cloud'], ['agent']);
   for (const [provider, list] of Object.entries(modes)) {
@@ -37,8 +44,9 @@ test('a cloud conversation resolves to its own provider scope, not to Copilot', 
   const normalizeSource = sliceBetween('function normalizeModelSelectorProviderType(', '\nfunction modelProvidersForId(');
   const normalize = new Function(
     'CLAUDE_CLOUD_PROVIDER',
+    'isModelBridgeKind',
     `${normalizeSource}\nreturn normalizeModelSelectorProviderType;`,
-  )('claude-cloud');
+  )('claude-cloud', isModelBridgeKind);
   assert.equal(normalize('claude-cloud'), 'claude-cloud');
   assert.equal(normalize(' Claude-Cloud '), 'claude-cloud');
   // Every existing scope is untouched: `claude` stays Claude-only.
@@ -47,6 +55,14 @@ test('a cloud conversation resolves to its own provider scope, not to Copilot', 
   assert.equal(normalize('deepseek'), 'deepseek');
   // A Claude API chat is its own scope: its models are the key's list.
   assert.equal(normalize('claude-api'), 'claude-api');
+  // Native OpenAI too: never the Copilot-key `openai` scope.
+  assert.equal(normalize('openai-api'), 'openai-api');
+  // The Gemini API chat is its own scope, apart from the Google AI plan's.
+  assert.equal(normalize('gemini'), 'gemini');
+  assert.equal(normalize('gemini-plan'), 'gemini-plan');
+  // A Codex chat too: never Copilot's scope (whose models it would offer).
+  assert.equal(normalize('openai-codex'), 'openai-codex');
+  assert.equal(normalize(' OpenAI-Codex '), 'openai-codex');
   assert.equal(normalize('something-new'), 'github');
 });
 
@@ -61,7 +77,29 @@ test('a cloud conversation gets the one effort "none", a switchable model and no
   const optionsSource = sliceBetween('function buildModelSelectorOptions(', '\nfunction reasoningOptionsForModel(');
   assert.match(optionsSource, /=== CLAUDE_CLOUD_PROVIDER\) \{\s+return buildClaudeCloudModelSelectorOptions\(/);
   const pricingSource = sliceBetween('function updateModelPricingDetails(', '\n// Relay modes each provider');
-  assert.match(pricingSource, /activeComposerProviderType\(\) === CLAUDE_CLOUD_PROVIDER \|\| activeComposerProviderType\(\) === 'claude-api'\s+\? null/);
+  // Native OpenAI, Codex and the Gemini API are billed in dollars by their
+  // vendor: no Copilot credits either.
+  assert.match(pricingSource, /\[CLAUDE_CLOUD_PROVIDER, 'claude-api', \.\.\.MODEL_BRIDGE_KINDS\]\.includes\(modelBridgeCatalogKind\(activeComposerProviderType\(\)\)\)\s+\? null/);
+  assert.equal(MODEL_BRIDGE_KINDS.includes(modelBridgeCatalogKind('openai-codex')), true);
+});
+
+test('a Codex chat\'s composer takes the openai-api catalog\'s efforts, not another provider\'s for the same id', () => {
+  const reasoningSource = sliceBetween('function reasoningOptionsForModel(', '\nfunction reasoningProviderKey(');
+  const keySource = sliceBetween('function reasoningProviderKey(', '\nfunction reasoningOptionsForProviderModel(');
+  const modelCatalogState = {
+    reasoningByModel: { 'gpt-6.2-sol': ['low'] },
+    reasoningByProvider: { 'openai-api': { 'gpt-6.2-sol': ['none', 'low', 'medium', 'high', 'xhigh'] } },
+  };
+  const build = (provider) => new Function(
+    'isModelMetadataHealthy', 'activeComposerProviderType', 'CLAUDE_CLOUD_PROVIDER', 'modelCatalogState',
+    'normalizeReasoningEffortList', 'modelBridgeCatalogKind',
+    `${reasoningSource}\n${keySource}\nreturn { reasoningOptionsForModel, reasoningProviderKey };`,
+  )(() => true, () => provider, 'claude-cloud', modelCatalogState, (list) => [...list], modelBridgeCatalogKind);
+  assert.deepEqual(build('openai-codex').reasoningOptionsForModel('gpt-6.2-sol'), ['none', 'low', 'medium', 'high', 'xhigh']);
+  assert.deepEqual(build('github').reasoningOptionsForModel('gpt-6.2-sol'), ['low']);
+  assert.equal(build('').reasoningProviderKey('openai-codex'), 'openai-api');
+  assert.equal(build('').reasoningProviderKey('github-copilot'), 'github');
+  assert.equal(build('').reasoningProviderKey('openai-byok'), 'openai');
 });
 
 test('the fixed mode of a cloud chat never becomes the remembered mode', () => {
@@ -111,12 +149,46 @@ test('the composer labels only the open chat\'s provider\'s models, so another p
   assert.deepEqual(labels(['claude-haiku-4-5-20251001', 'claude-sonnet-5-5']).slice(1), ['Haiku 4.5', 'Sonnet 5.5']);
 });
 
+test('a Codex chat\'s composer lists the openai-api catalog\'s models, never Copilot\'s, and keeps the chat\'s model', async () => {
+  const { buildCatalogModelOptions } = await import('./model-selector-options.mjs');
+  const { resolveConversationComposerSelection } = await import('./conversation-preferences.mjs');
+  const { buildModelCatalogWithModelBridgeProviders } = await import('../../services/model-bridge-model-catalog.mjs');
+  const { modelBridgeOfferedModels } = await import('../../../shared/model-bridge-catalogs.mjs');
+  // What /api/models serves: Copilot's rows, then Codex's (key set, Codex on, the engine off).
+  const copilot = ['auto', 'gpt-5.4', 'gpt-5.4-mini', 'gpt-5.3-codex', 'claude-sonnet-4.6', 'claude-haiku-4.5'];
+  const catalog = buildModelCatalogWithModelBridgeProviders({
+    models: copilot,
+    providersByModel: Object.fromEntries(copilot.slice(1).map((id) => [id, ['github-copilot']])),
+  }, (kind) => (kind === 'openai-api' ? { configured: true, enabled: false, codexEnabled: true, models: [] } : null));
+  const normalizeSource = sliceBetween('function normalizeModelSelectorProviderType(', '\nfunction modelProvidersForId(');
+  const visibleSource = sliceBetween('function modelProvidersForId(', '\n// A Claude Cloud conversation does not pick');
+  const optionsSource = sliceBetween('function buildModelSelectorOptions(', '\nfunction reasoningOptionsForModel(');
+  const build = new Function(
+    'CLAUDE_CLOUD_PROVIDER', 'AUTO_MODEL_OPTION', 'MODEL_BRIDGE_KINDS', 'isModelBridgeKind', 'modelBridgeCatalogKind',
+    'buildCatalogModelOptions', 'modelCatalogState', 'FALLBACK_MODEL',
+    `${normalizeSource}\n${visibleSource}\n${optionsSource}\nreturn buildModelSelectorOptions;`,
+  )('claude-cloud', 'auto', MODEL_BRIDGE_KINDS, isModelBridgeKind, modelBridgeCatalogKind,
+    buildCatalogModelOptions, { modelMetadataByModel: catalog.modelMetadataByModel }, 'gpt-5.4-mini');
+  const listed = build(catalog.models, catalog.providersByModel, 'openai-codex').map((option) => option.value);
+  assert.deepEqual([...listed].sort(), ['auto', ...modelBridgeOfferedModels('openai-api', [])].sort());
+  assert.ok(listed.includes('gpt-6-astra'));
+  for (const copilotOnly of copilot.slice(1)) assert.equal(listed.includes(copilotOnly), false, copilotOnly);
+  // Opening the chat made with gpt-6-astra keeps it (FALLBACK_MODEL is gpt-5.4-mini).
+  const selection = resolveConversationComposerSelection({
+    preferredRelayMode: 'agent', preferredModel: 'gpt-6-astra', selectedMode: 'agent', selectedModel: 'gpt-5.4-mini',
+    supportedModes: ['agent'], supportedModels: listed, fallbackMode: 'agent', fallbackModel: 'gpt-5.4-mini',
+  });
+  assert.equal(selection.model, 'gpt-6-astra');
+});
+
 test('Select Models names Claude API rows by their model, not their variant id', () => {
   const rowSource = sliceBetween('const variantRowsHtml = variantRows.map((row) => {', '\n      }).join(\'\');');
-  assert.match(rowSource, /<span class="model-variant-row-title"\$\{row\.claudeApiModelId \? ` title="\$\{escHtml\(row\.claudeApiModelId\)\}"` : ''\}>\$\{escHtml\(row\.claudeApiModelId \? row\.label : row\.variantId\)\}/);
-  const claudeApiRows = sliceBetween('const claudeApiCatalog = modelVariantCatalogState.claudeApiModels;', "grouped.set('claude-api', providerRows);");
+  // Claude API's rows, and those of the 0.9.49 providers' tabs.
+  assert.match(rowSource, /const namedModelId = row\.claudeApiModelId \|\| NEW_PROVIDER_MODEL_TABS\.map\(\(entry\) => row\[entry\.field\]\)\.find\(Boolean\) \|\| '';/);
+  assert.match(rowSource, /<span class="model-variant-row-title"\$\{namedModelId \? ` title="\$\{escHtml\(namedModelId\)\}"` : ''\}>\$\{escHtml\(namedModelId \? row\.label : row\.variantId\)\}/);
+  const claudeApiRows = sliceBetween('const claudeApiCatalog = modelVariantCatalogState.claudeApiModels;', "(id) => claudeApiLabels.get(id) || id));");
   assert.match(claudeApiRows, /const claudeApiLabels = distinctModelLabels\(claudeApiCatalog\.availableModels\);/);
-  assert.match(claudeApiRows, /label: claudeApiLabels\.get\(claudeApiModelId\) \|\| claudeApiModelId,/);
+  assert.match(claudeApiRows, /buildSelectionModelRows\('claude-api', 'claudeApiModelId', claudeApiCatalog, $/);
 });
 
 test('two snapshots of one model keep their ids in the Claude API tab; the rest read by model', async () => {
@@ -132,4 +204,43 @@ test('two snapshots of one model keep their ids in the Claude API tab; the rest 
   assert.equal(labels.get('claude-sonnet-5-5'), 'Sonnet 5.5');
   assert.equal(labels.get('claude-sonnet-5-5[1m]'), 'Sonnet 5.5 [1m]');
   assert.equal(distinctModelLabels([]).size, 0);
+});
+
+test('the composer keeps each runtime\'s rows to itself, native OpenAI\'s included', () => {
+  const normalizeSource = sliceBetween('function normalizeModelSelectorProviderType(', '\nfunction modelVisibleForActiveProvider(');
+  const visibleSource = sliceBetween('function modelVisibleForActiveProvider(', '\n// A Claude Cloud conversation does not pick');
+  const visible = new Function(
+    'CLAUDE_CLOUD_PROVIDER',
+    'AUTO_MODEL_OPTION',
+    'MODEL_BRIDGE_KINDS',
+    'isModelBridgeKind',
+    'modelBridgeCatalogKind',
+    `${normalizeSource}\n${visibleSource}\nreturn modelVisibleForActiveProvider;`,
+  )('claude-cloud', 'auto', MODEL_BRIDGE_KINDS, isModelBridgeKind, modelBridgeCatalogKind);
+  const providersByModel = {
+    'gpt-6.2-sol': ['openai-api', 'openai-codex'],
+    'gpt-5.4-mini': ['github-copilot', 'openai-byok', 'openai-api', 'openai-codex'],
+    'gpt-5.5': ['openai-byok', 'openai-api', 'openai-codex'],
+    // On for Codex, off on the OpenAI API tab.
+    'gpt-6-luna': ['openai-codex'],
+    'claude-sonnet-5-5': ['claude', 'claude-api'],
+    'deepseek-flash': ['deepseek'],
+    'gemini-3-pro': ['gemini'],
+  };
+  const shown = (provider) => Object.keys(providersByModel).filter((id) => visible(id, provider, providersByModel));
+  assert.deepEqual(shown('openai-api'), ['gpt-6.2-sol', 'gpt-5.4-mini', 'gpt-5.5']);
+  // A Codex chat runs the openai-api catalog, the rows its own Select Models
+  // tab has on (tagged openai-codex), never Copilot's alone.
+  assert.deepEqual(shown('openai-codex'), ['gpt-6.2-sol', 'gpt-5.4-mini', 'gpt-5.5', 'gpt-6-luna']);
+  assert.equal(shown('openai-codex').includes('claude-sonnet-5-5'), false);
+  // The Copilot-key provider: its own rows, never native OpenAI's alone.
+  assert.deepEqual(shown('openai'), ['gpt-5.4-mini', 'gpt-5.5']);
+  // Copilot: only what the Copilot CLI serves.
+  assert.deepEqual(shown('github'), ['gpt-5.4-mini']);
+  assert.deepEqual(shown('claude-api'), ['claude-sonnet-5-5']);
+  assert.deepEqual(shown('deepseek'), ['deepseek-flash']);
+  assert.deepEqual(shown('gemini'), ['gemini-3-pro']);
+  assert.equal(visible('auto', 'openai-api', providersByModel), true);
+  // A row a relay tags for Codex alone is not Copilot's.
+  assert.equal(visible('gpt-codex-only', 'github', { 'gpt-codex-only': ['openai-codex'] }), false);
 });

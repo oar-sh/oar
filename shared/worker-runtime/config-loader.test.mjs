@@ -134,6 +134,7 @@ test("the old layout of a plain gh copilot relay is taken over on its first pinn
     fs.writeFileSync(path.join(serverDir, "config.json"), '{"port":4545,"authToken":"package-token"}');
     fs.mkdirSync(path.join(serverDir, "data"), { recursive: true });
     const marker = new Database(path.join(serverDir, "data", "copilot.db"));
+    marker.pragma('synchronous = OFF');
     applySchema(marker);
     marker.prepare("INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('c1', 'extension-marker', '2026-10-20T09:00:00.000Z', '2026-10-20T09:00:00.000Z')").run();
     marker.close();

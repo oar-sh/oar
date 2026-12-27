@@ -19,7 +19,7 @@ import {
   readAgentSdkPin,
   resolveAgentSdkRoot,
 } from './agent-sdk-paths.mjs';
-import { CLI_LONG_PROBE_TIMEOUT_MS } from './cli-process-runner.mjs';
+import { CLI_LONG_PROBE_TIMEOUT_MS, isBatchLauncher, quoteForCmd } from './cli-process-runner.mjs';
 import { formatMegabytes } from './db-backup-service.mjs';
 import { readRelaySecretsFile, relaySecretsPath } from './owner-secret-store.mjs';
 import { launcherScriptsMatch } from './windows-autostart-service.mjs';
@@ -489,6 +489,14 @@ export function selfUpdateInstallArgs({ prefixArgs = [] } = {}, spec) {
  * put another Node's there), this Node first on the child's PATH because npm
  * is a `node` script, and the prefix this package sits in, so an install made
  * with `--prefix` is updated in place.
+ *
+ * On Windows: this Node itself with the npm-cli.js that ships beside it
+ * (`leadArgs`), so npm runs with no shell. Only where that file is missing,
+ * npm.cmd by its full path: beside this Node, else the first one in an
+ * absolute PATH folder. Never the bare name `npm.cmd`: cmd.exe, finding a
+ * quoted batch name by a PATH search, sets its `%~dp0` to the working
+ * directory, and the npm.cmd Node ships finds npm's JS through `%~dp0`.
+ * Spawn the result with npmSpawnSpec.
  */
 export function resolveNpmInvocation({
   execPath = process.execPath,
@@ -497,7 +505,7 @@ export function resolveNpmInvocation({
   env = process.env,
   existsImpl = fs.existsSync,
 } = {}) {
-  if (platform === 'win32') return { command: 'npm.cmd', prefixArgs: [], env: { ...env } };
+  if (platform === 'win32') return resolveWindowsNpm({ execPath, env, existsImpl });
   const nodeDir = path.posix.dirname(String(execPath || ''));
   const beside = path.posix.join(nodeDir, 'npm');
   const command = nodeDir && existsImpl(beside) ? beside : 'npm';
@@ -508,7 +516,44 @@ export function resolveNpmInvocation({
   const prefixArgs = root.endsWith(suffix) && root.length > suffix.length
     ? ['--prefix', root.slice(0, -suffix.length)]
     : [];
-  return { command, prefixArgs, env: { ...env, PATH: childPath } };
+  return { command, leadArgs: [], prefixArgs, env: { ...env, PATH: childPath } };
+}
+
+function resolveWindowsNpm({ execPath, env, existsImpl }) {
+  const exists = (file) => { try { return !!existsImpl(file); } catch { return false; } };
+  const nodeDir = path.win32.dirname(String(execPath || ''));
+  const absoluteNode = path.win32.isAbsolute(String(execPath || ''));
+  const cli = path.win32.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (absoluteNode && exists(cli)) return { command: String(execPath), leadArgs: [cli], prefixArgs: [], env: { ...env } };
+  const beside = path.win32.join(nodeDir, 'npm.cmd');
+  if (absoluteNode && exists(beside)) return { command: beside, leadArgs: [], prefixArgs: [], env: { ...env } };
+  const pathValue = String(Object.entries(env || {}).find(([key]) => key.toUpperCase() === 'PATH')?.[1] || '');
+  for (const dir of pathValue.split(';')) {
+    const folder = dir.trim().replace(/^"(.*)"$/, '$1');
+    if (!folder || !path.win32.isAbsolute(folder)) continue;
+    const candidate = path.win32.join(folder, 'npm.cmd');
+    if (exists(candidate)) return { command: candidate, leadArgs: [], prefixArgs: [], env: { ...env } };
+  }
+  // Nothing found: still the full path beside this Node (or nothing at all),
+  // so the spawn fails plainly instead of cmd.exe picking an npm.cmd by name.
+  return { command: absoluteNode ? beside : '', leadArgs: [], prefixArgs: [], env: { ...env } };
+}
+
+/**
+ * How to spawn npm with `npmArgs` (the subcommand and its options): the
+ * invocation's command and lead args first. A batch file (npm.cmd) runs
+ * through cmd.exe as one line with every token quoted, since Node no longer
+ * starts a .cmd without a shell; every token is our own path or a fixed npm
+ * argument, never request input. Anything else runs with no shell.
+ * @returns {{ command: string, args: string[], shell: boolean }}
+ */
+export function npmSpawnSpec(npm, npmArgs = [], { platform = process.platform } = {}) {
+  const command = String(npm?.command || '');
+  const argv = [...(Array.isArray(npm?.leadArgs) ? npm.leadArgs : []), ...npmArgs].map(String);
+  if (isBatchLauncher(command, platform)) {
+    return { command: [command, ...argv].map(quoteForCmd).join(' '), args: [], shell: true };
+  }
+  return { command, args: argv, shell: false };
 }
 
 /** How long `oar doctor` gives a provider CLI's `--version`. */

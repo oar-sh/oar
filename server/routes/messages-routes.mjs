@@ -18,6 +18,8 @@ import { createCancelPendingRelayQuestions, createFailQueueMessage } from './mes
 import { createSubagentRunStatus } from './messages-subagent-status.mjs';
 import { createSessionWorkerTelemetry } from './messages-worker-telemetry.mjs';
 import { registerMessagesWorkerReportRoutes } from './messages-worker-report-routes.mjs';
+import { registerGeminiPlanWorkerRoutes } from './gemini-plan-worker-routes.mjs';
+import { registerOpenAICodexWorkerRoutes } from './openai-codex-worker-routes.mjs';
 import { registerMessagesWorkerClaimRoutes, registerMessagesWorkerRequeueRoute } from './messages-worker-claim-routes.mjs';
 import { registerMessagesWorkerOutputRoutes } from './messages-worker-output-routes.mjs';
 import { registerMessagesIntakeRoutes } from './messages-intake-routes.mjs';
@@ -1481,6 +1483,10 @@ export function registerMessagesRoutes(app, deps) {
   });
 
   registerTurnStartedRoute(app, { auth, db, stmts, touchCli: deps.touchCli, staleAttemptLog });
+  // The gemini-plan worker's own reports (native session, context, models, title, sign-out).
+  registerGeminiPlanWorkerRoutes(app, { auth, stmts, io: deps.io, touchCli: deps.touchCli, geminiPlanSettingsService: deps.geminiPlanSettingsService || null });
+  // The Codex worker's own reports (thread id, context).
+  registerOpenAICodexWorkerRoutes(app, { auth, stmts, touchCli: deps.touchCli });
 
   registerMessagesWorkerClaimRoutes(app, deps, {
     getCursorProviderSettings,
@@ -1686,7 +1692,7 @@ export function registerMessagesRoutes(app, deps) {
   // The providers whose workers name a shell task's output (a file, a spool
   // or a snapshot). A task of theirs without one comes from a worker that
   // started before the console existed.
-  const TASK_OUTPUT_PROVIDERS = new Set(['claude', 'github', 'copilot', 'grok', 'deepseek', 'claude-api']);
+  const TASK_OUTPUT_PROVIDERS = new Set(['claude', 'github', 'copilot', 'grok', 'deepseek', 'claude-api', 'openai-api', 'gemini', 'openai-codex', 'codex-plan']);
   const SUBAGENT_OUTPUT_MESSAGE = TASK_OUTPUT_NONE_MESSAGES.subagent;
 
   // Why a task has no output to show, for the console's `none` answer. The

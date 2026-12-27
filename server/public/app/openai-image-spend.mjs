@@ -150,7 +150,7 @@ function clockOf(iso) {
 }
 
 /**
- * Settings → Providers → OpenAI's spend line:
+ * Settings → Providers → OpenAI API's spend line:
  * "Today USD 1.20 of 5.00 · this month USD 7.80", with what is in flight and
  * the day's override when there are any.
  */
@@ -187,7 +187,7 @@ export function imageSpendBanner(state) {
   if (state.reached && !state.allowedToday) {
     return {
       kind: 'reached',
-      text: 'Daily image cap reached: image turns are refused until tomorrow (relay time) or until you allow more today in Settings → Providers → OpenAI',
+      text: 'Daily image cap reached: image turns are refused until tomorrow (relay time) or until you allow more today in Settings → Providers → OpenAI API',
     };
   }
   if (state.warning || state.reached) {
@@ -414,7 +414,7 @@ export function imageUsageBadgesHtml(state) {
 export function imageUsageCardMessage(state) {
   if (!state) return '';
   if (!state.capUsd) return 'No daily cap is set for OpenAI images on this relay.';
-  if (state.reached && state.allowedToday) return 'Today\'s image spend has reached the daily cap; image turns run anyway, allowed for today in Settings → Providers → OpenAI.';
+  if (state.reached && state.allowedToday) return 'Today\'s image spend has reached the daily cap; image turns run anyway, allowed for today in Settings → Providers → OpenAI API.';
   const banner = imageSpendBanner(state);
   return banner ? `${banner.text}.` : '';
 }

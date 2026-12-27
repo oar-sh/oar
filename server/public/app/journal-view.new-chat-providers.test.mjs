@@ -102,13 +102,13 @@ test('Copilot off and only Claude on: Claude alone, preselected, the row hidden;
 test('Copilot on beside Claude: both listed, the last used preselected', async () => {
   settings.copilot = { engine: 'sdk', engines: ['sdk'], enabled: true, cliFound: true };
   await journal.newConversation();
-  assert.deepEqual(optionValues('new-conversation-provider-select'), ['github', 'claude']);
+  assert.deepEqual(optionValues('new-conversation-provider-select'), ['claude', 'github'], 'A to Z: Claude SDK, Copilot');
   assert.equal(el('new-conversation-provider-select').value, 'claude');
   assert.equal(el('new-conversation-provider-row').hidden, false);
   journal.closeNewConversationModelModal();
   localStorage.removeItem('oar_new_chat_provider');
   await journal.newConversation();
-  assert.equal(el('new-conversation-provider-select').value, 'github', 'none remembered: the first listed');
+  assert.equal(el('new-conversation-provider-select').value, 'claude', 'none remembered: the first listed');
   journal.closeNewConversationModelModal();
 });
 

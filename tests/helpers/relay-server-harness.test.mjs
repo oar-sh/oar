@@ -1,11 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { listenOnFetchablePort } from "./fetchable-port.mjs";
-import { buildRelayServerEnv, callerLabel, createRedactingLineWriter, redactRelayLog, repoRoot, waitForServerReady } from "../relay-server-harness.mjs";
+import { buildRelayServerEnv, callerLabel, createRedactingLineWriter, redactRelayLog, repoRoot, playwrightChildEnv, waitForServerReady } from "../relay-server-harness.mjs";
+import { createSessionWorkerLaunchEnv } from "../../server/services/session-worker-launch-env.mjs";
+import { mintAgentTokenWithKey, mintStepTokenWithKey } from "../../shared/relay-credentials.mjs";
+import { sharedTestSdkDir } from "../../server/services/agent-sdk-paths.mjs";
 
 // The e2e relay log is kept on a failure: no credential may reach it, however
 // the relay's output is cut into chunks. Every value is made at run time and
@@ -195,7 +201,7 @@ test("a test relay's SDK store is the checkout's test SDK folder, unless a spec 
   const host = { PATH: "/usr/bin", OAR_SDK_DIR: "/home/dev/.oar/sdks" };
   assert.equal(buildRelayServerEnv({ ...paths, baseEnv: host, testSdkDir: "/home/dev/src/oar/.oar-test-sdks" }).OAR_SDK_DIR, "/home/dev/src/oar/.oar-test-sdks", "never the host's store");
   withTestSdkDirEnv(undefined, () => {
-    assert.equal(buildRelayServerEnv({ ...paths, baseEnv: {} }).OAR_SDK_DIR, path.join(repoRoot, ".oar-test-sdks"), "by default this checkout's");
+    assert.equal(buildRelayServerEnv({ ...paths, baseEnv: {} }).OAR_SDK_DIR, sharedTestSdkDir({ env: process.env }), "by default the machine-wide test folder");
   });
   for (const named of [repoRoot, path.join(repoRoot, "no-such-dir", "sdks")]) {
     withTestSdkDirEnv(named, () => {
@@ -215,4 +221,70 @@ test("without a test file on the stack, the script this process runs names it, i
   const { later } = await import("data:text/javascript,export const later = (fn, arg) => new Promise((resolve) => setImmediate(() => resolve(fn(arg))));");
   assert.equal(await later(callerLabel, { script: path.join(repoRoot, "tests", "sample.spec.mjs") }), path.join("tests", "sample.spec.mjs"));
   assert.equal(await later(callerLabel, { script: path.join(repoRoot, "tests", "run-e2e.mjs") }), "");
+});
+
+// The keys a relay puts into its sessions' environments, read from the relay's
+// own builders (not from the harness's list): the base it fills in at start,
+// built in a child with an empty environment, and each provider's session
+// environment over it, with a tools policy and the notify switch on.
+function relaySessionEnvKeys() {
+  const script = `import { buildSessionWorkerLaunchEnv } from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "server", "services", "session-worker-launch-env.mjs")).href)};
+process.stdout.write(JSON.stringify(Object.keys(buildSessionWorkerLaunchEnv({ repoRoot: "/home/dev/oar", serverDir: "/home/dev/oar/server", configPath: "/home/dev/oar/config.json" })).filter((key) => !(key in process.env))));`;
+  const base = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { PATH: process.env.PATH || "" }, encoding: "utf8" }));
+  // The bridge providers (OpenAI API, Gemini) start only with a key saved and
+  // their switch on.
+  const setting = (name) => (name.endsWith("_api_key") ? "k".repeat(40) : name.endsWith("_enabled") ? "true" : null);
+  const key = crypto.randomBytes(32);
+  const apiKey = "k".repeat(40);
+  const keys = new Set(base);
+  for (const provider of ["claude", "claude-api", "claude-cloud", "cursor", "grok", "deepseek", "openai", "openai-api", "gemini"]) {
+    const row = { conversation_id: "conv-1", provider_type: provider, provider_model: "model-x" };
+    const launch = createSessionWorkerLaunchEnv({
+      stmts: { getRuntimeSessionBySdkSessionId: { get: () => row }, getRuntimeSessionByConversation: { get: () => row }, getConvAnyStatus: { get: () => undefined } },
+      config: {},
+      sessionWorkerLaunchEnv: { COPILOT_SDK_PATH: "/opt/example/copilot-sdk" },
+      dataDir: "/home/dev/.oar-test-data",
+      deepseekClaudeConfigDir: "/home/dev/.oar-test-data/deepseek-claude",
+      getCursorProviderSettings: () => ({ apiKey }),
+      getDeepSeekProviderSettings: () => ({ apiKey, baseUrl: "https://api.example.com" }),
+      getClaudeApiProviderSettings: () => ({ apiKey }),
+      readGrokApiKey: () => apiKey,
+      getOpenAIProviderSettings: () => ({ apiKey, baseUrl: "https://api.example.com" }),
+      agentTokenForConversation: (id) => mintAgentTokenWithKey(key, { kind: "s", subject: id }),
+      readToolsPolicy: () => "step_result",
+      mintStepToken: (id) => mintStepTokenWithKey(key, id),
+      readAppSettingValue: setting,
+      hasTelegramBot: () => true,
+    });
+    for (const name of Object.keys(launch.buildSessionWorkerLaunchEnvWithAgentToken("conv-1"))) keys.add(name);
+  }
+  return [...keys];
+}
+
+test("a suite started inside a relay session: the test relay sees none of that session's variables", () => {
+  const keys = relaySessionEnvKeys();
+  for (const name of ["OAR_AGENT_TOKEN", "OAR_STEP_TOKEN", "OAR_TOOLS_POLICY", "OAR_SESSION_TOOLS", "COPILOT_WEB_RELAY_SERVER_DIR", "COPILOT_WEB_RELAY_TOOLS", "COPILOT_WEB_RELAY_WORKER_KIND"]) {
+    assert.ok(keys.includes(name), `${name} is among what a relay gives its sessions`);
+  }
+  const fake = "fake-relay-session-value";
+  const host = { PATH: "/usr/bin", ...Object.fromEntries(keys.map((name) => [name, fake])) };
+  const paths = { stateRoot: "/home/dev/state", dataDir: "/home/dev/state/data", sdkStubDir: "/home/dev/state/sdk", cliBinDir: "/home/dev/state/bin" };
+  const env = buildRelayServerEnv({ ...paths, baseEnv: host, testSdkDir: null });
+  assert.deepEqual(keys.filter((name) => env[name] === fake), [], "inherited: removed, or pinned to the test relay's own");
+  assert.equal(env.PATH, "/usr/bin", "the rest of the host's environment stays");
+});
+
+test("the Playwright child run-e2e starts sees none of the relay session's variables", () => {
+  const keys = relaySessionEnvKeys();
+  const fake = "fake-relay-session-value";
+  const host = { PATH: "/usr/bin", ...Object.fromEntries(keys.map((name) => [name, fake])) };
+  const child = playwrightChildEnv({ PLAYWRIGHT_BASE_URL: "http://127.0.0.1:9" }, host);
+  assert.deepEqual(keys.filter((name) => name in child), [], "removed, not blanked");
+  assert.equal(child.PATH, "/usr/bin");
+  assert.equal(child.PLAYWRIGHT_BASE_URL, "http://127.0.0.1:9");
+  // run-e2e.mjs builds that child's environment with this function, and with
+  // no environment of its own.
+  const runner = fs.readFileSync(path.join(repoRoot, "tests", "run-e2e.mjs"), "utf8");
+  assert.match(runner, /\benv: playwrightChildEnv\(/, "run-e2e.mjs gives the Playwright child playwrightChildEnv()");
+  assert.doesNotMatch(runner, /\.\.\.process\.env\b/, "run-e2e.mjs spreads no raw process.env");
 });

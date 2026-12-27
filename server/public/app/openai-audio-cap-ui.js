@@ -1,4 +1,4 @@
-// The daily audio cap in Settings → Providers → OpenAI: what the pipelines'
+// The daily audio cap in Settings → Providers → OpenAI API: what the pipelines'
 // audio steps (OpenAI speech) may cost this relay per day, and the owner's
 // "allow past the cap for today". The relay keeps it as it keeps the image
 // cap (POST /api/settings/openai: audioDailyCapUsd, allowAudioToday).

@@ -286,10 +286,37 @@ test('only the active provider card is visible', () => {
   assert.match(panelHtml(html, 'cursor'), /aria-labelledby="plan-usage-tab-cursor"/);
 });
 
-test('an unknown active provider still opens the first card', () => {
+test('an unknown active provider still opens the first tab\'s card', () => {
   const html = renderPlanUsageHtml(THREE_PROVIDERS(), { now: NOW, activeProvider: 'openai' });
-  assert.doesNotMatch(panelHtml(html, 'github'), /\shidden/);
-  assert.match(panelHtml(html, 'claude'), /\shidden/);
+  // Claude, Copilot, Cursor: Claude's tab comes first.
+  assert.doesNotMatch(panelHtml(html, 'claude'), /\shidden/);
+  assert.match(panelHtml(html, 'github'), /\shidden/);
+});
+
+test('the tabs and their cards go A to Z by the tab caption, whatever order the relay sends', async () => {
+  const { sortTabsByLabel } = await import('./tab-strip-fade.mjs');
+  const report = multiReport(
+    { provider: 'github', label: 'GitHub Copilot' },
+    { provider: 'openai-api', label: 'OpenAI API' },
+    { provider: 'claude', label: 'Claude' },
+    { provider: 'grok', label: 'xAI Grok' },
+    { provider: 'claude-api', label: 'Claude API' },
+    { provider: 'openai', label: 'OpenAI images' },
+    { provider: 'deepseek', label: 'DeepSeek' },
+    { provider: 'gemini-plan', label: 'Gemini (Google AI plan)' },
+    { provider: 'cursor', label: 'Cursor' },
+    { provider: 'gemini', label: 'Gemini' },
+    { provider: 'claude-cloud', label: 'Claude Cloud' },
+  );
+  const html = renderPlanUsageHtml(report, { now: NOW });
+  const tabs = [...html.matchAll(/data-usage-tab="([^"]+)"[^>]*>([^<]*)</g)].map((match) => [match[1], match[2]]);
+  const captions = tabs.map(([, caption]) => caption);
+  assert.deepEqual(captions, sortTabsByLabel(captions, (caption) => caption));
+  assert.deepEqual(captions, ['Claude', 'Claude API', 'Claude Cloud', 'Copilot', 'Cursor', 'DeepSeek', 'Gemini', 'Gemini plan', 'Grok', 'OpenAI API', 'OpenAI images']);
+  // The cards follow, and with no chat provider the first tab is the one shown.
+  const panels = [...html.matchAll(/data-usage-panel="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(panels, tabs.map(([id]) => id));
+  assert.doesNotMatch(panelHtml(html, 'claude'), /\shidden/);
 });
 
 test('the Claude account renders as email · plan under the card title', () => {
@@ -337,6 +364,9 @@ test('the account line is HTML-escaped', () => {
 test('the subtitle counts reporting providers and the nearest reset', () => {
   assert.match(planUsageSubtitle(report()), /1 provider reporting · next reset/);
   assert.equal(planUsageSubtitle({ providers: [] }), 'No usage data available');
+  // A Gemini plan quota (no meters, limitsReported) is a reported limit.
+  assert.equal(planUsageSubtitle({ providers: [{ provider: 'gemini-plan', meters: [], limitsReported: true }] }), '1 provider reporting');
+  assert.equal(planUsageSubtitle({ providers: [{ provider: 'gemini-plan', meters: [] }] }), 'No plan limits reported yet');
   assert.equal(
     planUsageSubtitle({ providers: [{ provider: 'claude', meters: [] }] }),
     'No plan limits reported yet',
@@ -715,6 +745,25 @@ test('the Claude API card renders from the server\'s builder: its tab, the cap b
   assert.match(html, /platform\.claude\.com\/settings\/billing/);
 });
 
+test('the neutral card button beats the amber toast button in the stylesheet, without !important', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
+  // Both rules have to be read together: the amber one is .relay-toast-action
+  // (one class). The neutral one must be more specific, or come after it.
+  const amber = html.search(/^\s*\.relay-toast-action\s*\{/m);
+  const amberHover = html.search(/^\s*\.relay-toast-action:hover\s*\{/m);
+  assert.ok(amber > 0 && amberHover > 0);
+  for (const [selector, after] of [['.plan-usage-action-neutral', amber], ['.plan-usage-action-neutral:hover', amberHover]]) {
+    const rule = new RegExp(`^\\s*((?:\\.[\\w-]+)*)${selector.replace(/[.:]/g, (c) => `\\${c}`)}\\s*\\{([^}]*)\\}`, 'm').exec(html);
+    assert.ok(rule, `${selector} has a rule`);
+    const scoped = /\.relay-toast-action\b/.test(rule[1]);
+    assert.ok(scoped || rule.index > after, `${selector} must outweigh the amber rule`);
+    assert.doesNotMatch(rule[2], /!important/);
+  }
+  // Amber stays the plain toast button's look (failed or stale quota).
+  assert.match(html.slice(amber, amber + 400), /color: var\(--warn\)/);
+});
+
 test('the DeepSeek budget help text names the steps the bar is drawn with', async () => {
   const { readFile } = await import('node:fs/promises');
   const html = await readFile(new URL('../index.html', import.meta.url), 'utf8');
@@ -749,6 +798,12 @@ test('the OpenAI images card draws its meter, figures and badges from the spend 
   assert.match(reached, /Cap reached/);
   assert.match(reached, /Daily image cap reached/);
   assert.equal(normalizeUsageProvider('openai-image'), 'openai');
+});
+
+test('an OpenAI API (Codex engine) chat opens Check Usage on the openai-api card', () => {
+  assert.equal(normalizeUsageProvider('openai-codex'), 'openai-api');
+  const providers = [{ provider: 'github' }, { provider: 'claude' }, { provider: 'openai-api' }];
+  assert.equal(resolveActiveUsageProvider(providers, 'openai-codex'), 'openai-api');
 });
 
 test('the tokens unit: 999, 12.3k, 4.6M, 1.2B on the column, the tooltip, the bar total and the table', () => {
@@ -858,4 +913,48 @@ test('a column in the first or last fifth opens its tooltip towards the middle, 
   assert.deepEqual([ninety[17], ninety[18], ninety[71], ninety[72]], ['start', 'middle', 'middle', 'end']);
   // A single column is a start.
   assert.deepEqual(edgesOf(1), ['start']);
+});
+
+test('a card action renders as a button with its tooltip; a bad id or a busy one is handled', () => {
+  const card = {
+    provider: 'gemini-plan',
+    label: 'Gemini (Google AI plan)',
+    status: 'ok',
+    source: 'worker',
+    meters: [],
+    notes: [{ id: 'gemini-plan-quota-not-reported', text: 'Quota left is not reported over ACP; Plus has a weekly limit.' }],
+    actions: [
+      { id: 'gemini-plan-quota-check', label: 'Check quota now', title: 'That call sends Google telemetry.' },
+      { id: 'bad id"><script>', label: 'Nope' },
+    ],
+  };
+  const html = renderPlanUsageHtml({ providers: [card] }, { now: NOW, activeProvider: 'gemini-plan' });
+  // No tone: the neutral look; amber only for tone 'warn'.
+  assert.match(html, /<button type="button" class="relay-toast-action plan-usage-action plan-usage-action-neutral" data-usage-action="gemini-plan-quota-check" data-provider="gemini-plan" title="That call sends Google telemetry\.">Check quota now<\/button>/);
+  assert.doesNotMatch(html, /Nope|<script>/);
+  assert.match(html, /data-usage-tab="gemini-plan"[^>]*>Gemini plan</);
+  assert.match(html, /not reported over ACP/);
+  const busy = renderPlanUsageHtml({ providers: [{ ...card, actions: [{ ...card.actions[0], label: 'Checking quota…', busy: true }] }] }, { now: NOW });
+  assert.match(busy, /data-usage-action="gemini-plan-quota-check"[^>]* disabled aria-busy="true">Checking quota…/);
+  const warn = renderPlanUsageHtml({ providers: [{ ...card, actions: [{ ...card.actions[0], tone: 'warn' }] }] }, { now: NOW });
+  assert.match(warn, /class="relay-toast-action plan-usage-action" data-usage-action="gemini-plan-quota-check"/);
+  const neutral = renderPlanUsageHtml({ providers: [{ ...card, actions: [{ ...card.actions[0], tone: 'neutral' }] }] }, { now: NOW });
+  assert.match(neutral, /plan-usage-action plan-usage-action-neutral"/);
+  // A card without actions has no button.
+  assert.doesNotMatch(renderPlanUsageHtml({ providers: [{ ...card, actions: undefined }] }, { now: NOW }), /plan-usage-action/);
+});
+
+test('bootstrap mergeUsageReports: a card the answer read live gets a read time; one only served unread keeps none', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { normalizeUsageProvider } = await import('./plan-usage-view.mjs');
+  const source = readFileSync(new URL('./bootstrap.js', import.meta.url), 'utf8');
+  const body = source.match(/\nfunction mergeUsageReports\(kept, answer\) \{\n[\s\S]*?\n\}\n/)?.[0];
+  assert.ok(body, 'bootstrap.js defines mergeUsageReports');
+  const mergeUsageReports = new Function('normalizeUsageProvider', body + '\nreturn mergeUsageReports;')(normalizeUsageProvider);
+  const kept = { providers: [], fetchedAt: {} };
+  const merged = mergeUsageReports(kept, { live: ['codex-plan'], providers: [{ provider: 'codex-plan' }, { provider: 'grok' }], fetchedAt: {} });
+  assert.ok(Number.isFinite(Date.parse(merged.fetchedAt['codex-plan'])), 'a live card without a stamp is stamped now');
+  assert.equal(merged.fetchedAt.grok, null, 'an unread card gets no read time');
+  const served = mergeUsageReports(kept, { live: ['codex-plan'], providers: [{ provider: 'codex-plan' }], fetchedAt: { 'codex-plan': '2026-06-01T12:00:00.000Z' } });
+  assert.equal(served.fetchedAt['codex-plan'], '2026-06-01T12:00:00.000Z', 'the relay\'s own stamp wins');
 });

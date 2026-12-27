@@ -78,7 +78,7 @@ export function lockProblems(id, pkg, lock) {
   for (const [key, entry] of Object.entries(packages)) {
     if (!key) continue;
     const name = packageName(key);
-    if (entry.hasInstallScript) withScripts.push(name);
+    if (entry.hasInstallScript) withScripts.push(`${name}@${entry.version}`);
     if (name === 'zod' && versionBelow(entry.version, MIN_ZOD)) problems.push(`${key} is zod ${entry.version}, below ${MIN_ZOD.join('.')}`);
     // npm writes `libc` only where the package declares it; a musl build
     // without it would install beside the glibc one.
@@ -93,9 +93,15 @@ export function lockProblems(id, pkg, lock) {
     }
   }
   // The installs run with --ignore-scripts, which would hide a package that
-  // needs its script. koffi has one, and does without it: its binary comes
-  // from its prebuilt optional package, which the store requires.
-  const allowed = id === 'koffi' ? ['koffi'] : [];
+  // needs its script. Each exception names one package at its exact version,
+  // so a bump fails here until the new version is checked again.
+  // koffi does without its script: its binary comes from its prebuilt
+  // optional package, which the store requires.
+  const allowed = {
+    koffi: ['koffi@3.3.4'],
+    // protobufjs (under @google/genai): the postinstall only checks its optional CLI's version; never run.
+    gemini: ['protobufjs@7.6.6'],
+  }[id] || [];
   if (JSON.stringify(withScripts.sort()) !== JSON.stringify(allowed)) {
     problems.push(`packages with an install script: ${withScripts.join(', ') || 'none'} (expected ${allowed.join(', ') || 'none'})`);
   }

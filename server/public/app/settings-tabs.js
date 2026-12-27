@@ -1,4 +1,4 @@
-import { keepSelectedTabInView, revealSelectedTabs, watchTabStripFades } from './tab-strip-fade.mjs';
+import { keepSelectedTabInView, revealSelectedTabs, sortTabsByLabel, watchTabStripFades } from './tab-strip-fade.mjs';
 import { getProviderReadiness } from './provider-readiness.mjs';
 
 const SETTINGS_TAB_STORAGE_KEY = 'copilot_settings_tab';
@@ -9,9 +9,10 @@ const SETTINGS_PROVIDER_TAB_STORAGE_KEY = 'copilot_settings_provider_tab';
 // A remembered tab or a deep link to General still lands there after its
 // Appearance block got a tab of its own.
 export const SETTINGS_TABS = ['general', 'appearance', 'providers', 'tools', 'relays', 'security', 'browser-link', 'previews', 'shares', 'notifications', 'bots'];
-// The provider sub-tabs in strip order. A first-time visitor lands on the
-// first provider that is on (firstEnabledProviderTab), Copilot's while none is.
-const SETTINGS_PROVIDER_TABS = ['copilot', 'openai', 'claude', 'claude-api', 'claude-cloud', 'grok', 'cursor', 'deepseek'];
+// The provider sub-tabs. The strip shows them A to Z by label
+// (sortProviderTabStrip), hidden ones in their place. A first-time visitor
+// lands on Copilot's while it is on, else on the first provider that is on.
+const SETTINGS_PROVIDER_TABS = ['copilot', 'openai', 'codex', 'claude', 'claude-api', 'claude-cloud', 'grok', 'cursor', 'deepseek', 'gemini'];
 
 let settingsTabsBound = false;
 
@@ -41,11 +42,34 @@ function storedSettingsTab() {
   return normalizeTab(readLocalStorage(SETTINGS_TAB_STORAGE_KEY), SETTINGS_TABS) || SETTINGS_TABS[0];
 }
 
-/** The first provider tab whose provider is on (Copilot by its switch); Copilot's with none. */
-export function firstEnabledProviderTab(readiness = getProviderReadiness()) {
-  const on = new Set((readiness?.ready || []).map((id) => (id === 'github' ? 'copilot' : id)));
+/** The provider strip and its buttons A to Z by label; none without the dialog. */
+function sortedProviderTabs(root) {
+  const strip = root?.querySelector?.('#settings-modal .settings-subtab-strip');
+  const buttons = strip ? Array.from(strip.querySelectorAll('[data-settings-provider-tab]')) : [];
+  return { strip, buttons: sortTabsByLabel(buttons, (button) => button.textContent) };
+}
+
+/** Puts the provider strip in label order; returns the tab ids as shown. */
+export function sortProviderTabStrip(root = globalThis.document) {
+  const { strip, buttons } = sortedProviderTabs(root);
+  if (strip) strip.append(...buttons);
+  return buttons.map((button) => button.dataset.settingsProviderTab);
+}
+
+/**
+ * Copilot's tab while it is on (by its switch), else the first tab in strip
+ * order whose provider is on; Copilot's with none. `order`: the tab ids as
+ * shown, the strip's by default.
+ */
+export function firstEnabledProviderTab(readiness = getProviderReadiness(), order = null) {
+  // Native OpenAI's and Codex's sections are in the OpenAI tab.
+  // Gemini's providers (the plan and the API key) share the Gemini tab.
+  const tabOf = { github: 'copilot', 'openai-api': 'openai', 'openai-codex': 'openai', 'codex-plan': 'codex', 'gemini-plan': 'gemini' };
+  const on = new Set((readiness?.ready || []).map((id) => tabOf[id] || id));
   if (readiness && readiness.copilot !== 'off') on.add('copilot');
-  return SETTINGS_PROVIDER_TABS.find((tab) => on.has(tab)) || SETTINGS_PROVIDER_TABS[0];
+  if (on.has('copilot')) return 'copilot';
+  const tabs = order || sortedProviderTabs(globalThis.document).buttons.map((button) => button.dataset.settingsProviderTab);
+  return tabs.find((tab) => on.has(tab)) || 'copilot';
 }
 
 function storedProviderTab() {
@@ -77,7 +101,7 @@ function applyTabState(buttonAttribute, panelAttribute, active) {
 
 function focusTabByOffset(strip, current, offset) {
   const buttons = Array.from(strip.querySelectorAll('[data-settings-tab], [data-settings-provider-tab]'))
-    .filter((button) => !button.disabled);
+    .filter((button) => !button.disabled && !button.hidden);
   if (!buttons.length) return;
   const index = buttons.indexOf(current);
   const next = offset === 'home'
@@ -123,6 +147,7 @@ export function ensureSettingsTabsBound() {
   const modal = document.getElementById('settings-modal');
   if (!modal) return;
   settingsTabsBound = true;
+  sortProviderTabStrip();
   watchTabStripFades();
   modal.addEventListener('click', handleTabClick);
   modal.addEventListener('keydown', handleTabKeydown);

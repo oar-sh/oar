@@ -497,15 +497,32 @@ test('a checkout takes an SDK from its node_modules only while the package is th
   }
 });
 
+test('the machine-wide test SDK folder sits in the user\'s cache folder per platform', async () => {
+  const { sharedTestSdkDir } = await import('./agent-sdk-paths.mjs');
+  assert.equal(sharedTestSdkDir({ env: {}, platform: 'linux', homeDir: '/home/dev' }), '/home/dev/.cache/oar/test-sdks');
+  assert.equal(sharedTestSdkDir({ env: { XDG_CACHE_HOME: '/var/cache/dev' }, platform: 'linux', homeDir: '/home/dev' }), '/var/cache/dev/oar/test-sdks');
+  assert.equal(sharedTestSdkDir({ env: { XDG_CACHE_HOME: 'rel/cache' }, platform: 'linux', homeDir: '/home/dev' }), '/home/dev/.cache/oar/test-sdks', 'a relative XDG_CACHE_HOME is ignored');
+  assert.equal(sharedTestSdkDir({ env: { HOME: '/home/dev' }, platform: 'linux' }), '/home/dev/.cache/oar/test-sdks', 'HOME from the environment');
+  assert.equal(sharedTestSdkDir({ env: { XDG_CACHE_HOME: '/var/cache/dev' }, platform: 'darwin', homeDir: '/Users/dev' }), '/Users/dev/Library/Caches/oar/test-sdks');
+  assert.equal(sharedTestSdkDir({ env: { LOCALAPPDATA: 'C:\\Users\\dev\\AppData\\Local' }, platform: 'win32' }), 'C:\\Users\\dev\\AppData\\Local\\oar\\test-sdks');
+  assert.equal(sharedTestSdkDir({ env: { USERPROFILE: 'C:\\Users\\dev' }, platform: 'win32' }), 'C:\\Users\\dev\\AppData\\Local\\oar\\test-sdks', 'no LOCALAPPDATA');
+});
+
 test('a checkout\'s test SDK folder, and the version of a hand copy', async () => {
-  const { checkoutSdkVersion, resolveTestSdkDir } = await import('./agent-sdk-paths.mjs');
+  const { checkoutSdkVersion, resolveTestSdkDir, sharedTestSdkDir } = await import('./agent-sdk-paths.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-checkout-'));
   try {
     assert.equal(resolveTestSdkDir({ env: {}, packageRoot: root }), null, 'not a checkout');
     assert.equal(resolveTestSdkDir({ env: { OAR_TEST_SDK_DIR: root }, packageRoot: root }), null, 'not even when named');
     fs.mkdirSync(path.join(root, '.git'));
-    assert.equal(resolveTestSdkDir({ env: {}, packageRoot: root }), path.join(path.resolve(root), '.oar-test-sdks'));
-    assert.equal(resolveTestSdkDir({ env: { OAR_TEST_SDK_DIR: '  ' }, packageRoot: root }), path.join(path.resolve(root), '.oar-test-sdks'), 'blank: the default');
+    const cache = path.join(root, 'cache');
+    const home = { HOME: cache, USERPROFILE: cache, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache };
+    const shared = sharedTestSdkDir({ env: home });
+    assert.ok(shared.startsWith(cache) && shared.endsWith(path.join('oar', 'test-sdks')), shared);
+    assert.equal(resolveTestSdkDir({ env: home, packageRoot: root }), shared, 'the machine-wide folder, not the checkout');
+    assert.equal(resolveTestSdkDir({ env: { ...home, OAR_TEST_SDK_DIR: '  ' }, packageRoot: root }), shared, 'blank: the default');
+    assert.equal(resolveTestSdkDir({ env: { ...home, OAR_STATE_ROOT: cache }, packageRoot: root }), path.join(path.resolve(root), '.oar-test-sdks'), 'never inside the relay\'s state root');
+    assert.equal(resolveTestSdkDir({ env: { ...home, OAR_TEST_SDK_DIR: path.join(root, 'ci') }, packageRoot: root }), path.join(root, 'ci'), 'OAR_TEST_SDK_DIR wins');
     assert.equal(resolveTestSdkDir({ env: { OAR_TEST_SDK_DIR: 'rel/sdks' }, packageRoot: root }), path.resolve('rel/sdks'), 'made absolute');
     assert.equal(resolveTestSdkDir({ env: { OAR_TEST_SDK_DIR: path.join(root, 'ci') }, packageRoot: root }), path.join(root, 'ci'));
 

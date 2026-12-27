@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   START_ON_SUBSCRIPTION_ACTION,
   newChatClaudeApiRefusalActions,
+  newChatOpenAIApiRefusalActions,
   relayErrorCodeFromText,
   relayErrorCtaActions,
   relayErrorCtaActionsForCode,
@@ -74,7 +75,9 @@ test('the bubble renders the CTA for owners only, escaped, and routes the click'
   // chat bubble — and lands on the panel that shows the streamed log.
   assert.match(source, /openSettingsModal\('providers', 'grok'\);\s*\n\s*\/\/[^\n]*\n\s*void confirmCliInstall\('grok', 'install'\)/);
   assert.match(source, /void startGrokSignIn\(\)/);
-  assert.match(source, /openSettingsModal\('providers', 'claude'\)/);
+  // The settings CTAs open their tab from one map.
+  assert.match(source, /'open-claude-settings': 'claude'/);
+  assert.match(source, /if \(settingsTab\) openSettingsModal\('providers', settingsTab\);/);
 });
 
 test('a DeepSeek key or balance failure links to its settings and to the top-up page', () => {
@@ -87,6 +90,52 @@ test('a DeepSeek key or balance failure links to its settings and to the top-up 
     relayErrorCtaActionsForCode('deepseek-api-key').map((item) => item.action),
     ['open-deepseek-settings'],
   );
+});
+
+test('a native OpenAI failure points to its section in the OpenAI tab, its billing or its limits', async () => {
+  const note = 'OpenAI API did not accept the API key. Check it in Settings → Providers → OpenAI API, then send the message again. Error code: relay.openai-api-key.';
+  assert.deepEqual(relayErrorCtaActions(note).map((item) => [item.action, item.label]), [['open-openai-api-settings', 'OpenAI API settings']]);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-quota').map((item) => item.action), ['open-openai-api-billing', 'open-openai-api-settings']);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-billing').map((item) => item.action), ['open-openai-api-billing', 'open-openai-api-settings']);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-rate-limit').map((item) => item.action), ['open-openai-api-limits']);
+  // Every openai-api button names the provider whole, the key's tab ("OpenAI API") too.
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-quota').map((item) => item.label), ['OpenAI API billing', 'OpenAI API settings']);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-rate-limit').map((item) => item.label), ['OpenAI API limits']);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-api-key-not-configured').map((item) => item.label), ['OpenAI API settings']);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-api-disabled').map((item) => item.action), ['open-openai-api-settings']);
+  // Nothing to change in Settings for the relay's own bridge or a busy OpenAI.
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-bridge-refused'), []);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-overloaded'), []);
+  // New Chat's refusals, as the bootstrap's 409 codes come.
+  assert.deepEqual(newChatOpenAIApiRefusalActions('OPENAI_API_NOT_CONFIGURED').map((item) => item.action), ['open-openai-api-settings']);
+  assert.deepEqual(newChatOpenAIApiRefusalActions('OPENAI_API_MODEL_UNAVAILABLE').map((item) => item.action), ['open-openai-api-settings']);
+  assert.deepEqual(newChatOpenAIApiRefusalActions('OPENAI_API_REQUIRES_NEW_CONVERSATION'), []);
+  // Every action has a handler: the tab from the map, the rest in the section's module.
+  const source = fs.readFileSync(fileURLToPath(new URL('./conversation-view.js', import.meta.url)), 'utf8');
+  assert.match(source, /'open-openai-api-settings': 'openai'/);
+  assert.match(source, /'open-openai-settings': 'openai'/);
+  assert.match(source, /runModelBridgeCta\(cta\);/);
+  const journal = fs.readFileSync(fileURLToPath(new URL('./journal-view.js', import.meta.url)), 'utf8');
+  // A bridge kind's refusal, and Codex's (Settings → OpenAI as well).
+  assert.match(journal, /\(isModelBridgeKind\(selectedProvider\) \|\| selectedProvider === 'openai-codex'\) \? newChatOpenAIApiRefusalActions\(error\?\.payload\?\.code\)/);
+});
+
+test('a Gemini API failure points to the API key section of the Gemini tab, or its usage page', () => {
+  const note = 'Gemini did not accept the API key. Check it in Settings → Providers → Gemini → API key, then send the message again. Error code: relay.gemini-api-key.';
+  assert.deepEqual(relayErrorCtaActions(note).map((item) => [item.action, item.label]), [['open-gemini-api-settings', 'Gemini API settings']]);
+  for (const code of ['gemini-quota', 'gemini-billing']) {
+    assert.deepEqual(relayErrorCtaActionsForCode(code).map((item) => item.action), ['open-gemini-api-billing', 'open-gemini-api-settings']);
+  }
+  for (const code of ['gemini-disabled', 'gemini-api-key-not-configured', 'gemini-model-unavailable']) {
+    assert.deepEqual(relayErrorCtaActionsForCode(code).map((item) => item.action), ['open-gemini-api-settings'], code);
+  }
+  assert.deepEqual(relayErrorCtaActionsForCode('gemini-overloaded'), []);
+  assert.deepEqual(newChatOpenAIApiRefusalActions('GEMINI_NOT_CONFIGURED').map((item) => item.action), ['open-gemini-api-settings']);
+  assert.deepEqual(newChatOpenAIApiRefusalActions('GEMINI_MODEL_UNAVAILABLE').map((item) => item.action), ['open-gemini-api-settings']);
+  const source = fs.readFileSync(fileURLToPath(new URL('./conversation-view.js', import.meta.url)), 'utf8');
+  assert.match(source, /'open-gemini-api-settings': 'gemini'/);
+  const ui = fs.readFileSync(fileURLToPath(new URL('./gemini-api-settings-ui.js', import.meta.url)), 'utf8');
+  assert.match(ui, /'open-gemini-api-billing'/);
 });
 
 test('a Claude API row that failed closed offers the tab and the subscription', () => {
@@ -193,4 +242,14 @@ test('an image turn stopped by the daily image cap opens the OpenAI tab at the c
     relayErrorCtaActionsForCode('OPENAI_IMAGE_DAILY_CAP_REACHED'.toLowerCase().replace(/_/g, '-')).map((item) => item.action),
     ['open-openai-image-cap'],
   );
+});
+
+test('an OpenAI API (Codex engine) refusal points to Settings → Providers → OpenAI API: the key, the switch and the install', () => {
+  const settings = [{ action: 'open-openai-settings', label: 'OpenAI API settings' }];
+  for (const code of ['openai-codex.key-missing', 'openai-codex-disabled', 'openai-codex.sdk-missing', 'openai-codex.unsupported', 'openai-codex.hash',
+    'openai-codex.writable', 'openai-codex.not-executable', 'openai-codex.version', 'openai-codex.foreign-config']) {
+    assert.deepEqual(relayErrorCtaActionsForCode(code), settings, code);
+    assert.deepEqual(relayErrorCtaActionsForCode(`relay.${code.toUpperCase()}`), settings, `${code} with the prefix`);
+  }
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-codex.turn-error'), [], 'a turn failure is no settings problem');
 });

@@ -25,15 +25,13 @@ import {
 import {
   CLI_SPAWN_DISABLED_ERROR,
   MAX_CAPTURED_OUTPUT_CHARS,
-  isBatchLauncher,
   killTree as killProcessTree,
-  quoteForCmd,
   runToCompletion,
   stripTerminalEscapes,
   tailOf,
 } from './cli-process-runner.mjs';
 import { restoreSqliteTempEnv } from './database-file.mjs';
-import { resolveNpmInvocation } from './oar-cli-helpers.mjs';
+import { npmSpawnSpec, resolveNpmInvocation } from './oar-cli-helpers.mjs';
 import { windowsSystemToolPath } from '../../shared/windows-system-tools.mjs';
 import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
 import { createRelaySingletonGuard, currentBootId, holderIdentityKnown, lockHolderMayRun, processIdentity } from './relay-singleton-guard.mjs';
@@ -746,16 +744,16 @@ export function createAgentSdkStore({
   function spawnNpm(id, cwd) {
     const stub = normalizeText(env?.COPILOT_WEB_RELAY_AGENT_SDK_INSTALL_COMMAND);
     const npm = npmInvocation();
-    const [command, args] = stub && !spawnsDisabled()
-      ? [stub, [id]]
-      : [npm.command, agentSdkNpmArgs(npmArgs)];
-    // npm.cmd needs a shell on Windows: one quoted command line, no args.
-    const batch = isBatchLauncher(command, platform);
-    return spawnImpl(batch ? [command, ...args].map(quoteForCmd).join(' ') : command, batch ? [] : args, {
+    // On Windows npm is this Node with its npm-cli.js (no shell); a batch file
+    // (npm.cmd by full path, or a stub) runs through cmd.exe as one quoted line.
+    const spec = stub && !spawnsDisabled()
+      ? npmSpawnSpec({ command: stub }, [id], { platform })
+      : npmSpawnSpec(npm, agentSdkNpmArgs(npmArgs), { platform });
+    return spawnImpl(spec.command, spec.args, {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: restoreSqliteTempEnv(agentSdkNpmEnv(npm.env || env), { env }),
-      ...(platform === 'win32' ? { windowsHide: true, ...(batch ? { shell: true } : {}) } : { detached: true }),
+      ...(platform === 'win32' ? { windowsHide: true, ...(spec.shell ? { shell: true } : {}) } : { detached: true }),
     });
   }
 

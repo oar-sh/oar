@@ -17,7 +17,10 @@
  *   do the session's pipeline grants;
  * - projects: a run mirrored into its linked project (pipeline-project-link.mjs);
  * - agents' rights: the sessions' grants per pipeline (pipeline-grants.mjs),
- *   asked on the caller context's card and ended with a deleted pipeline.
+ *   asked on the caller context's card and ended with a deleted pipeline;
+ *   a pipeline's allowed maintainer holds edit and run on it through a
+ *   resolver (pipeline-maintainer.mjs), whose Allow card (`pipeline_maintainer`)
+ *   is answered here, not by the engine.
  *
  * Agent, check and image steps run through the executors (pipeline-executors.mjs),
  * an image step held at its run's image limits (pipeline-image-hold.mjs);
@@ -53,6 +56,7 @@ import { createPipelineFiles, pipelineRunDir } from './pipeline-files.mjs';
 import { createPipelineGrants } from './pipeline-grants.mjs';
 import { AUDIO_HOLD_KIND, createPipelineImageHold } from './pipeline-image-hold.mjs';
 import { createPipelineImageLimits, PIPELINE_AUDIO_LIMITS } from './pipeline-image-limits.mjs';
+import { createPipelineMaintainer, PIPELINE_MAINTAINER_SYSTEM } from './pipeline-maintainer.mjs';
 import { OPENAI_AUDIO_BOOKING_BILLING, OPENAI_AUDIO_DAILY_CAP_REACHED_CODE } from '../../shared/openai-audio-spend.mjs';
 import { createPipelineProjectLink } from './pipeline-project-link.mjs';
 import { createPipelineRootSetting, pipelineRootOf } from './pipeline-root.mjs';
@@ -64,6 +68,7 @@ import { createResourcesHandler } from './pipeline-resources-segment.mjs';
 import { createPipelineRunWaiter } from './pipeline-run-waiter.mjs';
 import { confineCwd } from './pipeline-script-runner.mjs';
 import { createPickHandler } from './pipeline-pick.mjs';
+import { createMaintainerCases } from './pipeline-maintainer-cases.mjs';
 import { createPipelineScripts } from './pipeline-scripts.mjs';
 import { createPipelineService } from './pipeline-service.mjs';
 import { localInputs, registerSegmentHandlers } from './pipeline-segments.mjs';
@@ -167,6 +172,7 @@ export function createPipelineParts({
 } = {}) {
   let built = null;
   let grants = null;
+  let maintainer = null;
   let compactedSql = null;
   let conversationSql = null;
   let stepHomeSql = null;
@@ -191,7 +197,16 @@ export function createPipelineParts({
       requestApproval: typeof requestApproval === 'function' ? (request) => requestApproval(request) : null,
       logger,
     });
+    // The allowed maintainer's session: edit and run on its own pipeline.
+    grants.addResolver((request) => currentMaintainer().resolver(request));
     return grants;
+  }
+
+  function currentMaintainer() {
+    if (maintainer) return maintainer;
+    if (!db) throw new Error('pipelines need the database');
+    maintainer = createPipelineMaintainer({ db, selfRelayId: () => text(selfRelayId()), cards, liveConversationId, logger });
+    return maintainer;
   }
 
   // The owner's own image presets as an image step starts (app_settings, as a send by hand reads them).
@@ -246,6 +261,7 @@ export function createPipelineParts({
       mirrorRoot: () => (rootSetting ? rootSetting.resolve() : mirrorRoot()),
       // The paired relays a file names (offline:, relay conditions, remote calls).
       relayCheck: createRelayNameCheck({ selfName: () => relays?.selfName?.() || '', registry: relays, facts: (relay, key) => remoteCallFacts?.(relay, key) ?? null }),
+      maintainer: currentMaintainer(),
       logger,
       onChange: (change) => {
         // The owner's "Agents may run and control" changes no run and no trigger: the browsers hear it.
@@ -381,6 +397,18 @@ export function createPipelineParts({
     });
     const executors = createPipelineExecutors({ db, engine, selfRelayId: () => self, selfName: () => relays?.selfName?.() || '', calls: pipelineCalls, stmts, emit, wake, liveConversationId, workspaceRoot: () => pipelineRoot(), logger });
     executors.register();
+    // The maintainer's cases on failure and route-loop holds (S16.4).
+    const cases = createMaintainerCases({
+      maintainer: currentMaintainer(),
+      engine,
+      sessions: { spawn: (args) => executors.maintainerSession(args), queue: (args) => executors.maintainerMessage(args) },
+      repin: (runId, rev, actor) => calls.repinCaseRun(runId, rev, actor),
+      liveConversationId,
+      logTail: (args) => scripts.logTail(args),
+      later,
+      logger,
+    });
+    engine.use(cases.hooks);
     registerSegmentHandlers(engine, {
       relayStates,
       secrets,
@@ -481,7 +509,7 @@ export function createPipelineParts({
         return { ok: false, code: error?.code || 'input_file', message: String(error?.message || error) };
       }
     }
-    built = { service, engine, bus, triggers, resources, scripts, files, fileCopy, imageLimits, executors, laterCancels, relaySeen, remoteCalls };
+    built = { service, engine, bus, triggers, resources, scripts, files, fileCopy, imageLimits, executors, cases, laterCancels, relaySeen, remoteCalls };
     return built;
   }
 
@@ -519,6 +547,7 @@ export function createPipelineParts({
     built?.laterCancels?.close();
     built?.scripts.close();
     built?.executors.close();
+    built?.cases?.close();
     built?.engine.close();
     built?.files.close();
   }
@@ -597,6 +626,12 @@ export function createPipelineParts({
       } catch (error) {
         logger?.warn?.(`[pipelines] runs not recovered: ${error?.message || error}`);
       }
+      // The open maintainer cases' give-up clocks (after the engine re-asked their deferred cards).
+      try {
+        current().cases.start();
+      } catch (error) {
+        logger?.warn?.(`[pipelines] maintainer cases not resumed: ${error?.message || error}`);
+      }
       try {
         current().triggers.syncAll();
       } catch (error) {
@@ -610,10 +645,20 @@ export function createPipelineParts({
       }
       return recovered;
     },
-    /** relay-ask-service onSystemAnswer for a `pipeline_hold` or `pipeline_gate` card. */
-    cardAnswered: (ask) => (built ? built.engine.answerCard(ask) : false),
+    /** relay-ask-service onSystemAnswer for a `pipeline_hold`, `pipeline_gate` or `pipeline_stall` card; a `pipeline_maintainer` card is the maintainer's. */
+    cardAnswered: (ask) => {
+      if (ask?.system === PIPELINE_MAINTAINER_SYSTEM) return db ? currentMaintainer().answerCard(ask) : false;
+      return built ? built.engine.answerCard(ask) : false;
+    },
     /** relay-ask-service onSystemClosed: a pipeline card cancelled with its session. */
-    cardClosed: (ask) => (built ? built.engine.cardCancelled(ask) : false),
+    cardClosed: (ask) => {
+      if (ask?.system === PIPELINE_MAINTAINER_SYSTEM) return db ? currentMaintainer().cardClosed(ask) : false;
+      return built ? built.engine.cardCancelled(ask) : false;
+    },
+    /** The pipelines' maintainers: Allow, rights, cases (pipeline-maintainer.mjs). */
+    maintainer: () => currentMaintainer(),
+    /** The maintainer's open and closed cases, close_case (pipeline-maintainer-cases.mjs). */
+    cases: () => current().cases,
     /** Compaction: a step's session continues in `to`. */
     sessionMoved(from, to) {
       try { relayEvents?.noteSessionMoved?.(from, to); } catch {}

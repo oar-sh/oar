@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { bindingKeepsProviderModel, resolveBindingProviderType } from '../shared/provider-routing.mjs';
+
 import Database from 'better-sqlite3';
 
 import { createSessionRepository } from './repositories/session-repository.mjs';
@@ -93,8 +95,11 @@ test('runtime session binding honors an explicit cursor provider type', () => {
     'function ensureRuntimeSessionBinding(',
     '\nfunction bootstrapRuntimeSessionBindings(',
   );
-  assert.match(bindingSource, /normalizedRequestedProviderType === 'cursor'\s*\?\s*'cursor'/);
-  assert.match(bindingSource, /resolvedProviderType === 'cursor'/);
+  // The runtime asks shared/provider-routing.mjs: cursor binds as itself, with its model.
+  assert.match(bindingSource, /resolveBindingProviderType\(normalizedRequestedProviderType,/);
+  assert.match(bindingSource, /bindingKeepsProviderModel\(resolvedProviderType\)/);
+  assert.equal(resolveBindingProviderType('cursor', { openAIEnabled: true }), 'cursor');
+  assert.equal(bindingKeepsProviderModel('cursor'), true);
 });
 
 test('shared route deps export the cursor settings trio', () => {

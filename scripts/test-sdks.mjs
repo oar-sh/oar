@@ -1,15 +1,18 @@
 #!/usr/bin/env node
-// `npm run test:sdks`: fills a checkout's test SDK folder (.oar-test-sdks, or
-// OAR_TEST_SDK_DIR) with the agent SDKs the unit suite loads, from the pins in
-// server/agent-sdks/. The root package names no SDK, so a checkout's tests
-// load them from there (agent-sdk-loader.mjs). It goes through the relay's
-// store code: the same `npm ci --ignore-scripts` from pin-lock.json, the same
-// marker, lock and lease rules, plus --prefer-offline, so a second checkout
-// copies from npm's cache. It never writes to the relay's store and never
-// reads OAR_SDK_DIR.
+// `pnpm run test:sdks`: fills the test SDK folder (one per machine under the
+// user's cache folder, shared by every checkout, or OAR_TEST_SDK_DIR) with the
+// agent SDKs the unit suite loads, from the pins in server/agent-sdks/. The
+// root package names no SDK, so a checkout's tests load them from there
+// (agent-sdk-loader.mjs). It goes through the relay's store code: the same
+// `npm ci --ignore-scripts` from pin-lock.json, the same marker, lock and
+// lease rules, plus --prefer-offline. Checkouts on the same pins share one
+// folder per hash: a second fill waits for the lock and finds it ready; a
+// partial folder a killed fill left is cleared under the lock; the clean-up
+// at the end of every run keeps every folder a running test leases. It never writes to
+// the relay's store and never reads OAR_SDK_DIR.
 //
-//   npm run test:sdks                  fill what is missing
-//   npm run test:sdks -- --reinstall   install every one again
+//   pnpm run test:sdks                  fill what is missing
+//   pnpm run test:sdks --reinstall   install every one again
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -93,6 +96,10 @@ export async function runTestSdks({
       const tail = lastLines(status?.log);
       if (tail.length) stderr.write(`${tail.map((text) => `    ${text}`).join('\n')}\n`);
     }
+    // The clean-up an install does, also when nothing was installed: leases
+    // of ended test processes go, and what no lease holds; skipped while
+    // another checkout's fill holds the lock.
+    await store.reconcile();
   } finally {
     store.dispose();
   }
@@ -101,7 +108,7 @@ export async function runTestSdks({
     stderr.write(`test-sdks: an install failed; run ${TEST_SDKS_COMMAND} again once the cause is fixed.\n`);
     return 1;
   }
-  stdout.write('npm test will load the SDKs from this folder.\n');
+  stdout.write('pnpm test will load the SDKs from this folder.\n');
   return 0;
 }
 

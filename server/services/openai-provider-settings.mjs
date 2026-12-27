@@ -10,6 +10,7 @@
 
 import { isOpenAIModelId, isSafeProviderModelId } from '../../shared/model-id.mjs';
 import { scrubOpenAIKey } from '../../shared/openai-key-scrub.mjs';
+import { MODEL_BRIDGE_PROVIDERS, OPENAI_API_PROVIDER_TYPE } from '../../shared/model-bridge-providers.mjs';
 
 export const OPENAI_API_KEY_SETTING_KEY = 'openai_api_key';
 const OPENAI_ENABLED_SETTING_KEY = 'openai_enabled';
@@ -197,6 +198,8 @@ export function createOpenAIProviderSettings(deps) {
       stmts.deleteAppSetting.run(OPENAI_MODELS_SETTING_KEY);
       stmts.deleteAppSetting.run(OPENAI_LAST_CALL_SETTING_KEY);
       stmts.upsertAppSetting.run(OPENAI_ENABLED_SETTING_KEY, 'false', nowIso);
+      // The key is the OpenAI API chats' too: their switch goes off with it.
+      stmts.upsertAppSetting.run(MODEL_BRIDGE_PROVIDERS[OPENAI_API_PROVIDER_TYPE].settings.codexEnabled, 'false', nowIso);
     } else {
       const normalizedApiKey = String(apiKey || '').trim();
       // A new key, or the same one against another endpoint, is untested again.

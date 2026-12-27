@@ -65,6 +65,7 @@ function createHarness({
   getClaudeApiCapState = undefined,
   checkClaudeApiCap = undefined,
   claudeApiStopLedger = undefined,
+  bridgeDeps = {},
   claudeSettings = CLAUDE_SETTINGS,
   runtimeRows = [],
   sessionWorkerRegistry = null,
@@ -130,6 +131,7 @@ function createHarness({
     ...(getClaudeApiCapState ? { getClaudeApiCapState } : {}),
     ...(checkClaudeApiCap ? { checkClaudeApiCap } : {}),
     ...(claudeApiStopLedger ? { claudeApiStopLedger } : {}),
+    ...bridgeDeps,
     reconcileUnstartedConversationProviders: async (args) => {
       reconcileCalls.push(args);
       return { updatedUnstartedConversations: 2, skippedStartedConversations: 1, skippedActiveQueueConversations: 0, failedConversations: [] };
@@ -421,6 +423,16 @@ test('removing the key or switching off moves no Claude API conversation: an emp
   assert.equal(off.body.enabled, false);
   assert.deepEqual(offHarness.reconcileCalls, []);
   assert.equal('reconciliation' in off.body, false);
+});
+
+test('bootstrap without an OpenAI API key names the key once: "OpenAI API key", never "OpenAI API API key"', async () => {
+  const { app } = createHarness({ bridgeDeps: {
+    getModelBridgeSettings: () => ({ configured: false, enabled: false }),
+    openAICodexProvider: { bridgeChatsEnabled: () => true },
+  } });
+  const response = await bootstrap(app, { providerType: 'openai-api' });
+  assert.equal(response.statusCode, 400);
+  assert.equal(response.body.error, 'OpenAI API key is not configured (Settings → Providers → OpenAI API).');
 });
 
 test('bootstrap refuses Claude API without a key or while it is switched off', async () => {

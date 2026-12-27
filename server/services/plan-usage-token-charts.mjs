@@ -25,6 +25,7 @@
  */
 
 import { CHART_WINDOW_DAYS, buildChart } from './plan-usage-contract.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
 // plan-usage-tokens.mjs imports this module too; both only call each
 // other's functions, never at load time.
 import { formatTokenCount, ownKeyName } from './plan-usage-tokens.mjs';
@@ -34,7 +35,11 @@ const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const TOKEN_FIELDS = Object.freeze(['inputTokens', 'outputTokens', 'cacheWriteTokens', 'cacheReadTokens']);
 
 // The tabs whose turns carry a cost; the others chart tokens.
-const COST_PROVIDERS = new Set(['claude', 'claude-cloud', 'claude-api', 'grok', 'openai']);
+const COST_PROVIDERS = new Set(['claude', 'claude-cloud', 'claude-api', 'grok', 'openai', ...MODEL_BRIDGE_PROVIDER_TYPES, 'openai-codex']);
+/** The providers whose charts carry a cost (the parity test's view). */
+export function costChartProviders() {
+  return new Set(COST_PROVIDERS);
+}
 // A subscription billed flat: the cost is what the turns would cost at API prices.
 const API_PRICE_PROVIDERS = new Set(['claude', 'claude-cloud']);
 const PROVIDER_NAME = Object.freeze({
@@ -45,6 +50,9 @@ const PROVIDER_NAME = Object.freeze({
   cursor: 'Cursor',
   grok: 'Grok',
   openai: 'OpenAI',
+  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, modelBridgeProvider(kind).label])),
+  'openai-codex': 'OpenAI API',
+  'codex-plan': 'Codex',
 });
 const API_PRICE_NOTE = "Claude Code's figure at API prices; the subscription is billed flat, this is not charged.";
 const FIGURE_NOTE = Object.freeze({
@@ -53,6 +61,7 @@ const FIGURE_NOTE = Object.freeze({
   'claude-api': "Claude Code's estimate of the turns on this key.",
   grok: "The cost Grok's agent reports per turn.",
   openai: "OAR's estimate of each image call at OpenAI's prices.",
+  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, `OAR's estimate of each model call at ${modelBridgeProvider(kind).label}'s dated prices.`])),
 });
 const BACKFILL_NOTE = 'On the days copied from before the upgrade, input includes cache writes.';
 

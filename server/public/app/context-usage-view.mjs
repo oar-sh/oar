@@ -11,6 +11,7 @@ import {
   formatAutoCompactWindowLabel,
   parseAutoCompactWindow,
 } from './auto-compact-window-options.mjs';
+import { thinkingControlFor } from './claude-thinking-options.mjs';
 
 // The SDK labels categories with names, not CSS. Anything unmapped falls back
 // to a neutral swatch rather than rendering an invalid color.
@@ -316,7 +317,9 @@ function renderThinkingButtons(axis, choices, activeKey) {
 }
 
 /**
- * Claude-only thinking control, rendered under the auto-compact slider.
+ * Thinking control, rendered under the auto-compact slider for the providers
+ * THINKING_CONTROL_PROVIDERS names (providerType left out: Claude's). One
+ * whose model reasons anyway shows only the text row.
  *
  * Two axes with different application semantics (probed 2026-08-26, see
  * docs/plans/claude-thinking-control.md): display changes and turning
@@ -326,26 +329,32 @@ function renderThinkingButtons(axis, choices, activeKey) {
  *
  * @returns {string} HTML
  */
-export function renderThinkingControlHtml({ thinkingEnabled = true, thinkingDisplay = null } = {}) {
+export function renderThinkingControlHtml({ thinkingEnabled = true, thinkingDisplay = null, providerType = 'claude' } = {}) {
+  const control = thinkingControlFor(providerType);
+  if (!control) return '';
   const enabledKey = thinkingEnabledToKey(thinkingEnabled);
   const displayKey = String(thinkingDisplay || '').trim().toLowerCase() === 'omitted'
     ? 'omitted'
     : 'summarized';
-  return `
-    <div class="ctx-thinking">
+  const enabledRow = control.toggle ? `
       <div class="ctx-thinking-row">
         <span class="ctx-thinking-label">Thinking:</span>
         <div class="ctx-thinking-group" role="group" aria-label="Thinking">
 ${renderThinkingButtons('enabled', THINKING_ENABLED_CHOICES, enabledKey)}
         </div>
-      </div>
+      </div>` : '';
+  const note = control.toggle
+    ? 'Defaults are On and Summarized. Text changes and turning thinking on apply on the next message; turning it off applies to the next CLI session. Hiding the text does not reduce thinking or cost — it only keeps it out of the transcript.'
+    : 'Default is Summarized. The model reasons either way; Hidden leaves its thoughts out of the transcript from the next message on.';
+  return `
+    <div class="ctx-thinking">${enabledRow}
       <div class="ctx-thinking-row">
         <span class="ctx-thinking-label">Thinking text:</span>
         <div class="ctx-thinking-group" role="group" aria-label="Thinking text">
 ${renderThinkingButtons('display', THINKING_DISPLAY_CHOICES, displayKey)}
         </div>
       </div>
-      <div class="ctx-thinking-note">Defaults are On and Summarized. Text changes and turning thinking on apply on the next message; turning it off applies to the next CLI session. Hiding the text does not reduce thinking or cost — it only keeps it out of the transcript.</div>
+      <div class="ctx-thinking-note">${note}</div>
     </div>
   `;
 }

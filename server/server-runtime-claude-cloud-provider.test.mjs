@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { bindingKeepsProviderModel, resolveBindingProviderType } from '../shared/provider-routing.mjs';
 import {
   applyClaudeCloudProviderEnvironment,
   applyClaudeProviderEnvironment,
@@ -73,7 +74,7 @@ test('the cloud launch environment is the kind and the model: no login, no key',
 test('the clear chain the runtime runs removes a stale cloud kind before binding another provider', () => {
   assert.match(
     launchEnvSource,
-    /const cleared = applyClaudeApiProviderEnvironment\(applyDeepSeekProviderEnvironment\(applyClaudeCloudProviderEnvironment\(applyCopilotSdkProviderEnvironment\(applyGrokProviderEnvironment\(applyCursorProviderEnvironment\(applyClaudeProviderEnvironment\(applyOpenAIProviderEnvironment\(sessionWorkerLaunchEnv\)\)\)\)\)\)\)\);/,
+    /const cleared = applyCodexPlanProviderEnvironment\(applyOpenAICodexProviderEnvironment\(applyGeminiPlanProviderEnvironment\(applyModelBridgeProviderEnvironment\(applyClaudeApiProviderEnvironment\(applyDeepSeekProviderEnvironment\(applyClaudeCloudProviderEnvironment\(applyCopilotSdkProviderEnvironment\(applyGrokProviderEnvironment\(applyCursorProviderEnvironment\(applyClaudeProviderEnvironment\(applyOpenAIProviderEnvironment\(sessionWorkerLaunchEnv\)\)\)\)\)\)\)\)\)\)\)\);/,
   );
   // The same chain, run for real: a base environment that names the cloud
   // worker must not leak it into a GitHub session's launch.
@@ -92,18 +93,30 @@ test('runtime session binding honors an explicit claude-cloud provider type', ()
     'function ensureRuntimeSessionBinding(',
     '\nfunction bootstrapRuntimeSessionBindings(',
   );
-  assert.match(bindingSource, /normalizedRequestedProviderType === 'claude-cloud'\s*\?\s*'claude-cloud'/);
-  assert.match(bindingSource, /resolvedProviderType === 'claude-cloud'/);
-  // Evaluated for real: the explicit type wins over the configured default,
-  // and `claude` stays `claude`.
-  const start = bindingSource.indexOf('const resolvedProviderType =');
-  const end = bindingSource.indexOf('const resolvedProviderModel =');
-  const resolve = new Function('normalizedRequestedProviderType', 'openAISettings',
-    `${bindingSource.slice(start, end)}\nreturn resolvedProviderType;`);
+  assert.match(bindingSource, /bindingKeepsProviderModel\(resolvedProviderType\)/);
+  // The runtime asks shared/provider-routing.mjs, evaluated for real here: the
+  // explicit type wins over the configured default, and `claude` stays `claude`.
+  assert.match(bindingSource, /const resolvedProviderType = resolveBindingProviderType\(normalizedRequestedProviderType, \{ openAIEnabled: openAISettings\?\.enabled === true \}\);/);
+  const resolve = (type, settings) => resolveBindingProviderType(type, { openAIEnabled: settings?.enabled === true });
   assert.equal(resolve('claude-cloud', { enabled: true }), 'claude-cloud');
+  // The model-bridge kinds bind as themselves, never as `openai`.
+  assert.equal(resolve('openai-api', { enabled: true }), 'openai-api');
+  assert.equal(resolve('gemini', { enabled: true }), 'gemini');
+  // So does gemini-plan (agy on the Google AI plan): a test that fails if the
+  // binding chain drops it.
+  assert.equal(resolve('gemini-plan', { enabled: true }), 'gemini-plan');
+  assert.equal(resolve('gemini-plan', { enabled: false }), 'gemini-plan');
+  // And openai-codex (Codex, "OpenAI"): never folded into `openai` or Copilot.
+  assert.equal(resolve('openai-codex', { enabled: true }), 'openai-codex');
+  assert.equal(resolve('openai-codex', { enabled: false }), 'openai-codex');
   assert.equal(resolve('claude', { enabled: true }), 'claude');
   assert.equal(resolve('', { enabled: false }), 'github');
+  assert.equal(resolve('', { enabled: true }), 'openai');
   assert.equal(resolve('unknown-provider', null), 'github');
+  // The chat's model is kept for every named provider, Codex included.
+  assert.equal(bindingKeepsProviderModel('claude-cloud'), true);
+  assert.equal(bindingKeepsProviderModel('openai-codex'), true);
+  assert.equal(bindingKeepsProviderModel('github'), false);
 });
 
 test('unstarted conversations are never rebound to or from the cloud by a provider toggle', () => {

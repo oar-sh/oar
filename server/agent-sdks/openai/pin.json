@@ -1,0 +1,10 @@
+{
+  "name": "oar-agent-sdk-openai",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The OpenAI SDK as OAR installs it on demand for its OpenAI provider's model bridge: an exact pin, installed from the lockfile beside this file.",
+  "license": "MIT",
+  "dependencies": {
+    "openai": "7.69.0"
+  }
+}

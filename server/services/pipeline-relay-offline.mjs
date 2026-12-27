@@ -379,6 +379,9 @@ export const FAILURE_SKIP_EXEMPT_CODES = Object.freeze([
   'lost_on_restart',
   'interrupted_not_resent',
   'audio_interrupted',
+  // A placeholder with no value: the pipeline text is at fault, the run holds.
+  'placeholder',
+  'executor_placeholder',
   // A bug, or a relay that cannot run the segment type: never swallowed.
   'handler_error',
   'no_handler',
@@ -416,10 +419,9 @@ export const FAILURE_SKIPPED_CODES = Object.freeze([
   'script_relay',
   'script_ref_relay',
   'PIPELINE_SCRIPTS_OFF',
-  // Segments: branch, check, placeholders, secrets, http.
+  // Segments: branch, check, secrets, http.
   'branch_no_match',
   'branch_condition',
-  'placeholder',
   'secret_missing',
   'secret_store_unavailable',
   'check_failed',
@@ -450,7 +452,6 @@ export const FAILURE_SKIPPED_CODES = Object.freeze([
   'executor_cwd_refused',
   'executor_ended',
   'executor_not_built',
-  'executor_placeholder',
   'executor_refused',
   'executor_relay',
   'executor_relay_permission',

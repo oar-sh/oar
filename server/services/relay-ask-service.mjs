@@ -60,7 +60,11 @@ const LOOP_GUARD_SYSTEM = 'loop_guard';
 // an owner_gate step's card (PIPELINE_GATE_SYSTEM): both the run's to answer.
 const PIPELINE_SYSTEM = 'pipeline_hold';
 const PIPELINE_GATE_SYSTEM = 'pipeline_gate';
-const PIPELINE_SYSTEMS = new Set([PIPELINE_SYSTEM, PIPELINE_GATE_SYSTEM]);
+// The owner's Allow of a pipeline's maintainer (pipeline-maintainer.mjs): the pipeline's to answer.
+const PIPELINE_MAINTAINER_SYSTEM = 'pipeline_maintainer';
+// A stalled step's card (pipeline-engine.mjs PIPELINE_STALL_SYSTEM): the run's to answer; it does not hold the run.
+const PIPELINE_STALL_SYSTEM = 'pipeline_stall';
+const PIPELINE_SYSTEMS = new Set([PIPELINE_SYSTEM, PIPELINE_GATE_SYSTEM, PIPELINE_MAINTAINER_SYSTEM, PIPELINE_STALL_SYSTEM]);
 const SYSTEMS = new Set([LOOP_GUARD_SYSTEM, ...PIPELINE_SYSTEMS]);
 
 function toText(value) {
@@ -104,7 +108,7 @@ export function normalizeRelayAskCreator(raw) {
   return creator.relayId ? creator : null;
 }
 
-/** 'loop_guard', 'pipeline_hold' or 'pipeline_gate' for the relay's own card (no asker, the system marker), else null. */
+/** 'loop_guard', 'pipeline_hold', 'pipeline_gate', 'pipeline_maintainer' or 'pipeline_stall' for the relay's own card (no asker, the system marker), else null. */
 function systemOf(row) {
   if (!row || toText(row.created_by)) return null;
   const raw = parseJson(row.creator_json, null);
@@ -451,13 +455,16 @@ export function createRelayAskService({
   /**
    * A pipeline run's owner card (a hold), in `conversationId`: the relay's
    * own card like the loop guard's, `creator_json` { system, runId, stepId }
-   * (system 'pipeline_gate' for an owner_gate step's card, else
-   * 'pipeline_hold'). Answers go to onSystemAnswer. Returns the ask id.
+   * (system 'pipeline_gate' for an owner_gate step's card,
+   * 'pipeline_maintainer' for the Allow of a pipeline's maintainer, with
+   * `pipelineId` and no run, 'pipeline_stall' for a stalled step's card,
+   * else 'pipeline_hold'). Answers go to
+   * onSystemAnswer. Returns the ask id.
    * No `conversationId`: a run no session started (Run…, a schedule, a
    * webhook): the card belongs to no session ('' in conversation_id) and
    * shows in the Inbox only.
    */
-  function createPipelineCard({ conversationId, runId = null, stepId = null, system = PIPELINE_SYSTEM, question, options = [], detail = '' } = {}) {
+  function createPipelineCard({ conversationId, runId = null, stepId = null, pipelineId = null, system = PIPELINE_SYSTEM, question, options = [], detail = '', recommendation = '' } = {}) {
     requireAvailable();
     const inboxOnly = !toText(conversationId);
     const session = inboxOnly ? { id: '' } : conversation(conversationId);
@@ -468,14 +475,21 @@ export function createRelayAskService({
     const at = isoNow();
     const values = [
       id, SELF, null, session.id, null, null,
-      JSON.stringify({ system: system === PIPELINE_GATE_SYSTEM ? PIPELINE_GATE_SYSTEM : PIPELINE_SYSTEM, runId: clip(runId, 200) || null, stepId: clip(stepId, 200) || null }),
+      JSON.stringify({
+        system: PIPELINE_SYSTEMS.has(system) ? system : PIPELINE_SYSTEM,
+        runId: clip(runId, 200) || null,
+        stepId: clip(stepId, 200) || null,
+        ...(clip(pipelineId, 200) ? { pipelineId: clip(pipelineId, 200) } : {}),
+        // The option a pipeline maintainer recommends (one of the card's options).
+        ...(checked.value.options.includes(toText(recommendation)) ? { recommendation: toText(recommendation) } : {}),
+      }),
       checked.value.question, checked.value.options.length ? JSON.stringify(checked.value.options) : null, null,
       checked.value.detail || null, checked.value.urgency, at, at,
     ];
     if (sql.insertWithQueue) sql.insertWithQueue.run(...values, null);
     else sql.insert.run(...values);
     const row = sql.get.get(id);
-    log(`${id} ${inboxOnly ? 'in the Inbox' : `in ${shortId(session.id)}`} by pipeline run ${shortId(runId)}`);
+    log(`${id} ${inboxOnly ? 'in the Inbox' : `in ${shortId(session.id)}`} by ${runId ? `pipeline run ${shortId(runId)}` : `pipeline ${shortId(pipelineId)}`}`);
     changed(row);
     if (!inboxOnly) {
       try { relayEvents?.noteQuestion?.({ id, conversationId: session.id, prompt: checked.value.question, choices: checked.value.options, kind: RELAY_ASK_KIND }); } catch {}

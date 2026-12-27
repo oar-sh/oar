@@ -21,6 +21,15 @@ import { SESSION_TOOLS_ENV, readSessionTools } from '../../shared/session-tools.
 import { REMOTE_RELAY_NOTIFY_ENV } from '../../shared/remote-relay-notify.mjs';
 import { restoreSqliteTempEnv } from './database-file.mjs';
 import { resolveCopilotSdkLaunchPath } from '../copilot-sdk-runtime.mjs';
+import { modelBridgeClaudeConfigDir } from '../model-bridge/bridge-paths.mjs';
+import { isModelBridgeProviderType } from '../../shared/model-bridge-providers.mjs';
+import { applyModelBridgeProviderEnvironment, modelBridgeDisabledMessage } from './model-bridge-launch.mjs';
+import { createModelBridgeSettingsService } from './model-bridge-settings-service.mjs';
+import { applyGeminiPlanProviderEnvironment, geminiPlanDisabledMessage } from './gemini-plan-launch.mjs';
+import { geminiPlanLaunchSettings } from '../gemini-plan/gemini-plan-provider.mjs';
+import { GEMINI_PLAN_PROVIDER_ID } from '../../shared/gemini-plan.mjs';
+import { applyCodexPlanLaunch, applyCodexPlanProviderEnvironment, applyOpenAICodexLaunch, applyOpenAICodexProviderEnvironment } from '../openai-codex/codex-worker-launch.mjs';
+import { CODEX_PLAN_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID } from '../../shared/openai-codex.mjs';
 import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyOpenAIProviderEnvironment } from './session-worker-launch-service.mjs';
 
 /**
@@ -94,7 +103,7 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
   const providerType = String(runtimeSession?.provider_type || 'github').trim().toLowerCase();
   // Clear every provider's variables first (the appliers' kind-guarded deletes
   // keep the chained clears order-independent), then apply only the bound one.
-  const cleared = applyClaudeApiProviderEnvironment(applyDeepSeekProviderEnvironment(applyClaudeCloudProviderEnvironment(applyCopilotSdkProviderEnvironment(applyGrokProviderEnvironment(applyCursorProviderEnvironment(applyClaudeProviderEnvironment(applyOpenAIProviderEnvironment(sessionWorkerLaunchEnv))))))));
+  const cleared = applyCodexPlanProviderEnvironment(applyOpenAICodexProviderEnvironment(applyGeminiPlanProviderEnvironment(applyModelBridgeProviderEnvironment(applyClaudeApiProviderEnvironment(applyDeepSeekProviderEnvironment(applyClaudeCloudProviderEnvironment(applyCopilotSdkProviderEnvironment(applyGrokProviderEnvironment(applyCursorProviderEnvironment(applyClaudeProviderEnvironment(applyOpenAIProviderEnvironment(sessionWorkerLaunchEnv))))))))))));
   // A Claude Cloud conversation gets its own worker and nothing else: it must
   // never reach the Copilot fall-through at the end of this function. The
   // environment names the worker and the model, no credential. Every
@@ -148,6 +157,59 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
       enabled: true,
       model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
       apiKey: claudeApiSettings.apiKey,
+    });
+  }
+  // An OpenAI API or Gemini conversation: the bridge worker, with the key from
+  // the provider's settings (readAppSettingValue). Without a key, or with the
+  // provider switched off in Settings, no worker starts and the conversation
+  // gets the launch note.
+  if (isModelBridgeProviderType(providerType)) {
+    const bridgeSettings = createModelBridgeSettingsService({ readSetting: deps.readAppSettingValue || (() => '') }).getSettings(providerType);
+    if (bridgeSettings.configured && !bridgeSettings.enabled) throw new Error(modelBridgeDisabledMessage(providerType));
+    return applyModelBridgeProviderEnvironment(cleared, {
+      kind: providerType,
+      enabled: true,
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
+      apiKey: bridgeSettings.apiKey,
+      baseUrl: bridgeSettings.baseUrl,
+      configDir: modelBridgeClaudeConfigDir(dataDir, providerType),
+      levers: bridgeSettings.levers,
+    });
+  }
+  // A gemini-plan conversation: its own worker, which runs the user's agy
+  // over ACP; no key. Switched off in Settings, no worker starts and the
+  // conversation gets the launch note. The data dir is the relay's own,
+  // resolved one, as for Cursor: the worker refuses to start agy without it.
+  if (providerType === GEMINI_PLAN_PROVIDER_ID) {
+    const geminiPlanSettings = geminiPlanLaunchSettings(deps.readAppSettingValue);
+    if (!geminiPlanSettings.enabled) throw new Error(geminiPlanDisabledMessage());
+    return applyGeminiPlanProviderEnvironment(cleared, {
+      enabled: true,
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
+      agyPath: geminiPlanSettings.agyPath,
+      pinCopy: geminiPlanSettings.pinCopy,
+      dataDir,
+    });
+  }
+  // An OpenAI API (Codex engine) conversation: its own worker, which runs the pinned
+  // Codex against its loopback tap, on the OpenAI provider's key and switch
+  // (openai-codex/codex-worker-launch.mjs). Without a key, or with OpenAI
+  // switched off, no worker starts and the conversation gets the launch note.
+  if (providerType === OPENAI_CODEX_PROVIDER_ID) {
+    return applyOpenAICodexLaunch(cleared, {
+      readSetting: deps.readAppSettingValue || (() => ''),
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
+      dataDir,
+    });
+  }
+  // A Codex (ChatGPT plan) conversation: the same worker in plan mode, on
+  // the plan home's sign-in; no key. Switched off, or nobody signed in, no
+  // worker starts and the conversation gets the launch note.
+  if (providerType === CODEX_PLAN_PROVIDER_ID) {
+    return applyCodexPlanLaunch(cleared, {
+      readSetting: deps.readAppSettingValue || (() => ''),
+      model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
+      dataDir,
     });
   }
   if (providerType === 'grok') {

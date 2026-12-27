@@ -39,6 +39,7 @@ import { LINEAGE_MAX, readLineage } from '../../shared/remote-relay-contract.mjs
 import { createProjectRepository } from '../repositories/project-repository.mjs';
 import { createOwnerWrites } from './project-owner-writes.mjs';
 import { createSystemGroupDetach, historyWho } from './project-group-system.mjs';
+import { createWarningDismiss } from './project-warning-dismiss.mjs';
 import {
   COMMIT_CHECK_LIMIT,
   COMMIT_CHECK_PENDING_REASONS,
@@ -1006,6 +1007,7 @@ export function createProjectService({
     storable: (error) => error instanceof ProjectError && !LOCATION_CODES.has(error.code),
   });
   const { detachGroupBySystem } = createSystemGroupDetach({ repo, transact, noteChange, iso, json });
+  const { dismissWarning } = createWarningDismiss({ db, write, findSlice, needPerson, invalid: (message, field) => new ProjectError(PROJECT_ERRORS.invalid, message, { field }), conflict: (message, details) => new ProjectError(PROJECT_ERRORS.conflict, message, details) });
 
   // -- positions --------------------------------------------------------------
 
@@ -2959,6 +2961,7 @@ export function createProjectService({
     stubAnswerBlock,
     decideVerification,
     applyCommitRecheck,
+    dismissWarning, // the owner's, of a commit-check warning (project-warning-dismiss.mjs)
     // links and groups
     addLink,
     removeLink,

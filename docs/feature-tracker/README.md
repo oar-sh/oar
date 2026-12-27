@@ -163,8 +163,8 @@ but are not Copilot SDK surface.
   row).
 - 2026-10-02: Added the **Claude Cloud** provider (`claude-cloud`, tracked in
   [claude-cloud.md](claude-cloud.md)): Claude Code cloud sessions as OAR conversations. A provider
-  of its own, never an alias of `claude` (`shared/provider-routing.mjs` →
-  `SESSION_WORKER_PROVIDER_TYPES`), with a worker that runs no agent: it posts the user's messages
+  of its own, never an alias of `claude` (`session-worker-launch-service.mjs` →
+  `NODE_WORKER_DESCRIPTORS`), with a worker that runs no agent: it posts the user's messages
   to the session API the Claude CLI itself uses and follows the session's SSE event stream
   (`server/claude-cloud-worker/`, client and credentials reader in `shared/claude-cloud/`). The API
   is not a documented public one, so every expectation about it lives in
@@ -260,7 +260,7 @@ but are not Copilot SDK surface.
   first run that needs only a logged-in Copilot CLI. Chosen per relay in Settings → Providers →
   Copilot; **Extension stays the default** until burn-in passes, and the toggle refuses (409, with
   the reason rendered in the panel) when `COPILOT_SDK_PATH` did not resolve at boot or session-worker
-  routing is off. The engine picks a worker *kind*, not a provider type, so `shared/provider-routing.mjs`,
+  routing is off. The engine picks a worker *kind*, not a provider type, so the provider types,
   model catalogs and usage cards are untouched. New per-turn billing ingest
   (`POST /api/copilot-plan-usage` → snapshot key `copilot-sdk`) surfaces real spend (`totalNanoAiu`)
   and overage (`quotaSnapshots.cfi_overage`) — neither is visible relay-side — as an additive
@@ -294,7 +294,7 @@ but are not Copilot SDK surface.
 - 2026-08-16: Merge-readiness review wave (all providers). Queue/provenance: terminal failures
   now record `executed_provider` + run the mismatch check (the original hijack signature exited
   uninstrumented), keep their thoughts, and reconcile still-running `subagent_runs`; the
-  relay-eligible provider set lives in `shared/provider-routing.mjs` (one edit adds a provider);
+  relay-eligible provider set lived in `shared/provider-routing.mjs` (removed in 0.9.49);
   the relay's provider-mismatch refusal no longer burns a retry; recovery counts against
   `MAX_REQUEUE_RETRIES`; dead workers are detected in ~30s (socket-close probe + sweep) instead
   of the 600s stale window; all three node workers install crash guards and tee output to

@@ -14,6 +14,12 @@
  *
  * The service also keeps the latest report of the limit the workers sent
  * (memory only), for the heads-up before the limit is reached.
+ *
+ * Gemini on the Google AI plan (`gemini-plan`) pauses the same way, on a turn
+ * that failed with an exhaustion-looking error (shared/gemini-plan-limit.mjs).
+ * agy reports no quota over ACP, so its follow-up always waits for the
+ * user's Resume; the note names the reset only when the owner's last "Check
+ * quota now" showed one still ahead.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -29,6 +35,7 @@ import {
   usageLimitResumesByItself,
   usageLimitWindowLabel,
 } from '../../shared/claude-usage-limit.mjs';
+import { GEMINI_PLAN_LIMIT_LABEL, isGeminiPlanLimitFailure } from '../../shared/gemini-plan-limit.mjs';
 
 export const USAGE_LIMIT_SOCKET_EVENT = 'usage_limit_pause';
 export const USAGE_LIMIT_ACCOUNT_SOCKET_EVENT = 'claude_usage_limit';
@@ -38,6 +45,7 @@ export const USAGE_LIMIT_ACCOUNT_SOCKET_EVENT = 'claude_usage_limit';
 // prompt is in the CLI's transcript, but a bare "continue" did not make the
 // model take it up again (captured 2026-09-28, Haiku 4.5).
 export const USAGE_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at the Claude usage limit.';
+export const GEMINI_PLAN_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at what looked like the Gemini plan limit.';
 const RESUME_CLOSE = 'Continue where you left off, and pick up again what the limit cut off, subagents and background tasks included.';
 const RESUME_CONTINUATION = 'A turn you had opened yourself after a background task finished was refused at the limit: report what that task brought.';
 const QUOTE_MAX_CHARS = 4000;
@@ -55,12 +63,12 @@ function quotePrompt(text) {
  * `continuation` says a turn of the CLI's own was refused, which has no
  * prompt to quote.
  */
-export function buildUsageLimitResumePrompt({ prompts = [], continuation = false } = {}) {
+export function buildUsageLimitResumePrompt({ prompts = [], continuation = false, provider = '' } = {}) {
   const quoted = (Array.isArray(prompts) ? prompts : [])
     .map((text) => String(text || '').trim())
     .filter(Boolean)
     .slice(-QUOTE_MAX_PROMPTS);
-  const parts = [USAGE_LIMIT_RESUME_LEAD];
+  const parts = [provider === 'gemini-plan' ? GEMINI_PLAN_LIMIT_RESUME_LEAD : USAGE_LIMIT_RESUME_LEAD];
   if (quoted.length === 1) {
     parts.push(`This request was refused at the limit:\n\n${quotePrompt(quoted[0])}`);
   } else if (quoted.length > 1) {
@@ -106,6 +114,7 @@ function defaultFormatResetTime(iso, { now = Date.now() } = {}) {
 export function isUsageLimitTerminalError(terminalError) {
   if (!terminalError || typeof terminalError !== 'object') return false;
   if (String(terminalError.kind || '') === USAGE_LIMIT_KIND) return true;
+  if (isGeminiPlanLimitFailure(terminalError)) return true;
   return TERMINAL_CODES.has(String(terminalError.stableCode || '').trim().toLowerCase())
     || TERMINAL_CODES.has(String(terminalError.code || '').trim().toLowerCase());
 }
@@ -158,11 +167,13 @@ export function createUsageLimitPauseService({
     // Sent already, or due: the ordinary delivery has it from here.
     const heldUntil = Date.parse(String(row.next_attempt_at || ''));
     if (!Number.isFinite(heldUntil) || heldUntil <= now()) return null;
+    const gemini = pause.provider === 'gemini-plan';
     return {
       conversationId: String(row.conversation_id),
       messageId: String(row.id),
+      ...(gemini ? { provider: 'gemini-plan', providerLabel: GEMINI_PLAN_LIMIT_LABEL } : {}),
       rateLimitType: pause.rateLimitType || null,
-      label: usageLimitWindowLabel(pause.rateLimitType),
+      label: gemini ? 'limit' : usageLimitWindowLabel(pause.rateLimitType),
       resetsAt: pause.resetsAt || null,
       resumeAt: pause.auto ? String(row.next_attempt_at) : null,
       auto: pause.auto === true,
@@ -175,11 +186,49 @@ export function createUsageLimitPauseService({
   }
 
   /**
+   * A gemini-plan turn that failed with an exhaustion-looking error. agy
+   * reports no quota over ACP, so the follow-up waits for the user's Resume
+   * (a weekly window never resumes by itself). `quotaReset` is the reset the
+   * owner's last "Check quota now" showed ({ resetAt, checkedAt }), if any.
+   */
+  function planGeminiPlanPause({ terminalError, conversationId, partialText = '', quotaReset = null }) {
+    if (!String(conversationId || '').trim()) return null;
+    const at = now();
+    const resetMs = Date.parse(String(quotaReset?.resetAt || ''));
+    const resetsAt = Number.isFinite(resetMs) && resetMs > at ? new Date(resetMs).toISOString() : null;
+    const refused = String(terminalError?.message || '').trim().replace(/\s+/g, ' ').slice(0, 300);
+    const written = String(partialText || '').trim();
+    const lines = [
+      `⏸ ${GEMINI_PLAN_LIMIT_LABEL} limit reached? agy refused the turn${refused ? ` (${refused})` : ''}.`,
+      resetsAt
+        ? `The last quota check named the reset: ${formatResetTime(resetsAt, { now: at })}. This chat waits until you resume it.`
+        : 'This chat waits until you resume it. "Check quota now" on the Gemini usage card shows what is left and when it resets.',
+    ];
+    const note = lines.join(' ');
+    return {
+      conversationId: String(conversationId),
+      provider: 'gemini-plan',
+      rateLimitType: null,
+      resetsAt,
+      resumeAt: null,
+      auto: false,
+      retries: 0,
+      noteText: written ? `${written}\n\n${note}` : note,
+    };
+  }
+
+  /**
    * Decide whether a refused turn is paused. Returns the plan, or null when
    * the response is to be handled as the terminal failure it says it is.
    */
-  function planPause({ terminalError, conversationId, providerType, chatProviderType = null, queueRow = null, partialText = '' } = {}) {
+  function planPause({ terminalError, conversationId, providerType, chatProviderType = null, queueRow = null, partialText = '', quotaReset = null } = {}) {
     if (!isUsageLimitTerminalError(terminalError)) return null;
+    if (String(providerType || '').trim().toLowerCase() === 'gemini-plan') {
+      return isGeminiPlanLimitFailure(terminalError)
+        ? planGeminiPlanPause({ terminalError, conversationId, partialText, quotaReset })
+        : null;
+    }
+    if (isGeminiPlanLimitFailure(terminalError)) return null;
     // Claude sessions, local and in the cloud: both run Claude Code on the
     // same account and report the same limit. `providerType` is what the
     // refused turn ran on.
@@ -276,6 +325,7 @@ export function createUsageLimitPauseService({
         .map((text) => String(text || '').slice(0, QUOTE_MAX_CHARS))
         .slice(-QUOTE_MAX_PROMPTS);
       return {
+        ...(plan.provider ? { provider: plan.provider } : {}),
         rateLimitType: plan.rateLimitType,
         resetsAt: plan.resetsAt,
         auto: plan.auto,
@@ -386,7 +436,7 @@ export function createUsageLimitPauseService({
       }
       const state = getPause(plan.conversationId);
       try {
-        logger.log?.(`[usage-limit] conv=${plan.conversationId.slice(0, 8)} ${plan.onApiKey
+        logger.log?.(`[usage-limit] conv=${plan.conversationId.slice(0, 8)} ${plan.provider ? `${plan.provider} ` : ''}${plan.onApiKey
           ? `stopped at the ${usageLimitWindowLabel(plan.rateLimitType)}; carries on on the API key`
           : `paused at the ${usageLimitWindowLabel(plan.rateLimitType)}; ${plan.auto ? `resumes ${plan.resumeAt}` : `resets ${plan.resetsAt}, waits for the user`}`}`);
       } catch {}

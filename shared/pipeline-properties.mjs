@@ -62,7 +62,7 @@ import { checkLocalSegments, PICK_OUTPUTS, RESOURCES_OUTPUTS, SCRIPT_NAME_MAX, S
 import { PLACEHOLDER_SECRET_NAME, secretPlaceholderNames } from './pipeline-placeholders.mjs';
 import { OFFLINE_VALUES, relayRuleProblems } from './pipeline-relay-rules.mjs';
 
-export const SEGMENT_TYPES = Object.freeze(['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
+export const SEGMENT_TYPES = Object.freeze(['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'maintainer_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
 export const PROPERTY_KINDS = Object.freeze([
   'text', 'number', 'boolean', 'choice', 'list', 'argv', 'map', 'segment', 'control', 'trigger', 'any', 'ports', 'wiring', 'schemas', 'segments',
 ]);
@@ -90,7 +90,14 @@ export const HTTP_SEGMENT_METHODS = Object.freeze(['GET', 'POST', 'PUT', 'PATCH'
 export const EXECUTOR_TOOLS = Object.freeze([true, false, 'decision']);
 // The providers whose sessions OAR builds with step_result as the only tool (the
 // Claude CLI family); `tools` other than true is refused for any other.
-export const TOOLS_POLICY_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek']);
+export const TOOLS_POLICY_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan']);
+
+// What opens a maintainer case: a held step (a failure or route-loop hold), a stalled one.
+export const MAINTAINER_CASE_ON = Object.freeze(['held', 'stalled']);
+// The maintainer's keys that are no executor settings: changing them needs no new Allow.
+export const MAINTAINER_THRESHOLD_KEYS = Object.freeze(['on', 'stalled_minutes', 'give_up_minutes', 'max_cases_per_run']);
+// The segment types whose steps run in an executor's session.
+export const EXECUTOR_SEGMENT_TYPES = Object.freeze(['agent', 'check', 'image']);
 
 const freeze = (value) => {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -129,6 +136,12 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       controls: { kind: 'map', values: { kind: 'map', scope: 'control' }, keyPattern: CONTROL_KEY_PATTERN, maxKeys: CONTROL_LIMITS.controls },
       // For agents: when to run it and with which inputs (list_pipelines, read_pipeline).
       use: { kind: 'text', maxLength: USE_LINE_MAX, plainLine: true },
+      // The session prompted first when a step holds or stalls (plan S16). Naming or
+      // changing who it is takes effect after the owner's Allow
+      // (server/services/pipeline-maintainer.mjs).
+      maintainer: { kind: 'map', scope: 'maintainer' },
+      // The segment a cancelled or stopped run still runs (cleanup), with the outputs there are so far.
+      finally: { kind: 'segment' },
     },
   },
   control: {
@@ -156,6 +169,29 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       session: { kind: 'text', minLength: 1 },
       // A reused session above this many context tokens is retired before its next step.
       rotate_after_tokens: { kind: 'number', integer: true, minimum: 10000 },
+    },
+  },
+  // The executor properties (no inheritance from the pipeline's executor; default
+  // kind spawned) and when and how long the maintainer works on a case.
+  maintainer: {
+    properties: {
+      kind: { kind: 'choice', values: EXECUTOR_KINDS, default: 'spawned' },
+      relay: { kind: 'text', minLength: 1 },
+      provider: { kind: 'text', minLength: 1 },
+      model: { kind: 'text', minLength: 1 },
+      effort: { kind: 'text', minLength: 1 },
+      mode: { kind: 'text', minLength: 1 },
+      tools: { kind: 'choice', values: EXECUTOR_TOOLS },
+      cwd: { kind: 'text', minLength: 1 },
+      title: { kind: 'text' },
+      group: { kind: 'text', minLength: 1 },
+      auto_compact_window: { kind: 'number', integer: true, minimum: 0 },
+      session: { kind: 'text', minLength: 1 },
+      rotate_after_tokens: { kind: 'number', integer: true, minimum: 10000 },
+      on: { kind: 'list', items: { kind: 'choice', values: MAINTAINER_CASE_ON }, unique: true, minItems: 1, default: MAINTAINER_CASE_ON },
+      stalled_minutes: { kind: 'number', integer: true, minimum: 5, maximum: 1440, default: 30 },
+      give_up_minutes: { kind: 'number', integer: true, minimum: 10, maximum: 1440, default: 60 },
+      max_cases_per_run: { kind: 'number', integer: true, minimum: 0, maximum: 10, default: 3 },
     },
   },
   run: {
@@ -305,6 +341,18 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
     // The option the owner picked, and the text they wrote (none: no note).
     outputs: [{ name: 'choice', type: 'text' }, { name: 'note', type: 'text', required: false }],
   },
+  // A gate the pipeline's maintainer answers (a `gate` case; the owner may
+  // answer it from the run view too). Never a mode of owner_gate, which is
+  // the owner's alone. It needs a maintainer named (a problem without one)
+  // and allowed (pipeline-service.mjs refuses to make it active before).
+  maintainer_gate: {
+    properties: {
+      options: { kind: 'list', items: { kind: 'text', minLength: 1 }, unique: true, minItems: 1, required: true },
+      on: { ...routes, keysFrom: 'options' },
+    },
+    // The option picked, and the text written with it (none: no note).
+    outputs: [{ name: 'choice', type: 'text' }, { name: 'note', type: 'text', required: false }],
+  },
   branch: {
     properties: {
       when: { kind: 'list', items: { kind: 'map', scope: 'when_rule' } },
@@ -391,6 +439,12 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
 
 // Keys of the model that are not header properties: the intro and each segment's prompt.
 const MODEL_ONLY = Object.freeze({ pipeline: ['intro'], segment: ['prompt'] });
+
+/**
+ * Segment types `finally:` may not name: they wait on the owner, a control
+ * or other steps, or only route, so they do no cleanup of their own.
+ */
+export const FINALLY_REFUSED_TYPES = Object.freeze(['owner_gate', 'maintainer_gate', 'wait_control', 'branch', 'fanout', 'join']);
 
 /** Segment types that route a run with `on:`. */
 export const ROUTING_SEGMENT_TYPES = Object.freeze(SEGMENT_TYPES.filter((type) => Object.hasOwn(SEGMENT_TYPE_PROPERTIES[type].properties, 'on')));
@@ -629,6 +683,7 @@ export function checkPipelineProperties(model, context = null) {
   checkScope(PIPELINE_PROPERTY_SCOPES.pipeline.properties, model, { path: [], rel: [], where: '', skip: MODEL_ONLY.pipeline });
   checkTriggerEntries(model.triggers, add);
   checkExecutorRules(model, add);
+  checkMaintainerRules(model, add);
   checkLocalSegments(model, add, context);
   out.push(...relayRuleProblems(model));
   for (const [key, segment] of Object.entries(isMap(model.segments) ? model.segments : {})) {
@@ -737,5 +792,67 @@ function checkExecutorRules(model, add) {
   for (const [key, segment] of Object.entries(isMap(model.segments) ? model.segments : {})) {
     if (!isMap(segment) || !isMap(segment.executor) || !EXECUTOR_RULE_KEYS.some((name) => segment.executor[name] !== undefined)) continue;
     report(`segment ${key}`, ['segments', key], segment.executor, effectiveExecutor(model, key));
+  }
+}
+
+const MAINTAINER_DEFAULTS = Object.freeze({ kind: 'spawned', relay: 'this', tools: true });
+const sessionId = (value) => (typeof value === 'string' ? value.trim() : '');
+
+/**
+ * The maintainer's executor settings as written over its defaults (kind
+ * spawned, this relay, the relay's tools), without the thresholds; null when
+ * the pipeline names none. It inherits nothing from the pipeline's executor,
+ * so an edit there never changes who the maintainer is.
+ */
+export function effectiveMaintainer(model) {
+  const block = isMap(model) && isMap(model.maintainer) ? model.maintainer : null;
+  if (!block) return null;
+  const merged = { ...MAINTAINER_DEFAULTS };
+  for (const [key, value] of Object.entries(block)) {
+    if (MAINTAINER_THRESHOLD_KEYS.includes(key)) continue;
+    if (value !== undefined && value !== null && value !== '') merged[key] = value;
+  }
+  return merged;
+}
+
+/** Why the maintainer cannot be used as written ([{ code, key, message }]); the value kinds are checked above. */
+export function maintainerRuleProblems(model) {
+  const exec = effectiveMaintainer(model);
+  if (!exec) return [];
+  const out = [];
+  if (exec.tools === 'decision') {
+    out.push({ code: 'maintainer_tools', key: 'tools', message: 'maintainer.tools: decision is refused: the maintainer must be able to act' });
+  } else {
+    for (const problem of executorRuleProblems(exec)) out.push({ ...problem, message: problem.message.replace(/^executor\./, 'maintainer.') });
+  }
+  if (exec.kind === 'permanent') {
+    const own = sessionId(exec.session);
+    if (!own) out.push({ code: 'property_missing', key: 'session', message: 'maintainer.session is required for kind permanent' });
+    if (!isLocalRelay(exec.relay)) {
+      out.push({ code: 'maintainer_relay', key: 'relay', message: 'maintainer.relay: a permanent maintainer on another relay is not built yet; name a session of this relay' });
+    }
+    if (own) {
+      for (const [key, segment] of Object.entries(isMap(model.segments) ? model.segments : {})) {
+        if (!isMap(segment) || !EXECUTOR_SEGMENT_TYPES.includes(segment.type)) continue;
+        const step = effectiveExecutor(model, key);
+        if (step.kind === 'permanent' && sessionId(step.session) === own) {
+          out.push({ code: 'maintainer_is_executor', key: 'session', message: `maintainer.session is the executor of segment ${key}; the maintainer must be another session` });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function checkMaintainerRules(model, add) {
+  if (!isMap(model.maintainer)) {
+    for (const [key, segment] of Object.entries(isMap(model.segments) ? model.segments : {})) {
+      if (isMap(segment) && segment.type === 'maintainer_gate') add('maintainer_gate_unnamed', `segment ${key}`, 'a maintainer_gate needs the pipeline\'s maintainer: name one in maintainer:', ['segments', key]);
+    }
+    return;
+  }
+  for (const problem of maintainerRuleProblems(model)) {
+    const own = model.maintainer[problem.key] !== undefined;
+    add(problem.code, '', problem.message, own ? ['maintainer', problem.key] : ['maintainer']);
   }
 }

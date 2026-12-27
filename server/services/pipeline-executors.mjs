@@ -41,9 +41,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES } from '../../shared/model-bridge-providers.mjs';
 import { OPENAI_IMAGE_DAILY_CAP_REACHED_CODE } from '../../shared/openai-image-spend.mjs';
 import { EXECUTOR_TOOLS, executorRuleProblems } from '../../shared/pipeline-properties.mjs';
-import { PIPELINE_STEP_MESSAGE_KIND } from '../../shared/relay-events.mjs';
+import { PIPELINE_MAINTAINER_MESSAGE_KIND, PIPELINE_STEP_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_LIMITS, normalizeRemoteRelayPermission } from '../../shared/remote-relay-contract.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
 import { createPipelineSessionRepository } from '../repositories/pipeline-session-repository.mjs';
@@ -51,16 +52,18 @@ import { queueIntoConversation, unarchivedConversationEvent } from '../repositor
 import { pipelineRootOf } from './pipeline-root.mjs';
 import { confineCwd } from './pipeline-script-runner.mjs';
 import { fillPlaceholders, runMarker, upstreamOf } from './pipeline-scripts.mjs';
-import { sameLineage } from './project-slice-rules.mjs';
+import { PIPELINE_ENGINE_CREATOR, sameLineage } from './project-slice-rules.mjs';
 
 export const PIPELINE_EXECUTOR_TYPES = Object.freeze(['agent', 'check', 'image']);
 export const PIPELINE_EXECUTOR_DEFAULTS = Object.freeze({ kind: 'temporary', scope: 'step', relay: 'this', tools: true });
 // The window a session the pipeline creates starts with when the file sets none.
 export const PIPELINE_EXECUTOR_WINDOWS = Object.freeze({ temporary: 500_000, spawned: 300_000 });
-// The providers whose sessions apply an auto-compact window (the others are not checked).
-export const PIPELINE_WINDOW_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek']);
-// The creator of the sessions the engine makes: the relay's own budget, not a conversation's.
-export const PIPELINE_EXECUTOR_CREATOR = 'pipelines';
+// The providers whose sessions apply an auto-compact window (the others are not
+// checked; a Codex chat compacts at its own cap, codex-config.mjs).
+export const PIPELINE_WINDOW_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek', ...MODEL_BRIDGE_PROVIDER_TYPES]);
+// The creator of the sessions the engine makes: the relay's own budget, not a
+// conversation's. On this relay a step session's line ends there (project-verifier.mjs).
+export const PIPELINE_EXECUTOR_CREATOR = PIPELINE_ENGINE_CREATOR;
 export const PIPELINE_WINDOW_CARD_OPTIONS = Object.freeze(['Set by hand and continue', 'Continue without', 'Stop']);
 // How often a step on a paired relay asks whether its prompt's turn has ended.
 export const PIPELINE_PAIRED_POLL_MS = 10_000;
@@ -548,7 +551,7 @@ export function createPipelineExecutors({
   }
 
   /** Queues the step's prompt into its session, with its images attached: the message id. */
-  function queuePrompt(conversationId, body, images = []) {
+  function queuePrompt(conversationId, body, images = [], kind = PIPELINE_STEP_MESSAGE_KIND) {
     // Attached by path like a reference upload (no sha256: that would point the worker at the upload store).
     const attachments = (Array.isArray(images) ? images : []).map((image) => (typeof image === 'string' ? { path: image } : image))
       .filter((image) => text(image?.path))
@@ -564,17 +567,39 @@ export function createPipelineExecutors({
     const relayMode = text(conversation.preferred_relay_mode) || 'agent';
     const owner = text(runtimeSession?.sdk_session_id) || null;
     stmts.insertMsg.run(messageId, conversationId, 'user', body, model, relayMode, attachmentsJson, at, model, null, text(model).toLowerCase() === 'auto' ? 'auto' : 'manual');
-    stmts.setMessageKind?.run?.(PIPELINE_STEP_MESSAGE_KIND, messageId);
+    stmts.setMessageKind?.run?.(kind, messageId);
     stmts.updateConvTime?.run?.(at, conversationId);
     const queueArgs = [messageId, conversationId, runtimeSession?.id || null, 0, model, model, text(conversation.preferred_reasoning_effort) || null, null, relayMode, body, attachmentsJson, at, owner, owner ? at : null, null, null];
     if (stmts.queueHasImageOperationId || stmts.insertQ?.source?.includes?.('image_operation_id')) queueArgs.push(null);
     const { unarchived } = queueIntoConversation(db, stmts, queueArgs);
     if (unarchived) { try { emit?.(...unarchivedConversationEvent(conversationId)); } catch {} }
     try {
-      emit?.('user_message', { conversationId, messageId, senderClientId: null, message: { role: 'user', text: body, model, mode: relayMode, attachments, timestamp: at, kind: PIPELINE_STEP_MESSAGE_KIND } });
+      emit?.('user_message', { conversationId, messageId, senderClientId: null, message: { role: 'user', text: body, model, mode: relayMode, attachments, timestamp: at, kind } });
       emit?.('message_status', { messageId, conversationId, status: 'pending' });
     } catch {}
     try { wake({ conversationId, ownerSessionId: owner, messageId }); } catch {}
+    return messageId;
+  }
+
+  /**
+   * A pipeline maintainer's session, made for its first case (S16.1): the
+   * executor's create, titled `Pipeline <key>: maintainer`. Answers
+   * `{ conversationId, relay }` (relay: '' for this relay, else the paired relay's id).
+   */
+  async function maintainerSession({ pipeline, exec }) {
+    const ctx = { pipeline, step: { segment: 'maintainer' }, wait: () => true };
+    const made = await createSession(ctx, { ...exec, kind: 'spawned' }, 'maintainer');
+    if (!made.conversationId) throw Object.assign(new Error('no maintainer session was made'), { code: 'executor_failed' });
+    return { conversationId: made.conversationId, relay: made.relay.local ? '' : text(made.relay.relayId) };
+  }
+
+  /** Queues a maintainer's case prompt (kind pipeline-maintainer) into its session here or on a paired relay: the message id. */
+  async function maintainerMessage({ conversationId, relay = '', body, pipeline }) {
+    if (!text(relay) || isLocal(relay)) return queuePrompt(conversationId, body, [], PIPELINE_MAINTAINER_MESSAGE_KIND);
+    const peer = await relayOf(relay);
+    const sent = await calls().actions.send(pairedCtx(peer, { pipeline }), { session: conversationId, text: body, wait_seconds: 0 });
+    const messageId = text(sent?.message_id);
+    if (!messageId) throw Object.assign(new Error(`relay "${peer.name}" did not queue the case (${text(sent?.status) || 'no message id'})`), { code: 'executor_failed' });
     return messageId;
   }
 
@@ -924,5 +949,5 @@ export function createPipelineExecutors({
     return path.isAbsolute(raw) ? path.resolve(raw) : (root ? path.resolve(root, raw) : '');
   }
 
-  return { register, start, restore, onEvent, ownTurnEnd, beforeStart, onStepStarted, onStepEnded, onRunEnded, sessionsForItem, retireSession, archiveSession, close, repository: repo, plannedCwd };
+  return { maintainerSession, maintainerMessage, register, start, restore, onEvent, ownTurnEnd, beforeStart, onStepStarted, onStepEnded, onRunEnded, sessionsForItem, retireSession, archiveSession, close, repository: repo, plannedCwd };
 }

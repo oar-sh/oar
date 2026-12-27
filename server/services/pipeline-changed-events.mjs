@@ -44,6 +44,9 @@ export const PIPELINE_CHANGED_DETAIL_FIELDS = Object.freeze({
   actor: 'text',
   // A child run's parent run.
   parentRun: 'text',
+  // A maintainer case (case_opened, case_closed): its id and state.
+  caseId: 'text',
+  caseState: 'text',
 });
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');

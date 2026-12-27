@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Land the current topic branch on main as ONE commit:
 //
-//   npm run land -- -m "Subject line" [--body-file notes.txt] [--dry-run]
+//   pnpm run land -m "Subject line" [--body-file notes.txt] [--dry-run]
 //
 // main is the only permanent branch and the only one the public repository
 // receives. A topic branch lives on the private remote while it is worked on;
@@ -34,8 +34,8 @@ export const MAIN = 'main';
 
 export const DEFAULT_GATES = Object.freeze([
   { name: 'hygiene guard', command: 'node --test server/test-hygiene.test.mjs' },
-  { name: 'unit suite', command: 'npm test' },
-  { name: 'end-to-end suite', command: 'npm run test:e2e', skippableBy: 'skipE2e' },
+  { name: 'unit suite', command: 'pnpm test' },
+  { name: 'end-to-end suite', command: 'pnpm run test:e2e', skippableBy: 'skipE2e' },
 ]);
 
 export class LandError extends Error {}
@@ -215,7 +215,7 @@ export function land({
   return { branch, base, squashed, pushed: true };
 }
 
-const USAGE = `Usage: npm run land -- -m "Subject line" [--body-file <file>] [--dry-run] [--skip-e2e]
+const USAGE = `Usage: pnpm run land -m "Subject line" [--body-file <file>] [--dry-run] [--skip-e2e]
 
 Lands the current topic branch on main as one squashed commit. Runs the
 hygiene guard, the unit suite and the end-to-end suite first.

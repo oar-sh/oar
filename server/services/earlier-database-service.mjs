@@ -320,7 +320,9 @@ function trackProgress({ sourceDb, bytes, pid, clock, logger, write }) {
  * The line for a start that found an earlier launcher which did not pin the
  * data folder, but neither the package's database nor a copy of it: the
  * update may have deleted it. Said as a fact only with `evidence`
- * (packageDatabaseEvidence). Null when nothing needs saying.
+ * (packageDatabaseEvidence). Null when nothing needs saying. The notes it
+ * names are older than the changelog the package ships (the newest releases
+ * only), so it links the full one.
  */
 export function lostPackageDatabaseWarning({ unpinnedLaunchers = [], earlierDatabase = null, databaseCreated = false, evidence = false, serverDir, dbPath } = {}) {
   if (!unpinnedLaunchers.length) return null;
@@ -330,7 +332,7 @@ export function lostPackageDatabaseWarning({ unpinnedLaunchers = [], earlierData
   const folder = path.join(String(serverDir || ''), 'data');
   return `[data] WARNING: an autostart launcher of an earlier version ${evidence ? 'ran' : 'may have run'} this relay on the database inside the installed package (${folder}), `
     + `and no copy of it was found: ${evidence ? '' : 'if it did, '}the update removed it with the old version. This relay runs on ${dbPath}. `
-    + 'If you saved that folder, see "save your data before this update" in the upgrade notes (CHANGELOG.md).';
+    + 'If you saved that folder, see "save your data before this update" in the 0.9.14 upgrade notes of the full changelog (https://github.com/oar-sh/oar/blob/main/CHANGELOG.md).';
 }
 
 // The names npm gives a retired package folder: `.<name>-` and 8 letters or

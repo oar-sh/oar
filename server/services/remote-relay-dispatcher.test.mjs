@@ -28,6 +28,13 @@ import { createProjectParts } from './project-tool.mjs';
 import { markRemoteRelayLoopbackRequest } from './remote-relay-inbound.mjs';
 import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { pageConversationRows } from '../public/app/conversation-group-order.mjs';
+import { registerModelBridgeSettingsRoutes } from '../routes/model-bridge-settings-routes.mjs';
+import { listProviders } from './remote-relay-info.mjs';
+import { registerOpenAICodexSettingsRoutes } from '../routes/openai-codex-settings-routes.mjs';
+import { createOpenAICodexProvider } from '../openai-codex/codex-provider.mjs';
+import { createModelBridgeSettingsService } from './model-bridge-settings-service.mjs';
+import { MODEL_BRIDGE_PROVIDERS } from '../../shared/model-bridge-providers.mjs';
+import { modelBridgeCatalog } from '../../shared/model-bridge-catalogs.mjs';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -2556,7 +2563,7 @@ test('relay_info describes providers, workspaces and modes, tolerating missing r
   assert.equal(result.body.platform, 'linux');
   assert.equal(result.body.protocol, 0, 'no identity route: an older relay');
   const byName = Object.fromEntries(result.body.providers.map((entry) => [entry.provider, entry]));
-  assert.deepEqual(Object.keys(byName), ['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api']);
+  assert.deepEqual(Object.keys(byName), ['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan']);
   assert.deepEqual(byName['claude-cloud'], { provider: 'claude-cloud', configured: false, models: [] },
     'a relay without the Claude Cloud settings route has no such provider');
   assert.deepEqual(byName.deepseek, { provider: 'deepseek', configured: false, models: [] },
@@ -2622,6 +2629,25 @@ test('relay_info lists Claude API with its models while the remote has it switch
   assert.equal(off.body.providers.find((entry) => entry.provider === 'claude-api').configured, false);
 });
 
+test('relay_info lists Gemini on the Google AI plan like any provider: its offered models (bases and full ids)', async () => {
+  const { run, remote } = setup();
+  remote.settings['gemini-plan'] = {
+    enabled: true,
+    configured: true,
+    agy: { state: 'ok' },
+    models: [{ modelId: 'gemini-helium-low', name: 'Gemini Helium (Low)' }, { modelId: 'gemini-helium-high', name: 'Gemini Helium (High)' }],
+    offeredModels: ['gemini-helium', 'gemini-helium-low', 'gemini-helium-high'],
+  };
+  const result = await run('relay_info', { relay: 'linux-test', provider: 'gemini-plan' });
+  const entry = result.body.providers.find((item) => item.provider === 'gemini-plan');
+  assert.equal(entry.configured, true);
+  assert.deepEqual(entry.models, ['gemini-helium', 'gemini-helium-low', 'gemini-helium-high']);
+  // agy missing (configured false): listed, not offered to start with.
+  remote.settings['gemini-plan'] = { ...remote.settings['gemini-plan'], configured: false, agy: { state: 'missing' } };
+  const off = await run('relay_info', { relay: 'linux-test', provider: 'gemini-plan' });
+  assert.equal(off.body.providers.find((item) => item.provider === 'gemini-plan').configured, false);
+});
+
 test('create_session takes deepseek and claude-api, as forwarded by a worker that checks the shape only', async () => {
   for (const [provider, model] of [['deepseek', 'deepseek-flash'], ['claude-api', 'claude-sonnet-5-5']]) {
     const { run, remote } = setup();
@@ -2634,6 +2660,122 @@ test('create_session takes deepseek and claude-api, as forwarded by a worker tha
     assert.equal(result.status, 200, JSON.stringify(result.body));
     assert.equal(result.body.provider, provider);
     assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap')[0].body.providerType, provider);
+  }
+});
+
+// What GET /api/settings/openai-api answers on a relay whose key is saved and
+// switched on but whose models were never discovered: the real route's payload.
+// With `codex`, also what GET /api/settings/openai-codex answers there (the
+// real route and provider, Codex installed), its key, switch and flag `extra`.
+async function openaiApiSettingsAnswer({ codex = false, extra = {} } = {}) {
+  const keys = MODEL_BRIDGE_PROVIDERS['openai-api'].settings;
+  const rows = new Map([[keys.apiKey, ['sk', 'proj-FAKEFAKEFAKEFAKE0000wxyz'].join('-')], [keys.enabled, 'true'], ...Object.entries(extra)]);
+  const handlers = new Map();
+  const app = { get: (path, _auth, handler) => handlers.set(`GET ${path}`, handler), post: () => {} };
+  const readSetting = (key) => rows.get(key) ?? '';
+  const settingsService = createModelBridgeSettingsService({ readSetting });
+  registerModelBridgeSettingsRoutes(app, { auth: () => {}, io: { emit() {} }, settingsService, stopWorkers: async () => {} });
+  registerOpenAICodexSettingsRoutes(app, {
+    auth: () => {},
+    openAICodexProvider: createOpenAICodexProvider({
+      readAppSettingValue: readSetting,
+      getModelBridgeSettings: (kind) => settingsService.getSettings(kind),
+      stateOptions: { findSdkDir: () => '/home/dev/sdk/codex', resolveBinary: () => ({ ok: true, command: '/home/dev/codex' }) },
+    }),
+  });
+  const answer = async (route) => {
+    let body = null;
+    let status = 200;
+    const res = { setHeader() {}, status(code) { status = code; return res; }, json(value) { body = value; return res; } };
+    await handlers.get(`GET ${route}`)({}, res);
+    assert.equal(status, 200, route);
+    return body;
+  };
+  const api = await answer('/api/settings/openai-api');
+  return codex ? { api, codex: await answer('/api/settings/openai-codex') } : api;
+}
+
+test('relay_info and create_session offer openai-api once its settings route says it is set up', async () => {
+  const { run, remote } = setup();
+  remote.settings['openai-api'] = await openaiApiSettingsAnswer();
+  const model = modelBridgeCatalog('openai-api').defaultModel;
+  const info = await run('relay_info', { relay: 'linux-test', provider: 'openai-api' });
+  const entry = info.body.providers.find((provider) => provider.provider === 'openai-api');
+  assert.equal(entry.configured, true, JSON.stringify(entry));
+  assert.ok(entry.models.includes(model), `the table's models are offered: ${JSON.stringify(entry.models)}`);
+  const forwarded = validateRemoteRelayToolInput({ action: 'create_session', ...CREATE_ARGS, provider: 'openai-api', model });
+  const created = await run('create_session', forwarded.args);
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.provider, 'openai-api');
+  assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap')[0].body.providerType, 'openai-api');
+  // The route without its service (the 501 the relay answered before): not offered.
+  const bare = setup();
+  bare.remote.settings['openai-api'] = undefined;
+  const refused = await bare.run('create_session', forwarded.args);
+  assert.equal(refused.body.code, CODES.providerUnavailable, JSON.stringify(refused.body));
+});
+
+test('relay_info lists openai-api as configured only as bootstrap takes it: with the bridge-chats flag, or on a relay without Codex', () => {
+  const api = { enabled: true, configured: true, offeredModels: ['gpt-6.2-sol'] };
+  const entry = (settings) => listProviders({ settings, models: {} }).find((row) => row.provider === 'openai-api');
+  const codex = (bridgeChats) => ({ keyConfigured: true, enabled: true, bridgeChats, models: ['gpt-6.2-sol'] });
+  assert.deepEqual(entry({ 'openai-api': api, 'openai-codex': codex(false) }), { provider: 'openai-api', configured: false, models: [] });
+  assert.deepEqual(entry({ 'openai-api': api, 'openai-codex': codex(true) }), { provider: 'openai-api', configured: true, models: ['gpt-6.2-sol'] });
+  // A relay that predates Codex has no flag, and its bootstrap takes openai-api.
+  assert.equal(entry({ 'openai-api': api }).configured, true);
+  // Switched off: not configured, flag or not.
+  assert.equal(entry({ 'openai-api': { ...api, enabled: false }, 'openai-codex': codex(true) }).configured, false);
+});
+
+test('relay_info, create_session and a Codex session\'s child take openai-codex as its state says; openai-api only with the flag', async () => {
+  const { run, remote } = setup();
+  const answers = await openaiApiSettingsAnswer({ codex: true });
+  remote.settings['openai-api'] = answers.api;
+  remote.settings['openai-codex'] = answers.codex;
+  const model = answers.codex.models[0];
+  assert.ok(model, JSON.stringify(answers.codex));
+  const info = await run('relay_info', { relay: 'linux-test', verbose: true });
+  const byName = Object.fromEntries(info.body.providers.map((entry) => [entry.provider, entry]));
+  assert.equal(byName['openai-codex'].configured, true, JSON.stringify(byName['openai-codex']));
+  assert.deepEqual(byName['openai-codex'].models, answers.codex.models);
+  // Its efforts are the openai-api table's, not Copilot's for the same id.
+  remote.models.reasoningByModel = { [model]: ['low'] };
+  remote.models.reasoningByProvider = { 'openai-api': { [model]: ['low', 'medium', 'high'] } };
+  const efforts = await run('relay_info', { relay: 'linux-test', provider: 'openai-codex' });
+  assert.deepEqual(efforts.body.providers.find((entry) => entry.provider === 'openai-codex').efforts, [{ efforts: ['low', 'medium', 'high'], models: [model] }]);
+  assert.deepEqual(byName['openai-api'], { provider: 'openai-api', configured: false, models: [] },
+    'the flag is off: bootstrap would refuse a new openai-api chat (409)');
+  const forwarded = validateRemoteRelayToolInput({ action: 'create_session', ...CREATE_ARGS, provider: 'openai-codex', model });
+  const created = await run('create_session', forwarded.args);
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.provider, 'openai-codex');
+  assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap')[0].body.providerType, 'openai-codex');
+  const apiRefused = await run('create_session', { ...forwarded.args, provider: 'openai-api' });
+  assert.equal(apiRefused.body.code, CODES.providerUnavailable, JSON.stringify(apiRefused.body));
+
+  // A Codex session's child, no provider named: openai-codex and its model.
+  const child = setup({ caller: { provider: 'openai-codex', model } });
+  child.remote.settings['openai-codex'] = answers.codex;
+  const { provider: _none, model: _model, ...bare } = forwarded.args;
+  const made = await child.run('create_session', bare);
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.provider, 'openai-codex');
+  assert.deepEqual(child.remote.callsTo('POST', '/api/conversation/bootstrap').map((call) => [call.body.providerType, call.body.model]), [['openai-codex', model]]);
+
+  // The flag on: openai-api is offered; the switch off: neither is.
+  const flagged = await openaiApiSettingsAnswer({ codex: true, extra: { openai_bridge_chats: 'true' } });
+  const on = setup();
+  on.remote.settings['openai-api'] = flagged.api;
+  on.remote.settings['openai-codex'] = flagged.codex;
+  const onInfo = await on.run('relay_info', { relay: 'linux-test', provider: 'openai-api' });
+  assert.equal(onInfo.body.providers.find((entry) => entry.provider === 'openai-api').configured, true);
+  const off = await openaiApiSettingsAnswer({ codex: true, extra: { [MODEL_BRIDGE_PROVIDERS['openai-api'].settings.enabled]: 'false', openai_bridge_chats: 'true' } });
+  const offRun = setup();
+  offRun.remote.settings['openai-api'] = off.api;
+  offRun.remote.settings['openai-codex'] = off.codex;
+  const offInfo = await offRun.run('relay_info', { relay: 'linux-test', verbose: true });
+  for (const provider of ['openai-api', 'openai-codex']) {
+    assert.equal(offInfo.body.providers.find((entry) => entry.provider === provider).configured, false, provider);
   }
 });
 

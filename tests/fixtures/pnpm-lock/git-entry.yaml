@@ -1,0 +1,26 @@
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      demo-a:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  demo-a@1.0.0:
+    resolution: {integrity: sha512-YQ==}
+
+  demo-git@https://codeload.example.com/example-org/demo/tar.gz/0123456789abcdef0123456789abcdef01234567:
+    resolution: {tarball: https://codeload.example.com/example-org/demo/tar.gz/0123456789abcdef0123456789abcdef01234567}
+    version: 1.0.0
+
+  demo-repo@git+https://example.com/example-org/demo-repo.git#0123456789abcdef0123456789abcdef01234567:
+    resolution: {commit: 0123456789abcdef0123456789abcdef01234567, repo: https://example.com/example-org/demo-repo.git, type: git}
+    version: 1.0.0
+
+snapshots:
+
+  demo-a@1.0.0: {}

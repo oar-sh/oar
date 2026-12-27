@@ -879,7 +879,7 @@ export function registerMessagesImageRoutes(app, deps, { imageSpend }) {
   async function runOpenAIImageRequest(requestBody, { idempotencyKey = '', preview = null, scopeId = '' } = {}) {
     const settings = getOpenAIProviderSettings();
     if (settings?.configured !== true || !String(settings?.apiKey || '').trim()) {
-      return openAIImageRequestRefusal(503, 'IMAGE_PROVIDER_NOT_CONFIGURED', 'OpenAI BYOK is not configured');
+      return openAIImageRequestRefusal(503, 'IMAGE_PROVIDER_NOT_CONFIGURED', 'Set the API key in Settings → Providers → OpenAI API');
     }
     const baseUrl = String(settings.baseUrl || '').trim().replace(/\/+$/, '');
     if (!baseUrl) return openAIImageRequestRefusal(503, 'IMAGE_PROVIDER_NOT_CONFIGURED', 'OpenAI base URL is not configured');

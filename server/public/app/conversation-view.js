@@ -93,7 +93,7 @@ import { CLAUDE_API_BILLING_URL, CLAUDE_API_LIMITS_URL, focusClaudeApiCapInput }
 import { knownConversationBilling, noteConversationBilling } from './usage-limit-ui.js';
 import { confirmCliInstall } from './cli-install-ui.js';
 import { startGrokSignIn } from './grok-auth-ui.js';
-import { openSettingsModal } from './settings-modal.js';
+import { openSettingsModal, runModelBridgeCta } from './settings-modal.js';
 import {
   serializeDraftAttachments,
   hydrateDraftAttachments,
@@ -3802,11 +3802,11 @@ export function runRelayErrorCta(cta) {
     void startGrokSignIn();
     return;
   }
-  const settingsTab = { 'open-grok-settings': 'grok', 'open-copilot-settings': 'copilot', 'open-deepseek-settings': 'deepseek' }[cta];
+  const settingsTab = { 'open-grok-settings': 'grok', 'open-copilot-settings': 'copilot', 'open-deepseek-settings': 'deepseek', 'open-claude-settings': 'claude', 'open-openai-settings': 'openai', 'open-openai-api-settings': 'openai', 'open-gemini-plan-settings': 'gemini', 'open-gemini-api-settings': 'gemini', 'open-codex-plan-settings': 'codex' }[cta];
   if (settingsTab) openSettingsModal('providers', settingsTab);
-  if (cta === 'open-claude-settings') openSettingsModal('providers', 'claude');
   if (cta === 'open-deepseek-top-up') window.open('https://platform.deepseek.com/top_up', '_blank', 'noopener');
   if (cta === 'open-claude-api-settings') openSettingsModal('providers', 'claude-api');
+  runModelBridgeCta(cta); // The bridge providers': their sections in view, their billing and limits pages.
   if (cta === 'open-claude-api-cap') {
     openSettingsModal('providers', 'claude-api');
     focusClaudeApiCapInput();
@@ -5226,7 +5226,6 @@ export function handleKey(e) {
 async function validateSelectedConversationBeforeSend(conversationId = currentConvId) {
   const convId = String(conversationId || '').trim();
   if (!convId) return true;
-
   const current = await loadConversationApi(convId, { limit: 1 });
   if (!current) {
     setModelBanner('⚠️ Selected conversation is unavailable. Please choose another conversation.');
@@ -5236,15 +5235,16 @@ async function validateSelectedConversationBeforeSend(conversationId = currentCo
 
   const conversationSessionId = String(current.sdkSessionId || current.sdk_session_id || '').trim();
   const runtimeSessionSessionId = String(current.runtimeSession?.sdkSessionId || current.runtimeSession?.sdk_session_id || '').trim();
-  if (!conversationSessionId) {
+  // An older relay's compacted chat has no ids at all; the relay binds it at its first send (messages-intake-routes.mjs).
+  const unboundCompacted = !conversationSessionId && !runtimeSessionSessionId && !!String(current.compactedFrom || current.compacted_from || '').trim();
+  if (!conversationSessionId && !unboundCompacted) {
     setModelBanner('⚠️ This conversation is waiting to be claimed by the relay. Please wait, or open another conversation.');
     return false;
   }
-  if (!runtimeSessionSessionId || conversationSessionId !== runtimeSessionSessionId) {
+  if (!unboundCompacted && (!runtimeSessionSessionId || conversationSessionId !== runtimeSessionSessionId)) {
     setModelBanner('⚠️ This conversation is bound to a different relay session. Wait for the matching session to claim it, or open another conversation.');
     return false;
   }
-
   conversations[convId] = {
     ...(conversations[convId] || {}),
     ...current,

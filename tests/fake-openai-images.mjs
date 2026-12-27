@@ -2,7 +2,7 @@
  * A fake of the OpenAI API for image sessions, for tests/image-session.spec.mjs.
  *
  * An in-process HTTP server on a loopback port, the relay pointed at it as its
- * OpenAI Base URL (Settings → Providers → OpenAI, `baseUrl` of
+ * OpenAI Base URL (Settings → Providers → OpenAI API, `baseUrl` of
  * POST /api/settings/openai). It answers:
  *
  *  - `GET /models`: the list the relay's model discovery reads

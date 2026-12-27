@@ -41,7 +41,7 @@ import { firstPackResult, hostlessEnv, npm, npmVersion, run } from "./npm-cli.mj
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DAY_MS = 24 * 60 * 60_000;
 const SLOW = { timeout: 10 * 60_000 };
-// The first npm that applies all four lines of .npmrc (devEngines).
+// The first npm that applies all four lines of .npmrc.
 const POLICY_SINCE = [11, 15, 0];
 // The first npm with min-release-age-exclude (npm 11.15 and 11.16 apply the
 // age rule but know no way to exempt one package).

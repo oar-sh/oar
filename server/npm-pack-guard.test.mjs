@@ -11,6 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { CHANGELOG, trimChangelog } from '../scripts/changelog-trim.mjs';
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Raise deliberately (with a changelog entry) — never because a run went red.
@@ -303,7 +305,103 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // (shared/remote-relay-project-args.mjs), 1 new file.
 // 1053: the session reads' worker field, with the recycle's hold, moved out of the
 // relay dispatcher (server/services/remote-relay-session-workers.mjs), 1 new file.
-const MAX_ENTRIES = 1053;
+// 1068: the model bridge for the OpenAI API and Gemini workers (server/model-bridge/
+// adapters, anthropic-errors, bridge-adapter, bridge-claude-backend, bridge-cli-env,
+// bridge-models, bridge-paths, bridge-server, bridge-session-cleanup,
+// bridge-session-worker, echo-bridge-adapter (since a test fixture, out of the pack), signature-carriage, stream-assembler;
+// server/services/model-bridge-launch.mjs, model-bridge-settings-service.mjs;
+// shared/model-bridge-pricing.mjs, model-bridge-providers.mjs), 17 new runtime
+// modules, less the 2 dead modules removed (provider-routing, windows-terminal-launcher).
+// 1069: the slice warning dismiss service (server/services/project-warning-dismiss.mjs),
+// 1 new file, merged next to the model bridge.
+// The move to pnpm (merged after) ships no new file; its lock and settings stay in
+// the checkout.
+// 1079 since 2026-12-25: the Google AI plan host for agy (shared/gemini-plan.mjs;
+// server/gemini-plan/agy-acp-probe.mjs, agy-args.mjs, agy-binary.mjs, agy-env.mjs,
+// agy-launch.mjs, agy-login-service.mjs, agy-paths.mjs, agy-scrub.mjs,
+// gemini-plan-settings-service.mjs), 10 new files.
+// The OpenAI provider (S2) on the model bridge, 19 new files
+// (server/agent-sdks/openai/entry.mjs, pin.json, pin-lock.json; server/model-bridge/
+// bridge-levers, openai-api-backend, usage-ledger, openai/openai-adapter,
+// openai-transport, responses-request, responses-stream; server/public/app/
+// new-chat-provider-help.mjs, openai-api-settings-ui.js; server/routes/
+// model-bridge-settings-routes; server/services/agent-sdks-in-use,
+// model-bridge-model-catalog, model-bridge-provider, plan-usage-model-bridge;
+// shared/model-bridge-catalogs, openai-api-models), less the echo adapter, now a
+// test fixture: +18, 1087 entries on its own branch.
+// 1097 since 2026-12-25: S2 merged with G1 (and P4, which packs no new file):
+// 1097 entries, 17,705,772 bytes measured.
+// 1087 since 2026-12-25 (G2): the Gemini (Google AI plan) worker over agy ACP
+// (server/gemini-plan-worker/: agy-host-interface, gemini-plan-agent, -models,
+// -normalizer, -session-worker, -steering, -turn-runner, -usage), 8 new files on
+// top of the host; measured 1087 entries, 17,657,816 bytes.
+// 1090 since 2026-12-25 (G3): the gemini-plan worker's relay tools and
+// permissions (server/gemini-plan-worker/gemini-plan-tools.mjs, -permissions,
+// -tool-hooks), 3 new files on top of G2; measured 1090 entries, 17,688,851 bytes.
+// 1108 since 2026-12-25 (G3 with S2): the Gemini (Google AI plan) host, worker
+// and tools (G1, G2, G3) merged with S2; measured 1108 entries, 17,808,962 bytes
+// (94.4 % of 18 MiB).
+// 1112 since 2026-12-26 (CODEX-C0): the Codex pin (server/agent-sdks/codex/:
+// pin.json, pin-lock.json, entry.mjs) and its allow-list (shared/openai-codex.mjs),
+// 4 new files; the binaries come from the agent-SDK store, never the pack.
+// Measured 1112 entries, 17,833,472 bytes.
+// 1118 since 2026-12-26 (CODEX-C1): the Codex host side (server/openai-codex/:
+// codex-binary, -config, -env, -launch, -paths) and the loopback Responses tap
+// (server/model-bridge/responses-tap.mjs), 6 new files; measured 1118 entries,
+// 17,883,213 bytes.
+// 1126 since 2026-12-26 (CODEX-C2): the Codex worker core
+// (server/openai-codex-worker/: app-server-client, codex-approvals, -errors,
+// -normalizer, -session-worker, -turn-runner, -usage) and the shared main guard
+// (shared/worker-runtime/is-main-module.mjs), 8 new files; measured 1126
+// entries, 17,976,661 bytes (95.2 % of 18 MiB).
+// 1127 since 2026-12-26 (CODEX-C3): Codex's background commands and
+// sub-agents (server/openai-codex-worker/codex-lingering.mjs), 1 new file;
+// measured 1127 entries, 17,992,182 bytes (95.3 % of 18 MiB).
+// 1129 since 2026-12-26 (CODEX-C2 fix): plan mode's command allow-list
+// (server/openai-codex-worker/codex-plan-commands.mjs) and Codex's sandbox
+// self-test (server/openai-codex/codex-sandbox-check.mjs), 2 new files;
+// measured 1129 entries, 18,011,455 bytes (95.4 % of 18 MiB).
+// 1134 since 2026-12-26 (CODEX-C4, new files): the Codex worker routes
+// (server/routes/openai-codex-worker-routes.mjs), its launch descriptor and
+// Settings state (server/openai-codex/codex-worker-launch, -settings-state), the
+// spend-cap seam (server/openai-codex-worker/codex-spend-cap.mjs) and the
+// bridge-chats flag (shared/openai-bridge-chats.mjs), 5 new files; measured
+// 1134 entries, 18,032,137 bytes (95.5 % of 18 MiB).
+// 1115 since 2026-12-25 (G4): gemini-plan wired into the relay and the page
+// (server/gemini-plan/gemini-plan-provider, server/services/gemini-plan-launch,
+// server/routes/gemini-plan-settings-routes, -worker-routes; server/public/app/
+// gemini-plan-settings-ui.js, gemini-plan-picker, new-chat-payloads), +7;
+// measured 1115 entries, 17,883,551 bytes (94.7 % of 18 MiB).
+// 1125 since 2026-12-26 (S3): the Gemini API provider on the model bridge
+// (server/agent-sdks/gemini/entry.mjs, pin.json, pin-lock.json; server/model-bridge/
+// gemini/gemini-adapter, gemini-request, gemini-stream, gemini-transport;
+// server/public/app/gemini-api-settings-ui.js, model-bridge-kinds; shared/
+// gemini-api-models), +10; @google/genai installs on demand and is not packed.
+// Measured 1125 entries, 17,973,625 bytes (95.2 % of 18 MiB; +85,460 on work/main
+// 8d45349b, 1115 entries, 17,888,165 bytes).
+// 1120 since 2026-12-26 (pipelines maintainer, model, cases and actions, merged
+// with G4): its migration, the maintainer service and cases module, the shared
+// fence and the graph comparison, +5; measured 1120 entries, 17,982,286 bytes.
+// 1130 since 2026-12-26 (merge of S3 and the pipelines maintainer chain): +10 and +5
+// on 1115. Measured 1130 entries, 18,085,902 bytes (95.8 % of 18 MiB).
+// 1161 since 2026-12-26 (CODEX-C4, merged on work/main b1f6adc7): the Codex
+// worker of CODEX-C0..C4, 31 packed files, on main's 1130: the worker, its
+// launch, tap and SDK pin (C0..C3, 26), the provider for the routes
+// (server/openai-codex/codex-provider.mjs), Settings → Providers → OpenAI API's route
+// (server/routes/openai-codex-settings-routes.mjs), the picker and the Settings
+// UI (server/public/app/openai-codex-picker.mjs, openai-codex-settings-ui.js)
+// and the binding lookup (shared/provider-routing.mjs). Measured 1161 entries,
+// 18,343,493 bytes (97.2 % of 18 MiB).
+// The CHANGELOG cut (PACK-CHANGELOG-TRIM, merged right after) keeps the
+// count: the cut copy is still one entry.
+// 1165 since 2026-12-26 (G5, merged with CODEX-C4): the Gemini plan usage card
+// and limit pause (shared/gemini-plan-limit.mjs, server/gemini-plan/
+// agy-usage-check.mjs, server/services/plan-usage-gemini-plan.mjs,
+// server/public/app/plan-usage-actions.mjs), +4 on 1161; measured 1165 entries, 18,373,405 bytes (97.3 % of 18 MiB).
+// Still 1165 with the Codex usage card (CODEX-S4): +1 server/services/plan-usage-codex-plan.mjs,
+// −1 by moving the spend-cap seam (codex-spend-cap.mjs) into server/openai-codex-worker/codex-usage.mjs.
+// 1175 since the 0.9.49 final cut: measured 1165 entries on the merged tree, +10.
+const MAX_ENTRIES = 1175;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and
@@ -344,7 +442,18 @@ const MAX_ENTRIES = 1053;
 // 17 MiB since 2026-12-24: 0.9.47 left it at 99.9 % of 16.5 MiB, and Arrange+'s
 // placement (pipeline-place.mjs, 25 KB) took it to about 17.32 MB; the idle
 // stop and keep awake add about 30 KB.
-const MAX_UNPACKED_BYTES = 17 * 1024 * 1024;
+// 18 MiB since 2026-12-25: the provider adapters; Gemini and its image sessions
+// follow. The OpenAI provider took it to 17,617,422 bytes (98.8 % of 17 MiB, 119,709
+// bytes of it the provider), and the rest of 0.9.49 brings it nearer the cap.
+// Measured 18,086,334 bytes with work/main 0729affb merged (95.8 %), of it
+// 516,906 the full CHANGELOG.md. Since 2026-12-26 the release pack ships the
+// cut copy (134,249 bytes, 382,657 less) and this ceiling counts that copy
+// (shippedUnpackedSize): 17,703,677 bytes, 93.8 % of 18 MiB.
+// 18,276,613 bytes at the 0.9.49 final cut (18 MiB before): measured 18,276,603
+// shipped bytes on the merged tree (the cut CHANGELOG.md, 139,738 bytes), +10.
+// 18,343,177 bytes since the 0.9.49 changelog fix: measured 18,277,641 shipped
+// bytes (the cut CHANGELOG.md, 140,776 bytes), + 64 KiB.
+const MAX_UNPACKED_BYTES = 18_343_177;
 
 const FORBIDDEN = [
   { name: 'config file', pattern: /(^|\/)config\.json$/ },
@@ -361,6 +470,15 @@ const FORBIDDEN = [
   { name: 'playground', pattern: /^playground\// },
   { name: 'secret-shaped file', pattern: /(token|secret|credential|apikey|api-key)[^/]*\.(json|txt|pem|key)$/i },
 ];
+
+/** The unpacked size of the release tarball: the dry run's, with the cut changelog. */
+function shippedUnpackedSize(pack) {
+  const full = pack.files.find((f) => f.path === CHANGELOG);
+  assert.ok(full, `the pack list has no ${CHANGELOG}`);
+  const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  const cut = Buffer.byteLength(trimChangelog(fs.readFileSync(path.join(repoRoot, CHANGELOG), 'utf8'), manifest));
+  return pack.unpackedSize - full.size + cut;
+}
 
 function readPackList() {
   // On win32 npm is npm.cmd, which execFileSync only resolves through a shell;
@@ -425,12 +543,14 @@ test('npm tarball contains no secrets, state, or tests, and stays lean', () => {
   // dependencies of OAR (the pins ship as pin.json and pin-lock.json).
   // A pack of the checkout has no shrinkwrap: only scripts/pack-release.mjs
   // writes one, into the release tarball (tests/npm-policy/packed-install.test.mjs).
-  const manifests = paths.filter((p) => /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json)$/.test(p));
+  // pnpm's lock and settings are the checkout's, like package-lock.json was.
+  const manifests = paths.filter((p) => /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/.test(p));
   assert.deepEqual(manifests, ['package.json'], `npm manifests besides the package's own:\n${manifests.join('\n')}`);
   // A checkout's test SDK folder (npm run test:sdks) never ships.
   assert.ok(!paths.some((p) => p === '.oar-test-sdks' || p.startsWith('.oar-test-sdks/')), 'tarball ships the test SDK folder');
-  // The repository's npm settings are for development only.
+  // The repository's npm settings are for development only, as is a checkout-local pnpm.
   assert.ok(!paths.some((p) => /(^|\/)\.npmrc$/.test(p)), 'tarball ships an .npmrc');
+  assert.ok(!paths.some((p) => p.startsWith('.tools/')), 'tarball ships the checkout-local tools folder');
   // The Copilot CLI extension is gone: Copilot runs on the SDK worker.
   assert.ok(
     !paths.some((p) => p.startsWith('.github/')),
@@ -456,8 +576,12 @@ test('npm tarball contains no secrets, state, or tests, and stays lean', () => {
     pack.entryCount <= MAX_ENTRIES,
     `tarball grew to ${pack.entryCount} entries (ceiling ${MAX_ENTRIES}) — raise deliberately or trim 'files'`,
   );
+  // The dry run packs the checkout with the full changelog; the release pack
+  // (scripts/pack-release.mjs) ships the cut copy instead, so the ceiling
+  // counts that copy's size in place of the full file's.
+  const shipped = shippedUnpackedSize(pack);
   assert.ok(
-    pack.unpackedSize <= MAX_UNPACKED_BYTES,
-    `tarball grew to ${pack.unpackedSize} bytes unpacked (ceiling ${MAX_UNPACKED_BYTES})`,
+    shipped <= MAX_UNPACKED_BYTES,
+    `tarball grew to ${shipped} bytes unpacked (ceiling ${MAX_UNPACKED_BYTES})`,
   );
 });

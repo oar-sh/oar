@@ -229,6 +229,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   segment: text('segment'),
   item: text('item'),
   controls: z.looseObject({}).optional().describe(FIELDS.controls.description),
+  outcome: choice('outcome', FIELDS.outcome.enum),
   outputs: z.looseObject({}).optional().describe(FIELDS.outputs.description),
   status: choice('status', FIELDS.status.enum),
 };

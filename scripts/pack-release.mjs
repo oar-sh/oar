@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Packs a release tarball of a commit with npm-shrinkwrap.json in it, written
-// from package-lock.json at that moment and nowhere else: the checkout keeps
-// package-lock.json only, and no install runs a script for it.
+// from the commit's lockfile at that moment and nowhere else: from
+// pnpm-lock.yaml (scripts/pnpm-lock.mjs converts it). The checkout keeps the
+// lockfile only, and no install runs a script for it.
 //
 // npm never packs package-lock.json and ignores one inside a package, so
 // without this every `npm install -g @oar-sh/oar` (the oar.sh installers,
@@ -20,6 +21,8 @@
 //   node scripts/pack-release.mjs [--ref <commit>] [--out <dir>]
 //
 // prints the tarball's path; publish exactly that file (`npm publish <tgz>`).
+// The tarball's CHANGELOG.md is the commit's, cut to [Unreleased] and the
+// newest releases with a link to the full one (changelog-trim.mjs).
 // Before it packs, it runs the trust-downgrade check (npm-trust-check.mjs)
 // on that commit's locks and refuses to pack on a finding or a registry
 // document it cannot read; there is no switch to skip it.
@@ -31,41 +34,30 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { CHANGELOG, trimChangelog } from './changelog-trim.mjs';
 import { assertTrustedTree } from './npm-trust-check.mjs';
+import { PNPM_LOCK, readPnpmLock, shrinkwrapFromPnpmLock } from './pnpm-lock.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const SHRINKWRAP = 'npm-shrinkwrap.json';
-const REGISTRY = 'https://registry.npmjs.org/';
+
+/** The shrinkwrap of an extracted tree, from its pnpm-lock.yaml. */
+export function shrinkwrapOfTree(src, manifest) {
+  const pnpmLock = path.join(src, PNPM_LOCK);
+  if (!fs.existsSync(pnpmLock)) throw new Error(`the tree has no ${PNPM_LOCK} to write ${SHRINKWRAP} from`);
+  return shrinkwrapFromPnpmLock(readPnpmLock(fs.readFileSync(pnpmLock, 'utf8')), manifest);
+}
 
 /**
- * The shipped shrinkwrap of a package-lock.json (lockfileVersion 2 or 3):
- * the root entry without its devDependencies and every entry that is not
- * dev-only. Throws when the runtime part holds a per-platform build or an
- * entry from somewhere other than registry.npmjs.org.
+ * Why this npm cannot pack a release, or null: npm 12 leaves the shrinkwrap
+ * out, and the npm policy of .npmrc needs 11.17.0 or newer (DEVELOPING.md).
  */
-export function shrinkwrapFromLock(lock) {
-  if (!lock?.packages?.['']) throw new Error('package-lock.json has no packages[""] (lockfileVersion 2 or newer)');
-  const packages = {};
-  const problems = [];
-  for (const [key, entry] of Object.entries(lock.packages)) {
-    if (key === '') {
-      const { devDependencies: _dev, ...root } = entry;
-      packages[key] = root;
-      continue;
-    }
-    if (entry.dev) continue;
-    if (entry.os || entry.cpu || entry.libc) problems.push(`${key} is a per-platform build`);
-    if (!entry.link && (!String(entry.resolved || '').startsWith(REGISTRY) || !/^sha512-/.test(String(entry.integrity || '')))) {
-      problems.push(`${key} does not resolve to ${REGISTRY} with an integrity hash`);
-    }
-    packages[key] = entry;
-  }
-  if (problems.length) throw new Error(`the lockfile's runtime part cannot ship:\n${problems.join('\n')}`);
-  if (packages['node_modules/better-sqlite3'] && packages['node_modules/better-sqlite3'].gypfile !== false) {
-    throw new Error('the better-sqlite3 entry lost "gypfile": false (server/npm-install-scripts.test.mjs)');
-  }
-  const { name, version, lockfileVersion, requires } = lock;
-  return { name, version, lockfileVersion, requires, packages };
+export function packNpmProblem(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version || '').trim());
+  if (!match) return `could not read the npm version (${JSON.stringify(String(version || '').trim())}); the release pack needs npm 11.17.0 or newer, below 12`;
+  const [major, minor] = [Number(match[1]), Number(match[2])];
+  if (major === 11 && minor >= 17) return null;
+  return `npm ${match[0]} cannot pack the release: it needs npm 11.17.0 or newer, below 12${major >= 12 ? ' (npm 12 never packs a shrinkwrap)' : ''}`;
 }
 
 function run(command, args, options = {}) {
@@ -111,6 +103,12 @@ export async function packRelease({
   trustOptions = {},
   log = (text) => process.stderr.write(`${text}\n`),
 } = {}) {
+  // The npm gate comes first: a wrong npm stops the pack before any file is
+  // written and before the trust check reaches the registry.
+  const [command, prefix] = npmCommand(env);
+  const { stdout: npmVersion } = await run(command, [...prefix, '--version'], { cwd: repo, env });
+  const npmProblem = packNpmProblem(npmVersion);
+  if (npmProblem) throw new Error(npmProblem);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-pack-release-'));
   try {
     const src = path.join(work, 'src');
@@ -120,15 +118,18 @@ export async function packRelease({
     await run(TAR, ['-xf', tar, '-C', src]);
     const manifest = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'));
     if (!manifest.files?.includes(SHRINKWRAP)) throw new Error(`package.json "files" does not list ${SHRINKWRAP}`);
-    if (fs.existsSync(path.join(src, SHRINKWRAP))) throw new Error(`${ref} has a committed ${SHRINKWRAP}; the lockfile is package-lock.json`);
-    const lock = JSON.parse(fs.readFileSync(path.join(src, 'package-lock.json'), 'utf8'));
-    if (lock.version !== manifest.version) throw new Error(`package-lock.json is for ${lock.version}, package.json says ${manifest.version}`);
-    fs.writeFileSync(path.join(src, SHRINKWRAP), `${JSON.stringify(shrinkwrapFromLock(lock), null, 2)}\n`);
+    if (fs.existsSync(path.join(src, SHRINKWRAP))) throw new Error(`${ref} has a committed ${SHRINKWRAP}; the release pack writes it from the lockfile`);
+    fs.writeFileSync(path.join(src, SHRINKWRAP), `${JSON.stringify(shrinkwrapOfTree(src, manifest), null, 2)}\n`);
+    // The package ships the newest releases of the changelog and a link to
+    // the full one (changelog-trim.mjs); the commit keeps the full file.
+    const changelog = path.join(src, CHANGELOG);
+    if (manifest.files.includes(CHANGELOG) && fs.existsSync(changelog)) {
+      fs.writeFileSync(changelog, trimChangelog(fs.readFileSync(changelog, 'utf8'), manifest));
+    }
     for (const line of await trustCheck(src, { fetchImpl, ...trustOptions }) || []) log(line);
 
     const dest = path.resolve(out || repo);
     fs.mkdirSync(dest, { recursive: true });
-    const [command, prefix] = npmCommand(env);
     if (/cmd(\.exe)?$/i.test(command) && /[&|<>^%"!]/.test(dest)) throw new Error(`--out must not hold cmd metacharacters: ${dest}`);
     const { stdout } = await run(command, [...prefix, 'pack', '--json', '--ignore-scripts', '--pack-destination', dest], { cwd: src, env });
     const parsed = JSON.parse(stdout);
@@ -136,8 +137,7 @@ export async function packRelease({
     const tgz = path.join(dest, packed.filename);
     if (!packed.files.some((file) => file.path === SHRINKWRAP)) {
       fs.rmSync(tgz, { force: true });
-      const { stdout: version } = await run(command, [...prefix, '--version'], { cwd: src, env });
-      throw new Error(`npm ${version.trim()} left ${SHRINKWRAP} out of the tarball (npm 12 never packs one): pack the release with npm 11`);
+      throw new Error(`npm ${npmVersion.trim()} left ${SHRINKWRAP} out of the tarball (npm 12 never packs one): pack the release with npm 11`);
     }
     return tgz;
   } finally {

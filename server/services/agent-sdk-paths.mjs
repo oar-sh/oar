@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -67,6 +68,37 @@ export const AGENT_SDK_DESCRIPTORS = Object.freeze({
     packageName: '@cursor/sdk',
     entries: Object.freeze({ main: 'entry.mjs', sqlite: 'entry-sqlite.mjs' }),
     platformScope: '@cursor/sdk-',
+    platforms: null,
+  }),
+  // The OpenAI provider's model bridge (server/model-bridge/openai/): pure
+  // JavaScript, no platform packages.
+  openai: Object.freeze({
+    id: 'openai',
+    label: 'OpenAI SDK',
+    packageName: 'openai',
+    entries: Object.freeze({ main: 'entry.mjs' }),
+    platformScope: null,
+    platforms: null,
+  }),
+  // The openai-codex provider's agent (server/openai-codex/): a native
+  // binary in one platform package; never imported, verified file by file
+  // before each spawn (shared/openai-codex.mjs).
+  codex: Object.freeze({
+    id: 'codex',
+    label: 'Codex engine',
+    packageName: '@openai/codex',
+    entries: Object.freeze({ main: 'entry.mjs' }),
+    platformScope: '@openai/codex-',
+    platforms: null,
+  }),
+  // The Gemini provider's model bridge (server/model-bridge/gemini/): pure
+  // JavaScript, no platform packages.
+  gemini: Object.freeze({
+    id: 'gemini',
+    label: 'Google Gen AI SDK',
+    packageName: '@google/genai',
+    entries: Object.freeze({ main: 'entry.mjs' }),
+    platformScope: null,
     platforms: null,
   }),
   koffi: Object.freeze({
@@ -161,7 +193,7 @@ function matchesList(list, value) {
  */
 export function platformPackageFor(pin) {
   const descriptor = getAgentSdkDescriptor(pin?.id);
-  if (!descriptor || !pin?.lock?.packages) return null;
+  if (!descriptor?.platformScope || !pin?.lock?.packages) return null;
   const { platform, arch, libc } = pin.host;
   for (const [key, entry] of Object.entries(pin.lock.packages)) {
     const name = key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
@@ -175,7 +207,7 @@ export function platformPackageFor(pin) {
 
 /**
  * Whether this host can run the SDK at all, from the descriptor and the
- * lockfile alone: 'yes' (a vendor build for it), 'cli' (none, but the
+ * lockfile alone: 'yes' (a vendor build for it, or no platform build needed), 'cli' (none, but the
  * descriptor lets the host's own CLI do the work there) or 'no' ("not
  * available on this platform", never retried).
  */
@@ -183,6 +215,8 @@ export function agentSdkSupport(pin, { hostCliPlatforms } = {}) {
   const descriptor = getAgentSdkDescriptor(pin?.id);
   if (!descriptor) return 'no';
   if (descriptor.platforms && !descriptor.platforms.includes(pin.host.platform)) return 'no';
+  // Pure JavaScript (no platform packages): wherever Node runs.
+  if (!descriptor.platformScope) return 'yes';
   if (platformPackageFor(pin)) return 'yes';
   return (hostCliPlatforms ?? descriptor.hostCliPlatforms ?? []).includes(pin.host.platform) ? 'cli' : 'no';
 }
@@ -278,7 +312,8 @@ export function findReadyAgentSdkDir(id, {
 
 export const AGENT_SDK_PACKAGE_ROOT = path.resolve(AGENT_SDK_PINS_DIR, '..', '..');
 
-// The test SDK folder of a checkout, beside its node_modules (gitignored).
+// A checkout's own test SDK folder, beside its node_modules (gitignored): the
+// fallback when the machine-wide one would fall inside the relay's state root.
 export const TEST_SDK_DIR_NAME = '.oar-test-sdks';
 
 function isGitCheckout(packageRoot, fsImpl) {
@@ -323,17 +358,49 @@ export function checkoutSdkVersion(id, { packageRoot = AGENT_SDK_PACKAGE_ROOT, f
 }
 
 /**
+ * The machine-wide test SDK folder every checkout of this user shares, under
+ * the user's cache folder: `$XDG_CACHE_HOME` (absolute) or `~/.cache` on
+ * Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows, each with
+ * `oar/test-sdks`. Folders there are per pin hash; the store's lock and
+ * leases keep checkouts that fill or use them at once apart.
+ */
+export function sharedTestSdkDir({ env = process.env, platform = process.platform, homeDir } = {}) {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const named = (key) => {
+    const value = String(env?.[key] || '').trim();
+    return value && p.isAbsolute(value) ? value : '';
+  };
+  homeDir ||= (platform === 'win32' ? named('USERPROFILE') : named('HOME')) || os.homedir();
+  let cache;
+  if (platform === 'win32') cache = named('LOCALAPPDATA') || p.join(homeDir, 'AppData', 'Local');
+  else if (platform === 'darwin') cache = p.join(homeDir, 'Library', 'Caches');
+  else cache = named('XDG_CACHE_HOME') || p.join(homeDir, '.cache');
+  return p.join(cache, 'oar', 'test-sdks');
+}
+
+function isInside(child, parent) {
+  const rel = path.relative(path.resolve(parent), path.resolve(child));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
  * Where a checkout's tests and scripts (no relay) take the SDKs from: a
  * folder with the store's layout, filled by `npm run test:sdks`
- * (scripts/test-sdks.mjs). OAR_TEST_SDK_DIR names another folder (CI, or a
- * deep worktree past the store's path limit on Windows), else
- * `<checkout>/.oar-test-sdks`. Null outside a git checkout: an installed
- * package never reads it, and it is never the relay's store.
+ * (scripts/test-sdks.mjs). OAR_TEST_SDK_DIR names another folder (CI), else
+ * the machine-wide folder (sharedTestSdkDir). A `<checkout>/.oar-test-sdks`
+ * of earlier fills is no longer read and may be deleted. Should the shared
+ * folder fall inside the relay's state root (OAR_STATE_ROOT pointed into
+ * the cache), the checkout keeps its own `.oar-test-sdks`. Null outside a
+ * git checkout: an installed package never reads it, and it is never the
+ * relay's store.
  */
-export function resolveTestSdkDir({ env = process.env, packageRoot = AGENT_SDK_PACKAGE_ROOT, fsImpl = fs } = {}) {
+export function resolveTestSdkDir({ env = process.env, packageRoot = AGENT_SDK_PACKAGE_ROOT, fsImpl = fs, platform = process.platform, homeDir } = {}) {
   if (!isGitCheckout(packageRoot, fsImpl)) return null;
   const override = String(env?.OAR_TEST_SDK_DIR || '').trim();
-  return override ? path.resolve(override) : path.join(path.resolve(packageRoot), TEST_SDK_DIR_NAME);
+  if (override) return path.resolve(override);
+  const shared = sharedTestSdkDir({ env, platform, homeDir });
+  if (isInside(shared, resolveOarRoot(env, platform))) return path.join(path.resolve(packageRoot), TEST_SDK_DIR_NAME);
+  return shared;
 }
 
 export function isAgentSdkFolderName(name) {

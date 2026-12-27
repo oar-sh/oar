@@ -33,7 +33,7 @@ const ZERO_SHA_RE = /^0+$/;
 const DEFAULT_PUBLIC_REMOTE_RE = /github\.com[:/]+oar-sh\/oar(?:\.git)?\/?$/i;
 const PUBLIC_BRANCHES = new Set(['refs/heads/main']);
 // Never scanned: the lockfile is machine-written noise.
-const SCAN_SKIP_FILES = new Set(['package-lock.json']);
+const SCAN_SKIP_FILES = new Set(['pnpm-lock.yaml']);
 // Scanned for private names only: these files have to spell out example
 // secrets and fingerprints, but their examples are invented, so a denylist
 // entry or the gh account in them is a real leak like anywhere else.
@@ -72,13 +72,54 @@ export function evaluatePublicRefs(refs, { env = process.env, isAncestor = () =>
       if (env.OAR_ALLOW_PUBLIC_BRANCH === '1') continue;
       violations.push(
         `${name}: only main and tags go to the public repository. Push topic branches to the `
-        + 'private remote (`git push work <branch>`); land finished work with `npm run land`.',
+        + 'private remote (`git push work <branch>`); land finished work with `pnpm run land`.',
       );
       continue;
     }
     const isNew = ZERO_SHA_RE.test(String(ref.remoteSha || ''));
     if (!isNew && !isAncestor(ref.remoteSha, ref.localSha) && env.OAR_ALLOW_PUBLIC_REWRITE !== '1') {
       violations.push(`${name}: this push would rewrite published history (not a fast-forward).`);
+    }
+  }
+  return violations;
+}
+
+/**
+ * The lock is pnpm-lock.yaml. A pushed commit that has it and a root
+ * package-lock.json too (an `npm install` by habit) is refused, to any remote:
+ * every commit the push brings, not only the tip, so one added and removed
+ * again inside the range is refused too. A package-lock.json alone (a commit
+ * from before pnpm, or a revert to it) passes. `commitsOf(ref)` lists the
+ * commits the ref brings and throws when it cannot (the push is refused); the
+ * tip is checked even when the remote already has it. `lookup(queries)`
+ * answers, for all `<sha>:<path>` queries at once, whether each tree has the
+ * file; it throws when it cannot (the push is refused).
+ */
+export function lockfileViolations(refs, { commitsOf, lookup }) {
+  const violations = [];
+  const listed = [];
+  const firstLine = (error) => String(error?.message || error).split('\n')[0];
+  for (const ref of refs) {
+    if (isDeletion(ref)) continue;
+    try {
+      listed.push({ ref, commits: [...new Set([ref.localSha, ...commitsOf(ref)])] });
+    } catch (error) {
+      violations.push(`${ref.remoteRef}: could not list the commits being pushed (${firstLine(error)}).`);
+    }
+  }
+  const queries = listed.flatMap(({ commits }) => commits.flatMap((sha) => [`${sha}:package-lock.json`, `${sha}:pnpm-lock.yaml`]));
+  const present = new Set();
+  try {
+    if (queries.length) lookup(queries).forEach((has, i) => { if (has) present.add(queries[i]); });
+  } catch (error) {
+    return [...violations, `could not read the trees of the commits being pushed (${firstLine(error)}).`];
+  }
+  for (const { ref, commits } of listed) {
+    const bad = commits.filter((sha) => present.has(`${sha}:package-lock.json`) && present.has(`${sha}:pnpm-lock.yaml`));
+    if (bad.length) {
+      violations.push(`${ref.remoteRef}: ${bad.length === 1 ? 'commit' : 'commits'} ${bad.map((sha) => sha.slice(0, 7)).join(', ')} `
+        + `${bad.length === 1 ? 'has' : 'have'} a package-lock.json beside pnpm-lock.yaml. `
+        + 'Remove it (git rm package-lock.json) from those commits and install with pnpm.');
     }
   }
   return violations;
@@ -158,6 +199,43 @@ export function scanIdentityHeaders(text, identityPatterns) {
   return findings;
 }
 
+/**
+ * Whether each `<sha>:<path>` query names a file, from one
+ * `git cat-file --batch-check` process for all of them (a push over the whole
+ * history stays one process). Throws when git fails or answers short.
+ */
+export function batchHasFiles(queries, { cwd, exec = execFileSync } = {}) {
+  const out = String(exec('git', ['cat-file', '--batch-check'], {
+    cwd, input: `${queries.join('\n')}\n`, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
+  }));
+  const lines = out.split('\n').filter((line, i, all) => i < all.length - 1 || line);
+  if (lines.length !== queries.length) throw new Error(`git cat-file answered ${lines.length} of ${queries.length} queries`);
+  return lines.map((line) => /^[0-9a-f]{40,64} blob \d+$/.test(line));
+}
+
+// The commits a ref brings: those after the remote's old sha, or for a new
+// ref those on no ref of that remote yet.
+function pushRange(ref, remoteName) {
+  return ZERO_SHA_RE.test(String(ref.remoteSha || ''))
+    ? [ref.localSha, '--not', `--remotes=${remoteName}`]
+    : [`${ref.remoteSha}..${ref.localSha}`];
+}
+
+/**
+ * Every commit `ref` brings to `remoteName`. When the remote's old sha is not
+ * here (a forced push over commits never fetched), the commits on no ref of
+ * that remote instead; throws when neither can be listed.
+ */
+export function pushedCommits(ref, { remoteName, cwd }) {
+  const list = (range) => git(['rev-list', ...range], { cwd }).split(/\r?\n/).filter(Boolean);
+  try {
+    return list(pushRange(ref, remoteName));
+  } catch (error) {
+    if (ZERO_SHA_RE.test(String(ref.remoteSha || ''))) throw error;
+    return list(pushRange({ ...ref, remoteSha: '0' }, remoteName));
+  }
+}
+
 export function scanPushedCommits(refs, {
   remoteName,
   cwd,
@@ -168,9 +246,7 @@ export function scanPushedCommits(refs, {
   const findings = [];
   for (const ref of refs) {
     if (isDeletion(ref)) continue;
-    const range = ZERO_SHA_RE.test(String(ref.remoteSha || ''))
-      ? [ref.localSha, '--not', `--remotes=${remoteName}`]
-      : [`${ref.remoteSha}..${ref.localSha}`];
+    const range = pushRange(ref, remoteName);
     let log = '';
     try {
       log = git(['log', '-p', '-U0', '--no-color', '--format=commit %H%n%B', ...range], { cwd });
@@ -204,6 +280,8 @@ export function runPrePush({
   patterns = null,
   privateNamePatterns = null,
   identityPatterns = null,
+  commitsOf = (ref) => pushedCommits(ref, { remoteName, cwd }),
+  lookup = (queries) => batchHasFiles(queries, { cwd }),
 } = {}) {
   const refs = parseRefLines(stdin);
   const pushed = refs.filter((ref) => !isDeletion(ref));
@@ -222,6 +300,13 @@ export function runPrePush({
       for (const violation of violations) log(`  - ${violation}`);
       return 1;
     }
+  }
+
+  const lockViolations = lockfileViolations(pushed, { commitsOf, lookup });
+  if (lockViolations.length) {
+    log(`pre-push: refusing to push to "${remoteName}":`);
+    for (const violation of lockViolations) log(`  - ${violation}`);
+    return 1;
   }
 
   if (!runHygieneGuard({ cwd, log })) {
@@ -249,7 +334,7 @@ export function runPrePush({
         log('then recreate the commits; landing with node scripts/land.mjs does that.');
       }
       if (findings.length > 40) log(`  … and ${findings.length - 40} more`);
-      log('Rewrite those commits (or land a squashed commit with `npm run land`) before publishing.');
+      log('Rewrite those commits (or land a squashed commit with `pnpm run land`) before publishing.');
       return 1;
     }
   }

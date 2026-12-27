@@ -8,6 +8,16 @@ import { FONT_SCALE_CHANGE_EVENT } from './font-scaling.js';
 
 export const TAB_STRIP_SELECTOR = '.settings-tab-strip, .plan-usage-tab-strip, .context-tab-strip, .media-gallery-tabs, .media-gallery-chips';
 
+/**
+ * Provider tabs in the order their strips show them: by the label shown,
+ * A to Z, case-insensitive; equal labels keep their order. Check Usage,
+ * Settings › Providers and Select Models all sort with this.
+ */
+export function sortTabsByLabel(items, labelOf = (item) => item?.label) {
+  const label = (item) => String(labelOf(item) ?? '').trim();
+  return Array.from(items || []).sort((a, b) => label(a).localeCompare(label(b), 'en', { sensitivity: 'base' }));
+}
+
 // Sub-pixel scroll ends (a zoomed page) count as the end.
 const EDGE_SLACK_PX = 1;
 

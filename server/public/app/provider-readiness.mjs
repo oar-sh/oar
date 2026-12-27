@@ -1,8 +1,10 @@
 // Which providers are known to be ready to run a chat, from what the client
 // already loads: the provider settings payloads and the model catalog. No DOM.
 //
-// OpenAI, Claude, Claude API, Claude Cloud, Cursor, Grok and DeepSeek say so
-// themselves: their settings carry `enabled`. Copilot's settings carry its
+// OpenAI, native OpenAI, Claude, Claude API, Claude Cloud, Cursor, Grok and
+// DeepSeek say so
+// themselves: their settings carry `enabled`. Gemini on the Google AI plan is
+// ready when it is on, agy is verified and the last check found it signed in. Copilot's settings carry its
 // switch: off, it is not ready. On, the relay still never asks whether the
 // Copilot CLI is signed in, so the best signal is indirect: has a
 // real Copilot model list ever reached the catalog? A fresh database is seeded
@@ -22,14 +24,20 @@
 // block: the relay installs it on the first launch and keeps the turn queued,
 // so the provider stays ready and only gets a note.
 
+import { codexPlanNotReadyText, codexPlanReady, openAICodexNotReadyText, openAICodexReady } from './openai-codex-picker.mjs';
+
 export const SEED_CATALOG_SOURCE = 'bootstrap-seed';
 
-// The SDK each provider's workers run on (session-worker-launch-service.mjs).
+// The SDKs each provider's workers run on (session-worker-launch-service.mjs).
+// Native OpenAI and the Gemini API run Claude Code, and their bridges need
+// the vendor's SDK.
 const PROVIDER_AGENT_SDKS = Object.freeze({
-  claude: 'claude',
-  'claude-api': 'claude',
-  deepseek: 'claude',
-  cursor: 'cursor',
+  claude: Object.freeze(['claude']),
+  'claude-api': Object.freeze(['claude']),
+  deepseek: Object.freeze(['claude']),
+  'openai-api': Object.freeze(['claude', 'openai']),
+  gemini: Object.freeze(['claude', 'gemini']),
+  cursor: Object.freeze(['cursor']),
 });
 
 /**
@@ -64,7 +72,23 @@ const SETTINGS_PROVIDERS = Object.freeze([
   ['cursor', 'cursor'],
   ['grok', 'grok'],
   ['deepseek', 'deepseek'],
+  ['openaiApi', 'openai-api'],
+  ['geminiApi', 'gemini'],
+  ['geminiPlan', 'gemini-plan'],
+  ['openaiCodex', 'openai-codex'],
+  ['codexPlan', 'codex-plan'],
 ]);
+
+// Whether a provider's payload says it is on (and, for gemini-plan, usable).
+function payloadReady(key, payload) {
+  // Codex says itself: key, switch and its install (it has no SDK row here).
+  if (key === 'openaiCodex') return openAICodexReady(payload);
+  if (key === 'codexPlan') return codexPlanReady(payload);
+  if (key === 'geminiPlan') {
+    return payload?.enabled === true && payload?.agy?.state === 'ok' && payload?.login?.state === 'signed_in';
+  }
+  return payload?.enabled === true;
+}
 
 /** Payloads whose absence means "could not be loaded" rather than "not offered". */
 const REQUIRED_INPUTS = Object.freeze(['copilot', 'openai', 'claude', 'cursor', 'grok', 'catalog']);
@@ -79,6 +103,11 @@ const REQUIRED_INPUTS = Object.freeze(['copilot', 'openai', 'claude', 'cursor', 
  * @param {object|null} [input.cursor]
  * @param {object|null} [input.grok]
  * @param {object|null} [input.deepseek] null on a relay without DeepSeek: not offered, not unknown
+ * @param {object|null} [input.openaiApi] native OpenAI (GET /api/settings/openai-api); null on a relay without it
+ * @param {object|null} [input.geminiApi] the Gemini API (GET /api/settings/gemini); null on a relay without it
+ * @param {object|null} [input.geminiPlan] GET /api/settings/gemini-plan; null on a relay without it
+ * @param {object|null} [input.openaiCodex] GET /api/settings/openai-codex; null on a relay without it
+ * @param {object|null} [input.codexPlan] GET /api/settings/codex-plan; null on a relay without it
  * @param {object|null} [input.catalog]
  * @param {object|null} [input.agentSdks] GET /api/agent-sdks/status; absent or null changes nothing
  * @returns {{ known: boolean, anyReady: boolean, ready: string[], copilot: 'ready' | 'unknown' | 'off', reasons?: Record<string, { blocking: boolean, text: string }> }}
@@ -93,10 +122,16 @@ export function resolveProviderReadiness(input = {}) {
   const ready = [];
   const reasons = {};
   for (const [key, providerId] of SETTINGS_PROVIDERS) {
-    if (payloads[key]?.enabled !== true) continue;
-    const reason = sdks && PROVIDER_AGENT_SDKS[providerId]
-      ? agentSdkReadinessReason(sdks[PROVIDER_AGENT_SDKS[providerId]])
-      : null;
+    if (!payloadReady(key, payloads[key])) {
+      // A Codex with its key set but not usable says why (no key: not offered).
+      if (key === 'openaiCodex' && payloads[key]?.keyConfigured === true) reasons[providerId] = { blocking: true, text: openAICodexNotReadyText(payloads[key]) };
+      // Codex signed in but not usable says why (signed out: not offered).
+      if (key === 'codexPlan' && payloads[key]?.signedIn === true) reasons[providerId] = { blocking: true, text: codexPlanNotReadyText(payloads[key]) };
+      continue;
+    }
+    // The first SDK that blocks, else the first that only waits.
+    const sdkReasons = sdks ? (PROVIDER_AGENT_SDKS[providerId] || []).map((id) => agentSdkReadinessReason(sdks[id])).filter(Boolean) : [];
+    const reason = sdkReasons.find((entry) => entry.blocking) || sdkReasons[0] || null;
     if (reason) reasons[providerId] = reason;
     if (!reason?.blocking) ready.push(providerId);
   }
@@ -106,11 +141,11 @@ export function resolveProviderReadiness(input = {}) {
     : (payloads.catalog && typeof payloads.catalog === 'object' && source && source !== SEED_CATALOG_SOURCE ? 'ready' : 'unknown');
   if (copilot === 'ready') ready.push('github');
   const answer = { known, anyReady: ready.length > 0, ready, copilot };
-  if (sdks) answer.reasons = reasons;
+  if (sdks || Object.keys(reasons).length) answer.reasons = reasons;
   return answer;
 }
 
-/** The blocking reasons of a readiness answer, each once (three providers share Claude's SDK). */
+/** The blocking reasons of a readiness answer, each once (four providers share Claude's SDK). */
 export function blockingReadinessReasons(readiness) {
   const texts = Object.values(readiness?.reasons || {})
     .filter((reason) => reason?.blocking === true)
@@ -155,6 +190,11 @@ const inputs = {
   cursor: undefined,
   grok: undefined,
   deepseek: undefined,
+  openaiApi: undefined,
+  geminiApi: undefined,
+  geminiPlan: undefined,
+  openaiCodex: undefined,
+  codexPlan: undefined,
   catalog: undefined,
   agentSdks: undefined,
 };

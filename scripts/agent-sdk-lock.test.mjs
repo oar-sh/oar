@@ -66,8 +66,16 @@ test('generate runs npm under the repository .npmrc and passes the exclude flags
   assert.match(calls[0].pkg, /oar-agent-sdk-demo/);
   assert.deepEqual(calls[0].args.slice(0, 2), ['install', '--package-lock-only']);
   assert.equal(calls[0].args.at(-1), EXCLUDE);
+  // Scripts off: the flag, and nothing that turns them back on.
+  assert.ok(calls[0].args.includes('--ignore-scripts'));
+  assert.ok(!calls[0].args.some((arg) => /^--(no-ignore-scripts|ignore-scripts=false|allow-scripts)/.test(arg)));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(fixture.pinsDir, 'demo', 'pin-lock.json'), 'utf8')), fixture.lock);
   assert.deepEqual(fs.readdirSync(fixture.tmpDir), [], 'the work folder is gone');
+});
+
+test('the repository .npmrc the lock run copies keeps scripts off', () => {
+  const npmrc = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', '.npmrc'), 'utf8');
+  assert.match(npmrc, /^ignore-scripts=true$/m);
 });
 
 test('generate writes no lock that resolves off the public registry', (t) => {

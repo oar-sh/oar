@@ -63,6 +63,12 @@
 // of a stored text reads them, and a script write checks the pipeline again
 // (its problems, not its version). A rename rewrites `script: <old>` in the
 // text through `change` here, in the script write's transaction.
+//
+// A pipeline's maintainer (pipeline-maintainer.mjs, `maintainer`): every
+// write tells it the saved model inside its transaction, so the owner's
+// Allow follows the file (the owner's save allows at once; an agent's save
+// that names a new maintainer asks the owner on a card, raised after the
+// commit). A pipeline's view carries the maintainer's state.
 
 import { Buffer } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
@@ -78,6 +84,8 @@ import { PIPELINE_CONTROL_FLIPS_TABLE, PIPELINE_CONTROL_VALUES_TABLE, migratePip
 import { PIPELINE_AGENT_ACCESS_TABLE, migratePipelineAgentAccess } from '../migrations/0073-pipeline-agent-access.mjs';
 import { migratePipelineScripts } from '../migrations/0076-pipeline-scripts.mjs';
 import { PIPELINE_SCRIPT_RENAMED_NOTE, PIPELINE_SCRIPT_STATUS, createPipelineScriptService } from './pipeline-script-service.mjs';
+import { createPipelineMaintainer } from './pipeline-maintainer.mjs';
+import { maintainerRefusedKeys } from '../../shared/pipeline-graph-equal.mjs';
 
 export const PIPELINE_ID_PREFIX = 'ppl_';
 export const PIPELINE_STATES = Object.freeze(['draft', 'active']);
@@ -196,6 +204,8 @@ export function createPipelineService({
   relayCheck = null,
   // Where this relay runs its scripts (process.platform): the script checks of a segment (script_program).
   platform = process.platform,
+  // The maintainer's model and rights (pipeline-maintainer.mjs); without one, one that raises no card.
+  maintainer = null,
   logger = console,
 } = {}) {
   if (!db) throw new Error('createPipelineService needs db');
@@ -206,6 +216,7 @@ export function createPipelineService({
   const controls = createPipelineControls({ db, now });
   const access = createPipelineAgentAccess({ db });
   migratePipelineScripts(db);
+  const maintainers = maintainer || createPipelineMaintainer({ db, selfRelayId: self, now, logger });
   const iso = () => new Date(now()).toISOString();
   // Made below, with its host: the parts of this service it uses.
   let scripts = null;
@@ -307,8 +318,11 @@ export function createPipelineService({
   function view(row) {
     const { errors, problems } = findingsOf(row);
     const model = parseJson(row.model_json);
+    const maintainerState = row.deleted_at ? null : maintainers.stateOf(row.id, model);
     return {
       ...summary(row),
+      // Its maintainer: allowed, waiting for the owner's Allow, denied or with problems.
+      ...(maintainerState ? { maintainer: maintainerState } : {}),
       controls: controls.state(row.id, model),
       text: row.text_md,
       model,
@@ -352,6 +366,16 @@ export function createPipelineService({
   }
 
   // -- the write frame ------------------------------------------------------
+
+  /** After a write committed: the maintainer's card raised or withdrawn (pipeline-maintainer.mjs afterCommit). */
+  function afterMaintainer(followUp) {
+    if (!followUp) return;
+    try {
+      maintainers.afterCommit(followUp);
+    } catch (error) {
+      logger?.warn?.(`[pipelines] the maintainer's Allow card was not handled: ${error?.message || error}`);
+    }
+  }
 
   function tell(change) {
     if (typeof onChange !== 'function') return;
@@ -418,6 +442,22 @@ export function createPipelineService({
   }
 
   /**
+   * A maintainer_gate is answered by the maintainer: an active pipeline with
+   * one needs its maintainer named and allowed (the Allow is the owner's).
+   * Asked inside the save's transaction, after the maintainer's onSave.
+   */
+  function refuseGateWithoutMaintainer(pipelineId, model, state) {
+    if (state !== 'active') return;
+    const gates = Object.entries(model?.segments && typeof model.segments === 'object' ? model.segments : {}).filter(([, segment]) => segment?.type === 'maintainer_gate').map(([key]) => key);
+    if (!gates.length) return;
+    const found = maintainers.stateOf(pipelineId, model);
+    if (found?.state === 'allowed') return;
+    fail(PIPELINE_ERRORS.unusable, `an active pipeline with the maintainer_gate ${gates.join(', ')} needs its maintainer allowed (${found?.message || 'no maintainer named'}); save it as a draft, let the owner allow the maintainer, then make it active`, {
+      errors: [], problems: [], segments: gates,
+    });
+  }
+
+  /**
    * The call check of a save, inside its transaction: refuses an active one
    * with call problems; answers the problems to store and the warnings.
    */
@@ -457,7 +497,7 @@ export function createPipelineService({
    * runs first inside the transaction, also when the text stays (a script
    * rename), and `rename` makes the checks read that script's new name.
    */
-  function change(actorInput, ref, version, next, { during = null, rename = null } = {}) {
+  function change(actorInput, ref, version, next, { during = null, rename = null, maintainerAllow = false, asMaintainer = false } = {}) {
     const record = writerOf(actorInput);
     const at = iso();
     let result = null;
@@ -488,6 +528,7 @@ export function createPipelineService({
     }
     if (result.unchanged) return { ok: true, pipelineId: result.row.id, key: result.row.key, state: result.row.state, version: result.row.version, unchanged: true, ...(during ? { problems: result.problems } : {}) };
     const { row, warnings } = result;
+    afterMaintainer(result.maintainer);
     const mirror = mirrorOf(row, { at });
     tell({ pipelineId: row.id, key: row.key, version: row.version, action: result.action });
     for (const off of result.switchedOff || []) tellAccess(off);
@@ -501,6 +542,9 @@ export function createPipelineService({
         ? { problems: ready.problems, ...checkDelete(row) }
         : checkCalls({ id: row.id, key, previousKey: row.key, model, text, state, problems: ready.problems });
       const { problems } = found;
+      // The pipeline's maintainer edits prompts and texts; the owner's keys stay the owner's.
+      const refused = asMaintainer && !wanted.deleted ? maintainerRefusedKeys(parseJson(row.model_json, {}), model) : [];
+      if (refused.length) fail(PIPELINE_ERRORS.ownerOnly, `the maintainer may not change ${refused.join(', ')}: that stays the owner's`, { keys: refused });
       if (!wanted.deleted && text === row.text_md && state === row.state) {
         // Nothing to save, but problems found under older checks (or before a script rename) are replaced.
         if (row.problems_version !== PIPELINE_CHECKS_VERSION || during) repo.setProblems(row.id, json(problems), PIPELINE_CHECKS_VERSION);
@@ -541,7 +585,9 @@ export function createPipelineService({
       });
       // An agent's change: no other agent runs it (or a caller of it) unasked any more.
       const switchedOff = record.kind === 'person' ? [] : agentEditSwitchesOff(row, key, record, at);
-      return { row: repo.pipelineById(row.id), action: wanted.action, warnings: found.warnings, switchedOff, problems };
+      const maintainerFollowUp = maintainers.onSave({ pipelineId: row.id, key, model: wanted.deleted ? null : model, record, at, ownerAllow: maintainerAllow === true });
+      if (!wanted.deleted) refuseGateWithoutMaintainer(row.id, model, state);
+      return { row: repo.pipelineById(row.id), action: wanted.action, warnings: found.warnings, switchedOff, problems, maintainer: maintainerFollowUp };
     }
   }
 
@@ -660,7 +706,7 @@ export function createPipelineService({
 
   /**
    * A new pipeline from its file (`text`), or an empty draft from `key` and
-   * `title`. `state` defaults to draft.
+   * `title`. `state` defaults to draft. `maintainerAllow` as for update.
    */
   function create(actorInput, opts = {}) {
     const record = writerOf(actorInput);
@@ -679,7 +725,7 @@ export function createPipelineService({
     refuseReservedKey(model.pipeline);
     const diff = unifiedLineDiff('', text, { oldLabel: '/dev/null', newLabel: `${model.pipeline} (revision 1)` });
     const at = iso();
-    const { row, warnings, switchedOff } = db.transaction(() => {
+    const { row, warnings, switchedOff, maintainerFollowUp } = db.transaction(() => {
       const holder = repo.pipelineByKey(model.pipeline);
       if (holder) fail(PIPELINE_ERRORS.keyTaken, `a pipeline with the key ${model.pipeline} exists already`, { key: model.pipeline, pipelineId: holder.id });
       const found = checkCalls({ id: null, key: model.pipeline, model, text, state, problems: fileProblems });
@@ -718,8 +764,11 @@ export function createPipelineService({
       const made = repo.pipelineById(id);
       // An agent's new pipeline may take a key others already call: those callers stop being run unasked.
       const switchedOff = record.kind === 'person' ? [] : agentEditSwitchesOff(made, made.key, record, at);
-      return { row: made, warnings: found.warnings, switchedOff };
+      const maintainerFollowUp = maintainers.onSave({ pipelineId: id, key: made.key, model, record, at, ownerAllow: opts.maintainerAllow === true });
+      refuseGateWithoutMaintainer(id, model, state);
+      return { row: made, warnings: found.warnings, switchedOff, maintainerFollowUp };
     }).immediate();
+    afterMaintainer(maintainerFollowUp);
     const mirror = mirrorOf(row, { at });
     tell({ pipelineId: row.id, key: row.key, version: 1, action: 'create' });
     for (const off of switchedOff) tellAccess(off);
@@ -745,7 +794,9 @@ export function createPipelineService({
   /**
    * Changes a pipeline: a new `text`, or a changed `model` (written over the
    * current text, so untouched lines and comments stay), and/or its `state`.
-   * `version` is the version the caller read.
+   * `version` is the version the caller read. `maintainerAllow: true` only
+   * from the owner's own save routes: a person's save allows the maintainer
+   * it names only then (pipeline-maintainer.mjs).
    */
   function update(actorInput, ref, opts = {}) {
     if (opts.text != null && opts.model != null) fail(PIPELINE_ERRORS.invalid, 'give text or model, not both', { field: 'model' });
@@ -764,17 +815,23 @@ export function createPipelineService({
         if (lost) fail(PIPELINE_ERRORS.invalid, `the model cannot be written as a file without a change: ${lost}`, { field: 'model' });
       }
       return { text, state: stateOf(opts.state, row.state), action: 'update', note };
-    });
+    }, { maintainerAllow: opts.maintainerAllow === true, asMaintainer: opts.asMaintainer === true });
   }
+
+  const notByMaintainer = (opts, what) => {
+    if (opts.asMaintainer === true) fail(PIPELINE_ERRORS.ownerOnly, `the maintainer may not ${what} the pipeline: that stays the owner's`, { action: what });
+  };
 
   /** Deletes a pipeline softly: a last revision, the row kept, the key free again. */
   function remove(actorInput, ref, opts = {}) {
+    notByMaintainer(opts, 'delete');
     const note = noteOf(opts.note);
     return change(actorInput, ref, opts.version, () => ({ deleted: true, action: 'delete', note }));
   }
 
   /** A new revision whose text is that of revision `rev`. */
   function revert(actorInput, ref, opts = {}) {
+    notByMaintainer(opts, 'revert');
     const rev = Number(opts.rev);
     if (!Number.isInteger(rev) || rev < 1) fail(PIPELINE_ERRORS.invalid, 'rev must be a revision number', { field: 'rev' });
     const note = noteOf(opts.note);
@@ -952,6 +1009,8 @@ export function createPipelineService({
     overwriteMirror,
     /** The pipeline's own scripts (pipeline-script-service.mjs). */
     scripts,
+    /** The pipelines' maintainers: Allow cards, rights, cases (pipeline-maintainer.mjs). */
+    maintainer: maintainers,
     /** The check context of a pipeline's scripts, for a text checked without saving (the check route). */
     scriptContext: (ref) => scriptContext(locate(ref).id),
   };

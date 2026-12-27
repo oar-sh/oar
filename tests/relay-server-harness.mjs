@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveTestSdkDir } from "../server/services/agent-sdk-paths.mjs";
 import { resolveDatabaseFile } from "../server/services/database-file.mjs";
+import { TMUX_WORKER_EXPORTED_ENV_VARS, WORKER_SECRET_ENV_VARS } from "../server/services/session-worker-launch-service.mjs";
 import { redactSecretsInText } from "../server/services/worker-secret-redaction.mjs";
 import { FETCH_BAD_PORTS } from "./helpers/fetchable-port.mjs";
 
@@ -320,12 +321,36 @@ export function removeStateRoot(stateRoot) {
 }
 
 /**
+ * What a relay hands each of its sessions: the per-launch exports and the
+ * secrets (the session's agent token among them), as the relay's own launch
+ * service lists them. A suite started from inside a relay session inherits
+ * them; passed on, the test relay would run its workers from that relay's
+ * install with that session's identity. Only the keys are removed.
+ */
+export const RELAY_SESSION_ENV_KEYS = Object.freeze([...new Set([...WORKER_SECRET_ENV_VARS, ...TMUX_WORKER_EXPORTED_ENV_VARS])]);
+
+export function withoutRelaySessionEnv(env) {
+  const next = { ...env };
+  for (const key of RELAY_SESSION_ENV_KEYS) delete next[key];
+  return next;
+}
+
+/**
+ * The environment of the Playwright child run-e2e.mjs starts: the host's
+ * without the relay session keys, and `vars` (what run-e2e publishes to the
+ * specs) over it. The relays the specs boot get the same from startRelayServer.
+ */
+export function playwrightChildEnv(vars = {}, baseEnv = process.env) {
+  return { ...withoutRelaySessionEnv(baseEnv), ...vars };
+}
+
+/**
  * The server environment. `overrides` is applied last so a spec-owned server can
  * deliberately relax one pin (the SDK path) or set a flag without copying the block.
  * `baseEnv` is what the pins go over: the host's environment for e2e, an
  * environment built from nothing for a scratch relay
  * (tests/helpers/scratch-relay-env.mjs). `testSdkDir` is the agent SDK store
- * the relay uses: this checkout's test SDK folder by default (null: none
+ * the relay uses: the test SDK folder by default (null: none
  * pinned, the store under the temp HOME).
  */
 export function buildRelayServerEnv({
@@ -355,7 +380,7 @@ export function buildRelayServerEnv({
   const disableCliSpawn = allowCli ? "" : "1";
 
   return {
-    ...baseEnv,
+    ...withoutRelaySessionEnv(baseEnv),
     COPILOT_WORKSPACE_ROOT: repoRoot,
     // The package root, which a relay exports to its sessions: inherited, the
     // test server would report that install's version and commit and start
@@ -471,7 +496,7 @@ export function buildRelayServerEnv({
     OAR_CLAUDE_CLOUD_BRANCH_LOOKUP: "off",
 
     // --- Agent SDKs -------------------------------------------------------
-    // The SDK store of a test relay is the checkout's test SDK folder
+    // The SDK store of a test relay is the test SDK folder
     // (npm run test:sdks fills it), never the host's: with HOME in the temp
     // state root, the relay would otherwise download every SDK it reconciles
     // into a fresh store at each start. A spec that tests the store itself

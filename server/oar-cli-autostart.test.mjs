@@ -442,6 +442,8 @@ test('uninstall of a stopped relay removes the generated entries, keeps hand-mad
   fs.writeFileSync(path.join(install.stateRoot, 'data', 'oar.db'), 'db');
   const relay = fakeRelay();
   relay.running = false;
+  // No PATH: the npm lookup sees only the fake C:\node, not this host's npm.
+  for (const key of Object.keys(install.env)) if (key.toUpperCase() === 'PATH') install.env[key] = '';
   const result = await runUninstall(install.options({ argv: ['--yes'], fetchImpl: relay.fetch }));
   assert.deepEqual(result, { code: 0, reason: 'uninstalled' });
   assert.deepEqual(install.calls, ['elevate:disable', 'signin:false']);
@@ -454,7 +456,9 @@ test('uninstall of a stopped relay removes the generated entries, keeps hand-mad
   const [helper] = install.spawned;
   assert.equal(helper.command, 'C:\\node\\node.exe');
   assert.deepEqual(helper.args.slice(0, 2), ['-e', UNINSTALL_HELPER_SOURCE]);
-  assert.deepEqual(helper.args.slice(2), ['4242', path.join(install.stateRoot, 'logs', 'oar-uninstall.log'), install.root, 'npm.cmd', 'uninstall', '-g', '@oar-sh/oar']);
+  // No npm-cli.js or npm.cmd at the fake C:\node: npm.cmd beside that Node by
+  // its full path, never the bare name (resolveNpmInvocation).
+  assert.deepEqual(helper.args.slice(2), ['4242', path.join(install.stateRoot, 'logs', 'oar-uninstall.log'), install.root, 'C:\\node\\npm.cmd', 'uninstall', '-g', '@oar-sh/oar']);
   assert.equal(helper.spawnOptions.detached, true, 'it outlives oar');
   assert.equal(helper.spawnOptions.cwd, install.env.HOME, 'not inside the package npm removes');
 });
@@ -634,6 +638,23 @@ test('the uninstall helper waits for oar to end, then runs npm and logs the outc
   const written = fs.readFileSync(log, 'utf8');
   assert.match(written, /node --version: exit 0\nv\d+/);
   assert.match(written, /Left behind: .*\.oar-a1b2c3 holds files a program still ran from .* Delete it once nothing runs from it any more, at the latest after a reboot\./);
+});
+
+test('the uninstall helper runs a .cmd by full path through cmd.exe with every token quoted, also with spaces', { timeout: 20_000, skip: process.platform !== 'win32' }, async (t) => {
+  // host-platform: cmd.exe and .cmd files exist only on Windows
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-uninstall-helper-cmd-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, 'Program Files', 'nodejs');
+  fs.mkdirSync(dir, { recursive: true });
+  const cmd = path.join(dir, 'npm.cmd');
+  fs.writeFileSync(cmd, '@echo off\r\necho dp0=%~dp0 arg1=%~1\r\n');
+  const log = path.join(root, 'oar-uninstall.log');
+  const helper = spawn(process.execPath, ['-e', UNINSTALL_HELPER_SOURCE, '999999999', log, root, cmd, 'two words'], { stdio: 'ignore', windowsHide: true });
+  await new Promise((resolve) => helper.on('exit', resolve));
+  const written = fs.readFileSync(log, 'utf8');
+  assert.match(written, /: exit 0\n/);
+  // %~dp0 is the batch file's own folder (not the cwd), and the spaced argument arrives whole.
+  assert.ok(written.includes(`dp0=${dir}\\ arg1=two words`), written);
 });
 
 test('uninstall in a checkout removes nothing', async (t) => {

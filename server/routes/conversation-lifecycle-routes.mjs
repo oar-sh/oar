@@ -13,6 +13,7 @@ import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 import { removeClaudeSessionLeftovers } from '../services/claude-session-leftovers.mjs';
 import { DEEPSEEK_USAGE_CHECKPOINTS_TABLE } from '../migrations/0024-deepseek-usage-totals.mjs';
 import { claudeProjectDirSlug } from '../services/claude-session-root-service.mjs';
+import { createModelBridgeSessionCleanup } from '../model-bridge/bridge-session-cleanup.mjs';
 import { buildTerminalFailureTextForChat } from './messages-helpers.mjs';
 import { mapSubagentRunHeader } from '../services/subagent-timeline-service.mjs';
 import { QUEUE_WAKE_FUNCTION } from '../services/queue-wake-hook.mjs';
@@ -65,6 +66,7 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
     resolveClaudeSessionRoot,
     resolveDeepSeekSessionRoot,
     deepseekClaudeConfigDir,
+    modelBridgeDataDir = '',
     shares,
     emitGroupChanged,
     isPidAlive,
@@ -268,6 +270,9 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
     return { deleted: outcome.deleted === null && removed.length ? true : outcome.deleted };
   }
 
+  // The bridge kinds' (OpenAI API, Gemini): their state folders and sidecars.
+  const modelBridgeCleanup = createModelBridgeSessionCleanup({ dataDir: modelBridgeDataDir, deleteClaudeCliSession });
+
   /**
    * The Copilot session, through the runtime's own deleteSession(). Nothing
    * retries one that fails: its state stays in the session-state folder.
@@ -311,6 +316,7 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
     try {
       if (provider === 'claude' || provider === 'claude-api') return deleteClaudeCliSession({ conversation, runtimeSession });
       if (provider === 'deepseek') return deleteDeepSeekCliSession({ conversation, runtimeSession });
+      if (modelBridgeCleanup.configDirFor(provider)) return modelBridgeCleanup.deleteCliSession({ conversation, conversationId, sdkSessionId, runtimeSession });
       if (!sdkSessionId) return { deleted: null };
       if (!provider || provider === 'github' || provider === 'openai') {
         return await deleteCopilotCliSession({ sdkSessionId, copilotOff: isCopilotProviderType(provider) && !isCopilotEnabled() });
@@ -620,6 +626,7 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
           db.prepare(`UPDATE conversations SET archived = 1, updated_at = ? WHERE id = ?`).run(archivedAt, id);
           return cancelQueuedRowsOnArchive(id, archivedAt);
         })();
+        if (stoppedSessionId) modelBridgeCleanup.removeSidecars(stmts.getRuntimeSessionByConversation?.get?.(id)?.provider_type, [workerSessionId, id]);
         io.emit('conversation_archived', { conversationId: id, archived: true });
         announceArchiveCancel(id, cancelled);
         const failedMessageIds = failOrphanedTurnsOnArchive(id, orphanedRows, workerSessionId);

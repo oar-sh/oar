@@ -405,6 +405,89 @@ test('a run grant runs and controls the pipeline, never changes it: a change ask
   }
 });
 
+test('step_result at a maintainer_gate: the gate case\'s session answers it with a choice; others are refused, nothing changed; an active pipeline needs its maintainer allowed', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', conversations: ['conv-a', 'conv-b', 'conv-maint'] });
+  try {
+    const started = [];
+    relay.parts.engine().registerHandler('agent', { start(ctx) { started.push(ctx); }, onEvent() {}, cancel() {} });
+    const text = ['---', 'pipeline: gated', 'version: 1', 'maintainer:', '  kind: permanent', '  session: conv-maint', 'segments:',
+      '  a:', '    type: agent', '    outputs: [{ name: x, type: text }]',
+      '  gate:', '    type: maintainer_gate', '    inputs: { x: a.x }', '    options: [approve, redo]', '    on: { redo: a }',
+      '  b:', '    type: agent', '    inputs: { choice: gate.choice }', '---', ''].join('\n');
+    // An agent cannot make it active: the maintainer is not allowed yet.
+    const refused = await relay.call('conv-a', 'update_pipeline', { create: true, text, state: 'active' });
+    assert.equal(refused.status, 422, JSON.stringify(refused.body));
+    assert.equal(refused.body.code, 'PIPELINE_UNUSABLE');
+    assert.match(refused.body.error, /maintainer_gate gate needs its maintainer allowed/);
+    relay.parts.service().create({ kind: 'person' }, { maintainerAllow: true, state: 'active', text });
+    const runId = (await relay.call('conv-a', 'run_pipeline', { pipeline: 'gated', inputs: {} })).body.run.id;
+    await relay.parts.engine().idle();
+    started.at(-1).complete({ x: 'ok' });
+    await relay.parts.engine().idle();
+    const gate = await stepOf(relay, runId, 'gate');
+    const answer = (conversationId, input) => relay.call(conversationId, 'step_result', { run: runId, step: gate.id, ...input });
+    const rightsBefore = relay.rights.length;
+
+    const other = await answer('conv-a', { outputs: { choice: 'approve' } });
+    assert.equal(other.status, 403, JSON.stringify(other.body));
+    assert.match(other.body.error, /only the session the gate case was given to answers the gate.*Nothing was changed\./);
+    const wrong = await answer('conv-maint', { outputs: { choice: 'ship' } });
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.body.error, /one of the gate's options: approve, redo/);
+    const done = await answer('conv-maint', { outputs: { choice: 'approve', note: 'fine' } });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.deepEqual({ state: done.body.state, choice: done.body.choice, kase: done.body.case.state }, { state: 'answered', choice: 'approve', kase: 'fixed' });
+    await relay.parts.engine().idle();
+    assert.equal((await stepOf(relay, runId, 'gate')).state, 'succeeded');
+    assert.equal(started.at(-1).step.segment, 'b');
+    assert.deepEqual(relay.cards.map((card) => card.action), ['run_pipeline'], 'the run grant only: no gate card for the owner');
+    assert.equal(relay.rights.length, rightsBefore, 'step_result at the gate asks no right');
+  } finally {
+    relay.done();
+  }
+});
+
+test('control_run close_case: only the case\'s session closes it, needs no grant, checks its outcome, note and recommendation; read_run lists the cases', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', conversations: ['conv-a', 'conv-b', 'conv-maint'] });
+  try {
+    const started = [];
+    relay.parts.engine().registerHandler('agent', { start(ctx) { started.push(ctx); }, onEvent() {}, cancel() {} });
+    const text = CHAIN.replace('version: 1', 'version: 1\nmaintainer:\n  kind: permanent\n  session: conv-maint');
+    relay.parts.service().create({ kind: 'person' }, { maintainerAllow: true, state: 'active', text });
+    const runId = (await relay.call('conv-a', 'run_pipeline', { pipeline: 'chain', inputs: { id: 'one' } })).body.run.id;
+    await relay.parts.engine().idle();
+    started.at(-1).complete({ x: 'ok' });
+    await relay.parts.engine().idle();
+    started.at(-1).fail({ code: 'boom', message: 'it broke' });
+    await relay.parts.engine().idle();
+    const b = await stepOf(relay, runId, 'b');
+    const close = (conversationId, input) => relay.call(conversationId, 'control_run', { run: runId, control: 'close_case', step: b.id, ...input });
+
+    const other = await close('conv-a', { outcome: 'fixed' });
+    assert.equal(other.status, 403, JSON.stringify(other.body));
+    assert.match(other.body.error, /only the session the case was given to closes it\. Nothing was changed\./);
+    // The args checks come first: give_up needs a note; outcome goes with close_case only.
+    assert.match(validateRemoteRelayToolInput({ action: 'control_run', run: runId, control: 'close_case', step: b.id, outcome: 'give_up' }).error, /needs note/);
+    assert.equal(validateRemoteRelayToolInput({ action: 'control_run', run: runId, control: 'pause', outcome: 'fixed' }).ok, false);
+    const wrong = await close('conv-maint', { outcome: 'give_up', note: 'x', recommendation: 'Retry a' });
+    assert.equal(wrong.status, 400);
+    assert.match(wrong.body.error, /one of the hold's options: Retry b, Send back to a, Stop run/);
+
+    const listed = await relay.call('conv-a', 'read_run', { run: runId });
+    assert.deepEqual(listed.body.cases.map((kase) => [kase.stepId, kase.state, kase.conversationId]), [[b.id, 'open', 'conv-maint']]);
+
+    const done = await close('conv-maint', { outcome: 'give_up', note: 'The input is gone.', recommendation: 'Stop run' });
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.deepEqual({ control: done.body.control, state: done.body.case.state, recommendation: done.body.case.recommendation }, { control: 'close_case', state: 'gave_up', recommendation: 'Stop run' });
+    const gone = await close('conv-maint', { outcome: 'give_up', note: 'again' });
+    assert.equal(gone.status, 404);
+    // No grant was asked for any of it.
+    assert.equal(relay.rights.length, 0);
+  } finally {
+    relay.done();
+  }
+});
+
 test('control_run drop_item reaches the engine with its item: the item\'s running step is cancelled, the other item runs on', async () => {
   const FAN = [
     '---', 'pipeline: fan', 'version: 1', 'run: { max_steps: 8 }',

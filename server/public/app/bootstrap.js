@@ -89,6 +89,10 @@ import {
   updateGrokSettings,
   updateDeepSeekSettings,
   updateClaudeApiSettings,
+  updateGeminiPlanSettings,
+  updateGeminiApiSettings,
+  updateOpenAIApiSettings,
+  updateOpenAICodexEnabledModels, updateCodexPlanSettings,
   loadConversation,
   refreshConversationHistory,
   updateConversationTitle,
@@ -205,11 +209,19 @@ import {
 import {
   applyUnsavedModelTicks,
   buildOpenAIModelRows,
+  buildSelectionModelRows,
+  modelDiscoveryFailureNotices,
   collectUnsavedModelTicks,
   isUnseenModelRow,
   mergeUnseenByTab,
   modelCheckboxSelection,
   modelRefreshBlockFields,
+  NEW_PROVIDER_MODEL_TABS,
+  normalizeNewProviderModelBlock,
+  buildNewProviderModelRows,
+  modelTabLabel,
+  modelProviderTabs,
+  renderModelProviderTabsHtml,
   modelSelectionSignature,
   modelTabAutoEnableNew,
   modelTabFellBack,
@@ -321,7 +333,7 @@ import {
   rememberAutoCompactCloseSave,
   takeAutoCompactCloseSave,
 } from './auto-compact-close-save.mjs';
-import { renderPlanUsageHtml, renderPlanUsageCardHtml, planUsageSubtitle, normalizeUsageProvider } from './plan-usage-view.mjs';
+import { renderPlanUsageHtml, renderPlanUsageCardHtml, planUsageSubtitle, normalizeUsageProvider, runUsageCardAction } from './plan-usage-view.mjs';
 import { revealSelectedTabs, watchTabStripFades } from './tab-strip-fade.mjs';
 import { FONT_SCALE_CHANGE_EVENT, getUiScale, initFontScaling, updateFontScaleFromSelect } from './font-scaling.js';
 import { initClientDiagnostics, recordStatusEvent } from './status-store.mjs';
@@ -405,6 +417,12 @@ import {
   openClaudeTabFromClaudeApi,
   applyClaudeApiSettingsState,
   refreshClaudeApiSettingsState,
+  saveOpenAIApiSettings,
+  toggleOpenAIApiProvider,
+  testOpenAIApiSettings,
+  refreshOpenAIApiModels,
+  resetOpenAIApiLevers,
+  refreshModelBridgeSettingsStates,
   saveCursorSettings,
   removeCursorSettings,
   saveCursorAllowanceSettings,
@@ -542,6 +560,7 @@ import {
 } from './update-ui.js';
 import { shouldAutofocusComposerOnLoad } from './composer-keyboard.mjs';
 import { planOnlyModeHint } from './plan-board-shared.mjs';
+import { MODEL_BRIDGE_KINDS, MODEL_BRIDGE_KIND_LABELS, isModelBridgeKind, modelBridgeCatalogKind } from './model-bridge-kinds.mjs';
 
 const MODEL_STORAGE_KEY = 'copilot_selected_model';
 // The New Chat modal used to keep its own model key, so a selection made there
@@ -565,6 +584,9 @@ const PROVIDER_LABELS = {
   cursor: 'Cursor SDK',
   grok: 'Grok',
   deepseek: 'DeepSeek',
+  ...MODEL_BRIDGE_KIND_LABELS,
+  'gemini-plan': 'Gemini (Google AI plan)',
+  'openai-codex': 'OpenAI API', 'codex-plan': 'Codex',
   'github-copilot': 'GitHub Copilot',
   // Vendor grouping for Copilot-served rows, distinct from the Claude SDK runtime.
   anthropic: 'Anthropic',
@@ -1765,6 +1787,7 @@ function normalizeModelSelectorProviderType(providerType = '') {
   if (normalized === 'cursor') return 'cursor';
   if (normalized === 'grok') return 'grok';
   if (normalized === 'deepseek') return 'deepseek';
+  if (isModelBridgeKind(normalized) || normalized === 'gemini-plan' || normalized === 'openai-codex' || normalized === 'codex-plan') return normalized;
   return 'github';
 }
 
@@ -1781,34 +1804,19 @@ function modelVisibleForActiveProvider(modelId, activeProviderType, providersByM
   if (!normalizedModelId) return false;
   if (normalizedModelId === AUTO_MODEL_OPTION) return true;
   const providers = modelProvidersForId(normalizedModelId, providersByModel);
-  const hasOpenAIByok = providers.includes('openai-byok');
-  const hasClaude = providers.includes('claude');
-  const hasCursor = providers.includes('cursor');
-  const hasGrok = providers.includes('grok');
-  const hasDeepSeek = providers.includes('deepseek');
-  // Claude API rows are the Claude provider's ids on an API key: as
-  // exclusive as the other runtimes' rows.
-  const hasClaudeApi = providers.includes('claude-api');
-  // Only present if a relay tags catalog rows for Claude Cloud; such a row is
-  // then as exclusive as the other runtimes' rows.
-  const hasClaudeCloud = providers.includes(CLAUDE_CLOUD_PROVIDER);
-  const hasNonExclusiveProvider = providers.some((provider) => (
-    provider !== 'openai-byok'
-    && provider !== 'claude'
-    && provider !== 'cursor'
-    && provider !== 'grok'
-    && provider !== 'deepseek'
-    && provider !== 'claude-api'
-    && provider !== CLAUDE_CLOUD_PROVIDER
-  ));
+  // Each runtime's rows are its own: Claude API's are the Claude provider's
+  // ids on an API key, native OpenAI's ('openai-api') are OpenAI ids the
+  // Copilot-key provider may list too, and Claude Cloud's only exist if a
+  // relay tags catalog rows for it. None of them is Copilot's.
+  const exclusive = ['openai-byok', 'claude', 'cursor', 'grok', 'deepseek', 'claude-api', ...MODEL_BRIDGE_KINDS, 'gemini-plan', 'openai-codex', 'codex-plan', CLAUDE_CLOUD_PROVIDER];
+  const hasNonExclusiveProvider = providers.some((provider) => !exclusive.includes(provider));
   const activeProvider = normalizeModelSelectorProviderType(activeProviderType);
-  if (activeProvider === 'openai') return hasOpenAIByok;
-  if (activeProvider === 'claude') return hasClaude;
-  if (activeProvider === 'claude-api') return hasClaudeApi;
-  if (activeProvider === 'cursor') return hasCursor;
-  if (activeProvider === 'grok') return hasGrok;
-  if (activeProvider === 'deepseek') return hasDeepSeek;
-  return !((hasOpenAIByok || hasClaude || hasCursor || hasGrok || hasDeepSeek || hasClaudeApi || hasClaudeCloud) && !hasNonExclusiveProvider);
+  if (activeProvider === 'openai') return providers.includes('openai-byok');
+  // Codex runs the openai-api catalog, but lists the rows its own Select
+  // Models tab has on (tagged 'openai-codex').
+  if (activeProvider === 'openai-codex' || activeProvider === 'codex-plan') return providers.includes(activeProvider);
+  if (activeProvider !== CLAUDE_CLOUD_PROVIDER && exclusive.includes(modelBridgeCatalogKind(activeProvider))) return providers.includes(modelBridgeCatalogKind(activeProvider));
+  return !(providers.some((provider) => exclusive.includes(provider)) && !hasNonExclusiveProvider);
 }
 
 // A Claude Cloud conversation does not pick from the shared catalog: its
@@ -1865,19 +1873,21 @@ function buildModelSelectorOptions(
 function reasoningOptionsForModel(modelId = '') {
   if (!isModelMetadataHealthy()) return [];
   const key = String(modelId || '').trim().toLowerCase();
-  const provider = activeComposerProviderType();
+  const provider = modelBridgeCatalogKind(activeComposerProviderType());
   // A cloud session has no effort choice; the catalog's efforts for the same
   // model id belong to the local Claude and Copilot runtimes. The one value is
   // still listed: the (hidden) select must hold it, because a send without an
   // effort is refused as "model metadata missing".
   if (provider === CLAUDE_CLOUD_PROVIDER) return ['none'];
-  const providerOptions = modelCatalogState.reasoningByProvider?.[provider]?.[key];
+  const providerOptions = modelCatalogState.reasoningByProvider?.[provider]?.[key]
+    // A Codex row the openai-api tab has off: Codex's own copy of the efforts.
+    ?? modelCatalogState.reasoningByProvider?.[String(activeComposerProviderType() || '').trim().toLowerCase()]?.[key];
   if (Array.isArray(providerOptions)) return normalizeReasoningEffortList(providerOptions);
   return normalizeReasoningEffortList(modelCatalogState.reasoningByModel?.[key] || []);
 }
 
 function reasoningProviderKey(providerType = '') {
-  const key = String(providerType || '').trim().toLowerCase();
+  const key = modelBridgeCatalogKind(providerType);
   if (key === 'openai-byok') return 'openai';
   if (key === 'github-copilot') return 'github';
   return key;
@@ -1928,7 +1938,7 @@ function updateReasoningSelectorForModel(modelId, preferredEffort = '', { persis
   }
   const reasoningOffUnsupported = isReasoningOffUnsupported(
     modelCatalogState,
-    activeComposerProviderType(),
+    modelBridgeCatalogKind(activeComposerProviderType()),
     modelId,
   );
   for (const effort of options) {
@@ -2234,9 +2244,9 @@ function updateModelPricingDetails(modelId, tier) {
   if (!details || !summary || !grid) return;
   const metadata = modelCatalogState.modelMetadataByModel?.[modelId] || {};
   // The catalog's prices are Copilot credits; a cloud session is billed to the
-  // Claude account and a Claude API chat to the Console in dollars, so they
-  // would be the wrong numbers for them.
-  const pricing = activeComposerProviderType() === CLAUDE_CLOUD_PROVIDER || activeComposerProviderType() === 'claude-api'
+  // Claude account and a Claude API, native OpenAI or Codex chat to its vendor
+  // in dollars, so they would be the wrong numbers for them.
+  const pricing = [CLAUDE_CLOUD_PROVIDER, 'claude-api', ...MODEL_BRIDGE_KINDS].includes(modelBridgeCatalogKind(activeComposerProviderType()))
     ? null
     : metadata?.pricing?.[tier === 'long_context' ? 'longContext' : 'default'];
   if (!pricing || typeof pricing !== 'object') {
@@ -2282,6 +2292,7 @@ const RELAY_MODES_BY_PROVIDER = {
   cursor: ['agent', 'ask', 'plan', 'autopilot'],
   grok: ['agent', 'ask', 'plan', 'autopilot'],
   deepseek: ['agent', 'ask', 'plan', 'autopilot'],
+  ...Object.fromEntries([...MODEL_BRIDGE_KINDS, 'openai-codex', 'codex-plan'].map((kind) => [kind, ['agent', 'ask', 'plan', 'autopilot']])), // the bridge's kinds run Claude Code; Codex maps all four (codex-approvals.mjs)
   'claude-cloud': ['agent'],
 };
 
@@ -2610,48 +2621,7 @@ function refreshModelCatalog(force = false) {
 }
 
 function reportOpenAIModelDiscoveryFailure(payload) {
-  const discovery = payload?.openAIModelDiscovery;
-  if (discovery && discovery.ok === false) {
-    showTransientRelayNotice(
-      `GitHub models refreshed, but OpenAI model discovery failed. Cached OpenAI models were kept: ${discovery.error || 'unknown error'}`,
-      8000,
-    );
-  }
-  const claudeDiscovery = payload?.claudeModelDiscovery;
-  if (claudeDiscovery && claudeDiscovery.ok === false && !claudeDiscovery.skipped) {
-    showTransientRelayNotice(
-      `Claude model discovery failed. Cached Claude models were kept: ${claudeDiscovery.error || 'unknown error'}`,
-      8000,
-    );
-  }
-  const cursorDiscovery = payload?.cursorModelDiscovery;
-  if (cursorDiscovery && cursorDiscovery.ok === false && !cursorDiscovery.skipped) {
-    showTransientRelayNotice(
-      `Cursor model discovery failed. Cached Cursor models were kept: ${cursorDiscovery.error || 'unknown error'}`,
-      8000,
-    );
-  }
-  const grokDiscovery = payload?.grokModelDiscovery;
-  if (grokDiscovery && grokDiscovery.ok === false && !grokDiscovery.skipped) {
-    showTransientRelayNotice(
-      `Grok model discovery failed. Cached Grok models were kept: ${grokDiscovery.error || 'unknown error'}`,
-      8000,
-    );
-  }
-  const deepseekDiscovery = payload?.deepseekModelDiscovery;
-  if (deepseekDiscovery && deepseekDiscovery.ok === false && !deepseekDiscovery.skipped) {
-    showTransientRelayNotice(
-      `DeepSeek model discovery failed. Cached DeepSeek models were kept: ${deepseekDiscovery.error || 'unknown error'}`,
-      8000,
-    );
-  }
-  const claudeApiDiscovery = payload?.claudeApiModelDiscovery;
-  if (claudeApiDiscovery && claudeApiDiscovery.ok === false && !claudeApiDiscovery.skipped) {
-    showTransientRelayNotice(
-      `Claude API model discovery failed. Cached Claude API models were kept: ${claudeApiDiscovery.error || 'unknown error'}`,
-      8000,
-    );
-  }
+  for (const notice of modelDiscoveryFailureNotices(payload)) showTransientRelayNotice(notice, 8000);
 }
 
 async function retryModelMetadataRefresh() {
@@ -2824,6 +2794,8 @@ function applyModelVariantCatalogState(payload) {
         ...modelRefreshBlockFields(payload.openaiModels),
       }
       : null,
+    // The 0.9.49 providers' tabs; null while the provider is off.
+    ...Object.fromEntries(NEW_PROVIDER_MODEL_TABS.map((entry) => [entry.block, normalizeNewProviderModelBlock(payload?.[entry.block])])),
     copilotModelState: normalizeCopilotModelState(payload?.copilotModelState),
   };
 }
@@ -2891,6 +2863,8 @@ function markSelectModelsSeen() {
   }).catch(() => {});
 }
 
+const NEW_PROVIDER_TAB_IDS = NEW_PROVIDER_MODEL_TABS.map((entry) => entry.tab);
+
 function renderModelVariantCatalogBody() {
   const providersByModel = modelCatalogState.providersByModel || {};
   const openaiCatalog = modelVariantCatalogState.openaiModels;
@@ -2930,6 +2904,9 @@ function renderModelVariantCatalogBody() {
       return entryProvider === 'deepseek';
     }
     if (entryProvider === 'deepseek') return false;
+    // Gemini (Google AI plan), Gemini API, OpenAI API and Codex: each tab its own rows.
+    if (NEW_PROVIDER_TAB_IDS.includes(activeTab) || NEW_PROVIDER_TAB_IDS.includes(entryProvider)) return entryProvider === activeTab;
+    if (isModelBridgeKind(entryProvider)) return false; // The bridge kinds' rows: their own sections, no Models tab.
     if (activeTab === 'openai') {
       return hasOpenAIByok || entryProvider === 'openai-byok';
     }
@@ -2943,6 +2920,8 @@ function renderModelVariantCatalogBody() {
         && provider !== 'grok'
         && provider !== 'deepseek'
         && provider !== 'claude-api'
+        && !isModelBridgeKind(provider)
+        && provider !== 'openai-codex' && provider !== 'codex-plan'
         && provider !== CLAUDE_CLOUD_PROVIDER
       ));
     }
@@ -2986,106 +2965,22 @@ function renderModelVariantCatalogBody() {
     grouped.set('openai-byok', buildOpenAIModelRows(openaiCatalog, humanizeModelLabel));
   }
   const claudeCatalog = modelVariantCatalogState.claudeModels;
-  if (claudeCatalog?.availableModels?.length) {
-    const claudeEnabledSet = new Set(claudeCatalog.enabledModels || []);
-    const providerRows = [];
-    for (const [index, claudeModelId] of claudeCatalog.availableModels.entries()) {
-      providerRows.push({
-        variantId: `${claudeModelId}--provider-claude`,
-        baseModelId: claudeModelId,
-        provider: 'claude',
-        label: humanizeModelLabel(claudeModelId),
-        releaseStatus: null,
-        reasoningEffort: null,
-        selectable: true,
-        enabled: claudeEnabledSet.has(claudeModelId),
-        claudeModelId,
-        sortOrder: index,
-      });
-    }
-    grouped.set('claude', providerRows);
-  }
+  if (claudeCatalog?.availableModels?.length) grouped.set('claude', buildSelectionModelRows('claude', 'claudeModelId', claudeCatalog, humanizeModelLabel));
   const cursorCatalog = modelVariantCatalogState.cursorModels;
-  if (cursorCatalog?.availableModels?.length) {
-    const cursorEnabledSet = new Set(cursorCatalog.enabledModels || []);
-    const providerRows = [];
-    for (const [index, cursorModelId] of cursorCatalog.availableModels.entries()) {
-      providerRows.push({
-        variantId: `${cursorModelId}--provider-cursor`,
-        baseModelId: cursorModelId,
-        provider: 'cursor',
-        label: humanizeModelLabel(cursorModelId),
-        releaseStatus: null,
-        reasoningEffort: null,
-        selectable: true,
-        enabled: cursorEnabledSet.has(cursorModelId),
-        cursorModelId,
-        sortOrder: index,
-      });
-    }
-    grouped.set('cursor', providerRows);
-  }
+  if (cursorCatalog?.availableModels?.length) grouped.set('cursor', buildSelectionModelRows('cursor', 'cursorModelId', cursorCatalog, humanizeModelLabel));
   const grokCatalog = modelVariantCatalogState.grokModels;
-  if (grokCatalog?.availableModels?.length) {
-    const grokEnabledSet = new Set(grokCatalog.enabledModels || []);
-    const providerRows = [];
-    for (const [index, grokModelId] of grokCatalog.availableModels.entries()) {
-      providerRows.push({
-        variantId: `${grokModelId}--provider-grok`,
-        baseModelId: grokModelId,
-        provider: 'grok',
-        label: humanizeModelLabel(grokModelId),
-        releaseStatus: null,
-        reasoningEffort: null,
-        selectable: true,
-        enabled: grokEnabledSet.has(grokModelId),
-        grokModelId,
-        sortOrder: index,
-      });
-    }
-    grouped.set('grok', providerRows);
-  }
+  if (grokCatalog?.availableModels?.length) grouped.set('grok', buildSelectionModelRows('grok', 'grokModelId', grokCatalog, humanizeModelLabel));
   const deepseekCatalog = modelVariantCatalogState.deepseekModels;
-  if (deepseekCatalog?.availableModels?.length) {
-    const deepseekEnabledSet = new Set(deepseekCatalog.enabledModels || []);
-    const providerRows = [];
-    for (const [index, deepseekModelId] of deepseekCatalog.availableModels.entries()) {
-      providerRows.push({
-        variantId: `${deepseekModelId}--provider-deepseek`,
-        baseModelId: deepseekModelId,
-        provider: 'deepseek',
-        label: humanizeModelLabel(deepseekModelId),
-        releaseStatus: null,
-        reasoningEffort: null,
-        selectable: true,
-        enabled: deepseekEnabledSet.has(deepseekModelId),
-        deepseekModelId,
-        sortOrder: index,
-      });
-    }
-    grouped.set('deepseek', providerRows);
-  }
+  if (deepseekCatalog?.availableModels?.length) grouped.set('deepseek', buildSelectionModelRows('deepseek', 'deepseekModelId', deepseekCatalog, humanizeModelLabel));
   const claudeApiCatalog = modelVariantCatalogState.claudeApiModels;
   if (claudeApiCatalog?.availableModels?.length) {
-    const claudeApiEnabledSet = new Set(claudeApiCatalog.enabledModels || []);
     // Named by model; two snapshots that would read the same keep their ids.
     const claudeApiLabels = distinctModelLabels(claudeApiCatalog.availableModels);
-    const providerRows = [];
-    for (const [index, claudeApiModelId] of claudeApiCatalog.availableModels.entries()) {
-      providerRows.push({
-        variantId: `${claudeApiModelId}--provider-claude-api`,
-        baseModelId: claudeApiModelId,
-        provider: 'claude-api',
-        label: claudeApiLabels.get(claudeApiModelId) || claudeApiModelId,
-        releaseStatus: null,
-        reasoningEffort: null,
-        selectable: true,
-        enabled: claudeApiEnabledSet.has(claudeApiModelId),
-        claudeApiModelId,
-        sortOrder: index,
-      });
-    }
-    grouped.set('claude-api', providerRows);
+    grouped.set('claude-api', buildSelectionModelRows('claude-api', 'claudeApiModelId', claudeApiCatalog, (id) => claudeApiLabels.get(id) || id));
+  }
+  for (const entry of NEW_PROVIDER_MODEL_TABS) {
+    const block = modelVariantCatalogState[entry.block];
+    if (block?.availableModels?.length) grouped.set(entry.tab, buildNewProviderModelRows(entry, block));
   }
   const selected = new Set(modelVariantCatalogState.enabledVariantIds);
   const selectedOrder = new Map(
@@ -3124,20 +3019,13 @@ function renderModelVariantCatalogBody() {
   const hasGrokTab = providerOrder.some((providerKey) => providerBelongsToTab(providerKey, 'grok'));
   const hasDeepSeekTab = providerOrder.some((providerKey) => providerBelongsToTab(providerKey, 'deepseek'));
   const hasClaudeApiTab = providerOrder.some((providerKey) => providerBelongsToTab(providerKey, 'claude-api'));
-  if (modelVariantCatalogProviderTab === 'openai' && !hasOpenAITab) modelVariantCatalogProviderTab = 'copilot';
-  if (modelVariantCatalogProviderTab === 'anthropic' && !hasAnthropicTab) modelVariantCatalogProviderTab = 'copilot';
-  if (modelVariantCatalogProviderTab === 'cursor' && !hasCursorTab) modelVariantCatalogProviderTab = 'copilot';
-  if (modelVariantCatalogProviderTab === 'grok' && !hasGrokTab) modelVariantCatalogProviderTab = 'copilot';
-  if (modelVariantCatalogProviderTab === 'deepseek' && !hasDeepSeekTab) modelVariantCatalogProviderTab = 'copilot';
-  if (modelVariantCatalogProviderTab === 'claude-api' && !hasClaudeApiTab) modelVariantCatalogProviderTab = 'copilot';
-  if (modelVariantCatalogProviderTab === 'copilot' && !hasCopilotTab) {
-    if (hasOpenAITab) modelVariantCatalogProviderTab = 'openai';
-    else if (hasAnthropicTab) modelVariantCatalogProviderTab = 'anthropic';
-    else if (hasCursorTab) modelVariantCatalogProviderTab = 'cursor';
-    else if (hasGrokTab) modelVariantCatalogProviderTab = 'grok';
-    else if (hasDeepSeekTab) modelVariantCatalogProviderTab = 'deepseek';
-    else if (hasClaudeApiTab) modelVariantCatalogProviderTab = 'claude-api';
-  }
+  const tabHas = {
+    copilot: hasCopilotTab, openai: hasOpenAITab, anthropic: hasAnthropicTab, 'claude-api': hasClaudeApiTab, cursor: hasCursorTab, grok: hasGrokTab, deepseek: hasDeepSeekTab,
+    ...Object.fromEntries(NEW_PROVIDER_MODEL_TABS.map((entry) => [entry.tab, providerOrder.some((providerKey) => providerBelongsToTab(providerKey, entry.tab))])),
+  };
+  // A tab with no models falls back to Copilot's, else to the first one with models in strip order.
+  if (!tabHas[modelVariantCatalogProviderTab]) modelVariantCatalogProviderTab = 'copilot';
+  if (modelVariantCatalogProviderTab === 'copilot' && !hasCopilotTab) modelVariantCatalogProviderTab = modelProviderTabs().find(({ tab }) => tabHas[tab])?.tab || 'copilot';
   const visibleProviderOrder = providerOrder.filter((providerKey) => providerBelongsToTab(providerKey, modelVariantCatalogProviderTab));
   selectModelsHeldUnseen = mergeUnseenByTab(selectModelsHeldUnseen, modelVariantCatalogState);
   const tabUnseenIds = selectModelsHeldUnseen.get(modelVariantCatalogProviderTab) || new Set();
@@ -3151,13 +3039,7 @@ function renderModelVariantCatalogBody() {
   );
   const providerTabButtons = `
     <div class="summary-tab-strip" style="display:flex;flex-wrap:wrap;gap:calc(4px * var(--ui-scale)) calc(5px * var(--ui-scale));align-items:center;">
-      <button type="button" class="summary-btn model-provider-tab${modelVariantCatalogProviderTab === 'copilot' ? ' active' : ''}" data-model-provider-tab="copilot" ${hasCopilotTab ? '' : 'disabled'}>Copilot</button>
-      <button type="button" class="summary-btn model-provider-tab${modelVariantCatalogProviderTab === 'openai' ? ' active' : ''}" data-model-provider-tab="openai" ${hasOpenAITab ? '' : 'disabled'}>OpenAI</button>
-      <button type="button" class="summary-btn model-provider-tab${modelVariantCatalogProviderTab === 'anthropic' ? ' active' : ''}" data-model-provider-tab="anthropic" ${hasAnthropicTab ? '' : 'disabled'}>Claude SDK</button>
-      <button type="button" class="summary-btn model-provider-tab${modelVariantCatalogProviderTab === 'claude-api' ? ' active' : ''}" data-model-provider-tab="claude-api" ${hasClaudeApiTab ? '' : 'disabled'}>Claude API</button>
-      <button type="button" class="summary-btn model-provider-tab${modelVariantCatalogProviderTab === 'cursor' ? ' active' : ''}" data-model-provider-tab="cursor" ${hasCursorTab ? '' : 'disabled'}>Cursor SDK</button>
-      <button type="button" class="summary-btn model-provider-tab${modelVariantCatalogProviderTab === 'grok' ? ' active' : ''}" data-model-provider-tab="grok" ${hasGrokTab ? '' : 'disabled'}>Grok</button>
-      <button type="button" class="summary-btn model-provider-tab${modelVariantCatalogProviderTab === 'deepseek' ? ' active' : ''}" data-model-provider-tab="deepseek" ${hasDeepSeekTab ? '' : 'disabled'}>DeepSeek</button>
+      ${renderModelProviderTabsHtml(tabHas, modelVariantCatalogProviderTab)}
     </div>
   `;
   const warnings = [
@@ -3219,11 +3101,12 @@ function renderModelVariantCatalogBody() {
           : '';
         const fixedChip = !selectable ? ' <span class="model-reasoning-chip">managed in settings</span>' : '';
         const newChip = isUnseenModelRow(row, tabUnseenIds) ? renderNewModelChipHtml() : '';
+        const namedModelId = row.claudeApiModelId || NEW_PROVIDER_MODEL_TABS.map((entry) => row[entry.field]).find(Boolean) || '';
         return `
           <label class="model-variant-row">
             ${renderModelVariantCheckboxHtml(row, selected)}
             <span class="model-variant-row-copy">
-              <span class="model-variant-row-title"${row.claudeApiModelId ? ` title="${escHtml(row.claudeApiModelId)}"` : ''}>${escHtml(row.claudeApiModelId ? row.label : row.variantId)}${effortChip}${statusChip}${fixedChip}${newChip}</span>
+              <span class="model-variant-row-title"${namedModelId ? ` title="${escHtml(namedModelId)}"` : ''}>${escHtml(namedModelId ? row.label : row.variantId)}${effortChip}${statusChip}${fixedChip}${newChip}</span>
             </span>
           </label>
         `;
@@ -3352,6 +3235,7 @@ async function saveSelectedModelsFromModal() {
   const deepseekSelection = providerSelection('data-deepseek-model');
   const claudeApiSelection = providerSelection('data-claude-api-model');
   const openaiSelection = providerSelection('data-openai-model');
+  const newProviderSelections = NEW_PROVIDER_MODEL_TABS.map((entry) => ({ ...entry, ...providerSelection(entry.attribute) }));
   // The rendered tab's "Turn new models on automatically"; undefined for
   // every other tab, whose switch the save leaves alone.
   const autoEnableToggle = body.querySelector('.model-auto-enable-toggle[data-auto-enable-tab]');
@@ -3365,7 +3249,7 @@ async function saveSelectedModelsFromModal() {
   // user could actually see. Off-screen variants keep their stored state,
   // otherwise saving from e.g. the OpenAI tab silently disables every
   // Copilot-only vendor group (Anthropic, Google, …).
-  const renderedVariantCheckboxes = Array.from(body.querySelectorAll('.model-variant-checkbox[data-selectable="1"]:not([data-claude-model]):not([data-cursor-model]):not([data-grok-model]):not([data-deepseek-model]):not([data-claude-api-model]):not([data-openai-model])'));
+  const renderedVariantCheckboxes = Array.from(body.querySelectorAll(`.model-variant-checkbox[data-selectable="1"]:not([data-claude-model]):not([data-cursor-model]):not([data-grok-model]):not([data-deepseek-model]):not([data-claude-api-model]):not([data-openai-model])${NEW_PROVIDER_MODEL_TABS.map((entry) => `:not([${entry.attribute}])`).join('')}`));
   const {
     enabled: checkedVariantIds,
     shown: shownVariantIds,
@@ -3380,6 +3264,11 @@ async function saveSelectedModelsFromModal() {
   const hasVariantRows = renderedVariantCheckboxes.length > 0;
   if (hasVariantRows && !selectedVariantIds.length) {
     alert('Select at least one model variant.');
+    return;
+  }
+  // None ticked would read as "all on" for these providers.
+  if (newProviderSelections.some((selection) => selection.inputs.length && !selection.enabled.length)) {
+    alert('Select at least one model.');
     return;
   }
   setSummaryModalLoading(true);
@@ -3448,7 +3337,20 @@ async function saveSelectedModelsFromModal() {
       if (!savedOpenAI) throw new Error('Failed to save OpenAI model selection');
       applyOpenAISettingsState(savedOpenAI);
     }
-    if ([claudeSelection, cursorSelection, grokSelection, deepseekSelection, claudeApiSelection, openaiSelection]
+    // The 0.9.49 providers: each through its own settings route. Every row is
+    // rendered, so the ticked ids are the whole list.
+    const saveNewProviderModels = {
+      'gemini-plan': (ids) => updateGeminiPlanSettings({ enabledModels: ids }),
+      gemini: (ids) => updateGeminiApiSettings({ enabledModels: ids }),
+      'openai-api': (ids) => updateOpenAIApiSettings({ enabledModels: ids }),
+      'openai-codex': (ids) => updateOpenAICodexEnabledModels(ids), 'codex-plan': (ids) => updateCodexPlanSettings({ enabledModels: ids }),
+    };
+    for (const selection of newProviderSelections) {
+      if (!selection.inputs.length) continue;
+      const saved = await saveNewProviderModels[selection.tab](selection.enabled);
+      if (!saved) throw new Error(`Failed to save ${modelTabLabel(selection.tab)} model selection`);
+    }
+    if ([claudeSelection, cursorSelection, grokSelection, deepseekSelection, claudeApiSelection, openaiSelection, ...newProviderSelections]
       .some((selection) => selection.inputs.length)) {
       const refreshedCatalog = await loadModelVariantCatalog();
       if (refreshedCatalog) applyModelVariantCatalogState(refreshedCatalog);
@@ -3507,7 +3409,7 @@ function mergeUsageReports(kept, answer) {
     const id = normalizeUsageProvider(card?.provider);
     const previous = keptById.get(id);
     if (live.has(id) || !previous) {
-      fetchedAt[id] = answer.fetchedAt?.[id] || new Date().toISOString();
+      fetchedAt[id] = answer.fetchedAt?.[id] || (live.has(id) ? new Date().toISOString() : null);
       return card;
     }
     // Unavailable from the cache but known from before: keep what we had.
@@ -3559,7 +3461,7 @@ function initUsageTabControl() {
   if (!body || body.dataset.usageTabsBound === '1') return;
   body.dataset.usageTabsBound = '1';
   body.addEventListener('click', (event) => {
-    const btn = event.target?.closest?.('[data-usage-tab]');
+    const btn = runUsageCardAction(event, body, refreshUsageProvider, { post: (url) => apiFetch(url, { method: 'POST', body: '{}' }) }) ? null : event.target?.closest?.('[data-usage-tab]');
     if (!btn || !body.contains(btn) || summaryModalState.kind !== 'usage') return;
     selectUsageTab(body, btn.dataset.usageTab);
   });
@@ -3987,8 +3889,8 @@ function initThinkingControl() {
 }
 
 async function applyThinkingSelection(axis, key) {
-  // The control shares the auto-compact control's conversation binding: both
-  // render only for Claude conversations from the same payload.
+  // The control shares the auto-compact control's conversation binding (set
+  // from the same payload for every conversation with thinking controls).
   const convId = String(autoCompactControlConversationId || '').trim();
   if (!convId || thinkingControlUpdateInFlight) {
     setThinkingControlValue(thinkingControlStored);
@@ -4078,10 +3980,9 @@ async function loadContextSummaryAndRender(convId) {
   // (older relays send neither, and the notes fall back to draft vs stored).
   const sessionField = (key) => payload[key] ?? payload.contextUsage?.[key] ?? null;
   const modelContextLimit = sessionField('modelContextLimit');
-  // A DeepSeek or Claude API chat runs the same Claude Code runner, so it has
-  // the same compaction window to show and to steer.
-  const runsClaudeCode = payload.providerType === 'claude' || payload.providerType === 'deepseek'
-    || payload.providerType === 'claude-api';
+  // A DeepSeek, Claude API or native OpenAI chat runs the same Claude Code
+  // runner, so it has the same compaction window to show and to steer.
+  const runsClaudeCode = ['claude', 'deepseek', 'claude-api', ...MODEL_BRIDGE_KINDS].includes(payload.providerType);
   const usageHtml = renderContextUsageHtml(payload.contextUsage, {
     compactionWindow: runsClaudeCode,
     modelContextLimit,
@@ -4127,12 +4028,11 @@ async function loadContextSummaryAndRender(convId) {
       usedTokens: autoCompactControlSession.usedTokens,
     })
     : '';
-  const thinkingHtml = payload.providerType === 'claude' || payload.providerType === 'claude-api'
-    ? renderThinkingControlHtml({
-      thinkingEnabled: payload.thinkingEnabled !== false,
-      thinkingDisplay: payload.thinkingDisplay ?? null,
-    })
-    : '';
+  const thinkingHtml = renderThinkingControlHtml({
+    thinkingEnabled: payload.thinkingEnabled !== false,
+    thinkingDisplay: payload.thinkingDisplay ?? null,
+    providerType: payload.providerType || '',
+  });
   // Every provider streams thoughts somewhere; the row mirrors the Settings
   // toggle and is this browser's own.
   const thoughtsHtml = renderThoughtsPreferenceHtml({ expanded: isThoughtsExpanded() })
@@ -6016,6 +5916,8 @@ async function initApp() {
   // and the subscription below rebuilds that list when the answer arrives. A
   // relay without the provider answers nothing and nothing changes.
   subscribeClaudeCloudSettings(refreshClaudeCloudComposerModels);
+  // The bridge providers: not awaited either; each read feeds provider readiness itself.
+  void refreshModelBridgeSettingsStates();
   void refreshClaudeCloudSettingsState().then((state) => {
     updateProviderReadinessInputs({ claudeCloud: state || null });
   });
@@ -6256,6 +6158,11 @@ window.removeClaudeApiSettings = removeClaudeApiSettings;
 window.toggleClaudeApiProvider = toggleClaudeApiProvider;
 window.refreshClaudeApiModels = refreshClaudeApiModels;
 window.openClaudeTabFromClaudeApi = openClaudeTabFromClaudeApi;
+window.saveOpenAIApiSettings = saveOpenAIApiSettings;
+window.toggleOpenAIApiProvider = toggleOpenAIApiProvider;
+window.testOpenAIApiSettings = testOpenAIApiSettings;
+window.refreshOpenAIApiModels = refreshOpenAIApiModels;
+window.resetOpenAIApiLevers = resetOpenAIApiLevers;
 window.toggleGrokProvider = toggleGrokProvider;
 window.saveClaudeCloudSettings = saveClaudeCloudSettings;
 window.toggleClaudeCloudProvider = toggleClaudeCloudProvider;

@@ -80,17 +80,41 @@ const CURSOR_BUILTINS = Object.freeze({
   subagents: Object.freeze(['task']),
 });
 
+// agy (Gemini on the Google AI plan) runs its own tools and asks per call;
+// the gemini-plan worker matches a call by its ACP tool kind (a browser tool
+// also by name), so the "names" of each category are those kinds. No
+// sub-agents and no skills to switch.
+export const GEMINI_PLAN_BUILTINS = Object.freeze({
+  shell: Object.freeze(['execute']),
+  edit: Object.freeze(['edit', 'delete', 'move']),
+  read: Object.freeze(['read', 'search']),
+  web: Object.freeze(['fetch', 'browser']),
+});
+
+// Codex (openai-codex) asks per command and per file change on app-server's
+// approval requests; the worker declines them by category, so its "names"
+// are those item types. Its reads and web search are not switchable.
+const OPENAI_CODEX_BUILTINS = Object.freeze({
+  shell: Object.freeze(['commandExecution']),
+  edit: Object.freeze(['fileChange']),
+});
+
 export const BUILTIN_TOOL_NAMES = Object.freeze({
   claude: CLAUDE_BUILTINS,
   'claude-api': CLAUDE_BUILTINS,
   deepseek: CLAUDE_BUILTINS,
+  'openai-api': CLAUDE_BUILTINS,
+  gemini: CLAUDE_BUILTINS,
   github: COPILOT_BUILTINS,
   cursor: CURSOR_BUILTINS,
+  'gemini-plan': GEMINI_PLAN_BUILTINS,
+  'openai-codex': OPENAI_CODEX_BUILTINS,
+  'codex-plan': OPENAI_CODEX_BUILTINS,
 });
 
 // The providers whose sessions run OAR's tools. Claude Cloud runs in
 // Anthropic's sandbox and OpenAI sessions make images: neither has any.
-const OAR_TOOL_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek', 'github', 'cursor', 'grok']);
+const OAR_TOOL_PROVIDERS = Object.freeze(['claude', 'claude-api', 'deepseek', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan', 'github', 'cursor', 'grok']);
 export const SESSION_TOOL_PROVIDERS = OAR_TOOL_PROVIDERS;
 
 const normalizeProvider = (provider) => String(provider || '').trim().toLowerCase();

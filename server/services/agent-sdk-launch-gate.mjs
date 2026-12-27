@@ -31,14 +31,16 @@ export const AGENT_SDK_INSTALLING = 'agent-sdk-installing';
  * node_modules keeps its files across a restart on new code, and is
  * recycled like any worker (between turns, once its CLI child is idle).
  */
-export function staleWorkerLosesAgentSdk(kind, { sdkForWorkerKind, fromCheckout }) {
-  const sdk = sdkForWorkerKind(kind);
-  return sdk !== null && !fromCheckout(sdk);
+export function staleWorkerLosesAgentSdk(kind, { sdkForWorkerKind, sdksForWorkerKind = null, fromCheckout }) {
+  const sdks = typeof sdksForWorkerKind === 'function' ? sdksForWorkerKind(kind) : [sdkForWorkerKind(kind)].filter((sdk) => sdk !== null);
+  return sdks.some((sdk) => !fromCheckout(sdk));
 }
 
 export function createAgentSdkLaunchGate({
   store,
   sdkForWorkerKind,
+  // Every SDK of a kind (its main one first); default: the main one alone.
+  sdksForWorkerKind = null,
   resolveSource,
   noteInstalling = () => {},
   onSessionsReleased = () => {},
@@ -90,7 +92,25 @@ export function createAgentSdkLaunchGate({
    * launched now). Throws for an SDK that failed or has no build here.
    */
   function check(sdkSessionId, workerKind) {
-    const sdk = sdkForWorkerKind(workerKind);
+    return checkSdk(sdkSessionId, sdkForWorkerKind(workerKind));
+  }
+
+  /**
+   * check for every SDK of the kind: `{ folders: [{ sdk, dir }] }` (the ones
+   * that need a folder), or the first `{ sdk, deferred }`. Throws as check.
+   */
+  function checkAll(sdkSessionId, workerKind) {
+    const sdks = typeof sdksForWorkerKind === 'function' ? sdksForWorkerKind(workerKind) : [sdkForWorkerKind(workerKind)];
+    const folders = [];
+    for (const sdk of sdks) {
+      const found = checkSdk(sdkSessionId, sdk);
+      if (found.deferred) return found;
+      if (found.dir) folders.push({ sdk: found.sdk, dir: found.dir });
+    }
+    return { folders };
+  }
+
+  function checkSdk(sdkSessionId, sdk) {
     if (!sdk) return { sdk: null };
     const found = resolveSource(sdk);
     if (found?.source === 'checkout') return { sdk: null };
@@ -100,7 +120,7 @@ export function createAgentSdkLaunchGate({
     if (status && ['error', 'unsupported'].includes(status.state) && !status.active) {
       // Remembered too: a Retry that brings the SDK back launches it.
       remember(sdk, sdkSessionId);
-      const tab = sdk === 'cursor' ? 'Cursor' : 'Claude';
+      const tab = { cursor: 'Cursor', openai: 'OpenAI API', codex: 'OpenAI API', gemini: 'Gemini' }[sdk] || 'Claude';
       const why = status.state === 'unsupported'
         ? `${label} is not available on this platform`
         : `${label} could not be installed: ${status.error || 'unknown error'}`;
@@ -119,6 +139,7 @@ export function createAgentSdkLaunchGate({
 
   return {
     check,
+    checkAll,
     onReady,
     waitingSessions: (sdk) => [...(waiting.get(sdk) || [])],
   };

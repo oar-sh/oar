@@ -1,6 +1,8 @@
 // The About OAR modal, as HTML from a GET /api/about payload. No DOM here;
 // about-ui.js opens the modal and wires it.
 
+import { MODEL_BRIDGE_KIND_LABELS } from './model-bridge-kinds.mjs';
+
 export const OAR_REPO_URL = 'https://github.com/oar-sh/oar';
 export const OAR_SITE_URL = 'https://oar.sh';
 export const OAR_RELEASES_URL = 'https://github.com/oar-sh/oar/releases';
@@ -18,6 +20,10 @@ const USAGE_LABELS = Object.freeze({
   cursor: 'Cursor',
   grok: 'Grok',
   deepseek: 'DeepSeek',
+  ...MODEL_BRIDGE_KIND_LABELS,
+  'gemini-plan': 'Gemini (Google AI plan)',
+  'openai-codex': 'OpenAI API',
+  'codex-plan': 'Codex',
 });
 
 const OWN_KEY_LABELS = Object.freeze({

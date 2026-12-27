@@ -17,12 +17,12 @@ const pinsDir = path.join(repoRoot, 'server', 'agent-sdks');
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-const ENTRIES = { claude: ['entry.mjs'], cursor: ['entry.mjs', 'entry-sqlite.mjs'], koffi: ['entry.cjs'] };
+const ENTRIES = { claude: ['entry.mjs'], codex: ['entry.mjs'], cursor: ['entry.mjs', 'entry-sqlite.mjs'], openai: ['entry.mjs'], gemini: ['entry.mjs'], koffi: ['entry.cjs'] };
 // The package each folder exists for; the rest are its peers, which npm
 // installs beside it.
-const MAIN = { claude: '@anthropic-ai/claude-agent-sdk', cursor: '@cursor/sdk', koffi: 'koffi' };
+const MAIN = { claude: '@anthropic-ai/claude-agent-sdk', codex: '@openai/codex', cursor: '@cursor/sdk', openai: 'openai', gemini: '@google/genai', koffi: 'koffi' };
 
-test('the pins folders are claude, cursor and koffi, each with its entries', () => {
+test('the pins folders are claude, codex, cursor, openai, gemini and koffi, each with its entries', () => {
   assert.equal(PIN_MANIFEST, 'pin.json');
   assert.equal(PIN_LOCK, 'pin-lock.json');
   assert.deepEqual(listPinsFolders(pinsDir), Object.keys(ENTRIES).sort());
@@ -108,5 +108,35 @@ test('lockProblems finds what must not ship', () => {
   };
   assert.deepEqual(lockProblems('koffi', koffiPkg, koffiLock), []);
   koffiLock.packages['node_modules/koffi'].hasInstallScript = false;
-  assert.match(lockProblems('koffi', koffiPkg, koffiLock).join('\n'), /expected koffi/);
+  assert.match(lockProblems('koffi', koffiPkg, koffiLock).join('\n'), /expected koffi@3\.3\.4/);
+});
+
+test('the gemini lock may hold a script only in protobufjs 7.6.6', () => {
+  const fetched = (name, version) => ({ version, resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`, integrity: 'sha512-AAAA' });
+  const pkg = { name: 'oar-agent-sdk-gemini', dependencies: { '@google/genai': '3.12.0' } };
+  const lockWith = (extra) => ({
+    name: pkg.name,
+    packages: {
+      '': { name: pkg.name, dependencies: pkg.dependencies },
+      'node_modules/@google/genai': fetched('@google/genai', '3.12.0'),
+      'node_modules/protobufjs': { ...fetched('protobufjs', '7.6.6'), hasInstallScript: true },
+      ...extra,
+    },
+  });
+  assert.deepEqual(lockProblems('gemini', pkg, lockWith({})), []);
+  // A protobufjs bump fails until the new version is checked again.
+  const bumped = lockWith({ 'node_modules/protobufjs': { ...fetched('protobufjs', '7.6.7'), hasInstallScript: true } });
+  assert.match(lockProblems('gemini', pkg, bumped).join('\n'), /install script: protobufjs@7\.6\.7 \(expected protobufjs@7\.6\.6\)/);
+  // Any other package with a script is refused, beside protobufjs or nested.
+  const other = lockWith({ 'node_modules/ws/node_modules/esbuild': { ...fetched('esbuild', '0.30.0'), hasInstallScript: true } });
+  assert.match(lockProblems('gemini', pkg, other).join('\n'), /install script: esbuild@0\.30\.0, protobufjs@7\.6\.6/);
+  // The exception is the gemini folder's: no other folder takes protobufjs.
+  const claudePkg = { name: 'oar-agent-sdk-claude', dependencies: { '@google/genai': '3.12.0' } };
+  const claudeLock = lockWith({});
+  claudeLock.name = claudePkg.name;
+  claudeLock.packages[''].name = claudePkg.name;
+  assert.match(lockProblems('claude', claudePkg, claudeLock).join('\n'), /install script: protobufjs@7\.6\.6 \(expected none\)/);
+  // The shipped gemini lock passes as it is.
+  const folder = path.join(pinsDir, 'gemini');
+  assert.deepEqual(lockProblems('gemini', readJson(path.join(folder, PIN_MANIFEST)), readJson(path.join(folder, PIN_LOCK))), []);
 });

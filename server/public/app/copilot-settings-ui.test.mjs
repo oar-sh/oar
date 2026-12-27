@@ -130,5 +130,5 @@ test('socket-handlers applies copilot_settings_updated', async () => {
 test('the OpenAI tab no longer says provider changes move empty chats', () => {
   const help = el('settings-provider-panel-openai').textContent;
   assert.doesNotMatch(help, /Provider changes also update conversations/);
-  assert.match(help, /Chats keep their provider when the key is removed or OpenAI is switched off\./);
+  assert.match(help, /Chats keep their provider when the key is removed or a switch is turned off\./);
 });

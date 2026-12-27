@@ -10,6 +10,7 @@
 
 import { escapeHtml } from './context-usage-view.mjs';
 import { CHART_WINDOWS, normalizeChartWindow, readChartWindow } from './plan-usage-chart-window.mjs';
+import { sortTabsByLabel } from './tab-strip-fade.mjs';
 import {
   imageUsageBadgesHtml,
   imageUsageCardFacts,
@@ -44,6 +45,7 @@ const TAB_LABELS = Object.freeze(Object.assign(Object.create(null), {
   cursor: 'Cursor',
   grok: 'Grok',
   deepseek: 'DeepSeek',
+  'gemini-plan': 'Gemini plan',
 }));
 
 // The composer speaks 'github'/'openai'/… while the usage report keys Copilot as
@@ -55,6 +57,8 @@ const PROVIDER_ALIASES = Object.freeze(Object.assign(Object.create(null), {
   'copilot-github': 'github',
   // An image chat's provider: its spend is the 'openai' card's.
   'openai-image': 'openai',
+  // An OpenAI API (Codex engine) chat: its cost is on the openai-api card.
+  'openai-codex': 'openai-api',
 }));
 
 /** @returns {string} the canonical usage-card id for a provider spelling. */
@@ -529,6 +533,18 @@ function renderAccountLine(account) {
 // own ones of the same things give way).
 const IMAGE_SPEND_FACT_IDS = new Set(['openai-images-today', 'openai-images-month', 'openai-images-override']);
 
+export { runUsageCardAction } from './plan-usage-actions.mjs';
+
+// A card's buttons (`actions`: { id, label, title, busy, tone }), e.g.
+// Gemini's "Check quota now"; plan-usage-actions.mjs runs them on a click
+// only. Amber (the toast's warning look) only for tone 'warn'; any other tone
+// is the neutral look.
+function renderCardActions(card) {
+  const actions = (Array.isArray(card?.actions) ? card.actions : [])
+    .filter((action) => /^[a-z0-9-]+$/.test(String(action?.id || '')) && String(action?.label || '').trim());
+  return actions.map((action) => `<button type="button" class="relay-toast-action plan-usage-action${action.tone === 'warn' ? '' : ' plan-usage-action-neutral'}" data-usage-action="${escapeHtml(action.id)}" data-provider="${escapeHtml(card.provider)}"${action.title ? ` title="${escapeHtml(action.title)}"` : ''}${action.busy ? ' disabled aria-busy="true"' : ''}>${escapeHtml(action.label)}</button>`).join('');
+}
+
 function renderCard(card, now, { active = true, timeZone = undefined, chartWindow = null } = {}) {
   // OpenAI images: the spend state (`imageSpend`, live from the socket
   // event too) draws the meter with the cap's 80 % mark, the figures, the
@@ -595,6 +611,7 @@ function renderCard(card, now, { active = true, timeZone = undefined, chartWindo
       <div class="plan-usage-card-foot">
         ${capturedLabel ? `<span class="plan-usage-captured">${capturedLabel}</span>` : ''}
         ${links.map((link) => `<a class="plan-usage-link" href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(link.label)}</a>`).join('')}
+        ${renderCardActions(card)}
       </div>
     </section>
   `;
@@ -609,10 +626,15 @@ export function renderPlanUsageCardHtml(card, { now = new Date(), active = true,
   return card ? renderCard(card, now, { active, timeZone, chartWindow }) : '';
 }
 
+function usageTabLabel(card) {
+  const id = normalizeUsageProvider(card.provider);
+  return TAB_LABELS[id] || card.label || id;
+}
+
 function renderTab(card, activeProvider) {
   const id = normalizeUsageProvider(card.provider);
   const active = id === activeProvider;
-  const label = TAB_LABELS[id] || card.label || id;
+  const label = usageTabLabel(card);
   return `<button type="button" class="plan-usage-tab${active ? ' active' : ''}" role="tab" id="plan-usage-tab-${escapeHtml(id)}" aria-controls="plan-usage-panel-${escapeHtml(id)}" aria-selected="${active ? 'true' : 'false'}" tabindex="${active ? '0' : '-1'}" data-usage-tab="${escapeHtml(id)}">${escapeHtml(label)}</button>`;
 }
 
@@ -627,7 +649,8 @@ function renderTab(card, activeProvider) {
  * @returns {string} modal body HTML, or '' when there is nothing to render
  */
 export function renderPlanUsageHtml(report, { now = new Date(), activeProvider = '', timeZone = undefined, chartWindow = null } = {}) {
-  const providers = Array.isArray(report?.providers) ? report.providers.filter(Boolean) : [];
+  // Tabs A to Z by their caption; with no chat provider the first one is selected.
+  const providers = sortTabsByLabel(Array.isArray(report?.providers) ? report.providers.filter(Boolean) : [], usageTabLabel);
   if (!providers.length) return '';
   const active = resolveActiveUsageProvider(providers, activeProvider);
   const picked = normalizeChartWindow(chartWindow) ?? readChartWindow();
@@ -642,11 +665,12 @@ export function renderPlanUsageHtml(report, { now = new Date(), activeProvider =
 export function planUsageSubtitle(report) {
   const providers = Array.isArray(report?.providers) ? report.providers.filter(Boolean) : [];
   if (!providers.length) return 'No usage data available';
-  const available = providers.filter((card) => Array.isArray(card.meters) && card.meters.length);
+  // A card without meters may still report a limit (Gemini plan's checked quota).
+  const available = providers.filter((card) => (Array.isArray(card.meters) && card.meters.length) || card.limitsReported === true);
   if (!available.length) return 'No plan limits reported yet';
   // A credit's expiry is not a reset: nothing refills on that date.
   const soonest = available
-    .flatMap((card) => card.meters.map((meter) => (meter?.resetKind === 'expiry' ? null : meter?.resetAt)))
+    .flatMap((card) => (Array.isArray(card.meters) ? card.meters : []).map((meter) => (meter?.resetKind === 'expiry' ? null : meter?.resetAt)))
     .filter(Boolean)
     .sort()[0];
   const countdown = formatResetCountdown(soonest);

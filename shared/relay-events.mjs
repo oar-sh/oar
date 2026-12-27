@@ -407,7 +407,9 @@ export function isRelayEventDelivery(pending) {
 // payload names their kind, and the workers push them without the steer note.
 // A pipeline step's prompt (server/services/pipeline-executors.mjs) is one too.
 export const PIPELINE_STEP_MESSAGE_KIND = 'pipeline-step';
-export const RELAY_AUTOMATED_MESSAGE_KINDS = Object.freeze([RELAY_EVENT_MESSAGE_KIND, RELAY_SCHEDULE_MESSAGE_KIND, PIPELINE_STEP_MESSAGE_KIND]);
+// A pipeline maintainer's case prompt (server/services/pipeline-maintainer-cases.mjs).
+export const PIPELINE_MAINTAINER_MESSAGE_KIND = 'pipeline-maintainer';
+export const RELAY_AUTOMATED_MESSAGE_KINDS = Object.freeze([RELAY_EVENT_MESSAGE_KIND, RELAY_SCHEDULE_MESSAGE_KIND, PIPELINE_STEP_MESSAGE_KIND, PIPELINE_MAINTAINER_MESSAGE_KIND]);
 
 export function isRelayAutomatedMessageKind(kind) {
   return RELAY_AUTOMATED_MESSAGE_KINDS.includes(toText(kind));

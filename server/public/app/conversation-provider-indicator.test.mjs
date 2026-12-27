@@ -214,3 +214,19 @@ test('the session label names the provider, and an unknown one none', () => {
   assert.equal(providerSessionLabel(''), 'Session');
   assert.equal(providerSessionLabel('something-new'), 'Session');
 });
+test('a native OpenAI conversation has its own pill key, colour and lock note, never the Copilot-key one\'s', async () => {
+  const indicator = await import('./conversation-provider-indicator.mjs');
+  const conversation = { runtimeProviderType: 'openai-api', runtimeProviderModel: 'gpt-6.2-sol' };
+  assert.equal(indicator.isConversationUsingOpenAIApiProvider(conversation), true);
+  assert.equal(indicator.isConversationUsingOpenAIProvider(conversation), false);
+  assert.equal(indicator.isConversationUsingOpenAIApiProvider({ runtimeProviderType: 'openai' }), false);
+  assert.equal(indicator.conversationProviderIndicatorLabel(conversation), 'OpenAI API (Claude Code engine)');
+  assert.equal(indicator.conversationProviderIndicatorKey(conversation), 'openai-api');
+  assert.equal(indicator.sessionLockProviderKey({ providerType: 'OpenAI-API' }), 'openai-api');
+  assert.equal(indicator.sessionLockNoteText({ providerType: 'openai-api' }), '🔒 Session locked to OpenAI API (Claude Code engine) models.');
+  const fs = await import('node:fs');
+  const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  assert.equal((html.match(/--provider-openai-api:\s*#[0-9a-f]{6};/gi) || []).length, 2, 'dark and light');
+  assert.match(html, /\.conv-provider-indicator\[data-provider="openai-api"\] \{ color: var\(--provider-openai-api\); \}/);
+  assert.match(html, /#model-lock-note\[data-provider="openai-api"\] \{ color: var\(--provider-openai-api\); \}/);
+});

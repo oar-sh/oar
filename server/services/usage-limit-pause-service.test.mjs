@@ -191,3 +191,68 @@ test('a follow-up into a live chat announces no unarchive', () => {
   app.service.schedulePause(plan, { queueRow: app.queueRow() });
   assert.deepEqual(app.emitted.filter((entry) => entry.event === 'conversation_archived'), []);
 });
+// Gemini on the Google AI plan: an exhaustion-looking failure pauses the chat
+// with a held follow-up that waits for the user's Resume (agy reports no quota).
+const geminiFailure = {
+  kind: 'gemini-plan-usage-limit',
+  code: 'gemini-plan.quota',
+  stableCode: 'gemini-plan.quota',
+  message: 'RESOURCE_EXHAUSTED: quota exceeded',
+};
+
+test('a gemini-plan exhaustion failure is paused until resumed, the note asks; other providers and failures are not', () => {
+  const service = setup();
+  const plan = service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType: 'gemini-plan' });
+  assert.equal(plan.provider, 'gemini-plan');
+  assert.equal(plan.auto, false);
+  assert.equal(plan.resumeAt, null);
+  assert.equal(plan.resetsAt, null);
+  assert.match(plan.noteText, /^⏸ Gemini plan limit reached\? agy refused the turn \(RESOURCE_EXHAUSTED: quota exceeded\)\. This chat waits until you resume it\./);
+  // What the turn wrote stays above the note.
+  assert.match(service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType: 'gemini-plan', partialText: 'Half done.' }).noteText, /^Half done\.\n\n⏸ Gemini plan limit reached\?/);
+  // A gemini failure on another provider, a Claude refusal on gemini-plan, an ordinary gemini failure: no pause.
+  for (const providerType of ['claude', 'claude-cloud', 'grok', 'gemini']) {
+    assert.equal(service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType }), null, providerType);
+  }
+  assert.equal(service.planPause({ terminalError: refusal, conversationId: 'conv-1', providerType: 'gemini-plan' }), null);
+  assert.equal(service.planPause({ terminalError: { kind: 'gemini-plan-turn-failed', code: 'gemini-plan.turn-error' }, conversationId: 'conv-1', providerType: 'gemini-plan' }), null);
+  assert.equal(service.planPause({ terminalError: geminiFailure, conversationId: '', providerType: 'gemini-plan' }), null);
+});
+
+test('the note names the reset only when the last quota check showed one still ahead', () => {
+  const service = setup();
+  const ahead = service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType: 'gemini-plan', quotaReset: { resetAt: '2026-10-05T00:00:00.000Z', checkedAt: '2026-10-02T09:00:00.000Z' } });
+  assert.equal(ahead.resetsAt, '2026-10-05T00:00:00.000Z');
+  assert.equal(ahead.auto, false, 'a weekly window never resumes by itself');
+  assert.match(ahead.noteText, /The last quota check named the reset: .+\. This chat waits until you resume it\./);
+  const past = service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType: 'gemini-plan', quotaReset: { resetAt: '2026-10-01T00:00:00.000Z' } });
+  assert.equal(past.resetsAt, null);
+  assert.doesNotMatch(past.noteText, /named the reset/);
+});
+
+test('the held gemini-plan follow-up waits, is not claimed, says Gemini, and goes on at Resume', () => {
+  const app = setupChat({ provider: 'gemini-plan' });
+  const plan = app.service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType: 'gemini-plan', queueRow: app.queueRow() });
+  const scheduled = app.service.schedulePause(plan, { queueRow: app.queueRow() });
+  assert.equal(scheduled.created, true);
+  const [followUp] = app.followUps();
+  assert.equal(followUp.next_attempt_at, '9999-12-31T00:00:00.000Z');
+  const pause = JSON.parse(followUp.usage_limit_pause);
+  assert.equal(pause.provider, 'gemini-plan');
+  assert.deepEqual(pause.prompts, ['build it']);
+  assert.match(followUp.text, /^Automatic message from OAR: the work was paused at what looked like the Gemini plan limit\./);
+  assert.doesNotMatch(followUp.text, /Claude/);
+  const state = app.service.getPause('conv-1');
+  assert.deepEqual([state.provider, state.providerLabel, state.label, state.auto, state.resumeAt], ['gemini-plan', 'Gemini plan', 'limit', false, null]);
+  // Held: no worker takes it, even years later.
+  const stmts = createMessageRepository(app.db);
+  assert.equal(stmts.findPendingForWorker.get('2031-01-01T00:00:00.000Z', 'sid-1'), undefined);
+  // Resume: due at once, the worker is woken.
+  const resumed = app.service.resumeNow({ conversationId: 'conv-1' });
+  assert.equal(resumed.resumed, true);
+  assert.equal(app.service.getPause('conv-1'), null);
+  assert.equal(app.followUps()[0].next_attempt_at, null);
+  assert.equal(JSON.parse(app.followUps()[0].usage_limit_pause).resumedBy, 'user');
+  assert.ok(app.queueChanges.includes('usage-limit-resume'));
+  assert.equal(stmts.findPendingForWorker.get('2026-10-02T10:00:01.000Z', 'sid-1')?.id, followUp.id);
+});

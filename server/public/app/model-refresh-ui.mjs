@@ -1,3 +1,5 @@
+import { sortTabsByLabel } from './tab-strip-fade.mjs';
+
 // New models and the background model check, the browser side: the Select
 // Models switch row, "New" tags and fallback line, the toast a refresh that
 // found new models shows, and the texts of Settings › General › Models.
@@ -18,6 +20,11 @@ const MODEL_TAB_BLOCKS = Object.freeze({
   cursor: 'cursorModels',
   grok: 'grokModels',
   deepseek: 'deepseekModels',
+  'gemini-plan': 'geminiPlanModels',
+  gemini: 'geminiApiModels',
+  'openai-api': 'openaiApiModels',
+  'openai-codex': 'openaiCodexModels',
+  'codex-plan': 'codexPlanModels',
 });
 
 const MODEL_TAB_LABELS = Object.freeze({
@@ -28,7 +35,59 @@ const MODEL_TAB_LABELS = Object.freeze({
   cursor: 'Cursor',
   grok: 'Grok',
   deepseek: 'DeepSeek',
+  'gemini-plan': 'Gemini (Google AI plan)',
+  gemini: 'Gemini API',
+  'openai-api': 'OpenAI API (Claude Code engine)',
+  'openai-codex': 'OpenAI API (Codex engine)',
+  'codex-plan': 'Codex',
 });
+
+/**
+ * The Select Models tabs of the providers new in 0.9.49: tab, payload block,
+ * row field, checkbox attribute and row provider. Their blocks carry the
+ * models and which are on, and `modelNames`; no "New" flags or switch yet,
+ * which the tab then leaves out, as for a relay from before them.
+ */
+export const NEW_PROVIDER_MODEL_TABS = Object.freeze([
+  Object.freeze({ tab: 'gemini-plan', block: 'geminiPlanModels', field: 'geminiPlanModelId', attribute: 'data-gemini-plan-model' }),
+  Object.freeze({ tab: 'gemini', block: 'geminiApiModels', field: 'geminiApiModelId', attribute: 'data-gemini-api-model' }),
+  Object.freeze({ tab: 'openai-api', block: 'openaiApiModels', field: 'openaiApiModelId', attribute: 'data-openai-api-model' }),
+  Object.freeze({ tab: 'openai-codex', block: 'openaiCodexModels', field: 'openaiCodexModelId', attribute: 'data-openai-codex-model' }),
+  // Codex on the ChatGPT plan: the account's model/list (codex_plan_enabled_models).
+  Object.freeze({ tab: 'codex-plan', block: 'codexPlanModels', field: 'codexPlanModelId', attribute: 'data-codex-plan-model' }),
+]);
+
+/** One such block of GET /api/model-variants, read defensively; null when absent (the provider is off). */
+export function normalizeNewProviderModelBlock(block) {
+  if (!block || typeof block !== 'object') return null;
+  const names = block.modelNames && typeof block.modelNames === 'object' ? block.modelNames : {};
+  return {
+    availableModels: idList(block.availableModels),
+    enabledModels: idList(block.enabledModels),
+    modelNames: Object.fromEntries(Object.entries(names).map(([id, name]) => [String(id), String(name || '')]).filter(([, name]) => name)),
+    ...modelRefreshBlockFields(block),
+  };
+}
+
+/**
+ * The rows of one such tab: one per model, on when the block has it on. The
+ * provider is the tab's id, so each tab lists only its own rows.
+ */
+export function buildNewProviderModelRows(entry, block) {
+  const enabledSet = new Set(idList(block?.enabledModels));
+  return idList(block?.availableModels).map((modelId, index) => ({
+    variantId: `${modelId}--provider-${entry.tab}`,
+    baseModelId: modelId,
+    provider: entry.tab,
+    label: block?.modelNames?.[modelId] || modelId,
+    releaseStatus: null,
+    reasoningEffort: null,
+    selectable: true,
+    enabled: enabledSet.has(modelId),
+    [entry.field]: modelId,
+    sortOrder: index,
+  }));
+}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -75,6 +134,22 @@ function tabState(catalogState, tab) {
 
 export function modelTabLabel(tab) {
   return MODEL_TAB_LABELS[String(tab || '').trim().toLowerCase()] || String(tab || '');
+}
+
+// The strip's captions where they say more than the tab's name elsewhere.
+const MODEL_TAB_STRIP_LABELS = Object.freeze({ anthropic: 'Claude SDK', cursor: 'Cursor SDK' });
+
+/** Select Models' provider tabs as the strip shows them: A to Z by caption. */
+export function modelProviderTabs() {
+  const tabs = ['copilot', 'openai', 'anthropic', 'claude-api', 'cursor', 'grok', 'deepseek', ...NEW_PROVIDER_MODEL_TABS.map((entry) => entry.tab)];
+  return sortTabsByLabel(tabs.map((tab) => ({ tab, label: MODEL_TAB_STRIP_LABELS[tab] || modelTabLabel(tab) })));
+}
+
+/** The strip's buttons; `has[tab]`: the tab has models here (else it is greyed out). */
+export function renderModelProviderTabsHtml(has, active) {
+  return modelProviderTabs()
+    .map(({ tab, label }) => `<button type="button" class="summary-btn model-provider-tab${active === tab ? ' active' : ''}" data-model-provider-tab="${tab}" ${has?.[tab] ? '' : 'disabled'}>${escapeHtml(label)}</button>`)
+    .join('');
 }
 
 /** The tab's "Turn new models on automatically", or null when it has none. */
@@ -157,7 +232,7 @@ export function modelCheckboxSelection(inputs, attribute = '') {
 }
 
 // The provider blocks whose rows Select Models renders, besides Copilot's.
-const SELECTION_BLOCKS = Object.freeze(['claudeModels', 'cursorModels', 'grokModels', 'deepseekModels', 'claudeApiModels', 'openaiModels']);
+const SELECTION_BLOCKS = Object.freeze(['claudeModels', 'cursorModels', 'grokModels', 'deepseekModels', 'claudeApiModels', 'openaiModels', ...NEW_PROVIDER_MODEL_TABS.map((entry) => entry.block)]);
 
 /**
  * What an open Select Models shows of the catalog state: every provider
@@ -249,6 +324,59 @@ export function buildOpenAIModelRows(openaiCatalog, labelFor = (id) => id) {
   }));
 }
 
+/**
+ * The rows of a tab with its own selection (Claude SDK, Cursor SDK, Grok,
+ * DeepSeek, Claude API): one per offered model, on when the user turned it
+ * on, carrying the model id in `field` (e.g. `cursorModelId`).
+ */
+export function buildSelectionModelRows(provider, field, catalog, labelFor = (id) => id) {
+  const enabledSet = new Set(catalog?.enabledModels || []);
+  return Array.from((catalog?.availableModels || []).entries(), ([index, modelId]) => ({
+    variantId: `${modelId}--provider-${provider}`,
+    baseModelId: modelId,
+    provider,
+    label: labelFor(modelId),
+    releaseStatus: null,
+    reasoningEffort: null,
+    selectable: true,
+    enabled: enabledSet.has(modelId),
+    [field]: modelId,
+    sortOrder: index,
+  }));
+}
+
+// Each refresh result that can fail, with the provider it names, in the order
+// the notices show. OpenAI's (first, its own wording) has no `skipped`.
+const MODEL_DISCOVERY_FAILURES = Object.freeze([
+  ['claudeModelDiscovery', 'Claude'],
+  ['cursorModelDiscovery', 'Cursor'],
+  ['grokModelDiscovery', 'Grok'],
+  ['deepseekModelDiscovery', 'DeepSeek'],
+  ['claudeApiModelDiscovery', 'Claude API'],
+  ['geminiPlanModelDiscovery', 'Gemini (Google AI plan)'],
+  ['geminiApiModelDiscovery', 'Gemini API'],
+  ['openaiApiModelDiscovery', 'OpenAI API'],
+]);
+
+/**
+ * The notices a Select Models refresh shows for the providers whose model
+ * discovery failed; their cached lists were kept.
+ */
+export function modelDiscoveryFailureNotices(payload) {
+  const notices = [];
+  const openai = payload?.openAIModelDiscovery;
+  if (openai && openai.ok === false) {
+    notices.push(`GitHub models refreshed, but OpenAI model discovery failed. Cached OpenAI models were kept: ${openai.error || 'unknown error'}`);
+  }
+  for (const [field, label] of MODEL_DISCOVERY_FAILURES) {
+    const discovery = payload?.[field];
+    if (discovery && discovery.ok === false && !discovery.skipped) {
+      notices.push(`${label} model discovery failed. Cached ${label} models were kept: ${discovery.error || 'unknown error'}`);
+    }
+  }
+  return notices;
+}
+
 // The row field and checkbox attribute of each provider with its own
 // selection; a Copilot row has none and reads the enabled variant ids.
 const SDK_MODEL_ROW_FIELDS = Object.freeze([
@@ -258,6 +386,7 @@ const SDK_MODEL_ROW_FIELDS = Object.freeze([
   ['deepseekModelId', 'data-deepseek-model'],
   ['claudeApiModelId', 'data-claude-api-model'],
   ['openaiModelId', 'data-openai-model'],
+  ...NEW_PROVIDER_MODEL_TABS.map((entry) => [entry.field, entry.attribute]),
 ]);
 
 /** The provider model id of a Select Models row, '' for a Copilot row. */

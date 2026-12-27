@@ -197,6 +197,7 @@ keyset K1 fileCapabilities
 keyset K1 formatQuestionRow
 keyset K1 formatRelayBoardRow
 keyset K1 fs
+keyset K1 geminiPlanSettingsService
 keyset K1 getBackgroundTaskTimeoutMinutes
 keyset K1 getClaudeApiCapState
 keyset K1 getClaudeApiProviderSettings
@@ -211,6 +212,7 @@ keyset K1 getDeepSeekProviderSettings
 keyset K1 getGrokPlanAllowanceSettings
 keyset K1 getGrokProviderSettings
 keyset K1 getIdleStopHours
+keyset K1 getModelBridgeSettings
 keyset K1 getModelCatalogState
 keyset K1 getOpenAIImageSpendState
 keyset K1 getOpenAIProviderSettings
@@ -257,6 +259,8 @@ keyset K1 mediaTags
 keyset K1 mergeMessageAttachments
 keyset K1 messageSearch
 keyset K1 mintAgentToken
+keyset K1 modelBridgeDataDir
+keyset K1 modelBridgeSettingsService
 keyset K1 modelRefreshLedger
 keyset K1 modelRefreshScheduler
 keyset K1 modelRefreshSettings
@@ -269,6 +273,7 @@ keyset K1 normalizeWorkspaceRelativePath
 keyset K1 noteRestartTurnOutcome
 keyset K1 notifyOpenAIImageSpendChanged
 keyset K1 onClaudeBillingFence
+keyset K1 openAICodexProvider
 keyset K1 openAIImageSpend
 keyset K1 parseAttachments
 keyset K1 parseBoardActions
@@ -538,9 +543,12 @@ route POST /api/grok-native-session
 route POST /api/claude-native-session
 route POST /api/claude-context-usage
 route POST /api/grok-plan-usage
+route POST /api/codex-plan-rate-limits
+route POST /api/codex-plan-signed-out
 route POST /api/deepseek-plan-usage
 route POST /api/claude-api-usage
 route POST /api/turn-token-usage
+route GET /api/turn-token-usage/spend-cap
 route POST /api/claude-plan-usage
 route POST /api/claude-usage-limit
 route POST /api/copilot-plan-usage
@@ -549,6 +557,13 @@ route POST /api/cursor-agent-id
 route POST /api/cursor-context-usage
 route POST /api/grok-context-usage
 route POST /api/turn-started
+route POST /api/gemini-plan-native-session
+route POST /api/gemini-plan-context-usage
+route POST /api/gemini-plan-models
+route POST /api/gemini-plan-session-info
+route POST /api/gemini-plan-signed-out
+route POST /api/openai-codex-native-session
+route POST /api/openai-codex-context-usage
 route POST /api/queue-consumed
 route POST /api/queue-cancelled
 route GET /api/pending
@@ -638,6 +653,29 @@ route GET /api/settings/deepseek
 route POST /api/settings/deepseek
 route GET /api/settings/claude-api
 route POST /api/settings/claude-api
+route GET /api/settings/openai-api
+route POST /api/settings/openai-api
+route POST /api/settings/openai-api/test
+route GET /api/settings/gemini
+route POST /api/settings/gemini
+route POST /api/settings/gemini/test
+route GET /api/settings/gemini-plan
+route POST /api/settings/gemini-plan
+route POST /api/settings/gemini-plan/status
+route GET /api/gemini-plan/auth/status
+route POST /api/gemini-plan/auth/login/start
+route POST /api/gemini-plan/auth/login/code
+route POST /api/gemini-plan/auth/login/cancel
+route POST /api/gemini-plan/usage/check
+route POST /api/gemini-plan/auth/logout
+route GET /api/settings/openai-codex
+route POST /api/settings/openai-codex
+route GET /api/codex-plan/auth/status
+route POST /api/codex-plan/auth/login/start
+route POST /api/codex-plan/auth/login/cancel
+route POST /api/codex-plan/auth/logout
+route GET /api/settings/codex-plan
+route POST /api/settings/codex-plan
 route GET /api/settings/tools
 route POST /api/settings/tools
 route POST /api/settings/tools/apply-to-sessions
@@ -703,6 +741,7 @@ route GET /api/model-refresh-settings
 route POST /api/model-refresh-settings
 route GET /api/models
 route POST /api/models/snapshot
+route POST /api/codex-plan/usage/check
 route GET /api/usage
 route GET /api/conversation-groups
 route POST /api/conversation-groups
@@ -817,6 +856,8 @@ route GET /api/projects/:projectId
 route GET /api/projects/:projectId/history
 route POST /api/projects/:projectId/slices/:sliceId/check-again
 route POST /api/projects/:projectId/slices/:sliceId/reopen
+route POST /api/projects/:projectId/slices/:sliceId/warnings/dismiss
+route POST /api/projects/:projectId/slices/:sliceId/warnings/undismiss
 route POST /api/projects/:projectId/slices/:sliceId/move
 route POST /api/projects/:projectId/milestones/:milestoneId/slices/order
 route POST /api/projects/:projectId/milestones/order
@@ -863,6 +904,7 @@ route GET /api/pipelines/:pipelineId/runs
 route GET /api/pipelines/:pipelineId/runs/:runId
 route GET /api/pipelines/:pipelineId/runs/:runId/steps/:stepId/log
 route POST /api/pipelines/:pipelineId/runs/:runId/holds/:holdId/answer
+route POST /api/pipelines/:pipelineId/runs/:runId/control
 route GET /api/settings/secrets
 route PUT /api/settings/secrets/:name
 route DELETE /api/settings/secrets/:name
@@ -929,10 +971,10 @@ timer after-start setInterval 3000ms ref x1
 timer after-start setInterval 600000ms unref x1
 timer after-start setInterval 60000ms unref x1
 timer after-start setInterval 86400000ms unref x1
-timer after-start setInterval computed unref x9
+timer after-start setInterval computed unref x10
 timer after-start setTimeout 30000ms unref x1
 timer after-start setTimeout 60000ms unref x1
-timer after-start setTimeout computed unref x11
+timer after-start setTimeout computed unref x12
 listener after-start process SIGINT x1
 listener after-start process SIGTERM x1
 listener after-start process exit x1

@@ -1,0 +1,18 @@
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      demo-a:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  demo-a@1.0.0:
+    resolution: {integrity: sha512-YQ==, tarball: https://mirror.example.com/demo-a/-/demo-a-1.0.0.tgz}
+
+snapshots:
+
+  demo-a@1.0.0: {}

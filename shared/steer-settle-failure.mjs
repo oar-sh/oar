@@ -8,6 +8,8 @@
 // Provider-neutral: the wording names `agentLabel` ("the agent" unless the
 // caller knows better — the Claude worker passes 'Claude').
 
+import { modelBridgeProvider } from './model-bridge-providers.mjs';
+
 export const STEER_SETTLE_FAILED_CODE = 'steer-settle-failed';
 export const STEER_SETTLE_FAILED_STABLE_CODE = `relay.${STEER_SETTLE_FAILED_CODE}`;
 export const DEFAULT_STEER_AGENT_LABEL = 'the agent';
@@ -78,6 +80,8 @@ const VARIANTS = Object.freeze({
  * label themselves.
  */
 export function steerAgentLabelForProvider(providerType) {
+  const bridge = modelBridgeProvider(providerType);
+  if (bridge) return bridge.label;
   switch (String(providerType || '').trim().toLowerCase()) {
     case 'claude': return 'Claude';
     case 'github':
@@ -87,6 +91,9 @@ export function steerAgentLabelForProvider(providerType) {
     case 'claude-cloud': return 'Claude Cloud';
     case 'deepseek': return 'DeepSeek';
     case 'claude-api': return 'Claude API';
+    case 'gemini-plan': return 'Gemini';
+    case 'openai-codex': return 'OpenAI API';
+    case 'codex-plan': return 'Codex';
     default: return DEFAULT_STEER_AGENT_LABEL;
   }
 }

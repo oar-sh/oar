@@ -3,7 +3,6 @@
 // project-move-offer.test.mjs share them.
 
 import assert from 'node:assert/strict';
-import Database from 'better-sqlite3';
 
 import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
 import {
@@ -11,7 +10,7 @@ import {
   REMOTE_RELAY_PROJECT_PEER_PATHS,
   REMOTE_RELAY_PROJECT_RECHECK_PATHS as RECHECK_PATHS,
 } from '../../shared/remote-relay-contract.mjs';
-import { applySchema } from '../db-schema.mjs';
+import { schemaDatabase } from './schema-template-test-harness.mjs';
 import { PROJECT_MOVE_OFFERS_TABLE } from '../migrations/0049-project-move-offers.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { PROJECTS_WITH_OFFERS, PROJECT_MOVE_PATHS, createProjectMove } from './project-move.mjs';
@@ -70,8 +69,7 @@ export const timedOut = () => new RemoteRelayError(CODES.offline, 'the relay did
 export const refusedConnection = () => new RemoteRelayError(CODES.offline, 'not reachable (ECONNREFUSED)', { detail: 'ECONNREFUSED' });
 
 export function makeRelay(w, name, { offers = false, atOnce = !offers } = {}) {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   if (!offers) db.exec(`DROP TABLE ${PROJECT_MOVE_OFFERS_TABLE}`);
   const relay = { name, db, logs: [], audits: [], inbound: true };
   const logger = { log: (line) => relay.logs.push(String(line)), warn: (line) => relay.logs.push(String(line)) };

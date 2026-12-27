@@ -23,6 +23,7 @@ import {
   USAGE_GROK_NOTE,
   VERIFYING_MARK,
   claimHolderText,
+  dismissWarningDialogNode,
   fillMovePositions,
   filterPopoverNode,
   finishedFilter,
@@ -174,6 +175,59 @@ test('a verified commit that drifted: its ok check says it held when verified, u
   assert.deepEqual([...s1.querySelectorAll('.project-slice-warning')].map((node) => node.textContent), [drift.text]);
   data.milestones[0].slices[0] = slice('s1', { state: 'verified', commitCheck: 'ok', verified });
   assert.equal(render(data).querySelector('[data-slice-id="slc_s1"] .project-slice-check').textContent, 'Commit check: on the target branch');
+});
+
+test('a commit-check warning has Dismiss… beside its text; a dismissal shows muted with Undo; read-only or an op the home does not allow shows neither button', () => {
+  const pending = { kind: 'commit_pending', sliceId: 'slc_s1', sliceKey: 's1', since: ago(5), text: 'Verified, but the commit check is still pending.' };
+  const stale = { kind: 'stale_in_progress', sliceId: 'slc_s2', sliceKey: 's2', since: ago(5), text: 'In progress with no activity.' };
+  const data = page({ warnings: [pending, stale] });
+  data.milestones[0].slices[0] = { ...data.milestones[0].slices[0], warnings: [pending] };
+  data.milestones[1].slices[0] = { ...data.milestones[1].slices[0], warnings: [stale] };
+  let root = render(data);
+  const s1 = root.querySelector('[data-slice-id="slc_s1"]');
+  assert.deepEqual([...s1.querySelectorAll('.project-slice-warning')].map((node) => node.textContent), [pending.text]);
+  const dismiss = s1.querySelector('[data-page-action="warning-dismiss"]');
+  assert.deepEqual({ ...dismiss.dataset }, { pageAction: 'warning-dismiss', projectId: 'prj_walnut', sliceId: 'slc_s1', kind: 'commit_pending' });
+  assert.equal(dismiss.textContent, 'Dismiss…');
+  assert.equal(root.querySelector('[data-slice-id="slc_s2"] [data-page-action="warning-dismiss"]'), null, 'not for another kind');
+
+  const note = `${HOSTILE} lives in another repository`;
+  data.milestones[0].slices[0] = { ...data.milestones[0].slices[0], warnings: undefined, dismissedWarnings: [{ kind: 'commit_pending', commit: 'abc1234', mode: 'dismissed', note, at: ago(1), by: { kind: 'person' } }] };
+  root = render(data);
+  const row = root.querySelector('[data-slice-id="slc_s1"]');
+  assert.equal(row.querySelector('img'), null);
+  assert.equal(row.querySelector('.project-slice-dismissed-item').textContent, `Dismissed by the owner (commit check pending): ${note}`);
+  assert.deepEqual({ ...row.querySelector('[data-page-action="warning-undismiss"]').dataset }, { pageAction: 'warning-undismiss', projectId: 'prj_walnut', sliceId: 'slc_s1', kind: 'commit_pending' });
+  data.milestones[0].slices[0].dismissedWarnings[0].mode = 'confirmed';
+  assert.match(render(data).querySelector('.project-slice-dismissed-item').textContent, /^Confirmed by the owner/);
+
+  const readOnly = render({ ...data, readOnly: true });
+  assert.equal(readOnly.querySelector('[data-page-action="warning-undismiss"], [data-page-action="warning-dismiss"]'), null);
+  assert.ok(readOnly.querySelector('.project-slice-dismissed-item'), 'still shown');
+  data.milestones[0].slices[0] = { ...data.milestones[0].slices[0], warnings: [pending], dismissedWarnings: undefined };
+  const remote = render(data, { allowed: new Set(['slice.check_again']) });
+  assert.equal(remote.querySelector('[data-page-action="warning-dismiss"]'), null, 'the home does not allow it');
+});
+
+test('the dismiss dialog: Dismiss or Mark confirmed, and a note that is required', () => {
+  const dialog = dismissWarningDialogNode(doc, { sliceKey: HOSTILE, warningText: 'The commit check is still pending.' });
+  assert.equal(dialog.querySelector('img'), null);
+  assert.equal(dialog.querySelector('.project-reopen-title').textContent, `Dismiss a warning on ${HOSTILE}`);
+  assert.deepEqual([...dialog.querySelectorAll('input[name="mode"]')].map((node) => [node.value, node.checked]), [['dismissed', true], ['confirmed', false]]);
+  const note = dialog.querySelector('textarea[name="note"]');
+  assert.equal(note.required, true);
+  assert.equal(note.maxLength, 500);
+});
+
+test('the history names a dismissal and its undo', () => {
+  const entries = [
+    { seq: 20, at: ago(3), action: 'slice.warning_dismiss', who: 'owner', sliceId: 'slc_s1', before: null, after: { kind: 'commit_pending', commit: 'abc', mode: 'confirmed', note: 'checked by hand' } },
+    { seq: 21, at: ago(2), action: 'slice.warning_undismiss', who: 'owner', sliceId: 'slc_s1', before: { kind: 'commit_pending' }, after: null },
+  ];
+  const root = render(page({ history: { entries, before: null, more: false } }));
+  const text = root.querySelector('[data-block="changes"]').textContent;
+  assert.match(text, /s1: warning marked confirmed by the owner \(commit check pending\): checked by hand/);
+  assert.match(text, /s1: warning dismissal undone \(commit check pending\)/);
 });
 
 test('every project and card text is text: no element made from a name, a title or a note', () => {
@@ -1138,6 +1192,22 @@ test('a folded slice whose commit check failed, or that waits on the owner, has 
   assert.equal(mark('s-implemented').getAttribute('aria-label'), 'Waits on you');
   for (const key of ['s-planned', 's-ready', 's-progress', 's-ok', 's-pending', 's-dropped']) assert.equal(mark(key), null, key);
   assert.match(PROJECT_PAGE_CSS, /button\.project-slice-head\[aria-expanded="true"\] \.project-slice-fold-warn \{ display: none; \}/);
+});
+
+test('a failed check whose warnings the owner all dismissed has no fold mark; one still raised keeps it, and "waits on you" stays', () => {
+  const data = foldPage();
+  const slices = data.milestones[0].slices;
+  const at = (key) => slices.findIndex((item) => item.key === key);
+  const seen = { kind: 'commit_check', commit: 'abc1234', mode: 'dismissed', note: 'checked by hand', at: ago(1), by: { kind: 'person' } };
+  slices[at('s-missing')] = { ...slices[at('s-missing')], warnings: [], dismissedWarnings: [seen] };
+  slices[at('s-off')] = { ...slices[at('s-off')], warnings: [], dismissedWarnings: [{ ...seen, mode: 'confirmed' }] };
+  const raised = { kind: 'commit_drift', text: 'The commit left the target branch.' };
+  slices.push({ ...slices[at('s-missing')], id: 'slc_s-both', key: 's-both', warnings: [raised], dismissedWarnings: [seen] });
+  const root = render(data);
+  const mark = (key) => rowOf(root, key).querySelector('.project-slice-head .project-slice-fold-warn');
+  assert.equal(mark('s-missing'), null, 'dismissed: seen');
+  assert.equal(mark('s-off').getAttribute('aria-label'), 'Waits on you');
+  assert.equal(mark('s-both').getAttribute('aria-label'), 'Commit check: not found in the checkout', 'another kind still raised');
 });
 
 test('the slices named unfolded draw unfolded, the rest folded; the body ids are unique, stable and one to one with project and slice', () => {

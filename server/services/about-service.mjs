@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { normalizeBuildId, readGitCommit, resolveBuildCommit } from '../../shared/build-id.mjs';
 import { isWorkerOnOtherBuild } from './worker-recycle-service.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
 
 // The commit readers moved to shared/ so the workers can state their build id
 // too; they are re-exported here so the routes and tests importing them keep
@@ -30,6 +31,8 @@ export const ABOUT_MESSAGE_CHUNK_ROWS = 10_000;
 export const ABOUT_PROVIDER_SDK_PACKAGES = Object.freeze({
   claude: '@anthropic-ai/claude-agent-sdk',
   cursor: '@cursor/sdk',
+  // The Gemini API's own transport (store id gemini, as the provider's).
+  gemini: '@google/genai',
 });
 
 export const ABOUT_PROVIDER_LABELS = Object.freeze({
@@ -41,6 +44,11 @@ export const ABOUT_PROVIDER_LABELS = Object.freeze({
   grok: 'Grok',
   deepseek: 'DeepSeek',
   'claude-api': 'Claude API',
+  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, `${modelBridgeProvider(kind).label} API`])),
+  'openai-api': 'OpenAI API (Claude Code engine)',
+  'gemini-plan': 'Gemini (Google AI plan)',
+  'openai-codex': 'OpenAI API',
+  'codex-plan': 'Codex',
 });
 
 // The CLI each provider runs, keyed as the CLI install service keys them.

@@ -59,6 +59,7 @@ function createRuntimeDeps({
     skippedActiveQueueConversations: 0,
     failedConversations: [],
   }),
+  extraDeps = {},
 }) {
   const app = createMockApp();
   const db = createMockDb();
@@ -131,6 +132,7 @@ function createRuntimeDeps({
     sessionWorkerSupervisor: null,
     sessionWorkerRegistry: null,
     resolveSessionStateRoot: () => null,
+    ...extraDeps,
   };
   registerSessionsRoutes(app, deps);
   return { app, ioEvents };
@@ -718,4 +720,92 @@ test('POST /api/models/snapshot forwards context limits and returns freshness me
 
   assert.equal(response.statusCode, 200);
   assert.equal(response.body.contextLimitsByModel['gpt-5.6-terra'], 272000);
+});
+
+test('GET /api/model-variants lists the 0.9.49 providers\' models while each is on, null while off', async () => {
+  const bridge = {
+    'openai-api': { configured: true, enabled: true, models: ['gpt-6.2-sol', 'gpt-6-luna'], enabledModels: ['gpt-6-luna'], codexEnabledModels: [] },
+    gemini: { configured: false, enabled: false, models: [], enabledModels: [] },
+  };
+  const geminiPlan = {
+    enabled: true,
+    models: [{ modelId: 'gemini-test-pro-high', name: 'Gemini Test Pro (High)' }, { modelId: 'gemini-test-flash', name: '' }],
+    enabledModels: ['gemini-test-flash', 'gemini-retired'],
+  };
+  const codex = { enabled: true, availableModels: ['gpt-6.2-sol', 'gpt-6-luna'], enabledModels: ['gpt-6.2-sol'] };
+  let statusChecks = 0;
+  const { app } = createRuntimeDeps({
+    rows: { current: [] },
+    modelState: { current: { models: [], reasoningEfforts: [] } },
+    onRefresh: async () => {},
+    extraDeps: {
+      getModelBridgeSettings: (kind) => bridge[kind] || null,
+      geminiPlanSettingsService: {
+        readSettings: () => geminiPlan,
+        agyState: () => ({ state: 'ok' }),
+        status: async ({ force }) => { if (force) statusChecks += 1; return { state: 'signed-in', models: { availableModels: [] } }; },
+      },
+      openAICodexProvider: { selection: () => codex },
+      modelBridgeSettingsService: { getSettings: (kind) => bridge[kind], setModels: () => [] },
+    },
+  });
+  const res = await callRoute(app.routes.get('GET /api/model-variants'), {});
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body.openaiApiModels.availableModels, ['gpt-6.2-sol', 'gpt-6-luna']);
+  assert.deepEqual(res.body.openaiApiModels.enabledModels, ['gpt-6-luna']);
+  assert.equal(typeof res.body.openaiApiModels.modelNames['gpt-6-luna'], 'string');
+  assert.equal(res.body.geminiApiModels, null, 'off: the tab is disabled');
+  assert.deepEqual(res.body.geminiPlanModels, {
+    availableModels: ['gemini-test-pro-high', 'gemini-test-flash'],
+    enabledModels: ['gemini-test-flash'],
+    modelNames: { 'gemini-test-pro-high': 'Gemini Test Pro (High)' },
+  });
+  assert.deepEqual(res.body.openaiCodexModels.enabledModels, ['gpt-6.2-sol']);
+  // They keep no "New" flags or switch: the tab shows no switch row.
+  for (const key of ['openaiApiModels', 'geminiPlanModels', 'openaiCodexModels']) assert.equal('autoEnableNew' in res.body[key], false, key);
+  // Nothing stored on: every model on.
+  geminiPlan.enabledModels = [];
+  codex.enabled = false;
+  const again = await callRoute(app.routes.get('GET /api/model-variants'), {});
+  assert.deepEqual(again.body.geminiPlanModels.enabledModels, ['gemini-test-pro-high', 'gemini-test-flash']);
+  assert.equal(again.body.openaiCodexModels, null);
+  // Refresh asks agy again (its status check stores agy's list); the
+  // switched-off Gemini API is not asked.
+  bridge['openai-api'].enabled = false;
+  const refreshed = await callRoute(app.routes.get('POST /api/model-variants/refresh'), {});
+  assert.equal(refreshed.statusCode, 200);
+  assert.equal(statusChecks, 1);
+  assert.equal(refreshed.body.geminiPlanModelDiscovery.ok, true);
+  assert.equal(refreshed.body.geminiApiModelDiscovery, undefined);
+  assert.equal(refreshed.body.openaiApiModelDiscovery, undefined);
+});
+
+test('POST /api/model-variants/refresh reports a failed refresh of the 0.9.49 providers, a thrown one too', async () => {
+  const bridge = {
+    'openai-api': { configured: true, enabled: true, models: ['gpt-6-luna'], enabledModels: [] },
+    gemini: { configured: true, enabled: true, apiKey: 'test-key', models: [], enabledModels: [] },
+  };
+  const { app } = createRuntimeDeps({
+    rows: { current: [] },
+    modelState: { current: { models: [], reasoningEfforts: [] } },
+    onRefresh: async () => {},
+    extraDeps: {
+      getModelBridgeSettings: (kind) => bridge[kind] || null,
+      geminiPlanSettingsService: {
+        readSettings: () => ({ enabled: true, models: [], enabledModels: [] }),
+        agyState: () => ({ state: 'ok' }),
+        status: async () => { throw new Error('agy did not start'); },
+      },
+      modelBridgeSettingsService: { getSettings: (kind) => bridge[kind], setModels: () => { throw new Error('nothing to store'); } },
+      discoverModelBridgeModels: async (kind) => {
+        if (kind === 'openai-api') throw new Error('socket hang up');
+        return { ok: false, status: 400, models: [], error: 'API key not valid' };
+      },
+    },
+  });
+  const refreshed = await callRoute(app.routes.get('POST /api/model-variants/refresh'), {});
+  assert.equal(refreshed.statusCode, 200);
+  assert.deepEqual(refreshed.body.geminiPlanModelDiscovery, { ok: false, error: 'agy did not start' });
+  assert.deepEqual(refreshed.body.geminiApiModelDiscovery, { ok: false, models: [], error: 'API key not valid' });
+  assert.deepEqual(refreshed.body.openaiApiModelDiscovery, { ok: false, error: 'socket hang up' });
 });

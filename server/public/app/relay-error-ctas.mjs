@@ -25,6 +25,38 @@ const CLAUDE_API_UNAVAILABLE_CTA = Object.freeze([
   SWITCH_TO_SUBSCRIPTION_CTA,
 ]);
 
+// OpenAI API (`openai-api`): its section is in Settings → Providers →
+// OpenAI API, beside the key it uses.
+const OPENAI_API_SETTINGS_CTA = Object.freeze([
+  Object.freeze({ action: 'open-openai-api-settings', label: 'OpenAI API settings' }),
+]);
+const OPENAI_API_BILLING_CTA = Object.freeze([
+  Object.freeze({ action: 'open-openai-api-billing', label: 'OpenAI API billing' }),
+  Object.freeze({ action: 'open-openai-api-settings', label: 'OpenAI API settings' }),
+]);
+
+// The Gemini API (`gemini`): its section is the API key one of the Gemini tab.
+const GEMINI_API_SETTINGS_CTA = Object.freeze([
+  Object.freeze({ action: 'open-gemini-api-settings', label: 'Gemini API settings' }),
+]);
+const GEMINI_API_BILLING_CTA = Object.freeze([
+  Object.freeze({ action: 'open-gemini-api-billing', label: 'Gemini usage and billing' }),
+  Object.freeze({ action: 'open-gemini-api-settings', label: 'Gemini API settings' }),
+]);
+
+// Gemini on the Google AI plan: agy missing or refused, signed out, or the
+// provider off. The way out is the Google AI plan section of the Gemini tab.
+const OPENAI_CODEX_SETTINGS_CTA = Object.freeze([
+  Object.freeze({ action: 'open-openai-settings', label: 'OpenAI API settings' }),
+]);
+// Codex on the ChatGPT plan: signed out, switched off. Its own tab.
+const CODEX_PLAN_SETTINGS_CTA = Object.freeze([
+  Object.freeze({ action: 'open-codex-plan-settings', label: 'Codex settings' }),
+]);
+const GEMINI_PLAN_SETTINGS_CTA = Object.freeze([
+  Object.freeze({ action: 'open-gemini-plan-settings', label: 'Gemini settings' }),
+]);
+
 const RELAY_ERROR_CTAS = Object.freeze({
   'grok-cli-missing': Object.freeze([
     Object.freeze({ action: 'install-grok-cli', label: 'Install Grok CLI' }),
@@ -88,6 +120,59 @@ const RELAY_ERROR_CTAS = Object.freeze({
   'claude-api-rate-limit': Object.freeze([
     Object.freeze({ action: 'open-claude-api-limits', label: 'Console limits' }),
   ]),
+  // A native OpenAI chat the relay could not start (no key, the provider
+  // switched off) or a turn OpenAI refused (the bridge's describeFailure,
+  // server/model-bridge/anthropic-errors.mjs). A refusal of the relay's own
+  // bridge or an overloaded OpenAI has no setting to change: no button.
+  'openai-api-not-configured': OPENAI_API_SETTINGS_CTA,
+  'openai-api-disabled': OPENAI_API_SETTINGS_CTA,
+  // Both OpenAI providers' launch says this without a key: the tab, not the section.
+  'openai-api-key-not-configured': Object.freeze([
+    Object.freeze({ action: 'open-openai-settings', label: 'OpenAI API settings' }),
+  ]),
+  'openai-api-api-key-not-configured': OPENAI_API_SETTINGS_CTA,
+  'openai-api-model-unavailable': OPENAI_API_SETTINGS_CTA,
+  'openai-api-key': OPENAI_API_SETTINGS_CTA,
+  'openai-quota': OPENAI_API_BILLING_CTA,
+  'openai-billing': OPENAI_API_BILLING_CTA,
+  'openai-rate-limit': Object.freeze([
+    Object.freeze({ action: 'open-openai-api-limits', label: 'OpenAI API limits' }),
+  ]),
+  // A Gemini API chat the relay could not start or a turn Google refused
+  // (the bridge's describeFailure, codes gemini-*).
+  'gemini-not-configured': GEMINI_API_SETTINGS_CTA,
+  'gemini-disabled': GEMINI_API_SETTINGS_CTA,
+  'gemini-api-key-not-configured': GEMINI_API_SETTINGS_CTA,
+  'gemini-model-unavailable': GEMINI_API_SETTINGS_CTA,
+  'gemini-api-key': GEMINI_API_SETTINGS_CTA,
+  'gemini-quota': GEMINI_API_BILLING_CTA,
+  'gemini-billing': GEMINI_API_BILLING_CTA,
+  'gemini-plan-agy-missing': GEMINI_PLAN_SETTINGS_CTA,
+  'gemini-plan-agy-unsupported': GEMINI_PLAN_SETTINGS_CTA,
+  'gemini-plan-agy-hash': GEMINI_PLAN_SETTINGS_CTA,
+  'gemini-plan-agy-writable': GEMINI_PLAN_SETTINGS_CTA,
+  'gemini-plan-agy-not-executable': GEMINI_PLAN_SETTINGS_CTA,
+  // agy's build needs CPU instructions this host lacks: Settings says so.
+  'gemini-plan-cpu-unsupported': GEMINI_PLAN_SETTINGS_CTA,
+  // A model agy runs only with telemetry on: another model is picked there.
+  'gemini-plan-model-needs-telemetry': GEMINI_PLAN_SETTINGS_CTA,
+  'gemini-plan-authentication-required': GEMINI_PLAN_SETTINGS_CTA,
+  'gemini-plan-not-configured': GEMINI_PLAN_SETTINGS_CTA,
+  // An OpenAI API (Codex engine) chat the relay could not start: no key, switched off,
+  // Codex not installed or not verified (shared/openai-codex.mjs codes, as
+  // New Chat folds them: `_` to `-`). The tab, where the key and Codex are.
+  'openai-codex.key-missing': OPENAI_CODEX_SETTINGS_CTA,
+  'openai-codex-disabled': OPENAI_CODEX_SETTINGS_CTA,
+  'openai-codex.sdk-missing': OPENAI_CODEX_SETTINGS_CTA,
+  'openai-codex.unsupported': OPENAI_CODEX_SETTINGS_CTA,
+  'openai-codex.hash': OPENAI_CODEX_SETTINGS_CTA,
+  'openai-codex.writable': OPENAI_CODEX_SETTINGS_CTA,
+  'openai-codex.not-executable': OPENAI_CODEX_SETTINGS_CTA,
+  'openai-codex.version': OPENAI_CODEX_SETTINGS_CTA,
+  'openai-codex.foreign-config': OPENAI_CODEX_SETTINGS_CTA,
+  'codex-plan.signed-out': CODEX_PLAN_SETTINGS_CTA,
+  'codex-plan.refresh-failed': CODEX_PLAN_SETTINGS_CTA,
+  'codex-plan-disabled': CODEX_PLAN_SETTINGS_CTA,
 });
 
 const STABLE_CODE_PATTERN = /error code:\s*relay\.([a-z0-9-]+)/i;
@@ -124,6 +209,16 @@ export function relayErrorCtaActions(text) {
 export function relayErrorCtaActionsForCode(code) {
   const normalized = String(code || '').trim().toLowerCase().replace(/^relay\./, '');
   return RELAY_ERROR_CTAS[normalized] || [];
+}
+
+/**
+ * The buttons of New Chat when the relay refused to start a bridge
+ * provider's chat (native OpenAI or the Gemini API; its 409 code,
+ * <KIND>_NOT_CONFIGURED or <KIND>_MODEL_UNAVAILABLE): the settings. OPENAI_API_REQUIRES_NEW_CONVERSATION
+ * has none: New Chat already is one.
+ */
+export function newChatOpenAIApiRefusalActions(code) {
+  return relayErrorCtaActionsForCode(String(code || '').trim().toLowerCase().replace(/_/g, '-'));
 }
 
 export const START_ON_SUBSCRIPTION_ACTION = 'start-new-chat-on-subscription';

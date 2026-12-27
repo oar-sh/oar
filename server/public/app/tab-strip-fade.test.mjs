@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { tabStripFadeState, syncTabStripFade, revealTab, keepSelectedTabInView } = await import('./tab-strip-fade.mjs');
+const { tabStripFadeState, syncTabStripFade, revealTab, keepSelectedTabInView, sortTabsByLabel } = await import('./tab-strip-fade.mjs');
+
+test('provider tabs sort A to Z by the label shown, case-insensitive; equal labels keep their order; the input stays', () => {
+  const items = [{ id: 1, label: 'grok' }, { id: 2, label: 'Claude API' }, { id: 3, label: ' DeepSeek' }, { id: 4, label: 'claude' }, { id: 5, label: 'OpenAI' }, { id: 6, label: 'Claude' }];
+  const sorted = sortTabsByLabel(items);
+  assert.deepEqual(sorted.map((item) => item.id), [4, 6, 2, 3, 1, 5]);
+  assert.deepEqual(items.map((item) => item.id), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(sortTabsByLabel(['b', 'A', 'c'], (item) => item), ['A', 'b', 'c']);
+  assert.deepEqual(sortTabsByLabel(null), []);
+});
 
 test('the fade follows the scroll: right at the start, both between, left at the end, none when it fits', () => {
   assert.equal(tabStripFadeState({ scrollLeft: 0, scrollWidth: 300, clientWidth: 300 }), '');

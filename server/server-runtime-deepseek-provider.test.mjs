@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { bindingKeepsProviderModel, resolveBindingProviderType } from '../shared/provider-routing.mjs';
+
 // server-runtime.mjs boots a live server on import, so these tests read the
 // source as text, like the other provider suites.
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -78,8 +80,11 @@ test('a DeepSeek delivery carries DeepSeek attribution, the Claude command limit
 
 test('runtime binding knows deepseek', () => {
   const bindingSource = sliceBetween('function ensureRuntimeSessionBinding(', '\nfunction bootstrapRuntimeSessionBindings(');
-  assert.match(bindingSource, /normalizedRequestedProviderType === 'deepseek'\s*\?\s*'deepseek'/);
-  assert.match(bindingSource, /resolvedProviderType === 'deepseek'\s*(?:\)|\|\|)/);
+  // The runtime asks shared/provider-routing.mjs: deepseek binds as itself, with its model.
+  assert.match(bindingSource, /resolveBindingProviderType\(normalizedRequestedProviderType,/);
+  assert.match(bindingSource, /bindingKeepsProviderModel\(resolvedProviderType\)/);
+  assert.equal(resolveBindingProviderType('deepseek', { openAIEnabled: true }), 'deepseek');
+  assert.equal(bindingKeepsProviderModel('deepseek'), true);
 });
 
 test('the DeepSeek session-root resolver is built over the DeepSeek config dir with no home', () => {

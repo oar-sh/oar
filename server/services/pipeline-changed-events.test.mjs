@@ -92,7 +92,7 @@ test('the subscribe check: pipeline goes with the pipeline types alone, on its o
 });
 
 test('a detail keeps its fields only: ids, keys, states and the actor class, nothing else', () => {
-  assert.deepEqual(Object.keys(PIPELINE_CHANGED_DETAIL_FIELDS).sort(), ['actor', 'change', 'from', 'itemKey', 'parentRun', 'pipelineId', 'pipelineKey', 'rootRunId', 'runId', 'runSeq', 'segment', 'stepId', 'to'].sort());
+  assert.deepEqual(Object.keys(PIPELINE_CHANGED_DETAIL_FIELDS).sort(), ['actor', 'caseId', 'caseState', 'change', 'from', 'itemKey', 'parentRun', 'pipelineId', 'pipelineKey', 'rootRunId', 'runId', 'runSeq', 'segment', 'stepId', 'to'].sort());
   assert.deepEqual(cleanPipelineDetail({ pipelineId: ' ppl_1 ', runSeq: 2, runId: 'run_1', prompt: 'secret', result: { a: 1 }, from: '', segment: 'x'.repeat(300) }), {
     pipelineId: 'ppl_1', runId: 'run_1', runSeq: 2, segment: 'x'.repeat(200),
   });

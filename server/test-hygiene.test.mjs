@@ -72,7 +72,7 @@ function collectTrackedTextFiles() {
     return null;
   }
   return listed.split('\0')
-    .filter((rel) => rel && TEXT_FILE_RE.test(rel) && rel !== 'package-lock.json' && !rel.startsWith(PLANS_DIR))
+    .filter((rel) => rel && TEXT_FILE_RE.test(rel) && rel !== 'pnpm-lock.yaml' && !rel.startsWith(PLANS_DIR))
     .map((rel) => path.join(repoRoot, rel))
     .filter((full) => path.resolve(full) !== SELF && fs.existsSync(full));
 }

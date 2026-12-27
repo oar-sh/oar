@@ -10,7 +10,10 @@
 // creator on another relay adds its own entry and the lineage its relay
 // recorded in `origin_json.lineage`. An entry of that line that names this
 // relay is not taken on the other relay's word: it is walked here, from this
-// relay's own rows. When the line is missing or malformed, or the origin was
+// relay's own rows. A session this relay's pipeline engine made (its bound
+// local origin names PIPELINE_ENGINE_CREATOR) goes on at the sessions that
+// started its runs (`trigger_json.actor`), and ends like a person's own
+// session when no run names one. When the line is missing or malformed, or the origin was
 // not bound (`verified: false`), or the line is longer than LINEAGE_MAX, or a
 // walk loops, or an entry of this relay is not found here, the lineage is
 // unknown and the service refuses the call. lineGap(conversationId) names the
@@ -31,6 +34,7 @@ import {
   createCommitChecker,
 } from './project-commit-check.mjs';
 import { LINEAGE_MAX, PROJECT_ERRORS, ProjectError, readLineage } from './project-service.mjs';
+import { PIPELINE_ENGINE_CREATOR } from './project-slice-rules.mjs';
 import { sliceCheckRepo } from './project-slice-target.mjs';
 
 // The longest compaction chain a walk follows before it gives up.
@@ -143,8 +147,9 @@ export function createProjectVerifier({
   function walkFrom(start, walk) {
     let row = start;
     while (row && !walk.unknown) {
-      // Only a row without an origin (a person's own session) ends the line;
-      // one that cannot be read is not known to have none.
+      // Only a row without an origin (a person's own session), or one this
+      // relay's pipeline engine made (below), ends the line; one that cannot
+      // be read is not known to have none.
       if (!text(row.origin_json)) return;
       const origin = parseOrigin(row.origin_json);
       if (!origin) {
@@ -161,6 +166,17 @@ export function createProjectVerifier({
       // An origin that names no creator session cannot be followed.
       if (!creatorId) {
         stop(walk, 'unread');
+        return;
+      }
+      // A session this relay's pipeline engine made (a step session): the
+      // engine is no conversation, so the line goes on at the sessions that
+      // started the session's runs (walkStarters) and ends there, or here
+      // when no run names one (a timer, an event, a start by hand). Only the
+      // loopback stores `local`, and only the engine names this creator; no
+      // conversation may take its id, and one that has it anyway is walked
+      // as any creator. A step session's siblings are not in its line.
+      if (origin.local === true && creatorId === PIPELINE_ENGINE_CREATOR && !conversation(creatorId)) {
+        walkStarters(row, walk);
         return;
       }
       if (origin.local === true || creatorRelay === self) {
@@ -209,6 +225,89 @@ export function createProjectVerifier({
         walkFrom(own.row, walk);
       }
       return;
+    }
+  }
+
+  // The sessions that started the runs a session of the engine serves now
+  // (for a run another run called, the caller's too): each run's
+  // `trigger_json.actor`. A kept session serves many runs; only the current
+  // ones count, so its line does not grow with every run it ever served. The
+  // current runs: every run not ended (queued, running, holding) it has a
+  // step in, all of them, since runs of one pipeline overlap and a step that
+  // is held or failed keeps its run open while another run's step works in
+  // the session; else the run of its latest step, else of its latest
+  // executor row. Whether it may verify a slice it implemented in an
+  // earlier run is the implementer's check (project-service.mjs), not this
+  // line's. [] on a relay without pipeline tables; null when a run it names
+  // cannot be read.
+  let starterStmts = null;
+  function startersOf(rootId) {
+    try {
+      starterStmts ??= {
+        open: db.prepare(`SELECT DISTINCT s.run_id FROM pipeline_steps s JOIN pipeline_runs r ON r.id = s.run_id
+          WHERE s.conversation_id = ? AND r.state IN ('queued', 'running', 'holding')`),
+        step: db.prepare(`SELECT run_id FROM pipeline_steps WHERE conversation_id = ?
+          ORDER BY COALESCE(started_at, created_at) DESC, rowid DESC LIMIT 1`),
+        session: db.prepare(`SELECT run_id FROM pipeline_sessions WHERE conversation_id = ? AND run_id <> ''
+          ORDER BY created_at DESC, rowid DESC LIMIT 1`),
+        run: db.prepare('SELECT trigger_json, parent_run_id FROM pipeline_runs WHERE id = ?'),
+      };
+    } catch {
+      return [];
+    }
+    // The session's rows from its root on: a step may name a later one, and
+    // the latest row's step is the current one.
+    const ids = [];
+    for (let row = conversation(rootId); row && !ids.includes(row.id) && ids.length < CHAIN_MAX; row = conversation(text(row.compacted_into))) ids.push(row.id);
+    const starters = [];
+    try {
+      const open = ids.flatMap((id) => starterStmts.open.all(id).map((item) => text(item.run_id))).filter(Boolean);
+      const latest = (stmt) => [...ids].reverse().map((id) => text(stmt.get(id)?.run_id)).find(Boolean);
+      const queue = open.length ? open : [latest(starterStmts.step) || latest(starterStmts.session)].filter(Boolean);
+      const seen = new Set();
+      while (queue.length) {
+        const runId = queue.shift();
+        if (seen.has(runId)) continue;
+        seen.add(runId);
+        const run = starterStmts.run.get(runId);
+        const trigger = run && (text(run.trigger_json) ? parseOrigin(run.trigger_json) : {});
+        if (!trigger) return null;
+        const actor = trigger.actor && typeof trigger.actor === 'object' ? trigger.actor : null;
+        if (text(actor?.conversationId)) starters.push({ relayId: text(actor.relayId), conversationId: text(actor.conversationId) });
+        if (text(run.parent_run_id)) queue.push(text(run.parent_run_id));
+      }
+    } catch {
+      return null;
+    }
+    return starters;
+  }
+
+  // The line of an engine's session goes on at its runs' starters: a session
+  // that implemented a slice and starts a run is in the line of the run's
+  // check step. A starter on another relay is recorded without its line, so
+  // the line is then unknown.
+  function walkStarters(row, walk) {
+    const starters = startersOf(row.id);
+    if (!starters) {
+      stop(walk, 'unread');
+      return;
+    }
+    for (const starter of starters) {
+      if (walk.unknown) return;
+      if (starter.relayId && starter.relayId !== self) {
+        add(walk, starter);
+        stop(walk, 'no_line');
+        return;
+      }
+      const own = follow(starter.conversationId, 'compacted_from');
+      if (brokenChain(own)) {
+        stop(walk, chainStop(own));
+        return;
+      }
+      if (walk.walked.has(own.row.id)) continue;
+      walk.walked.add(own.row.id);
+      add(walk, { relayId: self, conversationId: own.row.id });
+      walkFrom(own.row, walk);
     }
   }
 

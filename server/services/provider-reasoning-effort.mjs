@@ -2,6 +2,8 @@
 
 import { DEEPSEEK_REASONING_EFFORTS } from '../../shared/deepseek-models.mjs';
 import { openAIReasoningEffortsForModel } from '../../shared/openai-reasoning.mjs';
+import { modelBridgeModelEfforts } from '../../shared/model-bridge-catalogs.mjs';
+import { geminiPlanEffortsForModel } from '../gemini-plan/gemini-plan-provider.mjs';
 
 // 'ultracode' is not an Agent SDK EffortLevel: it is a relay-side sentinel for
 // the SDK's session-scoped `ultracode` settings flag (xhigh effort plus
@@ -47,6 +49,8 @@ export function supportedReasoningEffortsForProviderModel({
   claudeSettings = null,
   claudeApiSettings = null,
   grokSettings = null,
+  // gemini-plan's saved settings (agy's last model list).
+  geminiPlanSettings = null,
   reasoningByModel = null,
 } = {}) {
   const provider = normalizeEffort(providerType);
@@ -67,8 +71,16 @@ export function supportedReasoningEffortsForProviderModel({
   }
   // A cloud session takes no effort choice: the only tier is the default one.
   if (provider === 'claude-cloud') return [...CLAUDE_CLOUD_REASONING_EFFORTS];
+  // gemini-plan: the efforts agy listed for the model (its ids carry them);
+  // unknown (null) before agy listed any, and the worker picks the nearest.
+  if (provider === 'gemini-plan') return geminiPlanEffortsForModel(model, geminiPlanSettings);
   // DeepSeek's levels are the same for every model it serves.
   if (provider === 'deepseek') return [...DEEPSEEK_REASONING_EFFORTS];
+  // A bridge provider (openai-api): its model table's levels; Codex takes
+  // openai-api's table, and so does codex-plan here (its account's list is
+  // the message path's, codex-provider.mjs).
+  const bridgeEfforts = modelBridgeModelEfforts(provider === 'openai-codex' || provider === 'codex-plan' ? 'openai-api' : provider, model);
+  if (bridgeEfforts) return bridgeEfforts;
   if (provider === 'openai' || provider === 'openai-image') {
     const efforts = openAIReasoningEffortsForModel(model);
     return Array.isArray(efforts) && efforts.length ? efforts.map(normalizeEffort).filter(Boolean) : null;

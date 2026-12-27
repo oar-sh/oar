@@ -7,7 +7,7 @@ Playwright test code and test documentation live under this folder.
 From the repository root:
 
 ```bash
-npm run test:e2e
+pnpm run test:e2e
 ```
 
 The root script uses this config file:
@@ -17,7 +17,7 @@ The root script uses this config file:
 You can also run Playwright directly:
 
 ```bash
-npx playwright test --config tests/playwright.config.mjs
+pnpm exec playwright test --config tests/playwright.config.mjs
 ```
 
 ## Scope

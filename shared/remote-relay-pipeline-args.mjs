@@ -8,8 +8,13 @@ import { CONTROL_LIMITS, switchValue } from './pipeline-controls.mjs';
 // A pipeline's states (server/services/pipeline-service.mjs PIPELINE_STATES).
 export const REMOTE_RELAY_PIPELINE_STATES = Object.freeze(['draft', 'active']);
 // What control_run does to a run (pipeline-engine.mjs PIPELINE_CONTROL_ACTIONS
-// without the owner's `continue` of a route-loop hold).
-export const REMOTE_RELAY_PIPELINE_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step', 'send_back', 'cancel_step', 'retry_item', 'drop_item']);
+// without the owner's `continue` of a route-loop hold), and the maintainer's
+// close_case and nudge (pipeline-maintainer-cases.mjs).
+export const REMOTE_RELAY_PIPELINE_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step', 'send_back', 'cancel_step', 'retry_item', 'drop_item', 'close_case', 'nudge', 'keep_waiting']);
+// A maintainer's nudge text is clipped to this many characters.
+export const REMOTE_RELAY_NUDGE_TEXT_MAX = 2000;
+// How a maintainer closes its case.
+export const REMOTE_RELAY_PIPELINE_CASE_OUTCOMES = Object.freeze(['fixed', 'give_up']);
 // The controls of one fanout item: they take item, an item key.
 const ITEM_CONTROLS = Object.freeze(['retry_item', 'drop_item']);
 // step_result's status.
@@ -40,12 +45,21 @@ export const REMOTE_RELAY_PIPELINE_TOOL_PROPERTIES = Object.freeze({
       type: 'string',
       enum: [...REMOTE_RELAY_PIPELINE_CONTROLS],
       description: 'control_run: pause, resume, cancel or stop the run; retry_step a failed step (step: which, else the one that holds the run); '
-        + 'send_back the work to segment; cancel_step a running step (step); retry_item a fanout item\'s failed step, drop_item the item (item).',
+        + 'send_back the work to segment; cancel_step a running step (step); retry_item a fanout item\'s failed step, drop_item the item (item); '
+        + 'close_case: the pipeline\'s maintainer closes its case on a step (step, outcome, note, recommendation); '
+        + 'nudge: the pipeline\'s maintainer sends text to a running step\'s session (step, text); '
+        + 'keep_waiting: a stalled step\'s stall card goes and its quiet period starts again (step; the maintainer only on its stall case).',
     },
     step: { type: 'string', description: 'control_run: the step (an id read_run lists). step_result: your step\'s id, as its prompt names it.' },
     segment: { type: 'string', description: 'control_run with send_back: the segment the work goes back to.' },
     item: { type: 'string', description: 'control_run with retry_item or drop_item: the fanout item, its key as read_run lists it (split#3).' },
     controls: { type: 'object', description: 'control_run with pipeline (no run): the switches to set, keyed by the control keys the pipeline declares, each "on" or "off".' },
+    outcome: {
+      type: 'string',
+      enum: [...REMOTE_RELAY_PIPELINE_CASE_OUTCOMES],
+      description: 'control_run close_case: fixed (say what you did in note) or give_up (note: why; the owner gets the hold\'s card with it).',
+    },
+    recommendation: { type: 'string', description: 'control_run close_case with give_up: the option of the hold\'s card you recommend to the owner, as the case prompt lists them.' },
 });
 
 function toText(value) {
@@ -69,6 +83,14 @@ function pipelineText(input, key, max = PIPELINE_REF_MAX) {
   const text = value.trim();
   if (text.length > max) return { ok: false, error: `${key} is longer than ${max} characters` };
   return { ok: true, value: text || undefined };
+}
+
+// A nudge's text: a string, clipped (not refused) past REMOTE_RELAY_NUDGE_TEXT_MAX.
+function nudgeText(input, key) {
+  const value = input?.[key];
+  if (value === undefined || value === null || value === '') return { ok: true };
+  if (typeof value !== 'string') return { ok: false, error: `${key} must be a string` };
+  return { ok: true, value: value.trim().slice(0, REMOTE_RELAY_NUDGE_TEXT_MAX) || undefined };
 }
 
 function pipelineNumber(input, key, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
@@ -203,7 +225,9 @@ export function validatePipelineArgs(action, input, args, { invalid, views, runs
   }
 
   if (action === 'control_run') {
-    error = takeAll([['run', pipelineText], ['control', pipelineText], ['step', pipelineText], ['segment', pipelineText], ['item', pipelineText], ['pipeline', pipelineText]])
+    error = takeAll([['run', pipelineText], ['control', pipelineText], ['step', pipelineText], ['segment', pipelineText], ['item', pipelineText], ['pipeline', pipelineText], ['outcome', pipelineText], ['recommendation', pipelineText]])
+      || take('note', (source, key) => pipelineText(source, key, PIPELINE_NOTE_MAX))
+      || take('text', (source, key) => nudgeText(source, key))
       || object('controls');
     if (error) return invalid(error);
     // The other form: a pipeline's controls (the switches its file declares under controls:), not a run.
@@ -229,11 +253,27 @@ export function validatePipelineArgs(action, input, args, { invalid, views, runs
     args.control = args.control.toLowerCase();
     if (!REMOTE_RELAY_PIPELINE_CONTROLS.includes(args.control)) return invalid(`control must be one of: ${REMOTE_RELAY_PIPELINE_CONTROLS.join(', ')}`);
     if (args.control === 'cancel_step' && !args.step) return invalid('control_run cancel_step needs step (a step id from read_run)');
+    if (args.control === 'keep_waiting' && !args.step) return invalid('control_run keep_waiting needs step (the stalled step, an id from read_run)');
     if (args.control === 'send_back' && !args.segment) return invalid('control_run send_back needs segment (the segment to send the work back to)');
     if (args.segment !== undefined && args.control !== 'send_back') return invalid('segment goes with control send_back');
     if (ITEM_CONTROLS.includes(args.control) && !args.item) return invalid(`control_run ${args.control} needs item (an item key such as split#3, as read_run lists it)`);
     if (args.item !== undefined && !ITEM_CONTROLS.includes(args.control)) return invalid('item goes with control retry_item or drop_item');
     if (args.control === 'drop_item' && args.step !== undefined) return invalid('control_run drop_item takes no step: it drops the whole item');
+    if (args.control === 'close_case') {
+      if (!args.step) return invalid('control_run close_case needs step (the step of your case, as the case prompt names it)');
+      args.outcome = toText(args.outcome).toLowerCase();
+      if (!REMOTE_RELAY_PIPELINE_CASE_OUTCOMES.includes(args.outcome)) return invalid(`control_run close_case needs outcome: one of ${REMOTE_RELAY_PIPELINE_CASE_OUTCOMES.join(', ')}`);
+      if (args.outcome === 'give_up' && !args.note) return invalid('control_run close_case with give_up needs note: why, and what the owner should know');
+      if (args.recommendation !== undefined && args.outcome !== 'give_up') return invalid('recommendation goes with outcome give_up');
+      return done();
+    }
+    if (args.control === 'nudge') {
+      if (!args.step) return invalid('control_run nudge needs step (the running step, an id from read_run)');
+      if (!args.text) return invalid('control_run nudge needs text (what to tell the step\'s session)');
+      return done();
+    }
+    if (args.text !== undefined) return invalid('text goes with control nudge');
+    if (['outcome', 'note', 'recommendation'].some((key) => args[key] !== undefined)) return invalid('outcome, note and recommendation go with control close_case');
     return done();
   }
 

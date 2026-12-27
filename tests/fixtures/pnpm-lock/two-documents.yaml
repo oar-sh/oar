@@ -1,0 +1,42 @@
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      demo-pm:
+        specifier: 11.0.0
+        version: 11.0.0
+
+packages:
+
+  demo-pm@11.0.0:
+    resolution: {integrity: sha512-cG0=}
+    engines: {node: '>=18.12'}
+    hasBin: true
+
+snapshots:
+
+  demo-pm@11.0.0: {}
+
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      demo-a:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  demo-a@1.0.0:
+    resolution: {integrity: sha512-YQ==}
+
+snapshots:
+
+  demo-a@1.0.0: {}

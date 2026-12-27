@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   ACP_MCP_INITIALIZED_METHOD,
@@ -390,6 +393,25 @@ test('session/new and session/load carry the configured MCP servers', async () =
   // An explicit list wins over the bound one.
   const explicit = new Wired({ spawnImpl: () => createFakeProc(), mcpServers: [] });
   assert.deepEqual(explicit.mcpServers, []);
+});
+
+test('the shared client adds no _meta of its own: eagerMcpServers is gemini-plan\'s alone, never Grok\'s', async () => {
+  const sent = [];
+  class RecordingClient extends AcpClient {
+    async request(method, params) {
+      sent.push({ method, params });
+      return { sessionId: 'sess-1' };
+    }
+  }
+  const client = new RecordingClient({ spawnImpl: () => createFakeProc(), mcpServers: [OAR_SERVER] });
+  await client.sessionNew('/home/dev/app');
+  await client.sessionLoad('sess-1', '/home/dev/app');
+  for (const { params } of sent) assert.equal('_meta' in params, false, JSON.stringify(params));
+  // No Grok module names the antigravity meta.
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.mjs') && !n.endsWith('.test.mjs'))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(dir, name), 'utf8'), /eagerMcpServers|antigravity/i, name);
+  }
 });
 
 test('createGrokAgentHandle opens the session with the MCP servers of the client class it is given', async () => {

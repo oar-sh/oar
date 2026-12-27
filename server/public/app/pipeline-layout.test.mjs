@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 
 import { parsePipelineText } from '../../../shared/pipeline-format.mjs';
 import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
-import { arrangeAgain, nodeSize, renderCanvas, routeCanvas } from './pipeline-canvas.mjs';
+import { arrangeAgain, fitView, nodeSize, renderCanvas, routeCanvas } from './pipeline-canvas.mjs';
 import { LAYOUT_GAPS, PADDING, labelBox, layeredLayout, lineHitsBox, orthogonalPath, placeLabels, routeEdges, routingStats, simplifyPoints, spreadShared } from './pipeline-layout.mjs';
 import { benchRouting, generatedPipelineText, scatteredPositions } from '../../../scripts/pipeline-routing-bench.mjs';
 import { INPUTS_NODE, arrangeModel, arrangedPositions, layoutOf, withAutoLayout } from './pipeline-model-edit.mjs';
@@ -118,13 +118,151 @@ test('Arrange: every node gets a place, no two boxes closer than the row gap, co
   for (const [, at] of positions) assert.ok(at.every(Number.isInteger));
 });
 
+// A long lane: thirteen inputs, a build, checks that send back, a pick and a
+// maintainer's gate, twelve columns in one row.
+const LONG_LANE = lines(
+  '---',
+  'pipeline: long-lane',
+  'inputs:',
+  '  - { name: topic, type: text, required: true }',
+  '  - { name: notes, type: text, required: true }',
+  '  - { name: area, type: text, default: demo }',
+  '  - { name: origin, type: text, default: upstream }',
+  '  - { name: trunk, type: text, default: trunk }',
+  '  - { name: folder, type: text, default: /home/dev/demo }',
+  '  - { name: place, type: text, default: example.com }',
+  '  - { name: budget, type: text, default: \'20\' }',
+  '  - { name: again, type: boolean, default: false }',
+  '  - { name: manual, type: boolean, default: false }',
+  '  - { name: strict, type: boolean, default: false }',
+  '  - { name: extra, type: boolean, default: false }',
+  '  - { name: change, type: text, default: none }',
+  'segments:',
+  '  setup:',
+  '    type: script',
+  '    inputs: { topic: inputs.topic, origin: inputs.origin, trunk: inputs.trunk, folder: inputs.folder, again: inputs.again }',
+  '    command: [setup]',
+  '    outputs: [{ name: tree, type: text }, { name: line, type: text }, { name: first, type: text }, { name: start, type: text }, { name: resumed, type: boolean }]',
+  '  build:',
+  '    type: agent',
+  '    inputs: { notes: inputs.notes, change: inputs.change, topic: inputs.topic, area: inputs.area, origin: inputs.origin, trunk: inputs.trunk, line: setup.line, tree: setup.tree, resumed: setup.resumed, start: setup.start }',
+  '    outputs: [{ name: commit, type: text }, { name: tests, type: list, items: { type: text } }, { name: summary, type: text }]',
+  '  find:',
+  '    type: pipeline',
+  '    pipeline: find-room',
+  '    inputs: { place: inputs.place, needs: { value: cpu }, minutes: inputs.budget }',
+  '  test:',
+  '    type: check',
+  '    inputs: { topic: inputs.topic, commit: build.commit, line: setup.line, tests: build.tests, room: find.room, how: find.how, until: find.until }',
+  '    failure: { retries: 0, then: build, max_sendbacks: 2 }',
+  '  probe_pick:',
+  '    type: branch',
+  '    inputs: { extra: inputs.extra, test: test.verdict }',
+  '    when: [{ if: extra == true, then: probe }]',
+  '    else: probe_skipped',
+  '  probe:',
+  '    type: pipeline',
+  '    pipeline: probe-run',
+  '    inputs: { ref: build.commit }',
+  '    failure: { retries: 0, then: build, max_sendbacks: 2 }',
+  '  probe_skipped:',
+  '    type: resources',
+  '  reviewer:',
+  '    type: branch',
+  '    inputs: { strict: inputs.strict, probe: { from: probe.verdict, required: false }, skipped: { from: probe_skipped.enough, required: false } }',
+  '    when: [{ if: strict == true, then: review_strict }]',
+  '    else: review',
+  '  review:',
+  '    type: check',
+  '    inputs: { topic: inputs.topic, area: inputs.area, notes: inputs.notes, first: setup.first, commit: build.commit, summary: build.summary, tests: build.tests, test: test.verdict, probe: { from: probe.table, required: false }, manual: inputs.manual, trunk: inputs.trunk }',
+  '    failure: { retries: 0, then: build, max_sendbacks: 2 }',
+  '  review_strict:',
+  '    type: check',
+  '    inputs: { topic: inputs.topic, area: inputs.area, notes: inputs.notes, first: setup.first, commit: build.commit, summary: build.summary, tests: build.tests, test: test.verdict, probe: { from: probe.table, required: false }, manual: inputs.manual, trunk: inputs.trunk }',
+  '    failure: { retries: 0, then: build, max_sendbacks: 2 }',
+  '  outcome:',
+  '    type: pick',
+  '    inputs: { plain: review.verdict, strict: review_strict.verdict }',
+  '    where: ok exists',
+  '    prefer: [strict, plain]',
+  '  land_pick:',
+  '    type: branch',
+  '    inputs: { manual: inputs.manual, outcome: outcome.value }',
+  '    when: [{ if: manual == true, then: manual_done }]',
+  '    else: land',
+  '  manual_done:',
+  '    type: resources',
+  '  land:',
+  '    type: maintainer_gate',
+  '    inputs: { topic: inputs.topic, line: setup.line, commit: build.commit, origin: inputs.origin, trunk: inputs.trunk, first: setup.first, outcome: outcome.value, test: test.verdict, summary: build.summary }',
+  '    options: [landed, send_back, stop]',
+  '    on: { send_back: build }',
+  '  tidy:',
+  '    type: script',
+  '    inputs: { tree: setup.tree, line: setup.line, folder: inputs.folder, origin: inputs.origin, trunk: inputs.trunk, choice: { from: land.choice, required: false }, note: { from: land.note, required: false }, manual: { from: manual_done.enough, required: false } }',
+  '    command: [tidy]',
+  '    outputs: [{ name: removed, type: boolean }, { name: note, type: text }]',
+  '---',
+  '',
+  '## build',
+  '',
+  'Build it.',
+  '',
+  '## test',
+  '',
+  'Test it.',
+  '',
+  '## review',
+  '',
+  'Review it.',
+  '',
+  '## review_strict',
+  '',
+  'Review it closely.',
+  '',
+  '## land',
+  '',
+  'Land it?',
+  '',
+);
+
+test('Arrange: a long lane wraps into bands near the canvas shape, whole and readable at Fit', () => {
+  const parsedLane = parsePipelineText(LONG_LANE);
+  assert.deepEqual(parsedLane.errors, [], JSON.stringify(parsedLane.errors));
+  const model = parsedLane.model;
+  const extent = (positions) => {
+    const boxes = [...boxesOf(model, positions).values()];
+    return { boxes, width: Math.max(...boxes.map((b) => b.x + b.width)) - LAYOUT_GAPS.margin, height: Math.max(...boxes.map((b) => b.y + b.height)) - LAYOUT_GAPS.margin };
+  };
+  const row = extent(arrangedPositions(model, schema, { aspect: null }));
+  assert.ok(row.width > 4000, `one row: ${row.width} wide`);
+  const positions = arrangedPositions(model, schema);
+  const { boxes, width, height } = extent(positions);
+  assert.ok(width <= 2000 && height <= 1700, `${width}x${height}`);
+  assert.ok(Math.min(...boxes.map((b) => b.x)) === LAYOUT_GAPS.margin && Math.min(...boxes.map((b) => b.y)) === LAYOUT_GAPS.margin);
+  // A canvas in its own window, and the editor's: the whole lane at a zoom where titles read.
+  assert.ok(fitView(boxes, 1424, 840).k >= 0.5, `window: ${fitView(boxes, 1424, 840).k}`);
+  assert.ok(fitView(boxes, 699, 630).k >= 0.33, `editor: ${fitView(boxes, 699, 630).k}`);
+  boxes.forEach((A, a) => {
+    for (const B of boxes.slice(a + 1)) {
+      const apartX = Math.max(B.x - A.x - A.width, A.x - B.x - B.width);
+      const apartY = Math.max(B.y - A.y - A.height, A.y - B.y - B.height);
+      assert.ok(apartX >= LAYOUT_GAPS.column || apartY >= LAYOUT_GAPS.row, 'the boxes keep their gaps');
+    }
+  });
+  assertClear(model, positions);
+  // Positions given by hand stay where they are.
+  const saved = { ...model, layout: Object.fromEntries([...positions].map(([node, [x, y]]) => [node, [x + 7, y + 3]])) };
+  assert.equal(withAutoLayout(saved, schema), saved);
+});
+
 const generated = (count) => parsePipelineText(generatedPipelineText(count)).model;
 
 test('Arrange: the same every time, pinned', () => {
   const digest = (positions) => createHash('sha256').update(JSON.stringify([...positions])).digest('hex');
-  assert.equal(digest(arrangedPositions(MODEL, schema)), '6b08632b7832b8c5601fc7e3cbc715b166cf249b8b1dbe5d762af1b8bd04a944');
-  assert.equal(digest(arrangedPositions(generated(20), schema)), '84aae286de71db951aa44d144e645614dba07085dc515e96fd44a385238a506f');
-  assert.equal(digest(arrangedPositions(generated(60), schema)), 'c9540b0845a88a92b71afa861a8d614d6b26f8242c6dd9c628eeaef5c2df2144');
+  assert.equal(digest(arrangedPositions(MODEL, schema)), '7b9f14cbc9a9290a95242b0a40033fd69ae8db79b4c191a5d89b55832022effe');
+  assert.equal(digest(arrangedPositions(generated(20), schema)), '5cf8a329be9c7632531929f9039a237e09556fce353d55bcfb8549e3564efe77');
+  assert.equal(digest(arrangedPositions(generated(60), schema)), '3e6e09535566fe7d84b2716d99f01f9f100d3ab3cf330007d037b3dcdc8f554b');
   assert.deepEqual([...arrangedPositions(MODEL, schema)], [...arrangedPositions(MODEL, schema)]);
   const a = routeCanvas(MODEL, schema, arrangedPositions(MODEL, schema));
   const b = routeCanvas(MODEL, schema, new Map([...arrangedPositions(MODEL, schema)]));
@@ -185,7 +323,8 @@ test('Arrange, generated pipelines: no more bends or close parallel lines than t
     for (let seed = 1; seed <= 5; seed++) {
       const model = parsePipelineText(generatedPipelineText(Number(size), seed)).model;
       // The step budget only: the safety cap on time would make it depend on the load.
-      const { wires, routes } = routeCanvas(model, schema, arrangedPositions(model, schema), { budgetMs: Infinity });
+      // One row, as the limits were taken (bands add lines back to the left).
+      const { wires, routes } = routeCanvas(model, schema, arrangedPositions(model, schema, { aspect: null }), { budgetMs: Infinity });
       const drawn = [...wires.values(), ...routes.map((route) => route.points)];
       const stretches = [];
       drawn.forEach((points, line) => {

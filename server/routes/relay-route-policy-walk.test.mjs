@@ -305,6 +305,8 @@ test('person-only routes, group moves and the queued restart have the classifica
     'POST /api/projects/remote/:relayId/:projectId/write',
     'POST /api/projects/:projectId/slices/:sliceId/check-again',
     'POST /api/projects/:projectId/slices/:sliceId/reopen',
+    'POST /api/projects/:projectId/slices/:sliceId/warnings/dismiss',
+    'POST /api/projects/:projectId/slices/:sliceId/warnings/undismiss',
     'POST /api/projects/:projectId/slices/:sliceId/move',
     'POST /api/projects/:projectId/milestones/:milestoneId/slices/order',
     'POST /api/projects/:projectId/milestones/order',
@@ -327,6 +329,45 @@ test('person-only routes, group moves and the queued restart have the classifica
     assert.deepEqual({ agent: policy?.agent, peer: policy?.peer }, { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny }, key);
     assert.ok(routes.some((route) => route.key === key && route.authed), key);
   }
+});
+
+// The bridge providers' settings rows: a paired relay and an agent read the
+// settings (no key in them); saving and the key check stay the person's.
+test('the gemini settings rows are exactly the openai-api rows: read by peers and agents, written by the person only', () => {
+  const rows = (kind) => Object.fromEntries([
+    `GET /api/settings/${kind}`,
+    `POST /api/settings/${kind}`,
+    `POST /api/settings/${kind}/test`,
+  ].map((key) => [key.replace(kind, '<kind>'), { ...RELAY_ROUTE_POLICY.get(key) }]));
+  assert.deepEqual(rows('openai-api'), {
+    'GET /api/settings/<kind>': { agent: ROUTE_ACCESS.allow, peer: ROUTE_ACCESS.allow, listed: true },
+    'POST /api/settings/<kind>': { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny, listed: true },
+    'POST /api/settings/<kind>/test': { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny, listed: true },
+  });
+  assert.deepEqual(rows('gemini'), rows('openai-api'));
+  for (const kind of ['openai-api', 'gemini']) {
+    assert.equal(REMOTE_RELAY_PEER_ROUTES.includes(`GET /api/settings/${kind}`), true, kind);
+    assert.equal(REMOTE_RELAY_PEER_ROUTES.includes(`POST /api/settings/${kind}`), false, kind);
+    assert.equal(REMOTE_RELAY_PEER_ROUTES.includes(`POST /api/settings/${kind}/test`), false, kind);
+    assert.equal(PERSON_ONLY_ROUTES.includes(`POST /api/settings/${kind}`), true, kind);
+    assert.equal(PERSON_ONLY_ROUTES.includes(`POST /api/settings/${kind}/test`), true, kind);
+    assert.equal(PERSON_ONLY_ROUTES.includes(`GET /api/settings/${kind}`), false, kind);
+  }
+});
+
+// openai-codex's rows: the state (no key in it) is read by peers and agents;
+// the Features flag is the person's to set. It has no key check (/test).
+test('the openai-codex settings rows: the state read by peers and agents, the flag set by the person only', () => {
+  const policy = (key) => ({ ...RELAY_ROUTE_POLICY.get(key) });
+  assert.deepEqual(policy('GET /api/settings/openai-codex'), { agent: ROUTE_ACCESS.allow, peer: ROUTE_ACCESS.allow, listed: true });
+  assert.deepEqual(policy('POST /api/settings/openai-codex'), { agent: ROUTE_ACCESS.deny, peer: ROUTE_ACCESS.deny, listed: true });
+  assert.equal(RELAY_ROUTE_POLICY.has('POST /api/settings/openai-codex/test'), false, 'no key check of its own');
+  assert.equal(REMOTE_RELAY_PEER_ROUTES.includes('GET /api/settings/openai-codex'), true);
+  assert.equal(REMOTE_RELAY_PEER_ROUTES.includes('POST /api/settings/openai-codex'), false);
+  assert.equal(PERSON_ONLY_ROUTES.includes('POST /api/settings/openai-codex'), true);
+  assert.equal(PERSON_ONLY_ROUTES.includes('GET /api/settings/openai-codex'), false);
+  assert.ok(routes.some((route) => route.key === 'GET /api/settings/openai-codex' && route.authed));
+  assert.ok(routes.some((route) => route.key === 'POST /api/settings/openai-codex' && route.authed));
 });
 
 test('the person-only list and the agent table do not overlap', () => {

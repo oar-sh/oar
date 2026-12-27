@@ -9,7 +9,9 @@ import {
   PIPELINE_RUN_VIEWER_CSS,
   RUN_STATE_TEXT,
   answerableHolds,
+  caseLines,
   STEP_STATE_TEXT,
+  activePathFor,
   activeWiresFor,
   childOfText,
   childRunsOf,
@@ -30,6 +32,9 @@ import {
   relayReadText,
   renderStepList,
   renderValues,
+  renderRunControls,
+  runControlConfirm,
+  runControlsFor,
   runLabel,
   runRefText,
   runTime,
@@ -126,6 +131,30 @@ test('the wires into a running step animate, and only those', () => {
   assert.deepEqual([...activeWiresFor(null, [step('design', 1, 'running')])], []);
 });
 
+test('the path the run took: done, running, held and failed segments, the lines between them', () => {
+  const at = (minute) => `2026-12-18T08:${String(minute).padStart(2, '0')}:00.000Z`;
+  const steps = [
+    step('design', 1, 'succeeded', { startedAt: at(1), endedAt: at(2) }),
+    step('gate', 1, 'held', { startedAt: at(3) }),
+  ];
+  const path = activePathFor(MODEL, steps);
+  assert.deepEqual([...path.nodes].sort(), ['design', 'gate', 'inputs']);
+  assert.deepEqual([...path.wires].sort(), ['design.board>gate.board', 'inputs.id>design.id']);
+  assert.deepEqual([...path.routes], [], 'the redo was not taken');
+  // The gate said redo: design runs again after it, the route is on the path.
+  const redo = activePathFor(MODEL, [
+    step('design', 1, 'succeeded', { startedAt: at(1), endedAt: at(2), superseded: true }),
+    step('gate', 1, 'succeeded', { startedAt: at(3), endedAt: at(4) }),
+    step('design', 2, 'running', { startedAt: at(5) }),
+  ]);
+  assert.deepEqual([...redo.routes], ['gate>design']);
+  assert.ok(!redo.wires.has('design.board>gate.board'), 'design runs again: its wire waits');
+  // Waiting, skipped and superseded rows are off the path; no step, no path.
+  assert.deepEqual([...activePathFor(MODEL, [step('design', 1, 'waiting')]).nodes], []);
+  assert.deepEqual([...activePathFor(MODEL, [step('design', 1, 'failed'), step('after', 1, 'skipped')]).nodes].sort(), ['design', 'inputs']);
+  assert.deepEqual([...activePathFor(null, []).wires], []);
+});
+
 test('the step shown: the one picked in the list, else the newest of the canvas pick', () => {
   const steps = [step('design', 1, 'failed'), step('design', 2, 'running')];
   assert.equal(pickStep(steps, { stepId: 'stp_design_1' }).attempt, 1);
@@ -136,6 +165,7 @@ test('the step shown: the one picked in the list, else the newest of the canvas 
 
 test('small words: a step\'s state line, holds, durations, JSON, file refs, run edges', () => {
   assert.equal(stepStateText(step('gate', 1, 'held'), 'owner_gate'), 'waiting for the owner');
+  assert.equal(stepStateText(step('gate', 1, 'held'), 'maintainer_gate'), 'waiting for the maintainer');
   assert.equal(stepStateText(step('design', 1, 'waiting', { waitReason: 'session busy' })), 'waiting: session busy');
   assert.equal(stepStateText(step('design', 1, 'succeeded', { superseded: true })), 'superseded');
   // failure.skip: the engine's marker says the step failed and was skipped; a branch skip stays "skipped".
@@ -430,4 +460,87 @@ test('texts from the run are drawn as text, never as markup', () => {
   );
   assert.equal(root.querySelector('img'), null);
   assert.match(PIPELINE_RUN_VIEWER_CSS, /\.pipeline-run-row/);
+});
+
+test('the maintainer\'s cases: a line per deferred hold, the gate named as the maintainer\'s; the banner says no card is in the Inbox', () => {
+  const gateModel = { segments: { ...MODEL.segments, gate: { ...MODEL.segments.gate, type: 'maintainer_gate' } } };
+  const steps = [step('design', 1, 'failed'), step('gate', 1, 'held')];
+  const failure = { id: 'h1', kind: 'failure', stepId: 'stp_design_1', cardId: null, cardDeferred: true, ask: { question: 'Step design failed. What now?', detail: '', options: ['Retry design', 'Stop run'], typed: false } };
+  const gate = { id: 'h2', kind: 'step', stepId: 'stp_gate_1', cardId: null, cardDeferred: true };
+  const held = { ...RUN, holds: [failure, gate] };
+  assert.deepEqual(caseLines(held, { steps, model: gateModel }), [
+    'The maintainer has a case on design; the card comes to you if it gives up or runs out of time.',
+    'The maintainer answers the gate gate; the card comes to you if it gives up or runs out of time.',
+  ]);
+  // Without the steps the line still says it; a raised, answered, pending or ended one has none.
+  assert.deepEqual(caseLines({ ...RUN, holds: [failure] }), ['The maintainer has a case on a step; the card comes to you if it gives up or runs out of time.']);
+  assert.deepEqual(caseLines({ ...RUN, holds: [{ ...failure, cardDeferred: false, cardId: 'ask_1' }, { ...gate, answeredAt: '2026-12-18T08:02:00.000Z' }, { ...gate, pending: true }] }), []);
+  assert.deepEqual(caseLines({ ...held, state: 'failed' }), []);
+  const head = renderRunHead(doc, { run: held, steps, model: gateModel });
+  assert.deepEqual([...head.querySelectorAll('.pipeline-case-line')].map((line) => [line.getAttribute('role'), line.textContent.split(';')[0]]), [
+    ['status', 'The maintainer has a case on design'],
+    ['status', 'The maintainer answers the gate gate'],
+  ]);
+  assert.match(head.querySelector('.pipeline-banner.is-warn').textContent, /Answer here, or leave it to the maintainer\.$/);
+  assert.match(renderRunHead(doc, { run: { ...RUN, holds: [gate] }, steps, model: gateModel }).querySelector('.pipeline-banner.is-warn').textContent, /The maintainer has it\.$/);
+  // One hold whose card is up: the Inbox has a card, so the banner says so.
+  const mixed = renderRunHead(doc, { run: { ...RUN, holds: [gate, { id: 'h3', kind: 'route_loop', cardId: 'ask_2' }] }, steps, model: gateModel });
+  assert.match(mixed.querySelector('.pipeline-banner.is-warn').textContent, /Answer the card in the Inbox\.$/);
+  assert.equal(mixed.querySelectorAll('.pipeline-case-line').length, 1);
+  // The run body hands its steps and model to the head.
+  const body = renderRunBody(doc, { run: held, steps, model: gateModel });
+  assert.equal(body.querySelectorAll('.pipeline-case-line').length, 2);
+  assert.equal(renderRunHead(doc, { run: RUN }).querySelector('.pipeline-case-line'), null, 'no case, no line');
+});
+
+test('the maintainer\'s cases: a line only with a case, the step found by its id, drawn as text', () => {
+  const gateModel = { segments: { ...MODEL.segments, gate: { ...MODEL.segments.gate, type: 'maintainer_gate' } } };
+  const gate = { id: 'h2', kind: 'step', stepId: 'stp_gate_2', cardId: null, cardDeferred: true };
+  // Other steps come first: the line names the hold's own step, found by its id.
+  const steps = [step('after', 1, 'waiting'), step('design', 1, 'failed'), step('gate', 2, 'held')];
+  assert.deepEqual(caseLines({ ...RUN, holds: [gate] }, { steps, model: gateModel }), ['The maintainer answers the gate gate; the card comes to you if it gives up or runs out of time.']);
+  assert.deepEqual(caseLines({ ...RUN, holds: [gate] }, { steps: [step('design', 1, 'failed')], model: gateModel }), ['The maintainer has a case on a step; the card comes to you if it gives up or runs out of time.']);
+  assert.deepEqual(caseLines({ ...RUN, holds: [gate] }, { steps: { 0: step('gate', 2, 'held') }, model: gateModel }), ['The maintainer has a case on a step; the card comes to you if it gives up or runs out of time.']);
+  // A held run whose only deferred hold is answered has no case: the banner does not say the maintainer has it.
+  const answered = renderRunHead(doc, { run: { ...RUN, holds: [{ ...gate, answeredAt: '2026-12-18T08:02:00.000Z' }] }, steps, model: gateModel });
+  assert.equal(answered.querySelector('.pipeline-case-line'), null);
+  assert.doesNotMatch(answered.querySelector('.pipeline-banner.is-warn').textContent, /maintainer/);
+  assert.match(answered.querySelector('.pipeline-banner.is-warn').textContent, /in the Inbox\.$/);
+  // A segment name from the run is text, never markup.
+  const odd = [step('<img src=x>', 1, 'held')];
+  const head = renderRunHead(doc, { run: { ...RUN, holds: [{ ...gate, stepId: odd[0].id }] }, steps: odd, model: gateModel });
+  assert.equal(head.querySelector('.pipeline-case-line img'), null);
+  assert.equal(head.querySelector('.pipeline-case-line').textContent, 'The maintainer has a case on <img src=x>; the card comes to you if it gives up or runs out of time.');
+});
+
+test('the run controls follow control_run: queued only cancels, started pauses or resumes, retries each failed step held for, ended none', () => {
+  const actions = (run, steps = []) => runControlsFor(run, steps).map((one) => (one.step ? `${one.action}:${one.step}` : one.action));
+  assert.deepEqual(actions({ state: 'queued', holds: [] }), ['cancel']);
+  assert.deepEqual(actions({ state: 'running', holds: [] }), ['pause', 'stop', 'cancel']);
+  assert.deepEqual(actions({ state: 'running', holds: [{ kind: 'paused', pending: true }] }), ['resume', 'stop', 'cancel']);
+  assert.deepEqual(actions({ state: 'holding', holds: [{ kind: 'paused' }] }), ['resume', 'stop', 'cancel']);
+  const failed = [step('a', 1, 'failed', { id: 'stp_a' }), step('b', 1, 'failed', { id: 'stp_b', superseded: true })];
+  assert.deepEqual(actions({ state: 'holding', holds: [{ kind: 'failure', stepId: 'stp_a' }, { kind: 'failure', stepId: 'stp_b' }, { kind: 'failure', stepId: 'stp_gone' }] }, failed), ['pause', 'retry_step:stp_a', 'stop', 'cancel']);
+  const two = runControlsFor({ state: 'holding', holds: [{ kind: 'failure', stepId: 'stp_a' }, { kind: 'route_loop', stepId: 'stp_c' }] }, [failed[0], step('c', 2, 'failed', { id: 'stp_c' })]);
+  assert.deepEqual(two.filter((one) => one.action === 'retry_step').map((one) => one.text), ['Retry a', 'Retry c']);
+  for (const state of ['succeeded', 'failed', 'cancelled', 'skipped', 'odd']) assert.deepEqual(actions({ state, holds: [] }), []);
+  assert.deepEqual(runControlsFor(null), []);
+  assert.match(runControlConfirm('cancel', { seq: 4 }), /^Cancel run 4\? It ends as cancelled/);
+  assert.match(runControlConfirm('stop', null), /^Stop the run\? It ends as failed/);
+  assert.equal(runControlConfirm('pause', { seq: 4 }), '');
+});
+
+test('the run controls are drawn as buttons with their action and step; busy waits; a note is text', () => {
+  const run = { state: 'holding', seq: 3, holds: [{ kind: 'failure', stepId: 'stp_a' }] };
+  const root = renderRunControls(doc, run, [step('a', 1, 'failed', { id: 'stp_a' })], { busy: 'pause', note: '<b>no</b>' });
+  const buttons = [...root.querySelectorAll('button[data-run-control]')];
+  assert.deepEqual(buttons.map((node) => [node.dataset.runControl, node.dataset.runControlStep || '', node.disabled]), [['pause', '', true], ['retry_step', 'stp_a', true], ['stop', '', true], ['cancel', '', true]]);
+  assert.ok(buttons[2].classList.contains('is-danger'));
+  const note = root.querySelector('.pipelines-problem');
+  assert.equal(note.textContent, '<b>no</b>');
+  assert.equal(note.querySelector('b'), null);
+  assert.equal(renderRunControls(doc, { state: 'succeeded', holds: [] }), null);
+  const head = renderRunHead(doc, { run: { ...RUN, state: 'running', holds: [] }, controls: {} });
+  assert.deepEqual([...head.querySelectorAll('[data-run-control]')].map((node) => node.textContent), ['Pause', 'Stop', 'Cancel']);
+  assert.match(PIPELINE_RUN_VIEWER_CSS, /\.pipeline-run-control \{ min-height: 44px/);
 });

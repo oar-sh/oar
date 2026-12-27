@@ -24,6 +24,8 @@ import path from 'node:path';
 
 import { DB_FILE_NAMES, LEGACY_DB_FILE_NAME, resolveDatabaseFile, sideFiles, sqliteFilePath } from './database-file.mjs';
 import { resolveOarRoot } from './oar-state-root.mjs';
+import { isAgyPrivatePath } from '../gemini-plan/agy-paths.mjs';
+import { isCodexPrivatePath } from '../openai-codex/codex-paths.mjs';
 import { createRelaySingletonGuard } from './relay-singleton-guard.mjs';
 
 export const MIGRATION_MARKER = '.migrated';
@@ -91,7 +93,12 @@ function pathTaken(file) {
 // copied folder are skipped and listed in `skipped`. A path goes into
 // `created` only once this run made it, so a failed migration takes back
 // exactly what it added and never a file or link that was already there.
-function copyNew(source, target, created, skipped) {
+// agy's private home (<data>/gemini-plan/home) is never copied: its sign-in
+// stays on the machine it was made on, and the owner signs in again elsewhere.
+// Codex's per-chat homes (<data>/openai-codex/home/<chat>) are not copied
+// either: they hold that chat's rollouts and state for this machine only.
+export function copyNew(source, target, created, skipped) {
+  if (isAgyPrivatePath(source) || isCodexPrivatePath(source)) return;
   const stat = fs.statSync(source);
   if (!stat.isDirectory()) {
     if (pathTaken(target)) return;

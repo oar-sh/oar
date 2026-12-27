@@ -20,14 +20,14 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 41 files, 347 assertions: 255 presence, 29 absence (3 without an anchor), 63 other.
+Readers: 41 files, 348 assertions: 255 presence, 29 absence (3 without an anchor), 64 other.
 
 ## Absence assertions without a positive anchor
 
 | File | Line | Pattern | Section |
 | --- | ---: | --- | --- |
-| server/server-runtime-claude-cloud-provider.test.mjs | 61 | `getAccessToken` | (whole file) |
-| server/server-runtime-claude-cloud-provider.test.mjs | 62 | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) |
+| server/server-runtime-claude-cloud-provider.test.mjs | 62 | `getAccessToken` | (whole file) |
+| server/server-runtime-claude-cloud-provider.test.mjs | 63 | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) |
 | server/server-runtime-ownerless-launch.test.mjs | 65 | `listPendingClaudeApiRowsForOwner` | (whole file) |
 
 ## Assertions by section
@@ -56,7 +56,7 @@ Readers: 41 files, 347 assertions: 255 presence, 29 absence (3 without an anchor
 | SSH Reverse Tunnel | 1 | 1 | 0 | 0 |
 | Preview Lane | 5 | 10 | 0 | 2 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 23 | 10 | 26 | 19 |
+| (whole file) | 24 | 10 | 26 | 20 |
 
 ## Every assertion, by file
 
@@ -144,50 +144,50 @@ Readers: 41 files, 347 assertions: 255 presence, 29 absence (3 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 68 | presence | serviceSource (slice) | `readSetting: readAppSettingValue,` | Config |  |
-| 69 | presence | serviceSource (slice) | `listProviderCandidates: \(\) => stmts\.listRuntimeSessionProviderCand…` | Claude Cloud (provider 'claude-cloud') |  |
-| 70 | presence | serviceSource (slice) | `getClaudeProviderSettings: \(\) => getClaudeProviderSettings\(\),` | Claude Cloud (provider 'claude-cloud') |  |
-| 72 | presence | depsSource (slice) | `\n  getClaudeApiProviderSettings,\n` | Web Push |  |
-| 74 | presence | depsSource (slice) | `\n  claudeApiSettingsService: withAgentSdkUpdate\(claudeApiSettingsSe…` | Remote Relays |  |
-| 116 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'claude-api'\s*\?\s*'claude-api'` | Helpers |  |
-| 117 | presence | bindingSource (slice) | `\\|\\| resolvedProviderType === 'claude-api'\n` | Helpers |  |
-| 127 | presence | wiring (slice) | `\n  get claudeApiClaimCheck\(\) \{ return claudeApiClaimCheck; \},\n` | Express + Socket.io Setup |  |
-| 128 | presence | wiring (slice) | `\n  get handleClaudeBillingFence\(\) \{ return handleClaudeBillingFen…` | Express + Socket.io Setup |  |
-| 129 | presence | wiring (slice) | `\n  get claudeBillingSwapService\(\) \{ return claudeBillingSwapServi…` | Express + Socket.io Setup |  |
-| 146 | presence | sliceBetween (slice) | `return claudeApiPlanUsage\.getCapState\(\);` | Dead-worker detection |  |
-| 147 | presence | runtimeSource (file) | `const claudeApiPlanUsage = createClaudeApiPlanUsage\(\{\n  usageServi…` | Deferred host suspend |  |
-| 148 | presence | runtimeSource (file) | `\n  claudeApiPlanUsage,\n  getClaudeApiCapState,\n` | Remote Relays |  |
-| 151 | presence | watch (slice) | `getCapState: \(\) => getClaudeApiCapState\(\),` | Deferred host suspend |  |
-| 152 | presence | watch (slice) | `io\.emit\('conversation_billing', \{ conversationId: id, billing \}\)` | Deferred host suspend |  |
-| 154 | presence | runtimeSource (file) | `claudeApiCapWatch\.check\('boot'\);\nruntimeTimers\.claudeApiCapClock…` | Deferred host suspend |  |
-| 155 | presence | sliceBetween (slice) | `claudeApiCapClock: null,` | Config |  |
-| 157 | presence | sliceBetween (slice) | `COALESCE\(c\.status, ''\) != 'deleted'` | Deferred host suspend |  |
-| 158 | presence | runtimeSource (file) | `\n  checkClaudeApiCap: \(reason\) => claudeApiCapWatch\.check\(reason…` | Remote Relays |  |
-| 160 | presence | runtimeSource (file) | `const claudeApiStopLedger = createClaudeApiStopNoteLedger\(\);` | Deferred host suspend |  |
-| 161 | presence | watch (slice) | `if \(!reached\) claudeApiStopLedger\.clearAll\(\);` | Deferred host suspend |  |
-| 163 | presence | switchService (slice) | `getClaudeApiCapState: \(\) => getClaudeApiCapState\(\),` | Queued relay restart / shutdown |  |
-| 194 | presence | settings (slice) | `countLiveKeyWorkers: \(\) => \(sessionWorkerRegistry\?\.listWorkers\?…` | Claude Cloud (provider 'claude-cloud') |  |
-| 221 | presence | sliceBetween (slice) | `\n  failClaudeApiRowsWithoutLaunch,\n` | Dead-worker detection |  |
+| 70 | presence | serviceSource (slice) | `readSetting: readAppSettingValue,` | Config |  |
+| 71 | presence | serviceSource (slice) | `listProviderCandidates: \(\) => stmts\.listRuntimeSessionProviderCand…` | Claude Cloud (provider 'claude-cloud') |  |
+| 72 | presence | serviceSource (slice) | `getClaudeProviderSettings: \(\) => getClaudeProviderSettings\(\),` | Claude Cloud (provider 'claude-cloud') |  |
+| 74 | presence | depsSource (slice) | `\n  getClaudeApiProviderSettings,\n` | Web Push |  |
+| 76 | presence | depsSource (slice) | `\n  claudeApiSettingsService: withAgentSdkUpdate\(claudeApiSettingsSe…` | Remote Relays |  |
+| 120 | presence | bindingSource (slice) | `resolveBindingProviderType\(normalizedRequestedProviderType,` | Helpers |  |
+| 121 | presence | bindingSource (slice) | `bindingKeepsProviderModel\(resolvedProviderType\)` | Helpers |  |
+| 133 | presence | wiring (slice) | `\n  get claudeApiClaimCheck\(\) \{ return claudeApiClaimCheck; \},\n` | Express + Socket.io Setup |  |
+| 134 | presence | wiring (slice) | `\n  get handleClaudeBillingFence\(\) \{ return handleClaudeBillingFen…` | Express + Socket.io Setup |  |
+| 135 | presence | wiring (slice) | `\n  get claudeBillingSwapService\(\) \{ return claudeBillingSwapServi…` | Express + Socket.io Setup |  |
+| 152 | presence | sliceBetween (slice) | `return claudeApiPlanUsage\.getCapState\(\);` | Dead-worker detection |  |
+| 153 | presence | runtimeSource (file) | `const claudeApiPlanUsage = createClaudeApiPlanUsage\(\{\n  usageServi…` | Deferred host suspend |  |
+| 154 | presence | runtimeSource (file) | `\n  claudeApiPlanUsage,\n  getClaudeApiCapState,\n` | Remote Relays |  |
+| 157 | presence | watch (slice) | `getCapState: \(\) => getClaudeApiCapState\(\),` | Deferred host suspend |  |
+| 158 | presence | watch (slice) | `io\.emit\('conversation_billing', \{ conversationId: id, billing \}\)` | Deferred host suspend |  |
+| 160 | presence | runtimeSource (file) | `claudeApiCapWatch\.check\('boot'\);\nruntimeTimers\.claudeApiCapClock…` | Deferred host suspend |  |
+| 161 | presence | sliceBetween (slice) | `claudeApiCapClock: null,` | Config |  |
+| 163 | presence | sliceBetween (slice) | `COALESCE\(c\.status, ''\) != 'deleted'` | Deferred host suspend |  |
+| 164 | presence | runtimeSource (file) | `\n  checkClaudeApiCap: \(reason\) => claudeApiCapWatch\.check\(reason…` | Remote Relays |  |
+| 166 | presence | runtimeSource (file) | `const claudeApiStopLedger = createClaudeApiStopNoteLedger\(\);` | Deferred host suspend |  |
+| 167 | presence | watch (slice) | `if \(!reached\) claudeApiStopLedger\.clearAll\(\);` | Deferred host suspend |  |
+| 169 | presence | switchService (slice) | `getClaudeApiCapState: \(\) => getClaudeApiCapState\(\),` | Queued relay restart / shutdown |  |
+| 200 | presence | settings (slice) | `countLiveKeyWorkers: \(\) => \(sessionWorkerRegistry\?\.listWorkers\?…` | Claude Cloud (provider 'claude-cloud') |  |
+| 227 | presence | sliceBetween (slice) | `\n  failClaudeApiRowsWithoutLaunch,\n` | Dead-worker detection |  |
 
 ### server/server-runtime-claude-cloud-provider.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 61 | absence | source (file) | `getAccessToken` | (whole file) | none |
-| 62 | absence | source (file) | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) | none |
-| 95 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'claude-cloud'\s*\?\s*'claude-clo…` | Helpers |  |
-| 96 | presence | bindingSource (slice) | `resolvedProviderType === 'claude-cloud'` | Helpers |  |
-| 115 | presence | source (file) | `= createProviderRebind\(\{` | Web Push |  |
-| 116 | absence | source (file) | `reconcileUnstartedConversationProviders\|managedProvider = \[` | (whole file) | same test (line 115) |
-| 122 | other | source (file) |  | (whole file) |  |
-| 123 | absence | source (file) |  | (whole file) | same test (line 145) |
-| 131 | absence | source (file) | `process\.env\.OAR_CLAUDE_CLOUD_API_BASE_URL\|env\??\.OAR_CLAUDE_CLOUD_…` | (whole file) | same test (line 145) |
-| 139 | presence | depsSource (slice) | `\n  getClaudeCloudProviderSettings,\n  claudeCloudSettingsService,\n …` | Remote Relays |  |
-| 140 | presence | depsSource (slice) | `\n  gitRemoteService,\n` | Remote Relays |  |
-| 143 | absence | depsSource (slice) | `claudeCloudClient\|claudeCloudCredentials` | Remote Relays | slice |
-| 144 | presence | depsSource (slice) | `claudeCloudLoginStatus: \{ describe: \(\) => claudeCloudCredentials\.…` | Remote Relays |  |
-| 145 | presence | source (file) | `\nregisterClaudeCloudRoutes\(app, sharedRouteDeps\);\n` | Remote Relays |  |
-| 156 | presence | sliceBetween (slice) | `\n  getClaudeCloudProviderSettings,\n` | Queued relay restart / shutdown |  |
+| 62 | absence | source (file) | `getAccessToken` | (whole file) | none |
+| 63 | absence | source (file) | `CLAUDE_CODE_OAUTH_TOKEN` | (whole file) | none |
+| 96 | presence | bindingSource (slice) | `bindingKeepsProviderModel\(resolvedProviderType\)` | Helpers |  |
+| 99 | presence | bindingSource (slice) | `const resolvedProviderType = resolveBindingProviderType\(normalizedRe…` | Helpers |  |
+| 128 | presence | source (file) | `= createProviderRebind\(\{` | Web Push |  |
+| 129 | absence | source (file) | `reconcileUnstartedConversationProviders\|managedProvider = \[` | (whole file) | same test (line 128) |
+| 135 | other | source (file) |  | (whole file) |  |
+| 136 | absence | source (file) |  | (whole file) | same test (line 158) |
+| 144 | absence | source (file) | `process\.env\.OAR_CLAUDE_CLOUD_API_BASE_URL\|env\??\.OAR_CLAUDE_CLOUD_…` | (whole file) | same test (line 158) |
+| 152 | presence | depsSource (slice) | `\n  getClaudeCloudProviderSettings,\n  claudeCloudSettingsService,\n …` | Remote Relays |  |
+| 153 | presence | depsSource (slice) | `\n  gitRemoteService,\n` | Remote Relays |  |
+| 156 | absence | depsSource (slice) | `claudeCloudClient\|claudeCloudCredentials` | Remote Relays | slice |
+| 157 | presence | depsSource (slice) | `claudeCloudLoginStatus: \{ describe: \(\) => claudeCloudCredentials\.…` | Remote Relays |  |
+| 158 | presence | source (file) | `\nregisterClaudeCloudRoutes\(app, sharedRouteDeps\);\n` | Remote Relays |  |
+| 169 | presence | sliceBetween (slice) | `\n  getClaudeCloudProviderSettings,\n` | Queued relay restart / shutdown |  |
 
 ### server/server-runtime-claude-safe-folders.test.mjs
 
@@ -248,11 +248,11 @@ Readers: 41 files, 347 assertions: 255 presence, 29 absence (3 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 96 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'cursor'\s*\?\s*'cursor'` | Helpers |  |
-| 97 | presence | bindingSource (slice) | `resolvedProviderType === 'cursor'` | Helpers |  |
-| 107 | presence | depsSource (slice) | `\n  getCursorProviderSettings,\n  setCursorProviderSettings: withAgen…` | Remote Relays |  |
-| 108 | presence | source (file) | `refreshCursorProviderModels: modelRefreshLedger\.track\('cursor', ref…` | Remote Relays |  |
-| 200 | presence | depsSource (slice) | `resolveCursorSessionRoot: cursorSessionRootResolver\.resolveCursorSes…` | Remote Relays |  |
+| 99 | presence | bindingSource (slice) | `resolveBindingProviderType\(normalizedRequestedProviderType,` | Helpers |  |
+| 100 | presence | bindingSource (slice) | `bindingKeepsProviderModel\(resolvedProviderType\)` | Helpers |  |
+| 112 | presence | depsSource (slice) | `\n  getCursorProviderSettings,\n  setCursorProviderSettings: withAgen…` | Remote Relays |  |
+| 113 | presence | source (file) | `refreshCursorProviderModels: modelRefreshLedger\.track\('cursor', ref…` | Remote Relays |  |
+| 205 | presence | depsSource (slice) | `resolveCursorSessionRoot: cursorSessionRootResolver\.resolveCursorSes…` | Remote Relays |  |
 
 ### server/server-runtime-database-file.test.mjs
 
@@ -296,17 +296,17 @@ Readers: 41 files, 347 assertions: 255 presence, 29 absence (3 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 31 | other | runtimeSource (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
-| 32 | presence | runtimeSource (file) | `\nconst \{ deepseekSettingsService, getDeepSeekProviderSettings, deep…` | Claude Cloud (provider 'claude-cloud') |  |
-| 34 | presence | depsSource (slice) | `\n  getDeepSeekProviderSettings,\n` | Web Push |  |
-| 36 | presence | depsSource (slice) | `\n  deepseekSettingsService: withAgentSdkUpdate\(deepseekSettingsServ…` | Remote Relays |  |
-| 55 | presence | runtimeSource (file) | `const DEEPSEEK_CLAUDE_CONFIG_DIR = path\.join\(DATA_DIR, 'deepseek-cl…` | Claude Cloud (provider 'claude-cloud') |  |
-| 58 | presence | launchEnvCall (slice) | `\n  deepseekClaudeConfigDir: DEEPSEEK_CLAUDE_CONFIG_DIR,\n` | Web Push |  |
-| 68 | presence | sliceBetween (slice) | `\n  deepseekAttributionForConversation,\n` | Express + Socket.io Setup |  |
-| 81 | presence | bindingSource (slice) | `normalizedRequestedProviderType === 'deepseek'\s*\?\s*'deepseek'` | Helpers |  |
-| 82 | presence | bindingSource (slice) | `resolvedProviderType === 'deepseek'\s*(?:\)\|\\|\\|)` | Helpers |  |
-| 86 | presence | runtimeSource (file) | `const deepseekSessionRootResolver = createClaudeSessionRootResolver\(…` | Questions that don't block |  |
-| 91 | presence | depsSource (slice) | `resolveDeepSeekSessionRoot: deepseekSessionRootResolver\.resolveClaud…` | Remote Relays |  |
+| 33 | other | runtimeSource (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
+| 34 | presence | runtimeSource (file) | `\nconst \{ deepseekSettingsService, getDeepSeekProviderSettings, deep…` | Claude Cloud (provider 'claude-cloud') |  |
+| 36 | presence | depsSource (slice) | `\n  getDeepSeekProviderSettings,\n` | Web Push |  |
+| 38 | presence | depsSource (slice) | `\n  deepseekSettingsService: withAgentSdkUpdate\(deepseekSettingsServ…` | Remote Relays |  |
+| 57 | presence | runtimeSource (file) | `const DEEPSEEK_CLAUDE_CONFIG_DIR = path\.join\(DATA_DIR, 'deepseek-cl…` | Claude Cloud (provider 'claude-cloud') |  |
+| 60 | presence | launchEnvCall (slice) | `\n  deepseekClaudeConfigDir: DEEPSEEK_CLAUDE_CONFIG_DIR,\n` | Web Push |  |
+| 70 | presence | sliceBetween (slice) | `\n  deepseekAttributionForConversation,\n` | Express + Socket.io Setup |  |
+| 84 | presence | bindingSource (slice) | `resolveBindingProviderType\(normalizedRequestedProviderType,` | Helpers |  |
+| 85 | presence | bindingSource (slice) | `bindingKeepsProviderModel\(resolvedProviderType\)` | Helpers |  |
+| 91 | presence | runtimeSource (file) | `const deepseekSessionRootResolver = createClaudeSessionRootResolver\(…` | Questions that don't block |  |
+| 96 | presence | depsSource (slice) | `resolveDeepSeekSessionRoot: deepseekSessionRootResolver\.resolveClaud…` | Remote Relays |  |
 
 ### server/server-runtime-failed-row.test.mjs
 
@@ -558,10 +558,11 @@ Reads the file; no assertion on its text was recognised.
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 1667 | other | from (slice) | `the runtime builds the parts` | Remote Relays |  |
-| 1669 | presence | call (slice) | `pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls \|\| null` | Remote Relays |  |
-| 1678 | presence | call (slice) | `[{,]\s*resolveSessionStateRoot\s*[,}]` | Web Push |  |
-| 1687 | presence | call (slice) | `config: () => config, configPath: CONFIG_PATH` | Remote Relays |  |
+| 1668 | other | from (slice) | `the runtime builds the parts` | Remote Relays |  |
+| 1670 | presence | call (slice) | `pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls \|\| null` | Remote Relays |  |
+| 1678 | other | line (slice) | `the runtime wires onSystemAnswer` | (whole file) |  |
+| 1704 | presence | call (slice) | `[{,]\s*resolveSessionStateRoot\s*[,}]` | Web Push |  |
+| 1713 | presence | call (slice) | `config: () => config, configPath: CONFIG_PATH` | Remote Relays |  |
 
 ### server/services/project-session-hint.test.mjs
 
@@ -599,17 +600,17 @@ Reads the file; no assertion on its text was recognised.
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 596 | presence | built (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
-| 597 | other | source (file) | `\nconst stmts = {` | Prepared Statements |  |
-| 602 | other | built (slice) | `the redaction before the Claude API service` | Claude Cloud (provider 'claude-cloud') |  |
-| 604 | presence | deepseekCall (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
-| 605 | other | claudeApi (slice) | `the Claude API service before the DeepSeek provider` | Claude Cloud (provider 'claude-cloud') |  |
-| 606 | other | source (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
-| 608 | presence | claudeApiSource (slice) | `writeSetting: \(key, value\) => \{\n    stmts\.upsertAppSetting\.run\…` | Claude Cloud (provider 'claude-cloud') |  |
-| 624 | presence | parser (slice) |  | Dead-worker detection |  |
-| 625 | presence | redaction (slice) |  | Dead-worker detection |  |
-| 626 | other | parser (slice) |  | Dead-worker detection |  |
-| 629 | absence | before (slice) | `\napp\.(?:get\|post\|put\|patch\|delete\|all)\(` | Dead-worker detection | same test (line 625) |
+| 597 | presence | built (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
+| 598 | other | source (file) | `\nconst stmts = {` | Prepared Statements |  |
+| 603 | other | built (slice) | `the redaction before the Claude API service` | Claude Cloud (provider 'claude-cloud') |  |
+| 605 | presence | deepseekCall (slice) |  | Claude Cloud (provider 'claude-cloud') |  |
+| 606 | other | claudeApi (slice) | `the Claude API service before the DeepSeek provider` | Claude Cloud (provider 'claude-cloud') |  |
+| 607 | other | source (file) | `createDeepSeekProvider(` | Claude Cloud (provider 'claude-cloud') |  |
+| 609 | presence | claudeApiSource (slice) | `writeSetting: \(key, value\) => \{\n    stmts\.upsertAppSetting\.run\…` | Claude Cloud (provider 'claude-cloud') |  |
+| 625 | presence | parser (slice) |  | Dead-worker detection |  |
+| 626 | presence | redaction (slice) |  | Dead-worker detection |  |
+| 627 | other | parser (slice) |  | Dead-worker detection |  |
+| 630 | absence | before (slice) | `\napp\.(?:get\|post\|put\|patch\|delete\|all)\(` | Dead-worker detection | same test (line 626) |
 
 ## Files that name the runtime but do not read its text
 
@@ -625,6 +626,10 @@ Reads the file; no assertion on its text was recognised.
 - server/routes/messages-routes-unsteer.test.mjs
 - server/routes/relay-ask-routes.test.mjs
 - server/routes/relay-route-policy-walk.test.mjs
+- server/server-runtime-boot-gemini-binding.test.mjs
+- server/server-runtime-boot-gemini-plan-binding.test.mjs
+- server/server-runtime-boot-openai-api-binding.test.mjs
+- server/server-runtime-boot-openai-codex-binding.test.mjs
 - server/server-runtime-boot-tools-policy.test.mjs
 - server/server-runtime-boot.test.mjs
 - server/server-runtime-conversation-create.test.mjs
@@ -639,6 +644,7 @@ Reads the file; no assertion on its text was recognised.
 - server/services/session-worker-websocket-service.test.mjs
 - server/services/stale-turn-recovery.test.mjs
 - server/source-size-guard.test.mjs
+- shared/provider-routing.test.mjs
 - tests/helpers/copilot-switch-db-fault.mjs
 - tests/helpers/held-readonly-sqlite.mjs
 - tests/helpers/runtime-boot.mjs

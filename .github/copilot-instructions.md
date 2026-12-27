@@ -3,9 +3,9 @@
 When changing anything related to the web relay (`server/`, `shared/`, `bin/`):
 
 1. Use a **single runtime owner**: one relay per checkout or install.
-   - The relay is started with `oar start`, the service (`oar service install`), or `npm start` (`node server/server.js`) in a checkout. Every provider, Copilot included, runs in a session worker the relay starts for each conversation (Copilot, OpenAI BYOK and OpenAI image sessions on the Copilot SDK worker in `server/copilot-worker/`).
+   - The relay is started with `oar start`, the service (`oar service install`), or `pnpm start` (`node server/server.js`) in a checkout. Every provider, Copilot included, runs in a session worker the relay starts for each conversation (Copilot, OpenAI BYOK and OpenAI image sessions on the Copilot SDK worker in `server/copilot-worker/`).
    - Never run a second server beside the one that owns the port.
-   - `node server/server.js` is the only server entry point (`npm start` is an alias for it). Its role is argv-driven — `--relay-runtime` marks the supervisor's worker child, `--supervised` hands restart ownership to the spawner. Never signal the role through the environment; it is inherited by tmux workers and the agent CLIs.
+   - `node server/server.js` is the only server entry point (`pnpm start` is an alias for it). Its role is argv-driven — `--relay-runtime` marks the supervisor's worker child, `--supervised` hands restart ownership to the spawner. Never signal the role through the environment; it is inherited by tmux workers and the agent CLIs.
    - Never kill or restart the node process bound to port `3333` unless the user explicitly gives permission to restart the web relay.
 2. Before any restart, stop stale relay/watchdog processes from earlier runs (especially detached shells) so only one web relay remains bound to `:3333`.
 3. Only restart the web relay after explicit user permission. Manual restarts must use the authenticated localhost API (`POST /api/relay/shutdown`); do not use direct process kills or respawn scripts.
@@ -43,13 +43,16 @@ Do not consider relay-related work complete until restart + status + log checks 
 
 ## Running Tests
 
-- **Unit tests:** run `npm test`. This is always safe while the live relay is running — unit
+- **Install:** `pnpm install --frozen-lockfile` (pnpm 11.29.1; see `DEVELOPING.md`, "Getting
+  pnpm"). Never run `npm install` or `npm ci` at the root: it writes a `package-lock.json`,
+  which the tests and the pre-push hook refuse.
+- **Unit tests:** run `pnpm test`. This is always safe while the live relay is running — unit
   tests use in-memory SQLite, temp dirs, and injected process fakes; they never touch
   `server/data`, port `3333`, or real processes. Never stop or restart the relay to run them.
 - The unit suite is green as of 2026-08-02; treat any failure after your change as a
   regression to fix, not pre-existing noise. If you find already-failing tests, establish
-  the baseline (`npm test` on a clean tree) before concluding anything.
-- **E2E tests:** `npm run test:e2e` spawns its own isolated server (free port, temp
+  the baseline (`pnpm test` on a clean tree) before concluding anything.
+- **E2E tests:** `pnpm run test:e2e` spawns its own isolated server (free port, temp
   `COPILOT_WEB_RELAY_DATA_DIR`/`COPILOT_WEB_RELAY_CONFIG`, and
   `COPILOT_WEB_RELAY_DISABLE_CLI_SPAWN=1` so no real CLI clients or workers are launched)
   and may run beside a live relay. Playwright specs must get the relay URL, token, and DB
@@ -57,7 +60,7 @@ Do not consider relay-related work complete until restart + status + log checks 
   `server/data/oar.db` (or `copilot.db`), and never target `http://127.0.0.1:3333` from a test.
 - **Never run `tests/agents/` smoke tests or anything that sends prompts through the live
   relay or spawns Copilot CLI clients without explicit user permission** (see rule 10 above).
-  They are excluded from `npm test` on purpose.
+  They are excluded from `pnpm test` on purpose.
 
 ## Writing Tests
 
@@ -83,6 +86,6 @@ Do not consider relay-related work complete until restart + status + log checks 
 - On feature branches, only commit autonomously during a large, multi-step implementation where it is clearly expected as part of the work.
 - When in doubt, always ask before committing.
 - Never push without explicit user instruction.
-- Work happens on a topic branch (`dev/<topic>`) that is pushed to the private remote `work`, never to `origin`. `main` is the only branch the public repository receives, and it only moves through `npm run land`, which squashes the branch into one commit after the hygiene guard, the unit suite and the end-to-end suite passed. Never use `git push --no-verify`. See `DEVELOPING.md`, "Branches and landing".
+- Work happens on a topic branch (`dev/<topic>`) that is pushed to the private remote `work`, never to `origin`. `main` is the only branch the public repository receives, and it only moves through `pnpm run land`, which squashes the branch into one commit after the hygiene guard, the unit suite and the end-to-end suite passed. Never use `git push --no-verify`. See `DEVELOPING.md`, "Branches and landing".
 - Never run `git reflog expire --all` or `git gc --prune` by hand: they can delete stashes. `node scripts/prune-local.mjs` lists what a prune would remove, and only deletes with `--apply` after the user agreed.
 - Invent every name that goes into a fixture, comment, doc or commit message; never copy session titles, repository slugs, branch names, ticket ids, accounts or hosts from a live relay, a log or the machine.

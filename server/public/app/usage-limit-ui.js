@@ -66,6 +66,13 @@ export function activeUsageLimitPause(conversationId, nowMs = Date.now()) {
 
 export function usageLimitPauseText(pause, nowMs = Date.now()) {
   if (!pause) return '';
+  // Gemini on the Google AI plan: agy reports no quota, so the limit is a
+  // guess from the error, and the turn waits for Resume.
+  if (pause.provider === 'gemini-plan') {
+    return isFuture(pause.resetsAt, nowMs)
+      ? `⏸ Gemini plan limit reached? — the last quota check named the reset: ${formatUsageLimitTime(pause.resetsAt, nowMs)}`
+      : '⏸ Gemini plan limit reached? — resume once it has reset';
+  }
   const label = String(pause.label || 'usage limit');
   if (pause.auto) {
     return `⏸ Paused at the Claude ${label} — carries on at ${formatUsageLimitTime(pause.resumeAt, nowMs)}`;

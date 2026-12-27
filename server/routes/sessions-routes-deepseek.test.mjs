@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { buildModelCatalogWithDeepSeekProvider, registerSessionsRoutes } from './sessions-routes.mjs';
 import { createDeepSeekSettingsService } from '../services/deepseek-settings-service.mjs';
+import { createModelBridgeSettingsService } from '../services/model-bridge-settings-service.mjs';
 import { createPlanUsageService } from '../services/plan-usage-service.mjs';
 import Database from 'better-sqlite3';
 import { fakeSessionWorkerSupervisor } from '../feature-flags-test-harness.mjs';
@@ -74,6 +75,7 @@ function createBootstrapHarness({
   cursorSettings = { configured: false, enabled: false, model: 'composer-2.5', models: [] },
   grokSettings = { configured: false, enabled: false, model: 'grok-4.5', models: [] },
   deepseekSettingsService = null,
+  modelBridgeSettingsService = null,
   planUsageService = null,
   deepseekBalanceService = null,
   emitted = [],
@@ -133,6 +135,7 @@ function createBootstrapHarness({
     setGrokProviderSettings: () => ({ ok: true, ...grokSettings }),
     refreshGrokProviderModels: async () => ({ ok: true, models: [], error: null }),
     deepseekSettingsService,
+    modelBridgeSettingsService,
     planUsageService,
     deepseekBalanceService,
     resolveConversationWorkspaceState: () => ({}),
@@ -181,6 +184,7 @@ async function callRoute(handlers, req = {}) {
       this.body = payload;
       return this;
     },
+    setHeader() {},
   };
   for (const handler of handlers) {
     let nextCalled = false;
@@ -258,6 +262,18 @@ test('the settings routes answer 501 without the service', async () => {
   const { app } = createBootstrapHarness();
   assert.equal((await callRoute(route(app, 'GET', '/api/settings/deepseek'), {})).statusCode, 501);
   assert.equal((await callRoute(route(app, 'POST', '/api/settings/deepseek'), { body: { apiKey: TEST_KEY } })).statusCode, 501);
+});
+
+// The runtime hands the model-bridge settings service to registerSessionsRoutes,
+// which must pass it on to the settings routes (not injected there directly).
+test('the OpenAI API settings routes reach the model-bridge settings service through the sessions routes', async () => {
+  const bare = createBootstrapHarness();
+  assert.equal((await callRoute(route(bare.app, 'GET', '/api/settings/openai-api'), {})).statusCode, 501);
+  const { app } = createBootstrapHarness({ modelBridgeSettingsService: createModelBridgeSettingsService() });
+  const got = await callRoute(route(app, 'GET', '/api/settings/openai-api'), {});
+  assert.equal(got.statusCode, 200, JSON.stringify(got.body));
+  assert.equal(got.body.configured, false);
+  assert.equal('apiKey' in got.body, false);
 });
 
 test('saving a key discovers the models, announces the change and never answers the key', async () => {

@@ -57,6 +57,7 @@ describe('server-runtime boot: the schema version', () => {
       const prepare = ({ databasePath }) => {
         fs.mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
         const db = new Database(databasePath);
+        db.pragma('synchronous = OFF');
         db.pragma(`journal_mode = ${journal}`);
         applySchema(db);
         db.pragma(`user_version = ${newer}`);
@@ -98,6 +99,7 @@ describe('server-runtime boot: the schema version', () => {
     const prepare = ({ databasePath }) => {
       fs.mkdirSync(path.dirname(databasePath), { recursive: true, mode: 0o700 });
       const db = new Database(databasePath);
+      db.pragma('synchronous = OFF');
       db.pragma('journal_mode = DELETE');
       applySchema(db);
       db.pragma(`user_version = ${newer}`);

@@ -81,6 +81,7 @@ import { migrateRelaySecretDescription } from './migrations/0077-relay-secret-de
 import { migrateBotLinkMode } from './migrations/0078-bot-link-mode.mjs';
 import { migrateSliceTarget } from './migrations/0079-project-slice-target.mjs';
 import { migrateConversationKeepAwake } from './migrations/0080-conversation-keep-awake.mjs';
+import { migratePipelineMaintainer } from './migrations/0081-pipeline-maintainer.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -92,7 +93,7 @@ const DEFAULT_RELAY_MODE = 'agent';
 // stamps it into the database header (PRAGMA user_version), so an older OAR
 // can tell that a newer one has written the database. 0 is a database no
 // stamping OAR has opened yet.
-export const SCHEMA_VERSION = 80;
+export const SCHEMA_VERSION = 81;
 
 export function readSchemaVersion(db) {
   return Number(db.pragma('user_version', { simple: true })) || 0;
@@ -1482,6 +1483,14 @@ try {
   migrateConversationKeepAwake(db);
 } catch (error) {
   console.warn(`[keep-awake] migration 0080 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A pipeline's maintainer: its cases and the owner's Allow. Without it the
+// maintainer stays off (no Allow, no cases); the rest runs.
+try {
+  migratePipelineMaintainer(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0081 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

@@ -6,6 +6,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { createSessionWorkerRegistry } from '../services/session-worker-registry-service.mjs';
 import { asOwner } from '../services/relay-principal-test-harness.mjs';
+import { PIPELINE_ENGINE_CREATOR } from '../services/project-slice-rules.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 
 // Route-level coverage for PATCH /api/conversation/:id/preferences.
@@ -102,7 +103,7 @@ function setup() {
   const handler = app.routes.get(ROUTE);
   assert.ok(handler, `${ROUTE} should be registered`);
 
-  const patch = async (body) => {
+  const patch = async (body, id = CONV, route = handler) => {
     const captured = { status: 200, body: null };
     const res = {
       setHeader() {},
@@ -110,9 +111,10 @@ function setup() {
       json(payload) { captured.body = payload; return res; },
     };
     // The owner's page: this route is the person's alone.
-    await handler(asOwner({ body, headers: {}, query: {}, params: { id: CONV }, socket: {} }), res);
+    await route(asOwner({ body, headers: {}, query: {}, params: { id }, socket: {} }), res);
     return captured;
   };
+  const patchTitle = (body, id) => patch(body, id, app.routes.get('PATCH /api/conversation/:id'));
 
   const row = () => db.prepare('SELECT * FROM conversations WHERE id = ?').get(CONV);
 
@@ -137,8 +139,25 @@ function setup() {
     return captured;
   };
 
-  return { db, stmts, patch, row, emitted, getContext, sessionWorkerRegistry };
+  return { db, stmts, patch, patchTitle, row, emitted, getContext, sessionWorkerRegistry };
 }
+
+test('the pipeline engine\'s creator id is reserved: no route makes or names a conversation under it, nor does the insert', async () => {
+  const { db, stmts, patch, patchTitle } = setup();
+  const exists = (id) => !!db.prepare('SELECT 1 FROM conversations WHERE id = ?').get(id);
+  // The route makes a missing conversation under a client's id, not under this one.
+  assert.equal((await patch({ clientId: 'client-a', preferredModel: 'gpt-5.4-mini' }, 'conv-new')).status, 200);
+  assert.equal(exists('conv-new'), true);
+  const refused = await patch({ clientId: 'client-a', preferredModel: 'gpt-5.4-mini' }, PIPELINE_ENGINE_CREATOR);
+  assert.equal(refused.status, 400);
+  assert.match(refused.body.error, /reserved/);
+  const renamed = await patchTitle({ title: 'Mine' }, ` ${PIPELINE_ENGINE_CREATOR} `);
+  assert.equal(renamed.status, 400);
+  assert.equal(stmts.insertConv.run(PIPELINE_ENGINE_CREATOR, 'Session', 'now', 'now').changes, 0);
+  assert.equal(exists(PIPELINE_ENGINE_CREATOR), false);
+  // Another id still goes in.
+  assert.equal(stmts.insertConv.run('conv-other', 'Session', 'now', 'now').changes, 1);
+});
 
 test('a slider-only PATCH stores the window and leaves every other preference alone', async () => {
   const { patch, row } = setup();

@@ -39,6 +39,11 @@ import {
 } from '../../shared/openai-image-presets.mjs';
 import { IMAGE_INPUT_REFUSED_CODE, resolveImageInputRoots, resolveImageInputs } from '../services/image-input-paths.mjs';
 import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES, OPENAI_API_PROVIDER_TYPE, isModelBridgeProviderType, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
+import { modelBridgeDefaultEffort, modelBridgeModelEfforts, modelBridgeOfferedModels } from '../../shared/model-bridge-catalogs.mjs';
+import { CODEX_PLAN_BOOTSTRAP_PROVIDER, OPENAI_CODEX_BOOTSTRAP_PROVIDER, isCodexPlanProviderType, isOpenAICodexProviderType, openAICodexDefaultEffort, openAICodexEffortsForModel, openAICodexOfferedModels } from '../openai-codex/codex-provider.mjs';
+import { GEMINI_PLAN_BOOTSTRAP_PROVIDER, GEMINI_PLAN_DEFAULT_EFFORT, geminiPlanEffortsForModel, geminiPlanOfferedModels, isGeminiPlanProviderType } from '../gemini-plan/gemini-plan-provider.mjs';
+import { GEMINI_PLAN_EFFORTS } from '../gemini-plan-worker/gemini-plan-models.mjs';
 import {
   DEEPSEEK_REASONING_EFFORTS,
   DEFAULT_DEEPSEEK_REASONING_EFFORT,
@@ -131,7 +136,32 @@ function normalizeRequestedProviderType(value = '') {
   if (normalized === 'deepseek') return 'deepseek';
   // Its own provider too (Claude on an API key), never read as `claude`.
   if (normalized === 'claude-api') return 'claude-api';
+  // A bridge provider (openai-api), asked for by its id.
+  if (isModelBridgeProviderType(normalized)) return normalized;
+  // Gemini on the Google AI plan, by its id.
+  if (isGeminiPlanProviderType(normalized)) return normalized;
+  // OpenAI on Codex, by its id.
+  if (isOpenAICodexProviderType(normalized)) return normalized;
+  // Codex on the ChatGPT plan, by its id (never openai-codex or openai).
+  if (isCodexPlanProviderType(normalized)) return normalized;
   return '';
+}
+
+// The named providers that take the bridge kinds' path here (bootstrap-made,
+// asked for by id, models switched between turns): the bridge kinds and
+// gemini-plan, whose models are agy's last list, and openai-codex, whose
+// models and efforts are openai-api's, and codex-plan, whose models are the
+// account's list (codex-provider.mjs).
+function namedProvider(providerType) {
+  if (isOpenAICodexProviderType(providerType)) return OPENAI_CODEX_BOOTSTRAP_PROVIDER;
+  if (isCodexPlanProviderType(providerType)) return CODEX_PLAN_BOOTSTRAP_PROVIDER;
+  return isGeminiPlanProviderType(providerType) ? GEMINI_PLAN_BOOTSTRAP_PROVIDER : modelBridgeProvider(providerType);
+}
+
+function namedProviderOfferedModels(provider, settings) {
+  if (isOpenAICodexProviderType(provider?.id)) return openAICodexOfferedModels(settings);
+  if (isCodexPlanProviderType(provider?.id)) return Array.isArray(settings?.availableModels) ? settings.availableModels : [];
+  return isGeminiPlanProviderType(provider?.id) ? geminiPlanOfferedModels(settings) : modelBridgeOfferedModels(provider.id, settings?.models);
 }
 
 const BOOTSTRAP_ONLY_PROVIDER_LABELS = Object.freeze({
@@ -141,6 +171,10 @@ const BOOTSTRAP_ONLY_PROVIDER_LABELS = Object.freeze({
   'claude-cloud': 'Claude Cloud',
   deepseek: 'DeepSeek',
   'claude-api': 'Claude API',
+  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, modelBridgeProvider(kind).label])),
+  'gemini-plan': 'Gemini (Google AI plan)',
+  'openai-codex': 'OpenAI API',
+  'codex-plan': 'Codex',
 });
 
 function normalizeDuplicateMessageText(value) {
@@ -260,6 +294,12 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     // Decides the Copilot switch once on a new database
     // (copilot-settings-service.mjs); absent, an unset switch reads as on.
     detectCopilotCli = null,
+    // A bridge provider's stored settings (model-bridge-provider.mjs).
+    getModelBridgeSettings = null,
+    // gemini-plan's settings service (gemini-plan/gemini-plan-settings-service.mjs).
+    geminiPlanSettingsService = null,
+    // codex-plan's part of the Codex provider (openai-codex/codex-provider.mjs).
+    openAICodexProvider = null,
   } = deps;
   const isCopilotEnabled = () => copilotEnabledFromStmts(stmts, { detectCli: detectCopilotCli });
   const {
@@ -485,7 +525,13 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     }
     const imagePathList = imagePathsGiven ? rawImagePaths.filter((entry) => entry !== '') : [];
 
-    if (trimmedText.toLowerCase() === '/compact') {
+    // A gemini-plan chat compacts inside agy's own session: `/compact` goes to
+    // its worker as a turn (agy lists the command), not into a new chat. So
+    // does a Codex chat (thread/compact/start in the same thread).
+    const compactingProvider = conversationId ? stmts.getRuntimeSessionByConversation?.get?.(String(conversationId))?.provider_type : '';
+    const compactsInSession = !!conversationId
+      && (isGeminiPlanProviderType(compactingProvider) || isOpenAICodexProviderType(compactingProvider) || isCodexPlanProviderType(compactingProvider));
+    if (trimmedText.toLowerCase() === '/compact' && !compactsInSession) {
       if (attachments.length) return res.status(400).json({ error: 'Compact command does not accept attachments' });
       if (!conversationId) return res.status(400).json({ error: 'Compact command requires an existing conversation' });
       // Inside the command's own test: the same predicate, a send that is
@@ -659,7 +705,12 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       || runtimeProviderType === 'grok'
       || runtimeProviderType === 'claude-cloud'
       || runtimeProviderType === 'deepseek'
-      || runtimeProviderType === 'claude-api';
+      || runtimeProviderType === 'claude-api'
+      || runtimeProviderType === 'openai-api'
+      || runtimeProviderType === 'gemini'
+      || runtimeProviderType === 'gemini-plan'
+      || runtimeProviderType === 'openai-codex'
+      || runtimeProviderType === 'codex-plan';
     const availableOpenAIModels = new Set(
       (Array.isArray(configuredOpenAI?.models) ? configuredOpenAI.models : [])
         .map((value) => String(value || '').trim())
@@ -844,6 +895,16 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       return res.status(409).json({
         error: 'Claude API requires creating a new Claude API conversation',
         code: 'CLAUDE_API_REQUIRES_NEW_CONVERSATION',
+      });
+    }
+    // A bridge provider's conversations (openai-api) are bootstrap-created
+    // only and asked for by name only, like Claude API's.
+    const runtimeBridgeProvider = namedProvider(runtimeProviderType);
+    const requestedBridgeProvider = namedProvider(requestedProviderType);
+    if (!shouldCreateConversation && requestedBridgeProvider && requestedBridgeProvider !== runtimeBridgeProvider) {
+      return res.status(409).json({
+        error: `${requestedBridgeProvider.label} requires creating a new ${requestedBridgeProvider.label} conversation`,
+        code: `${requestedBridgeProvider.id.toUpperCase().replace(/-/g, '_')}_REQUIRES_NEW_CONVERSATION`,
       });
     }
     if (
@@ -1033,6 +1094,40 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       });
     }
     const deepseekModel = deepseekModelSelection ? deepseekModelSelection.model : '';
+    // A bridge provider's chat (openai-api) switches models between turns
+    // like a DeepSeek one, among the provider's own (plain ids: a model's 1M
+    // window is its own).
+    let bridgeSettingsNow = null;
+    if (runtimeBridgeProvider) {
+      try {
+        bridgeSettingsNow = isGeminiPlanProviderType(runtimeBridgeProvider.id)
+          ? (geminiPlanSettingsService?.readSettings?.() || null)
+          : isCodexPlanProviderType(runtimeBridgeProvider.id) ? (openAICodexProvider?.plan?.bootstrapSettings?.() || null)
+          : (getModelBridgeSettings?.(isOpenAICodexProviderType(runtimeBridgeProvider.id) ? OPENAI_API_PROVIDER_TYPE : runtimeBridgeProvider.id) || null);
+      } catch { bridgeSettingsNow = null; }
+    }
+    const pinnedBridgeModel = runtimeBridgeProvider ? String(existingRuntimeSession?.provider_model || '').trim() : '';
+    const ownBridgeModel = [pinnedBridgeModel, runtimeBridgeProvider ? existingConversation?.preferred_model : '']
+      .map((value) => stripModelTierSuffix(String(value || '').trim())).find((value) => value && !isAutoModelId(value)) || '';
+    const bridgeModelSelection = runtimeBridgeProvider
+      ? resolveProviderModelSelection({
+          requestedModel: stripModelTierSuffix(String(model || '').trim()),
+          configuredModel: ownBridgeModel,
+          availableModels: [...new Set([ownBridgeModel, ...namedProviderOfferedModels(runtimeBridgeProvider, bridgeSettingsNow),
+            // gemini-plan before agy listed its models: the id as asked.
+            ...(isGeminiPlanProviderType(runtimeBridgeProvider.id) && !namedProviderOfferedModels(runtimeBridgeProvider, bridgeSettingsNow).length
+              ? [stripModelTierSuffix(String(model || '').trim())] : [])]
+            .filter(Boolean))],
+        })
+      : null;
+    if (bridgeModelSelection && !bridgeModelSelection.ok) {
+      return res.status(400).json({
+        error: `${runtimeBridgeProvider.label} model "${bridgeModelSelection.requestedModel}" is not available`,
+        code: `${runtimeBridgeProvider.id.toUpperCase().replace(/-/g, '_')}_MODEL_UNAVAILABLE`,
+        supportedModels: bridgeModelSelection.availableModels || [],
+      });
+    }
+    const bridgeModel = bridgeModelSelection ? bridgeModelSelection.model : '';
     // A model without image input cannot take over a session whose transcript
     // carries images: the resumed history would fail the whole request.
     if (
@@ -1077,9 +1172,11 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     }
     // So is a Claude, Claude API or DeepSeek chat with none (one started on
     // "auto", which names no model there), with its provider's models.
-    if (!shouldCreateConversation && ((runtimeUsesClaude && !claudeModel) || (runtimeUsesDeepSeek && !deepseekModel))) {
+    if (!shouldCreateConversation && ((runtimeUsesClaude && !claudeModel) || (runtimeUsesDeepSeek && !deepseekModel)
+      || (runtimeBridgeProvider && !bridgeModel))) {
       const offered = runtimeUsesClaude
         ? (Array.isArray(configuredClaude?.models) ? configuredClaude.models : [])
+        : runtimeBridgeProvider ? namedProviderOfferedModels(runtimeBridgeProvider, bridgeSettingsNow)
         : [configuredDeepSeek?.model, ...(Array.isArray(configuredDeepSeek?.models) ? configuredDeepSeek.models : [])];
       return res.status(409).json({
         error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
@@ -1158,7 +1255,15 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
                     reasoningEffort: null,
                     error: deepseekModel ? null : 'DeepSeek model is not configured',
                   }
-                : githubModelResolution)))));
+                : (runtimeBridgeProvider
+                  ? {
+                      ok: !!bridgeModel,
+                      model: bridgeModel,
+                      modelVariantId: bridgeModel,
+                      reasoningEffort: null,
+                      error: bridgeModel ? null : `${runtimeBridgeProvider.label} model is not configured`,
+                    }
+                  : githubModelResolution))))));
     // A model Copilot does not list is named with its close matches, as the
     // bootstrap names it: "claude-opus-5-5" (the Claude form) gets "did you
     // mean 'claude-opus-5.5'?". Refused before anything is stored.
@@ -1274,6 +1379,28 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       const kept = deepseekReasoningEffortFor(conversationReasoningEffort);
       return { ok: true, effort: kept || DEFAULT_DEEPSEEK_REASONING_EFFORT, supported };
     };
+    // A bridge provider (openai-api): the model table's levels; a level it
+    // lacks, or none stated, is the conversation's own, else the model's default.
+    // gemini-plan: the efforts agy listed for the model, else all four
+    // (the worker picks the nearest agy offers); high when none is stated.
+    const resolveBridgeReasoningEffort = () => {
+      const geminiPlan = isGeminiPlanProviderType(runtimeBridgeProvider.id);
+      const codex = isOpenAICodexProviderType(runtimeBridgeProvider.id);
+      const codexPlan = isCodexPlanProviderType(runtimeBridgeProvider.id) ? openAICodexProvider?.plan || null : null;
+      const supported = (geminiPlan
+        ? geminiPlanEffortsForModel(requestedModel, bridgeSettingsNow) || [...GEMINI_PLAN_EFFORTS]
+        : codexPlan ? codexPlan.effortsForModel(requestedModel)
+        : codex ? openAICodexEffortsForModel(requestedModel)
+        : modelBridgeModelEfforts(runtimeBridgeProvider.id, requestedModel)) || [];
+      const requestedEffort = String(explicitReasoningEffort || '').trim().toLowerCase();
+      if (supported.includes(requestedEffort)) return { ok: true, effort: requestedEffort, supported };
+      const kept = conversationEffortFor(supported);
+      const fallback = geminiPlan ? (supported.includes(GEMINI_PLAN_DEFAULT_EFFORT) ? GEMINI_PLAN_DEFAULT_EFFORT : supported[0] || '')
+        : codexPlan ? codexPlan.defaultEffort(requestedModel)
+        : codex ? openAICodexDefaultEffort(requestedModel)
+        : modelBridgeDefaultEffort(runtimeBridgeProvider.id, requestedModel);
+      return { ok: true, effort: kept || fallback, supported };
+    };
     let reasoningResolution = useOpenAIProvider
       ? resolveOpenAIReasoningEffort(
           explicitReasoningEffort || conversationEffortFor(openAIReasoningEffortsForModel(openAIModel)) || '',
@@ -1290,10 +1417,12 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
               ? { ok: true, effort: 'none', supported: ['none'] }
               : (runtimeUsesDeepSeek
                 ? resolveDeepSeekReasoningEffort()
-                : resolveRequestedReasoningEffort(
-                    requestedModel,
-                    explicitReasoningEffort || modelResolution.reasoningEffort || null,
-                  ))))));
+                : (runtimeBridgeProvider
+                  ? resolveBridgeReasoningEffort()
+                  : resolveRequestedReasoningEffort(
+                      requestedModel,
+                      explicitReasoningEffort || modelResolution.reasoningEffort || null,
+                    )))))));
     // No effort sent (or the model's variant carried one it lacks): the
     // conversation's own effort, clamped to the model's levels, else its
     // lowest level that is not 'none'. Some models list 'none' and the API
@@ -1405,7 +1534,15 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       && !admitSessionWrite(req, res, { stmts, requestedId: conversationId, kind: 'settings' })) return;
 
     if (!shouldCreateConversation) {
-      const sessionState = getConversationSessionState(conversationId);
+      let sessionState = getConversationSessionState(conversationId);
+      // A chat compacted before compaction bound its successor (older relays
+      // left both session ids empty) is bound now as compaction binds one:
+      // to its own id, on the runtime row it has, so it starts a new session.
+      if (sessionState.ok && sessionState.conversation?.compacted_from && sessionState.runtimeSession?.id
+        && !sessionState.conversationSdkSessionId && !sessionState.runtimeSessionSdkSessionId) {
+        ensureRuntimeSessionBinding(sessionState.conversation.id, sessionState.runtimeSession.model || null, new Date().toISOString(), sessionState.conversation.id);
+        sessionState = getConversationSessionState(conversationId);
+      }
       if (!sessionState.ok) {
         return rejectSessionBinding(res, sessionState.status, sessionState.error);
       }
@@ -1714,6 +1851,15 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         && typeof stmts.updateRuntimeSessionProvider?.run === 'function'
       ) {
         stmts.updateRuntimeSessionProvider.run('deepseek', deepseekModel, deepseekModel, now, runtimeSession.id);
+      }
+      if (
+        runtimeBridgeProvider
+        && bridgeModel
+        && runtimeSession?.id
+        && bridgeModel !== String(existingRuntimeSession?.provider_model || '').trim()
+        && typeof stmts.updateRuntimeSessionProvider?.run === 'function'
+      ) {
+        stmts.updateRuntimeSessionProvider.run(runtimeBridgeProvider.id, bridgeModel, bridgeModel, now, runtimeSession.id);
       }
       // A cloud conversation follows the composer like a Claude one: the
       // worker switches the sandbox's model before the message.

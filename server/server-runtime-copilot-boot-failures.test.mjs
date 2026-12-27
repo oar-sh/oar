@@ -49,6 +49,7 @@ function startWith({ fault = null, database = null } = {}) {
 // A relay in use: the database has a conversation, and no switch yet.
 function inUseDatabase(target) {
   const db = new Database(target);
+  db.pragma('synchronous = OFF');
   try {
     applySchema(db);
     db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv-boot-fixture', 'Widget plan', ?, ?)`).run(AT, AT);

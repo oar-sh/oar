@@ -250,6 +250,44 @@ test('a gate waiting for off passes at once while its control is off', async () 
   }
 });
 
+test('parallel: a run that waits only on its wait_control takes no slot; the flip lets it on over the limit; a step beside the gate keeps the slot', async () => {
+  const ONE = GATED.replace('pipeline: gated', 'pipeline: one').replace('parallel: 2', 'parallel: 1');
+  const ONLY = ONE.replace('pipeline: one', 'pipeline: only').replace('  side:\n    type: agent\n    inputs: { present: controls.reviewer }\n', '');
+  const h = setup([ONE, ONLY]);
+  try {
+    const runState = (runId) => h.engine().readRun(runId).run.state;
+    const a = await h.start('only');
+    assert.deepEqual(h.states(a), ['hold:waiting']);
+    // A waits only on its switch: B starts at once, and so does C.
+    const b = await h.start('only');
+    const c = await h.start('only');
+    assert.deepEqual([runState(a), runState(b), runState(c)], ['running', 'running', 'running']);
+    assert.deepEqual(h.states(c), ['hold:waiting']);
+    // The flip lets all three on at once, over parallel 1; a new run queues.
+    await h.flip('window', 'on', OWNER, 'only');
+    for (const runId of [a, b, c]) assert.deepEqual(h.states(runId), ['hold:succeeded', 'after:running']);
+    const d = await h.start('only');
+    assert.equal(runState(d), 'queued');
+    for (const runId of [a, b]) h.ctxOf(runId, 'after').complete({});
+    await h.idle();
+    assert.equal(runState(d), 'queued');
+    h.ctxOf(c, 'after').complete({});
+    await h.idle();
+    assert.equal(runState(d), 'running');
+
+    // A step that works beside the waiting gate keeps the slot until it ends.
+    const s1 = await h.start('one');
+    assert.deepEqual(h.states(s1), ['hold:waiting', 'side:running']);
+    const s2 = await h.start('one');
+    assert.equal(runState(s2), 'queued');
+    h.ctxOf(s1, 'side').complete({});
+    await h.idle();
+    assert.equal(runState(s2), 'running');
+  } finally {
+    h.done();
+  }
+});
+
 test('a save that removes or renames the control of a waiting gate fails that gate visibly; it does not wait forever', async () => {
   for (const edit of [
     (text) => text.replace('  window:\n    type: switch\n    title: Maintenance window\n    default: off\n', '').replace('control: window', 'control: reviewer'),

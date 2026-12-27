@@ -7,6 +7,7 @@ import Database from 'better-sqlite3';
 
 import {
   MIGRATION_MARKER,
+  copyNew,
   mergeStrayMigratedUploads,
   migrateStateToOarRoot,
   resolveOarRoot,
@@ -30,6 +31,7 @@ function seedRepoServerDir({ withLockPid = null } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   const db = new Database(path.join(dataDir, 'copilot.db'));
   db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = OFF');
   db.exec('CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT)');
   db.exec('CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT, text TEXT)');
   const insertConv = db.prepare('INSERT INTO conversations VALUES (?, ?)');
@@ -58,6 +60,7 @@ function seedRepoServerDir({ withLockPid = null } = {}) {
 function seedTargetDb(dataDir, { conversations = 0 } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   const db = new Database(path.join(dataDir, 'copilot.db'));
+  db.pragma('synchronous = OFF');
   db.exec('CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT)');
   db.exec('CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT, text TEXT)');
   for (let i = 0; i < conversations; i += 1) db.prepare('INSERT INTO conversations VALUES (?, ?)').run(`t${i}`, 'kept');
@@ -71,6 +74,7 @@ function seedTargetWalDb(dataDir, { conversations = 0 } = {}) {
   const scratch = tempDir('oar-mig-wal-');
   const db = new Database(path.join(scratch, 'copilot.db'));
   db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = OFF');
   db.pragma('wal_autocheckpoint = 0');
   db.exec('CREATE TABLE conversations (id TEXT PRIMARY KEY, title TEXT)');
   db.exec('CREATE TABLE messages (id TEXT PRIMARY KEY, conversation_id TEXT, text TEXT)');
@@ -133,6 +137,75 @@ test('migrates db (with WAL), config, uploads, cursor-agents; verifies and write
   } finally {
     db.close();
   }
+});
+
+test('agy\'s private home is never copied: not by the migration, not inside a copied folder', async () => {
+  const { serverDir, dataDir, db } = seedRepoServerDir();
+  const home = path.join(dataDir, 'gemini-plan', 'home');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'agy-state.json'), '{}');
+  const target = path.join(tempDir('oar-mig-target-'), 'oar-root');
+  try {
+    const result = await migrateStateToOarRoot({ targetRoot: target, repoServerDir: serverDir, logger: {} });
+    assert.equal(result.status, 'migrated');
+    assert.ok(!fs.existsSync(path.join(target, 'data', 'gemini-plan', 'home')));
+  } finally {
+    db.close();
+  }
+  // A whole data folder copied: everything but the private home lands.
+  const copyTarget = path.join(tempDir('oar-mig-copy-'), 'data');
+  fs.mkdirSync(path.join(dataDir, 'gemini-plan', 'probe'), { recursive: true });
+  const created = [];
+  copyNew(dataDir, copyTarget, created, []);
+  assert.ok(fs.existsSync(path.join(copyTarget, 'copilot.db')));
+  assert.ok(fs.existsSync(path.join(copyTarget, 'gemini-plan', 'probe')));
+  assert.ok(!fs.existsSync(path.join(copyTarget, 'gemini-plan', 'home')));
+  assert.ok(!created.some((file) => file.startsWith(path.join(copyTarget, 'gemini-plan', 'home'))));
+});
+
+test('Codex\'s per-chat homes are never copied: not by the migration, not inside a copied folder', async () => {
+  const { serverDir, dataDir, db } = seedRepoServerDir();
+  const home = path.join(dataDir, 'openai-codex', 'home', 'conv-1');
+  fs.mkdirSync(path.join(home, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'config.toml'), 'model_provider = "oar"\n');
+  fs.writeFileSync(path.join(home, 'sessions', 'rollout.jsonl'), '{}\n');
+  const target = path.join(tempDir('oar-mig-target-'), 'oar-root');
+  try {
+    const result = await migrateStateToOarRoot({ targetRoot: target, repoServerDir: serverDir, logger: {} });
+    assert.equal(result.status, 'migrated');
+    assert.ok(!fs.existsSync(path.join(target, 'data', 'openai-codex', 'home')));
+  } finally {
+    db.close();
+  }
+  const copyTarget = path.join(tempDir('oar-mig-copy-'), 'data');
+  const created = [];
+  copyNew(dataDir, copyTarget, created, []);
+  assert.ok(fs.existsSync(path.join(copyTarget, 'copilot.db')));
+  assert.ok(fs.existsSync(path.join(copyTarget, 'openai-codex')), 'the folder above the homes is copied');
+  assert.ok(!fs.existsSync(path.join(copyTarget, 'openai-codex', 'home')));
+  assert.ok(!created.some((file) => file.startsWith(path.join(copyTarget, 'openai-codex', 'home'))));
+});
+
+test('the Codex plan home (the ChatGPT sign-in) is never copied: not by the migration, not inside a copied folder', async () => {
+  const { serverDir, dataDir, db } = seedRepoServerDir();
+  const plan = path.join(dataDir, 'openai-codex', 'plan');
+  fs.mkdirSync(path.join(plan, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(plan, 'auth.json'), '{"tokens":{"refresh_token":"rt_made-up-for-the-test"}}', { mode: 0o600 });
+  fs.writeFileSync(path.join(plan, 'sessions', 'rollout.jsonl'), '{}\n');
+  const target = path.join(tempDir('oar-mig-target-'), 'oar-root');
+  try {
+    const result = await migrateStateToOarRoot({ targetRoot: target, repoServerDir: serverDir, logger: {} });
+    assert.equal(result.status, 'migrated');
+    assert.ok(!fs.existsSync(path.join(target, 'data', 'openai-codex', 'plan')));
+  } finally {
+    db.close();
+  }
+  const copyTarget = path.join(tempDir('oar-mig-copy-'), 'data');
+  const created = [];
+  copyNew(dataDir, copyTarget, created, []);
+  assert.ok(fs.existsSync(path.join(copyTarget, 'copilot.db')));
+  assert.ok(!fs.existsSync(path.join(copyTarget, 'openai-codex', 'plan')));
+  assert.ok(!created.some((file) => file.includes(`${path.sep}plan${path.sep}`) || file.endsWith('auth.json')));
 });
 
 test('refuses to run while the source relay lock names a live pid', async () => {

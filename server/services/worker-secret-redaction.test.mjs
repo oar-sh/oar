@@ -283,8 +283,9 @@ test('a provider key only in the relay\'s environment is taken out of what a wor
   // Obviously fake keys, one per variable.
   const env = Object.fromEntries(Object.values(PROVIDER_KEY_ENV_VARS).flat().map((name, index) => [name, `test-env-key-FAKE-${name}-${index}`]));
   env.PATH = '/usr/bin';
-  assert.deepEqual(Object.keys(PROVIDER_KEY_ENV_VARS), ['github', 'openai', 'claude', 'claude-api', 'cursor', 'grok', 'deepseek']);
+  assert.deepEqual(Object.keys(PROVIDER_KEY_ENV_VARS), ['github', 'openai', 'claude', 'claude-api', 'cursor', 'grok', 'deepseek', 'openai-api', 'gemini']);
   assert.deepEqual(readEnvProviderKeys(env, 'grok'), [env.XAI_API_KEY]);
+  assert.deepEqual(readEnvProviderKeys(env, 'gemini'), [env.GOOGLE_API_KEY, env.GEMINI_API_KEY, env.GOOGLE_GENAI_API_KEY, env.GOOGLE_GENAI_ACCESS_TOKEN]);
   assert.deepEqual(readEnvProviderKeys(env, 'nobody'), []);
   assert.equal(readEnvProviderKeys(env).length, Object.values(PROVIDER_KEY_ENV_VARS).flat().length);
   assert.deepEqual(readEnvProviderKeys({ XAI_API_KEY: '  ', DEEPSEEK_API_KEY: undefined }), []);
@@ -312,7 +313,7 @@ test('a provider key only in the relay\'s environment is taken out of what a wor
 });
 
 test('the saved keys come from the registered settings; a provider registers by one entry', () => {
-  assert.deepEqual(SAVED_PROVIDER_KEY_SETTINGS.map((entry) => entry.provider), ['deepseek', 'claude-api', 'grok']);
+  assert.deepEqual(SAVED_PROVIDER_KEY_SETTINGS.map((entry) => entry.provider), ['deepseek', 'claude-api', 'grok', 'openai-api', 'gemini']);
   assert.deepEqual(readSavedProviderKeys({ readSetting }), [SAVED_KEY]);
   assert.deepEqual(readSavedProviderKeys({ readSetting: () => '' }), []);
   assert.deepEqual(readSavedProviderKeys({ readSetting: () => 'short' }), []);
@@ -756,4 +757,19 @@ test('task output: a step token (oart1_) loses its value, in an environment dump
   // Next to an agent token, both go.
   const agent = ['oar', 'a1_', 's.', 'Y29udi0x', '.', 'k'.repeat(43)].join('');
   assert.equal(cleanTaskOutput(`a ${agent} s ${step}`), 'a oara1_[redacted] s oart1_[redacted]');
+});
+
+test('a Gemini key only in the relay\'s environment is taken out of what a worker posts', () => {
+  const env = {
+    GEMINI_API_KEY: 'test-gemini-key-FAKE-0001',
+    GOOGLE_API_KEY: 'test-google-key-FAKE-0002',
+    GOOGLE_GENAI_API_KEY: 'test-genai-key-FAKE-0003',
+    GOOGLE_GENAI_ACCESS_TOKEN: 'test-genai-token-FAKE-0004',
+  };
+  const middleware = createWorkerPostRedaction({ readSetting: () => '', readOtherKeys: () => readEnvProviderKeys(env) });
+  const text = `agy said ${env.GEMINI_API_KEY} / ${env.GOOGLE_API_KEY} / ${env.GOOGLE_GENAI_API_KEY} / ${env.GOOGLE_GENAI_ACCESS_TOKEN}`;
+  assert.deepEqual(
+    runMiddleware(middleware, { method: 'POST', path: '/api/activity', headers: WORKER_HEADERS, body: { text } }),
+    { text: 'agy said [redacted] / [redacted] / [redacted] / [redacted]' },
+  );
 });

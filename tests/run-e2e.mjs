@@ -8,6 +8,7 @@ import {
   repoRoot,
   startRelayServer,
   stopProcess,
+  playwrightChildEnv,
 } from "./relay-server-harness.mjs";
 import { snapshotWorktreeData, worktreeDataChanges } from "../scripts/worktree-data-guard.mjs";
 
@@ -87,8 +88,8 @@ async function main() {
     [playwrightCli, "test", "--config", "tests/playwright.config.mjs", ...withRelayLogReporter(process.argv.slice(2))],
     {
       cwd: repoRoot,
-      env: {
-        ...process.env,
+      // The specs and what they start see no relay session either.
+      env: playwrightChildEnv({
         PLAYWRIGHT_BASE_URL: relay.baseUrl,
         RELAY_TEST_TOKEN: token,
         RELAY_TEST_DATA_DIR: relay.dataDir,
@@ -101,7 +102,7 @@ async function main() {
         RELAY_TEST_GROK_LOGIN_AUTHORIZED_FILE: relay.grokLoginAuthorizedFile,
         RELAY_TEST_GROK_LOGIN_DENIED_FILE: relay.grokLoginDeniedFile,
         RELAY_TEST_LOG_FILE: logFile,
-      },
+      }),
       stdio: "inherit",
       windowsHide: false,
     },

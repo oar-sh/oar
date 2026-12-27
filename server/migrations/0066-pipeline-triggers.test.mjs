@@ -107,6 +107,7 @@ test('migrate(path) runs on a database file', () => {
   try {
     const file = path.join(dir, 'oar.db');
     const db = new Database(file);
+    db.pragma('synchronous = OFF');
     applySchema(db);
     db.close();
     assert.equal(migrate(file).applied, false);

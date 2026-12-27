@@ -138,7 +138,9 @@ export async function runClaudeSessionWorker({
     backend,
     ...(toolsPolicy
       ? { startClaudeSessionImpl: (options) => startClaudeSession({ ...options, toolsPolicy, stepApi }) }
-      : { getSessionTools: () => sessionTools }),
+      // A backend may narrow the selection (a bridge provider's levers turn
+      // relay_tool or preview off), never widen it.
+      : { getSessionTools: () => (typeof backend?.sessionTools === 'function' ? backend.sessionTools(sessionTools) : sessionTools) }),
     idleShutdownMs: Number(process.env.CLAUDE_RELAY_IDLE_SHUTDOWN_MS) > 0
       ? Number(process.env.CLAUDE_RELAY_IDLE_SHUTDOWN_MS)
       : undefined,
@@ -150,7 +152,8 @@ export async function runClaudeSessionWorker({
       return raw !== '' && Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
     })(),
     getBackgroundTaskTimeoutMs: () => backgroundTaskTimeoutMs,
-    getAutoCompactWindow: () => autoCompactWindow,
+    // A backend may cap the window (a bridge provider's cost lever).
+    getAutoCompactWindow: () => (typeof backend?.autoCompactWindow === 'function' ? backend.autoCompactWindow(autoCompactWindow) : autoCompactWindow),
     getThinking: () => thinking,
     getAttribution: () => attribution,
     getBackgroundCommandLimitMs: () => backgroundCommandLimitMs,

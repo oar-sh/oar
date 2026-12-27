@@ -50,6 +50,7 @@ function writeDatabase(file, { marker = 'x', conversation = null, message = null
   const db = new Database(file);
   try {
     db.pragma('journal_mode = WAL');
+    db.pragma('synchronous = OFF');
     if (filler) {
       db.exec('CREATE TABLE filler (id INTEGER PRIMARY KEY, body TEXT)');
       const insert = db.prepare('INSERT INTO filler (body) VALUES (?)');

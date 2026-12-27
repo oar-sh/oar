@@ -133,7 +133,8 @@ test('auto_compact_window: off with a note under a provider that does not apply 
   };
   const off = { off: true, note: 'not supported by this provider' };
   const on = { off: false, note: '' };
-  for (const provider of ['github', 'cursor']) assert.deepEqual(windowOf(provider), { top: off, segment: off }, provider);
+  // A Codex chat compacts at its own cap (codex-config.mjs).
+  for (const provider of ['github', 'cursor', 'openai-codex']) assert.deepEqual(windowOf(provider), { top: off, segment: off }, provider);
   for (const provider of [undefined, 'claude', 'claude-api', 'deepseek']) assert.deepEqual(windowOf(provider), { top: on, segment: on }, String(provider));
   // The segment's own provider wins over the pipeline's.
   assert.deepEqual(windowOf('github', 'claude'), { top: off, segment: on });
@@ -455,8 +456,8 @@ test('executor with the picker: linked lists, (not set) first, picks committed a
   model.executor = { provider: 'claude', model: 'opus-x', effort: 'high' };
   const { panel, calls } = render({ model, picker: PICKER });
   const select = (key) => field(panel, ['executor', key]).querySelector('select');
-  // Copilot, OpenAI and Claude are on; no image provider and no Claude Cloud for a step.
-  assert.deepEqual(optionTexts(select('provider')), ['(not set)', 'Copilot', 'OpenAI (BYOK)', 'Claude SDK']);
+  // Copilot, OpenAI and Claude are on, A to Z by name; no image provider and no Claude Cloud for a step.
+  assert.deepEqual(optionTexts(select('provider')), ['(not set)', 'Claude SDK', 'Copilot', 'OpenAI (BYOK)']);
   assert.equal(select('provider').value, 'claude');
   assert.deepEqual([...select('model').options].map((option) => option.value), ['', 'opus-x', 'sonnet-x']);
   assert.equal(select('model').value, 'opus-x');

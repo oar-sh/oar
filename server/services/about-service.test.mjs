@@ -308,6 +308,23 @@ test('OpenAI is online by its own workers, like every other provider', async () 
   assert.deepEqual(rows.map((row) => [row.id, row.state, row.runningWorkers]), [['github', 'idle', 0], ['openai', 'idle', 0]]);
 });
 
+test('the Gemini API is listed when on, as "Gemini API" with the Gen AI SDK from the store', async () => {
+  const { service } = aboutService({
+    getProviderSettings: () => ({ gemini: { enabled: true }, 'gemini-plan': { enabled: true } }),
+    listWorkers: () => [],
+    getAgentSdkStatus: () => ({
+      root: '/srv/fixture/sdks',
+      host: { platform: 'linux', arch: 'x64', libc: 'glibc' },
+      sdks: { gemini: { id: 'gemini', state: 'ready', pinned: '3.12.0', installed: '3.12.0' } },
+    }),
+  });
+  const rows = (await service.describe()).providers;
+  assert.deepEqual(rows.map((row) => [row.id, row.label, row.sdkPackage, row.sdkVersion]), [
+    ['gemini', 'Gemini API', '@google/genai', '3.12.0'],
+    ['gemini-plan', 'Gemini (Google AI plan)', null, null],
+  ]);
+});
+
 test('the installed SDK versions come from the agent SDK store, read for each answer', async () => {
   let claudeInstalled = '0.4.1';
   let reads = 0;
@@ -392,6 +409,7 @@ test('the database size counts the database file and its WAL', async () => {
   try {
     const dbPath = path.join(dir, 'relay.db');
     const db = new Database(dbPath);
+    db.pragma('synchronous = OFF');
     db.pragma('journal_mode = WAL');
     applySchema(db);
     db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv-fixture-size', 'size', '2026-03-02T10:00:00.000Z', '2026-03-02T10:00:00.000Z')`).run();
@@ -415,6 +433,7 @@ test('About names the database file it runs on by its full path, oar.db or copil
     for (const name of ['oar.db', 'copilot.db']) {
       const dbPath = path.join(dir, name);
       const db = new Database(dbPath);
+      db.pragma('synchronous = OFF');
       applySchema(db);
       const { relay } = await aboutService({ db, dbPath }).service.describe();
       assert.equal(relay.dbPath, dbPath, name);

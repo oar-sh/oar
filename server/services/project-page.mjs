@@ -74,8 +74,17 @@ function releaseValues(value, who) {
   return out;
 }
 
+// The owner's dismissal of a warning (project-warning-dismiss.mjs): its mode
+// and the owner's note (at most 500 characters).
+function dismissValues(value, who) {
+  const out = reopenValues(value, who);
+  if (out && typeof value.mode === 'string') out.mode = value.mode.slice(0, VALUE_MAX);
+  return out;
+}
+
 function afterValues(entry, who) {
   if (entry.action === 'project.move_end') return moveEndValues(entry.after);
+  if (entry.action === 'slice.warning_dismiss') return dismissValues(entry.after, who);
   if (entry.action === 'slice.state' && entry.before?.state === 'verified') return reopenValues(entry.after, who);
   if (entry.action === 'slice.state' && entry.before?.state === 'in_progress' && entry.after?.state === 'ready') return releaseValues(entry.after, who);
   return historyValues(entry.after);

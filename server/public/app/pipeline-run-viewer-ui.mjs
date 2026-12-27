@@ -10,17 +10,22 @@
 // list, the run's head with its steps, and a step's detail, without the canvas.
 //
 // A held run's gate or failure is answered in its head as on its card
-// (POST …/runs/:runId/holds/:holdId/answer); the card closes too.
+// (POST …/runs/:runId/holds/:holdId/answer); the card closes too. Its
+// head's buttons pause, resume, retry, stop or cancel it (POST
+// …/runs/:runId/control); stop and cancel ask first.
 
-import { renderCanvas } from './pipeline-canvas.mjs';
+import { renderCanvas, segmentCardFacts } from './pipeline-canvas.mjs';
 import { withAutoLayout } from './pipeline-model-edit.mjs';
 import {
+  activePathFor,
   activeWiresFor,
   answerableHolds,
   isRunEdgeOf,
   pickStep,
   renderRunBody,
   renderRunList,
+  runControlConfirm,
+  stepCardFor,
   stepStatesFor,
 } from './pipeline-run-viewer.mjs';
 
@@ -37,6 +42,7 @@ const toText = (value) => (typeof value === 'string' ? value.trim() : '');
  * @param {Function} [options.openSession] (conversationId) => opens the step's session
  * @param {Function} [options.openPipelineRun] (pipelineId, runId) => opens a run of
  *   another pipeline (a parent or child run)
+ * @param {Function} [options.confirm]    (question) => true to go on (stop, cancel)
  */
 export function createRunViewer({
   request,
@@ -44,6 +50,7 @@ export function createRunViewer({
   repaint: paintEditor,
   openSession = (id) => globalThis.window?.openConversation?.(id),
   openPipelineRun = () => {},
+  confirm = (question) => !!globalThis.confirm?.(question),
   timers = globalThis,
 } = {}) {
   let pipelineId = '';
@@ -184,7 +191,7 @@ export function createRunViewer({
   function openRun(runId, pipeline) {
     const id = toText(runId);
     if (!id) return;
-    open = { runId: id, run: null, tree: null, steps: [], loading: true, failed: '', revModel: null, model: null, modelRev: 0, stepId: '', segment: '', logs: new Map(), answering: '', notes: {} };
+    open = { runId: id, run: null, tree: null, steps: [], loading: true, failed: '', revModel: null, model: null, modelRev: 0, stepId: '', segment: '', logs: new Map(), answering: '', notes: {}, controlling: '', controlNote: '' };
     repaint();
     void loadRun(pipeline);
   }
@@ -239,6 +246,29 @@ export function createRunViewer({
     repaint();
   }
 
+  /**
+   * Control `action` of the open run (and `step`, for a retry), after the
+   * person's yes for stop and cancel. A refusal shows under the buttons; the
+   * run loads again either way.
+   */
+  async function controlRun(action, step = '', pipeline) {
+    if (!open?.run || open.controlling || open.answering) return;
+    const question = runControlConfirm(action, open.run);
+    if (question && !confirm(question)) return;
+    const { runId } = open;
+    open.controlling = action;
+    open.controlNote = '';
+    repaint();
+    const result = await request('POST', runsUrl(`/${encodeURIComponent(runId)}/control`), step ? { action, step } : { action });
+    if (open?.runId !== runId) return;
+    open.controlling = '';
+    if (!result.ok) {
+      open.controlNote = result.code === 'PIPELINE_RUN_STATE' ? `The run cannot do that now: ${result.error}` : `Refused: ${result.error}`;
+    }
+    await loadRun(pipeline);
+    repaint();
+  }
+
   /** A click in the editor's body: true when it was the run viewer's. */
   function handleClick(target, pipeline) {
     const hit = (selector) => target.closest(selector);
@@ -252,6 +282,8 @@ export function createRunViewer({
           typed: node.dataset.runHoldTyped ? String(field?.value || '') : null,
         }, pipeline);
       }
+    } else if ((node = hit('[data-run-control]'))) {
+      if (!node.disabled) void controlRun(toText(node.dataset.runControl), toText(node.dataset.runControlStep), pipeline);
     } else if ((node = hit('[data-run-open-session]'))) {
       openSession(node.dataset.runOpenSession);
     } else if ((node = hit('[data-run-open-run]'))) {
@@ -318,13 +350,19 @@ export function createRunViewer({
     return open.model;
   }
 
+  /** The hover card's facts for a segment of the open run's canvas, its newest step with them. */
+  function cardFacts(node, schema) {
+    if (!open?.model) return null;
+    return segmentCardFacts({ model: open.model, schema, node, step: stepCardFor(open.model, open.steps, node) });
+  }
+
   /** The model the canvas shows now (the open run's revision), for Fit. */
   function canvasModel() {
     return open?.model || null;
   }
 
   /** The Runs tab's content. */
-  function body(doc, { pipeline, schema, view, narrow = false }) {
+  function body(doc, { pipeline, schema, view, narrow = false, windowTool = '' }) {
     if (!open) return renderRunList(doc, list);
     laidModel(schema);
     // A typed answer survives a repaint: read from the page before it is replaced.
@@ -347,6 +385,8 @@ export function createRunViewer({
       readOnlyNote: open.model ? '' : 'The run\'s revision could not be drawn.',
       stepStates: stepStatesFor(open.model, open.steps),
       activeWires: activeWiresFor(open.model, open.steps),
+      activePath: activePathFor(open.model, open.steps),
+      windowTool,
     }) : null;
     return renderRunBody(doc, {
       run: open.run,
@@ -361,6 +401,7 @@ export function createRunViewer({
       failed: open.failed,
       canvas,
       answering: { busy: open.answering, notes: open.notes, drafts },
+      controls: { busy: open.controlling, note: open.controlNote },
     });
   }
 
@@ -374,6 +415,7 @@ export function createRunViewer({
     handleKey,
     noteChange,
     canvasModel,
+    cardFacts,
     body,
     restoreFocus,
     openRunId: () => open?.runId || '',

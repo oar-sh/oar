@@ -1,0 +1,10 @@
+{
+  "name": "oar-agent-sdk-gemini",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Google Gen AI SDK as OAR installs it on demand for its Gemini provider's model bridge: an exact pin, installed from the lockfile beside this file.",
+  "license": "MIT",
+  "dependencies": {
+    "@google/genai": "3.12.0"
+  }
+}

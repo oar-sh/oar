@@ -276,7 +276,7 @@ export function createAudioHandler({
     const settings = openAISettings() || {};
     const baseUrl = text(settings.baseUrl);
     if (settings.configured !== true || !text(settings.apiKey) || !baseUrl) {
-      ctx.fail({ code: AUDIO_STEP_ERRORS.provider, message: 'OpenAI is not set up on this relay (Settings → Providers → OpenAI): the audio segment uses its API key' });
+      ctx.fail({ code: AUDIO_STEP_ERRORS.provider, message: 'OpenAI is not set up on this relay (Settings → Providers → OpenAI API): the audio segment uses its API key' });
       return false;
     }
     if (typeof Socket !== 'function') {
@@ -347,7 +347,7 @@ export function createAudioHandler({
       socket = new Socket(url, { headers: { Authorization: `Bearer ${apiKey}` } });
     } catch {
       // Fixed text: the constructor's own message can quote the header, key and all.
-      failFlight(ctx, flight, { code: AUDIO_STEP_ERRORS.request, message: 'the Realtime connection could not be opened (check the OpenAI base URL and API key in Settings → Providers → OpenAI)' });
+      failFlight(ctx, flight, { code: AUDIO_STEP_ERRORS.request, message: 'the Realtime connection could not be opened (check the OpenAI base URL and API key in Settings → Providers → OpenAI API)' });
       return;
     }
     flight.socket = socket;

@@ -941,6 +941,54 @@ test('oar update whose build fails on a new better-sqlite3 installs the running 
   assert.match(install.output(), new RegExp(`Not updated: 9\\.9\\.10 cannot run here without that build, so ${running.replace(/\./g, '\\.')} is installed again, whole`));
 });
 
+// The npm of `oar update`, for the platform given (not the host's), from a
+// fake Node folder: only npm.cmd there, or the npm-cli.js beside node.exe.
+async function npmOfUpdate(t, { platform, nodeBin, present }) {
+  const install = makeInstall(t, { config: EXISTING });
+  const spawned = [];
+  const options = install.options({
+    platform,
+    nodeBin,
+    existsImpl: (file) => file === present,
+    spawnImpl: (command, args, spawnOptions) => {
+      spawned.push({ command, args, spawnOptions });
+      const child = { on(event, listener) { if (event === 'close') setImmediate(() => listener(0)); return child; } };
+      return child;
+    },
+  });
+  assert.deepEqual(await main({ ...options, argv: ['update', '--to', '9.9.10'] }), { code: 0, reason: 'updated' });
+  return spawned.find((call) => [call.command, ...call.args].join(' ').includes('@oar-sh/oar@9.9.10'));
+}
+
+test('oar update on win32 without npm-cli.js: npm.cmd by full path, one quoted command line through cmd.exe', { skip: needsSourceBuild() && 'builds the SQLite binding here' }, async (t) => {
+  const dir = 'C:\\Program Files\\nodejs';
+  const call = await npmOfUpdate(t, { platform: 'win32', nodeBin: `${dir}\\node.exe`, present: `${dir}\\npm.cmd` });
+  assert.ok(call.command.startsWith(`"${dir}\\npm.cmd" "install" "-g" "--ignore-scripts" `), call.command);
+  assert.ok(call.command.endsWith(' "@oar-sh/oar@9.9.10"'), call.command);
+  assert.match(call.command, /^("[^"]*" )*"[^"]*"$/, 'every token quoted');
+  assert.deepEqual(call.args, []);
+  assert.equal(call.spawnOptions.shell, true);
+  assert.equal(call.spawnOptions.windowsHide, true);
+});
+
+test('oar update on win32 with npm-cli.js beside node.exe: that Node runs it, no shell', { skip: needsSourceBuild() && 'builds the SQLite binding here' }, async (t) => {
+  const dir = 'C:\\Program Files\\nodejs';
+  const cli = `${dir}\\node_modules\\npm\\bin\\npm-cli.js`;
+  const call = await npmOfUpdate(t, { platform: 'win32', nodeBin: `${dir}\\node.exe`, present: cli });
+  assert.equal(call.command, `${dir}\\node.exe`);
+  assert.equal(call.args[0], cli);
+  assert.match(call.args.slice(1).join(' '), /^install -g --ignore-scripts (.* )?@oar-sh\/oar@9\.9\.10$/);
+  assert.equal('shell' in call.spawnOptions, false);
+  assert.equal(call.spawnOptions.windowsHide, true);
+});
+
+test('oar update on linux: the npm beside node, no Windows spawn options', { skip: needsSourceBuild() && 'builds the SQLite binding here' }, async (t) => {
+  const call = await npmOfUpdate(t, { platform: 'linux', nodeBin: '/opt/node/bin/node', present: '/opt/node/bin/npm' });
+  assert.equal(call.command, '/opt/node/bin/npm');
+  assert.match(call.args.join(' '), /^install -g --ignore-scripts (.* )?@oar-sh\/oar@9\.9\.10$/);
+  assert.deepEqual(Object.keys(call.spawnOptions).sort(), ['env', 'stdio']);
+});
+
 // ─── WSL ─────────────────────────────────────────────────────────────────────
 
 // Interop of a WSL distro whose Windows has `holders` (port → program) listening.
@@ -1572,13 +1620,13 @@ test('the service is not there on macOS yet, nor for a git checkout outside Linu
     assert.deepEqual(await runService(checkout.options({ argv: ['install'], platform })), { code: 1, reason: 'git-checkout' });
     assert.deepEqual(await runStart(checkout.options({ platform })), { code: 1, reason: 'git-checkout' });
   }
-  // On Linux without systemd: no service, and npm start for the relay.
+  // On Linux without systemd: no service, and pnpm start for the relay.
   checkout.lines.length = 0;
   assert.deepEqual(await runService(checkout.options({ argv: ['install'] })), { code: 1, reason: 'no-systemd' });
-  assert.match(checkout.output(), /Start the relay with: npm start/);
+  assert.match(checkout.output(), /Start the relay with: pnpm start/);
   // Without its unit a checkout is not started in the background.
   assert.deepEqual(await runStart(checkout.options({ spawnSyncImpl: fakeSystemd(checkout).impl })), { code: 1, reason: 'git-checkout' });
-  assert.match(checkout.output(), /npm start, or run it as a service: node bin\/oar\.js service install/);
+  assert.match(checkout.output(), /pnpm start, or run it as a service: node bin\/oar\.js service install/);
   assert.deepEqual(checkout.spawned, []);
 });
 

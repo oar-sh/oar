@@ -12,6 +12,7 @@ import {
   findingsByLine,
   isNewRevision,
   lineRange,
+  maintainerWhoText,
   paintControlSwitches,
   pipelineLink,
   pipelineStateText,
@@ -20,6 +21,7 @@ import {
   renderControlSwitches,
   renderEditorFrame,
   renderHistory,
+  renderMaintainerLine,
   renderPipelineList,
   renderTextView,
 } from './pipelines-view.mjs';
@@ -31,10 +33,10 @@ test('the socket event is the server\'s', () => {
 });
 
 test('the deep link: ?pipeline= read and taken out of the address', () => {
-  assert.deepEqual(readPipelineDeepLink('https://relay.example.com/?pipeline=character&x=1#top'), { pipelineId: 'character', runId: '', cleanedPath: '/?x=1#top' });
-  assert.deepEqual(readPipelineDeepLink('https://relay.example.com/?pipeline=ppl_1&run=run_2&x=1'), { pipelineId: 'ppl_1', runId: 'run_2', cleanedPath: '/?x=1' });
-  assert.deepEqual(readPipelineDeepLink('https://relay.example.com/app'), { pipelineId: '', runId: '', cleanedPath: null });
-  assert.deepEqual(readPipelineDeepLink('not a url'), { pipelineId: '', runId: '', cleanedPath: null });
+  assert.deepEqual(readPipelineDeepLink('https://relay.example.com/?pipeline=character&x=1#top'), { pipelineId: 'character', runId: '', canvas: false, cleanedPath: '/?x=1#top' });
+  assert.deepEqual(readPipelineDeepLink('https://relay.example.com/?pipeline=ppl_1&run=run_2&x=1'), { pipelineId: 'ppl_1', runId: 'run_2', canvas: false, cleanedPath: '/?x=1' });
+  assert.deepEqual(readPipelineDeepLink('https://relay.example.com/app'), { pipelineId: '', runId: '', canvas: false, cleanedPath: null });
+  assert.deepEqual(readPipelineDeepLink('not a url'), { pipelineId: '', runId: '', canvas: false, cleanedPath: null });
   assert.equal(pipelineLink('https://relay.example.com/', 'ppl_1'), 'https://relay.example.com/?pipeline=ppl_1');
   assert.equal(pipelineLink('https://relay.example.com/', 'ppl_1', 'run_0042'), 'https://relay.example.com/?pipeline=ppl_1&run=run_0042');
 });
@@ -338,4 +340,33 @@ test('a flip paints in place: the same nodes, the focused switch keeps focus, in
   assert.equal(paintControlSwitches(root, { ...pipeline, controls: [{ ...SWITCHES()[1], value: 'off' }] }), false);
   assert.equal(switchesOf('ppl_1', 'reviewer')[0].getAttribute('aria-checked'), 'true');
   assert.equal(paintControlSwitches(root, null), false);
+});
+
+test('the maintainer line in the editor\'s head: who, allowed, Allow pending, not allowed, problems; none without one', () => {
+  const pipeline = { id: 'ppl_1', key: 'demo', state: 'draft', version: 1 };
+  assert.equal(renderMaintainerLine(doc, pipeline), null);
+  assert.equal(renderEditorFrame(doc, { pipeline }).querySelector('.pipeline-maintainer'), null);
+  assert.equal(maintainerWhoText({ kind: 'permanent', session: '0123456789abcdef' }), 'session 01234567');
+  assert.equal(maintainerWhoText({ kind: 'spawned' }), 'a session started for its cases');
+  const line = (maintainer) => renderMaintainerLine(doc, { ...pipeline, maintainer });
+  const parts = (node) => [...node.children].map((child) => child.textContent);
+  assert.deepEqual(parts(line({ kind: 'spawned', state: 'allowed' })), ['Maintainer: a session started for its cases', 'allowed']);
+  const waiting = line({ kind: 'permanent', session: 'abcdef0123456789', state: 'waiting', message: 'maintainer waiting for the owner\'s Allow' });
+  assert.deepEqual(parts(waiting), ['Maintainer: session abcdef01', 'Allow pending', 'Allow it on its card in the Inbox; until then its cases go to you.']);
+  assert.equal(waiting.querySelector('.pipeline-maintainer-state').className, 'pipeline-maintainer-state is-waiting');
+  assert.deepEqual(parts(line({ kind: 'spawned', state: 'denied', message: 'the owner said <b>no</b>' })), ['Maintainer: a session started for its cases', 'not allowed', 'the owner said <b>no</b>']);
+  assert.equal(line({ kind: 'spawned', state: 'denied', message: 'the owner said <b>no</b>' }).querySelector('b'), null, 'drawn as text');
+  assert.deepEqual(parts(line({ kind: 'spawned', state: 'invalid', message: 'maintainer has problems' })).slice(1), ['has problems', 'maintainer has problems']);
+  assert.equal(line({ kind: 'spawned', state: 'odd' }).querySelector('.pipeline-maintainer-state').textContent, 'has problems', 'an unknown state is not called allowed');
+  // The head shows it, after the owner's switch, before the tabs; a narrow screen too.
+  const frame = renderEditorFrame(doc, { pipeline: { ...pipeline, maintainer: { kind: 'spawned', state: 'waiting' } }, readOnly: true, narrow: true });
+  assert.equal(frame.querySelector('.pipeline-maintainer-state').textContent, 'Allow pending');
+  assert.ok(frame.querySelector('.pipeline-maintainer').compareDocumentPosition(frame.querySelector('.pipeline-tabs')) & 4);
+});
+
+test('the maintainer line: an allowed maintainer shows no note, whatever its message says', () => {
+  const pipeline = { id: 'ppl_1', key: 'demo', state: 'draft', version: 1 };
+  const allowed = renderMaintainerLine(doc, { ...pipeline, maintainer: { kind: 'permanent', session: 'abcdef0123456789', state: 'allowed', message: 'maintainer allowed by the owner' } });
+  assert.deepEqual([...allowed.children].map((child) => child.textContent), ['Maintainer: session abcdef01', 'allowed']);
+  assert.equal(allowed.querySelector('.pipeline-maintainer-note'), null);
 });

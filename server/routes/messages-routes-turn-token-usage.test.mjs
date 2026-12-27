@@ -5,6 +5,8 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../db-schema.mjs';
 import { createTokenUsageService } from '../services/token-usage-service.mjs';
 import { captureRoutes, invokeRoute, makeRouteDeps } from './messages-routes-test-harness.mjs';
+import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
+import { ROUTE_ACCESS, routePolicyFor } from '../../shared/relay-route-policy.mjs';
 
 const ROUTE = '/api/turn-token-usage';
 
@@ -167,4 +169,41 @@ test('without the service the route says so', async () => {
   const routes = captureRoutes(makeRouteDeps({ tokenUsageService: null }));
   const { status } = await invokeRoute(routes, 'POST', ROUTE, { body: { conversationId: 'c', turnId: 't', models } });
   assert.equal(status, 501);
+});
+
+test('spend cap route: the key\'s cap and the month over both OpenAI paths; 400 for a kind not on a bridge key; 503 when it cannot say', async () => {
+  const CAP_ROUTE = '/api/turn-token-usage/spend-cap';
+  const capRows = new Map([['openai-api', { enabled: true, monthlyCapUsd: 5 }]]);
+  const capDeps = (overrides = {}) => {
+    const db = new Database(':memory:');
+    applySchema(db);
+    const service = createTokenUsageService({ db, now: () => Date.parse('2026-11-02T10:00:00.000Z'), timeZone: 'UTC', logger: { warn() {} } });
+    const deps = makeRouteDeps({ tokenUsageService: service, ts: () => 'T', getModelBridgeSettings: (kind) => capRows.get(kind) || null, ...overrides });
+    return { service, routes: captureRoutes(deps) };
+  };
+  const { service, routes } = capDeps();
+  for (const [provider, costUsd] of [['openai-codex', 3], ['openai-api', 2.5], ['cursor', 40]]) {
+    service.recordTurn({ conversationId: `conv-${provider}`, provider, report: normalizeTurnTokenUsageReport({ conversationId: 'c', turnId: `t-${provider}`, runId: 'r', models: [{ model: 'm-1', inputTokens: 10, outputTokens: 1, cacheWriteTokens: 0, cacheReadTokens: 0, costUsd, costSource: 'oar-bridge-table', costUnknown: false }] }).report });
+  }
+  const ask = (kind, r = routes) => invokeRoute(r, 'GET', CAP_ROUTE, { query: { kind } });
+  assert.deepEqual((await ask('openai-codex')).body, { kind: 'openai-api', capUsd: 5, spentUsd: 5.5, month: '2026-11', reached: true });
+  assert.deepEqual((await ask('openai-api')).body, (await ask('openai-codex')).body);
+  for (const kind of ['', 'cursor', 'claude', 'openai']) assert.equal((await ask(kind)).status, 400, kind);
+  capRows.set('openai-api', { enabled: true, monthlyCapUsd: null });
+  assert.deepEqual((await ask('openai-codex')).body, { kind: 'openai-api', capUsd: null, spentUsd: null, month: null, reached: false });
+  capRows.set('openai-api', { enabled: true, monthlyCapUsd: Number.NaN });
+  assert.equal((await ask('openai-codex')).status, 503);
+  capRows.set('openai-api', { enabled: true, monthlyCapUsd: 5 });
+  assert.equal((await ask('openai-codex', capDeps({ tokenUsageService: null }).routes)).status, 503);
+  const broken = capDeps({ getModelBridgeSettings: () => { throw new Error('db gone'); } });
+  assert.equal((await ask('openai-codex', broken.routes)).status, 503);
+});
+
+test('spend cap policy: a worker agent token may read the cap state, no peer may; setting the cap stays with the person', () => {
+  const read = routePolicyFor('GET', '/api/turn-token-usage/spend-cap');
+  assert.equal(read.listed, true);
+  assert.equal(read.agent, ROUTE_ACCESS.allow);
+  assert.equal(read.peer, ROUTE_ACCESS.deny);
+  assert.equal(routePolicyFor('POST', '/api/turn-token-usage/spend-cap').listed, false);
+  assert.equal(routePolicyFor('POST', '/api/settings/openai-api').agent, ROUTE_ACCESS.deny);
 });

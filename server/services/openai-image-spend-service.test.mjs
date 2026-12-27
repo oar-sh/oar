@@ -153,7 +153,7 @@ test('the cap: refused before anything is reserved; 0 is no cap; the override li
   assert.ok(Math.abs(refused.spentUsd - 0.2109) < 0.001);
   assert.equal(refused.capUsd, 0.3);
   assert.equal(spend.buildState().reservedUsd, 0);
-  assert.match(openAIImageCapRefusalText({ tryNumber: 1, refusal: refused }), /^Today's estimated OpenAI image spend on this relay, USD 0\.21, and this turn's estimate, USD 0\.20, would pass the daily cap of USD 0\.30, so nothing was sent to OpenAI\. Allow more for today in Settings → Providers → OpenAI, or wait until tomorrow \(relay time\)\.$/);
+  assert.match(openAIImageCapRefusalText({ tryNumber: 1, refusal: refused }), /^Today's estimated OpenAI image spend on this relay, USD 0\.21, and this turn's estimate, USD 0\.20, would pass the daily cap of USD 0\.30, so nothing was sent to OpenAI\. Allow more for today in Settings → Providers → OpenAI API, or wait until tomorrow \(relay time\)\.$/);
   assert.match(openAIImageCapRefusalText({ tryNumber: 2, refusal: refused }), /^The first try may have been billed, and the daily cap stopped the second: /);
   // A small one still fits.
   assert.equal(spend.reserveTry({ estimateUsd: 0.05 }).ok, true);
@@ -249,7 +249,7 @@ test('the send refusal: at the cap (booked + reserved), lifted by the override',
   store.openai_image_daily_cap_usd = '0.2';
   const refusal = spend.sendRefusal();
   assert.equal(refusal.code, 'OPENAI_IMAGE_DAILY_CAP_REACHED');
-  assert.equal(refusal.error, 'Today\'s estimated OpenAI image spend on this relay, USD 0.21, has reached the daily cap of USD 0.20 (Settings → Providers → OpenAI). Nothing was sent. Allow more for today there, or wait until tomorrow (relay time).');
+  assert.equal(refusal.error, 'Today\'s estimated OpenAI image spend on this relay, USD 0.21, has reached the daily cap of USD 0.20 (Settings → Providers → OpenAI API). Nothing was sent. Allow more for today there, or wait until tomorrow (relay time).');
   store.openai_image_cap_override_day = '2026-11-08';
   assert.equal(spend.sendRefusal(), null);
 });

@@ -50,6 +50,10 @@ import {
   isOpenAIImageModelId,
 } from '../../shared/openai-image-options.mjs';
 import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES, isModelBridgeProviderType, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
+import { modelBridgeDefaultEffort, modelBridgeOfferedModels } from '../../shared/model-bridge-catalogs.mjs';
+import { CODEX_PLAN_BOOTSTRAP_PROVIDER, OPENAI_CODEX_BOOTSTRAP_PROVIDER, isCodexPlanProviderType, isOpenAICodexProviderType, openAIBridgeChatRefusal, openAICodexBootstrapSettings, openAICodexDefaultEffort, openAICodexOfferedModels } from '../openai-codex/codex-provider.mjs';
+import { GEMINI_PLAN_BOOTSTRAP_PROVIDER, GEMINI_PLAN_DEFAULT_EFFORT, geminiPlanBootstrapSettings, geminiPlanOfferedModels, isGeminiPlanProviderType } from '../gemini-plan/gemini-plan-provider.mjs';
 import {
   resolveSessionGroupReference,
 } from '../../shared/remote-relay-contract.mjs';
@@ -90,6 +94,11 @@ function copilotOwnModels(modelState = null) {
   });
 }
 
+// OPENAI_API for openai-api: the stem of a bridge provider's refusal codes.
+function bridgeProviderCode(provider) {
+  return provider.id.toUpperCase().replace(/-/g, '_');
+}
+
 function normalizeRequestedProviderType(value = '') {
   const normalized = String(value || '').trim().toLowerCase();
   if (normalized === 'openai' || normalized === 'openai-byok') return 'openai';
@@ -102,6 +111,14 @@ function normalizeRequestedProviderType(value = '') {
   if (normalized === 'deepseek') return 'deepseek';
   // Its own provider, never read as `claude`.
   if (normalized === 'claude-api') return 'claude-api';
+  // A bridge provider (openai-api) is its own, asked for by its id.
+  if (isModelBridgeProviderType(normalized)) return normalized;
+  // Gemini on the Google AI plan, its own provider, asked for by its id.
+  if (isGeminiPlanProviderType(normalized)) return normalized;
+  // OpenAI on Codex, its own provider, asked for by its id.
+  if (isOpenAICodexProviderType(normalized)) return normalized;
+  // Codex on the ChatGPT plan, its own provider: never openai-codex or openai.
+  if (isCodexPlanProviderType(normalized)) return normalized;
   // `copilot` is the tab's and the CLI's name for the provider `github`.
   if (normalized === 'github' || normalized === 'github-copilot' || normalized === 'copilot') return 'github';
   return '';
@@ -116,7 +133,7 @@ export function bootstrapWindowPreference(body, providerType) {
   const window = Number(body?.autoCompactWindow);
   return window > 0 && BOOTSTRAP_WINDOW_PROVIDERS.includes(providerType) ? { autoCompactWindow: window } : {};
 }
-export const BOOTSTRAP_WINDOW_PROVIDERS = Object.freeze(['claude', CLAUDE_API_PROVIDER_TYPE, 'deepseek']);
+export const BOOTSTRAP_WINDOW_PROVIDERS = Object.freeze(['claude', CLAUDE_API_PROVIDER_TYPE, 'deepseek', ...MODEL_BRIDGE_PROVIDER_TYPES]);
 
 export function registerConversationBootstrapRoutes(app, deps, shared) {
   const {
@@ -152,6 +169,12 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     buildModelCatalogWithProviders,
     consumeWorkspaceRootRateLimit,
     isCopilotEnabled = () => true,
+    // A bridge provider's stored settings (model-bridge-provider.mjs).
+    getModelBridgeSettings = null,
+    // gemini-plan's settings service (gemini-plan/gemini-plan-settings-service.mjs).
+    geminiPlanSettingsService = null,
+    // openai-codex's state and the bridge-chats flag (openai-codex/codex-provider.mjs).
+    openAICodexProvider = null,
   } = shared;
   const { emitGroupChanged, listGroupsForAgents, conversationGroupField } = createConversationGroupHelpers({ io, conversationGroups });
   const projectRefs = db ? createSessionProjectRefs({ db, selfRelayId: () => remoteRelayInbound?.instanceId?.() }) : null;
@@ -262,6 +285,49 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         });
       }
     }
+    // A bridge provider (openai-api) is asked for by its id only, like
+    // Claude API: refused while it has no key or is switched off. gemini-plan
+    // takes the same path (named by its id, refused while it is switched off
+    // or agy is not found and verified); it has no key.
+    // openai-codex too: its key and switch are openai-api's, its codes its own.
+    // A new openai-api chat needs the Features flag openai_bridge_chats.
+    const useGeminiPlanProvider = isGeminiPlanProviderType(requestedProviderType);
+    const useOpenAICodexProvider = isOpenAICodexProviderType(requestedProviderType);
+    // codex-plan: refused while signed out or switched off (its codes its own).
+    const useCodexPlanProvider = isCodexPlanProviderType(requestedProviderType);
+    if (requestedProviderType === 'openai-api') {
+      let bridgeChats = false;
+      try { bridgeChats = openAICodexProvider?.bridgeChatsEnabled?.() === true; } catch {}
+      const refused = openAIBridgeChatRefusal(bridgeChats);
+      if (refused) return res.status(409).json(refused);
+    }
+    const bridgeProvider = useGeminiPlanProvider ? GEMINI_PLAN_BOOTSTRAP_PROVIDER
+      : useOpenAICodexProvider ? OPENAI_CODEX_BOOTSTRAP_PROVIDER
+      : useCodexPlanProvider ? CODEX_PLAN_BOOTSTRAP_PROVIDER : modelBridgeProvider(requestedProviderType);
+    const useBridgeProvider = !!bridgeProvider;
+    let bridgeSettings = null;
+    if (useBridgeProvider) {
+      try {
+        bridgeSettings = useGeminiPlanProvider ? geminiPlanBootstrapSettings(geminiPlanSettingsService)
+          : useOpenAICodexProvider ? openAICodexBootstrapSettings(getModelBridgeSettings)
+          : useCodexPlanProvider ? (openAICodexProvider?.plan?.bootstrapSettings?.() || { enabled: false, refusal: 'Codex is unavailable on this relay.' })
+          : (getModelBridgeSettings?.(bridgeProvider.id) || null);
+      } catch { bridgeSettings = null; }
+      if (bridgeSettings?.enabled !== true) {
+        return res.status(400).json({
+          ok: false,
+          error: (useGeminiPlanProvider || useOpenAICodexProvider || useCodexPlanProvider) && bridgeSettings?.refusal ? bridgeSettings.refusal
+            : bridgeSettings?.configured === true
+            ? `${bridgeProvider.label} is switched off for new conversations in ${bridgeProvider.settingsPath}.`
+            : `${bridgeProvider.label.replace(/ API$/, '')} API key is not configured (${bridgeProvider.settingsPath}).`,
+          code: ((useOpenAICodexProvider || useCodexPlanProvider) && bridgeSettings?.code) || `${bridgeProviderCode(bridgeProvider)}_NOT_CONFIGURED`,
+        });
+      }
+    }
+    const bridgeModelCatalog = !useBridgeProvider ? []
+      : useGeminiPlanProvider ? geminiPlanOfferedModels(bridgeSettings)
+      : useOpenAICodexProvider ? openAICodexOfferedModels(bridgeSettings)
+      : useCodexPlanProvider ? (Array.isArray(bridgeSettings?.availableModels) ? bridgeSettings.availableModels : []) : modelBridgeOfferedModels(bridgeProvider.id, bridgeSettings?.models);
     const modelState = buildModelCatalogWithProviders(
       getModelCatalogState(),
       openAISettings,
@@ -360,15 +426,16 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // caller that left it out recovers in one retry. Claude, Claude API and
     // DeepSeek have no auto model: "auto" names none there.
     const autoNamesNoModel = isAutoModelId(requestedBootstrapModel)
-      && (useClaudeProvider || useClaudeApiProvider || useDeepSeekProvider);
+      && (useClaudeProvider || useClaudeApiProvider || useDeepSeekProvider || useBridgeProvider);
     if (!requestedBootstrapModel || autoNamesNoModel) {
       const namesCopilot = !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider
-        && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider;
+        && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider;
       if (namesCopilot && !isCopilotEnabled()) {
         return res.status(400).json(copilotOffCreateRefusal({ named: requestedProviderType === 'github' }));
       }
       return res.status(400).json(modelRequiredRefusal(useClaudeCloudProvider ? claudeCloudSettings.models
         : useClaudeApiProvider ? claudeApiSettings.models
+        : useBridgeProvider ? bridgeModelCatalog
         : requestedProviderType === 'openai-image' ? [...availableOpenAIModels].filter(isOpenAIImageModelId)
         : useOpenAIProvider ? [...availableOpenAIModels]
         : useClaudeProvider ? claudeSettings.models
@@ -394,6 +461,16 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       ? resolveProviderModelSelection({
           requestedModel: requestedBootstrapModel,
           availableModels: availableClaudeApiModels,
+        })
+      // agy has not listed its models yet (no status check since sign-in):
+      // the id is taken as asked, and agy answers for it.
+      : useGeminiPlanProvider && !bridgeModelCatalog.length
+      ? { ok: true, model: stripModelTierSuffix(requestedBootstrapModel) }
+      // The bridge takes the plain id; its 1M window is the model's own.
+      : useBridgeProvider
+      ? resolveProviderModelSelection({
+          requestedModel: stripModelTierSuffix(requestedBootstrapModel),
+          availableModels: bridgeModelCatalog,
         })
       : useOpenAIProvider
       ? resolveProviderModelSelection({
@@ -429,6 +506,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         ? 'Claude Cloud'
         : useClaudeApiProvider
         ? CLAUDE_API_PROVIDER_LABEL
+        : useBridgeProvider
+        ? bridgeProvider.label
         : (useOpenAIProvider
           ? 'OpenAI'
           : (useClaudeProvider ? 'Claude' : (useCursorProvider ? 'Cursor' : (useGrokProvider ? 'Grok' : 'DeepSeek'))));
@@ -436,6 +515,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         ? 'CLAUDE_CLOUD_MODEL_UNAVAILABLE'
         : useClaudeApiProvider
         ? 'CLAUDE_API_MODEL_UNAVAILABLE'
+        : useBridgeProvider
+        ? `${bridgeProviderCode(bridgeProvider)}_MODEL_UNAVAILABLE`
         : (useOpenAIProvider
           ? 'OPENAI_MODEL_UNAVAILABLE'
           : (useClaudeProvider
@@ -451,7 +532,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       });
     }
     const useCopilotProvider = !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider
-      && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider;
+      && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider;
     // Copilot switched off: a chat that would be Copilot's is refused, never
     // given to another provider.
     if (useCopilotProvider && !isCopilotEnabled()) {
@@ -477,7 +558,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     let copilotRefusal = null;
     if (
       !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider && !useGrokProvider
-      && !useDeepSeekProvider && !useClaudeApiProvider
+      && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider
     ) {
       const mergedModels = Array.isArray(modelState?.models) ? modelState.models : [];
       const copilotModels = copilotOwnModels(modelState);
@@ -620,7 +701,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     }
     if (
       !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider && !useGrokProvider
-      && !useDeepSeekProvider && !useClaudeApiProvider
+      && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider
     ) {
       const selectedProviders = Array.isArray(modelState?.providersByModel?.[String(selectedModel || '').trim().toLowerCase()])
         ? modelState.providersByModel[String(selectedModel || '').trim().toLowerCase()]
@@ -692,6 +773,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       ? 'claude-cloud'
       : useClaudeApiProvider
       ? CLAUDE_API_PROVIDER_TYPE
+      : useBridgeProvider
+      ? bridgeProvider.id
       : (useOpenAIProvider
         ? 'openai'
         : (useClaudeProvider
@@ -747,7 +830,10 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       strict: bootstrapProviderType === 'openai',
       ...(bootstrapProviderType === 'deepseek'
         ? { defaultEffort: DEFAULT_DEEPSEEK_REASONING_EFFORT, aliasFor: deepseekReasoningEffortFor }
-        : {}),
+        : useGeminiPlanProvider ? { defaultEffort: GEMINI_PLAN_DEFAULT_EFFORT }
+        : useOpenAICodexProvider ? { defaultEffort: openAICodexDefaultEffort(selectedModel) }
+        : useCodexPlanProvider ? { defaultEffort: openAICodexProvider?.plan?.defaultEffort?.(selectedModel) || openAICodexDefaultEffort(selectedModel) }
+        : useBridgeProvider ? { defaultEffort: modelBridgeDefaultEffort(bridgeProvider.id, selectedModel) } : {}),
       supportedEfforts: supportedReasoningEffortsForProviderModel({
         providerType: bootstrapProviderType,
         model: selectedModel,
@@ -755,6 +841,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         claudeSettings,
         claudeApiSettings,
         grokSettings,
+        geminiPlanSettings: useGeminiPlanProvider ? bridgeSettings : null,
         reasoningByModel: modelState?.reasoningByModel || null,
       }),
     });
@@ -840,7 +927,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
             providerType: bootstrapProviderType,
             providerModel: (
               useClaudeCloudProvider || useOpenAIProvider || useClaudeProvider || useCursorProvider || useGrokProvider
-              || useDeepSeekProvider || useClaudeApiProvider
+              || useDeepSeekProvider || useClaudeApiProvider || useBridgeProvider
             ) ? selectedModel : null,
           },
         );

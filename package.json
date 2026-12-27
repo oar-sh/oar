@@ -1,6 +1,6 @@
 {
   "name": "@oar-sh/oar",
-  "version": "0.9.48",
+  "version": "0.9.49",
   "type": "module",
   "description": "OAR — Open Agent Relay: drive your local coding agents from any browser",
   "license": "MIT",
@@ -16,13 +16,7 @@
   "engines": {
     "node": ">=22.13"
   },
-  "devEngines": {
-    "packageManager": {
-      "name": "npm",
-      "version": ">=11.15.0",
-      "onFail": "warn"
-    }
-  },
+  "packageManager": "pnpm@11.29.1+sha512.c13adfdbf6ba9addb9714ca4dc9538819d49c16ed3f142ff1d509c259df825378f6884aa6c673b0c67ded5d08e7ca5e052393a4d638f72ef3981472989836c73",
   "main": "server/server.js",
   "bin": {
     "oar": "./bin/oar.js"
@@ -57,6 +51,7 @@
     "test:verbose": "node scripts/check-test-sdks.mjs && node --import ./scripts/node-test-keep-alive.mjs --import ./scripts/node-test-worktree-guard.mjs --test --test-reporter=spec \"server/**/*.test.mjs\" \"shared/**/*.test.mjs\" \"scripts/**/*.test.mjs\" \"tests/helpers/**/*.test.mjs\"",
     "test:sdks": "node scripts/test-sdks.mjs",
     "test:agents:smoke": "node --test \"tests/agents/**/*.test.mjs\"",
+    "smoke:relay": "node scripts/relay-smoke.mjs",
     "test:packed-update": "node --test tests/packed-update/packed-update.test.mjs",
     "test:npm-policy": "node --test tests/npm-policy/release-age-override.test.mjs tests/npm-policy/packed-install.test.mjs",
     "pack:release": "node scripts/pack-release.mjs",
@@ -81,8 +76,5 @@
     "jsdom": "30.0.1",
     "katex": "0.19.1",
     "marked": "15.0.12"
-  },
-  "overrides": {
-    "source-map-js": "1.2.2"
   }
 }

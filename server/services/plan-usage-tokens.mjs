@@ -23,6 +23,7 @@
 import { buildDetailSection } from './plan-usage-contract.mjs';
 import { buildTokenCharts } from './plan-usage-token-charts.mjs';
 import { partlyReportedFields } from './token-usage-service.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
 
 export const TOKEN_SHOWN_FIELDS = Object.freeze(['inputTokens', 'outputTokens', 'cacheWriteTokens', 'cacheReadTokens']);
 
@@ -48,6 +49,11 @@ const PROVIDER_NAME = Object.freeze({
   deepseek: 'DeepSeek',
   cursor: 'Cursor',
   grok: 'Grok',
+  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, modelBridgeProvider(kind).label])),
+  'openai-api': 'OpenAI API (Claude Code engine)',
+  'gemini-plan': 'Gemini (Google AI plan)',
+  'openai-codex': 'OpenAI API',
+  'codex-plan': 'Codex',
 });
 
 const KEY_NAME = Object.freeze({
@@ -232,24 +238,31 @@ export function buildTokenSections(group, { modelLabel = null } = {}) {
  * (plan-usage-token-charts.mjs) after its own. Cards are changed in
  * place; a failing read leaves them as they were.
  */
-export function appendTokenSections(cards, readPeriods, { modelLabelFor = null } = {}) {
+export function appendTokenSections(cards, readPeriods, { modelLabelFor = null, pathsFor = null } = {}) {
   if (!Array.isArray(cards) || typeof readPeriods !== 'function') return cards;
   for (const card of cards) {
     if (!card || !card.provider) continue;
-    let periods = null;
-    try {
-      periods = readPeriods({ provider: card.provider });
-    } catch {
-      periods = null;
+    // A card that counts several paths (pathsFor: [{provider, label}]) gets
+    // each path's sections and charts, named after the path.
+    const paths = (typeof pathsFor === 'function' && pathsFor(card.provider)) || [];
+    const sources = paths.length > 1 ? paths : [{ provider: card.provider, label: '' }];
+    for (const source of sources) {
+      let periods = null;
+      try {
+        periods = readPeriods({ provider: source.provider });
+      } catch {
+        periods = null;
+      }
+      const groups = periods?.groups || [];
+      if (!groups.length) continue;
+      const tag = (item) => (source.label && item?.label ? { ...item, label: `${item.label} — ${source.label}` } : item);
+      const modelLabel = typeof modelLabelFor === 'function' ? modelLabelFor(card.provider) : null;
+      const sections = groups.flatMap((group) => buildTokenSections(group, { modelLabel })).map(tag);
+      if (sections.length) card.details = [...(Array.isArray(card.details) ? card.details : []), ...sections];
+      if (card.provider === 'deepseek') continue;
+      const charts = groups.flatMap((group) => buildTokenCharts(group, { today: periods.today, modelLabel })).map(tag);
+      if (charts.length) card.charts = [...(Array.isArray(card.charts) ? card.charts : []), ...charts];
     }
-    const groups = periods?.groups || [];
-    if (!groups.length) continue;
-    const modelLabel = typeof modelLabelFor === 'function' ? modelLabelFor(card.provider) : null;
-    const sections = groups.flatMap((group) => buildTokenSections(group, { modelLabel }));
-    if (sections.length) card.details = [...(Array.isArray(card.details) ? card.details : []), ...sections];
-    if (card.provider === 'deepseek') continue;
-    const charts = groups.flatMap((group) => buildTokenCharts(group, { today: periods.today, modelLabel }));
-    if (charts.length) card.charts = [...(Array.isArray(card.charts) ? card.charts : []), ...charts];
   }
   return cards;
 }

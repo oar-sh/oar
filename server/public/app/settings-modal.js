@@ -62,6 +62,9 @@ import { refreshClaudeAuthSection } from './claude-auth-ui.js';
 import { refreshGrokAuthSection } from './grok-auth-ui.js';
 import { syncDeepSeekSettingsInputs } from './deepseek-settings-ui.js';
 import { syncClaudeApiSettingsInputs } from './claude-api-settings-ui.js';
+import { closeGeminiPlanSection, refreshGeminiPlanSection } from './gemini-plan-settings-ui.js';
+import { onOpenAIApiKeySaved, refreshOpenAIApiSettingsState, runOpenAIApiCta, syncOpenAIApiSettingsInputs } from './openai-api-settings-ui.js';
+import { refreshGeminiApiSettingsState, runGeminiApiCta, syncGeminiApiSettingsInputs } from './gemini-api-settings-ui.js';
 import { applyOpenAIImageSpendSettings, syncOpenAIImageSpendSettings } from './openai-image-cost-ui.js';
 import { applyOpenAIAudioCapSettings } from './openai-audio-cap-ui.js';
 import { openAIKeyStateLine } from './openai-key-state.mjs';
@@ -83,7 +86,27 @@ export {
   saveClaudeApiSettings,
   toggleClaudeApiProvider,
 } from './claude-api-settings-ui.js';
+export {
+  applyOpenAIApiSettingsState,
+  refreshOpenAIApiModels,
+  refreshOpenAIApiSettingsState,
+  resetOpenAIApiLevers,
+  saveOpenAIApiSettings,
+  testOpenAIApiSettings,
+  toggleOpenAIApiProvider,
+} from './openai-api-settings-ui.js';
 import { openClaudeCloudSettingsSection } from './claude-cloud-settings-ui.js';
+import { refreshOpenAICodexSettingsState } from './openai-codex-settings-ui.js';
+
+/** The bridge providers' failure buttons (native OpenAI, the Gemini API): their sections, billing and limits pages. */
+export function runModelBridgeCta(cta) {
+  return runOpenAIApiCta(cta) || runGeminiApiCta(cta);
+}
+
+/** Reads every bridge provider's settings (each read feeds provider readiness). */
+export function refreshModelBridgeSettingsStates() {
+  return Promise.all([refreshOpenAIApiSettingsState(), refreshGeminiApiSettingsState(), refreshOpenAICodexSettingsState()]);
+}
 import { refreshCliInstallSections } from './cli-install-ui.js';
 import { refreshCopilotSettingsState } from './copilot-settings-ui.js';
 import { refreshAgentSdkRows } from './agent-sdk-ui.js';
@@ -759,7 +782,7 @@ export function applyOpenAISettingsState(settings = {}, { resetInputs = false } 
   }
   if (status) {
     status.textContent = openAISettingsState.enabled
-      ? 'OpenAI API is enabled. Select OpenAI in New Chat to use it.'
+      ? 'OpenAI image and text models are on. Select OpenAI or OpenAI Image in New Chat to use them.'
       : (openAISettingsState.configured
           ? 'API key saved but currently disabled. Enable it to allow OpenAI selection in New Chat.'
           : 'Not configured.');
@@ -779,6 +802,9 @@ export async function refreshOpenAISettingsState() {
   if (!settings) return null;
   return applyOpenAISettingsState(settings);
 }
+
+// A key saved in the native OpenAI section is this tab's key too.
+onOpenAIApiKeySaved(() => { void refreshOpenAISettingsState(); });
 
 let claudeSettingsUpdateInFlight = false;
 let claudeSettingsState = {
@@ -1621,6 +1647,9 @@ export async function saveOpenAISettings() {
     });
     if (!result) throw new Error('Failed to save OpenAI settings.');
     applyOpenAISettingsState(result, { resetInputs: true });
+    // The Claude Code engine and Codex sections use this key: they follow.
+    void refreshOpenAIApiSettingsState();
+    void refreshOpenAICodexSettingsState();
     showTransientRelayNotice(
       result.warning
         ? `OpenAI settings saved. ${result.warning}`
@@ -1677,6 +1706,9 @@ export async function removeOpenAISettings() {
     const result = await updateOpenAISettings({ remove: true });
     if (!result) throw new Error('Failed to remove OpenAI settings.');
     applyOpenAISettingsState(result, { resetInputs: true });
+    // The Claude Code engine and Codex sections use this key: they follow.
+    void refreshOpenAIApiSettingsState();
+    void refreshOpenAICodexSettingsState();
     showTransientRelayNotice('OpenAI API key removed.');
   } catch (error) {
     alert(error?.message || 'Failed to remove OpenAI settings.');
@@ -2015,6 +2047,11 @@ export function openSettingsModal(tab, providerTab) {
   void syncCursorSettingsInputs();
   void syncDeepSeekSettingsInputs();
   void syncClaudeApiSettingsInputs();
+  void refreshGeminiPlanSection();
+  void syncOpenAIApiSettingsInputs();
+  // Codex's switch follows the key, which may have been saved since the last read.
+  void refreshOpenAICodexSettingsState();
+  void syncGeminiApiSettingsInputs();
   void refreshCursorAllowanceState();
   void refreshCursorDashboardTokenState();
   void refreshGrokAllowanceState();
@@ -2069,6 +2106,8 @@ export function closeSettingsModal() {
   // So is a browser pairing code, and a bot's start code.
   clearPairingCode();
   clearBotStartCodes();
+  // The Google sign-in box stops polling and forgets a half-typed code.
+  closeGeminiPlanSection();
   const back = settingsFocusBefore;
   settingsFocusBefore = null;
   // Focus goes back where it was (︙, the gear) when it was in the dialog;

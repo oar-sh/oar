@@ -1,0 +1,31 @@
+{
+  "model": "gpt-6.2-sol[1m]",
+  "max_tokens": 32000,
+  "stream": true,
+  "thinking": { "type": "adaptive" },
+  "output_config": { "effort": "high" },
+  "metadata": { "user_id": "user_hash_session_x" },
+  "temperature": 1,
+  "system": [
+    { "type": "text", "text": "You are Claude Code." },
+    { "type": "text", "text": "Work in /home/dev/project.", "cache_control": { "type": "ephemeral" } }
+  ],
+  "tools": [
+    { "name": "Read", "description": "Read a file.", "input_schema": { "type": "object", "properties": { "file_path": { "type": "string" } }, "required": ["file_path"] } },
+    { "name": "mcp__relay__relay_tool", "description": "Work with sessions on OAR relays.", "input_schema": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list_relays", "send"] } }, "required": ["action"] } }
+  ],
+  "messages": [
+    { "role": "user", "content": [ { "type": "text", "text": "Read a.txt, then list the relays." }, { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo=" } } ] },
+    { "role": "assistant", "content": [
+      { "type": "thinking", "thinking": "Reading the file first.\n\nThen the relay.", "signature": "<signature>" },
+      { "type": "text", "text": "Let me look." },
+      { "type": "tool_use", "id": "call_read_1", "name": "Read", "input": { "file_path": "/home/dev/a.txt" } },
+      { "type": "tool_use", "id": "call_relay_1", "name": "mcp__relay__relay_tool", "input": { "action": "list_relays" } }
+    ] },
+    { "role": "user", "content": [
+      { "type": "tool_result", "tool_use_id": "call_read_1", "content": [ { "type": "text", "text": "hello" } ] },
+      { "type": "tool_result", "tool_use_id": "call_relay_1", "content": "relay A", "is_error": false },
+      { "type": "text", "text": "Thanks." }
+    ] }
+  ]
+}

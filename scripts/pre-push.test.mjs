@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { execFileSync } from 'node:child_process';
+
 import {
+  batchHasFiles,
   evaluatePublicRefs,
   isPublicRemote,
+  lockfileViolations,
   parseRefLines,
   runPrePush,
   scanIdentityHeaders,
@@ -75,7 +79,7 @@ test('scanLogOutput flags added lines and commit messages, not removals or heade
     "-const old = 'acme-internal';",
     "+const title = 'acme-internal';",
     "+const fine = 'report builder';",
-    'diff --git a/package-lock.json b/package-lock.json',
+    'diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml',
     '+  "resolved": "https://relay.corp.example9/x.tgz"',
   ].join('\n');
   const findings = scanLogOutput(log, PATTERNS);
@@ -97,6 +101,136 @@ test('runPrePush: deletions only need no checks at all', () => {
   assert.equal(code, 0);
 });
 
+// lockfileViolations asks for all `<sha>:<path>` queries at once.
+const lookupOf = (hasFile) => (queries) => queries.map((query) => hasFile(...query.split(':')));
+
+test('a pushed commit with a package-lock.json beside pnpm-lock.yaml is refused, to any remote', () => {
+  const tree = (...files) => lookupOf((sha, file) => sha === B && files.includes(file));
+  const commitsOf = (ref) => [ref.localSha];
+  const refs = [{ localRef: 'refs/heads/dev/x', localSha: B, remoteRef: 'refs/heads/dev/x', remoteSha: ZERO }];
+  assert.deepEqual(lockfileViolations(refs, { commitsOf, lookup: tree('pnpm-lock.yaml') }), []);
+  assert.deepEqual(lockfileViolations(refs, { commitsOf, lookup: tree('package-lock.json') }), [], 'a commit from before pnpm');
+  assert.match(lockfileViolations(refs, { commitsOf, lookup: tree('pnpm-lock.yaml', 'package-lock.json') })[0], /refs\/heads\/dev\/x: commit bbbbbbb has a package-lock\.json beside pnpm-lock\.yaml/);
+  const lines = [];
+  const code = runPrePush({
+    remoteName: 'work',
+    remoteUrl: 'https://github.com/example-org/demo-work.git',
+    stdin: `refs/heads/dev/x ${B} refs/heads/dev/x ${ZERO}\n`,
+    env: {},
+    log: (line) => lines.push(line),
+    runHygieneGuard: () => { throw new Error('must not run'); },
+    commitsOf,
+    lookup: tree('pnpm-lock.yaml', 'package-lock.json'),
+  });
+  assert.equal(code, 1);
+  assert.match(lines.join('\n'), /refusing to push to "work"[\s\S]*git rm package-lock\.json/);
+});
+
+test('every commit of the pushed range is checked for both locks, not only the tip', () => {
+  const C = 'c'.repeat(40);
+  // A is the tip; B in the middle has both locks; C only a package-lock.json.
+  const trees = { [A]: ['pnpm-lock.yaml'], [B]: ['pnpm-lock.yaml', 'package-lock.json'], [C]: ['package-lock.json'] };
+  const lookup = lookupOf((sha, file) => (trees[sha] || []).includes(file));
+  const refs = [{ localRef: 'refs/heads/dev/x', localSha: A, remoteRef: 'refs/heads/dev/x', remoteSha: C }];
+  const violations = lockfileViolations(refs, { commitsOf: () => [A, B], lookup });
+  assert.equal(violations.length, 1);
+  assert.match(violations[0], /^refs\/heads\/dev\/x: commit bbbbbbb has a package-lock\.json beside pnpm-lock\.yaml/);
+  assert.deepEqual(lockfileViolations(refs, { commitsOf: () => [A, C], lookup }), [], 'a package-lock.json alone passes');
+  const unlisted = lockfileViolations(refs, { commitsOf: () => { throw new Error('bad revision\nmore'); }, lookup });
+  assert.deepEqual(unlisted, ['refs/heads/dev/x: could not list the commits being pushed (bad revision).'], 'fails closed');
+  const unread = lockfileViolations(refs, { commitsOf: () => [A], lookup: () => { throw new Error('git died\nmore'); } });
+  assert.deepEqual(unread, ['could not read the trees of the commits being pushed (git died).'], 'fails closed');
+});
+
+test('the tip is checked even when the remote already reaches it', () => {
+  const lookup = lookupOf((sha) => sha === B);
+  const refs = [{ localRef: 'refs/heads/dev/y', localSha: B, remoteRef: 'refs/heads/dev/y', remoteSha: ZERO }];
+  // rev-list lists nothing new: the commit is on another ref of the remote.
+  assert.match(lockfileViolations(refs, { commitsOf: () => [], lookup })[0], /^refs\/heads\/dev\/y: commit bbbbbbb has/);
+});
+
+test('the trees of a long pushed range are read by one git process', { skip: !hasGit() }, () => {
+  const box = createSandbox({ withWorkRemote: false });
+  try {
+    box.commit('pnpm-lock.yaml', "lockfileVersion: '9.0'\n", 'Add the pnpm lock');
+    for (let i = 0; i < 40; i += 1) box.commit('notes.md', `note ${i}\n`, `Note ${i}`);
+    const middle = box.commit('package-lock.json', '{}\n', 'Install with npm by habit');
+    box.git('rm', '-q', 'package-lock.json');
+    box.git('commit', '-q', '-m', 'Drop the npm lock again');
+    const tip = box.git('rev-parse', 'HEAD');
+    let spawns = 0;
+    let lookups = 0;
+    const exec = (...args) => { spawns += 1; return execFileSync(...args); };
+    const lines = [];
+    // A remote with no tracking refs here: the range is the whole history.
+    const code = runPrePush({
+      remoteName: 'fresh',
+      remoteUrl: 'https://example.com/fresh.git',
+      stdin: `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`,
+      cwd: box.repo,
+      env: {},
+      log: (line) => lines.push(line),
+      runHygieneGuard: () => true,
+      lookup: (queries) => { lookups += 1; return batchHasFiles(queries, { cwd: box.repo, exec }); },
+    });
+    assert.equal(code, 1);
+    assert.match(lines.join('\n'), new RegExp(`commit ${middle.slice(0, 7)} has`));
+    assert.equal(lookups, 1, 'one lookup for all commits');
+    assert.equal(spawns, 1, 'one git process for 45 commits');
+    const answers = batchHasFiles([`${tip}:pnpm-lock.yaml`, `${tip}:package-lock.json`, `${middle}:package-lock.json`, `${tip}:notes.md`], { cwd: box.repo });
+    assert.deepEqual(answers, [true, false, true, true]);
+    assert.throws(() => batchHasFiles(['x'], { cwd: box.repo, exec: () => '' }), /answered 0 of 1 queries/, 'a short answer fails closed');
+  } finally {
+    box.cleanup();
+  }
+});
+
+test('a package-lock.json added and removed again inside the pushed range is refused', { skip: !hasGit() }, () => {
+  const box = createSandbox();
+  try {
+    box.commit('pnpm-lock.yaml', "lockfileVersion: '9.0'\n", 'Add the pnpm lock');
+    box.git('push', '-q', 'work', 'main');
+    const base = box.git('rev-parse', 'HEAD');
+    box.git('checkout', '-q', '-b', 'dev/topic');
+    const middle = box.commit('package-lock.json', '{}\n', 'Install with npm by habit');
+    box.git('rm', '-q', 'package-lock.json');
+    box.git('commit', '-q', '-m', 'Drop the npm lock again');
+    const tip = box.commit('notes.md', 'plain\n', 'Add notes');
+    const push = (stdin) => {
+      const lines = [];
+      const code = runPrePush({
+        remoteName: 'work',
+        remoteUrl: box.workDir,
+        stdin,
+        cwd: box.repo,
+        env: {},
+        log: (line) => lines.push(line),
+        runHygieneGuard: () => true,
+      });
+      return { code, text: lines.join('\n') };
+    };
+    for (const remoteSha of [base, ZERO]) {
+      const { code, text } = push(`refs/heads/dev/topic ${tip} refs/heads/dev/topic ${remoteSha}\n`);
+      assert.equal(code, 1, `remote sha ${remoteSha.slice(0, 7)}: the push is refused`);
+      assert.match(text, new RegExp(`commit ${middle.slice(0, 7)} has a package-lock\\.json beside pnpm-lock\\.yaml`));
+    }
+    // The old sha was never fetched here: the range falls back to the commits
+    // on no ref of the remote, and still finds the middle commit.
+    const unknown = 'e'.repeat(40);
+    assert.match(push(`refs/heads/dev/topic ${tip} refs/heads/dev/topic ${unknown}\n`).text, new RegExp(`commit ${middle.slice(0, 7)} has`));
+    assert.deepEqual(push(`refs/heads/main ${base} refs/heads/main ${ZERO}\n`), { code: 0, text: '' }, 'main alone has no package-lock.json');
+    // A new ref at a commit the remote already has: rev-list lists nothing,
+    // the tip is still checked.
+    box.git('checkout', '-q', '-b', 'dev/both', base);
+    const both = box.commit('package-lock.json', '{}\n', 'Both locks');
+    box.git('update-ref', 'refs/remotes/work/dev/both', both);
+    assert.equal(box.git('rev-list', both, '--not', '--remotes=work'), '', 'the remote reaches it');
+    assert.match(push(`refs/heads/dev/again ${both} refs/heads/dev/again ${ZERO}\n`).text, new RegExp(`commit ${both.slice(0, 7)} has`));
+  } finally {
+    box.cleanup();
+  }
+});
+
 test('runPrePush: a failing hygiene guard blocks a push to the private remote too', () => {
   const lines = [];
   const code = runPrePush({
@@ -106,6 +240,8 @@ test('runPrePush: a failing hygiene guard blocks a push to the private remote to
     env: {},
     log: (line) => lines.push(line),
     runHygieneGuard: () => false,
+    commitsOf: () => [B],
+    lookup: (queries) => queries.map(() => false),
   });
   assert.equal(code, 1);
   assert.match(lines.join('\n'), /hygiene guard failed/);

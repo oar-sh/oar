@@ -315,7 +315,7 @@ test('any other error enters no hold', () => {
   }
 });
 
-test('free space: Simon\'s thresholds, hold below 512 MiB and resume at 1 GiB or more', () => {
+test('free space: the owner\'s thresholds, hold below 512 MiB and resume at 1 GiB or more', () => {
   assert.equal(HOLD_BELOW_BYTES, 512 * MiB);
   assert.equal(RESUME_AT_BYTES, 1 * GiB);
   assert.equal(SPACE_CHECK_MS, 60_000);

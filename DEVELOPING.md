@@ -24,15 +24,20 @@ These rules apply to any agent working in this repository (they were in the READ
   restart is requested, use `POST /api/relay/shutdown` only — never restart the relay by killing
   processes (see [Manual relay control](#manual-relay-control)).
 - Do not run tests that spawn Copilot CLI clients unless the user explicitly permits it.
-  Unit tests (`npm test`) and e2e tests (`npm run test:e2e`) are isolated from a live relay and
+  Unit tests (`pnpm test`) and e2e tests (`pnpm run test:e2e`) are isolated from a live relay and
   may run beside it; see [Tests](#tests).
 - Work on a topic branch, never on `main`. Push it to the private remote `work` (a bare
-  `git push` does that), never to `origin`. Land finished work with `npm run land`. Never pass
+  `git push` does that), never to `origin`. Land finished work with `pnpm run land`. Never pass
   `--no-verify` to `git push`, and never set the `OAR_ALLOW_PUBLIC_*` variables unless the user
   asked for exactly that (see [Branches and landing](#branches-and-landing)).
 - Invent every name that goes into a fixture, a comment, a doc or a commit message. Do not copy
   what a live relay, a log or this machine shows you: session titles, repository slugs, branch
   names, ticket ids, accounts, hosts.
+- Install the checkout with `pnpm install --frozen-lockfile` and run its scripts with pnpm. Never
+  run `npm install` or `npm ci` at the root: it writes a `package-lock.json`, which the tests and
+  the pre-push hook refuse. npm stays for the SDK pin locks, the test SDK folder, packing and the
+  npm-policy tests (see [Dependencies: pnpm and the npm tools](#dependencies-pnpm-and-the-npm-tools)).
+  Never install through a `node_modules` that is a link to another checkout's.
 - Do not add a dependency the repository does not use yet (a package, a binary, a tool the build
   or the tests call) without a check of the exact version first: its public source and whether
   the published artefact matches it, the licence, the publisher and release history, what the
@@ -59,8 +64,11 @@ oar/
 │   ├── copilot-worker/             # Copilot SDK session worker for Copilot, OpenAI BYOK and OpenAI image sessions (steering, background tasks, questions)
 │   ├── cursor-worker/              # Cursor Agent SDK session worker (turn runner, mode nudges, auth retry)
 │   ├── deepseek-worker/            # DeepSeek session worker (the Claude worker against DeepSeek's Anthropic-compatible API)
+│   ├── gemini-plan/                # Gemini (Google AI plan) host: agy locate and verify, args, env, private home, sign-in, settings
+│   ├── gemini-plan-worker/         # Gemini (Google AI plan) session worker over ACP (drives the user's agy)
 │   ├── grok-worker/                # Grok CLI session worker over ACP
 │   ├── migrations/                 # Database migrations
+│   ├── model-bridge/               # OpenAI API and Gemini session worker (the Claude worker against a local Messages bridge)
 │   ├── public/                     # Browser app (index.html, app/ modules, PWA shell, vendor/ browser libraries)
 │   ├── repositories/               # SQLite data access
 │   ├── routes/                     # Express route registration
@@ -77,7 +85,121 @@ oar/
 └── README.md
 ```
 
-## Dependencies and the npm policy
+## Dependencies: pnpm and the npm tools
+
+The checkout installs with **pnpm 11.29.1**, from `pnpm-lock.yaml`, under the settings in
+`pnpm-workspace.yaml`. npm stays where the work is npm's by nature:
+
+| Tool | What it does in this repository |
+|---|---|
+| pnpm | installs the checkout (`pnpm install --frozen-lockfile`), adds and bumps root dependencies, runs the `package.json` scripts (`pnpm test`, `pnpm run <script>`) |
+| npm | writes the agent SDK pin locks under `server/agent-sdks/*` (`scripts/agent-sdk-lock.mjs`), fills the test SDK folder (`pnpm run test:sdks` runs `npm ci` from those locks), packs the release (`pnpm run pack:release` packs with npm 11), and runs in the npm-policy tests (`pnpm run test:npm-policy`) |
+
+**Users see none of this.** Everything on their side runs the npm that comes with Node, as
+before: the oar.sh installers, `npm install -g @oar-sh/oar`, `oar update` and the Update button,
+`oar uninstall`, `oar build-native`, the on-demand SDK store (`npm ci` from `pin-lock.json`) and
+the provider CLI installs. The release tarball carries no `pnpm-lock.yaml`; its
+`npm-shrinkwrap.json` is written from it (see [What a global install gets](#what-a-global-install-gets)).
+
+There is no `package-lock.json`. It is gitignored, `server/pnpm-workspace.test.mjs` fails when one
+is on disk or tracked, and the pre-push hook refuses a commit that has one beside
+`pnpm-lock.yaml`. An `npm install` or `npm ci` in the checkout by habit writes one, and an npm
+`node_modules` over pnpm's: delete both (`rm package-lock.json`, `rm -r node_modules`) and run
+`pnpm install --frozen-lockfile`.
+
+### Getting pnpm
+
+`packageManager` in `package.json` pins pnpm by version and by the sha512 of its registry tarball
+(`server/pnpm-workspace.test.mjs` holds it). Install exactly that version, without scripts:
+
+```sh
+npm install -g pnpm@11.29.1 --ignore-scripts --min-release-age-exclude=pnpm
+pnpm --version   # 11.29.1
+```
+
+Where nothing may be installed globally, put pnpm into the checkout's gitignored `.tools/` folder
+and run it from there:
+
+```sh
+npm install --prefix .tools/pnpm --ignore-scripts --no-save --min-release-age-exclude=pnpm pnpm@11.29.1
+.tools/pnpm/node_modules/.bin/pnpm --version   # 11.29.1
+.tools/pnpm/node_modules/.bin/pnpm install --frozen-lockfile
+```
+
+`--min-release-age-exclude=pnpm` needs npm 11.17.0 or newer and is there for
+[the pnpm 11.29.1 exception](#the-pnpm-11291-exception).
+
+CI (`.github/workflows/unit.yml`, `e2e.yml`) fetches the pnpm 11.29.1 tarball from
+registry.npmjs.org on every run, refuses it unless its sha512 is the one `packageManager` names,
+and installs that local file with `npm install -g --prefix <fresh temp folder> --ignore-scripts`.
+It needs no exclude flag: npm reads no publish time from a local file, so the age rule does not
+apply. Before the first `pnpm` runs, the step checks that the prefix holds the pnpm package and
+its own bin links alone, that every link resolves into the package, and that the package matches
+the tarball's files (`scripts/ci-pnpm-bootstrap.test.mjs` holds that order); then
+`pnpm --version` and `pnpm install --frozen-lockfile --store-dir "$RUNNER_TOOL_CACHE/pnpm-store"`.
+
+pnpm keeps one content-addressed store per drive and hard-links the packages into each checkout's
+`node_modules/.pnpm`, so a second worktree copies nothing. `node_modules/<name>` are links into
+`node_modules/.pnpm` (junctions on Windows). Never run an install through a `node_modules` that is
+itself a link to another checkout's.
+
+### The pnpm settings
+
+`pnpm-workspace.yaml` holds the same policy for pnpm that `.npmrc` holds for npm, and
+`server/pnpm-workspace.test.mjs` holds every line of it:
+
+```yaml
+minimumReleaseAge: 30240           # 21 days, in minutes: no version published less than 21 days ago
+minimumReleaseAgeExclude: [...]    # dated exceptions, see below
+trustPolicy: no-downgrade          # no version with weaker publish evidence than an earlier one
+blockExoticSubdeps: true           # no dependency of a dependency from git or a tarball URL
+ignoreScripts: true                # no install script runs
+strictDepBuilds: true              # a package that wants a build and is not in allowBuilds fails the install
+dangerouslyAllowAllBuilds: false
+allowBuilds: { better-sqlite3: false, fsevents: false }   # every package that wants a build, each false
+saveExact: true                    # pnpm add writes exact versions
+updateNotifier: false
+overrides: { source-map-js: 1.2.2 }
+```
+
+- **Adding or upgrading a dependency to a version under 21 days old fails, on purpose.** Most
+  compromised releases are found and pulled within days; wait until the version is 21 days old.
+  For a fix that cannot wait, see [An urgent fix younger than 21 days](#an-urgent-fix-younger-than-21-days);
+  never loosen the settings.
+- **Every version is exact**: `dependencies` and `devDependencies` name the version the lock
+  holds, no `^` or `~` (`server/npm-dependency-pins.test.mjs`). Add one with
+  `pnpm add -E <pkg>@<version>` (`-D` for a devDependency).
+- **Every lock entry resolves by its integrity alone.** `pnpm-lock.yaml` stores no registry URL:
+  an entry with a tarball URL, a git repository or a folder fails, and so does a patched package
+  (`patchedDependencies`) (`server/npm-install-scripts.test.mjs`, `server/pnpm-workspace.test.mjs`).
+  The trust check fetches every package from registry.npmjs.org, and the shrinkwrap names that
+  registry's tarball URL for each.
+- **No package is built.** `allowBuilds` names exactly the installed packages with an install
+  script or a `binding.gyp`, each `false`; the test reads the installed manifests, as the lock does
+  not mark them. better-sqlite3 13 ships prebuilt binaries and says `"gypfile": false`; the
+  shrinkwrap converter writes that key into the shipped `npm-shrinkwrap.json`
+  (`server/npm-install-scripts.test.mjs`).
+- `ignoreScripts` still lets `pnpm test` and `pnpm run <script>` run that script; the package has
+  no pre- or post-scripts.
+
+### The pnpm 11.29.1 exception
+
+pnpm 11.29.1 was published on 2026-12-10T19:51:31Z, so it is 21 days old only at
+**2026-12-31 19:51Z**. It is used before that: the older 11.x releases that are old enough bundle
+versions of tar, cross-spawn, glob and minimatch with known holes. The exception is written down
+in two places:
+
+- the entry `pnpm@11.29.1  # published 2026-12-10T19:51:31Z` under `minimumReleaseAgeExclude` in
+  `pnpm-workspace.yaml`. pnpm does not age-check the exact `packageManager` pin, so the entry is a
+  record, held by the test;
+- `--min-release-age-exclude=pnpm` in the commands under [Getting pnpm](#getting-pnpm). CI
+  passes no such flag (it installs the checked tarball as a local file).
+
+`server/pnpm-workspace.test.mjs` fails from 2026-12-31 19:51Z while the entry is still there (and
+fails if a workflow passes `--min-release-age-exclude` for a package without an entry). Then the
+entry and the flag in this file go in one change.
+
+### npm 11.17 or newer for the npm tools
 
 The repository's `.npmrc` (npm never packs one, so it does not reach users) applies to every npm
 command run in the checkout:
@@ -89,83 +211,82 @@ allow-remote=none    # no dependency from a tarball URL; only the registry
 ignore-scripts=true  # no dependency's install script runs
 ```
 
-- **Adding or upgrading a dependency to a version under 21 days old fails, on purpose**
-  (`npm error notarget No matching version found for <pkg>@<version> with a date before …`).
-  Most compromised releases are found and pulled within days; wait until the version is 21 days
-  old. A range resolves to the newest version that is old enough. The rule applies when npm
-  resolves versions (`npm install`, `npm update`), not to `npm ci`, which installs the lockfile
-  as it is. For a fix that cannot wait, see the next section; never loosen `.npmrc`
-  (`server/npm-dependency-pins.test.mjs` holds it to these four lines).
-- **Every version is exact**: `dependencies` and `devDependencies` name the version the lockfile
-  holds, no `^` or `~` (`server/npm-dependency-pins.test.mjs`).
-- `ignore-scripts` still lets `npm test` and `npm run <script>` run that script; the package has
-  no pre- or post-scripts. No dependency needs an install script: better-sqlite3 13 ships
-  prebuilt binaries and says `"gypfile": false` (see `server/npm-install-scripts.test.mjs` for why
-  the lockfile must keep that key, which npm drops whenever it rewrites the lockfile: put it back).
-- **Every lockfile entry resolves to `https://registry.npmjs.org/`** with an integrity hash
-  (`server/npm-install-scripts.test.mjs`). npm writes the registry it fetched from into
-  `resolved`; behind a mirror or a private registry, point the entries it rewrote back at the
-  public registry (same path) and check their `integrity` against
-  `npm view <pkg>@<version> dist.integrity --registry=https://registry.npmjs.org/`. Don't put a
-  `registry=` line in the project `.npmrc`.
-- **npm 11.15.0 or newer.** `allow-git` arrived in npm 11.9.0, `min-release-age` in 11.10.0 and
-  `allow-remote` in 11.14.0; 11.15.0 fixed `allow-remote=none` and lets `min-release-age` work
-  beside `--before`, so it is the first release where all four settings work as intended. An
-  older npm does not apply them (11.2 to 11.14 warn about an unknown project config, earlier ones
-  say nothing), so `devEngines.packageManager` in `package.json` asks for `>=11.15.0` with
-  `onFail: "warn"`: npm warns, nothing fails. npm 12 reads the same `package-lock.json`, so
-  `npm ci` works on both.
-- **The agent SDKs are not in the root package, but the same rule chooses their versions.**
-  `scripts/agent-sdk-lock.mjs` copies the repository `.npmrc` into the folder where npm writes a
-  pins lock, so a pin under 21 days old needs the exclude below for each package you bump (step 2
-  of [Agent SDKs on demand](#agent-sdks-on-demand)).
+`server/npm-dependency-pins.test.mjs` holds it to these four lines; pnpm reads none of them. npm
+applies all four from 11.15.0 on (`allow-git` arrived in 11.9.0, `min-release-age` in 11.10.0,
+`allow-remote` in 11.14.0, and 11.15.0 fixed `allow-remote=none`); an older npm ignores them, 11.2
+to 11.14 with a warning about an unknown project config. `--min-release-age-exclude` needs
+11.17.0. **Use npm 11.17.0 or newer, below 12, for contributor work.** Nothing checks it when you
+run a script: only `scripts/pack-release.mjs` refuses another npm (it needs 11.17.0 or newer and
+below 12, which never packs a shrinkwrap), and `scripts/agent-sdk-lock.mjs` refuses one below
+11.15.0 (11.17.0 with an exclude). The age rule applies when npm resolves versions, for the SDK
+pin locks; `npm ci` installs a lock as it is.
+
+The agent SDKs are not in the root package, but the same rule chooses their versions:
+`scripts/agent-sdk-lock.mjs` copies the repository `.npmrc` into the folder where npm writes a
+pins lock, so a pin under 21 days old needs the npm exclude below for each package you bump (step
+2 of [Agent SDKs on demand](#agent-sdks-on-demand)).
 
 ### An urgent fix younger than 21 days
 
-When a dependency needs a fix that is not 21 days old yet (a security release, say), name that
-one package on that one command:
+When a dependency needs a fix that is not 21 days old yet (a security release, say), let that
+one exact version through, and say in the commit why it could not wait.
 
-```sh
-npm install --save-exact <pkg>@<version> --min-release-age-exclude=<pkg>
+**A root dependency (pnpm).** Add one exact `name@version` entry with its publish time to
+`minimumReleaseAgeExclude` in `pnpm-workspace.yaml`, then add the version:
+
+```yaml
+minimumReleaseAgeExclude:
+  - <pkg>@<version>  # published <ISO time from: npm view <pkg> time --json>
 ```
 
-(add `-D` for a devDependency). For an agent SDK pin the same flag goes to the pins lock script:
+```sh
+pnpm add -E <pkg>@<version>
+```
+
+The entry takes an exact version only, so a dependency the fix brings that is younger than 21 days
+needs an entry of its own. `server/pnpm-workspace.test.mjs` requires each entry to be exact, to name
+a version the lock holds (or `packageManager`'s pnpm), and to carry its `# published` time, and it
+fails once the entry is 21 days old: remove it then. The lock keeps the version.
+
+**An agent SDK pin (npm).** Name the package on the pins lock command:
 
 ```sh
 node scripts/agent-sdk-lock.mjs claude --min-release-age-exclude=@anthropic-ai/claude-agent-sdk
 ```
 
-`.npmrc` stays as it is, and only the named package skips the age
-rule: a dependency it brings still follows it, so npm takes the newest version in that dependency's
-range that is 21 days old, and fails only when no version in the range is. If the fix needs a younger
-one, read it and name it with a second `--min-release-age-exclude=<dep>`. The lockfile then holds the
-version, so `npm ci` installs it and a later plain `npm install` keeps it without the flag. Say in
-the commit why it could not wait. `min-release-age-exclude` needs npm 11.17.0 or newer (npm 11.15
-and 11.16 apply the age rule but know no exclude and refuse the version). The recipe is tested,
-offline against a registry on 127.0.0.1, by `tests/npm-policy/release-age-override.test.mjs`
+`.npmrc` stays as it is, and only the named package skips the age rule: a dependency it brings
+still follows it, so npm takes the newest version in that dependency's range that is 21 days old,
+and fails only when no version in the range is. If the fix needs a younger one, read it and name
+it with a second `--min-release-age-exclude=<dep>`. The lock then holds the version, so `npm ci`
+installs it. `min-release-age-exclude` needs npm 11.17.0 or newer (npm 11.15 and 11.16 apply the
+age rule but know no exclude and refuse the version). The recipe is tested, offline against a
+registry on 127.0.0.1, by `tests/npm-policy/release-age-override.test.mjs`
 (`OAR_TEST_NPM_CLI=<path to npm-cli.js>` picks the npm it runs):
 `node --test tests/npm-policy/release-age-override.test.mjs`.
 
 ### The trust-downgrade check
 
-`npm run check:trust` (`scripts/npm-trust-check.mjs`) reads `package-lock.json` and
-`server/agent-sdks/*/pin-lock.json` and, for every package resolved from registry.npmjs.org, the
-registry's full document of that package (one fetch each). It refuses a locked version whose publish
+`pnpm run check:trust` (`scripts/npm-trust-check.mjs`) reads `pnpm-lock.yaml` and
+`server/agent-sdks/*/pin-lock.json` and, for every package resolved from registry.npmjs.org (in
+`pnpm-lock.yaml` every entry), the registry's full document of that package (one fetch each). It
+refuses a locked version whose publish
 evidence is weaker than that of any version published before it: a staged publish (an approver),
 then a trusted publisher with a provenance attestation, then a provenance attestation, then none. A
 package that publishes from CI and then gets a release published by hand is what a stolen maintainer
 token looks like. Earlier means earlier by publish time, not by semver; a stable version is compared
 with stable versions only. The rules are pnpm's `trustPolicy: no-downgrade` (the script names the
-source it follows).
+source it follows), which pnpm applies itself when it resolves; the script checks the whole lock
+again, and the SDK pin locks pnpm never sees.
 
-- **Run it by hand after any `npm install` or `npm update` that changed `package-lock.json`.**
-  `scripts/agent-sdk-lock.mjs` and `scripts/pack-release.mjs` run it themselves (see below). It
-  needs the network, so it is not part of `npm test`; its own unit test
+- **Run it by hand after any `pnpm add`, `pnpm update` or `pnpm install` that changed
+  `pnpm-lock.yaml`.** `scripts/agent-sdk-lock.mjs` and `scripts/pack-release.mjs` run it themselves
+  (see below). It needs the network, so it is not part of `pnpm test`; its own unit test
   (`scripts/npm-trust-check.test.mjs`) is offline. `node scripts/npm-trust-check.mjs <lock>...`
   checks named lockfiles, `--ref <commit>` a commit's locks.
 - It prints one line per problem and exits 1 on a downgrade or when a registry document cannot be
-  read: it fails closed. So does a lock that is not lockfileVersion 2 or 3, an entry (other than a
-  link or a bundled one) that does not come from registry.npmjs.org, a publish time that is not a
+  read: it fails closed. So does a pin lock that is not lockfileVersion 2 or 3, a `pnpm-lock.yaml`
+  the reader does not know (not lockfileVersion 9.0, an unknown key, a patch), an entry (other than
+  a link or a bundled one) that does not come from registry.npmjs.org, a publish time that is not a
   date, and a run that checked no version. One limit of 3 minutes holds for the whole run, and
   after the first network failure no new fetch starts, so a release fails within minutes when the
   registry hangs. Two points are stricter than pnpm: a junk publish time of the locked version
@@ -180,26 +301,29 @@ source it follows).
 
 ### What a global install gets
 
-`npm install -g @oar-sh/oar` (the oar.sh installers, `oar update`) reads no project `.npmrc`: the
-file is not in the package, and a global install reads only the user's and npm's own config. None
-of the four rules above applies there. What holds there:
+`npm install -g @oar-sh/oar` (the oar.sh installers, `oar update`) reads no project `.npmrc` and
+no `pnpm-workspace.yaml`: neither file is in the package, and a global install reads only the
+user's and npm's own config. None of the rules above applies there. What holds there:
 
 - **The exact pins** of `dependencies` in `package.json`: every install gets the versions a release
   was tested with, on any npm.
-- **The shrinkwrap of the release tarball.** npm never packs `package-lock.json`. A release is
-  packed with `npm run pack:release` (`scripts/pack-release.mjs`): it packs the committed tree of
-  `HEAD` with an `npm-shrinkwrap.json` it writes from `package-lock.json` at that moment, the
-  runtime part only (no devDependency, nothing per platform, everything from registry.npmjs.org,
-  better-sqlite3's `"gypfile": false` kept), and prints the tarball's path; publish exactly that
-  file (`npm publish <tarball>`). The checkout never holds an `npm-shrinkwrap.json`
-  (`scripts/pack-release.test.mjs`), and no install runs a script for it. npm 11 installs the
-  published package's whole tree from it, dependencies of dependencies included. **npm 12 ignores
-  a shrinkwrap inside a package** and never packs one either: pack the release with npm 11
-  (`pack-release.mjs` refuses a tarball without the file; `OAR_PACK_NPM_CLI=<path to npm-cli.js>`
-  picks the npm). On npm 12 only the exact pins hold; the dependencies of dependencies resolve
-  afresh at install time.
+- **The shrinkwrap of the release tarball.** npm never packs a lockfile of the checkout. A release
+  is packed with `pnpm run pack:release` (`scripts/pack-release.mjs`): it packs the committed tree
+  of `HEAD` with an `npm-shrinkwrap.json` it writes from that tree's `pnpm-lock.yaml`
+  (`scripts/pnpm-lock.mjs` converts it: the runtime part only, no devDependency, nothing per
+  platform, every `resolved` the registry.npmjs.org tarball, better-sqlite3's `"gypfile": false`
+  written, and a self-check that every dependency resolves by Node's lookup to the version the lock
+  names), and prints the tarball's path; publish exactly that file (`npm publish <tarball>`). The
+  checkout never holds an `npm-shrinkwrap.json` (`scripts/pack-release.test.mjs`), and no install
+  runs a script for it. npm 11 installs the published package's whole tree from it, dependencies
+  of dependencies included. **npm 12 ignores a shrinkwrap inside a package** and never packs one
+  either: pack the release with npm 11.17.0 or newer (`pack-release.mjs` refuses another npm and
+  a tarball without the file; `OAR_PACK_NPM_CLI=<path to npm-cli.js>` picks the npm). On npm 12
+  only the exact pins hold; the dependencies of dependencies resolve afresh at install time.
+  `server/pnpm-workspace.test.mjs` checks that the shrinkwrap holds exactly the packages
+  `pnpm list --prod` names.
 - **The trust check runs before the pack.** `pack-release.mjs` runs
-  [the trust-downgrade check](#the-trust-downgrade-check) on the packed commit's `package-lock.json`
+  [the trust-downgrade check](#the-trust-downgrade-check) on the packed commit's `pnpm-lock.yaml`
   and pin locks, with that commit's exceptions list, and prints its lines to stderr (stdout stays the
   tarball's path). On a downgrade, or when a registry document cannot be read, it packs nothing and
   exits 1. There is no switch to skip it: resolve the finding, or add an exception in a commit and
@@ -209,9 +333,9 @@ of the four rules above applies there. What holds there:
   127.0.0.1 with the `_hasShrinkwrap` flag registry.npmjs.org sets (everything else passed on to
   the configured registry), installs it with `npm i -g` into a temp prefix and checks the tree: on
   npm 11 exactly the shrinkwrap's runtime packages, on npm 12 the exact pins (the rest is printed);
-  on both no install script declared or run, and better-sqlite3's prebuilt binary loads. It needs
-  the registry, so it is not part of `npm test`; `OAR_TEST_NPM_CLI` picks the npm that installs:
-  `npm run test:npm-policy`.
+  on both no install script declared or run, the `oar` bin linked, and better-sqlite3's prebuilt
+  binary loads. It needs the registry, so it is not part of `pnpm test`; `OAR_TEST_NPM_CLI` picks
+  the npm that installs: `pnpm run test:npm-policy`.
 - `bundleDependencies`, the replacement npm 12's documentation names, was measured and not
   adopted. Bundled, the 0.9.33 runtime tree (79 packages, none per platform, none with an install
   script) installs offline on npm 11 and npm 12 with nothing fetched or run, but takes the tarball
@@ -242,7 +366,7 @@ Operator and developer detail moved here from the README.
 
 `server/server.js` is the only entry point, in every mode — manual runs, `oar`, the
 systemd unit, Windows autostart, and the e2e runner all start it
-(`npm start` is an alias for exactly `node server/server.js`).
+(`pnpm start` is an alias for exactly `node server/server.js`).
 Its role is chosen by argv, never by the environment:
 
 - `node server/server.js` — the process stays attached to your terminal as a
@@ -266,7 +390,7 @@ read by unrelated servers started further down that tree.
 ### Runtime ownership
 
 The server launches each conversation's worker itself, so a plain `node server/server.js` —
-`oar start`, `npm start`, the systemd unit, Windows autostart — serves every runtime. Copilot,
+`oar start`, `pnpm start`, the systemd unit, Windows autostart — serves every runtime. Copilot,
 OpenAI BYOK and OpenAI image sessions run on Copilot SDK workers (`server/copilot-worker/`) like
 every other provider's sessions on their workers; there is no engine to choose.
 
@@ -304,9 +428,9 @@ npm link
 npm install -g .
 ```
 
-The commands (`oar help`) are described in the README; in a checkout `oar setup`, `oar stop`, `oar restart`, `oar status` and `oar url` work on `server/config.json`, and `oar start` refuses unless the checkout runs as a service (start it with `npm start`, or see the next paragraph).
+The commands (`oar help`) are described in the README; in a checkout `oar setup`, `oar stop`, `oar restart`, `oar status` and `oar url` work on `server/config.json`, and `oar start` refuses unless the checkout runs as a service (start it with `pnpm start`, or see the next paragraph).
 
-To run a checkout as a systemd user service (Linux), run `node bin/oar.js service install` from a login shell of your own in the checkout (its `PATH` goes into the unit). The unit runs `node <checkout>/server/server.js` with the checkout as its working directory and no `COPILOT_WEB_RELAY_*` paths, so the relay finds `server/config.json`, its data and `server/logs` as with `npm start`; `node bin/oar.js start|stop|restart|status` then go through it, and without the unit `node bin/oar.js start` refuses. A relay running in a terminal is asked to stop first. Under the unit a restart is a deploy for the supervisor too: `git pull`, then a restart from the web UI or `node bin/oar.js restart` (it waits for running turns) starts the new code, `server.js` included. A worktree is a checkout of its own: its install finds the main checkout's unit as another install's and leaves it, unless `--replace`. A hand-made unit (no OAR marker) is the checkout's service only when its `ExecStart` runs `<checkout>/server/server.js` by its full path; one that only has the checkout as its `WorkingDirectory` (`npm start`, `node server/server.js`) is kept as it is and not used by `start|stop|restart`: `node bin/oar.js service install --replace` puts OAR's unit in its place, keeping a copy.
+To run a checkout as a systemd user service (Linux), run `node bin/oar.js service install` from a login shell of your own in the checkout (its `PATH` goes into the unit). The unit runs `node <checkout>/server/server.js` with the checkout as its working directory and no `COPILOT_WEB_RELAY_*` paths, so the relay finds `server/config.json`, its data and `server/logs` as with `pnpm start`; `node bin/oar.js start|stop|restart|status` then go through it, and without the unit `node bin/oar.js start` refuses. A relay running in a terminal is asked to stop first. Under the unit a restart is a deploy for the supervisor too: `git pull` and `pnpm install --frozen-lockfile`, then a restart from the web UI or `node bin/oar.js restart` (it waits for running turns) starts the new code, `server.js` included. A worktree is a checkout of its own: its install finds the main checkout's unit as another install's and leaves it, unless `--replace`. A hand-made unit (no OAR marker) is the checkout's service only when its `ExecStart` runs `<checkout>/server/server.js` by its full path; one that only has the checkout as its `WorkingDirectory` (`npm start`, `pnpm start`, `node server/server.js`) is kept as it is and not used by `start|stop|restart`: `node bin/oar.js service install --replace` puts OAR's unit in its place, keeping a copy.
 
 Relay server output is written to a logfile under `server/logs` for git checkouts, or `~/.oar/logs` (`%APPDATA%\oar\logs`) for global installs, unless `COPILOT_WEB_RELAY_LOG_DIR` is set.
 
@@ -351,7 +475,7 @@ replays a -wal into any main file of its name, so a later rename to `oar.db` wou
 written since. A stray `copilot.db-wal` is only warned about.
 
 **Scripts.** Every migration run by hand (`node server/migrations/00NN-*.mjs [path/to/oar.db]`)
-and `npm run deepseek:import` find the database the same way:
+and `pnpm run deepseek:import` find the database the same way:
 
 ```js
 import { cliDbPath } from '../services/database-file.mjs';
@@ -428,7 +552,7 @@ SDK.
 `OAR_AGENT_SDK_DIR_<SDK>` (the folder the relay launched the worker with, kept for the worker's
 life), then in a git checkout a copy hand-installed in its `node_modules`, then in the relay the
 store's ready folder, then in a checkout's tests (any process of a checkout but the relay) the
-test SDK folder; otherwise `AgentSdkMissingError`, which names `npm run test:sdks` in a checkout. The launch gate in `server-runtime.mjs`
+test SDK folder; otherwise `AgentSdkMissingError`, which names `pnpm run test:sdks` in a checkout. The launch gate in `server-runtime.mjs`
 (`agentSdkDirForLaunch`) maps claude, claude-api and deepseek workers to `claude` and cursor
 workers to `cursor`, and passes the folder on. A missing SDK never holds the request: the chat
 opens at once with the worker launch note *Installing the … SDK*, the turn stays queued, and the
@@ -438,25 +562,29 @@ queued until a later install (Retry in Settings, or the automatic retry) succeed
 when it was written before the last boot or its pid runs a program other than Node.
 
 **A checkout.** The root `package.json` names no package of a pins folder
-(`server/agent-sdk-pins.test.mjs` holds that), so `npm ci` installs no SDK.
+(`server/agent-sdk-pins.test.mjs` holds that), so `pnpm install` installs no SDK.
 
 - *A relay started from a checkout* uses the store exactly as an install does: the reconcile at
   start installs the SDKs of the providers in use into `~/.oar/sdks` or `%APPDATA%\oar\sdks`
   (shared with a global install on the same machine, unless `OAR_STATE_ROOT` or `OAR_SDK_DIR`
   names another folder), and `oar sdk install <sdk>` writes there.
-- *The tests* (every other process of a checkout) load the SDKs from the checkout's test SDK
-  folder, `.oar-test-sdks/<sdk>/<version>-<hash8>/` at the root (gitignored, never packed), or
-  the absolute folder `OAR_TEST_SDK_DIR` names (a deep worktree on Windows, whose path would pass
-  the store's 120-character limit, or a CI runner's cache). `npm run test:sdks`
-  (`scripts/test-sdks.mjs`) fills it: the store's own install (`npm ci --ignore-scripts` from
-  `pin-lock.json`, marker, lock) with `--prefer-offline`, so a second checkout copies from npm's
-  cache. It fills `claude` and `cursor`, and `koffi` on Windows; `--reinstall` forces fresh
-  folders. It never touches the relay's store. A scratch relay a test starts gets the test folder
+- *The tests* (every other process of a checkout) load the SDKs from the test SDK folder, one
+  per machine and user that every checkout shares: `oar/test-sdks/<sdk>/<version>-<hash8>/` in
+  the user's cache folder (`$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on
+  macOS, `%LOCALAPPDATA%` on Windows), or the absolute folder `OAR_TEST_SDK_DIR` names (a CI
+  runner's cache). A checkout's `.oar-test-sdks` of earlier fills is no longer read; delete it
+  once no test uses it. `pnpm run test:sdks` (`scripts/test-sdks.mjs`) fills the folder: the
+  store's own install (`npm ci --ignore-scripts` from `pin-lock.json`, marker, lock, leases)
+  with `--prefer-offline`. Checkouts on the same pins share a folder; two fills at once take
+  turns on the lock, a killed fill's partial folder goes at the next fill, and the clean-up
+  after a fill keeps every folder a running test leases (test processes lease theirs). It
+  fills `claude`, `cursor` and `openai`, and `koffi` on Windows; `--reinstall` forces fresh folders. It
+  never touches the relay's store. A scratch relay a test starts gets the test folder
   as its `OAR_SDK_DIR` (`tests/relay-server-harness.mjs`); the boot test's scratch relay
   (`tests/helpers/scratch-relay-env.mjs`) keeps its store in its own state root. A unit test
   that reads a real process's identity points its own `OAR_SDK_DIR` at the test folder for
   that test (`tests/helpers/test-sdk-store.mjs`), so Windows finds koffi there.
-  `npm test` first runs `scripts/check-test-sdks.mjs`, which downloads nothing and stops the run
+  `pnpm test` first runs `scripts/check-test-sdks.mjs`, which downloads nothing and stops the run
   with the fill command when a folder is missing or from older pins.
 - *A hand copy*: an SDK package installed by hand in the checkout's `node_modules` (to try a
   version before pinning it) wins over both; `oar doctor` shows it with its version against the
@@ -479,7 +607,7 @@ when it was written before the last boot or its pid runs a program other than No
    [An urgent fix younger than 21 days](#an-urgent-fix-younger-than-21-days)). Last, it runs
    [the trust-downgrade check](#the-trust-downgrade-check) on the new lock (network); on a finding
    it exits non-zero and the old `pin-lock.json` stays.
-3. Run `npm run test:sdks`: the changed pins fill a new folder in the test SDK folder.
+3. Run `pnpm run test:sdks`: the changed pins fill a new folder in the test SDK folder.
 4. Read the new lock's platform entries: every Linux build names its `libc`, and a vendor that
    added or dropped a platform changes what *Not available on this platform* covers (update the
    platform table in `docs/install.md`).
@@ -735,6 +863,196 @@ rule as for the other worker entries applies: never run the entry bare from an a
 
 It then checks the context panel and deletes the chat. It costs real money on the DeepSeek account:
 run it only with the account owner's go-ahead.
+
+### Model bridge workers (OpenAI API, Gemini)
+
+`openai-api` and `gemini` conversations run `server/model-bridge/bridge-session-worker.mjs`, the
+Claude worker with its CLI pointed at a local Anthropic Messages server the worker runs itself
+(`bridge-server.mjs`); a vendor adapter (registered in `adapters.mjs`) talks to the vendor.
+
+- **What the relay hands it.** `applyModelBridgeProviderEnvironment` sets the kind, the key in
+  `MODEL_BRIDGE_API_KEY` (a secret of these two kinds only) and the kind's own Claude Code folder
+  under the data folder. Every `GOOGLE_*` and `OPENAI_*` variable is dropped at launch and again
+  in the worker (the openai SDK reads `OPENAI_CUSTOM_HEADERS` and `OPENAI_LOG` with no option to
+  override them). A provider switched off in Settings starts no worker.
+- **The key stays in the worker.** The worker takes the key out of its environment before anything
+  spawns. The CLI gets `ANTHROPIC_BASE_URL` (127.0.0.1, a random port) and a random per-worker
+  token as `ANTHROPIC_AUTH_TOKEN`, never a vendor variable (`bridge-claude-backend.mjs`).
+- **What the bridge accepts.** The token, a Host of its own loopback address, and a
+  `x-claude-code-session-id`. Residual risk: the token is in the agent's shell environment, so a
+  process the agent starts can call the bridge, and spend the vendor key, for as long as the worker
+  runs. The key is not in the agent's environment (a process of the same user can still read the
+  worker's own environment).
+- **Reasoning state.** A vendor's reasoning state rides in the thinking block's `signature`
+  (`signature-carriage.mjs`), with an owner-only sidecar per session that archive and delete remove.
+  The sidecar keeps at most 5000 entries; its file is appended to and rewritten to that cap once
+  as many lines again were appended, so on disk it holds up to about twice the cap.
+- **The CLI switches** (`bridge-cli-env.mjs`: tool search, experimental betas, the tool set) are
+  options of each adapter's `catalog.cliSwitches`. Re-run `scripts/model-bridge-cli-proof.mjs` on
+  every SDK bump; it prints the CLI version, the routes and the beta flags. `--mode=openai` runs
+  the real `openai-api` worker path (adapter, openai SDK, backend) against a fake Responses
+  endpoint and prints the first call's size per lever variant.
+- **OpenAI (`openai-api`).** `openai/` holds the Responses adapter: requests with `store: false`
+  and the encrypted reasoning carried back through the signature, MCP tool names kept whole (an
+  alias only for a name OpenAI refuses), hosted web search. It calls OpenAI through the openai SDK,
+  installed on demand (`server/agent-sdks/openai`, `loadAgentSdk('openai')`), with every option
+  named, no X-Stainless headers, no retries and an idle deadline. Its key is the Copilot-key OpenAI
+  provider's (`openai_api_key`); its section sits in Settings → Providers → OpenAI API.
+- **Gemini API (`gemini`).** `gemini/` holds the Gemini adapter on `@google/genai`, installed on
+  demand (`server/agent-sdks/gemini`, `loadAgentSdk('gemini')`), only `models.*`, with the key,
+  `vertexai: false`, `apiVersion: 'v1beta'` and the base URL always passed, no retries and an idle
+  deadline; every `GEMINI_*` variable is dropped too. Thought signatures ride in the thinking
+  block's signature with the part they came on (call, text or thought) and go back on exactly
+  that part. Prices are `shared/model-bridge-pricing.mjs`'s dated Gemini rows (cost source
+  `oar-gemini-table`). Its key is `gemini_api_key`, in the API key section of Settings → Providers
+  → Gemini (below the Google AI plan). `scripts/gemini-live-check.mjs --relay <url> --cwd <scratch
+  folder>` runs four turns on the key saved in a running relay.
+- **Cost levers** (`bridge-levers.mjs`, stored per provider): sub-agent model, Explore/Plan agents,
+  the short system prompt, the auto-compact cap, relay_tool and preview. `openai-api-backend.mjs`
+  starts the backend with a named variant ("switches", "levers") for callers outside the worker.
+- **Usage.** Every model call is booked with its own price (`usage-ledger.mjs`, the dated table in
+  `shared/model-bridge-pricing.mjs` with the long-context step); the turn's cost goes into the
+  token booking and the provider's card in Check Usage.
+
+### OpenAI Codex workers
+
+`server/openai-codex-worker/` drives the pinned `codex app-server` over JSON-RPC on stdio. OAR answers
+every approval Codex asks for; the user is never asked per call.
+
+- **Plan mode is enforced by OAR's command allow-list, not by Codex's sandbox.** A plan turn runs
+  with sandbox `read-only` and approval policy `untrusted`, so Codex asks OAR about each command.
+  A command OAR accepts under `untrusted` runs outside the sandbox (measured with 0.174.0). That
+  makes `codex-plan-commands.mjs` the only boundary for every command that runs:
+  - default-deny: read-only programs only;
+  - a flag allow-list per program, checked after shell quote removal and with short-flag clusters
+    split;
+  - an unknown program or flag means decline.
+  When you add a program or a flag there, add its bypass cases to `codex-plan-commands.test.mjs`.
+- **Fail closed.** At start the worker runs Codex's sandbox self-test (`checkCodexSandbox` in `codex-launch.mjs`,
+  `codex sandbox --` with a write probe). If it fails, or on Windows, a plan turn declines every
+  command and says so once in the chat. The self-test only guards commands Codex runs without
+  asking OAR; it is no guard for the ones OAR accepts.
+- **Cost.** Calls are metered at OAR's loopback Responses tap and priced with the OpenAI API table
+  (cost source `oar-bridge-table`, the same prices as `openai-api` chats). A model the table does
+  not know is booked as cost unknown.
+- **Where it lives.** `server/openai-codex/` is the relay side: binary checks (`codex-binary.mjs`),
+  paths, the `config.toml` OAR writes for each start (`codex-config.mjs`), Codex's environment,
+  the launch and the Settings state. `server/openai-codex-worker/` is the worker: the JSON-RPC
+  client, the turn runner, approvals, the plan-mode allow-list, lingering background work, usage
+  and errors. `shared/openai-codex.mjs` holds the pin and the sha256 allow-list, per platform.
+  `server/agent-sdks/codex/` is the npm pin.
+- **A Codex version bump** needs all of these, in one change:
+  - the new pin and lockfile in `server/agent-sdks/codex/`;
+  - the new sha256 rows in `shared/openai-codex.mjs`, one per supported platform, from the
+    published packages;
+  - a new protocol fixture (`node scripts/codex-schema-fixture.mjs --binary <bin/codex>`), diffed
+    against the previous one;
+  - the config keys re-checked against the new build (`app-server --strict-config
+    --print-startup-config`; an unknown key stops Codex);
+  - `node scripts/codex-fake-upstream-proof.mjs --store=<install>` passing every check, Stop
+    included. It runs the real binary against a fake Responses endpoint on loopback, with a
+    placeholder key, so it costs nothing;
+  - `unshare -rn sh -c 'ip link set lo up && node scripts/codex-plan-account-proof.mjs --store=<install> --work=<dir>'`
+    passing: the plan config loads under `--strict-config` and `account/read` without a sign-in
+    answers `requiresOpenaiAuth: true`. No network, no sign-in, no account.
+- **The ChatGPT plan's sign-in** (`codex-account.mjs`) lives in one plan home,
+  `<dataDir>/openai-codex/plan/` (0700, `auth.json` 0600, Codex's own file store). It is the
+  `CODEX_HOME` of the account host and of every plan chat, so a relay has one refresh token and
+  never a copy. OAR never reads `auth.json`; it checks owner, type and mode, and deletes it when
+  the sign-in ends (sign-out, a refresh refused for good). State copies leave the plan home out
+  (`isCodexPrivatePath`). Nothing reads or writes `~/.codex`: every Codex OAR starts gets
+  `CODEX_HOME`. Never log a user code, a sign-in link or a token: the account host's lines go
+  through `scrubCodexAccountText`. Agents on the relay run as the same OS user and could read the
+  file, the same exposure as Claude's own credentials; OAR does not advertise the path (agent
+  shells drop `CODEX_*`).
+- **Stop on a background row** goes through `thread/backgroundTerminals/terminate`. Never signal
+  Codex's `processId`: it is Codex's terminal id, not an OS process id. The row counts as stopped
+  only once Codex confirms.
+
+### Gemini (Google AI plan) workers
+
+`gemini-plan` conversations run `server/gemini-plan-worker/gemini-plan-session-worker.mjs`, which
+drives the user's own `agy acp` over ACP (JSON-RPC over stdio) with Grok's hand-written client
+(`server/grok-worker/acp-client.mjs`, additive options only). agy runs its own agent loop and
+tools; the worker maps its `session/update` frames to OAR's channels and answers its permission
+requests. Its log lines read `[gemini-plan-worker …]`. The user guide is
+[docs/providers.md](docs/providers.md#gemini-google-ai-plan).
+
+**Hard limits (Antigravity Additional Terms cl.6).** Every change keeps these:
+
+- `agy` stays unmodified, and OAR spawns it. No gateway or base-URL redirect, no use as a raw completion endpoint for OAR's own loop; agy runs its own agent loop.
+- OAuth tokens are never read or used outside agy (OAR never opens agy's token file or keyring entry, never copies HOME between machines).
+- One owner and one login per relay; no pooling or sharing across users.
+- OAR does not bundle or redistribute the agy binary. The user installs it; OAR finds it, checks its version against an allow-list, and runs a read-only pinned copy if possible.
+
+**Where things are.**
+
+- `shared/gemini-plan.mjs`: the provider id, the labels, the refusal codes (`GEMINI_PLAN_CODES`),
+  Google's install links, the allow-list (`AGY_ALLOW_LIST`, `AGY_CPU_FLAGS`) and the
+  telemetry-model rule (`geminiPlanModelNeedsTelemetry`). No Node imports.
+- `server/gemini-plan/` (the host): `agy-binary.mjs` locates and verifies agy (owner and write
+  permissions, executable, per-platform sha256, CPU flags on Linux; after spawn
+  `agentInfo.version` and protocol 1) and makes the read-only pinned copy; `agy-args.mjs` is the
+  only place agy's command line is built (`acp` always with `--disable-telemetry`; the forbidden
+  flags and the `update`/`remote-control` subcommands can never be emitted, and `usage` only as
+  exactly `usage --json` for the owner's **Check quota now** click);
+  `agy-env.mjs` builds agy's environment from an allow-list (no `GEMINI_*`, `GOOGLE_*`, `AGY_*`,
+  `CLOUDSDK_*`, `OAR_*`; `AGY_CLI_DISABLE_AUTO_UPDATE=true` always); `agy-paths.mjs` is the one
+  place a path into the private home (`<data>/gemini-plan/home`, 0700 or an owner-only ACL) is
+  joined; `agy-login-service.mjs` runs `agy acp --login` for Settings; `agy-acp-probe.mjs` is the
+  sign-in check and sign-out over ACP; `agy-scrub.mjs` scrubs agy's output (codes, tokens, links);
+  `gemini-plan-settings-service.mjs` and `gemini-plan-provider.mjs` are the relay's side.
+- `server/gemini-plan-worker/` (the worker): `gemini-plan-agent.mjs` (one agy process: initialize,
+  `session/new` or `session/load` with the replay dropped, mode and model switches, the
+  telemetry-model refusal), `gemini-plan-turn-runner.mjs` (turns, steering by open-prompt count,
+  cancel with a 15 s kill, `/compact`, frames outside a turn as a continuation turn),
+  `gemini-plan-permissions.mjs` (tool kind × session tools × relay mode × step-only policy; one-shot
+  options only), `gemini-plan-tools.mjs` (OAR's MCP server as one stdio entry; both agy tool-name
+  shapes; image blocks behind `GEMINI_PLAN_ACCEPTS_IMAGES`), `gemini-plan-models.mjs` (the
+  `<base>-<effort>` split). It reaches the host only through `agy-host-interface.mjs`.
+- `gemini-plan-source-shape.test.mjs` pins that no worker module imports `fs`, builds agy
+  arguments or environment of its own, or starts agy other than through the host's launch. Keep
+  it that way: nothing under `server/gemini-plan*` opens, lists or copies anything in agy's data
+  folder.
+
+**Launch.** `session-worker-launch-service.mjs` starts the worker with
+`COPILOT_WEB_RELAY_WORKER_KIND=gemini-plan`, `GEMINI_PLAN_RELAY_MODEL`, `GEMINI_PLAN_AGY_PATH`,
+`GEMINI_PLAN_PIN_COPY` and the data folder (`gemini-plan-launch.mjs`). The worker verifies agy
+itself before every spawn. OAR's MCP entry carries no relay credential: the MCP server derives
+the conversation's token from the relay's secrets file, and a step-only session
+(`OAR_MCP_STEP_ONLY=1`) uses the step token alone. The caller kind `gemini-plan` caps
+`wait_seconds` at 150 (agy ends an MCP call after 180 s).
+
+**Tests.** No real agy and no login in CI. `tests/fixtures/fake-agy-acp.mjs` answers from scripted
+scenarios shaped like the recorded transcripts (`FAKE_AGY_SCENARIO`; the list is at the top of
+the file), `fake-agy-login.mjs` plays the sign-in and `fake-agy-acp-probe.mjs` the status probe.
+Fakes report made-up versions (9.9.9), never a listed one, so a listed build's CPU flags
+(`AGY_CPU_FLAGS`) never depend on the test host.
+
+**Live checks.** What only a signed-in agy can show is in
+[docs/gemini-plan-live-checklist.md](docs/gemini-plan-live-checklist.md). It runs on a test relay
+after the owner signed in through Settings; no agent signs in or touches the account.
+
+**Adding or retiring an agy version** (`AGY_ALLOW_LIST` in `shared/gemini-plan.mjs`). Exact
+versions only, no ranges. Every new version goes through these steps, in this order:
+
+1. Re-read Google's Antigravity Additional Terms, the FAQ and agy's CHANGELOG for that version,
+   the models that need telemetry included (`geminiPlanModelNeedsTelemetry`). Wait until the
+   release is at least 2 days old.
+2. Record the hashes per platform: the sha256 of each official release asset (`archiveSha256`) and
+   of the extracted binary (`binarySha256`). A platform OAR has not run keeps `null` and is refused.
+   Note the CPU features the build needs (`AGY_CPU_FLAGS`).
+3. Replay OAR's ACP fixtures against the new build: check its frames against the scenarios of
+   `fake-agy-acp.mjs` and adjust the fake where agy changed (tool-name shapes, permission
+   options, steer and cancel answers, replay on load).
+4. Run the unauthenticated contract run in a scratch HOME: the update block, `acp --help` still
+   lists `--disable-telemetry`, `agentInfo.version`, the hosts and paths agy touches watched. A
+   signed-out run makes no network call by design, so its network window is short (the 1.6.4 run
+   saw none); telemetry hosts show only in the signed-in check below.
+5. Run the [live checklist](docs/gemini-plan-live-checklist.md) on a test relay with that build,
+   the scratch-proxied telemetry host check included.
+6. Only then add the entry, and retire the old version in the same change, together with its tests
+   and docs mentions (`docs/install.md` names the listed version and platforms).
 
 ### Claude API workers
 
@@ -1138,7 +1456,7 @@ maintainer and is not recorded in the repository.
 ### One-time setup per checkout
 
 ```bash
-npm run setup:git -- --work-url <url of your PRIVATE repository>
+pnpm run setup:git --work-url <url of your PRIVATE repository>
 ```
 
 It sets `core.hooksPath` to `scripts/git-hooks` (shared by every worktree of the checkout), adds
@@ -1165,10 +1483,10 @@ git switch -c dev/<topic> origin/main   # start from the current public main
 # ...commit as often as you like; these commits are never published...
 git push                                # goes to the private remote
 git fetch origin && git rebase origin/main   # when main moved meanwhile
-npm run land -- -m "Subject line" --body-file notes.txt
+pnpm run land -m "Subject line" --body-file notes.txt
 ```
 
-`npm run land` refuses unless the branch is clean and sits on top of `origin/main`, then runs the
+`pnpm run land` refuses unless the branch is clean and sits on top of `origin/main`, then runs the
 hygiene guard, the unit suite and the end-to-end suite on exactly the tree that is about to be
 published. Only if all three pass does it build **one** squashed commit, push it to `origin/main`,
 mirror `main` to `work`, switch the checkout to `main` and delete the topic branch locally and on
@@ -1183,9 +1501,9 @@ run where `main` is not held by another worktree; it checks that first and says 
 Commit and push in the worktree, remove it, then `git switch dev/<topic>` in the main checkout and
 land there.
 
-From PowerShell call the script directly, `node scripts/land.mjs -m "…" --body-file notes.txt`:
-npm's PowerShell shim swallows the `--` separator and then reads `--body-file` as its own option.
-The same goes for `node scripts/setup-git.mjs --work-url <url>`.
+pnpm passes everything after the script name to the script, so no `--` goes before the options
+(pnpm would hand the `--` on as an argument). Without pnpm, call the script directly:
+`node scripts/land.mjs -m "…" --body-file notes.txt`, `node scripts/setup-git.mjs --work-url <url>`.
 
 ### The pre-push hook
 
@@ -1257,16 +1575,16 @@ using `/usr/bin/node`.
 ### Unit tests
 
 Unit tests are colocated as `*.test.mjs` and run with the Node test runner. They load the agent
-SDKs from the checkout's test SDK folder, which you fill once per checkout (and again after a pin
-changes; `npm test` says when):
+SDKs from the machine-wide test SDK folder, which you fill once per machine (and again after a
+pin changes; `pnpm test` says when):
 
 ```bash
-npm run test:sdks  # once: the pinned agent SDKs into .oar-test-sdks (or OAR_TEST_SDK_DIR), from npm's cache when it can
-npm test           # quiet: prints only failing tests (with their file's stderr) and a summary line
-npm run test:verbose   # the same run with Node's spec reporter: every test, passing or not
+pnpm run test:sdks  # once per machine and pins: the pinned agent SDKs into the shared test SDK folder (or OAR_TEST_SDK_DIR)
+pnpm test           # quiet: prints only failing tests (with their file's stderr) and a summary line
+pnpm run test:verbose   # the same run with Node's spec reporter: every test, passing or not
 ```
 
-`npm test` uses `scripts/node-test-failures-reporter.mjs`, so a green run is a single line. That
+`pnpm test` uses `scripts/node-test-failures-reporter.mjs`, so a green run is a single line. That
 keeps the output short where a tool or an agent reads it; use `test:verbose` to watch a run. While it
 runs, a progress line (`… N tests done, F failed (Ts)`) shows that it moves: rewritten in place on a
 terminal, a new line every 30 seconds in a log or a pipe. `OAR_TEST_PROGRESS=0` turns it off.
@@ -1287,7 +1605,7 @@ In CI the unit workflow (`.github/workflows/unit.yml`) runs only when started by
 workflow**), not on pushes or at night: run the suite yourself before you push.
 
 The hygiene guard's test-file rules walk the working tree on disk (not `git ls-files`), so
-leftover agent worktrees under `.claude/worktrees/` get scanned too and can fail `npm test` in
+leftover agent worktrees under `.claude/worktrees/` get scanned too and can fail `pnpm test` in
 the main checkout. Remove them (`git worktree remove …`) before running the suite there.
 
 To run a subset, match `*.test.mjs` explicitly — pointing the runner at a directory makes it
@@ -1302,7 +1620,7 @@ node --test server/services/context-usage-view.test.mjs
 ### End-to-end tests
 
 ```bash
-npm run test:e2e
+pnpm run test:e2e
 ```
 
 Expected: **295 passed / 0 failed / 6 skipped on Linux (0.9.10, 2026-10-12)**, and on Windows (0.9.9) 201
@@ -1351,14 +1669,14 @@ Specs must resolve the relay URL, auth token, and database exclusively through
 `tests/e2e-env.mjs` (fed by `run-e2e.mjs` via `PLAYWRIGHT_BASE_URL`, `RELAY_TEST_TOKEN`,
 `RELAY_TEST_DATA_DIR`). Never read `server/config.json`, open `server/data/oar.db` (or
 `copilot.db`), or target `http://127.0.0.1:3333` from a spec — those belong to the live relay.
-`relayDbPath()` resolves the test relay's file. `npm test` and `run-e2e.mjs` fail a run that
+`relayDbPath()` resolves the test relay's file. `pnpm test` and `run-e2e.mjs` fail a run that
 leaves a new database file in `server/data` or anything in `server/backups` of the checkout
 (`scripts/worktree-data-guard.mjs`).
 
 **The backup specs need room in the temp folder.** `tests/db-backup.spec.mjs` starts relays in
 `os.tmpdir()`, and a relay skips its backup when the disk would keep less than max(1 GiB, 5 %) free.
 On a small temp disk (a tmpfs `/tmp`) the spec skips itself and says so. Run it with `TMPDIR` on a
-disk with more than 1 GiB free (and 5 % of the disk to spare): `TMPDIR=$HOME/tmp npm run test:e2e`.
+disk with more than 1 GiB free (and 5 % of the disk to spare): `TMPDIR=$HOME/tmp pnpm run test:e2e`.
 For a release gate a skip there counts as a failure.
 
 That isolation env lives in `tests/relay-server-harness.mjs` (`startRelayServer`), which
@@ -1390,14 +1708,68 @@ loopback `http(s)` URL.
 ### Live smoke tests
 
 `tests/agents/` contains smoke tests that send real prompts through a **live** relay. They are
-excluded from `npm test`, skip unless `RELAY_TEST_TOKEN` is set, and must never be run
+excluded from `pnpm test`, skip unless `RELAY_TEST_TOKEN` is set, and must never be run
 implicitly:
 
 ```bash
-npm run test:agents:smoke   # requires a live relay + RELAY_TEST_TOKEN; ask the user first
+pnpm run test:agents:smoke   # requires a live relay + RELAY_TEST_TOKEN; ask the user first
 ```
 
 Do not run tests that spawn Copilot CLI clients unless explicitly permitted.
+
+### Relay smoke test per provider
+
+`scripts/relay-smoke.mjs` (`pnpm run smoke:relay [flags]`) boots relays built from this
+checkout and drives them through their HTTP API, as the UI does. It catches wiring the unit
+tests cannot see, because they import modules and inject services. Each relay is a throwaway:
+its own state root (data folder, config, HOME, temp folder, port above 40000) inside `--scratch`
+(default: the temp folder). The tool refuses to start (exit 2) when a pinned folder is unset,
+outside that root, or a folder a live relay uses, and on an unknown flag. It stops only the
+relay it started, and deletes the state roots at the end, also when it is stopped (Ctrl-C,
+SIGTERM, SIGHUP). With `--keep` it keeps them but deletes their databases (`oar.db` with its
+`-wal` and `-shm`), the only place a key was written; a database it cannot delete fails the run.
+
+- **Static (relay A, no model, no key):** the runtime under `tests/helpers/runtime-probe.mjs`.
+  It calls every parameterless GET under `/api` and every `/api/settings/*` POST except a few
+  that reach past the machine; no answer may be 501 or "service missing". It also starts every
+  worker entry file by its path, and again through a link whose path holds a space; each must
+  reach its main (exit non-zero without a session id, not exit 0 with no output).
+- **Bindings (relay B, `node server/server.js` with workers):** per provider kind, bootstrap,
+  then `runtime_sessions.provider_type` and the launched worker's kind must both equal the kind.
+  A kind without a credential runs this check on a placeholder key whose base URL is a closed
+  local port, so nothing reaches a provider.
+- **Live (relay B, with a credential):** a turn, a steer into a running turn, a background task
+  whose result starts a continuation turn, and a `relay_tool list_sessions` call, on the kind's
+  cheapest model. It prints each kind's cost from `turn_token_usage`, a few cents per run.
+
+The provider kinds come from the relay's registries (the worker kinds on the Claude SDK; a
+model-bridge kind once it has a catalog row), never from a list in the tool. The live part
+needs the test SDK folder (`pnpm run test:sdks`).
+
+Credentials reach the scratch relay only through its own settings routes. There are three
+ways to provide them:
+
+- `--keys-from <data dir>`: opens that relay's database read-only and reads only the provider
+  key rows.
+- `--key-file <kind>=<path>`: a file holding one key.
+- `--claude-config-dir <dir>`: a Claude login folder for the subscription kind. The account's
+  own `~/.claude` (of its real home, of `$HOME`, and `$CLAUDE_CONFIG_DIR`) is refused, and so is
+  any relay folder the tool knows of.
+
+With `--static-only` none of them is read: the scratch relay gets placeholders only. Keys are
+never printed or written to the summary.
+**SKIP** means the check did not run, mostly for lack of a credential (or with
+`--static-only`). It never counts as PASS. Exit 0 means no FAIL (SKIP alone is 0), 1 means a
+check failed, 2 means the tool refused to run.
+
+Other flags:
+
+- `--only <kinds>`
+- `--model <kind>=<id>`
+- `--static-only`: no live turns and no key
+- `--json <path>`: the summary, by default in the scratch folder
+- `--live-dir <dir>`
+- `--timeout <s>`
 
 ### Test authoring rules
 
@@ -1479,8 +1851,8 @@ The page loads no code from a third-party server. marked, KaTeX (with mhchem and
 highlight.js are exact-version devDependencies (`marked`, `katex`, `@highlightjs/cdn-assets`, the
 package that holds highlight.js's prebuilt browser files), and `scripts/vendor-browser-libs.mjs`
 copies the files the page needs, unchanged, from `node_modules` into `server/public/vendor/<package>@<version>/`
-with a `manifest.json` (SHA-256 and the SRI hash `index.html` uses). To upgrade one: change its
-version in `package.json`, `npm ci --ignore-scripts`, run `node scripts/vendor-browser-libs.mjs`,
+with a `manifest.json` (SHA-256 and the SRI hash `index.html` uses). To upgrade one: `pnpm add -D -E
+<package>@<version>`, run `node scripts/vendor-browser-libs.mjs`,
 then update the paths and `integrity` values in `index.html` and the vendor entries in
 `server/public/sw.js`; `server/vendor-browser-libs.test.mjs` fails until all of them agree.
 

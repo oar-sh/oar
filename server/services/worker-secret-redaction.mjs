@@ -53,6 +53,7 @@
 // as well).
 
 import { DEEPSEEK_PROVIDER_TYPE } from '../../shared/deepseek-models.mjs';
+import { MODEL_BRIDGE_PROVIDERS } from '../../shared/model-bridge-providers.mjs';
 import { replaceRangesAcrossEscapes } from '../../shared/task-output-text.mjs';
 import { CLAUDE_API_KEY_SETTING_KEY, CLAUDE_API_PROVIDER_TYPE } from './claude-api-settings-service.mjs';
 import { DEEPSEEK_API_KEY_SETTING_KEY } from './deepseek-settings-service.mjs';
@@ -77,6 +78,8 @@ export const SAVED_PROVIDER_KEY_SETTINGS = Object.freeze([
   Object.freeze({ provider: DEEPSEEK_PROVIDER_TYPE, settingKey: DEEPSEEK_API_KEY_SETTING_KEY }),
   Object.freeze({ provider: CLAUDE_API_PROVIDER_TYPE, settingKey: CLAUDE_API_KEY_SETTING_KEY }),
   Object.freeze({ provider: GROK_PROVIDER_TYPE, settingKey: GROK_API_KEY_SETTING_KEY }),
+  // The bridge workers' (OpenAI API, Gemini); the OpenAI key is the saved one.
+  ...Object.values(MODEL_BRIDGE_PROVIDERS).map(({ id, settings }) => Object.freeze({ provider: id, settingKey: settings.apiKey })),
 ]);
 
 /**
@@ -92,6 +95,12 @@ export const PROVIDER_KEY_ENV_VARS = Object.freeze({
   cursor: Object.freeze(['CURSOR_API_KEY', 'CURSOR_SESSION_TOKEN']),
   grok: Object.freeze(['XAI_API_KEY']),
   deepseek: Object.freeze(['DEEPSEEK_API_KEY']),
+  // The bridge worker's key variable (model-bridge-launch.mjs).
+  'openai-api': Object.freeze(['MODEL_BRIDGE_API_KEY']),
+  // What @google/genai reads: GOOGLE_API_KEY, then GEMINI_API_KEY (the
+  // client), GOOGLE_GENAI_API_KEY and GOOGLE_GENAI_ACCESS_TOKEN (its
+  // generated inner client).
+  gemini: Object.freeze(['GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_GENAI_API_KEY', 'GOOGLE_GENAI_ACCESS_TOKEN']),
 });
 
 /** The provider keys in `env` (one provider's, or every provider's), as they are set. */

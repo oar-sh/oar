@@ -3,6 +3,7 @@
 // The conversation list and read routes (the list, the runtime sessions, the
 // folder attribution, the context, message search, the history refresh, one
 // conversation's page and its pins), registered by registerSessionsRoutes.
+import { isModelBridgeProviderType } from '../../shared/model-bridge-providers.mjs';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -94,6 +95,8 @@ export function buildConversationSessionRootPayload({
   resolveClaudeSessionRoot = null,
   // The same Claude Code layout, in the DeepSeek workers' own config dir.
   resolveDeepSeekSessionRoot = null,
+  // The bridge kinds' (OpenAI API, Gemini): (provider, args) → root, each in its own folder.
+  resolveModelBridgeSessionRoot = null,
   resolveCursorSessionRoot = null,
 } = {}) {
   const sid = String(sdkSessionId || '').trim() || String(conversationId || '').trim();
@@ -118,9 +121,12 @@ export function buildConversationSessionRootPayload({
   // never fall through to the branch below. A Claude API session is a Claude
   // session on an API key, in the same place.
   const claudeCodeProvider = String(providerType || '').trim().toLowerCase();
-  if (claudeCodeProvider === 'claude' || claudeCodeProvider === 'deepseek' || claudeCodeProvider === 'claude-api') {
+  const bridgeKind = isModelBridgeProviderType(claudeCodeProvider);
+  if (claudeCodeProvider === 'claude' || claudeCodeProvider === 'deepseek' || claudeCodeProvider === 'claude-api' || bridgeKind) {
     const nativeSessionId = String(claudeNativeSessionId || '').trim();
-    const resolveRoot = claudeCodeProvider === 'deepseek' ? resolveDeepSeekSessionRoot : resolveClaudeSessionRoot;
+    const resolveRoot = bridgeKind
+      ? (typeof resolveModelBridgeSessionRoot === 'function' ? (args) => resolveModelBridgeSessionRoot(claudeCodeProvider, args) : null)
+      : (claudeCodeProvider === 'deepseek' ? resolveDeepSeekSessionRoot : resolveClaudeSessionRoot);
     if (!nativeSessionId || typeof resolveRoot !== 'function') return null;
     const claudeRoot = resolveRoot({
       claudeNativeSessionId: nativeSessionId,
@@ -249,6 +255,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
     sessionActivityTracker,
     resolveClaudeSessionRoot,
     resolveDeepSeekSessionRoot,
+    resolveModelBridgeSessionRoot,
     resolveCursorSessionRoot,
     getTaskStallMinutes,
     usageLimitPauseService,
@@ -539,10 +546,12 @@ export function registerConversationReadRoutes(app, deps, shared) {
     // so does the Claude Cloud worker (the cloud session's context and token
     // usage), and so does the DeepSeek worker (the Claude one, pointed at
     // DeepSeek), and so does the Claude API one (the Claude worker on an API
-    // key), so all six providers share the stored reader.
+    // key), so all six providers share the stored reader; the gemini-plan
+    // worker posts the Grok shape (agy's usage_update), as does the openai-codex one.
     const usesStoredContextUsage = providerType === 'claude' || providerType === 'cursor'
       || providerType === 'grok' || providerType === 'claude-cloud' || providerType === 'deepseek'
-      || providerType === 'claude-api';
+      || providerType === 'claude-api' || providerType === 'openai-api' || providerType === 'gemini'
+      || providerType === 'gemini-plan' || providerType === 'openai-codex' || providerType === 'codex-plan';
 
     const parsed = usesStoredContextUsage
       ? (() => {
@@ -576,7 +585,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
     // CLI on its heartbeat's steering snapshot.
     const windowStatus = resolveAutoCompactWindowStatus({
       storedWindow: autoCompactWindow,
-      steering: (providerType === 'claude' || providerType === 'deepseek' || providerType === 'claude-api') && copilotSessionId
+      steering: ['claude', 'deepseek', 'claude-api', 'openai-api', 'gemini'].includes(providerType) && copilotSessionId
         ? sessionWorkerRegistry?.getWorker?.(copilotSessionId)?.steering || null
         : null,
     });
@@ -844,6 +853,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
       workspaceRootPath: workspaceState?.currentWorkspaceRootPath || '',
       resolveClaudeSessionRoot,
       resolveDeepSeekSessionRoot,
+      resolveModelBridgeSessionRoot,
       resolveCursorSessionRoot,
     });
     const dbMessages = stmts.getMessages.all(conversationId);
@@ -1075,6 +1085,7 @@ export function registerConversationReadRoutes(app, deps, shared) {
       workspaceRootPath: workspaceState?.currentWorkspaceRootPath || '',
       resolveClaudeSessionRoot,
       resolveDeepSeekSessionRoot,
+      resolveModelBridgeSessionRoot,
       resolveCursorSessionRoot,
     });
     const historyCursor = { limit, beforeMessageId, beforeTimestamp, afterMessageId, afterTimestamp, aroundMessageId };

@@ -1,4 +1,5 @@
 'use strict';
+import { createModelBridgeSessionCleanup } from '../model-bridge/bridge-session-cleanup.mjs';
 import { buildPinList } from '../services/message-pin-list.mjs';
 import { buildHiddenMessageList } from '../services/hidden-message-list.mjs';
 import {
@@ -51,6 +52,7 @@ import { registerModelRoutes } from './model-routes.mjs';
 import { registerHostRoutes } from './host-routes.mjs';
 import { registerConversationReadRoutes } from './conversation-read-routes.mjs';
 import { SCHEMA_VERSION } from '../db-schema.mjs';
+import { buildModelCatalogWithModelBridgeProviders } from '../services/model-bridge-model-catalog.mjs';
 
 const SESSION_WORKER_STATUS_QUEUE_STATES = Object.freeze(['pending', 'processing', 'parked']);
 function normalizeWorkerStatusText(value, fallback = null) {
@@ -762,6 +764,18 @@ export function registerSessionsRoutes(app, deps) {
     // (services/claude-api-settings-service.mjs). Absent in older wiring and
     // most tests, where the provider is simply off.
     claudeApiSettingsService = null,
+    // The model-bridge kinds' settings ('openai-api', 'gemini') for the
+    // settings routes (services/model-bridge-settings-service.mjs). Absent in
+    // older wiring and most tests: those routes answer 501.
+    modelBridgeSettingsService = null,
+    // Gemini on the Google AI plan (provider `gemini-plan`, agy over ACP):
+    // its settings, status and sign-in (gemini-plan/gemini-plan-settings-service.mjs),
+    // for the settings routes and the bootstrap. Absent in older wiring and
+    // most tests: its routes answer 501 and the provider is off.
+    geminiPlanSettingsService = null,
+    // OpenAI over Codex (openai-codex/codex-provider.mjs): Settings → Providers → OpenAI API's
+    // state and the bridge-chats flag the bootstrap reads. Absent: 501, flag off.
+    openAICodexProvider = null,
     // The Claude API card and monthly cap (services/plan-usage-claude-api.mjs),
     // and the cap's one seam (`{ reached, error? }`; a throw counts as
     // reached). Absent in older wiring and most tests: no card, no cap.
@@ -827,6 +841,10 @@ export function registerSessionsRoutes(app, deps) {
     // DeepSeek's Claude Code config directory, which the relay owns: a deleted
     // conversation's leftovers there go with it (claude-session-leftovers.mjs).
     deepseekClaudeConfigDir = '',
+    // The relay's data folder: the bridge kinds' state folders are under it.
+    modelBridgeDataDir = '',
+    // A bridge provider's stored settings (model-bridge-provider.mjs).
+    getModelBridgeSettings = null,
     resolveCursorSessionRoot = null,
     getSharePathPrivacyMode = () => DEFAULT_SHARE_PATH_PRIVACY_MODE,
     sharePathKnownRoots = () => ({ roots: [], userNames: [] }),
@@ -959,7 +977,7 @@ export function registerSessionsRoutes(app, deps) {
   // (empty while Copilot is switched off).
   function buildModelCatalogWithProviders(catalogState, openAISettings = getOpenAIProviderSettings()) {
     const modelState = isCopilotEnabled() ? catalogState : withoutCopilotModels(catalogState);
-    return buildModelCatalogWithClaudeApiProvider(
+    return buildModelCatalogWithModelBridgeProviders(buildModelCatalogWithClaudeApiProvider(
       buildModelCatalogWithDeepSeekProvider(
         buildModelCatalogWithGrokProvider(
           buildModelCatalogWithCursorProvider(
@@ -974,7 +992,7 @@ export function registerSessionsRoutes(app, deps) {
         getDeepSeekProviderSettings(),
       ),
       getClaudeApiProviderSettings(),
-    );
+    ), getModelBridgeSettings, { codexPlan: openAICodexProvider?.plan || null });
   }
 
   // The providers the Refresh button and the background check ask, with
@@ -1113,6 +1131,7 @@ export function registerSessionsRoutes(app, deps) {
     sessionActivityTracker,
     resolveClaudeSessionRoot,
     resolveDeepSeekSessionRoot,
+    resolveModelBridgeSessionRoot: createModelBridgeSessionCleanup({ dataDir: modelBridgeDataDir }).resolveSessionRoot,
     resolveCursorSessionRoot,
     getTaskStallMinutes,
     usageLimitPauseService,
@@ -1176,6 +1195,7 @@ export function registerSessionsRoutes(app, deps) {
     resolveClaudeSessionRoot,
     resolveDeepSeekSessionRoot,
     deepseekClaudeConfigDir,
+    modelBridgeDataDir,
     shares,
     emitGroupChanged,
     isPidAlive,
@@ -1200,6 +1220,9 @@ export function registerSessionsRoutes(app, deps) {
     buildModelCatalogWithProviders,
     consumeWorkspaceRootRateLimit,
     isCopilotEnabled,
+    getModelBridgeSettings,
+    geminiPlanSettingsService,
+    openAICodexProvider,
   });
 
   // The worker recycle's status, read at request time: the recycle is set on
@@ -1315,6 +1338,9 @@ export function registerSessionsRoutes(app, deps) {
     refreshGrokProviderModels,
     deepseekSettingsService,
     claudeApiSettingsService,
+    modelBridgeSettingsService,
+    geminiPlanSettingsService,
+    openAICodexProvider,
     tokenUsageService,
     getCursorDashboardTokenSettings,
     planUsageService,

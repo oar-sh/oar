@@ -1,0 +1,20 @@
+[
+  { "type": "response.created", "response": { "id": "resp_1", "status": "in_progress" } },
+  { "type": "response.output_item.added", "output_index": 0, "item": { "type": "reasoning", "id": "rs_1", "summary": [] } },
+  { "type": "response.reasoning_summary_part.added", "item_id": "rs_1", "output_index": 0, "summary_index": 0, "part": { "type": "summary_text", "text": "" } },
+  { "type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "Reading the file " },
+  { "type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 0, "delta": "first." },
+  { "type": "response.reasoning_summary_part.added", "item_id": "rs_1", "output_index": 0, "summary_index": 1, "part": { "type": "summary_text", "text": "" } },
+  { "type": "response.reasoning_summary_text.delta", "item_id": "rs_1", "output_index": 0, "summary_index": 1, "delta": "Then the relay." },
+  { "type": "response.output_item.done", "output_index": 0, "item": { "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "gAAAAB-encrypted-state-1" } },
+  { "type": "response.output_item.added", "output_index": 1, "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] } },
+  { "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "delta": "Let me " },
+  { "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 1, "content_index": 0, "delta": "look." },
+  { "type": "response.output_item.done", "output_index": 1, "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] } },
+  { "type": "response.output_item.added", "output_index": 2, "item": { "type": "function_call", "id": "fc_1", "call_id": "call_read_1", "name": "Read", "arguments": "" } },
+  { "type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 2, "delta": "{\"file_path\":" },
+  { "type": "response.function_call_arguments.done", "item_id": "fc_1", "output_index": 2, "arguments": "{\"file_path\":\"/home/dev/a.txt\"}" },
+  { "type": "response.output_item.done", "output_index": 2, "item": { "type": "function_call", "id": "fc_1", "call_id": "call_read_1", "name": "Read", "arguments": "{\"file_path\":\"/home/dev/a.txt\"}" } },
+  { "type": "response.output_item.done", "output_index": 3, "item": { "type": "function_call", "id": "fc_2", "call_id": "call_relay_1", "name": "mcp__relay__relay_tool", "arguments": "{\"action\":\"list_relays\"}" } },
+  { "type": "response.completed", "response": { "id": "resp_1", "status": "completed", "usage": { "input_tokens": 30000, "input_tokens_details": { "cached_tokens": 28000 }, "output_tokens": 420, "output_tokens_details": { "reasoning_tokens": 300 }, "total_tokens": 30420 } } }
+]

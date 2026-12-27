@@ -966,6 +966,43 @@ test('send validation happy path: unswitched flow applies the session pill and r
   assert.equal(repoBrowserState.sessionRootPath, '/live-root', 'the repo browser root reflects the validated conversation');
 });
 
+// An older relay's compacted chat has no session ids at all; the relay binds
+// it at its first send, so the page posts it. A chat that was never compacted
+// and has no session still waits, with the banner.
+function unboundPayload(title, compactedFrom = null) {
+  return { sdkSessionId: null, runtimeSession: { sdkSessionId: null, id: 'rt-unbound' }, sessionRootPath: '', sessionRootName: title, title, compactedFrom };
+}
+
+async function sendIntoUnbound(compactedFrom) {
+  const convId = nextId('conv-unbound');
+  conversations[convId] = { id: convId, title: 'Unbound' };
+  setCurrentConv(convId);
+  resetComposer('next item on the checklist');
+  getById('model-banner').textContent = '';
+  messagesEl.innerHTML = '';
+  const posted = [];
+  fetchHandler = async (url) => {
+    if (url.includes(`/api/conversation/${convId}?`)) return unboundPayload('Unbound', compactedFrom);
+    if (url.includes('/api/message')) { posted.push(url); return { conversationId: convId, messageId: nextId('srv') }; }
+    if (url.includes(`/api/conversation/${convId}/draft`)) return { ok: true, draftText: '', draftUpdatedAt: new Date().toISOString() };
+    throw new Error(`unexpected fetch: ${url}`);
+  };
+  await view.sendMessage();
+  return { posted, banner: String(getById('model-banner').textContent || '') };
+}
+
+test('a compacted chat with no session ids is sent; the relay binds it at its first send', async () => {
+  const { posted, banner } = await sendIntoUnbound('conv-compacted-source');
+  assert.equal(posted.length, 1, 'the message is posted');
+  assert.doesNotMatch(banner, /waiting to be claimed/);
+});
+
+test('a chat that was never compacted and has no session still waits, with the banner', async () => {
+  const { posted, banner } = await sendIntoUnbound(null);
+  assert.equal(posted.length, 0, 'nothing is posted');
+  assert.match(banner, /waiting to be claimed by the relay/);
+});
+
 // ---------------------------------------------------------------------------
 // Bug 5 — the monthly quota badge renders at exactly 0% and hides only when
 // the data is absent (null/undefined/NaN).

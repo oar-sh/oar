@@ -553,16 +553,35 @@ function sliceModel(slice, { links, readOnly, working, workingSessions = [], can
     links: links.filter((link) => toText(link?.sliceId) === toText(slice?.id)).map(linkModel),
     // The relay's warnings on this slice (project-warnings.mjs).
     warnings: list(slice?.warnings).map((warning) => toText(warning?.text)).filter(Boolean),
+    // Each warning with its kind and whether the owner may dismiss it here.
+    warningItems: list(slice?.warnings).filter((warning) => toText(warning?.text)).map((warning) => ({
+      text: toText(warning.text),
+      kind: toText(warning.kind),
+      dismiss: can('slice.warning_dismiss') && DISMISSABLE_KINDS.has(toText(warning.kind)),
+    })),
+    // The owner's dismissals on the slice's commit now (project-warning-dismiss.mjs).
+    dismissed: list(slice?.dismissedWarnings).filter((item) => DISMISSABLE_KINDS.has(toText(item?.kind))).map((item) => ({
+      kind: toText(item.kind),
+      text: `${item.mode === 'confirmed' ? 'Confirmed' : 'Dismissed'} by the owner (${WARNING_KIND_TEXT[toText(item.kind)]})${toText(item.note) ? `: ${toText(item.note)}` : ''}`,
+      undo: can('slice.warning_dismiss'),
+    })),
     // What a folded slice must not hide: a failed commit check, or that it
-    // waits on the owner. A pending check is the short normal state after a booking.
+    // waits on the owner. A pending check is the short normal state after a
+    // booking; a failed one whose warnings the owner all dismissed is seen.
     foldWarning: [
-      FAILED_CHECKS.has(checkResult) ? `Commit check: ${CHECK_TEXT[checkResult]}` : '',
+      FAILED_CHECKS.has(checkResult) && !checkSeen(slice) ? `Commit check: ${CHECK_TEXT[checkResult]}` : '',
       slice?.awaitingOwner === true ? 'Waits on you' : '',
     ].filter(Boolean).join(' · '),
   };
 }
 
 const FAILED_CHECKS = new Set(['missing', 'not_on_target']);
+// The commit-check warnings the owner may dismiss, and their names.
+const DISMISSABLE_KINDS = new Set(['commit_check', 'commit_pending', 'commit_drift']);
+const WARNING_KIND_TEXT = Object.freeze({ commit_check: 'commit check', commit_pending: 'commit check pending', commit_drift: 'commit drift' });
+// The owner dismissed the slice's commit-check warnings and none is raised.
+const checkSeen = (slice) => list(slice?.dismissedWarnings).some((item) => DISMISSABLE_KINDS.has(toText(item?.kind)))
+  && !list(slice?.warnings).some((warning) => DISMISSABLE_KINDS.has(toText(warning?.kind)));
 
 // A slice's merged mark: its commit on the target branch, checked (ok) or
 // not yet (pending, or marked by the owner without a check).
@@ -883,6 +902,8 @@ function historyText(entry, keys) {
     }
     case 'slice.stub': return `Slice ${slice} filed as plan stub${Number.isInteger(after.number) ? ` no. ${after.number}` : ''}`;
     case 'slice.stub_answer': return after.dismissed ? `${slice}: plan stub dismissed by the owner` : `${slice}: plan stub answered by the owner`;
+    case 'slice.warning_dismiss': return `${slice}: ${after.mode === 'confirmed' ? 'warning marked confirmed' : 'warning dismissed'} by the owner (${WARNING_KIND_TEXT[toText(after.kind)] || 'commit check'})${toText(after.note) ? `: ${toText(after.note).slice(0, 500)}` : ''}`;
+    case 'slice.warning_undismiss': return `${slice}: warning dismissal undone (${WARNING_KIND_TEXT[toText(before.kind)] || 'commit check'})`;
     case 'slice.commit_check': return `${slice}: commit check ${CHECK_TEXT[after.commitCheck] || toText(after.commitCheck) || 'done'}`;
     case 'link.add': return `Link added${toText(after.kind) ? ` (${toText(after.kind)})` : ''}`;
     case 'link.remove': return `Link removed${toText(before.kind) ? ` (${toText(before.kind)})` : ''}`;
@@ -1335,7 +1356,7 @@ export function sliceBodyId(projectId, sliceId) {
 
 // Whether the row has anything beyond its head and owner line to fold away.
 function hasFold(slice) {
-  return !!(slice.targetBranch || slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || slice.note || slice.links.length);
+  return !!(slice.targetBranch || slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || list(slice.dismissed).length || slice.note || slice.links.length);
 }
 
 const DROPPABLE = new Set(['planned', 'ready', 'in_progress', 'implemented']);
@@ -1434,10 +1455,34 @@ function sliceNode(doc, slice, { projectId, open = false }) {
   } else if (slice.checkAgain) {
     body.append(actionButton(doc, 'project-page-check-again', 'Check again', { pageAction: 'check-again', projectId, sliceId: slice.id }));
   }
-  if (slice.warnings.length) {
+  const items = list(slice.warningItems).length ? slice.warningItems : slice.warnings.map((text) => ({ text }));
+  if (items.length) {
     const warnings = el(doc, 'ul', 'project-slice-warnings');
-    for (const text of slice.warnings) warnings.append(el(doc, 'li', 'project-slice-warning', text));
+    for (const item of items) {
+      if (!item.dismiss) {
+        warnings.append(el(doc, 'li', 'project-slice-warning', item.text));
+        continue;
+      }
+      // The text keeps its own node; Dismiss… goes beside it.
+      const line = el(doc, 'li', 'project-slice-warning-row');
+      line.append(el(doc, 'span', 'project-slice-warning', item.text), doc.createTextNode(' '));
+      line.append(actionButton(doc, 'project-page-warning-dismiss', 'Dismiss…', { pageAction: 'warning-dismiss', projectId, sliceId: slice.id, kind: item.kind }));
+      warnings.append(line);
+    }
     body.append(warnings);
+  }
+  if (list(slice.dismissed).length) {
+    const dismissed = el(doc, 'ul', 'project-slice-dismissed');
+    for (const item of slice.dismissed) {
+      const line = el(doc, 'li', 'project-slice-dismissed-row');
+      line.append(el(doc, 'span', 'project-slice-dismissed-item', item.text));
+      if (item.undo) {
+        line.append(doc.createTextNode(' '));
+        line.append(actionButton(doc, 'project-page-warning-undismiss', 'Undo', { pageAction: 'warning-undismiss', projectId, sliceId: slice.id, kind: item.kind }));
+      }
+      dismissed.append(line);
+    }
+    body.append(dismissed);
   }
   if (slice.note) body.append(el(doc, 'p', 'project-slice-note', slice.note));
   if (slice.links.length) body.append(linksNode(doc, slice.links, { removable: slice.menu ? slice.id : '', projectId }));
@@ -1752,6 +1797,20 @@ export function dropDialogNode(doc, { sliceKey = '' } = {}) {
     lead: 'It stays in the milestone, counted nowhere; Restore takes it back to planned.',
     submitLabel: 'Drop',
     fields: [{ name: 'note', label: 'Why', kind: 'textarea', rows: 3, maxLength: FORM_LIMITS.note, required: true, placeholder: 'Why it is not needed' }],
+  });
+}
+
+/** Dismiss a commit-check warning, or mark it confirmed, with a note (the history keeps it). */
+export function dismissWarningDialogNode(doc, { sliceKey = '', warningText = '' } = {}) {
+  return formDialogNode(doc, {
+    id: 'warning-dismiss',
+    title: `Dismiss a warning on ${toText(sliceKey) || 'the slice'}`,
+    lead: `${toText(warningText)} It stays away for this commit; a new commit or another warning raises it again. Undo brings it back.`.trim(),
+    submitLabel: 'Dismiss',
+    fields: [
+      { name: 'mode', label: 'As', kind: 'radio', value: 'dismissed', options: [['dismissed', 'Dismiss', 'It does not apply here.'], ['confirmed', 'Mark confirmed', 'You checked the commit yourself.']] },
+      { name: 'note', label: 'Why', kind: 'textarea', rows: 3, maxLength: 500, required: true, placeholder: 'e.g. the commit is in another repository' },
+    ],
   });
 }
 
@@ -2432,6 +2491,8 @@ export const PROJECT_PAGE_CSS = `
   .project-page-head > .project-warn-badge { justify-self: start; }
   .project-page-warnings:not([hidden]) { color: var(--warn); }
   .project-slice-warnings { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--warn); font-size: var(--fs-meta-sm); }
+  .project-slice-dismissed { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-sm); }
+  .project-page-warning-dismiss, .project-page-warning-undismiss { font: inherit; color: var(--text); background: none; border: 1px solid var(--border); border-radius: calc(4px * var(--ui-scale)); padding: 0 calc(6px * var(--ui-scale)); cursor: pointer; }
   .project-slice-note { margin: 0; white-space: pre-wrap; font-size: var(--fs-meta-sm); }
   .project-page-session-row.is-working .project-page-session-state { color: var(--accent); font-weight: 600; }
   .project-page-session-row.is-stale { opacity: 0.6; }

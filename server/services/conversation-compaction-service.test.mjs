@@ -26,6 +26,7 @@ function readySettings() {
     cursor: { configured: true },
     grok: { enabled: true },
     deepseek: { configured: true, enabled: true },
+    modelBridge: { 'openai-api': { configured: true, enabled: true, models: [] } },
   };
 }
 
@@ -43,6 +44,8 @@ function createBinding(stmts, settings, calls) {
     const providerModel = providerType === 'github' ? null : (String(options.providerModel || model || '').trim() || null);
     counter += 1;
     const id = `runtime-fixture-${counter}`;
+    // As the runtime does: the conversation takes the session id it is bound to.
+    if (sdkSessionId) stmts.setConvSdkSessionIdIfMissing.run(sdkSessionId, nowIso, conversationId);
     stmts.insertRuntimeSession.run(id, conversationId, 'isolated', id, model || null, nowIso, nowIso, sdkSessionId || null, providerType, providerModel);
     return stmts.getRuntimeSessionById.get(id);
   };
@@ -73,6 +76,7 @@ function setup({ settings = readySettings(), binding = null } = {}) {
     getCursorProviderSettings: () => settings.cursor,
     getGrokProviderSettings: () => settings.grok,
     getDeepSeekProviderSettings: () => settings.deepseek,
+    getModelBridgeSettings: (kind) => settings.modelBridge?.[kind] || null,
     getRelayScheduleService: () => ({ carryToCompacted: (from, to) => carried.push(['schedules', from, to]) }),
     getRelayAskService: () => ({ carryToCompacted: (from, to) => carried.push(['asks', from, to]) }),
     getRemoteRelayRegistry: () => ({
@@ -139,11 +143,12 @@ const PROVIDER_KINDS = [
   { name: 'Cursor', runtime: { provider_type: 'cursor', model: 'cursor-fixture-model', provider_model: 'cursor-fixture-model' } },
   { name: 'Grok', runtime: { provider_type: 'grok', model: 'grok-fixture-model', provider_model: 'grok-fixture-model' } },
   { name: 'DeepSeek', runtime: { provider_type: 'deepseek', model: 'deepseek-fixture-model', provider_model: 'deepseek-fixture-model' } },
+  { name: 'OpenAI API (Codex engine)', runtime: { provider_type: 'openai-codex', model: 'gpt-fixture-model', provider_model: 'gpt-fixture-model' } },
   { name: 'Claude Cloud', runtime: { provider_type: 'claude-cloud', model: 'claude-opus-5-5', provider_model: 'claude-opus-5-5' }, cloudSource: { repoUrl: REPO_URL, branch: 'main', environmentId: 'env_fixture' } },
 ];
 
 for (const kind of PROVIDER_KINDS) {
-  test(`a ${kind.name} chat compacts into a chat on the same provider, model and effort, with no session ids`, () => {
+  test(`a ${kind.name} chat compacts into a chat on the same provider, model and effort, bound to its own id with no provider session carried`, () => {
     const ctx = setup();
     seedSource(ctx, { runtime: kind.runtime, cloudSource: kind.cloudSource || null });
     const result = ctx.service.createCompactedConversation(SOURCE);
@@ -154,20 +159,24 @@ for (const kind of PROVIDER_KINDS) {
     assert.equal(target.provider_type, kind.runtime.provider_type);
     assert.equal(target.provider_model, kind.runtime.provider_model);
     assert.equal(target.model, kind.runtime.model);
-    for (const column of ['sdk_session_id', 'claude_cloud_session_id', 'claude_cloud_last_sequence', 'claude_cloud_cost_usd', 'claude_native_session_id', 'cursor_agent_id', 'grok_native_session_id']) {
+    // Bound to its own id, as a bootstrapped chat is (conversation-bootstrap-
+    // routes.mjs passes the new conversation's id): a send is taken at once.
+    assert.equal(target.sdk_session_id, TARGET);
+    // No provider's session is carried over: its first turn starts a new one.
+    for (const column of ['claude_cloud_session_id', 'claude_cloud_last_sequence', 'claude_cloud_cost_usd', 'claude_native_session_id', 'cursor_agent_id', 'grok_native_session_id']) {
       assert.equal(target[column], null, `${column} is not copied`);
     }
     assert.notEqual(target.id, 'runtime-fixture-source');
     const created = conversation(ctx, TARGET);
     assert.equal(created.preferred_model, 'model-fixture-pref');
     assert.equal(created.preferred_reasoning_effort, 'high');
-    assert.equal(created.sdk_session_id, null);
+    assert.equal(created.sdk_session_id, TARGET, 'the bootstrap\'s binding: the conversation\'s own id');
     assert.equal(created.compacted_from, SOURCE);
     assert.equal(created.seed_pending, 1);
     assert.equal(conversation(ctx, SOURCE).archived, 1);
     assert.equal(conversation(ctx, SOURCE).compacted_into, TARGET);
     assert.deepEqual(ctx.bindingCalls.map((call) => [call.options.assignConfiguredProvider, call.options.providerType, call.sdkSessionId]),
-      [[true, kind.runtime.provider_type, null]]);
+      [[true, kind.runtime.provider_type, TARGET]]);
     assert.deepEqual(ctx.carried.map(([what]) => what), ['schedules', 'asks', 'loop-guard', 'agent-rights', 'pipeline-steps']);
     assert.deepEqual(ctx.carried.at(-1), ['pipeline-steps', SOURCE, TARGET]);
   });
@@ -249,6 +258,8 @@ const OFF_CASES = [
   { name: 'Grok switched off', runtime: { provider_type: 'grok', model: 'grok-fixture-model' }, off: { grok: { enabled: false } }, code: 'GROK_NOT_CONFIGURED', text: /Grok is not switched on/ },
   { name: 'DeepSeek without a key', runtime: { provider_type: 'deepseek', model: 'deepseek-fixture-model' }, off: { deepseek: { configured: false, enabled: false } }, code: 'DEEPSEEK_NOT_CONFIGURED', text: /DeepSeek has no API key/ },
   { name: 'DeepSeek switched off', runtime: { provider_type: 'deepseek', model: 'deepseek-fixture-model' }, off: { deepseek: { configured: true, enabled: false } }, code: 'DEEPSEEK_NOT_CONFIGURED', text: /DeepSeek is switched off/ },
+  { name: 'OpenAI API (Codex engine) without a key', runtime: { provider_type: 'openai-codex', model: 'gpt-fixture-model' }, off: { modelBridge: { 'openai-api': { configured: false, enabled: false } } }, code: 'openai-codex.key_missing', text: /OpenAI API is not ready on this relay, .*Set the API key in Settings → Providers → OpenAI API/ },
+  { name: 'OpenAI API (Codex engine) switched off', runtime: { provider_type: 'openai-codex', model: 'gpt-fixture-model' }, off: { modelBridge: { 'openai-api': { configured: true, enabled: false } } }, code: 'openai-codex-disabled', text: /OpenAI API is not ready on this relay, .*switched off/ },
   { name: 'an unknown provider', runtime: { provider_type: 'provider-fixture-unknown', model: 'model-fixture' }, off: {}, code: 'COMPACT_NOT_SUPPORTED', text: /cannot be compacted/ },
 ];
 

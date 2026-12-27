@@ -147,9 +147,8 @@ const BUSY_TIMEOUT_MS = 5000;
 
 // SQLite's temp files (sorts, statement journals, temp tables) go to the
 // data folder's tmp/, on the database's own volume: a RAM disk, a full TEMP
-// or a TEMP switched off no longer breaks the database (card
-// ask_339dbc901357). Windows reads TMP/TEMP through GetTempPathW at each
-// temp file; POSIX reads SQLITE_TMPDIR once, when SQLite starts in the
+// or a TEMP switched off no longer breaks the database. Windows reads
+// TMP/TEMP through GetTempPathW at each temp file; POSIX reads SQLITE_TMPDIR once, when SQLite starts in the
 // process, so there it must be set before the process's first open.
 export const SQLITE_TEMP_DIR_NAME = 'tmp';
 const pointedTempEnvs = new WeakMap();

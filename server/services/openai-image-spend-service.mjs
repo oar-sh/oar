@@ -56,7 +56,7 @@ const ESTIMATED_KINDS = new Set(['timeout', 'broken', 'stream', 'unprocessed', '
 // How far a try's start may lie back for its booking to keep that time
 // (token-usage-service.mjs takes the relay's clock past it).
 const AT_SKEW_MS = 24 * 60 * 60 * 1000;
-const CAP_PLACE = 'Settings → Providers → OpenAI';
+const CAP_PLACE = 'Settings → Providers → OpenAI API';
 const CAP_REMEDY = `Allow more for today in ${CAP_PLACE}, or wait until tomorrow (relay time).`;
 
 /** The run_id of one try: `image:<attempt or claim>:try<n>`. */

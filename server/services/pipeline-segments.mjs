@@ -5,11 +5,16 @@
 //
 // - owner_gate: the step holds with a card (the engine's step hold; for an
 //   owner_gate it skips the beforeOwnerCard hooks). The card names the run,
-//   carries the segment's options and the gate's inputs in its detail (a
+//   carries the segment's options, and in its detail the section with its
+//   placeholders filled (clipped with a note) and the gate's inputs (a
 //   registered file as a link to the run's file route, any other ref as its
 //   path). An answer with one of the options ends the step with outputs
 //   { choice, note } and routes with `on:`; an answer with text only keeps
 //   the text as the note and asks again. No timer: a gate waits for the owner.
+// - maintainer_gate: the same handler. Its hold is a plain step hold, so the
+//   beforeOwnerCard hooks are asked: the maintainer's cases defer the card
+//   and open a `gate` case (pipeline-maintainer-cases.mjs); the maintainer
+//   answers with step_result, the owner from the run view or a card.
 // - branch: the `then` of the first `when` rule whose `if` holds, else
 //   `else`; neither is branch_no_match (shared/pipeline-conditions.mjs).
 // - http: the secrets the url, headers and body name are resolved first (an
@@ -124,69 +129,128 @@ function fileLine(port, ref, runId) {
   return `${label}: ${name} /api/pipelines/runs/${encodeURIComponent(runId)}/files/${encodeURIComponent(fileId)}`;
 }
 
+// Room a maintainer_gate card's detail keeps free for the note its maintainer's give_up adds to the owner's card.
+export const GATE_NOTE_ROOM = 500;
+// A gate card shows texts up to this length whole: the clip marker would not be shorter.
+const GATE_SHORT_TEXT = 60;
+
 /**
- * The gate's card: { question, options, detail }; the detail is plain text, a
- * line per input (a line per file; an image's line is shown inline).
+ * `value` clipped to `max` characters; a clipped text ends with a line that
+ * says so and how much of it is shown. Under about 45 characters only a
+ * marker is left (`[clipped]` at the least).
  */
-export function gateCard(ctx, { note = '' } = {}) {
+export function clipNoted(value, max) {
+  const all = String(value ?? '');
+  if (all.length <= max) return all;
+  const note = (shown) => `…\n[clipped: ${shown} of ${all.length} characters shown]`;
+  const keep = max - note(max).length;
+  if (keep > 0) return `${all.slice(0, keep)}${note(keep)}`;
+  const bare = `[clipped: ${all.length} characters]`;
+  return bare.length <= max ? bare : '[clipped]';
+}
+
+// Shares `budget` among pieces { length, weight }: each gets its length or an
+// even share by weight of what the shorter ones left. The allowances, in order.
+function shareOut(pieces, budget) {
+  const out = new Array(pieces.length).fill(0);
+  const order = pieces.map((_, idx) => idx).sort((a, b) => pieces[a].length / pieces[a].weight - pieces[b].length / pieces[b].weight);
+  let left = Math.max(0, budget);
+  let weights = pieces.reduce((sum, piece) => sum + piece.weight, 0);
+  for (const idx of order) {
+    out[idx] = Math.min(pieces[idx].length, Math.floor((left * pieces[idx].weight) / weights));
+    left -= out[idx];
+    weights -= pieces[idx].weight;
+  }
+  return out;
+}
+
+/**
+ * The gate's card: { question, options, detail }; the detail is plain text:
+ * the gate's section with its placeholders filled (`upstream`: the outputs of
+ * the run's earlier steps; one with no value stays as written), then a line
+ * per input (a line per file; an image's line is shown inline) and the note
+ * so far. File lines and short texts are kept whole; the longer texts share
+ * the rest, the section with a double share, each clipped with a note
+ * (shareOut). A maintainer_gate keeps GATE_NOTE_ROOM free.
+ */
+export function gateCard(ctx, { note = '', upstream = {} } = {}) {
   const segment = ctx.segment || {};
   const firstLine = String(segment.prompt || '').split('\n').map((line) => line.trim()).find(Boolean) || '';
   const head = `Pipeline ${ctx.pipeline?.key || ctx.run?.pipelineKey || ''}, run ${ctx.run?.seq ?? ''}: ${ctx.step?.segment || ''}`;
   const question = clip(firstLine ? `${head} — ${firstLine}` : head, SEGMENT_LIMITS.question);
-  const lines = [];
-  let textBudget = SEGMENT_LIMITS.inputText;
-  for (const [port, value] of Object.entries(isMap(ctx.inputs) ? ctx.inputs : {})) {
-    if (isFileRef(value)) lines.push(fileLine(port, value, ctx.run?.id));
-    else if (isRefList(value)) for (const ref of value) lines.push(fileLine(port, ref, ctx.run?.id));
+  const section = firstLine ? fillPlaceholders(String(segment.prompt), placeholderScope(ctx, { upstream })).value.trim() : '';
+  // Parts in order: { label, value, weight } for a text, { lines } for files.
+  const parts = Object.entries(isMap(ctx.inputs) ? ctx.inputs : {}).map(([port, value]) => {
+    if (isFileRef(value)) return { lines: [fileLine(port, value, ctx.run?.id)] };
+    if (isRefList(value)) return { lines: value.map((ref) => fileLine(port, ref, ctx.run?.id)) };
+    return { label: `${port}: `, value: renderPlaceholderValue(value) ?? '', weight: 1 };
+  });
+  if (text(note)) parts.push({ label: 'Note so far: ', value: text(note), weight: 1 });
+  const lineCount = parts.reduce((sum, part) => sum + (part.lines ? part.lines.length : 1), 0);
+  let fixed = Math.max(0, lineCount - 1) + (section && lineCount ? 2 : 0);
+  const sectionPart = { label: '', value: section, weight: 2 };
+  const long = [];
+  for (const part of [sectionPart, ...parts]) {
+    if (part.lines) fixed += part.lines.reduce((sum, line) => sum + line.length, 0);
+    else if (part.value.length <= GATE_SHORT_TEXT) fixed += part.label.length + part.value.length;
     else {
-      const rendered = renderPlaceholderValue(value) ?? '';
-      const shown = clip(rendered, Math.max(textBudget, 1));
-      textBudget = Math.max(0, textBudget - shown.length);
-      lines.push(`${port}: ${shown}`);
+      fixed += part.label.length;
+      long.push(part);
     }
   }
-  if (text(note)) lines.push(`Note so far: ${text(note)}`);
+  const limit = SEGMENT_LIMITS.detail - (segment.type === 'maintainer_gate' ? GATE_NOTE_ROOM : 0);
+  const allowed = shareOut(long.map((part) => ({ length: part.value.length, weight: part.weight })), limit - fixed);
+  const shown = new Map(long.map((part, idx) => [part, clipNoted(part.value, allowed[idx])]));
+  const textOf = (part) => shown.get(part) ?? part.value;
+  const lines = parts.flatMap((part) => (part.lines ? part.lines : [`${part.label}${textOf(part)}`]));
+  const detail = [textOf(sectionPart), lines.join('\n')].filter(Boolean).join('\n\n');
   const options = Array.isArray(segment.options) ? segment.options.map(String) : [];
-  return { question, options, detail: clip(lines.join('\n'), SEGMENT_LIMITS.detail) };
+  return { question, options, detail: clipNoted(detail, SEGMENT_LIMITS.detail) };
 }
 
-export const ownerGateHandler = Object.freeze({
-  start(ctx) {
-    ctx.hold(gateCard(ctx));
-  },
-  onEvent(ctx, event) {
-    if (event?.kind === 'timeout') {
-      ctx.fail({ code: SEGMENT_STEP_ERRORS.timeout, message: 'the gate ran past its timeout' });
-      return;
-    }
-    if (event?.kind !== 'card_answered') return;
-    const data = isMap(event.data) ? event.data : {};
-    if (data.dismissed) return; // the engine keeps the hold; the run waits for the owner
-    const options = Array.isArray(ctx.segment?.options) ? ctx.segment.options.map(String) : [];
-    const choice = text(data.choice);
-    const answer = clip(text(data.answer), SEGMENT_LIMITS.note);
-    const kept = text(ctx.state()?.gateNote);
-    let picked = options.includes(choice) ? choice : null;
-    let note = answer;
-    if (!picked && options.includes(answer)) [picked, note] = [answer, ''];
-    if (!picked) {
-      // Text only: keep it as the note and ask again.
-      const merged = clip([kept, answer].filter(Boolean).join('\n'), SEGMENT_LIMITS.note);
-      ctx.setState({ gateNote: merged });
-      ctx.resume();
-      ctx.hold(gateCard(ctx, { note: merged }));
-      return;
-    }
-    const finalNote = note || kept;
-    const route = isMap(ctx.segment?.on) && text(ctx.segment.on[picked]) ? text(ctx.segment.on[picked]) : null;
-    ctx.complete({ choice: picked, note: finalNote }, { route, note: finalNote });
-  },
-  restore(ctx) {
-    // Held: the hold and its card are in the run. Started but not held yet: hold now.
-    if (ctx.step?.state === 'running') ctx.hold(gateCard(ctx, { note: ctx.state()?.gateNote || '' }));
-  },
-  cancel() {},
-});
+/** The owner_gate and maintainer_gate handler; `upstream(ctx)`: the outputs of the run's earlier steps. */
+export function createOwnerGateHandler({ upstream = () => ({}) } = {}) {
+  const card = (ctx, note = '') => gateCard(ctx, { note, upstream: upstream(ctx) || {} });
+  return Object.freeze({
+    start(ctx) {
+      ctx.hold(card(ctx));
+    },
+    onEvent(ctx, event) {
+      if (event?.kind === 'timeout') {
+        ctx.fail({ code: SEGMENT_STEP_ERRORS.timeout, message: 'the gate ran past its timeout' });
+        return;
+      }
+      if (event?.kind !== 'card_answered') return;
+      const data = isMap(event.data) ? event.data : {};
+      if (data.dismissed) return; // the engine keeps the hold; the run waits for the owner
+      const options = Array.isArray(ctx.segment?.options) ? ctx.segment.options.map(String) : [];
+      const choice = text(data.choice);
+      const answer = clip(text(data.answer), SEGMENT_LIMITS.note);
+      const kept = text(ctx.state()?.gateNote);
+      let picked = options.includes(choice) ? choice : null;
+      let note = answer;
+      if (!picked && options.includes(answer)) [picked, note] = [answer, ''];
+      if (!picked) {
+        // Text only: keep it as the note and ask again.
+        const merged = clip([kept, answer].filter(Boolean).join('\n'), SEGMENT_LIMITS.note);
+        ctx.setState({ gateNote: merged });
+        ctx.resume();
+        ctx.hold(card(ctx, merged));
+        return;
+      }
+      const finalNote = note || kept;
+      const route = isMap(ctx.segment?.on) && text(ctx.segment.on[picked]) ? text(ctx.segment.on[picked]) : null;
+      ctx.complete({ choice: picked, note: finalNote }, { route, note: finalNote });
+    },
+    restore(ctx) {
+      // Held: the hold and its card are in the run. Started but not held yet: hold now.
+      if (ctx.step?.state === 'running') ctx.hold(card(ctx, ctx.state()?.gateNote || ''));
+    },
+    cancel() {},
+  });
+}
+
+export const ownerGateHandler = createOwnerGateHandler();
 
 // -- branch -----------------------------------------------------------------------
 
@@ -395,7 +459,10 @@ export function buildStepPrompt(ctx, { inputs = ctx.inputs, upstream = {} } = {}
   const feedback = (Array.isArray(ctx.feedback) ? ctx.feedback : []).filter(isMap);
   const feedbackLines = [];
   for (const entry of feedback) {
-    const findings = Array.isArray(entry.findings) ? entry.findings : (text(entry.findings) ? [entry.findings] : []);
+    let findings = Array.isArray(entry.findings) ? entry.findings : (text(entry.findings) ? [entry.findings] : []);
+    // A failure without findings (a step that reported failed with a note, a
+    // refused booking) still says why: its message is the feedback.
+    if (!findings.length && text(entry.error?.message)) findings = [`the step failed: ${text(entry.error.message)}`];
     if (!findings.length) continue;
     feedbackLines.push(`From ${entry.segment || 'a later step'}${entry.attempt ? ` (attempt ${entry.attempt})` : ''}:`);
     for (const finding of findings.slice(0, SEGMENT_LIMITS.findings)) feedbackLines.push(`- ${clip(finding, 500)}`);
@@ -506,10 +573,12 @@ export function registerSegmentHandlers(engine, { secrets = () => null, relayNam
     }
   };
   const http = createHttpHandler({ secrets, relayName, upstream: (ctx) => upstreamOutputs(runSteps(ctx), ctx.step), requestDeps });
-  engine.registerHandler('owner_gate', ownerGateHandler);
+  const gate = createOwnerGateHandler({ upstream: (ctx) => upstreamOutputs(runSteps(ctx), ctx.step) });
+  engine.registerHandler('owner_gate', gate);
+  engine.registerHandler('maintainer_gate', gate);
   engine.registerHandler('branch', relayStates ? createBranchHandler({ relayStates }) : branchHandler);
   engine.registerHandler('http', http);
-  const types = ['owner_gate', 'branch', 'http'];
+  const types = ['owner_gate', 'maintainer_gate', 'branch', 'http'];
   if (audio) {
     engine.registerHandler('audio', createAudioHandler({ ...audio, steps: runSteps }));
     types.push('audio');

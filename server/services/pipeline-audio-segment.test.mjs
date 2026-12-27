@@ -62,6 +62,17 @@ const speaks = {
   },
 };
 
+// The step's timeout timer is unref'd (it must not keep the relay alive) and a
+// fake socket holds nothing, so while a test waits only for that timeout the
+// event loop is empty: node 22's runner then cancels the test and every later
+// one ("Promise resolution is still pending but the event loop has already
+// resolved"). A test that waits for the timeout holds the loop until it ends,
+// and has its own timeout, so a step that never times out fails, not hangs.
+function holdEventLoop(t) {
+  const hold = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(hold));
+}
+
 function setup(t, { settings = {}, openAI = { configured: true, apiKey: 'sk-test-not-real', baseUrl: 'https://api.example.com/v1' }, script = speaks, timeoutMs, Socket = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
@@ -285,10 +296,11 @@ test('the API key never reaches a step error: the constructor\'s text is not ech
   assert.equal(scrubKey('nothing here', ''), 'nothing here');
 });
 
-test('a response that never ends times out and closes its socket', async (t) => {
+test('a response that never ends times out and closes its socket', { timeout: 5_000 }, async (t) => {
   const h = setup(t, { timeoutMs: 30, script: { connect: (socket) => socket.emit('open'), respond() {} } });
   h.addRun('run-1');
   const ctx = ctxOf();
+  holdEventLoop(t);
   await h.handler.start(ctx);
   assert.equal((await ctx.ended).failed.code, AUDIO_STEP_ERRORS.timeout);
   assert.equal(h.sockets[0].closed, true);
@@ -362,7 +374,7 @@ test('a masked key in OpenAI\'s wrong-key answer never reaches the step error', 
   assert.doesNotMatch(failed.message, /sk-proj|WXYZ/);
 });
 
-test('each try tells the settings whether the key worked: ok, refused, or never connected', async (t) => {
+test('each try tells the settings whether the key worked: ok, refused, or never connected', { timeout: 5_000 }, async (t) => {
   const noted = [];
   const noteCall = (entry) => noted.push(entry);
   const key = 'sk-proj-FAKE0123456789WXYZ';
@@ -394,6 +406,7 @@ test('each try tells the settings whether the key worked: ok, refused, or never 
   const silentUrl = setup(t, { openAI, timeoutMs: 30, script: { connect() {}, respond() {} } });
   silentUrl.addRun('run-1');
   const d = ctxOf();
+  holdEventLoop(t);
   await silentUrl.handler.start(d);
   assert.equal((await d.ended).failed.code, AUDIO_STEP_ERRORS.timeout);
   assert.deepEqual(noted.splice(0), [{ ok: false, source: 'audio', error: 'OpenAI did not finish the speech within 0 s' }]);

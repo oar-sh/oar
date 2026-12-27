@@ -43,8 +43,9 @@ it with `relay_tool`.
   may hold problems and never runs; an active pipeline is free of problems and
   runs when a trigger fires.
 - **Segment**: one part of the work, with a type: `agent`, `check`, `script`,
-  `image`, `audio`, `owner_gate`, `branch`, `http`, `fanout`, `join`, `pipeline`
-  (which runs another pipeline) or `wait_control` (which waits for a switch).
+  `image`, `audio`, `owner_gate`, `maintainer_gate`, `branch`, `http`, `fanout`,
+  `join`, `pipeline` (which runs another pipeline) or `wait_control` (which
+  waits for a switch).
 - **Port**: a named, typed value a segment takes (an input) or gives (an
   output). A *wire* connects an input to a pipeline input or to another
   segment's output.
@@ -176,7 +177,7 @@ Prompts and some properties take placeholders, filled in when a step starts:
 
 | Placeholder | Value |
 | ----------- | ----- |
-| `{{ inputs.<port> }}` | A pipeline input of this run |
+| `{{ inputs.<port> }}` | An input of this segment, mapped under its `inputs:` |
 | `{{ <segment>.<port> }}` | An output of an earlier step of this run |
 | `{{ run.id }}` | The run's id |
 | `{{ run.marker }}` | `<pipeline key>#<run number>`, for example `release-notes#12` |
@@ -192,7 +193,14 @@ Prompts and some properties take placeholders, filled in when a step starts:
   a fan-out, the step of the same item comes first.
 - A placeholder with no value stays in the text as written and is reported as
   a problem (*{{ name }} has no value in this run*). An agent or check step
-  with such a problem fails with the code `placeholder`.
+  with such a problem fails with the code `placeholder`, and the run holds at
+  once (see [Failures](#failures-retries-and-send-backs)).
+- `{{ inputs.<port> }}` reads the segment's own inputs, never the pipeline's
+  directly: a prompt that uses a pipeline input `base` needs `base: inputs.base`
+  under the segment's `inputs:`. The check reports each one a segment does not
+  map (`placeholder_unmapped`), in the prompt of every segment type, in the
+  placeholder properties and in the `executor.cwd` an agent, check or script
+  step runs with (the pipeline's, when the segment sets none).
 
 Placeholders work in the section text (the prompt of an agent or check), in
 an http segment's `url`, `headers` and `body`, in a script's `command`, and in
@@ -340,7 +348,8 @@ inputs:
 
 The problems the editor reports while you wire: `wire_unknown_input` (the
 pipeline has no such input), `wire_unknown_segment`, `wire_unknown_port`,
-`wire_type` (*it takes T, but X gives U*), `wire_cycle` and `input_unwired`.
+`wire_type` (*it takes T, but X gives U*), `wire_cycle`, `input_unwired` and
+`placeholder_unmapped` (a `{{ inputs.<port> }}` the segment does not map).
 
 ## Segment types
 
@@ -360,7 +369,9 @@ is built in this order:
    characters; images go along as attachments (see
    [Files in a run](#files-in-a-run)).
 3. On a retry or a send-back: *This step runs again. Address this feedback:*,
-   then the findings, each under the segment and attempt that raised it.
+   then the findings, each under the segment and attempt that raised it. A
+   failed attempt without findings (a `step_result` with `status: "failed"`
+   and a note, for example) hands on its error message instead.
 4. `Output ports:`, one line per output with its type, constraints and
    description.
 5. A footer:
@@ -411,8 +422,13 @@ step's session too when the run has one (see [Cards for you](#cards-for-you)),
 and the open run in the **Runs** tab asks the same question:
 
 - The question reads *Pipeline \<key\>, run \<n\>: \<segment\> — \<the first line
-  of the section text\>*. The details list the gate's inputs. A gate card's detail lists each
-  image input with a link to its file.
+  of the section text\>*. The details hold the whole section text with its
+  placeholders filled, then the gate's inputs and your note so far. The
+  details hold up to 2000 characters. File links and texts of up to 60
+  characters are always shown in full. Longer texts share the rest evenly,
+  and the section gets a double share. A text that does not fit is cut and
+  ends with *[clipped: \<n\> of \<m\> characters shown]*. A gate card's detail
+  lists each image input with a link to its file.
 - `options` (required, unique, at least one) are the card's buttons. `on:`
   routes an option to a segment. A segment named in `on:` runs only when its
   option is picked, so an option without a route goes on along the wires and
@@ -432,6 +448,36 @@ approve:
   inputs: { sheet: render.sheet }
   options: [Publish, Redo, Drop]
   on: { Publish: upload, Redo: render }
+```
+
+### maintainer_gate
+
+A maintainer gate is a gate the pipeline's maintainer answers instead of you.
+It takes the same `options` and `on:` as an `owner_gate` and gives the same
+outputs, `choice` and `note`.
+
+- The gate opens a case for the maintainer: its session gets the question,
+  the card's details (the filled section text and the gate's inputs, cut the
+  same way, but within 1500 characters so that a note the maintainer adds
+  when it gives up still fits on your card) and the options, and answers
+  with `step_result` and
+  `outputs: { choice, note }`. Only that session can answer this way.
+- You can answer it yourself in the run view at any time; the maintainer's
+  case then ends.
+- If the maintainer gives up (`close_case` with `give_up`) or does not answer
+  within its `give_up_minutes`, the gate comes to you as an ordinary gate card
+  with the maintainer's note.
+- An active pipeline with a maintainer gate needs its maintainer named in
+  `maintainer:` and allowed by you. A draft can wait for that. If the
+  maintainer is no longer allowed later, its gates come to you.
+- Gate cases do not count toward `max_cases_per_run`.
+
+```yaml
+review:
+  type: maintainer_gate
+  inputs: { report: lint.report }
+  options: [Merge, Rework]
+  on: { Rework: fix }
 ```
 
 ### branch
@@ -473,6 +519,7 @@ An http step makes one HTTP request and gives `status` (number) and `body`
 ```yaml
 publish:
   type: http
+  inputs: { name: inputs.name }
   method: POST
   url: https://api.example.com/assets
   headers:
@@ -596,7 +643,7 @@ art:
 
 An audio step speaks its prompt with OpenAI's Realtime API (a WebSocket to
 `/v1/realtime`, with the relay's OpenAI key from **⚙️ Settings → Providers →
-OpenAI**) and gives the audio file as its output.
+OpenAI API**) and gives the audio file as its output.
 
 ```yaml
 narrate:
@@ -876,6 +923,29 @@ executor:
   read, the session is kept and read again before the next step. It applies
   to `spawned` executors and to `temporary` ones with `scope: run`, on this
   relay (else the problem `rotate_not_applicable`).
+- A session the pipeline makes on this relay has no conversation behind it.
+  For projects its line goes on at the session that started its run (an
+  agent's `run_pipeline`; for a run another run called, the caller's
+  starter) and ends there; a run with no such session (a schedule, a hook,
+  an event, a start by hand) ends the line at the engine, as a session you
+  start yourself does. A check step can book verified, and a maintainer
+  count a pending check again, on a slice another step implemented. The
+  step that implemented it, the sessions that step started, and every step
+  of a run that the implementing session (or one of its line) started, are
+  still refused (see [Projects](agents-together.md#projects)). No
+  conversation can take the engine's id (`pipelines`). A kept session (a
+  `spawned` executor) serves many runs: only the runs it serves now (every
+  run not ended that it has a step in, else its latest step's) add a
+  starter to its line, so its
+  line does not grow with every run it served. It still cannot verify a
+  slice it implemented itself in an earlier run.
+- Known limits of that line: a run started by an event records no session,
+  so a run an implementer's own booking set off through an event trigger
+  is not tied to it. A run started by an agent on a paired relay records
+  that session without its line, and so does a step session on a paired
+  relay: neither can book verified here. Marking a slice merged
+  (`update_slice {merged: {commit}}`) has no line rule for any session: its
+  commit check is the evidence.
 
 ## Runs and steps
 
@@ -890,8 +960,20 @@ run:
   paused: false
 ```
 
-- `parallel` (default 1) is how many runs work at once. A run waiting for you
-  on a card still takes its place.
+- `parallel` (default 1) is how many runs work at once. A run that waits only
+  on a gate takes no place: every step it has open is an `owner_gate` or
+  `maintainer_gate` held for its answer, or a `wait_control` step waiting on
+  its switch (in a fan-out, every open item step), and nothing else holds it.
+  The next queued run starts the moment a run reaches that state.
+  - A run with any other step running, ready or waiting still counts, and so
+    does a run held for anything else: a failed step and its card or
+    maintainer case, an agent step that asks you on a card, a pause, a
+    route-loop stop.
+  - When the gate is answered or the switch flips, the run goes on at once and
+    counts again, even if that puts the pipeline over `parallel` for a while. New runs queue
+    until it is back under.
+  - In a pipeline with a permanent executor (always one run at a time) a run
+    at a gate keeps its place: its runs share one session.
 - `queue_cap` (default 10) is how many runs may wait. A trigger that finds the
   queue full makes a *skipped* run (*the queue is full (N runs wait)*).
 - `max_steps` (1–16, default 4) is how many steps of one run work at once.
@@ -953,6 +1035,12 @@ When a step fails:
    their results.
 3. Otherwise the run holds and asks you on a card (see below).
 
+A placeholder that cannot be filled (codes `placeholder` and
+`executor_placeholder`) skips the first two: the pipeline text is at fault,
+not the step's work, so the run holds at once, without a retry or a
+send-back, and no send-back is counted. `skip: true` does not skip it
+either.
+
 With `skip: true` (and no `then`; the two together are a problem), a step
 that has no retries left ends `skipped` instead of holding the run. It keeps
 its error, marked *skipped after failure*; its outputs are left out, even
@@ -972,7 +1060,8 @@ you (`cancelled_by_control`), a called child cancelled (by you, an agent or on
 the paired relay) or stopped by its owner (`child_cancelled`,
 `child_stopped`), a step lost or not sent again after a relay restart, a stop
 at a limit card that did not go through, a handler error and a segment type
-the relay cannot run (`no_handler`). A call cycle, a call too deep or past the
+the relay cannot run (`no_handler`), and a placeholder that cannot be
+filled (`placeholder`, `executor_placeholder`). A call cycle, a call too deep or past the
 tree's size and `fanout_too_many` do skip; their error is kept and shown. An
 OAR older than this one reads `skip` as an unknown property: there the
 pipeline has a problem and cannot run until the key is removed.
@@ -1013,19 +1102,76 @@ counts as dismissed.
 ### Controlling a run
 
 An agent controls a run with `relay_tool` action `control_run`
-(`{run, control, step?, segment?, item?}`):
+(`{run, control, step?, segment?, item?}`). Five of these have buttons in
+the run's head in the Runs tab for you: `pause`, `resume`, `cancel`,
+`stop` and `retry_step`. The rest are for agents and the maintainer (and
+the run's cards):
 
 | `control` | Effect |
 | --------- | ------ |
 | `pause`, `resume` | Hold the run at the next step; go on |
-| `cancel` | End the run as **cancelled** |
-| `stop` | End the run as **failed** (code `stopped`) |
+| `cancel` | End the run as **cancelled**, after its `finally` segment (see below) |
+| `stop` | End the run as **failed** (code `stopped`), after its `finally` segment; while that segment runs, cut it short |
 | `retry_step` | A fresh try of the failed step the run holds for, with the retry count reset |
 | `send_back` | Send the held step's work back to `segment`: the step itself or one it depends on |
 | `retry_item`, `drop_item` | Retry or drop one fan-out item (`item: split#3`) |
 | `cancel_step` | End a running step; this is a failed attempt and counts against its retries |
 
 Going on after the 20-jumps stop is **Continue (20 more)**, on its card or in the run's head in the Runs tab; an agent's `control_run` cannot continue it.
+
+### Cleanup on cancel and stop: `finally`
+
+A pipeline can name one segment in its header that still runs when the run
+is cancelled or stopped, for cleanup such as removing a preview, freeing a
+machine or closing a ticket:
+
+```yaml
+finally: tidy
+segments:
+  build:   { type: agent, outputs: [{ name: preview, type: text }] }
+  deploy:  { type: agent, inputs: { preview: build.preview }, outputs: [{ name: ok, type: boolean }] }
+  tidy:
+    type: agent
+    inputs: { preview: build.preview, done: { from: deploy.ok, required: false } }
+```
+
+- In a run that ends on its own, the segment runs where the graph puts it,
+  once, like any other segment.
+- On **cancel** or **stop**, every other active step is cancelled and the
+  segment runs with the outputs there are so far. An input whose source has
+  no output yet is missing: a required one skips the segment (code
+  `input_missing`), an optional one (`required: false`) leaves it out. A
+  step of the segment that is already running is kept and is the cleanup; one
+  that has already ended (it ran, failed or was skipped) is not started again.
+  One that waits on its own card or has stalled when the cancel or stop comes
+  (that card's Stop, the stall card's **Stop run**) is cut short instead: it
+  fails (`cancelled_by_control` or `stopped_by_control`) and the run ends.
+- While it runs, the run shows *cancelled: running finally segment tidy* (or
+  *stopped: ...*); when the finally step asks the owner on a card, the run
+  is **holding** (*...; waiting for the owner*) until it is answered. A
+  pipeline paused meanwhile does not stop it. The cards of other holds (a failed step, a route loop) are
+  withdrawn. A second cancel, a pause and the other controls are refused;
+  `stop` (also the **Stop run** option of a card) and `cancel_step` on the
+  finally step cut it short, and `keep_waiting` answers its stall card.
+- It runs once. Its failure is not retried, does not send work back and does
+  not hold the run; its routes are not followed.
+- The run then ends as **cancelled** or **failed** (`stopped`), as first
+  asked, also when the cleanup was cut short. Its
+  error carries the outcome under `finally`:
+  `{segment, step, state, error?}`, and the step shows in the run view.
+- **Pause** does nothing to it: a paused run holds, and the segment runs only
+  when the run is later cancelled or stopped. **cancel_step** of another step
+  is a failed attempt as before and never starts it. A run cancelled while
+  it is still queued never started, so it has nothing to clean up.
+- **Child runs:** cancelling or stopping a run cancels its running `pipeline`
+  steps, which cancels each child run; a child runs its own `finally`
+  segment, and the parent does not wait for it. A finally segment of type
+  `pipeline` starts its child run like any other step.
+
+The check refuses a name that is no segment of the pipeline, a segment that
+does no work of its own (`owner_gate`, `maintainer_gate`, `wait_control`,
+`branch`, `fanout`, `join`), and a segment in a fanout's body, which gets
+its inputs only per item and never once for the run.
 
 ## Controls
 
@@ -1088,6 +1234,7 @@ With `command` it runs a program that is on the relay:
 ```yaml
 render:
   type: script
+  inputs: { ref: inputs.ref }
   command: [python, tools/render_sheet.py, --ref, "{{ inputs.ref }}", --out, sheet.png]
   needs: [gpu]
   timeout_minutes: 60
@@ -1152,6 +1299,7 @@ relay's disk. A script segment then names one with `script` instead of
 render:
   type: script
   script: render_sheet.py
+  inputs: { ref: inputs.ref }
   args: [--ref, "{{ inputs.ref }}", --out, sheet.png]
   needs: [gpu]
   outputs:
@@ -1650,7 +1798,7 @@ limits:
   audio clips for this run**, **Raise the pipeline limit to M audio clips**,
   **Stop run**.
 - The relay's daily audio cap (**Daily audio cap (USD)** under **⚙️ Settings
-  → Providers → OpenAI**, USD 2 unless you change it, 0 for no cap) comes
+  → Providers → OpenAI API**, USD 2 unless you change it, 0 for no cap) comes
   first, with its own **Allow past the cap for today**: a step that would
   pass it fails with `OPENAI_AUDIO_DAILY_CAP_REACHED`, with no limit card;
   the failed step's card follows its `failure` policy. It is apart from the
@@ -1724,7 +1872,7 @@ An agent works with pipelines through `relay_tool`:
 | `read_pipeline` | `pipeline`, `view?`, `rev?`, `before?`, `script?` | The version, the problems, your grant and the revisions; the text, the model and the property table unless `view` is `compact`; `rev` reads one revision with its diff. `calls` and `calledBy` list the pipelines it calls and those that call it |
 | `update_pipeline` | `pipeline` or `create`, `text`, `version`, `state?`, `note?`, `delete?`, `revert?`, `script?`, `name?` | Create, change, activate, delete or revert; with `script`, one of the pipeline's own scripts (see [Scripts through relay_tool](#scripts-through-relay_tool)) |
 | `run_pipeline` | `pipeline`, `inputs?`, `dedupe_key?`, `wait_seconds?` | Start a run; the same `dedupe_key` starts one run only. With `autostart: false` the run waits for a manual start. `wait_seconds` waits for its end or hold (see below) |
-| `read_run` | `run`, `view?`, or `pipeline`, `before?`, `limit?` | With `pipeline`: a page of its runs. With `run`: the run and its steps; `compact` folds fan-out items into counts, `full` lists every step, its files and the end of each script's log. A called run also names its `parent` and `root`, a calling run its `children` |
+| `read_run` | `run`, `view?`, or `pipeline`, `before?`, `limit?` | With `pipeline`: a page of its runs. With `run`: the run and its steps; `compact` folds fan-out items into counts and gives a step with an error its `code` and a `message` clipped at 300 characters, a routed step its `route`; `full` lists every step, its files and the end of each script's log. A called run also names its `parent` and `root`, a calling run its `children` |
 | `control_run` | `run`, `control`, `step?`, `segment?`, `item?` | See [Controlling a run](#controlling-a-run) |
 | `step_result` | `run`, `step`, `status?` (default `ok`), `outputs?`, `note?` | Report the result of the agent's own step |
 
@@ -1823,7 +1971,9 @@ The editor has six tabs:
   runs at right angles around them, and it goes straight into its card for
   the last stretch. In very large or crowded layouts some lines may cross
   cards; **Arrange** fixes it: it lays all
-  segments out anew in columns, close together, from the inputs on the left; a
+  segments out anew in columns, close together, from the inputs on the left,
+  and a long pipeline wraps into rows so it keeps about the shape of the
+  canvas; a
   pipeline without positions (a new or imported text) is arranged when it
   opens, and positions you placed stay until you press one of the two
   buttons. **Arrange+** beside it takes more room and places the segments so
@@ -1834,6 +1984,30 @@ The editor has six tabs:
   take a few seconds. Every press of either button tries another layout;
   press a few times to find the one easiest to read. A small pipeline may
   have only a few.
+  Each segment type has its own icon and colour, on its card and in the
+  palette. The canvas zooms from 10 % to 250 %, so **Fit** brings even a
+  large pipeline into view (clear of the buttons in the corner); zoomed out,
+  lines get thinner, titles larger
+  (a long title is cut with *…* and shown whole on hover), and port and
+  route labels hide; the line with the type (and in a run the state and
+  attempt) shows down to 45 %.
+  Rest the mouse on a segment, or move the keyboard focus to it, for its
+  card: the name, the type, what it runs on (the executor's provider, model
+  and effort, the script, the pipeline it calls), each input with where it
+  is wired from, the outputs and the problems. On a touch screen a tap pins
+  the card; a tap on the background closes it. **Escape** closes it too, wherever the focus is.
+  The ⧉ button next to the zoom buttons opens the canvas in a window of its
+  own, to put on a second screen. Edit there as on the canvas tab: each
+  change goes to the editor's tab, which checks it and keeps the draft,
+  and a change made in the editor's tab (the properties panel, the text)
+  shows in the window. Select a segment in the window and the editor's
+  panel shows it. Save in the editor's tab. When that tab closes or leaves
+  the pipeline, the window shows the saved revision, read-only, until the
+  pipeline's editor opens again in another tab; then it shows that tab's
+  draft. A change made in the window on a draft that changed meanwhile
+  elsewhere is not taken (the window shows the newer draft), and while the
+  editor's tab is read-only (a narrow window) so is the pop-out. On a phone the ⛶ button
+  shows the canvas over the whole screen; ✕ or **Escape** ends it.
 - **Text**: the file itself, checked as you type, with each error and problem
   marked on its line. Text with errors cannot be edited on the canvas until
   it reads again.
@@ -1902,8 +2076,14 @@ pipeline list shows each pipeline's last run (*last run succeeded
 *queue full (N)* when N runs wait, N being `queue_cap`.
 
 Open a run to see it on the canvas, drawn as the revision the run runs:
-each segment shows its step's state and attempt. Running steps have a
-coloured border, succeeded ones green and failed ones red; waiting and
+each segment shows its step's state and attempt. The path the run took is
+bright: the segments that ran or run now, the lines between them and the
+routes taken; the rest is pale. A succeeded step carries a ✓, a failed one
+a ✕ and a held one a ⏸. The card of a segment (hover, focus or tap) adds its step:
+the state, the attempt, when it started and ended and what it waits for. The ⧉ button
+opens the run's canvas in a window of its own. Running steps have a
+coloured border; succeeded ones keep their type's colour with the ✓; a failed
+one is a red card with a thick red border and its ✕, big enough to see at Fit; waiting and
 ready steps have a dashed border, skipped, cancelled and superseded ones
 are dimmed, a held step has a warning border, and a gate that waits for
 you glows. Wires into running steps move. The steps of fan-out items show
@@ -1940,11 +2120,15 @@ tab.
 On a narrow screen the Runs tab has no canvas: the list, then the run with
 its steps, then the step detail.
 
-Besides answering its questions, the Runs tab only shows runs: pausing,
-cancelling or retrying a step is done by an agent with `control_run` (see
-[Controlling a run](#controlling-a-run)). Answering is yours only: an
-agent or a paired relay cannot use it. Inputs and outputs, files included,
-show as JSON for now.
+A run that has not ended has buttons in its head: **Pause** or **Resume**,
+**Retry** for each failed step it holds for, **Stop** (it ends as failed)
+and **Cancel** (it ends as cancelled); a queued run has only **Cancel**.
+Stop and Cancel ask first. They do what `control_run` does (see
+[Controlling a run](#controlling-a-run)); a run that cannot do it any more
+says why under the buttons. Send back, the fan-out items and ending one
+step stay with the run's cards and `control_run`. Answering and these
+buttons are yours only: an agent or a paired relay cannot use them.
+Inputs and outputs, files included, show as JSON for now.
 
 ## Secrets
 
@@ -2072,7 +2256,7 @@ segments:
     timeout_minutes: 20
   render:
     type: script
-    inputs: { spec: spec.spec }
+    inputs: { spec: spec.spec, name: inputs.name }
     command: [/home/dev/venvs/render/bin/python, tools/render_sheet.py, --out, "out/{{ inputs.name }}.png"]
     needs: [gpu]
     timeout_minutes: 45
@@ -2093,6 +2277,7 @@ segments:
     on: { Publish: upload, Redo: spec }
   upload:
     type: http
+    inputs: { name: inputs.name }
     method: POST
     url: https://assets.example.com/api/sprites
     headers:
@@ -2173,7 +2358,7 @@ segments:
   edit:
     type: image
     executor: { provider: openai, model: gpt-image-2 }
-    inputs: { photo: inputs.photo }
+    inputs: { photo: inputs.photo, style: inputs.style }
     outputs: [{ name: picture, type: image }]
     quality: high
     timeout_minutes: 10
@@ -2224,6 +2409,7 @@ inputs:
 segments:
   gather:
     type: script
+    inputs: { folder: inputs.folder }
     command: [/home/dev/venvs/tools/bin/python, tools/list_photos.py, "{{ inputs.folder }}"]
     timeout_minutes: 5
     outputs:
@@ -2303,6 +2489,7 @@ inclusive; a property without a default is unset.
 | `controls` | A map of at most 32 keys to `{type: switch, title}` (a `default` is accepted but every switch starts off); see [Controls](#controls) |
 | `outputs` | A list of ports, each with `from: <segment>.<port>`: what a run gives back when another pipeline calls it (see [pipeline](#pipeline)) |
 | `segments` | A map of segment keys to segments |
+| `finally` | A segment key: the segment a cancelled or stopped run still runs; see [Cleanup on cancel and stop](#cleanup-on-cancel-and-stop-finally) |
 | `schemas` | A map of names to JSON schemas (the subset in [Schemas](#schemas)) |
 | `mirror` | A relative path inside the `cwd`, at most 400 characters |
 | `layout` | The canvas positions; written by the editor |

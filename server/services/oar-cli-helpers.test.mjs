@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,6 +26,7 @@ import {
   describeRelayAddress,
   listSystemdDropIns,
   parseSystemdVersion,
+  npmSpawnSpec,
   resolveNpmInvocation,
   generateAuthToken,
   parseCliArgs,
@@ -342,13 +344,109 @@ test('npm for an update: the one beside this Node, this Node first on PATH, the 
   assert.deepEqual(fromPath.prefixArgs, []);
   assert.equal(fromPath.env.PATH, '/usr/bin:/bin');
 
-  const windows = resolveNpmInvocation({
-    execPath: 'C:\\Program Files\\nodejs\\node.exe',
+  assert.deepEqual(beside.leadArgs, []);
+  assert.deepEqual(npmSpawnSpec(beside, ['ci'], { platform: 'linux' }), { command: '/home/dev/.oar/runtime/node/bin/npm', args: ['ci'], shell: false });
+});
+
+// Windows layouts, faked so they run anywhere. A space in the Node folder,
+// as in the default C:\Program Files\nodejs.
+const WIN_NODE_DIRS = ['C:\\nvm4w\\nodejs', 'C:\\Program Files\\nodejs'];
+
+function winInvocation(nodeDir, present, env = { Path: 'C:\\Windows\\System32' }) {
+  const files = new Set(present.map((file) => file.toLowerCase()));
+  return resolveNpmInvocation({
+    execPath: `${nodeDir}\\node.exe`,
     packageRoot: 'C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\@oar-sh\\oar',
     platform: 'win32',
-    env: { PATH: 'C:\\Windows' },
+    env,
+    existsImpl: (candidate) => files.has(String(candidate).toLowerCase()),
   });
-  assert.deepEqual({ command: windows.command, prefixArgs: windows.prefixArgs }, { command: 'npm.cmd', prefixArgs: [] });
+}
+
+test('win32 npm, standard layout: this Node with the npm-cli.js beside it, no shell', () => {
+  for (const nodeDir of WIN_NODE_DIRS) {
+    const cli = `${nodeDir}\\node_modules\\npm\\bin\\npm-cli.js`;
+    const npm = winInvocation(nodeDir, [cli, `${nodeDir}\\npm.cmd`]);
+    assert.equal(npm.command, `${nodeDir}\\node.exe`, nodeDir);
+    assert.deepEqual(npm.leadArgs, [cli], nodeDir);
+    assert.deepEqual(npm.prefixArgs, []);
+    const spec = npmSpawnSpec(npm, ['ci', '--ignore-scripts'], { platform: 'win32' });
+    // The no-shell path: argv stays an array, the space stays inside its element.
+    assert.deepEqual(spec, { command: `${nodeDir}\\node.exe`, args: [cli, 'ci', '--ignore-scripts'], shell: false }, nodeDir);
+  }
+});
+
+test('win32 npm without npm-cli.js: npm.cmd by full path, through cmd.exe, every token quoted', () => {
+  for (const nodeDir of WIN_NODE_DIRS) {
+    const besideCmd = `${nodeDir}\\npm.cmd`;
+    const npm = winInvocation(nodeDir, [besideCmd]);
+    assert.equal(npm.command, besideCmd, nodeDir);
+    assert.deepEqual(npm.leadArgs, []);
+    const spec = npmSpawnSpec(npm, ['install', '-g', '@oar-sh/oar@1.2.3'], { platform: 'win32' });
+    assert.deepEqual(spec, { command: `"${besideCmd}" "install" "-g" "@oar-sh/oar@1.2.3"`, args: [], shell: true }, nodeDir);
+  }
+  // Nothing beside this Node: the first npm.cmd in an absolute PATH folder,
+  // passing relative and empty entries; quoted entries are unquoted.
+  const npm = winInvocation('C:\\Tools\\node', ['C:\\Program Files\\npm here\\npm.cmd', 'relative\\npm.cmd', 'C:\\Later\\npm.cmd'], {
+    PATH: ';relative;"C:\\Program Files\\npm here";C:\\Later',
+  });
+  assert.equal(npm.command, 'C:\\Program Files\\npm here\\npm.cmd');
+  assert.equal(npmSpawnSpec(npm, ['--version'], { platform: 'win32' }).command, '"C:\\Program Files\\npm here\\npm.cmd" "--version"');
+});
+
+test('win32 npm is never the bare name npm.cmd, nor a relative path', () => {
+  const layouts = [
+    ['C:\\Program Files\\nodejs', ['C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js']],
+    ['C:\\Program Files\\nodejs', ['C:\\Program Files\\nodejs\\npm.cmd']],
+    ['C:\\Program Files\\nodejs', ['relative\\npm.cmd']],
+    ['C:\\Program Files\\nodejs', []],
+  ];
+  for (const [nodeDir, present] of layouts) {
+    const npm = winInvocation(nodeDir, present, { Path: 'relative;C:\\Windows\\System32' });
+    assert.notEqual(npm.command.toLowerCase(), 'npm.cmd', JSON.stringify(present));
+    assert.ok(path.win32.isAbsolute(npm.command), `${npm.command} is absolute`);
+    for (const arg of npm.leadArgs) assert.ok(path.win32.isAbsolute(arg));
+  }
+  // Nothing at all found: the full path beside this Node, which then fails plainly.
+  assert.equal(winInvocation('C:\\Program Files\\nodejs', []).command, 'C:\\Program Files\\nodejs\\npm.cmd');
+  // A relative execPath gives nothing to run, never a name cmd.exe would look up.
+  const relative = resolveNpmInvocation({ execPath: 'node.exe', platform: 'win32', env: { Path: '' }, existsImpl: () => true });
+  assert.equal(relative.command, '');
+});
+
+test('npmSpawnSpec: only a batch file gets a shell; quotes inside a token are doubled', () => {
+  assert.deepEqual(npmSpawnSpec({ command: 'C:\\n\\node.exe', leadArgs: ['C:\\n\\cli.js'] }, ['ci'], { platform: 'win32' }),
+    { command: 'C:\\n\\node.exe', args: ['C:\\n\\cli.js', 'ci'], shell: false });
+  assert.deepEqual(npmSpawnSpec({ command: 'C:\\a b\\stub.BAT' }, ['x"y'], { platform: 'win32' }),
+    { command: '"C:\\a b\\stub.BAT" "x""y"', args: [], shell: true });
+  // A .cmd name away from Windows is just a file.
+  assert.equal(npmSpawnSpec({ command: '/x/npm.cmd' }, ['ci'], { platform: 'linux' }).shell, false);
+});
+
+test('real Windows: the store\'s npm runs with only Node\'s folder on PATH and a cwd elsewhere, also from a folder with a space', { skip: process.platform !== 'win32' }, (t) => {
+  // host-platform: spawns the host's real node and npm; Windows-only layout (npm-cli.js, npm.cmd)
+  const nodeDir = path.dirname(process.execPath);
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-npm-win-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const cwd = path.join(scratch, 'sdk.partial-1');
+  fs.mkdirSync(cwd);
+  // A junction with a space to this Node's folder, as C:\Program Files\nodejs would be.
+  const spaced = path.join(scratch, 'Program Files', 'nodejs');
+  fs.mkdirSync(path.dirname(spaced));
+  fs.symlinkSync(nodeDir, spaced, 'junction');
+  for (const dir of [nodeDir, spaced]) {
+    const env = { SystemRoot: process.env.SystemRoot, Path: dir };
+    for (const present of ['standard', 'npm.cmd only']) {
+      const npm = present === 'standard'
+        ? resolveNpmInvocation({ execPath: path.join(dir, 'node.exe'), platform: 'win32', env })
+        : resolveNpmInvocation({ execPath: path.join(dir, 'node.exe'), platform: 'win32', env, existsImpl: (file) => !/npm-cli\.js$/i.test(file) && fs.existsSync(file) });
+      const spec = npmSpawnSpec(npm, ['--version'], { platform: 'win32' });
+      assert.equal(spec.shell, present !== 'standard', `${dir} ${present}`);
+      const result = spawnSync(spec.command, spec.args, { cwd, env, shell: spec.shell, windowsHide: true, encoding: 'utf8' });
+      assert.equal(result.status, 0, `${dir} ${present}: ${result.stderr}`);
+      assert.match(result.stdout.trim(), /^\d+\.\d+\.\d+/, `${dir} ${present}`);
+    }
+  }
 });
 
 test('doctor report renders both healthy and missing states without leaking the token', () => {

@@ -22,6 +22,7 @@ const scripted = (key = 'demo', name = 'room.py') => lines(
   '    type: script',
   `    script: ${name}`,
   '    args: [--machine, "{{ inputs.on }}"]',
+  '    inputs: { on: inputs.on }',
   '  other:',
   '    type: script',
   `    script: ${name}`,
@@ -405,7 +406,7 @@ test('a deleted pipeline keeps its scripts: read, never written', () => {
 
 test('pipelines with command, and one with a segment named scripts, read and write as before', () => {
   const { service, scripts } = setup();
-  const text = lines('---', 'pipeline: plain', 'segments:', '  scripts:', '    type: script', '    command: [python3, tool.py, "{{ inputs.x }}"]', 'inputs:', '  - { name: x, type: text }', '---', '');
+  const text = lines('---', 'pipeline: plain', 'segments:', '  scripts:', '    type: script', '    command: [python3, tool.py, "{{ inputs.x }}"]', '    inputs: { x: inputs.x }', 'inputs:', '  - { name: x, type: text }', '---', '');
   assert.equal(service.create(OWNER, { text, state: 'active' }).state, 'active');
   assert.deepEqual(service.read('plain').problems, []);
   assert.deepEqual(service.read('plain').scripts, []);

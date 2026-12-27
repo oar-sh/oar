@@ -392,6 +392,40 @@ test('a send-back re-runs only the target and what depends on it, counted per se
   assert.deepEqual(h.withdrawn, ['ask_1']);
 });
 
+test('a placeholder error holds the run at once: no retry, no send-back, the budget untouched', async () => {
+  for (const code of ['placeholder', 'executor_placeholder']) {
+    const h = setup();
+    const { runId } = await start(h);
+    await h.finish('a', { x: 'a1' });
+    await h.finish('side', { s: 's' });
+    await h.finish('b', { y: 1 });
+    // c has one retry and a send-back to a; a template error takes neither.
+    await h.failNow('c', { code, message: '{{ inputs.base }} has no value in this run' });
+    const read = h.run(runId);
+    assert.deepEqual(h.states(runId), ['a#1:succeeded', 'side#1:succeeded', 'b#1:succeeded', 'c#1:failed'], code);
+    assert.equal(read.run.state, 'holding');
+    assert.deepEqual(read.run.holds.map((entry) => entry.kind), ['failure']);
+    assert.equal(read.run.counters.sendbacks?.['c|'], undefined);
+    assert.equal(read.steps.at(-1).error.code, code);
+  }
+  // failure.skip does not swallow it either: the step stays failed and the run holds.
+  for (const failure of ['{ skip: true }', '{ skip: true, retries: 0 }']) {
+    for (const code of ['placeholder', 'executor_placeholder']) {
+      const h = setup({ texts: [CHAIN.replace('{ retries: 1, then: a, max_sendbacks: 1 }', failure)] });
+      const { runId } = await start(h);
+      await h.finish('a', { x: 'a1' });
+      await h.finish('side', { s: 's' });
+      await h.finish('b', { y: 1 });
+      await h.failNow('c', { code, message: '{{ inputs.base }} has no value in this run' });
+      const read = h.run(runId);
+      assert.deepEqual(h.states(runId), ['a#1:succeeded', 'side#1:succeeded', 'b#1:succeeded', 'c#1:failed'], `${failure} ${code}`);
+      assert.equal(read.run.state, 'holding');
+      assert.deepEqual(read.run.holds.map((entry) => entry.kind), ['failure']);
+      assert.equal(read.steps.at(-1).error.code, code);
+    }
+  }
+});
+
 test('ctx.count adds a step\'s spend to the run\'s counters; send-backs keep it, bad keys are refused', async () => {
   const h = setup();
   const { runId } = await start(h);
@@ -442,6 +476,32 @@ test('routes: a gate routes back (a send-back, no loop count), a branch runs its
   const wrong = await start(h, 'branched', { n: 5 });
   await h.finish('pick', {}, { route: 'tail' });
   assert.equal(h.run(wrong.runId).steps[0].error.code, 'handler_error');
+});
+
+test('read_run compact: a failed step shows its error code and a clipped message, a routed step its route, an ok step nothing more', async () => {
+  const h = setup({ texts: [BRANCHED] });
+  const shown = await start(h, 'branched', { n: 1 });
+  await h.finish('pick', {}, { route: 'small' });
+  await h.failNow('small', { code: 'check_failed', message: 'the check found 2 problems', detail: { lines: [1, 2] } });
+  const compact = h.engine.readRun(shown.runId, { view: 'compact' });
+  const [pick, small] = ['pick', 'small'].map((segment) => compact.steps.find((step) => step.segment === segment));
+  assert.deepEqual(pick, { id: pick.id, segment: 'pick', itemKey: '', attempt: 1, state: 'succeeded', waitReason: null, superseded: false, conversationId: null, route: 'small' });
+  assert.deepEqual(small, { id: small.id, segment: 'small', itemKey: '', attempt: 1, state: 'failed', waitReason: null, superseded: false, conversationId: null, error: { code: 'check_failed', message: 'the check found 2 problems' } });
+  // A long message is cut at 300 characters, visibly.
+  const h2 = setup({ texts: [BRANCHED] });
+  const long = await start(h2, 'branched', { n: 5 });
+  await h2.finish('pick', {}, { route: 'big' });
+  await h2.failNow('big', { code: 'boom', message: 'x'.repeat(1000) });
+  const big = h2.engine.readRun(long.runId, { view: 'compact' }).steps.find((step) => step.segment === 'big');
+  assert.deepEqual(big.error, { code: 'boom', message: `${'x'.repeat(300)}… [clipped, 1000 chars]` });
+  // An ok step without a route carries no error or route field; the full view keeps the whole error.
+  const h3 = setup({ texts: [BRANCHED] });
+  const ok = await start(h3, 'branched', { n: 1 });
+  await h3.finish('pick', {}, { route: 'small' });
+  await h3.finish('small');
+  const done = h3.engine.readRun(ok.runId, { view: 'compact' }).steps.find((step) => step.segment === 'small');
+  assert.deepEqual(done, { id: done.id, segment: 'small', itemKey: '', attempt: 1, state: 'succeeded', waitReason: null, superseded: false, conversationId: null });
+  assert.equal(h2.run(long.runId).steps.find((step) => step.segment === 'big').error.message, 'x'.repeat(1000));
 });
 
 test('a branch that keeps routing back holds after 20 loops; Continue gives 20 more', async () => {
@@ -699,6 +759,123 @@ test('a queued run that fails its input check at start: the runs after it start 
   assert.deepEqual([b.waitReason, c.waitReason], [null, null]);
   assert.deepEqual([runStarts(h, b.id), runStarts(h, c.id)], [1, 1]);
   assert.deepEqual([stepStarts(h, b.id), stepStarts(h, c.id)], [1, 1]);
+});
+
+// The newest started step of `segment` in run `runId`.
+const ctxIn = (h, runId, segment) => [...h.started].reverse().find((ctx) => ctx.step.runId === runId && ctx.step.segment === segment);
+const GATE_CARD = { question: 'Approve the board?', options: ['approve', 'redo'] };
+
+test('parallel: a run held only on its gate frees its slot at once; the answered gate goes on over the limit; new runs queue until it is back under', async () => {
+  const h = setup({ texts: [GATED] });
+  const a = await start(h, 'gated', {});
+  const b = await start(h, 'gated', {});
+  assert.deepEqual([a.state, b.state], ['running', 'queued']);
+  await h.finish('design', { board: 'b1' });
+  // The gate step runs but does not hold yet: the slot is still taken.
+  assert.equal(h.run(b.runId).run.state, 'queued');
+  ctxIn(h, a.runId, 'gate').hold(GATE_CARD);
+  await h.engine.idle();
+  // The hold itself moves the queue, no later event needed.
+  assert.deepEqual([h.run(a.runId).run.state, h.run(b.runId).run.state], ['holding', 'running']);
+  assert.equal(h.run(b.runId).run.waitReason, null);
+  const c = await start(h, 'gated', {});
+  assert.equal(c.state, 'queued');
+  // The owner answers A's gate while B takes the one slot: A goes on at once, over the limit.
+  ctxIn(h, a.runId, 'gate').complete({ choice: 'approve', note: '' });
+  await h.engine.idle();
+  assert.deepEqual(h.states(a.runId), ['design#1:succeeded', 'gate#1:succeeded', 'after#1:running']);
+  assert.equal(h.run(c.runId).run.state, 'queued');
+  assert.match(h.run(c.runId).run.waitReason, /in the queue \(1st in line\)/);
+  // B reaches its gate, but A counts again: still at the limit, C waits.
+  ctxIn(h, b.runId, 'design').complete({ board: 'b2' });
+  await h.engine.idle();
+  ctxIn(h, b.runId, 'gate').hold(GATE_CARD);
+  await h.engine.idle();
+  assert.equal(h.run(c.runId).run.state, 'queued');
+  // A ends; B waits only on its gate: C starts.
+  ctxIn(h, a.runId, 'after').complete({});
+  await h.engine.idle();
+  assert.equal(h.run(a.runId).run.state, 'succeeded');
+  assert.deepEqual([h.run(b.runId).run.state, h.run(c.runId).run.state], ['holding', 'running']);
+  // A trigger while the only other live runs wait on gates starts at once.
+  ctxIn(h, c.runId, 'design').complete({ board: 'b3' });
+  await h.engine.idle();
+  ctxIn(h, c.runId, 'gate').hold(GATE_CARD);
+  await h.engine.idle();
+  assert.equal((await start(h, 'gated', {})).state, 'running');
+});
+
+test('parallel: other holds keep the slot (a step held on the owner that is no gate, a failure, a gate beside a running step, a permanent executor)', async () => {
+  let h = setup({ texts: [GATED] });
+  const a = await start(h, 'gated', {});
+  const b = await start(h, 'gated', {});
+  // An agent step held on the owner (ctx.hold) is no gate.
+  ctxIn(h, a.runId, 'design').hold({ question: 'Which colour?', options: ['red', 'blue'] });
+  await h.engine.idle();
+  assert.deepEqual([h.run(a.runId).run.state, h.run(b.runId).run.state], ['holding', 'queued']);
+  ctxIn(h, a.runId, 'design').resume();
+  await h.engine.idle();
+  // A failure hold (then: stop) keeps it too.
+  ctxIn(h, a.runId, 'design').fail({ code: 'boom', message: 'it broke' });
+  await h.engine.idle();
+  assert.deepEqual([h.run(a.runId).run.state, h.run(a.runId).run.holds.map((entry) => entry.kind)], ['holding', ['failure']]);
+  assert.equal(h.run(b.runId).run.state, 'queued');
+
+  // A gate held while another step of the run still works: the run counts until that step ends.
+  const SIDE_GATE = GATED.replace('pipeline: gated', 'pipeline: sidegate').replace('  after:', '  side:\n    type: agent\n  after:');
+  h = setup({ texts: [SIDE_GATE] });
+  const s1 = await start(h, 'sidegate', {});
+  const s2 = await start(h, 'sidegate', {});
+  await h.finish('design', { board: 'b1' });
+  ctxIn(h, s1.runId, 'gate').hold(GATE_CARD);
+  await h.engine.idle();
+  assert.equal(ctxIn(h, s1.runId, 'side').step.state, 'running');
+  assert.equal(h.run(s2.runId).run.state, 'queued');
+  ctxIn(h, s1.runId, 'side').complete({});
+  await h.engine.idle();
+  assert.equal(h.run(s2.runId).run.state, 'running');
+
+  // A permanent executor's runs share one session: a gate-only run keeps its slot there.
+  const PERMANENT = GATED.replace('pipeline: gated', 'pipeline: perm').replace('    outputs: [{ name: board, type: text }]', '    outputs: [{ name: board, type: text }]\n    executor: { kind: permanent, session: conv-step }');
+  h = setup({ texts: [PERMANENT] });
+  const p1 = await start(h, 'perm', {});
+  const p2 = await start(h, 'perm', {});
+  await h.finish('design', { board: 'b1' });
+  ctxIn(h, p1.runId, 'gate').hold(GATE_CARD);
+  await h.engine.idle();
+  assert.deepEqual([h.run(p1.runId).run.state, h.run(p2.runId).run.state], ['holding', 'queued']);
+});
+
+test('parallel: a run paused at its gate keeps its slot', async () => {
+  // A pause asked while the gate step runs: the run holds on its gate and on the pause.
+  const h = setup({ texts: [GATED] });
+  const a = await start(h, 'gated', {});
+  const b = await start(h, 'gated', {});
+  await h.finish('design', { board: 'b1' });
+  h.engine.controlRun(a.runId, { action: 'pause', actor: OWNER });
+  ctxIn(h, a.runId, 'gate').hold(GATE_CARD);
+  await h.engine.idle();
+  const paused = h.run(a.runId).run;
+  assert.equal(paused.state, 'holding');
+  assert.ok(paused.holds.some((entry) => entry.kind === 'paused'), JSON.stringify(paused.holds));
+  assert.ok(paused.holds.some((entry) => entry.kind === 'step'), JSON.stringify(paused.holds));
+  assert.equal(h.run(b.runId).run.state, 'queued');
+});
+
+test('parallel: a run whose side step failed beside a waiting gate keeps its slot', async () => {
+  // A side step that failed beside the held gate: its failure hold keeps the slot.
+  const SIDE_GATE = GATED.replace('pipeline: gated', 'pipeline: sidegate').replace('  after:', '  side:\n    type: agent\n  after:');
+  const h = setup({ texts: [SIDE_GATE] });
+  const s1 = await start(h, 'sidegate', {});
+  const s2 = await start(h, 'sidegate', {});
+  await h.finish('design', { board: 'b1' });
+  ctxIn(h, s1.runId, 'gate').hold(GATE_CARD);
+  ctxIn(h, s1.runId, 'side').fail({ code: 'boom', message: 'it broke' });
+  await h.engine.idle();
+  const failed = h.run(s1.runId);
+  assert.deepEqual(failed.steps.filter((step) => ['gate', 'side'].includes(step.segment)).map((step) => `${step.segment}:${step.state}`).sort(), ['gate:held', 'side:failed']);
+  assert.ok(failed.run.holds.some((entry) => entry.kind === 'failure'), JSON.stringify(failed.run.holds));
+  assert.equal(h.run(s2.runId).run.state, 'queued');
 });
 
 test('paused: a pause asked while a step runs is pending until the step boundary; unpausing resumes', async () => {

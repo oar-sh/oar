@@ -37,6 +37,14 @@ export function sliceTransitionRule(from, to) {
   return SLICE_TRANSITIONS.find((row) => row.to === to && row.from.includes(from)) || null;
 }
 
+// The creator this relay's pipeline engine names in the origin of a session
+// it makes (pipeline-executors.mjs): no conversation, so the line of such a
+// session ends there, as a person's own session's does (project-verifier.mjs).
+export const PIPELINE_ENGINE_CREATOR = 'pipelines';
+// No conversation may take that id: a session the engine made would name it
+// as its creator (session-repository.mjs, the conversation routes).
+export const reservedConversationId = (id) => String(id ?? '').trim() === PIPELINE_ENGINE_CREATOR;
+
 // One session line: the same relay and the same conversation.
 export function sameLineage(a, b) {
   return !!(a && b && a.relayId && a.conversationId

@@ -236,6 +236,19 @@ test('history: revisions, one revision with its diff, revert', async () => {
   assert.equal(noSuch.body.code, E.revisionNotFound);
 });
 
+test('maintainer: the owner\'s create and PATCH allow the maintainer they name; a revert to another one only asks', async () => {
+  const { call } = setup();
+  const named = (session) => TEXT.replace('segments:', `maintainer: { kind: permanent, session: ${session} }\nsegments:`);
+  await call('POST', P.list, { body: { text: named('conv-one') } });
+  const state = async () => (await call('GET', P.one, { params: { pipelineId: 'demo' } })).body.pipeline.maintainer.state;
+  assert.equal(await state(), 'allowed');
+  await call('PATCH', P.one, { params: { pipelineId: 'demo' }, body: { text: named('conv-two'), version: 1 } });
+  assert.equal(await state(), 'allowed');
+  const reverted = await call('POST', P.revert, { params: { pipelineId: 'demo' }, body: { rev: 1, version: 2 } });
+  assert.equal(reverted.status, 200);
+  assert.equal(await state(), 'waiting');
+});
+
 test('every write on a pipeline names the version it was read at: one without is refused (400, field version) and nothing changes', async () => {
   const { call, service, changes } = setup();
   await call('POST', P.list, { body: { text: TEXT } });

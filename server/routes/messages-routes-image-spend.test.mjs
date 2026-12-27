@@ -249,7 +249,7 @@ test('the cap stops a first try before it is sent: no request, the note says not
   assert.equal(refused.status, 409);
   assert.equal(refused.body.code, 'OPENAI_IMAGE_DAILY_CAP_REACHED');
   assert.equal(refused.body.outcome, 'terminal');
-  assert.equal(refused.body.error, `Today's estimated OpenAI image spend on this relay, USD 0.00, and this turn's estimate, USD 0.008, would pass the daily cap of USD 0.005, so nothing was sent to OpenAI. Allow more for today in Settings → Providers → OpenAI, or wait until tomorrow (relay time).`);
+  assert.equal(refused.body.error, `Today's estimated OpenAI image spend on this relay, USD 0.00, and this turn's estimate, USD 0.008, would pass the daily cap of USD 0.005, so nothing was sent to OpenAI. Allow more for today in Settings → Providers → OpenAI API, or wait until tomorrow (relay time).`);
   assert.deepEqual(rig.rows(), []);
   // Allowed for today: it goes.
   rig.store.openai_image_cap_override_day = '"2026-11-08"';

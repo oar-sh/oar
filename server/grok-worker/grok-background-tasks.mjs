@@ -377,7 +377,12 @@ export function createGrokTaskPublisher({
     if (!entry || !entry.live || entry.exited) return false;
     entry.stopRequested = true;
     try {
-      entry.kill();
+      const result = entry.kill();
+      // An asynchronous kill that reports false did not stop it (Codex).
+      if (result && typeof result.then === 'function') {
+        result.then((stopped) => { if (stopped === false && !entry.exited) entry.stopRequested = false; },
+          () => { if (!entry.exited) entry.stopRequested = false; });
+      }
       return true;
     } catch (error) {
       dbg('terminal stop failed', entry.taskId, error?.message || String(error));

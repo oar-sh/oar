@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One-time git setup for a checkout: `npm run setup:git [-- --work-url <url>]`.
+// One-time git setup for a checkout: `pnpm run setup:git [-- --work-url <url>]`.
 //
 //  - core.hooksPath -> scripts/git-hooks, so the pre-push hook is active here
 //    and in every worktree of this repository (the setting is per repository);
@@ -71,7 +71,7 @@ export function setupGit({ cwd, workUrl = '', email = '', env = process.env, log
   } else {
     report.warnings.push(
       `no private remote named "${WORK_REMOTE}". Create a PRIVATE repository and run `
-      + '`npm run setup:git -- --work-url <its url>`. Until then topic branches cannot be pushed anywhere.',
+      + '`pnpm run setup:git --work-url <its url>`. Until then topic branches cannot be pushed anywhere.',
     );
   }
 

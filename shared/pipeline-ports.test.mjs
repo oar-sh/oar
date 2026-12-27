@@ -381,6 +381,34 @@ test('wiring: the source must exist', () => {
   assert.deepEqual(check((m) => { m.segments.mesh.inputs.mode = 'fast'; m.segments.mesh.inputs.tries = 3; }), []);
 });
 
+test('placeholders: every {{ inputs.<port> }} must be an input the segment maps', () => {
+  const unmapped = (edit) => check(edit).filter((problem) => problem.code === 'placeholder_unmapped');
+  // Mapped ports, upstream outputs and run fields pass.
+  assert.deepEqual(check((m) => {
+    m.segments.design.prompt = 'Draw {{ inputs.id }} from {{ inputs.refs.0 }} for {{ run.marker }}.';
+    m.segments.review.prompt = 'Look at {{ inputs.board }} and {{ design.facts }}.';
+  }), []);
+  // The same rule for agent, check and maintainer_gate prompts: each name told once, all of them.
+  only((m) => { m.segments.review.prompt = 'Diff against {{ inputs.base }}, then {{inputs.base}} again.'; }, 'placeholder_unmapped',
+    /segment review, prompt: \{\{ inputs\.base \}\} names no input of this segment \(map it under inputs:, e\.g\. base: inputs\.base\)/, ['segments', 'review', 'prompt']);
+  only((m) => { m.segments.design.prompt = 'Use {{ inputs.sizes }}.'; }, 'placeholder_unmapped', /segment design, prompt: \{\{ inputs\.sizes \}\}/);
+  assert.deepEqual(unmapped((m) => { m.segments.ask = { type: 'maintainer_gate', inputs: { verdict: 'review.verdict' }, options: ['go'], prompt: 'Merge {{ inputs.branch }} after {{ inputs.verdict }}?' }; }).map((problem) => problem.message),
+    ['segment ask, prompt: {{ inputs.branch }} names no input of this segment (map it under inputs:, e.g. branch: inputs.branch)']);
+  assert.deepEqual(unmapped((m) => { m.segments.review.prompt = '{{ inputs.base }} {{ inputs.head }} {{ inputs }}'; }).map((problem) => problem.message), [
+    'segment review, prompt: {{ inputs.base }} names no input of this segment (map it under inputs:, e.g. base: inputs.base)',
+    'segment review, prompt: {{ inputs.head }} names no input of this segment (map it under inputs:, e.g. head: inputs.head)',
+    'segment review, prompt: {{ inputs }} names no input of this segment',
+  ]);
+  // Executor and placeholder fields: the segment's cwd, the pipeline's cwd per segment that runs with it, a script's command.
+  only((m) => { m.segments.design.executor = { cwd: 'work/{{ inputs.slug }}' }; }, 'placeholder_unmapped', /segment design, executor\.cwd: \{\{ inputs\.slug \}\}/, ['segments', 'design', 'executor', 'cwd']);
+  assert.deepEqual(unmapped((m) => { m.executor = { cwd: 'work/{{ inputs.id }}' }; }).map((problem) => [problem.message.split(',')[0], problem.path.join('.')]), [
+    ['segment review', 'executor.cwd'],
+    ['segment mesh', 'executor.cwd'],
+  ]);
+  only((m) => { m.segments.mesh.command = ['make', '{{ inputs.id }}']; }, 'placeholder_unmapped', /segment mesh, command: \{\{ inputs\.id \}\}/, ['segments', 'mesh', 'command']);
+  assert.deepEqual(check((m) => { m.segments.mesh.inputs.id = 'inputs.id'; m.segments.mesh.command = ['make', '{{ inputs.id }}']; }), []);
+});
+
 test('wiring: types must match where the input names one; no conversion', () => {
   only((m) => { m.segments.review.inputs.board.type = 'file'; }, 'wire_type', /input board: it takes file, but design\.drawboard gives image/);
   only((m) => { m.segments.review.inputs.board = { from: 'inputs.id', type: 'number' }; }, 'wire_type', /it takes number, but inputs\.id gives text/);
@@ -449,7 +477,7 @@ test('cycles: never through plain wires, only through routes', () => {
 });
 
 test('routes: who may route, and where to (the property table, shared/pipeline-properties.mjs)', () => {
-  only((m) => { m.segments.design.on = { redo: 'design' }; }, 'property_type', /segment design: on is a property of check, owner_gate, branch segments, not of agent/, ['segments', 'design', 'on']);
+  only((m) => { m.segments.design.on = { redo: 'design' }; }, 'property_type', /segment design: on is a property of check, owner_gate, maintainer_gate, branch segments, not of agent/, ['segments', 'design', 'on']);
   only((m) => { m.segments.gate.on.redo = 'nowhere'; }, 'route_unknown_segment', /on\.redo names "nowhere", which is no segment/, ['segments', 'gate', 'on', 'redo']);
   only((m) => { m.segments.gate.on.maybe = 'design'; }, 'route_unknown_option', /on\.maybe is not among its options \(approve, redo\)/);
   only((m) => { m.segments.gate.on = ['design']; }, 'property_kind', /on must be a map/);
@@ -704,4 +732,24 @@ test('checkPortValue measure: null keeps the ref\'s claims; a ref in its place, 
   asked.length = 0;
   checkPortValue({ name: 'dir', type: 'folder' }, { relay: 'relay-a', path: '/home/dev' }, { measure: by({ refused: 'never' }) });
   assert.deepEqual(asked, []);
+});
+
+test('finally: a segment of the pipeline that does work and gets its inputs once for the run', () => {
+  assert.deepEqual(check((m) => { m.finally = 'mesh'; }), []);
+  only((m) => { m.finally = 'nowhere'; }, 'segment_unknown', /finally names "nowhere", which is no segment/, ['finally']);
+  // A wrong type is told as for every segment property (then:, fanout:): it names no segment.
+  only((m) => { m.finally = ['mesh']; }, 'segment_unknown', /^finally names \["mesh"\], which is no segment/, ['finally']);
+  only((m) => { m.finally = 'gate'; }, 'finally_segment', /^finally: segment gate is of type owner_gate, which does no cleanup of its own/, ['finally']);
+  const fanned = (name) => (m) => {
+    m.segments.split = { type: 'fanout', inputs: { items: 'inputs.sizes' } };
+    m.segments.each = { type: 'agent', inputs: { size: 'split.item' }, outputs: [{ name: 'done', type: 'text' }] };
+    m.segments.gather = { type: 'join', fanout: 'split', inputs: { all: 'each.done' } };
+    m.finally = name;
+  };
+  const finallyProblems = (edit) => check(edit).filter((problem) => problem.path?.[0] === 'finally');
+  assert.deepEqual(finallyProblems(fanned('mesh')), []);
+  const inBody = finallyProblems(fanned('each'));
+  assert.deepEqual(inBody.map((problem) => problem.code), ['finally_inputs']);
+  assert.match(inBody[0].message, /^finally: segment each is in the body of fanout split, so it gets its inputs only per item, never once for the run/);
+  assert.deepEqual(finallyProblems(fanned('gather')).map((problem) => problem.code), ['finally_segment']);
 });

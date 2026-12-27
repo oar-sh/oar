@@ -22,6 +22,11 @@
 //                                            would (the card closes too); a
 //                                            hold already answered or gone
 //                                            is 409 PIPELINE_HOLD_GONE
+//   POST /api/pipelines/:pipelineId/runs/:runId/control
+//                                            { action, step? }: pause, resume,
+//                                            cancel, stop or retry_step, as
+//                                            control_run does them; a run
+//                                            that cannot is 409 PIPELINE_RUN_STATE
 //
 // withRunFacts() adds each pipeline's run facts to the editor's list
 // (GET /api/pipelines): `runs: { last, queued, queueCap, full }`.
@@ -43,7 +48,11 @@ export const PIPELINE_RUN_ROUTE_PATHS = Object.freeze({
   run: '/api/pipelines/:pipelineId/runs/:runId',
   stepLog: '/api/pipelines/:pipelineId/runs/:runId/steps/:stepId/log',
   holdAnswer: '/api/pipelines/:pipelineId/runs/:runId/holds/:holdId/answer',
+  control: '/api/pipelines/:pipelineId/runs/:runId/control',
 });
+
+/** The run controls the run view has buttons for. */
+export const PIPELINE_RUN_VIEW_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step']);
 
 export const PIPELINE_RUN_LOG_LINES = Object.freeze({ default: 80, max: 400 });
 
@@ -181,5 +190,17 @@ export function registerPipelineRunRoutes(app, {
       choice: typeof body.choice === 'string' ? body.choice : '',
       answer: typeof body.answer === 'string' ? body.answer : '',
     });
+  }));
+
+  app.post(PIPELINE_RUN_ROUTE_PATHS.control, auth, handle('run control', (req) => {
+    const { run } = runOf(req);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const action = toText(body.action);
+    if (!PIPELINE_RUN_VIEW_CONTROLS.includes(action)) {
+      throw new PipelineRunError(PIPELINE_RUN_ERRORS.invalid, `action must be one of ${PIPELINE_RUN_VIEW_CONTROLS.join(', ')}`, { field: 'action' });
+    }
+    const step = toText(body.step);
+    engine().controlRun(run.id, { action, ...(step ? { step } : {}), actor: { kind: 'person' } });
+    return { ok: true, runId: run.id, action };
   }));
 }

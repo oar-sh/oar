@@ -96,6 +96,7 @@ test('a flush on a locked database returns within the shutdown\'s time, and the 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-store-lock-'));
   const file = path.join(dir, 'relay.db');
   const db = new Database(file);
+  db.pragma('synchronous = OFF');
   let other = null;
   // Closed before the folder goes: Windows refuses to delete a database file
   // a connection still holds open.

@@ -59,10 +59,11 @@ const el = (id) => document.getElementById(id);
 const optionValues = (id) => Array.from(el(id).options).map((option) => option.value);
 const optionLabels = (id) => Array.from(el(id).options).map((option) => option.textContent);
 
-test('the Claude Cloud sub-tab sits after Claude and Claude API and opens its own panel', () => {
+test('the Claude Cloud sub-tab sits after Claude and Claude API (A to Z by label) and opens its own panel', () => {
+  selectSettingsTab('providers');
   const order = Array.from(document.querySelectorAll('#settings-modal [data-settings-provider-tab]'))
     .map((button) => button.dataset.settingsProviderTab);
-  assert.deepEqual(order, ['copilot', 'openai', 'claude', 'claude-api', 'claude-cloud', 'grok', 'cursor', 'deepseek']);
+  assert.deepEqual(order, ['claude', 'claude-api', 'claude-cloud', 'codex', 'copilot', 'cursor', 'deepseek', 'gemini', 'grok', 'openai']);
   assert.equal(el('settings-provider-tab-claude-cloud').textContent.trim(), 'Claude Cloud');
   assert.equal(el('settings-provider-panel-claude-cloud').hasAttribute('hidden'), true);
 

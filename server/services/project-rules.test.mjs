@@ -239,6 +239,10 @@ test('a new runtime session (another provider id) gets the rules once with its n
   runtime(db, 'conv-a', 'github', { sdk_session_id: 'sdk-1' });
   assert.equal(rules.rulesFor('conv-a', 'msg-8'), WALNUT_BLOCK);
   assert.equal(rules.rulesFor('conv-a', 'msg-9'), '');
+  // A model-bridge kind is named by its Claude CLI's session, not the SDK id.
+  runtime(db, 'conv-a', 'openai-api', { sdk_session_id: 'sdk-1', claude_native_session_id: 'native-b' });
+  assert.equal(rules.rulesFor('conv-a', 'msg-10'), WALNUT_BLOCK);
+  assert.equal(rulesRecordOf(storedRef(db, 'conv-a')).runtime, 'openai-api:native-b');
 });
 
 test('turns, a resume and a relay restart on the same runtime session carry nothing again; its first id is taken over', () => {
@@ -385,4 +389,30 @@ test('the rules reach Claude, Grok and Claude Cloud with the prompt; the stored 
   assert.equal(claudeCloudRulesOf('<system_reminder>\nThis session works on a project slice.\n</system_reminder>'), '');
   assert.equal(claudeCloudRulesOf(RULES_UNREAD_BLOCK), '');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE text LIKE ?').get('%owner_rules%').n, 0);
+});
+
+test('gemini-plan shares the ACP id column with Grok, but its runtime is its own, never Grok\'s', () => {
+  const { db, parts, walnut } = setup();
+  session(db, 'conv-a', { homeRelayId: SELF, projectId: walnut });
+  runtime(db, 'conv-a', 'grok', { grok_native_session_id: 'acp-1' });
+  const rules = parts.rules();
+  assert.equal(rules.rulesFor('conv-a', 'msg-1'), WALNUT_BLOCK);
+  // The same id in the shared column under gemini-plan is another runtime session.
+  runtime(db, 'conv-a', 'gemini-plan', { grok_native_session_id: 'acp-1' });
+  assert.equal(rules.rulesFor('conv-a', 'msg-2'), WALNUT_BLOCK);
+  assert.deepEqual(rulesRecordOf(storedRef(db, 'conv-a')).runtimes, ['grok:acp-1', 'gemini-plan:acp-1']);
+  runtime(db, 'conv-a', 'gemini-plan');
+  assert.equal(rules.rulesFor('conv-a', 'msg-3'), '');
+});
+
+test('openai-codex keeps its thread id in the shared column, as its own runtime', () => {
+  const { db, parts, walnut } = setup();
+  session(db, 'conv-a', { homeRelayId: SELF, projectId: walnut });
+  runtime(db, 'conv-a', 'gemini-plan', { grok_native_session_id: 'thread-1' });
+  const rules = parts.rules();
+  assert.equal(rules.rulesFor('conv-a', 'msg-1'), WALNUT_BLOCK);
+  // The same id under openai-codex is another runtime session: the rules go again.
+  runtime(db, 'conv-a', 'openai-codex', { grok_native_session_id: 'thread-1' });
+  assert.equal(rules.rulesFor('conv-a', 'msg-2'), WALNUT_BLOCK);
+  assert.deepEqual(rulesRecordOf(storedRef(db, 'conv-a')).runtimes, ['gemini-plan:thread-1', 'openai-codex:thread-1']);
 });

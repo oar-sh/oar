@@ -1,6 +1,7 @@
 // Agent SDK rows inside Settings: the Claude Agent SDK in the Claude, Claude
-// API and DeepSeek tabs, the Cursor SDK in the Cursor tab, and the Windows
-// helper (koffi, the relay's own lock check) under General.
+// API and DeepSeek tabs and in the OpenAI tab's native section (with the
+// OpenAI SDK its bridge runs on), the Cursor SDK in the Cursor tab, and the
+// Windows helper (koffi, the relay's own lock check) under General.
 //
 // The relay installs these on demand from pins it ships (agent-sdk-store.mjs),
 // so a row is mostly a window on the store: its state, the pinned and the
@@ -24,12 +25,12 @@ import { escHtml } from './store.js';
 import { cancelAgentSdkInstall, getAgentSdkStatus, startAgentSdkInstall } from './api-client.js';
 import { updateProviderReadinessInputs } from './provider-readiness.mjs';
 
-export const AGENT_SDK_IDS = Object.freeze(['claude', 'cursor', 'koffi']);
+export const AGENT_SDK_IDS = Object.freeze(['claude', 'cursor', 'openai', 'gemini', 'codex', 'koffi']);
 const STATES = Object.freeze(['missing', 'installing', 'ready', 'error', 'unsupported']);
 const ACTIONS = Object.freeze(['install', 'retry', 'reinstall', 'cancel']);
 const ACTION_LABELS = Object.freeze({ install: 'Install', retry: 'Retry', reinstall: 'Reinstall', cancel: 'Cancel' });
 // Until the first payload names them.
-const DEFAULT_LABELS = Object.freeze({ claude: 'Claude Agent SDK', cursor: 'Cursor SDK', koffi: 'Windows helper' });
+const DEFAULT_LABELS = Object.freeze({ claude: 'Claude Agent SDK', cursor: 'Cursor SDK', openai: 'OpenAI SDK', gemini: 'Google Gen AI SDK', codex: 'Codex engine', koffi: 'Windows helper' });
 const STATE_WORDS = Object.freeze({
   missing: 'Not installed',
   installing: 'Installing…',

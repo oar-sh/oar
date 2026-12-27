@@ -202,10 +202,12 @@ test('addSegment: a free key, its required properties, a place on the canvas, a 
   // palette); alone each is a draft problem the editor shows.
   // A wait_control takes the first control the pipeline declares; with none
   // it names none yet, a draft problem the editor shows.
-  for (const type of schema.segmentTypes.filter((name) => name !== 'fanout' && name !== 'join' && name !== 'wait_control' && name !== 'pick')) {
+  for (const type of schema.segmentTypes.filter((name) => name !== 'fanout' && name !== 'join' && name !== 'wait_control' && name !== 'pick' && name !== 'maintainer_gate')) {
     const { problems } = roundTrip(addSegment(http, schema, type).model);
     assert.deepEqual(problems, [], `a new ${type} segment has no problems`);
   }
+  // A maintainer_gate needs the pipeline's maintainer named: a draft problem the editor shows.
+  assert.deepEqual(roundTrip(addSegment(http, schema, 'maintainer_gate').model).problems.map(({ code }) => code), ['maintainer_gate_unnamed']);
   // A pick has no candidates until they are wired: a draft problem the editor shows.
   assert.deepEqual(roundTrip(addSegment(http, schema, 'pick').model).problems.map(({ code, message }) => ({ code, message })), [
     { code: 'property_missing', message: 'segment pick: a pick needs at least one input: the candidates it chooses from' },
@@ -254,6 +256,20 @@ test('renameSegment: wires, routes and layout follow; the order of segments stay
   assert.match(segmentKeyProblem(MODEL, 'design', 'inputs'), /cannot name a segment/);
   assert.match(segmentKeyProblem(MODEL, 'design', 'bad key'), /Letters, digits/);
   assert.throws(() => renameSegment(MODEL, 'design', 'gate'), /named gate already/);
+});
+
+test('renameSegment and removeSegment carry the header\'s finally: with the segment', () => {
+  const cleaned = setAt(MODEL, ['finally'], 'design');
+  const renamed = renameSegment(cleaned, 'design', 'draw');
+  assert.equal(renamed.finally, 'draw');
+  assert.deepEqual(roundTrip(renamed).problems, []);
+  assert.equal(renameSegment(cleaned, 'review', 'look').finally, 'design', 'another rename leaves it');
+
+  const removed = removeSegment(cleaned, 'design');
+  assert.equal(removed.model.finally, undefined);
+  assert.equal(removed.routes, 3, 'the finally: reference counts with the routes');
+  assert.ok(!roundTrip(removed.model).problems.some((problem) => problem.code === 'segment_unknown'));
+  assert.equal(removeSegment(cleaned, 'review').model.finally, 'design');
 });
 
 test('setAt and getAt: set, remove, and empty maps above it go (not a segment)', () => {

@@ -68,10 +68,11 @@ const toggle = await import('./claude-billing-toggle-ui.js');
 
 const el = (id) => document.getElementById(id);
 
-test('the Claude API sub-tab sits after Claude and opens its own panel', () => {
+test('the Claude API sub-tab sits after Claude (A to Z by label) and opens its own panel', () => {
+  selectSettingsTab('providers');
   const order = Array.from(document.querySelectorAll('#settings-modal [data-settings-provider-tab]'))
     .map((button) => button.dataset.settingsProviderTab);
-  assert.deepEqual(order, ['copilot', 'openai', 'claude', 'claude-api', 'claude-cloud', 'grok', 'cursor', 'deepseek']);
+  assert.deepEqual(order, ['claude', 'claude-api', 'claude-cloud', 'codex', 'copilot', 'cursor', 'deepseek', 'gemini', 'grok', 'openai']);
   assert.equal(el('settings-provider-tab-claude-api').textContent.trim(), 'Claude API');
   assert.equal(el('settings-provider-panel-claude-api').hasAttribute('hidden'), true);
   const result = selectSettingsTab('providers', 'claude-api');

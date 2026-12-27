@@ -9,12 +9,17 @@ import {
   bindCanvas,
   CANVAS_GEOMETRY,
   PIPELINE_CANVAS_CSS,
+  ZOOM_FAR,
   ZOOM_LIMITS,
+  ZOOM_TINY,
+  fitTitle,
   fitView,
+  lineWidth,
   nodeSize,
   portPosition,
   renderCanvas,
   renderPalette,
+  titleScale,
   wireKey,
   wirePath,
   zoomAt,
@@ -97,6 +102,11 @@ test('the run-viewer hook: step states mark the cards, active wires animate', ()
   const design = root.querySelector('.pipeline-node[data-node="design"]');
   assert.ok(design.classList.contains('is-state-running'));
   assert.equal(design.querySelector('.pipeline-node-type').textContent, 'agent · running (attempt 2)');
+  assert.equal(design.querySelector('.pipeline-node-mark'), null, 'the state line says running: no mark');
+  const far = renderCanvas(doc, { model: MODEL, schema, view: { x: 0, y: 0, k: 0.3 }, stepStates: new Map([['design', { state: 'running', attempt: 1 }]]) });
+  const farDesign = far.querySelector('.pipeline-node[data-node="design"]');
+  assert.equal(farDesign.querySelector('.pipeline-node-type'), null);
+  assert.equal(farDesign.querySelector('.pipeline-node-mark.is-running title').textContent, 'running', 'zoomed far out, a running card keeps a mark');
   assert.equal([...root.querySelector('.pipeline-node[data-node="review"]').classList].some((name) => name.startsWith('is-state-')), false, 'an unknown state adds no class');
   assert.ok(root.querySelector('.pipeline-wire[data-wire="design.board>review.board"]').classList.contains('is-active'));
   const cancelled = renderCanvas(doc, { model: MODEL, schema, stepStates: new Map([['design', { state: 'cancelled', attempt: 1, label: 'cancelled' }]]) });
@@ -152,10 +162,22 @@ test('geometry: sizes, port places, wire paths, fit and zoom', () => {
   const fit = fitView([{ x: 0, y: 0, width: 200, height: 100 }, { x: 1000, y: 400, width: 200, height: 100 }], 620, 280);
   assert.ok(fit.k > ZOOM_LIMITS.min && fit.k < 1);
   assert.deepEqual(fitView([{ x: 30, y: 30, width: 10, height: 10 }], 1000, 1000), { x: 0, y: 0, k: 1 });
+  // The tool buttons: a wide drawing goes below them, a tall one to their left, a small one ignores them.
+  const tools = { width: 200, height: 50 };
+  const wide = [{ x: 0, y: 0, width: 1940, height: 100 }];
+  const under = fitView(wide, 1000, 1000, { tools });
+  assert.equal(under.k, 0.5);
+  assert.equal(under.y, 50 + 15, 'below the buttons');
+  const tall = [{ x: 0, y: 0, width: 400, height: 1940 }];
+  const beside = fitView(tall, 1000, 1000, { tools });
+  assert.equal(beside.k, 0.5);
+  assert.equal(beside.y, 15);
+  assert.ok((400 + 60) * beside.k <= 1000 - 200, 'left of the buttons');
+  assert.deepEqual(fitView([{ x: 30, y: 30, width: 10, height: 10 }], 1000, 1000, { tools }), { x: 0, y: 0, k: 1 });
   const zoomed = zoomAt({ x: 0, y: 0, k: 1 }, 2, 100, 100);
   assert.deepEqual(zoomed, { x: -100, y: -100, k: 2 });
   assert.equal(zoomAt({ x: 0, y: 0, k: 2.4 }, 2, 0, 0).k, ZOOM_LIMITS.max);
-  assert.equal(zoomAt({ x: 0, y: 0, k: 0.31 }, 0.5, 0, 0).k, ZOOM_LIMITS.min);
+  assert.equal(zoomAt({ x: 0, y: 0, k: 0.15 }, 0.5, 0, 0).k, ZOOM_LIMITS.min);
 });
 
 test('the palette: one entry per segment type, disabled on request', () => {
@@ -165,7 +187,8 @@ test('the palette: one entry per segment type, disabled on request', () => {
   assert.equal(ownerGate.querySelector('.pipeline-palette-label').textContent, 'owner gate');
   assert.equal(ownerGate.querySelector('.pipeline-palette-icon').getAttribute('aria-hidden'), 'true');
   for (const button of palette.querySelectorAll('[data-segment-type]')) {
-    assert.ok(button.querySelector('.pipeline-palette-icon').textContent, `${button.dataset.segmentType} has an icon`);
+    const icon = button.querySelector('.pipeline-palette-icon svg.pipeline-type-icon path');
+    assert.ok(icon?.getAttribute('d'), `${button.dataset.segmentType} has an icon`);
   }
   assert.ok([...renderPalette(doc, schema, { disabled: true }).querySelectorAll('button')].every((b) => b.disabled));
 });
@@ -199,4 +222,95 @@ test('the canvas tools: Arrange and Arrange+ sit after the zoom buttons; a press
     globalThis.Element = was;
   }
   assert.deepEqual(calls, ['arrange-plus', 'arrange', 'arrange-plus']);
+});
+
+test('zoom: 0.1 to 2.5; Fit brings a 15-segment pipeline into the canvas', () => {
+  assert.deepEqual({ ...ZOOM_LIMITS }, { min: 0.1, max: 2.5, step: 1.2 });
+  // 15 cards in a row: about 4800 units wide.
+  const row = Array.from({ length: 15 }, (_, index) => ({ x: 40 + index * 320, y: 40, width: 200, height: 120 }));
+  const fit = fitView(row, 750, 500);
+  assert.ok(fit.k >= ZOOM_LIMITS.min && fit.k < 0.2, `k ${fit.k}`);
+  const right = Math.max(...row.map((box) => box.x + box.width)) * fit.k + fit.x;
+  assert.ok(right <= 750, 'the last card is inside');
+  // Five columns of three: well readable in a big window.
+  const grid = Array.from({ length: 15 }, (_, index) => ({ x: 40 + (index % 5) * 320, y: 40 + Math.floor(index / 5) * 170, width: 200, height: 120 }));
+  assert.ok(fitView(grid, 1900, 1000).k > 0.9);
+  assert.equal(fitView(grid, 40, 40).k, ZOOM_LIMITS.min, 'never below the minimum');
+});
+
+test('lines get thinner and titles larger as the canvas zooms out', () => {
+  const screen = (k) => lineWidth(k) * k;
+  assert.equal(screen(1), 2);
+  assert.equal(screen(2), 2);
+  assert.ok(screen(0.5) < 2 && screen(0.5) > 1.2);
+  assert.ok(screen(0.3) < screen(0.5));
+  assert.equal(screen(0.1).toFixed(2), '0.60');
+  assert.equal(titleScale(1), 1);
+  assert.equal(titleScale(0.8), 1);
+  assert.equal(titleScale(0.5), 1.6);
+  assert.equal(titleScale(0.1), 2.6);
+  assert.equal(fitTitle('short', 160, 13), 'short');
+  const cut = fitTitle('a-rather-long-segment-key-for-the-card', 120, 24);
+  assert.ok(cut.endsWith('…') && cut.length < 12, cut);
+
+  const near = renderCanvas(doc, { model: MODEL, schema, view: { x: 0, y: 0, k: 1 } });
+  assert.equal(near.getAttribute('style'), '--line-w: 2px; --line-s: 1; --title-size: 13px');
+  assert.ok(!near.classList.contains('zoom-far'));
+  assert.ok(near.querySelector('.pipeline-node[data-node="design"] .pipeline-node-type'), 'the type line up close');
+  const far = renderCanvas(doc, { model: MODEL, schema, view: { x: 0, y: 0, k: 0.3 } });
+  assert.ok(far.classList.contains('zoom-far') && !far.classList.contains('zoom-tiny'));
+  assert.match(far.getAttribute('style'), /--title-size: 33\.8px/);
+  assert.equal(far.querySelector('.pipeline-node[data-node="design"] .pipeline-node-type'), null, 'no type line far out');
+  // The type, state and attempt line shows down to ZOOM_FAR (45 %).
+  const half = renderCanvas(doc, { model: MODEL, schema, view: { x: 0, y: 0, k: ZOOM_FAR } });
+  assert.ok(half.querySelector('.pipeline-node[data-node="design"] .pipeline-node-type'), 'the type line at 45 %');
+  assert.ok(renderCanvas(doc, { model: MODEL, schema, view: { x: 0, y: 0, k: 0.15 } }).classList.contains('zoom-tiny'));
+  assert.ok(ZOOM_TINY < ZOOM_FAR);
+  assert.match(PIPELINE_CANVAS_CSS, /\.pipeline-wire \{[^}]*stroke-width: var\(--line-w/);
+  assert.match(PIPELINE_CANVAS_CSS, /\.zoom-far \.pipeline-port-label/);
+  assert.match(PIPELINE_CANVAS_CSS, /\.pipeline-node-title \{[^}]*font-size: var\(--title-size/);
+});
+
+test('every card has its type\'s icon and colour band; the inputs card none', () => {
+  const root = renderCanvas(doc, { model: MODEL, schema });
+  const design = root.querySelector('.pipeline-node[data-node="design"]');
+  assert.ok(design.querySelector('.pipeline-node-band'));
+  assert.ok(design.querySelector('.pipeline-node-icon path').getAttribute('d'));
+  assert.equal(root.querySelector('.pipeline-node.is-inputs .pipeline-node-icon'), null);
+  // Lines carry their source's colour, for the run view's bright path.
+  assert.equal(root.querySelector('.pipeline-wire[data-wire="design.board>review.board"]').getAttribute('style'), '--seg: var(--seg-agent)');
+  assert.equal(root.querySelector('.pipeline-wire[data-wire="inputs.id>design.id"]').getAttribute('style'), '--seg: var(--accent)');
+  assert.match(PIPELINE_CANVAS_CSS, /--seg-agent: #58a6ff/);
+  assert.match(PIPELINE_CANVAS_CSS, /:root\[data-theme="light"\] \.pipeline-canvas[^{]*\{[^}]*--seg-agent: #0969da/);
+  assert.match(PIPELINE_CANVAS_CSS, /\.pipeline-node-box \{ fill: color-mix\(in srgb, var\(--seg\) 10%/);
+});
+
+test('the run view: the path taken is bright, failed and held carry a mark', () => {
+  const root = renderCanvas(doc, {
+    model: MODEL,
+    schema,
+    readOnly: true,
+    stepStates: new Map([['design', { state: 'succeeded', attempt: 1 }], ['review', { state: 'failed', attempt: 1 }]]),
+    activePath: { nodes: new Set(['inputs', 'design', 'review']), wires: new Set(['inputs.id>design.id', 'design.board>review.board']), routes: new Set(['review>design']) },
+  });
+  assert.ok(root.classList.contains('is-run'));
+  for (const node of ['inputs', 'design', 'review']) assert.ok(root.querySelector(`.pipeline-node[data-node="${node}"]`).classList.contains('is-on-path'), node);
+  assert.ok(root.querySelector('.pipeline-wire[data-wire="design.board>review.board"]').classList.contains('is-on-path'));
+  assert.ok(root.querySelector('.pipeline-route[data-route="review>design"]').classList.contains('is-on-path'));
+  assert.equal(root.querySelector('.pipeline-node[data-node="review"] .pipeline-node-mark.is-failed text').textContent, '✕');
+  assert.equal(root.querySelector('.pipeline-node[data-node="design"] .pipeline-node-mark.is-succeeded text').textContent, '✓');
+  const held = renderCanvas(doc, { model: MODEL, schema, stepStates: new Map([['review', { state: 'held', attempt: 1 }]]), activePath: { nodes: new Set(['review']), wires: new Set(), routes: new Set() } });
+  assert.equal(held.querySelector('.pipeline-node[data-node="review"] .pipeline-node-mark.is-held text').textContent, '⏸');
+  assert.ok(!held.querySelector('.pipeline-node[data-node="design"]').classList.contains('is-on-path'));
+  // The editor has no run: nothing pale, nothing marked.
+  const editor = renderCanvas(doc, { model: MODEL, schema });
+  assert.ok(!editor.classList.contains('is-run'));
+  assert.equal(editor.querySelector('.pipeline-node-mark'), null);
+  assert.match(PIPELINE_CANVAS_CSS, /\.is-run \.pipeline-node:not\(\.is-on-path\) \{ opacity: 0\.4/);
+  // Failed is a red card with a thick border; held a dashed warning one.
+  assert.match(PIPELINE_CANVAS_CSS, /\.is-state-failed \.pipeline-node-box[^{]*\{ fill: color-mix\(in srgb, var\(--danger\)[^}]*stroke: var\(--danger\); stroke-width: max\(4px/);
+  assert.match(PIPELINE_CANVAS_CSS, /\.is-state-held \.pipeline-node-box[^{]*\{ stroke: var\(--warn\);[^}]*stroke-dasharray/);
+  // Far out (Fit on a big pipeline) the marks grow with the title.
+  const farRun = renderCanvas(doc, { model: MODEL, schema, readOnly: true, view: { x: 0, y: 0, k: 0.3 }, stepStates: new Map([['review', { state: 'failed', attempt: 1 }]]), activePath: { nodes: new Set(['review']), wires: new Set(), routes: new Set() } });
+  assert.match(farRun.querySelector('.pipeline-node[data-node="review"] .pipeline-node-mark.is-failed').getAttribute('transform'), /scale\(2\)$/);
 });

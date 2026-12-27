@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-// Card ask_8e4aa41674f1 (Simon): hold below 512 MiB free, resume at 1 GiB or more.
+// Hold below 512 MiB free, resume at 1 GiB or more.
 export const HOLD_BELOW_BYTES = 512 * 1024 * 1024;
 export const RESUME_AT_BYTES = 1024 * 1024 * 1024;
 export const SPACE_CHECK_MS = 60_000;

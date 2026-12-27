@@ -1,0 +1,59 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      demo-a:
+        specifier: 1.0.0
+        version: 1.0.0
+      demo-b:
+        specifier: 1.0.0
+        version: 1.0.0
+      demo-c:
+        specifier: 2.0.0
+        version: 2.0.0
+
+packages:
+
+  demo-a@1.0.0:
+    resolution: {integrity: sha512-YQ==}
+
+  demo-b@1.0.0:
+    resolution: {integrity: sha512-Yg==}
+
+  demo-c@1.0.0:
+    resolution: {integrity: sha512-YzE=}
+
+  demo-c@2.0.0:
+    resolution: {integrity: sha512-YzI=}
+
+  demo-d@1.0.0:
+    resolution: {integrity: sha512-ZDE=}
+
+  demo-d@2.0.0:
+    resolution: {integrity: sha512-ZDI=}
+
+snapshots:
+
+  demo-a@1.0.0:
+    dependencies:
+      demo-c: 1.0.0
+
+  demo-b@1.0.0:
+    dependencies:
+      demo-d: 1.0.0
+
+  demo-c@1.0.0:
+    dependencies:
+      demo-d: 2.0.0
+
+  demo-c@2.0.0: {}
+
+  demo-d@1.0.0: {}
+
+  demo-d@2.0.0: {}

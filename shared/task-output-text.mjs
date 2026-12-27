@@ -431,6 +431,8 @@ const KNOWN_TOKEN_RULES = Object.freeze([
   [/\b(authorization["']?\s*[:=]\s*["']?(?:token|bot|digest|apikey|bearer|basic)\s+)(?!\[redacted\])[^\s"',;]+/gi, '$1[redacted]'],
   // A JSON Web Token anywhere else (an OAuth access or id token).
   [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, 'eyJ[redacted]'],
+  // A ChatGPT refresh token (Codex's sign-in, rt_…), also with dots.
+  [/\b(rt_)[A-Za-z0-9_.-]{16,}/g, '$1[redacted]'],
   // curl -u / --user name:password, also attached (-ualice:pw). Only on a
   // curl line: `docker run -u node:node`, `ps -u alice:staff` are no secret.
   [/\b(curl\b[^\n|;&]*?\s(?:-u|--user)(?:\s+|=)?["']?[^\s:"']+:)(?!\[redacted\]|\$)[^\s"']+/g, '$1[redacted]'],

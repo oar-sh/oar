@@ -1352,6 +1352,20 @@ test('agentSdkNpmEnv keeps registry, proxy, cache, userconfig and auth settings 
   assert.deepEqual(agentSdkNpmEnv(null), {});
 });
 
+test('the shipped gemini pins (protobufjs has a script) install with scripts off', (t) => {
+  const h = createHarness();
+  t.after(() => h.dispose());
+  const shipped = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'agent-sdks', 'gemini');
+  fs.cpSync(shipped, path.join(h.pinsDir, 'gemini'), { recursive: true });
+  const store = h.createStore({ ids: ['gemini'] });
+  assert.equal(store.install('gemini').ok, true);
+  const call = h.npm.calls[0];
+  assert.equal(call.args[0], 'ci');
+  assert.ok(call.args.includes('--ignore-scripts'));
+  assert.ok(!call.args.some((arg) => /^--(no-ignore-scripts|ignore-scripts=false|allow-scripts)/.test(arg)));
+  assert.ok(!Object.keys(call.options.env).some((key) => /^npm_config_(ignore_scripts|allow_scripts)$/i.test(key)));
+});
+
 test('agentSdkNpmArgs: npm ci from the lockfile, scripts off for every pins folder', () => {
   const args = agentSdkNpmArgs();
   assert.equal(args[0], 'ci');

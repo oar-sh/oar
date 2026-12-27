@@ -67,6 +67,7 @@ test('a database stamped with this version starts and keeps its stamp', () => {
 
 function seedDatabase(dbPath, { journal, version }) {
   const seed = new Database(dbPath);
+  seed.pragma('synchronous = OFF');
   seed.pragma(`journal_mode = ${journal}`);
   applySchema(seed);
   seed.pragma(`user_version = ${version}`);

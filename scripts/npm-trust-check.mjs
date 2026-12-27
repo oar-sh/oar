@@ -8,8 +8,10 @@
 //   node scripts/npm-trust-check.mjs --ref <commit>    a commit's locks
 //   npm run check:trust                                the first form
 //
-// The locks are package-lock.json and server/agent-sdks/*/pin-lock.json.
-// Every entry resolved from registry.npmjs.org counts; the registry's full
+// The locks are pnpm-lock.yaml (lockfileVersion 9.0, read
+// by scripts/pnpm-lock.mjs) and server/agent-sdks/*/pin-lock.json.
+// Every entry resolved from registry.npmjs.org counts (in a pnpm lock every
+// entry, which may only name its integrity); the registry's full
 // document of each package is read once from https://registry.npmjs.org/
 // (Node's own fetch; behind a proxy set NODE_USE_ENV_PROXY=1).
 //
@@ -32,10 +34,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import {
+  PNPM_LOCK, isPnpmLock, pnpmLockProblems, readPnpmLock, resolutionProblem,
+} from './pnpm-lock.mjs';
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const REGISTRY = 'https://registry.npmjs.org/';
 export const EXCEPTIONS_FILE = 'scripts/npm-trust-exceptions.json';
-const ROOT_LOCK = 'package-lock.json';
+// The root lock is pnpm-lock.yaml; a package-lock.json at the root is none.
+const ROOT_LOCKS = [PNPM_LOCK];
 const PINS_DIR = 'server/agent-sdks';
 const PIN_LOCK = 'pin-lock.json';
 
@@ -108,8 +115,16 @@ function packageName(key) {
   return key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
 }
 
-/** The name@version pairs of a lockfile (v2/v3) resolved from registry.npmjs.org. */
+/**
+ * The name@version pairs of a lockfile resolved from registry.npmjs.org: of
+ * a package-lock (v2/v3), or of a pnpm lock its entries with an integrity
+ * alone (the others are shape problems).
+ */
 export function lockedPackages(lock) {
+  if (isPnpmLock(lock)) {
+    return lock.entries.filter((entry) => entry.name && entry.version && !resolutionProblem(entry.resolution))
+      .map(({ name, version }) => ({ name, version }));
+  }
   const out = [];
   for (const [key, entry] of Object.entries(lock?.packages || {})) {
     if (!key || entry.link || entry.inBundle || !String(entry.resolved || '').startsWith(REGISTRY)) continue;
@@ -120,6 +135,7 @@ export function lockedPackages(lock) {
 
 /** The lock entries the check passes over by design: links and bundled ones. */
 export function skippedEntries(lock) {
+  if (isPnpmLock(lock)) return 0;
   return Object.entries(lock?.packages || {}).filter(([key, entry]) => key && (entry?.link || entry?.inBundle)).length;
 }
 
@@ -129,6 +145,7 @@ export function skippedEntries(lock) {
  * not come from registry.npmjs.org and so would be skipped unseen.
  */
 export function lockShapeProblems({ file, lock }) {
+  if (isPnpmLock(lock)) return pnpmLockProblems(lock).map(({ key, problem }) => ({ id: `${file} ${key}`, problem }));
   if (![2, 3].includes(lock?.lockfileVersion) || !lock.packages || typeof lock.packages !== 'object' || Array.isArray(lock.packages)) {
     return [{ id: file, problem: `not a lockfileVersion 2 or 3 lock with a "packages" object (lockfileVersion ${JSON.stringify(lock?.lockfileVersion)})` }];
   }
@@ -299,19 +316,24 @@ export const trustFailed = (result) => result.findings.length > 0 || result.fail
 /** The lock paths (repo-relative, "/") among a tree's file paths. */
 export function lockPaths(files) {
   const pins = new RegExp(`^${PINS_DIR}/[^/]+/${PIN_LOCK}$`);
-  return files.filter((file) => file === ROOT_LOCK || pins.test(file)).sort();
+  return files.filter((file) => ROOT_LOCKS.includes(file) || pins.test(file)).sort();
+}
+
+/** A lock from its text: a pnpm lock by its name (.yaml), else JSON. */
+export function parseLock(file, text) {
+  return /\.ya?ml$/i.test(file) ? readPnpmLock(text) : JSON.parse(text);
 }
 
 function listDir(dir) {
   const pinsDir = path.join(dir, ...PINS_DIR.split('/'));
   const pins = fs.existsSync(pinsDir) ? fs.readdirSync(pinsDir).map((id) => `${PINS_DIR}/${id}/${PIN_LOCK}`) : [];
-  return [ROOT_LOCK, ...pins].filter((file) => fs.existsSync(path.join(dir, ...file.split('/'))));
+  return [...ROOT_LOCKS, ...pins].filter((file) => fs.existsSync(path.join(dir, ...file.split('/'))));
 }
 
 /** The locks and the exceptions of a folder holding the repository's tree. */
 export function readTree(dir) {
   const read = (file) => fs.readFileSync(path.join(dir, ...file.split('/')), 'utf8');
-  const locks = lockPaths(listDir(dir)).map((file) => ({ file, lock: JSON.parse(read(file)) }));
+  const locks = lockPaths(listDir(dir)).map((file) => ({ file, lock: parseLock(file, read(file)) }));
   const exceptionsPath = path.join(dir, ...EXCEPTIONS_FILE.split('/'));
   const exceptions = fs.existsSync(exceptionsPath) ? parseExceptions(fs.readFileSync(exceptionsPath, 'utf8')) : [];
   return { locks, exceptions };
@@ -320,9 +342,9 @@ export function readTree(dir) {
 /** The locks and the exceptions of a commit. */
 export function readRef(ref, { repo = repoRoot } = {}) {
   const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, windowsHide: true });
-  const files = git('ls-tree', '-r', '--name-only', '--end-of-options', ref, '--', ROOT_LOCK, PINS_DIR, EXCEPTIONS_FILE).split('\n').filter(Boolean);
+  const files = git('ls-tree', '-r', '--name-only', '--end-of-options', ref, '--', ...ROOT_LOCKS, PINS_DIR, EXCEPTIONS_FILE).split('\n').filter(Boolean);
   const show = (file) => git('show', `${ref}:${file}`);
-  const locks = lockPaths(files).map((file) => ({ file, lock: JSON.parse(show(file)) }));
+  const locks = lockPaths(files).map((file) => ({ file, lock: parseLock(file, show(file)) }));
   const exceptions = files.includes(EXCEPTIONS_FILE) ? parseExceptions(show(EXCEPTIONS_FILE)) : [];
   return { locks, exceptions };
 }
@@ -357,7 +379,7 @@ export async function main(argv, {
       const { exceptions } = readTree(repo);
       // Named locks are part of the tree (agent-sdk-lock.mjs checks one new
       // lock): an exception for another lock is not unused.
-      input = { exceptions, partial: true, locks: argv.map((file) => ({ file, lock: JSON.parse(fs.readFileSync(file, 'utf8')) })) };
+      input = { exceptions, partial: true, locks: argv.map((file) => ({ file, lock: parseLock(file, fs.readFileSync(file, 'utf8')) })) };
     } else input = readTree(repo);
   } catch (e) {
     error(`npm-trust-check: ${e.message}`);

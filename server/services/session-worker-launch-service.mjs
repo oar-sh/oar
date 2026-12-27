@@ -16,6 +16,9 @@ import {
   withoutHostClaudeSessionVariables,
 } from '../../shared/host-claude-session-env.mjs';
 import { missingWorkingDirectoryError } from '../../shared/worker-runtime/working-directory.mjs';
+import { MODEL_BRIDGE_API_KEY_ENV, MODEL_BRIDGE_WORKER_DESCRIPTORS, MODEL_BRIDGE_WORKER_ENV_VARS } from './model-bridge-launch.mjs';
+import { GEMINI_PLAN_WORKER_DESCRIPTORS, GEMINI_PLAN_WORKER_ENV_VARS } from './gemini-plan-launch.mjs';
+import { OPENAI_CODEX_WORKER_AGENT_SDKS, OPENAI_CODEX_WORKER_DESCRIPTORS, OPENAI_CODEX_WORKER_ENV_VARS } from '../openai-codex/codex-worker-launch.mjs';
 import { createProcessIdentityReader, identityOfListedWorker, judgeListedSessionProcess } from './session-worker-process-service.mjs';
 import {
   describeSpawnEnvironment,
@@ -193,13 +196,24 @@ export function resolveWorkerKind(env = {}) {
 }
 
 // The agent SDK a worker kind runs on (agent-sdk-store.mjs), or null: the
-// Claude workers (subscription, API key, DeepSeek) on the Claude SDK, Cursor
-// on its own; every other kind needs none.
-const WORKER_KIND_AGENT_SDK = Object.freeze({ claude: 'claude', 'claude-api': 'claude', deepseek: 'claude', cursor: 'cursor' });
+// Claude workers (subscription, API key, DeepSeek, the model bridge's) on the
+// Claude SDK, Cursor and Codex on their own; every other kind needs none.
+const WORKER_KIND_AGENT_SDK = Object.freeze({ claude: 'claude', 'claude-api': 'claude', deepseek: 'claude', 'openai-api': 'claude', gemini: 'claude', cursor: 'cursor', ...OPENAI_CODEX_WORKER_AGENT_SDKS });
 
 export function agentSdkForWorkerKind(kind) {
   const key = String(kind || '').trim().toLowerCase();
   return Object.hasOwn(WORKER_KIND_AGENT_SDK, key) ? WORKER_KIND_AGENT_SDK[key] : null;
+}
+
+// The SDKs a kind needs beside its main one: the bridges' vendor clients.
+const WORKER_KIND_EXTRA_AGENT_SDKS = Object.freeze({ 'openai-api': Object.freeze(['openai']), gemini: Object.freeze(['gemini']) });
+
+/** Every agent SDK a worker kind runs on, its main one first ([] for none). */
+export function agentSdksForWorkerKind(kind) {
+  const main = agentSdkForWorkerKind(kind);
+  if (!main) return [];
+  const key = String(kind || '').trim().toLowerCase();
+  return [main, ...(WORKER_KIND_EXTRA_AGENT_SDKS[key] || [])];
 }
 
 export function applyClaudeProviderEnvironment(env = {}, {
@@ -526,7 +540,7 @@ export function resolveCopilotSdkWorkerScriptPath(env = {}) {
 // `copilot-sdk` serves the `github` and `openai` providers. `claude-cloud` is
 // a provider of its own: its worker follows a session in Anthropic's cloud
 // and runs no CLI.
-const NODE_WORKER_DESCRIPTORS = Object.freeze({
+export const NODE_WORKER_DESCRIPTORS = Object.freeze({
   claude: Object.freeze({ resolveScriptPath: resolveClaudeWorkerScriptPath, windowsTitle: 'Claude Worker' }),
   cursor: Object.freeze({ resolveScriptPath: resolveCursorWorkerScriptPath, windowsTitle: 'Cursor Worker' }),
   grok: Object.freeze({ resolveScriptPath: resolveGrokWorkerScriptPath, windowsTitle: 'Grok Worker' }),
@@ -543,6 +557,11 @@ const NODE_WORKER_DESCRIPTORS = Object.freeze({
     resolveScriptPath: resolveClaudeApiWorkerScriptPath,
     windowsTitle: 'Claude API Worker',
   }),
+  ...MODEL_BRIDGE_WORKER_DESCRIPTORS,
+  // gemini-plan: agy over ACP (gemini-plan-launch.mjs).
+  ...GEMINI_PLAN_WORKER_DESCRIPTORS,
+  // openai-codex and codex-plan: codex app-server (codex-worker-launch.mjs).
+  ...OPENAI_CODEX_WORKER_DESCRIPTORS,
 });
 
 function resolveNodeWorkerDescriptor(env = {}) {
@@ -645,6 +664,7 @@ export const WORKER_SECRET_ENV_VARS = Object.freeze([
   STEP_TOKEN_ENV,
   'CLAUDE_CODE_OAUTH_TOKEN',
   'DEEPSEEK_API_KEY',
+  MODEL_BRIDGE_API_KEY_ENV,
   'OAR_CLAUDE_API_KEY',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
@@ -685,6 +705,7 @@ export const WORKER_SECRET_ENV_VARS = Object.freeze([
 const WORKER_SECRET_ENV_VAR_KINDS = Object.freeze({
   CLAUDE_CODE_OAUTH_TOKEN: Object.freeze(['claude', 'claude-cloud']),
   DEEPSEEK_API_KEY: Object.freeze(['deepseek']),
+  [MODEL_BRIDGE_API_KEY_ENV]: Object.freeze(['openai-api', 'gemini', 'openai-codex']),
   OAR_CLAUDE_API_KEY: Object.freeze(['claude-api']),
   ANTHROPIC_API_KEY: Object.freeze([]),
   ANTHROPIC_AUTH_TOKEN: Object.freeze([]),
@@ -828,7 +849,8 @@ export const TMUX_WORKER_EXPORTED_ENV_VARS = Object.freeze([
   'COPILOT_WEB_RELAY_TOOLS',
   'COPILOT_WEB_RELAY_LOG_DIR',
   // The Cursor worker keeps its agent stores in the relay's data dir
-  // (applyCursorProviderEnvironment).
+  // (applyCursorProviderEnvironment); the gemini-plan worker keeps agy's
+  // private home there.
   'COPILOT_WEB_RELAY_DATA_DIR',
   'COPILOT_SDK_PATH',
   'COPILOT_PROVIDER_TYPE',
@@ -875,6 +897,12 @@ export const TMUX_WORKER_EXPORTED_ENV_VARS = Object.freeze([
   'DEEPSEEK_RELAY_MODEL',
   'DEEPSEEK_BASE_URL',
   'DEEPSEEK_CLAUDE_CONFIG_DIR',
+  // The bridge worker's (OpenAI API, Gemini); its key comes through the file.
+  ...MODEL_BRIDGE_WORKER_ENV_VARS,
+  // The gemini-plan worker's model and agy settings; it carries no secret.
+  ...GEMINI_PLAN_WORKER_ENV_VARS,
+  // The Codex worker's model and base URL; its key comes through the file.
+  ...OPENAI_CODEX_WORKER_ENV_VARS,
   // The Claude API worker's model; its key comes through the file like
   // DeepSeek's. Tests point the worker's CLI at a fake Anthropic API on this
   // machine the way they point the cloud client (shared/anthropic-api.mjs
@@ -895,6 +923,8 @@ export const TMUX_WORKER_EXPORTED_ENV_VARS = Object.freeze([
   // The agent SDK folder a worker runs on for its whole life (agent-sdk-loader.mjs).
   'OAR_AGENT_SDK_DIR_CLAUDE',
   'OAR_AGENT_SDK_DIR_CURSOR',
+  'OAR_AGENT_SDK_DIR_OPENAI',
+  'OAR_AGENT_SDK_DIR_GEMINI',
   'SESSION_ID',
   'COPILOT_WORKSPACE_ROOT',
   'INIT_CWD',

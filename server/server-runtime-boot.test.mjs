@@ -564,17 +564,29 @@ describe('server-runtime boot: paired relays, previews and tunnels', () => {
 
 // A database made before the start, with the runtime's own schema, and rows
 // written into it: what a relay that stopped mid-turn leaves behind.
+// The database a start finds, with the rows a case needs. It is built in
+// memory and written in one go: every migration of applySchema commits on its
+// own, and on a disk where each commit's sync is slow (a WSL virtual disk)
+// building it in the file took 90 s of a hook's 120. The file is the same
+// database either way. Returns how long it took, which the cases pin.
 function seedDatabase(env, rows) {
+  const started = Date.now();
   const file = resolvedRuntimePaths(env).database;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const db = new Database(file);
+  const db = new Database(':memory:');
   try {
     applySchema(db);
     db.transaction(() => rows(db))();
+    fs.writeFileSync(file, db.serialize());
   } finally {
     db.close();
   }
+  return Date.now() - started;
 }
+
+// Far above the few hundred ms seeding takes, far below what one slow sync
+// per migration costs.
+const SEED_LIMIT_MS = 5_000;
 
 function readRow(databasePath, sql, ...params) {
   const db = new Database(databasePath, { readonly: true, timeout: 10_000 });
@@ -616,11 +628,12 @@ describe('server-runtime boot: turn recovery, worker socket delivery and a worke
   const bootAndShutdownMarginMs = 110_000;
   const hookTimeoutMs = Object.values(stepLimitMs).reduce((sum, ms) => sum + ms, 0) + bootAndShutdownMarginMs;
   let turn;
+  let seedMs = null;
   before(async () => {
     const hourAgo = new Date(Date.now() - 60 * 60_000).toISOString();
     const handle = await bootRuntime({
       envChange: (env) => {
-        seedDatabase(env, (db) => {
+        seedMs = seedDatabase(env, (db) => {
           db.prepare('INSERT INTO conversations (id, title, sdk_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(conversationId, 'Boot recovery chat', sessionId, hourAgo, hourAgo);
           db.prepare(`INSERT INTO runtime_sessions (id, conversation_id, sdk_session_id, runtime_key, provider_type, model, created_at, last_used_at)
             VALUES (?, ?, ?, ?, 'claude', 'claude-boot-model', ?, ?)`).run(randomUUID(), conversationId, sessionId, `boot:${sessionId}`, hourAgo, hourAgo);
@@ -688,6 +701,10 @@ describe('server-runtime boot: turn recovery, worker socket delivery and a worke
 
   const why = () => turn?.output || 'the case did not run';
 
+  it('seeds its database in well under the hook\'s time', { timeout: 5_000 }, () => {
+    assert.ok(seedMs !== null && seedMs < SEED_LIMIT_MS, `seeding took ${seedMs} ms`);
+  });
+
   it('times the card out at the start and requeues the turn left running', { timeout: 5_000 }, () => {
     assert.deepEqual(turn.atStart.row, { status: 'pending', retry_count: 1 }, why());
     assert.deepEqual(turn.atStart.question, { status: 'timed_out' }, why());
@@ -726,6 +743,7 @@ describe('server-runtime boot: priming a row whose worker cannot run', () => {
   const sessionId = randomUUID();
   const queueId = randomUUID();
   let primed;
+  let seedMs = null;
   before(async () => {
     let workerDir = '';
     const now = new Date().toISOString();
@@ -738,7 +756,7 @@ describe('server-runtime boot: priming a row whose worker cannot run', () => {
         const workerPath = path.join(workerDir, 'stand-in-worker.mjs');
         fs.writeFileSync(workerPath, FAKE_WORKER_SOURCE.replace('setTimeout(() => {}, 30_000);', ''));
         fs.writeFileSync(path.join(noTmuxDir, 'tmux'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-        seedDatabase(env, (db) => {
+        seedMs = seedDatabase(env, (db) => {
           db.prepare('INSERT INTO conversations (id, title, sdk_session_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(conversationId, 'Boot priming chat', sessionId, now, now);
           db.prepare(`INSERT INTO runtime_sessions (id, conversation_id, sdk_session_id, runtime_key, provider_type, model, created_at, last_used_at)
             VALUES (?, ?, ?, ?, 'claude-api', 'claude-boot-model', ?, ?)`).run(randomUUID(), conversationId, sessionId, `boot:${sessionId}`, now, now);
@@ -775,9 +793,14 @@ describe('server-runtime boot: priming a row whose worker cannot run', () => {
       await handle.kill();
       handle.cleanup();
     }
-  }, { timeout: 120_000 });
+    // A start, a row failed at once and a shutdown: seconds, not minutes.
+  }, { timeout: 30_000 });
 
   const why = () => primed?.output || 'the case did not run';
+
+  it('seeds its database in well under the hook\'s time', { timeout: 5_000 }, () => {
+    assert.ok(seedMs !== null && seedMs < SEED_LIMIT_MS, `seeding took ${seedMs} ms`);
+  });
 
   it('fails the row with the Claude API note and launches no worker', { timeout: 5_000 }, () => {
     assert.ok(primed.failed, `the row was not failed\n${why()}`);

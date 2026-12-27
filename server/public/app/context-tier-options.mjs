@@ -1,8 +1,13 @@
+import { isModelBridgeKind } from './model-bridge-kinds.mjs';
+
 // Mirrors shared/model-id.mjs, which the browser cannot import (only
 // server/public is served).
 const CLAUDE_LONG_CONTEXT_LIMIT_TOKENS = 1000000;
 // Mirrors shared/deepseek-models.mjs for the same reason.
 const DEEPSEEK_CONTEXT_WINDOW_TOKENS = 1048576;
+// The window of the bridge kinds' models when the catalog's metadata carries
+// none (native OpenAI's GPT-6 window; Gemini's is 1,048,576, the same label).
+const OPENAI_API_CONTEXT_WINDOW_TOKENS = 1050000;
 export const UNKNOWN_WINDOW_LABEL = '—';
 
 // Shared by the context chip and both model pickers so a window reads the same
@@ -65,6 +70,12 @@ export function buildContextTierOptions({
   if (provider === 'claude-cloud') return [{ value: 'default', label: UNKNOWN_WINDOW_LABEL }];
   // DeepSeek's models have one window, 1M: no tier to choose.
   if (provider === 'deepseek') return [{ value: 'default', label: tokenLabel(DEEPSEEK_CONTEXT_WINDOW_TOKENS) }];
+  // A bridge kind (native OpenAI, the Gemini API): the model's own 1M
+  // window, no tier to choose either.
+  if (isModelBridgeKind(provider)) {
+    const window = Number(meta.contextWindowTokens);
+    return [{ value: 'default', label: tokenLabel(Number.isFinite(window) && window > 0 ? window : OPENAI_API_CONTEXT_WINDOW_TOKENS) }];
+  }
   const claudeTierList = provider === 'claude' || provider === 'claude-api'
     ? claudeTiersForModel(modelId, claudeTiers)
     : null;

@@ -9,6 +9,12 @@ import { deepseekModelLabel } from '../../shared/deepseek-models.mjs';
 import { buildOpenAIImagePlanCard } from '../services/plan-usage-openai-image.mjs';
 import { appendTokenSections } from '../services/plan-usage-tokens.mjs';
 import { refreshProviderModels } from '../services/provider-model-refresh.mjs';
+import { buildModelBridgePlanCards, modelBridgeCardPaths } from '../services/plan-usage-model-bridge.mjs';
+import { buildGeminiPlanCard, geminiPlanContextFillOf } from '../services/plan-usage-gemini-plan.mjs';
+import { CODEX_PLAN_LIMITS_CHECK_ROUTE, CODEX_PLAN_PROVIDER_ID, sharedCodexPlanUsage } from '../services/plan-usage-codex-plan.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES, isModelBridgeProviderType } from '../../shared/model-bridge-providers.mjs';
+import { modelBridgeCatalog, modelBridgeModelLabel, modelBridgeOfferedModels, modelBridgePickerModels } from '../../shared/model-bridge-catalogs.mjs';
+import { discoverModelBridgeModels } from './model-bridge-settings-routes.mjs';
 import { MODEL_REFRESH_INTERVAL_HOURS_CHOICES, MODEL_REFRESH_PROVIDERS, DEFAULT_MODEL_REFRESH_AUTO, DEFAULT_MODEL_REFRESH_INTERVAL_HOURS } from '../../shared/model-refresh-schedule.mjs';
 
 export function buildReasoningByModelFromVariantRows(rows = []) {
@@ -82,6 +88,12 @@ export function registerModelRoutes(app, deps, shared) {
     refreshModelVariantCatalogFromCli,
     setEnabledModelVariants,
     fetchUsageSummary,
+    // A bridge provider's stored settings (model-bridge-provider.mjs).
+    getModelBridgeSettings = null,
+    // The Codex plan's switch (else openAICodexProvider.plan's switch and the
+    // sign-in on this relay). Its account host is deps.codexPlanAccount, else
+    // the one openAICodexProvider.account() holds (sharedCodexPlanUsage).
+    isCodexPlanEnabled = null,
   } = deps;
   const {
     getModelCatalogState,
@@ -128,6 +140,99 @@ export function registerModelRoutes(app, deps, shared) {
       unseen: Array.isArray(settings?.unseenModels) ? settings.unseenModels : [],
       fallback: settings?.fallback === true,
     };
+  }
+
+  // The Select Models tabs of the providers new in 0.9.49: each lists its
+  // runtime's models and which are on (none stored: all). They keep no "New"
+  // flags or auto-enable switch; null while the provider is off.
+  function geminiPlanModelsBlock() {
+    const service = deps.geminiPlanSettingsService || null;
+    let settings = null;
+    try { settings = service?.readSettings?.() || null; } catch { settings = null; }
+    if (settings?.enabled !== true) return null;
+    const listed = (Array.isArray(settings.models) ? settings.models : [])
+      .map((model) => ({ id: String(model?.modelId || '').trim(), name: String(model?.name || '').trim() }))
+      .filter((model) => model.id);
+    const availableModels = [...new Set(listed.map((model) => model.id))];
+    const on = new Set(Array.isArray(settings.enabledModels) ? settings.enabledModels : []);
+    const picked = availableModels.filter((id) => on.has(id));
+    return {
+      availableModels,
+      enabledModels: picked.length ? picked : availableModels,
+      modelNames: Object.fromEntries(listed.filter((model) => model.name).map((model) => [model.id, model.name])),
+    };
+  }
+
+  function modelBridgeModelsBlock(kind) {
+    let settings = null;
+    try { settings = typeof getModelBridgeSettings === 'function' ? getModelBridgeSettings(kind) : null; } catch { settings = null; }
+    if (settings?.enabled !== true) return null;
+    const availableModels = modelBridgeOfferedModels(kind, settings.models);
+    return {
+      availableModels,
+      enabledModels: modelBridgePickerModels(kind, settings.models, settings.enabledModels),
+      modelNames: Object.fromEntries(availableModels.map((id) => [id, modelBridgeModelLabel(kind, id)])),
+    };
+  }
+
+  function openAICodexModelsBlock() {
+    let selection = null;
+    try { selection = deps.openAICodexProvider?.selection?.() || null; } catch { selection = null; }
+    if (selection?.enabled !== true) return null;
+    return {
+      availableModels: selection.availableModels,
+      enabledModels: selection.enabledModels,
+      modelNames: Object.fromEntries(selection.availableModels.map((id) => [id, modelBridgeModelLabel('openai-api', id)])),
+    };
+  }
+
+  // Select Models → Codex (the ChatGPT plan): the account's list, while signed in and on.
+  function codexPlanModelsBlock() {
+    let selection = null;
+    try { selection = deps.openAICodexProvider?.plan?.selection?.() || null; } catch { selection = null; }
+    if (selection?.enabled !== true) return null;
+    return {
+      availableModels: selection.availableModels,
+      enabledModels: selection.enabledModels,
+      modelNames: Object.fromEntries(selection.availableModels.map((id) => [id, modelBridgeModelLabel('openai-api', id)])),
+    };
+  }
+
+  // Refresh: the bridge providers ask their model list again (Codex runs the
+  // openai-api list), gemini-plan checks agy's status, which stores agy's list.
+  async function refreshNewProviderModels() {
+    const out = {};
+    const service = deps.modelBridgeSettingsService || null;
+    const jobs = MODEL_BRIDGE_PROVIDER_TYPES.map(async (kind) => {
+      const settings = service?.getSettings?.(kind);
+      if (!settings?.configured || settings.enabled !== true) return;
+      try {
+        const result = await (deps.discoverModelBridgeModels || discoverModelBridgeModels)(kind, { apiKey: settings.apiKey, baseUrl: settings.baseUrl });
+        if (result.ok) service.setModels(kind, result.models);
+        out[kind] = { ok: result.ok, models: result.models, error: result.error };
+      } catch (error) {
+        out[kind] = { ok: false, error: String(error?.message || error || 'model discovery failed') };
+      }
+    });
+    const geminiPlan = deps.geminiPlanSettingsService || null;
+    if (geminiPlan?.readSettings?.().enabled === true && geminiPlan.agyState?.().state === 'ok') {
+      jobs.push(geminiPlan.status({ force: true }).then((status) => {
+        out['gemini-plan'] = { ok: !!status?.models, error: status?.models ? null : (status?.message || null) };
+      }, (error) => {
+        out['gemini-plan'] = { ok: false, error: String(error?.message || error || 'sign-in check failed') };
+      }));
+    }
+    // codex-plan asks its account host (model/list) while signed in and on.
+    const codexPlan = deps.openAICodexProvider?.plan || null;
+    if (codexPlan?.isEnabled?.() === true) {
+      jobs.push(Promise.resolve(codexPlan.refreshModels()).then((result) => {
+        out['codex-plan'] = { ok: result?.ok === true, models: result?.models?.map?.((model) => model.id) || [], error: result?.ok ? null : (result?.message || null) };
+      }, (error) => {
+        out['codex-plan'] = { ok: false, error: String(error?.message || error || 'model list failed') };
+      }));
+    }
+    await Promise.allSettled(jobs);
+    return out;
   }
 
   function buildModelVariantCatalogPayloadForRoute() {
@@ -193,6 +298,11 @@ export function registerModelRoutes(app, deps, shared) {
             ...modelStateFields(claudeApiSettings),
           }
         : null,
+      geminiPlanModels: geminiPlanModelsBlock(),
+      geminiApiModels: modelBridgeModelsBlock('gemini'),
+      openaiApiModels: modelBridgeModelsBlock('openai-api'),
+      openaiCodexModels: openAICodexModelsBlock(),
+      codexPlanModels: codexPlanModelsBlock(),
     };
   }
 
@@ -211,10 +321,12 @@ export function registerModelRoutes(app, deps, shared) {
       // (provider-model-refresh.mjs; Copilot discovery gates itself on an
       // installed CLI). Only a failed CLI refresh fails the request. While
       // Copilot is switched off its CLI is not asked at all.
-      const [cliRefresh, providerRefresh] = await Promise.allSettled([
+      const [cliRefresh, providerRefresh, newProviderRefresh] = await Promise.allSettled([
         isCopilotEnabled() ? refreshModelVariantCatalogFromCli() : null,
         refreshProviderModels({ table: providerRefreshTable, reason: 'manual-refresh', ...(modelRefreshLedger?.redact ? { redact: modelRefreshLedger.redact } : {}) }),
+        refreshNewProviderModels(),
       ]);
+      const newResults = newProviderRefresh.status === 'fulfilled' ? newProviderRefresh.value : {};
       if (cliRefresh.status === 'rejected') throw cliRefresh.reason;
       const results = providerRefresh.status === 'fulfilled' ? providerRefresh.value.results : {};
       io.emit('models_updated', modelsUpdatedPayload(
@@ -229,6 +341,9 @@ export function registerModelRoutes(app, deps, shared) {
         grokModelDiscovery: results.grok,
         deepseekModelDiscovery: results.deepseek,
         claudeApiModelDiscovery: results['claude-api'],
+        geminiPlanModelDiscovery: newResults['gemini-plan'],
+        geminiApiModelDiscovery: newResults.gemini,
+        openaiApiModelDiscovery: newResults['openai-api'],
         copilotModelDiscovery: results.github,
       });
     } catch (error) {
@@ -418,15 +533,79 @@ export function registerModelRoutes(app, deps, shared) {
     deepseekBalance: null,
   };
   // `claude-api`'s card is read from the relay's own books on every answer.
-  const USAGE_PROVIDER_IDS = ['github', 'claude', 'claude-cloud', 'cursor', 'grok', 'deepseek', 'claude-api'];
+  // So are the bridge providers' with a catalog row (openai-api;
+  // plan-usage-model-bridge.mjs).
+  const BRIDGE_USAGE_IDS = MODEL_BRIDGE_PROVIDER_TYPES.filter((kind) => modelBridgeCatalog(kind));
+  // gemini-plan's card is read from the books and the last quota check (no agy run).
+  const USAGE_PROVIDER_IDS = ['github', 'claude', 'claude-cloud', 'cursor', 'grok', 'deepseek', 'claude-api', 'gemini-plan', CODEX_PLAN_PROVIDER_ID, ...BRIDGE_USAGE_IDS];
 
   function parseUsageProviders(raw) {
     const text = Array.isArray(raw) ? raw.join(',') : String(raw ?? '');
     if (!text.trim()) return null;
-    const ids = text.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean);
+    // An openai-codex chat's usage is the openai-api card's.
+    const ids = text.split(',').map((part) => part.trim().toLowerCase()).filter(Boolean)
+      .map((id) => (id === 'openai-codex' ? 'openai-api' : id));
     if (ids.includes('all')) return null;
     return new Set(ids.filter((id) => USAGE_PROVIDER_IDS.includes(id)));
   }
+
+  function buildGeminiPlanReportCard(conversationId) {
+    const service = deps.geminiPlanSettingsService || null;
+    if (!service) return null;
+    try {
+      let hasTurns = false;
+      try { hasTurns = (tokenUsageService?.readPeriods?.({ provider: 'gemini-plan' })?.groups || []).length > 0; } catch {}
+      const runtimeSession = conversationId ? deps.stmts?.getRuntimeSessionByConversation?.get?.(conversationId) : null;
+      return buildGeminiPlanCard({
+        enabled: service.readSettings?.()?.enabled === true,
+        hasTurns,
+        quota: service.lastQuota?.() || null,
+        contextFill: geminiPlanContextFillOf(runtimeSession),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  // Codex (ChatGPT plan): the limits the workers forwarded, and a read through
+  // the account host on "Check now" or when the card is opened with none.
+  const codexPlanUsage = sharedCodexPlanUsage(deps, planUsageService);
+  // A sign-out or another account drops the stored reading (it is that sign-in's).
+  try {
+    deps.openAICodexProvider?.onAccountEvent?.((event) => {
+      if (event?.type === 'signed_out') codexPlanUsage?.forget();
+      else codexPlanUsage?.accountChanged().catch(() => {});
+    });
+  } catch {}
+  function codexPlanOn() {
+    try {
+      if (isCodexPlanEnabled) return isCodexPlanEnabled() === true;
+      // codex-plan's switch (codex_plan_enabled) and the sign-in on this relay.
+      const plan = deps.openAICodexProvider?.plan;
+      if (typeof plan?.isEnabled === 'function' && plan.isEnabled() !== true) return false;
+      return codexPlanUsage?.signedIn() === true;
+    } catch { return false; }
+  }
+
+  async function buildCodexPlanReportCard(wanted) {
+    if (!codexPlanUsage) return null;
+    try {
+      const enabled = codexPlanOn();
+      if (wanted) await codexPlanUsage.refreshIfDue({ enabled });
+      let hasTurns = false;
+      try { hasTurns = (tokenUsageService?.readPeriods?.({ provider: CODEX_PLAN_PROVIDER_ID })?.groups || []).length > 0; } catch {}
+      return codexPlanUsage.buildCard({ enabled, hasTurns });
+    } catch {
+      return null;
+    }
+  }
+
+  // "Check now" on the Codex card: one limits read, the person's click only.
+  app.post(CODEX_PLAN_LIMITS_CHECK_ROUTE, auth, async (_req, res) => {
+    if (!codexPlanUsage) return res.status(503).json({ error: 'Plan usage storage is unavailable' });
+    const result = await codexPlanUsage.check();
+    return res.status(result?.ok ? 200 : 502).json({ ok: result?.ok === true, check: result });
+  });
 
   app.get('/api/usage', auth, async (req, res) => {
     const wantsLegacyOnly = String(req.query?.legacy || '').trim() === '1';
@@ -611,6 +790,21 @@ export function registerModelRoutes(app, deps, shared) {
       const imageCard = buildOpenAIImagePlanCard({ state: imageSpendState, error: imageSpendError, configured: openAIConfigured });
       if (imageCard && Array.isArray(report.providers)) report.providers.push(imageCard);
     }
+    // The bridge providers' cards (openai-api with Codex), from the token
+    // booking: read on every call, so in the answer from any chat, as the
+    // other cards are (the page keeps only the cards an answer holds).
+    if (Array.isArray(report.providers)) {
+      report.providers.push(...buildModelBridgePlanCards({
+        getModelBridgeSettings,
+        readPeriods: tokenUsageService ? (options) => tokenUsageService.readPeriods(options) : null,
+      }));
+    }
+    // Gemini (Google AI plan): tokens and context from ACP, and the last
+    // "Check quota now" answer; building it never runs agy.
+    const geminiPlanCard = buildGeminiPlanReportCard(String(req.query?.conversationId || '').trim());
+    if (geminiPlanCard && Array.isArray(report.providers)) report.providers.push(geminiPlanCard);
+    const codexPlanCard = await buildCodexPlanReportCard(live(CODEX_PLAN_PROVIDER_ID));
+    if (codexPlanCard && Array.isArray(report.providers)) report.providers.push(codexPlanCard);
     // Every tab's Tokens sections, from the token booking.
     if (tokenUsageService) {
       appendTokenSections(report.providers, (options) => tokenUsageService.readPeriods(options), {
@@ -622,9 +816,12 @@ export function registerModelRoutes(app, deps, shared) {
             return (model) => claudeApiPlanUsage.modelLabel(model);
           }
           if (provider === 'deepseek') return (model) => deepseekModelLabel(model);
+          if (isModelBridgeProviderType(provider)) return (model) => modelBridgeModelLabel(provider, model);
           if (provider === 'claude') return (model) => claudeAttributionModelLabel(model);
           return null;
         },
+        // The OpenAI card counts Codex too: each path's tokens under its name.
+        pathsFor: (provider) => modelBridgeCardPaths(provider),
       });
     }
 
@@ -642,6 +839,9 @@ export function registerModelRoutes(app, deps, shared) {
         grok: grokEntry.at,
         deepseek: deepseekEntry.value?.fetchedAt || deepseekEntry.at,
         'claude-api': nowIso(),
+        'gemini-plan': nowIso(),
+        [CODEX_PLAN_PROVIDER_ID]: live(CODEX_PLAN_PROVIDER_ID) ? nowIso() : null,
+        ...Object.fromEntries(BRIDGE_USAGE_IDS.map((kind) => [kind, nowIso()])),
       },
     });
   });

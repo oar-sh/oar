@@ -393,3 +393,42 @@ test('hooks: a child\'s end and its run changes go to the parent step; nothing e
   assert.equal(h.registered.handler, h.calls.handler);
   assert.equal(h.hooks.onRunEnded, h.calls.onRunEnded);
 });
+
+test('a maintainer\'s fix of a child: the child run and the root\'s pin move in one transaction; a root run moves alone', () => {
+  const h = setup();
+  const told = [];
+  const asked = [];
+  h.engine.repinRun = (runId, rev, actor, { inTx = false } = {}) => {
+    asked.push({ runId, rev, actor: actor.kind, inTx });
+    const from = h.db.prepare('SELECT rev FROM pipeline_runs WHERE id = ?').get(runId).rev;
+    h.setRun(runId, { rev });
+    const after = () => told.push([runId, from, rev]);
+    if (!inTx) after();
+    return { ok: true, runId, rev, from, ...(inTx ? { after } : {}) };
+  };
+  const child = h.addPipeline('child', leaf(), { version: 3 });
+  const top = h.addPipeline('top', calls('child'));
+  const root = h.addRun({ pipeline_id: top, pins: { pins: { [child]: 3 }, keys: { child } } });
+  const kid = h.addRun({ pipeline_id: child, rev: 3, parent_run_id: root.id, parent_step_id: 'stp_call' });
+
+  const moved = h.calls.repinCaseRun(kid.id, 4, { kind: 'maintainer' });
+  assert.deepEqual(moved, { ok: true, runId: kid.id, rev: 4, from: 3, rootPin: true });
+  assert.deepEqual(asked, [{ runId: kid.id, rev: 4, actor: 'maintainer', inTx: true }]);
+  assert.equal(h.calls.childPin(root, 'child').rev, 4);
+  // Told once, after the commit.
+  assert.deepEqual(told, [[kid.id, 3, 4]]);
+
+  // The root's pin cannot move (its scripts' pins throw): the child keeps its revision too.
+  h.setRun(root.id, { pins_json: JSON.stringify({ pins: { [child]: 4 }, keys: { child }, scripts: {} }) });
+  h.engine.treeScriptPins = () => { throw new Error('scripts gone'); };
+  assert.throws(() => h.calls.repinCaseRun(kid.id, 5, { kind: 'maintainer' }), /scripts gone/);
+  assert.equal(h.db.prepare('SELECT rev FROM pipeline_runs WHERE id = ?').get(kid.id).rev, 4);
+  assert.equal(h.calls.childPin(root, 'child').rev, 4);
+  assert.equal(told.length, 1);
+
+  // A root run: the engine's own re-pin, no pins touched.
+  const own = h.addRun({ pipeline_id: child, rev: 3 });
+  assert.deepEqual(h.calls.repinCaseRun(own.id, 4, { kind: 'maintainer' }), { ok: true, runId: own.id, rev: 4, from: 3 });
+  assert.equal(asked.at(-1).inTx, false);
+  assert.deepEqual(told.at(-1), [own.id, 3, 4]);
+});

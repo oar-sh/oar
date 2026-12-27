@@ -275,6 +275,39 @@ test('Check again: one check per slice at a time, a retry after a failure, anoth
   assert.equal(runs, 3);
 });
 
+test('dismissing a warning and its undo are the person\'s: an agent token and a paired relay are refused, a missing commit is a 400, a stale one a 409, and nothing is written', async () => {
+  const fx = boot();
+  const worker = { kind: 'agent', relayId: SELF, conversationId: 'c-one', calledAs: 'c-one', rights: [], lineage: [] };
+  fx.service.setSliceState(worker, 'walnut', 's1', { state: 'in_progress' });
+  fx.service.setSliceState(worker, 'walnut', 's1', { state: 'implemented', commit: 'a'.repeat(40) });
+  const rows = () => fx.db.prepare(`SELECT action FROM project_history WHERE action LIKE 'slice.warning_%'`).all().map((row) => row.action);
+  const params = { projectId: 'walnut', sliceId: 's1' };
+  const routes = [
+    ['/api/projects/:projectId/slices/:sliceId/warnings/dismiss', { kind: 'commit_check', note: 'checked by hand', commit: 'a'.repeat(40) }, ['slice.warning_dismiss']],
+    ['/api/projects/:projectId/slices/:sliceId/warnings/undismiss', { kind: 'commit_check', commit: 'a'.repeat(40) }, ['slice.warning_dismiss', 'slice.warning_undismiss']],
+  ];
+  for (const [path, body, after] of routes) {
+    const before = rows();
+    for (const principal of [agentPrincipal('c-one'), peerPrincipal(PAIRED)]) {
+      const refused = await fx.call('POST', path, { params, body, principal });
+      assert.equal(refused.status, 403, path);
+      assert.equal(refused.body.code, CODES.forbidden, path);
+      assert.deepEqual(rows(), before, `${path}: nothing written`);
+    }
+    // The person too names the commit the page showed: none is a 400, another one a 409.
+    const { commit: _commit, ...without } = body;
+    const none = await fx.call('POST', path, { params, body: without });
+    assert.deepEqual([none.status, none.body.code], [400, E.invalid], `${path}: ${JSON.stringify(none.body)}`);
+    assert.match(none.body.error || none.body.message || '', /commit is required/, path);
+    const stale = await fx.call('POST', path, { params, body: { ...body, commit: 'b'.repeat(40) } });
+    assert.deepEqual([stale.status, stale.body.code], [409, E.conflict], path);
+    assert.deepEqual(rows(), before, `${path}: nothing written`);
+    const own = await fx.call('POST', path, { params, body });
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.deepEqual(rows(), after, path);
+  }
+});
+
 test('the project tool registers its "Check again" on the parts: a slice with no pending check answers NO_RECHECK', async () => {
   const fx = boot();
   const tool = createProjectTool({ parts: fx.parts, registry: { list: () => [], get: () => null }, client: { request: async () => { throw new Error('none'); } }, logger: quiet });

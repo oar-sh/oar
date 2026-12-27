@@ -184,3 +184,11 @@ test('the refusal lists at most twenty ids and counts the rest', () => {
   const text = unknownProviderModelText({ model: 'x', provider: 'openai', suggestions: [], models, where: 'on relay "lab"' });
   assert.match(text, /^Unknown model 'x' for OpenAI on relay "lab"\. Valid ids: model-0, .*model-19 \(and 3 more\)\.$/);
 });
+
+test('the bridge kinds are named in refusals: "Gemini API", "OpenAI API (Claude Code engine)"', async () => {
+  const { providerModelLabel } = await import('./provider-model-selection.mjs');
+  assert.equal(providerModelLabel('gemini'), 'Gemini API');
+  assert.equal(providerModelLabel('openai-api'), 'OpenAI API (Claude Code engine)');
+  assert.equal(providerModelLabel('gemini-plan'), 'Gemini (Google AI plan)');
+  assert.equal(providerModelLabel('openai-codex'), 'OpenAI API');
+});

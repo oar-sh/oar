@@ -313,14 +313,14 @@ test('a script step here: filled command and cwd, its handler state, its result 
 
 test('a placeholder problem or a runner refusal fails the step before anything runs', async () => {
   const clock = fakeClock();
-  const text = gpuText('gpu').replace('"{{run.id}}"', '"{{inputs.nope}}"');
+  const text = gpuText('gpu').replace('"{{run.id}}"', '"{{run.nope}}"');
   const home = relay({ texts: [text], clock });
   const runId = await home.start('gpu');
   assert.equal(home.runner.calls.length, 0);
   const a = home.step(runId, 'a');
   assert.equal(a.state, 'failed');
   assert.equal(a.error.code, 'placeholder');
-  assert.match(a.error.message, /\{\{inputs\.nope\}\} has no value/);
+  assert.match(a.error.message, /\{\{run\.nope\}\} names no input, upstream port or run field/);
   assert.deepEqual(home.resources.line(), [], 'a failed step frees its slot');
 
   const refused = relay({ texts: [gpuText('gpu').replace('["python", "a.py"', '["refuse", "a.py"')], clock });

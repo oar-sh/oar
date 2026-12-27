@@ -21,13 +21,17 @@ test.afterAll(() => settleFakeWorkers());
  */
 
 // Made as the web client makes a chat: bound to its session from the start.
-async function seed(text) {
+async function seedStarted(text) {
   const started = await startConversation({ text });
   const conversationId = String(started.conversationId || "").trim();
   expect(conversationId).toBeTruthy();
   const responded = await completeTurn(started, { text: `${text} reply`, model: "gpt-5.4-mini", mode: "agent" });
   expect(responded.ok).toBeTruthy();
-  return conversationId;
+  return started;
+}
+
+async function seed(text) {
+  return String((await seedStarted(text)).conversationId).trim();
 }
 
 async function archivedFlag(request, headers, conversationId) {
@@ -130,8 +134,10 @@ test("an agent's message into an archived chat brings it back to the list and ru
   const token = relayToken();
   const headers = { Authorization: `Bearer ${token}` };
   const stamp = Date.now();
-  const target = await seed(`archive-agent-target-${stamp}`);
+  const targetStarted = await seedStarted(`archive-agent-target-${stamp}`);
+  const target = String(targetStarted.conversationId).trim();
   const sender = await seed(`archive-agent-sender-${stamp}`);
+  let restoreAgentSessions = null;
   try {
     expect((await request.post(`/api/conversation/${target}/archive`, { headers })).status()).toBe(200);
     await page.goto(`/?token=${encodeURIComponent(token)}`);
@@ -141,15 +147,26 @@ test("an agent's message into an archived chat brings it back to the list and ru
     await expect(row(sender)).toBeVisible();
     await expect(row(target)).toHaveCount(0);
 
+    // The agent sends as agents do: relay_tool send, with the token its
+    // worker holds (a direct /api/message by an agent token is refused).
+    // That needs "Agents may start and use sessions on this relay", on for
+    // this test only: the shared relay has it off.
+    const before = await (await request.get("/api/settings/agent-sessions", { headers })).json();
+    expect((await request.post("/api/settings/agent-sessions", { headers, data: { enabled: true } })).status()).toBe(200);
+    restoreAgentSessions = () => request.post("/api/settings/agent-sessions", { headers, data: { enabled: before.enabled === true } });
     const { secrets } = readRelaySecretsFile(relaySecretsPath(relayDataDir()));
     expect(Boolean(secrets?.agentKey), "the e2e relay has an agent key").toBe(true);
     const agentToken = mintAgentTokenWithKey(secrets.agentKey, { kind: "session", subject: sender });
-    const sent = await request.post("/api/message", {
+    const sent = await request.post("/api/remote-relays/tool", {
       headers: { Authorization: `Bearer ${agentToken}` },
-      data: { conversationId: target, text: `archive-agent-send-${stamp}`, model: "gpt-5.4-mini", relayMode: "agent" },
+      data: { conversationId: sender, action: "send", args: { relay: "this", session: target, text: `archive-agent-send-${stamp}`, wait_seconds: 0 } },
     });
     expect(sent.status(), await sent.text()).toBe(200);
-    const queued = await sent.json();
+    const result = await sent.json();
+    expect(result.session).toBe(target);
+    // The message is queued for the chat's own worker session.
+    const queued = { conversationId: target, ownerSessionId: targetStarted.ownerSessionId, messageId: result.message_id };
+    expect(queued.messageId).toBeTruthy();
 
     // Stored as live, and back in the open page's live list without a reload,
     // though the page never loaded the chat.
@@ -162,6 +179,7 @@ test("an agent's message into an archived chat brings it back to the list and ru
     const responded = await worker.respond(queued.messageId, { text: "picked up", model: "gpt-5.4-mini", mode: "agent" });
     expect(responded.ok).toBeTruthy();
   } finally {
+    await restoreAgentSessions?.().catch(() => {});
     for (const id of [target, sender]) {
       await request.delete(`/api/conversation/${id}`, { headers }).catch(() => {});
     }

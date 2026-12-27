@@ -773,3 +773,9 @@ test('scrubTaskOutput: a step token (oart1_) is a relay credential and loses its
   assert.equal(scrubTaskOutput(`token ${step} refused`), 'token oart1_[redacted] refused');
   assert.equal(scrubTaskOutput(`OAR_STEP_TOKEN=${step}`).includes(b64), false);
 });
+
+test('a ChatGPT refresh token (rt_) is scrubbed with or without digits; rt_ inside a word stays', () => {
+  assert.equal(scrubTaskOutput('token rt_AbCdEfGhIjKlMnOpQrSt.UvWx'), 'token rt_[redacted]');
+  assert.equal(scrubTaskOutput('token rt_Abc0EfGhIjKlMnOpQrSt'), 'token rt_[redacted]');
+  assert.equal(scrubTaskOutput('relay_restart_max_wait_minutes'), 'relay_restart_max_wait_minutes');
+});

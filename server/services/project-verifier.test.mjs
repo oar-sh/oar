@@ -11,6 +11,7 @@ import { migrateSliceMerged } from '../migrations/0052-project-slice-merged.mjs'
 import { migratePlanStubs } from '../migrations/0053-project-plan-stubs.mjs';
 import { CommitCheckInputError } from './project-commit-check.mjs';
 import { PROJECT_ERRORS, ProjectError, createProjectService } from './project-service.mjs';
+import { PIPELINE_ENGINE_CREATOR } from './project-slice-rules.mjs';
 import { createProjectVerifier } from './project-verifier.mjs';
 
 const SELF = 'relay-a-instance';
@@ -174,6 +175,33 @@ test('an origin that names no creator session gives an unknown lineage; only a r
   assert.deepEqual(ids(child.lineage), [`${SELF}/conv-owner-child`, `${SELF}/conv-owner`]);
 });
 
+test('a session the pipeline engine made ends its line; a claim of the engine that is not bound here stays unknown', () => {
+  const db = database();
+  addConversation(db, 'conv-step', { origin: localOrigin(PIPELINE_ENGINE_CREATOR) });
+  compact(db, 'conv-step', 'conv-step2');
+  addConversation(db, 'conv-step-child', { origin: localOrigin('conv-step2') });
+  // The engine's word from another relay, unbound, or not this relay's loopback.
+  addConversation(db, 'conv-far-engine', { origin: { relayId: OTHER_RELAY, conversationId: PIPELINE_ENGINE_CREATOR, verified: true } });
+  addConversation(db, 'conv-unbound-engine', { origin: { local: true, relayId: SELF, conversationId: PIPELINE_ENGINE_CREATOR, verified: false } });
+  addConversation(db, 'conv-self-engine', { origin: { relayId: SELF, conversationId: PIPELINE_ENGINE_CREATOR } });
+  addConversation(db, 'conv-no-creator', { origin: { local: true, relayId: SELF } });
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+
+  const step = verifier.verifierContext('conv-step2');
+  assert.equal(step.lineageUnknown, false);
+  assert.equal(step.conversationId, 'conv-step');
+  assert.deepEqual(ids(step.lineage), [`${SELF}/conv-step`]);
+  assert.equal(verifier.lineStop('conv-step2'), null);
+  const child = verifier.verifierContext('conv-step-child');
+  assert.equal(child.lineageUnknown, false);
+  assert.deepEqual(ids(child.lineage), [`${SELF}/conv-step-child`, `${SELF}/conv-step`]);
+
+  for (const id of ['conv-far-engine', 'conv-unbound-engine', 'conv-self-engine', 'conv-no-creator']) {
+    assert.equal(verifier.verifierContext(id).lineageUnknown, true, id);
+  }
+  assert.equal(verifier.lineStop('conv-no-creator'), 'unread');
+});
+
 test('the check runs in the latest compaction\'s workspace and answers no path', async () => {
   const db = database();
   addConversation(db, 'conv-check', { runtime: path.join(SECRET_DIR, 'old') });
@@ -325,6 +353,328 @@ test('verifier and service: the implementer\'s compaction is refused after its f
   const commitCheck = await verifier.checkForVerify({ conversationId: 'conv-sib', repo: REPO, commit: COMMIT });
   assert.equal(service.setSliceState(actorOf(verifier, 'conv-sib'), 'alpha', 's1',
     { state: 'verified', checkNote: 'ran it', commit: COMMIT }, { commitCheck }).state, 'verified');
+});
+
+// Step sessions of one run: siblings the engine made, none the other's ancestor.
+function stepSessions(db) {
+  for (const id of ['conv-implement', 'conv-check', 'conv-maintain']) {
+    addConversation(db, id, { origin: localOrigin(PIPELINE_ENGINE_CREATOR), runtime: SECRET_DIR });
+  }
+  // A session the implement step started itself, and the engine's word from another relay.
+  addConversation(db, 'conv-implement-child', { origin: localOrigin('conv-implement'), runtime: SECRET_DIR });
+  addConversation(db, 'conv-far-engine', { origin: { relayId: OTHER_RELAY, conversationId: PIPELINE_ENGINE_CREATOR, verified: true }, runtime: SECRET_DIR });
+}
+
+test('verifier and service: a check step session verifies what another step session implemented; the implementer and its line are still refused', async () => {
+  const db = database();
+  stepSessions(db);
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  const service = projectWith(db, REPO);
+  service.setSliceState(actorOf(verifier, 'conv-implement'), 'alpha', 's1', { state: 'in_progress' });
+  service.setSliceState(actorOf(verifier, 'conv-implement'), 'alpha', 's1', { state: 'implemented', commit: COMMIT });
+
+  const verify = async (conversationId) => {
+    const commitCheck = await verifier.checkForVerify({ conversationId, repo: REPO, commit: COMMIT });
+    return () => service.setSliceState(actorOf(verifier, conversationId), 'alpha', 's1',
+      { state: 'verified', checkNote: 'ran it', commit: COMMIT }, { commitCheck });
+  };
+  for (const [conversationId, code] of [['conv-implement', E.sameSession], ['conv-implement-child', E.sameSession], ['conv-far-engine', E.lineageUnknown]]) {
+    assert.throws(await verify(conversationId), (error) => {
+      assert.equal(error.code, code, conversationId);
+      return true;
+    });
+  }
+  assert.equal(db.prepare("SELECT state FROM project_slices WHERE key = 's1'").get().state, 'implemented');
+  const answer = (await verify('conv-check'))();
+  assert.equal(answer.state, 'verified');
+  const stored = JSON.parse(db.prepare("SELECT verified_json FROM project_slices WHERE key = 's1'").get().verified_json);
+  assert.equal(stored.by.conversationId, 'conv-check');
+});
+
+test('verifier and service: a maintainer step session counts a pending check again and marks the slice merged; the implement step does not count', async () => {
+  const db = database();
+  stepSessions(db);
+  let answer = { result: 'pending', reason: 'timeout', checkedAt: '2026-12-01T09:00:00.000Z' };
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker(() => answer) });
+  const service = projectWith(db, REPO);
+  const maintainer = () => ({ ...actorOf(verifier, 'conv-maintain'), rights: ['slices'] });
+  service.setSliceState(actorOf(verifier, 'conv-implement'), 'alpha', 's1', { state: 'in_progress' });
+  service.setSliceState(actorOf(verifier, 'conv-implement'), 'alpha', 's1', { state: 'implemented', commit: COMMIT });
+  let commitCheck = await verifier.checkForVerify({ conversationId: 'conv-check', repo: REPO, commit: COMMIT });
+  assert.equal(service.setSliceState(actorOf(verifier, 'conv-check'), 'alpha', 's1',
+    { state: 'verified', checkNote: 'ran it', commit: COMMIT }, { commitCheck }).state, 'verified');
+
+  answer = { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: new Date().toISOString() };
+  commitCheck = await verifier.checkForVerify({ conversationId: 'conv-implement', repo: REPO, commit: COMMIT });
+  const own = service.setSliceState(actorOf(verifier, 'conv-implement'), 'alpha', 's1', { state: 'verified' }, { commitCheck });
+  assert.equal(own.unchanged, true);
+  assert.match(own.note, /implemented this slice/);
+
+  commitCheck = await verifier.checkForVerify({ conversationId: 'conv-maintain', repo: REPO, commit: COMMIT });
+  const rechecked = service.setSliceState(maintainer(), 'alpha', 's1', { state: 'verified' }, { commitCheck });
+  assert.equal(rechecked.rechecked, true);
+  const marked = service.markMerged(maintainer(), 'alpha', 's1', { commit: COMMIT }, { commitCheck });
+  assert.equal(marked.merged.commit, COMMIT);
+  assert.equal(marked.merged.check.result, 'ok');
+});
+
+// The pipeline tables the walk reads, as far as it reads them.
+function pipelineTables(db) {
+  db.exec(`
+    CREATE TABLE pipeline_runs (id TEXT PRIMARY KEY, state TEXT NOT NULL DEFAULT 'succeeded', trigger_json TEXT, parent_run_id TEXT);
+    CREATE TABLE pipeline_steps (id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, conversation_id TEXT,
+      created_at TEXT NOT NULL, started_at TEXT);
+    CREATE TABLE pipeline_sessions (id INTEGER PRIMARY KEY, run_id TEXT NOT NULL DEFAULT '', conversation_id TEXT NOT NULL,
+      created_at TEXT NOT NULL);
+  `);
+}
+
+// Rows are made in call order.
+let clock = 0;
+const tick = () => new Date(Date.UTC(2026, 11, 1) + (clock += 1000)).toISOString();
+
+// A run: who started it (none: a timer, an event, a start by hand), its parent
+// run, the sessions its steps ran in, its executor rows and its state.
+function addRun(db, id, { actor = null, parent = null, steps = [], sessions = [], trigger = undefined, state = 'succeeded' } = {}) {
+  const triggerJson = trigger !== undefined ? trigger : JSON.stringify({ kind: actor ? 'agent' : 'manual', ...(actor ? { actor } : {}) });
+  db.prepare('INSERT INTO pipeline_runs (id, state, trigger_json, parent_run_id) VALUES (?, ?, ?, ?)').run(id, state, triggerJson, parent);
+  for (const conversationId of steps) {
+    const when = tick();
+    db.prepare('INSERT INTO pipeline_steps (run_id, conversation_id, created_at, started_at) VALUES (?, ?, ?, ?)').run(id, conversationId, when, when);
+  }
+  for (const conversationId of sessions) db.prepare('INSERT INTO pipeline_sessions (run_id, conversation_id, created_at) VALUES (?, ?, ?)').run(id, conversationId, tick());
+}
+
+const runState = (db, id, state) => db.prepare('UPDATE pipeline_runs SET state = ? WHERE id = ?').run(state, id);
+
+const agentActor = (conversationId, relayId = SELF) => ({ kind: 'agent', relayId, conversationId });
+
+test('a step session\'s line goes on at the session that started its run, or its parent run\'s; without a starter it ends at the engine', () => {
+  const db = database();
+  pipelineTables(db);
+  addConversation(db, 'conv-owner');
+  addConversation(db, 'conv-starter', { origin: localOrigin('conv-owner') });
+  compact(db, 'conv-starter', 'conv-starter2');
+  for (const id of ['conv-step', 'conv-step-row', 'conv-child-step', 'conv-timer-step', 'conv-peer-step', 'conv-gone-step', 'conv-bad-step']) {
+    addConversation(db, id, { origin: localOrigin(PIPELINE_ENGINE_CREATOR) });
+  }
+  compact(db, 'conv-step', 'conv-step2');
+  // The step ran in the session's compaction; another run's executor row names a session.
+  addRun(db, 'run-agent', { actor: agentActor('conv-starter2'), steps: ['conv-step2'], sessions: ['conv-step-row'] });
+  addRun(db, 'run-child', { parent: 'run-agent', steps: ['conv-child-step'] });
+  addRun(db, 'run-timer', { steps: ['conv-timer-step'] });
+  addRun(db, 'run-peer', { actor: { kind: 'peer', relayId: OTHER_RELAY, conversationId: 'conv-far' }, steps: ['conv-peer-step'] });
+  db.prepare('INSERT INTO pipeline_steps (run_id, conversation_id, created_at) VALUES (?, ?, ?)').run('run-gone', 'conv-gone-step', tick());
+  addRun(db, 'run-bad', { trigger: '{not json', steps: ['conv-bad-step'] });
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+
+  const starterLine = [`${SELF}/conv-starter`, `${SELF}/conv-owner`];
+  assert.deepEqual(ids(verifier.verifierContext('conv-step2').lineage), [`${SELF}/conv-step`, ...starterLine]);
+  assert.deepEqual(ids(verifier.verifierContext('conv-step-row').lineage), [`${SELF}/conv-step-row`, ...starterLine]);
+  assert.deepEqual(ids(verifier.verifierContext('conv-child-step').lineage), [`${SELF}/conv-child-step`, ...starterLine]);
+  const timer = verifier.verifierContext('conv-timer-step');
+  assert.equal(timer.lineageUnknown, false);
+  assert.deepEqual(ids(timer.lineage), [`${SELF}/conv-timer-step`]);
+  // A starter on another relay comes without its line; a run that is gone or cannot be read is not known.
+  assert.equal(verifier.verifierContext('conv-peer-step').lineageUnknown, true);
+  assert.equal(verifier.lineStop('conv-peer-step'), 'no_line');
+  for (const id of ['conv-gone-step', 'conv-bad-step']) {
+    assert.equal(verifier.verifierContext(id).lineageUnknown, true, id);
+    assert.equal(verifier.lineStop(id), 'unread', id);
+  }
+});
+
+test('a conversation that has the engine\'s id anyway is walked as any creator', () => {
+  const db = database();
+  addConversation(db, PIPELINE_ENGINE_CREATOR, { origin: localOrigin('conv-owner') });
+  addConversation(db, 'conv-owner');
+  addConversation(db, 'conv-step', { origin: localOrigin(PIPELINE_ENGINE_CREATOR) });
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  assert.deepEqual(ids(verifier.verifierContext('conv-step').lineage),
+    [`${SELF}/conv-step`, `${SELF}/${PIPELINE_ENGINE_CREATOR}`, `${SELF}/conv-owner`]);
+});
+
+test('verifier and service: a run started by the implementer cannot verify or count a check of its slice; an unrelated starter and a run without one can', async () => {
+  const db = database();
+  pipelineTables(db);
+  stepSessions(db);
+  addConversation(db, 'conv-worker', { runtime: SECRET_DIR });
+  addConversation(db, 'conv-worker-child', { origin: localOrigin('conv-worker'), runtime: SECRET_DIR });
+  addConversation(db, 'conv-other', { runtime: SECRET_DIR });
+  for (const id of ['conv-own-check', 'conv-own-maintain', 'conv-other-check']) {
+    addConversation(db, id, { origin: localOrigin(PIPELINE_ENGINE_CREATOR), runtime: SECRET_DIR });
+  }
+  addRun(db, 'run-own', { actor: agentActor('conv-worker-child'), steps: ['conv-own-check', 'conv-own-maintain'] });
+  addRun(db, 'run-other', { actor: agentActor('conv-other'), steps: ['conv-other-check'] });
+  addRun(db, 'run-timer', { steps: ['conv-check', 'conv-maintain'] });
+  let answer = { result: 'pending', reason: 'timeout', checkedAt: '2026-12-01T09:00:00.000Z' };
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker(() => answer) });
+  const service = projectWith(db, REPO);
+  service.setSliceState(actorOf(verifier, 'conv-worker'), 'alpha', 's1', { state: 'in_progress' });
+  service.setSliceState(actorOf(verifier, 'conv-worker'), 'alpha', 's1', { state: 'implemented', commit: COMMIT });
+  const book = async (conversationId, input, extra = {}) => {
+    const commitCheck = await verifier.checkForVerify({ conversationId, repo: REPO, commit: COMMIT });
+    return () => service.setSliceState({ ...actorOf(verifier, conversationId), ...extra }, 'alpha', 's1', input, { commitCheck });
+  };
+  const verified = { state: 'verified', checkNote: 'ran it', commit: COMMIT };
+
+  // The worker's run: its check step is refused (self-verify).
+  assert.throws(await book('conv-own-check', verified), (error) => {
+    assert.equal(error.code, E.sameSession);
+    return true;
+  });
+  assert.equal(db.prepare("SELECT state FROM project_slices WHERE key = 's1'").get().state, 'implemented');
+  // An unrelated starter's run verifies (pending check).
+  assert.equal((await book('conv-other-check', verified))().state, 'verified');
+
+  // The pending check counted again: not by the worker's run, by a run without a starter.
+  answer = { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: new Date().toISOString() };
+  const slices = { rights: ['slices'] };
+  const own = (await book('conv-own-maintain', { state: 'verified' }, slices))();
+  assert.equal(own.unchanged, true);
+  assert.match(own.note, /implemented this slice/);
+  assert.equal(JSON.parse(db.prepare("SELECT merged_json FROM project_slices WHERE key = 's1'").get().merged_json || 'null'), null);
+  const rechecked = (await book('conv-maintain', { state: 'verified' }, slices))();
+  assert.equal(rechecked.rechecked, true);
+});
+
+test('verifier and service: the check step verifies what the implement step of its own run implemented when both share a starter', async () => {
+  const db = database();
+  pipelineTables(db);
+  stepSessions(db);
+  addConversation(db, 'conv-lead', { runtime: SECRET_DIR });
+  addRun(db, 'run-lead', { actor: agentActor('conv-lead'), steps: ['conv-implement', 'conv-check'] });
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  const service = projectWith(db, REPO);
+  service.setSliceState(actorOf(verifier, 'conv-implement'), 'alpha', 's1', { state: 'in_progress' });
+  service.setSliceState(actorOf(verifier, 'conv-implement'), 'alpha', 's1', { state: 'implemented', commit: COMMIT });
+  assert.deepEqual(ids(verifier.verifierContext('conv-check').lineage), [`${SELF}/conv-check`, `${SELF}/conv-lead`]);
+  const commitCheck = await verifier.checkForVerify({ conversationId: 'conv-check', repo: REPO, commit: COMMIT });
+  assert.equal(service.setSliceState(actorOf(verifier, 'conv-check'), 'alpha', 's1',
+    { state: 'verified', checkNote: 'ran it', commit: COMMIT }, { commitCheck }).state, 'verified');
+});
+
+// A kept (spawned) step session that served runs of many starters: run-1 was
+// started by conv-lead (conv-lead-step is its other step); runs 2 … 10 each
+// by another session; run-10 is running now.
+function keptSession(db, { deepStarter = false } = {}) {
+  pipelineTables(db);
+  addConversation(db, 'conv-kept', { origin: localOrigin(PIPELINE_ENGINE_CREATOR), runtime: SECRET_DIR });
+  addConversation(db, 'conv-kept-child', { origin: localOrigin('conv-kept'), runtime: SECRET_DIR });
+  addConversation(db, 'conv-lead', { runtime: SECRET_DIR });
+  addConversation(db, 'conv-lead-step', { origin: localOrigin(PIPELINE_ENGINE_CREATOR), runtime: SECRET_DIR });
+  addConversation(db, 'conv-outsider', { runtime: SECRET_DIR });
+  addRun(db, 'run-1', { actor: agentActor('conv-lead'), steps: ['conv-kept', 'conv-lead-step'] });
+  for (let n = 2; n <= 10; n += 1) {
+    const starter = `conv-starter-${n}`;
+    addConversation(db, starter, { runtime: SECRET_DIR });
+    addRun(db, `run-${n}`, { actor: agentActor(starter), steps: ['conv-kept'], state: n === 10 ? 'running' : 'succeeded' });
+  }
+  if (deepStarter) {
+    // run-10's starter has a line of eight creators above it: past LINEAGE_MAX with the kept session.
+    for (let k = 0; k < 8; k += 1) addConversation(db, `conv-deep-${k}`, k ? { origin: localOrigin(`conv-deep-${k - 1}`) } : {});
+    db.prepare('UPDATE conversations SET origin_json = ? WHERE id = ?').run(JSON.stringify(localOrigin('conv-deep-7')), 'conv-starter-10');
+  }
+}
+
+const tryBook = async (verifier, service, conversationId) => {
+  const commitCheck = await verifier.checkForVerify({ conversationId, repo: REPO, commit: COMMIT });
+  try {
+    return service.setSliceState(actorOf(verifier, conversationId), 'alpha', 's1',
+      { state: 'verified', checkNote: 'ran it', commit: COMMIT }, { commitCheck });
+  } catch (error) {
+    return error;
+  }
+};
+const implementBy = (verifier, service, conversationId) => {
+  service.setSliceState(actorOf(verifier, conversationId), 'alpha', 's1', { state: 'in_progress' });
+  service.setSliceState(actorOf(verifier, conversationId), 'alpha', 's1', { state: 'implemented', commit: COMMIT });
+};
+
+test('a kept step session counts only the starters of the runs it serves now: ten distinct starters, its line is known and short', () => {
+  const db = database();
+  keptSession(db);
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  const line = () => ids(verifier.verifierContext('conv-kept').lineage);
+  assert.equal(verifier.verifierContext('conv-kept').lineageUnknown, false);
+  assert.deepEqual(line(), [`${SELF}/conv-kept`, `${SELF}/conv-starter-10`]);
+  // A run that is open counts over a later one that ended.
+  addConversation(db, 'conv-late');
+  addRun(db, 'run-late', { actor: agentActor('conv-late'), steps: ['conv-kept'] });
+  assert.deepEqual(line(), [`${SELF}/conv-kept`, `${SELF}/conv-starter-10`]);
+  // Between runs, the latest step's run counts.
+  runState(db, 'run-10', 'succeeded');
+  assert.deepEqual(line(), [`${SELF}/conv-kept`, `${SELF}/conv-late`]);
+});
+
+test('verifier and service: a kept step session with ten distinct past starters books verified in its current run', async () => {
+  const db = database();
+  keptSession(db);
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  const service = projectWith(db, REPO);
+  implementBy(verifier, service, 'conv-outsider');
+  assert.equal((await tryBook(verifier, service, 'conv-kept')).state, 'verified');
+});
+
+test('verifier and service: a kept step session that implemented a slice in run 1 is still refused when it verifies it in run 10', async () => {
+  const db = database();
+  keptSession(db);
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  const service = projectWith(db, REPO);
+  // Run 1 is the one it serves when it books implemented.
+  runState(db, 'run-10', 'succeeded');
+  runState(db, 'run-1', 'running');
+  assert.deepEqual(ids(verifier.verifierContext('conv-kept').lineage), [`${SELF}/conv-kept`, `${SELF}/conv-lead`]);
+  implementBy(verifier, service, 'conv-kept');
+  runState(db, 'run-1', 'succeeded');
+  runState(db, 'run-10', 'running');
+  // In run 10 conv-lead is no longer in its line, but it implemented the slice itself.
+  assert.deepEqual(ids(verifier.verifierContext('conv-kept').lineage), [`${SELF}/conv-kept`, `${SELF}/conv-starter-10`]);
+  for (const id of ['conv-kept', 'conv-kept-child']) assert.equal((await tryBook(verifier, service, id)).code, E.sameSession, id);
+  assert.equal(db.prepare("SELECT state FROM project_slices WHERE key = 's1'").get().state, 'implemented');
+});
+
+test('verifier and service: a kept step session in two open runs at once is judged against both starters; a booking for run A\'s slice is refused under run B', async () => {
+  const db = database();
+  keptSession(db);
+  // run-1 (conv-lead's) is held open, run-10 runs: both are open in conv-kept.
+  runState(db, 'run-1', 'holding');
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  const service = projectWith(db, REPO);
+  implementBy(verifier, service, 'conv-lead');
+  assert.deepEqual(ids(verifier.verifierContext('conv-kept').lineage).sort(),
+    [`${SELF}/conv-kept`, `${SELF}/conv-lead`, `${SELF}/conv-starter-10`].sort());
+  assert.equal((await tryBook(verifier, service, 'conv-kept')).code, E.sameSession);
+  // Once run A ended, only run B's starter counts and the booking goes through.
+  runState(db, 'run-1', 'succeeded');
+  assert.equal((await tryBook(verifier, service, 'conv-kept')).state, 'verified');
+});
+
+test('verifier and service: a kept step session\'s short line gives no session outside its current run a right: a past run\'s step and its starter are still refused', async () => {
+  const db = database();
+  keptSession(db);
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  const service = projectWith(db, REPO);
+  implementBy(verifier, service, 'conv-lead');
+  // The other step of conv-lead's run 1 still has conv-lead in its line.
+  assert.deepEqual(ids(verifier.verifierContext('conv-lead-step').lineage), [`${SELF}/conv-lead-step`, `${SELF}/conv-lead`]);
+  for (const id of ['conv-lead', 'conv-lead-step']) assert.equal((await tryBook(verifier, service, id)).code, E.sameSession, id);
+  // The current run's starter and the kept session's child keep their own lines.
+  assert.deepEqual(ids(verifier.verifierContext('conv-starter-10').lineage), [`${SELF}/conv-starter-10`]);
+  assert.deepEqual(ids(verifier.verifierContext('conv-kept-child').lineage),
+    [`${SELF}/conv-kept-child`, `${SELF}/conv-kept`, `${SELF}/conv-starter-10`]);
+  assert.equal(db.prepare("SELECT state FROM project_slices WHERE key = 's1'").get().state, 'implemented');
+});
+
+test('verifier and service: a kept step session whose current run has a genuinely deep starter line is still refused as unknown', async () => {
+  const db = database();
+  keptSession(db, { deepStarter: true });
+  const verifier = createProjectVerifier({ db, selfRelayId: SELF, checker: fakeChecker() });
+  const service = projectWith(db, REPO);
+  implementBy(verifier, service, 'conv-outsider');
+  assert.equal(verifier.verifierContext('conv-kept').lineageUnknown, true);
+  assert.equal(verifier.lineStop('conv-kept'), 'overflow');
+  assert.equal((await tryBook(verifier, service, 'conv-kept')).code, E.lineageUnknown);
 });
 
 // --- real git -------------------------------------------------------------

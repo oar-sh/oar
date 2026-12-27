@@ -9,30 +9,35 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { PNPM_LOCK, pnpmLockProblems, readPnpmLock, shrinkwrapFromPnpmLock } from '../scripts/pnpm-lock.mjs';
+import { installedPackages, isPnpmTree, npmRunsInstall, skipOrFailInCi } from '../tests/helpers/pnpm-installed-tree.mjs';
 import { NPM_INSTALL_SCRIPT_PACKAGES } from './services/oar-cli-helpers.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const readPnpm = (file = path.join(repoRoot, PNPM_LOCK)) => readPnpmLock(fs.readFileSync(file, 'utf8'));
+const pnpmFixture = (name) => readPnpm(path.join(repoRoot, 'tests', 'fixtures', 'pnpm-lock', name));
 
-test('every shipped dependency with an install script is on the allow list', () => {
-  const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'));
-  const withScripts = Object.entries(lock.packages)
-    .filter(([key, entry]) => key && entry.hasInstallScript && !entry.dev)
-    .map(([key]) => key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length))
-    .sort();
+// pnpm-lock.yaml marks no install script, and the shipped shrinkwrap carries
+// no hasInstallScript: the installed manifests tell, read as npm reads them.
+test('every shipped dependency with an install script is on the allow list', (t) => {
+  if (!isPnpmTree(repoRoot)) return skipOrFailInCi(t, 'node_modules is not a pnpm tree (run pnpm install --frozen-lockfile)');
+  const runtime = new Set(Object.values(readPnpm().packages).filter((pkg) => !pkg.dev).map((pkg) => `${pkg.name}@${pkg.version}`));
+  const installed = installedPackages(repoRoot).filter((pkg) => runtime.has(`${pkg.name}@${pkg.version}`));
+  const found = new Set(installed.map((pkg) => `${pkg.name}@${pkg.version}`));
+  assert.deepEqual([...runtime].filter((id) => !found.has(id)), [], 'every runtime package of the lock is installed');
+  const withScripts = [...new Set(installed.filter(npmRunsInstall).map((pkg) => pkg.name))].sort();
   assert.deepEqual(withScripts, [...NPM_INSTALL_SCRIPT_PACKAGES].sort());
 });
 
 // better-sqlite3 13 ships a binding.gyp beside its prebuilt binaries and says
 // "gypfile": false, so npm does not run node-gyp for it. npm installing from
-// this lock reads the lock entry as the package, which then has no gypfile:
-// `npm ci` would run node-gyp rebuild, and that needs make and a compiler
-// even where the prebuilt binary is used. npm drops the key whenever it
-// writes the lock again; put it back.
-test('the lock keeps "gypfile": false on better-sqlite3', () => {
-  const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'));
-  const entry = lock.packages['node_modules/better-sqlite3'];
-  assert.ok(entry, 'better-sqlite3 is in the lock');
-  assert.equal(entry.gypfile, false, 'add "gypfile": false to the node_modules/better-sqlite3 entry of package-lock.json');
+// the shipped shrinkwrap reads its entry as the package, which then needs
+// gypfile: false too, or the install would run node-gyp rebuild, and that
+// needs make and a compiler even where the prebuilt binary is used.
+test('the shipped shrinkwrap keeps "gypfile": false on better-sqlite3', () => {
+  // pnpm-lock.yaml has no such key: the shrinkwrap converter writes it.
+  const wrap = shrinkwrapFromPnpmLock(readPnpm(), JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')));
+  assert.equal(wrap.packages['node_modules/better-sqlite3']?.gypfile, false);
 });
 
 // The self-update passes --ignore-scripts, so an allow list could not help:
@@ -44,16 +49,18 @@ test('no shipped dependency needs an install script', () => {
 });
 
 // Every package comes from the public npm registry, with its integrity hash
-// (.npmrc refuses git and tarball URLs). npm writes the registry it fetched
-// from into `resolved`: a lock written through a mirror or a private registry
-// would send every install to that host. Point `resolved` back at
-// https://registry.npmjs.org/ (same path), with the integrity the public
-// registry publishes for it.
+// (.npmrc refuses git and tarball URLs). pnpm-lock.yaml stores no registry:
+// every resolution must be an integrity alone, never a tarball URL, a git
+// repository or a folder; the shrinkwrap converter writes the
+// https://registry.npmjs.org/ URL of each.
 test('every package in the lock resolves to registry.npmjs.org with an integrity hash', () => {
-  const lock = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package-lock.json'), 'utf8'));
-  const wrong = Object.entries(lock.packages)
-    .filter(([key, entry]) => key && !entry.link)
-    .filter(([, entry]) => !String(entry.resolved || '').startsWith('https://registry.npmjs.org/') || !/^sha512-/.test(String(entry.integrity || '')))
-    .map(([key, entry]) => `${key}: ${entry.resolved || 'no resolved'}${entry.integrity ? '' : ', no integrity'}`);
-  assert.deepEqual(wrong, []);
+  assert.deepEqual(pnpmLockProblems(readPnpm()), []);
+});
+test('the pnpm-lock form of these checks (fixtures)', () => {
+  assert.deepEqual(pnpmLockProblems(pnpmFixture('plain.yaml')), []);
+  assert.match(pnpmLockProblems(pnpmFixture('tarball-entry.yaml'))[0].problem, /resolves to a tarball/);
+  assert.match(pnpmLockProblems(pnpmFixture('no-integrity.yaml'))[0].problem, /no sha512 integrity/);
+  const plain = pnpmFixture('plain.yaml');
+  const wrap = shrinkwrapFromPnpmLock(plain, { name: 'demo-root', version: '1.0.0', dependencies: { 'better-sqlite3': '13.0.3', 'demo-server': '1.0.0' } });
+  assert.equal(wrap.packages['node_modules/better-sqlite3'].gypfile, false);
 });

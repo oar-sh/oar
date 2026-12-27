@@ -371,6 +371,23 @@ test('an owner_gate step\'s card is the relay\'s own pipeline_gate card; any oth
   assert.deepEqual(closed.map((ask) => [ask.id, ask.system]).sort(), [[gone, 'pipeline_gate'], [other, 'pipeline_hold']].sort());
 });
 
+test('a maintainer\'s Allow card is the relay\'s own pipeline_maintainer card with its pipeline: answered, withdrawn and closed like the others', () => {
+  const seen = [];
+  const closed = [];
+  const { service, db } = setup({ onSystemAnswer: (ask) => seen.push(ask), onSystemClosed: (ask) => closed.push(ask) });
+  const id = service.createPipelineCard({ conversationId: LEAD, pipelineId: 'ppl_one', system: 'pipeline_maintainer', question: 'Allow this maintainer?', options: ['Allow', 'Deny'] });
+  assert.deepEqual(JSON.parse(db.prepare('SELECT creator_json FROM relay_asks WHERE id = ?').get(id).creator_json), { system: 'pipeline_maintainer', runId: null, stepId: null, pipelineId: 'ppl_one' });
+  assert.equal(service.get(id).system, 'pipeline_maintainer');
+  assert.throws(() => service.withdraw(id, { byConversationId: LEAD }), (error) => error instanceof RelayAskError && error.code === 'forbidden');
+  service.answer(id, { choice: 'Allow' });
+  assert.deepEqual(seen.map((ask) => [ask.system, ask.choice]), [['pipeline_maintainer', 'Allow']]);
+  const next = service.createPipelineCard({ conversationId: LEAD, pipelineId: 'ppl_one', system: 'pipeline_maintainer', question: 'Again?' });
+  assert.equal(service.withdrawPipelineCard(next), true);
+  const gone = service.createPipelineCard({ conversationId: WORKER, pipelineId: 'ppl_two', system: 'pipeline_maintainer', question: 'Allow?' });
+  service.noteConversationGone(WORKER);
+  assert.deepEqual(closed.map((ask) => [ask.id, ask.system]), [[gone, 'pipeline_maintainer']]);
+});
+
 test('a pipeline card of no session is an Inbox card: listed, counted, answered and dismissed like any; a session-gone sweep leaves it', () => {
   const seen = [];
   const closed = [];

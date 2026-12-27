@@ -592,3 +592,69 @@ test('a read-only page has no link Remove', async () => {
   readOnly = false;
   links = [];
 });
+
+test('Dismiss… on a commit-check warning asks why (no note, no request), then posts kind, mode, note and the commit shown; Undo posts the kind and the dismissal\'s commit; both reload', async () => {
+  const warning = { kind: 'commit_pending', sliceId: 'slc_t2', sliceKey: 't2', since: '2026-12-01T10:00:00.000Z', text: 'The commit check is still pending.' };
+  const beds = BEDS();
+  beds.slices[1] = { ...beds.slices[1], state: 'verified', verified: { commit: 'c'.repeat(40) }, warnings: [warning] };
+  await load([beds]);
+  const dismiss = () => host.querySelector('[data-page-action="warning-dismiss"][data-slice-id="slc_t2"]');
+  dismiss().click();
+  let dialog = formDialog('warning-dismiss');
+  assert.ok(dialog, 'the dialog is open');
+  assert.match(dialog.textContent, /The commit check is still pending\./);
+  submit(dialog);
+  await wait(10);
+  assert.deepEqual(writes(), []);
+  assert.match(dialog.querySelector('.project-reopen-error').textContent, /Say why/);
+  field(dialog, 'note').value = 'its commit is in another repository';
+  dialog.querySelector('input[name="mode"][value="confirmed"]').checked = true;
+  const dismissed = BEDS();
+  dismissed.slices[1] = { ...dismissed.slices[1], dismissedWarnings: [{ kind: 'commit_pending', commit: 'c'.repeat(40), mode: 'confirmed', note: 'its commit is in another repository' }] };
+  milestones = [dismissed];
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/slices/slc_t2/warnings/dismiss', { kind: 'commit_pending', mode: 'confirmed', note: 'its commit is in another repository', commit: 'c'.repeat(40) }]]);
+  assert.equal(reads(), 1);
+  assert.equal(formDialog('warning-dismiss'), null);
+  const undo = host.querySelector('[data-page-action="warning-undismiss"][data-slice-id="slc_t2"]');
+  assert.equal(document.activeElement, undo, 'focus on its Undo');
+  clear();
+  milestones = [beds];
+  undo.click();
+  await wait(30);
+  assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/slices/slc_t2/warnings/undismiss', { kind: 'commit_pending', commit: 'c'.repeat(40), undo: true }]]);
+  assert.equal(reads(), 1);
+  assert.ok(dismiss(), 'the warning is back');
+});
+
+test('Dismiss… after the slice\'s commit changed: the conflict closes the dialog, is said, and the page reloads', async () => {
+  const warning = { kind: 'commit_check', sliceId: 'slc_t2', sliceKey: 't2', since: '2026-12-01T10:00:00.000Z', text: 'The commit check failed.' };
+  const beds = BEDS();
+  beds.slices[1] = { ...beds.slices[1], state: 'implemented', implemented: { commit: 'd'.repeat(40) }, warnings: [warning] };
+  await load([beds]);
+  host.querySelector('[data-page-action="warning-dismiss"][data-slice-id="slc_t2"]').click();
+  const dialog = formDialog('warning-dismiss');
+  field(dialog, 'note').value = 'checked by hand';
+  answer = { status: 409, body: { ok: false, error: 'the slice\'s commit changed since the page was drawn; read it again', code: 'PROJECT_CONFLICT' } };
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/slices/slc_t2/warnings/dismiss', { kind: 'commit_check', mode: 'dismissed', note: 'checked by hand', commit: 'd'.repeat(40) }]]);
+  assert.equal(formDialog('warning-dismiss'), null);
+  assert.equal(reads(), 1);
+  assert.match(toast(), /commit changed/);
+  answer = null;
+});
+
+test('Undo after the slice\'s commit changed: the conflict is said and the page reloads', async () => {
+  const beds = BEDS();
+  beds.slices[1] = { ...beds.slices[1], state: 'implemented', implemented: { commit: 'e'.repeat(40) }, dismissedWarnings: [{ kind: 'commit_check', commit: 'e'.repeat(40), mode: 'dismissed', note: 'checked by hand' }] };
+  await load([beds]);
+  answer = { status: 409, body: { ok: false, error: 'the slice\'s commit changed since the page was drawn; read it again', code: 'PROJECT_CONFLICT' } };
+  host.querySelector('[data-page-action="warning-undismiss"][data-slice-id="slc_t2"]').click();
+  await wait(30);
+  assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/slices/slc_t2/warnings/undismiss', { kind: 'commit_check', commit: 'e'.repeat(40), undo: true }]]);
+  assert.equal(reads(), 1);
+  assert.match(toast(), /commit changed/);
+  answer = null;
+});

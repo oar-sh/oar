@@ -17,6 +17,8 @@ import {
 } from '../../shared/relay-credentials.mjs';
 import { SESSION_TOOLS_ENV } from '../../shared/session-tools.mjs';
 import { REMOTE_RELAY_NOTIFY_ENV } from '../../shared/remote-relay-notify.mjs';
+import { MODEL_BRIDGE_PROVIDERS, OPENAI_API_PROVIDER_TYPE } from '../../shared/model-bridge-providers.mjs';
+import { OPENAI_CODEX_WORKER_ENV } from '../../shared/openai-codex.mjs';
 
 // A session worker's launch environment with a tools policy: the
 // policy and the step token only for a conversation that has one, under a
@@ -31,7 +33,7 @@ const FAKE_API_KEY = 'k'.repeat(40);
  * stored policy per conversation, `base` extra variables of the relay's base
  * environment. Records what the deps were asked for.
  */
-function makeLaunch({ provider = 'claude', policies = {}, base = {}, mintStepToken = null, session = { sdk: 'sdk-1', conversation: 'conv-1' }, toolsJson = {}, hasTelegramBot = undefined } = {}) {
+function makeLaunch({ provider = 'claude', policies = {}, base = {}, mintStepToken = null, session = { sdk: 'sdk-1', conversation: 'conv-1' }, toolsJson = {}, hasTelegramBot = undefined, appSettings = {} } = {}) {
   const asked = { policy: [], step: [] };
   const row = session ? { conversation_id: session.conversation, provider_type: provider, provider_model: 'model-x' } : null;
   const stmts = {
@@ -59,6 +61,7 @@ function makeLaunch({ provider = 'claude', policies = {}, base = {}, mintStepTok
       asked.step.push(id);
       return mintStepTokenWithKey(KEY, id);
     }),
+    readAppSettingValue: (key) => appSettings[key] ?? null,
     ...(hasTelegramBot ? { hasTelegramBot } : {}),
   });
   return { launch, asked };
@@ -114,6 +117,45 @@ test('a policy under a provider that cannot enforce it: the launch throws, its m
   // A session with no runtime row binds to github: refused as well.
   const { launch } = makeLaunch({ policies: { 'conv-9': 'none' }, session: null });
   assert.throws(() => launch.buildSessionWorkerLaunchEnvWithAgentToken('conv-9'), (error) => /which github cannot enforce/.test(error.message) && !/oar[a-z]1_/.test(error.message));
+});
+
+test('gemini-plan enforces a tools policy: the step token and the policy, the data dir set, no key', () => {
+  const { launch, asked } = makeLaunch({ provider: 'gemini-plan', policies: { 'conv-1': 'decision' }, appSettings: { gemini_plan_enabled: '1' } });
+  const env = launch.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1');
+  assert.equal(env.COPILOT_WEB_RELAY_WORKER_KIND, 'gemini-plan');
+  assert.equal(env[TOOLS_POLICY_ENV], 'decision');
+  assert.equal(env[STEP_TOKEN_ENV], mintStepTokenWithKey(KEY, 'conv-1'));
+  assert.deepEqual(asked.step, ['conv-1']);
+  assert.equal(env.COPILOT_WEB_RELAY_DATA_DIR, path.resolve('/home/dev/.oar-test-data'));
+  assert.equal(Object.values(env).includes(FAKE_API_KEY), false, 'no provider key');
+  // Switched off: refused with its own code, no token in the message.
+  const off = makeLaunch({ provider: 'gemini-plan', policies: { 'conv-1': 'decision' } }).launch;
+  assert.throws(() => off.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1'), (error) => /^gemini-plan-disabled:/.test(error.message) && !/oar[a-z]1_/.test(error.message));
+});
+
+test('openai-codex launches its own worker on the openai-api key, with a tools policy; a stale Codex kind is cleared', () => {
+  const keys = MODEL_BRIDGE_PROVIDERS[OPENAI_API_PROVIDER_TYPE].settings;
+  const on = { [keys.apiKey]: FAKE_API_KEY, [keys.enabled]: 'true' };
+  const { launch, asked } = makeLaunch({ provider: 'openai-codex', policies: { 'conv-1': 'decision' }, appSettings: on, base: { OPENAI_API_KEY: 'host-key', CODEX_HOME: '/home/dev/.codex' } });
+  const env = launch.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1');
+  assert.equal(env.COPILOT_WEB_RELAY_WORKER_KIND, 'openai-codex');
+  assert.equal(env[OPENAI_CODEX_WORKER_ENV.apiKey], FAKE_API_KEY);
+  assert.equal(env[OPENAI_CODEX_WORKER_ENV.model], 'model-x');
+  assert.equal(env.OPENAI_API_KEY, undefined, 'no host key reaches Codex');
+  assert.equal(env.CODEX_HOME, undefined, 'no host Codex home');
+  assert.equal(env[TOOLS_POLICY_ENV], 'decision');
+  assert.deepEqual(asked.step, ['conv-1']);
+  // Without a key: the key-missing code, nothing started, no key in the message.
+  const keyless = makeLaunch({ provider: 'openai-codex', appSettings: { [keys.enabled]: 'true' } }).launch;
+  assert.throws(() => keyless.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1'), (error) => /^openai-codex\.key_missing:/.test(error.message));
+  // Switched off: refused with its own code.
+  const off = makeLaunch({ provider: 'openai-codex', appSettings: { ...on, [keys.enabled]: 'false' } }).launch;
+  assert.throws(() => off.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1'), (error) => /^openai-codex-disabled:/.test(error.message) && !error.message.includes(FAKE_API_KEY));
+  // A base environment left on the Codex kind does not leak into a Claude launch.
+  const claude = makeLaunch({ provider: 'claude', base: { COPILOT_WEB_RELAY_WORKER_KIND: 'openai-codex', [OPENAI_CODEX_WORKER_ENV.apiKey]: FAKE_API_KEY } }).launch;
+  const claudeEnv = claude.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1');
+  assert.equal(claudeEnv.COPILOT_WEB_RELAY_WORKER_KIND, 'claude');
+  assert.equal(Object.values(claudeEnv).includes(FAKE_API_KEY), false);
 });
 
 test('a step token that cannot be made: the launch throws without a token, and no half environment', () => {

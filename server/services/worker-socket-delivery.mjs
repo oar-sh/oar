@@ -11,6 +11,8 @@
 // are read from deps at each call. It holds no state of its own.
 
 import { DEEPSEEK_DEFAULT_AUTO_COMPACT_WINDOW } from '../../shared/deepseek-models.mjs';
+import { buildClaudeAttributionSettings } from '../../shared/claude-attribution.mjs';
+import { isModelBridgeProviderType } from '../../shared/model-bridge-providers.mjs';
 import { claudeBackgroundCommandLimitMinutesToMs } from '../../shared/claude-background-command-limit.mjs';
 import { turnCeilingMinutesToMs } from '../../shared/turn-ceiling.mjs';
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
@@ -255,6 +257,18 @@ export function createWorkerSocketDelivery(deps) {
               if (deliveredProvider === 'deepseek') {
                 return {
                   attribution: deepseekAttributionForConversation(conv, out.providerModel || out.model),
+                  claudeBackgroundCommandLimitMs: claudeBackgroundCommandLimitMinutesToMs(getClaudeBackgroundCommandLimitMinutes()),
+                  ...safeFoldersSetting(),
+                };
+              }
+              // A bridge session (OpenAI API, Gemini) runs Claude Code on the
+              // host: the Claude tab's attribution mode with the vendor model's
+              // name, never Claude Code's own lines (they would credit Claude),
+              // and the Claude tab's background command limit and safe folders.
+              if (isModelBridgeProviderType(deliveredProvider)) {
+                const model = out.providerModel || out.model;
+                return {
+                  attribution: claudeAttributionForConversation(conv, model) ?? buildClaudeAttributionSettings({ mode: 'oar', modelLabel: model }),
                   claudeBackgroundCommandLimitMs: claudeBackgroundCommandLimitMinutesToMs(getClaudeBackgroundCommandLimitMinutes()),
                   ...safeFoldersSetting(),
                 };

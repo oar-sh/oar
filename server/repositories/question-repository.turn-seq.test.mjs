@@ -14,6 +14,7 @@ import { createQuestionRepository, nextTurnSeq } from './question-repository.mjs
 
 function makeDb(file = ':memory:') {
   const db = new Database(file);
+  db.pragma('synchronous = OFF');
   applySchema(db);
   db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv-fixture', 'Widget cache plan', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`).run();
   return db;

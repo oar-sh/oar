@@ -1,7 +1,11 @@
 .cursor/
 .vscode/
 node_modules/
-# The agent SDKs a checkout's tests load (npm run test:sdks).
+# The lock is pnpm-lock.yaml; an npm install would write this one.
+/package-lock.json
+# A checkout-local pnpm (npm install --prefix .tools/pnpm).
+/.tools/
+# The agent SDKs a checkout's tests load (pnpm run test:sdks).
 /.oar-test-sdks/
 server/config.json
 server/data/

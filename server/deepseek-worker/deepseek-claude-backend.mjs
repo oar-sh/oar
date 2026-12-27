@@ -131,7 +131,7 @@ const FOREIGN_CLI_PREFIXES = Object.freeze(['ANTHROPIC_', 'COPILOT_WEB_RELAY_', 
  * DeepSeek never reads itself as a child of the host's session, however the
  * worker was started).
  */
-function isForeignCliVariable(key) {
+export function isForeignCliVariable(key) {
   return FOREIGN_CLI_VARIABLES.includes(key)
     || FOREIGN_CLI_PREFIXES.some((prefix) => key.startsWith(prefix))
     || isHostClaudeSessionVariable(key);

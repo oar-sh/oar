@@ -26,7 +26,7 @@ import { APP_SHELL_CSP } from './services/app-shell-csp.mjs';
 import { pickLiveTurnRowId } from './services/live-turn-picker.mjs';
 import { createConversationCompactionService } from './services/conversation-compaction-service.mjs';
 import { readToolsPolicy, stepTokenConversation } from './services/conversation-tools-policy.mjs';
-import { sanitizeRelayQuestionContext as sanitizeRelayQuestionContextWith } from './services/relay-question-context.mjs';
+import { sanitizeRelayQuestionContext as sanitizeRelayQuestionContextWith, sanitizeRelayQuestionPrompt, sanitizeRelayQuestionRequest } from './services/relay-question-context.mjs';
 import { applySchema, checkSchemaVersion, newerSchemaRefusal } from './db-schema.mjs';
 import { createSessionRepository } from './repositories/session-repository.mjs';
 import { createMessageRepository } from './repositories/message-repository.mjs';
@@ -195,7 +195,12 @@ import { mergeStrayMigratedUploads } from './services/oar-state-migration-servic
 import { createSessionWorkerRegistry } from './services/session-worker-registry-service.mjs';
 import { createSessionWorkerSupervisor } from './services/session-worker-supervisor-service.mjs';
 import { createProcessIdentityReader, createSessionWorkerProcessInspector } from './services/session-worker-process-service.mjs';
-import { agentSdkForWorkerKind, createCliSpawnDisabledDeferral, isCliSpawnDisabled } from './services/session-worker-launch-service.mjs';
+import { agentSdkForWorkerKind, agentSdksForWorkerKind, createCliSpawnDisabledDeferral, isCliSpawnDisabled } from './services/session-worker-launch-service.mjs';
+import { createAgentSdksInUse } from './services/agent-sdks-in-use.mjs';
+import { createModelBridgeProviders } from './services/model-bridge-provider.mjs';
+import { createGeminiPlanProvider } from './gemini-plan/gemini-plan-provider.mjs';
+import { bindingKeepsProviderModel, resolveBindingProviderType } from '../shared/provider-routing.mjs';
+import { createOpenAICodexProvider } from './openai-codex/codex-provider.mjs';
 import { buildSessionWorkerLaunchEnv, createSessionWorkerLaunchEnv } from './services/session-worker-launch-env.mjs';
 import { createSessionWorkerSpawn } from './services/session-worker-spawn.mjs';
 import { createProviderRebind } from './services/provider-rebind.mjs';
@@ -1391,12 +1396,16 @@ const claudeApiSettingsService = createClaudeApiSettingsService({
 function getClaudeApiProviderSettings() {
   return claudeApiSettingsService.getSettings();
 }
+// Gemini on the Google AI plan (agy over ACP): its settings, sign-in and status (gemini-plan/gemini-plan-provider.mjs).
+const geminiPlanProvider = createGeminiPlanProvider({ readAppSettingValue, stmts, dataDir: DATA_DIR, emit: (event, payload) => io.emit(event, payload) });
 // DeepSeek (provider `deepseek`): its settings, balance and usage import
 // services and its attribution, built once (services/deepseek-provider.mjs).
 // Built here, after the Claude API settings service: the settings service
 // was built before it, but neither constructor does any I/O or reads the
 // other; the balance and import services keep their place.
 const { deepseekSettingsService, getDeepSeekProviderSettings, deepseekBalanceService, deepseekUsageImportService, deepseekAttributionForConversation } = createDeepSeekProvider({ readAppSettingValue, stmts, db, workerPostRedaction, modelRefreshLedger, workspaceRootAttributionMode, currentWorkspaceRootPath: () => currentWorkspaceRootPath() });
+// The bridge providers (OpenAI API, Gemini): one settings service (services/model-bridge-provider.mjs).
+const modelBridgeProviders = createModelBridgeProviders({ readAppSettingValue, stmts, workerPostRedaction, installAgentSdk: (sdk, reason) => installAgentSdkForSetup(sdk, reason) });
 // Where DeepSeek workers keep their Claude Code state (sessions, transcripts,
 // settings): a directory of the relay's own, so no Claude login is in reach
 // of a CLI that talks to DeepSeek and their sessions stay out of Claude's.
@@ -1458,24 +1467,17 @@ function installAgentSdkForSetup(sdk, reason) {
 }
 claudeAuthService.onLoginSuccess?.(() => installAgentSdkForSetup('claude', 'Claude login'));
 // The SDKs whose providers are in use: enabled, logged in, or with a
-// conversation that is not archived. koffi wherever the store supports it.
-function agentSdksInUse() {
-  const inUse = new Set(['koffi']);
-  const providerSdk = { claude: 'claude', 'claude-api': 'claude', deepseek: 'claude', cursor: 'cursor' };
-  try {
-    if (getClaudeProviderSettings()?.enabled === true || claudeAuthService.getCachedStatus?.()?.loggedIn === true) inUse.add('claude');
-    if (claudeApiSettingsService.getSettings?.()?.enabled === true || deepseekSettingsService.getSettings?.()?.enabled === true) inUse.add('claude');
-    if (getCursorProviderSettings()?.enabled === true) inUse.add('cursor');
-    const rows = db.prepare(`SELECT DISTINCT r.provider_type AS provider FROM runtime_sessions r JOIN conversations c ON c.id = r.conversation_id WHERE c.archived = 0`).all();
-    for (const row of rows) {
-      const sdk = providerSdk[String(row?.provider || '').trim().toLowerCase()];
-      if (sdk) inUse.add(sdk);
-    }
-  } catch (error) {
-    console.warn(`[agent-sdk] could not tell which providers are in use: ${error?.message || error}`);
-  }
-  return [...inUse];
-}
+// conversation that is not archived (services/agent-sdks-in-use.mjs).
+const agentSdksInUse = createAgentSdksInUse({
+  enabledProviders: () => [
+    ...(getClaudeProviderSettings()?.enabled === true || claudeAuthService.getCachedStatus?.()?.loggedIn === true ? ['claude'] : []),
+    ...[['claude-api', claudeApiSettingsService], ['deepseek', deepseekSettingsService]].filter(([, service]) => service.getSettings?.()?.enabled === true).map(([id]) => id),
+    ...(getCursorProviderSettings()?.enabled === true ? ['cursor'] : []),
+    ...modelBridgeProviders.switchedOnWorkerKinds(),
+  ],
+  conversationProviders: () => db.prepare(`SELECT DISTINCT r.provider_type AS provider FROM runtime_sessions r JOIN conversations c ON c.id = r.conversation_id WHERE c.archived = 0`).all().map((row) => row?.provider),
+  warn: (line) => console.warn(line),
+});
 
 // ─── Web Push ─────────────────────────────────────────────────────────────────
 // VAPID keys are generated once and persisted in app_settings; regenerating
@@ -1550,8 +1552,8 @@ const { buildSessionWorkerLaunchEnvWithAgentToken } = createSessionWorkerLaunchE
   getDeepSeekProviderSettings,
   getClaudeApiProviderSettings,
   readGrokApiKey,
-  getOpenAIProviderSettings,
-  agentTokenForConversation,
+  readAppSettingValue,
+  getOpenAIProviderSettings, agentTokenForConversation,
   readToolsPolicy: (id) => readToolsPolicy(db, id), mintStepToken: (id) => ownerSecretStore.mintStepToken(id), hasTelegramBot: () => telegramBots.notify.offered(),
 });
 // Under a systemd user service, session workers start in scopes of their
@@ -1563,7 +1565,7 @@ const workerScope = createWorkerScope({ hosting: detectRelayHosting(), log: (mes
 // SDK turns ready later: the restart schedule cleared, the queue woken.
 const agentSdkLaunchGate = createAgentSdkLaunchGate({
   store: agentSdkStore,
-  sdkForWorkerKind: agentSdkForWorkerKind,
+  sdkForWorkerKind: agentSdkForWorkerKind, sdksForWorkerKind: agentSdksForWorkerKind,
   resolveSource: (sdk) => resolveAgentSdkSource(sdk),
   noteInstalling: (sdkSessionId, { label }) => workerLaunchNoteService.handle({ type: 'installing', sdkSessionId, lifecycle: { sdkLabel: label } }),
   onSessionsReleased: ({ sessions }) => {
@@ -1876,7 +1878,8 @@ const conversationCompactionService = createConversationCompactionService({
   getClaudeCloudProviderSettings,
   getCursorProviderSettings,
   getGrokProviderSettings,
-  getDeepSeekProviderSettings,
+  getDeepSeekProviderSettings, getModelBridgeSettings: modelBridgeProviders.getModelBridgeSettings,
+  getGeminiPlanSettings: () => geminiPlanProvider.settingsService.readSettings(), getCodexPlanSettings: () => sharedRouteDeps.openAICodexProvider.plan.bootstrapSettings(),
   getRelayScheduleService: () => relayScheduleService,
   getRelayAskService: () => relayAskService,
   getRemoteRelayRegistry: () => remoteRelayRegistry,
@@ -2194,7 +2197,7 @@ const relayAskService = createRelayAskService({
   relayEvents: relayEventService,
   notifyAsk: (question) => pushDispatchService.notifyAsk?.(question), // every new card; the web push takes urgency "now" only.
   // The loop guard's card for a held firing, a plan stub's answer (refused while its project is archived or moving), an answering relay's name; all built later.
-  onSystemAnswer: (ask) => (/^pipeline_(hold|gate)$/.test(ask?.system || '') ? pipelineParts.cardAnswered(ask) : remoteRelayDispatcher.loopGuardCardAnswered(ask)),
+  onSystemAnswer: (ask) => (/^pipeline_/.test(ask?.system || '') ? pipelineParts.cardAnswered(ask) : remoteRelayDispatcher.loopGuardCardAnswered(ask)),
   onSystemClosed: (ask) => pipelineParts.cardClosed(ask),
   onAnswered: (ask) => projectParts.service().answerStub(ask.id, { answer: ask.answer, choice: ask.choice, dismissed: ask.status === 'dismissed' }),
   checkAnswer: (ask) => projectParts.service().stubAnswerBlock(ask.id),
@@ -3237,10 +3240,13 @@ const sharedRouteDeps = {
   claudeCloudSessionService,
   getDeepSeekProviderSettings,
   deepseekSettingsService: withAgentSdkUpdate(deepseekSettingsService, 'DeepSeek set up'),
+  modelBridgeSettingsService: modelBridgeProviders.settingsServiceForRoutes, getModelBridgeSettings: modelBridgeProviders.getModelBridgeSettings,
   deepseekBalanceService,
   deepseekUsageImportService,
   getClaudeApiProviderSettings,
   claudeApiSettingsService: withAgentSdkUpdate(claudeApiSettingsService, 'Claude API set up'),
+  geminiPlanSettingsService: geminiPlanProvider.settingsService,
+  openAICodexProvider: modelBridgeProviders.withSwitchInstall(createOpenAICodexProvider({ dataDir: DATA_DIR, listWorkers: () => sessionWorkerRegistry.listWorkers(), withSwitchInstall: modelBridgeProviders.withSwitchInstall, readAppSettingValue, getModelBridgeSettings: modelBridgeProviders.getModelBridgeSettings, setCodexEnabledModels: (ids) => modelBridgeProviders.modelBridgeSettingsService.setCodexEnabledModels(ids), writeAppSetting: (key, value) => stmts.upsertAppSetting.run(key, String(value), new Date().toISOString()) }), 'OpenAI API switched on'),
   claudeCloudRepoService,
   // The login's state for the workers' nudge route (never the token).
   claudeCloudLoginStatus: { describe: () => claudeCloudCredentials.describe() },
@@ -3373,7 +3379,7 @@ const sharedRouteDeps = {
   resolveSessionStateRoot,
   resolveClaudeSessionRoot: claudeSessionRootResolver.resolveClaudeSessionRoot,
   resolveDeepSeekSessionRoot: deepseekSessionRootResolver.resolveClaudeSessionRoot,
-  deepseekClaudeConfigDir: DEEPSEEK_CLAUDE_CONFIG_DIR,
+  deepseekClaudeConfigDir: DEEPSEEK_CLAUDE_CONFIG_DIR, modelBridgeDataDir: DATA_DIR,
   resolveCursorSessionRoot: cursorSessionRootResolver.resolveCursorSessionRoot,
   getTurnCeilingMinutes,
   setTurnCeilingMinutes,
@@ -3522,7 +3528,8 @@ registerAboutRoutes(app, {
       'claude-cloud': { enabled: getClaudeCloudProviderSettings()?.enabled === true },
       cursor: { enabled: getCursorProviderSettings()?.enabled === true },
       grok: { enabled: getGrokProviderSettings()?.enabled === true },
-      'claude-api': { enabled: getClaudeApiProviderSettings()?.enabled === true },
+      'claude-api': { enabled: getClaudeApiProviderSettings()?.enabled === true }, ...Object.fromEntries(modelBridgeProviders.enabledModelBridgeProviders().map((kind) => [kind, { enabled: true }])),
+      'gemini-plan': { enabled: geminiPlanProvider.isEnabled() }, 'openai-codex': { enabled: modelBridgeProviders.switchedOnWorkerKinds().includes('openai-codex') }, 'codex-plan': { enabled: sharedRouteDeps.openAICodexProvider.plan.isEnabled() },
     }),
     getCachedCliProviders: () => cliInstallService.getCachedStatusSnapshot()?.providers || {},
     listWorkers: () => sessionWorkerRegistry.listWorkers(),
@@ -3839,33 +3846,9 @@ function ensureRuntimeSessionBinding(
   const runtimeKey = runtimeSessionId;
   const openAISettings = assignConfiguredProvider ? getOpenAIProviderSettings() : null;
   const normalizedRequestedProviderType = String(providerType || '').trim().toLowerCase();
-  const resolvedProviderType = normalizedRequestedProviderType === 'openai'
-    ? 'openai'
-    : (normalizedRequestedProviderType === 'claude'
-      ? 'claude'
-      : (normalizedRequestedProviderType === 'cursor'
-        ? 'cursor'
-        : (normalizedRequestedProviderType === 'grok'
-          ? 'grok'
-          // Without this entry a `claude-cloud` request would fall to the
-          // default below and bind a GitHub (Copilot CLI) session.
-          : (normalizedRequestedProviderType === 'claude-cloud'
-            ? 'claude-cloud'
-            : (normalizedRequestedProviderType === 'deepseek'
-              ? 'deepseek'
-              // Never folded into `claude`: the two bill different accounts.
-              : (normalizedRequestedProviderType === 'claude-api'
-                ? 'claude-api'
-                : (normalizedRequestedProviderType === 'github'
-                  ? 'github'
-                  : (openAISettings?.enabled ? 'openai' : 'github'))))))));
-  const resolvedProviderModel = (
-    resolvedProviderType === 'openai' || resolvedProviderType === 'claude' || resolvedProviderType === 'cursor'
-    || resolvedProviderType === 'grok' || resolvedProviderType === 'claude-cloud' || resolvedProviderType === 'deepseek'
-    || resolvedProviderType === 'claude-api'
-  )
-    ? (String(providerModel || normalizedModel || '').trim() || null)
-    : null;
+  // Every provider binds as itself; an unknown type gets the default (shared/provider-routing.mjs).
+  const resolvedProviderType = resolveBindingProviderType(normalizedRequestedProviderType, { openAIEnabled: openAISettings?.enabled === true });
+  const resolvedProviderModel = bindingKeepsProviderModel(resolvedProviderType) ? (String(providerModel || normalizedModel || '').trim() || null) : null;
   // Copilot switched off: a new chat is never bound to Copilot, named or by
   // default. The routes refuse such a create first (COPILOT_NOT_ENABLED,
   // PROVIDER_REQUIRED); this is the backstop. An existing chat without a
@@ -3977,31 +3960,6 @@ pendingWorkerPrimeTimer.arm();
 // POST /api/heartbeat — CLI sends a ping every poll interval
 
 // ─── Relay Question Routes ────────────────────────────────────────────────────
-
-function sanitizeRelayQuestionPrompt(requestBody) {
-  const prompt = String(
-    requestBody?.prompt ||
-    requestBody?.text ||
-    requestBody?.message ||
-    requestBody?.question ||
-    requestBody?.content ||
-    ''
-  ).trim();
-  if (prompt) return prompt;
-  const keys = requestBody && typeof requestBody === 'object' ? Object.keys(requestBody).slice(0, 8) : [];
-  return keys.length ? `Clarification needed (${keys.join(', ')})` : 'Clarification needed';
-}
-
-function sanitizeRelayQuestionRequest(requestBody) {
-  if (!requestBody) return null;
-  if (typeof requestBody === 'string') return requestBody;
-  if (typeof requestBody !== 'object') return null;
-  try {
-    return JSON.stringify(requestBody);
-  } catch {
-    return null;
-  }
-}
 
 // The allow-list lives in services/relay-question-context.mjs (unit-tested);
 // this binds it to the relay's own mode normalizer.
@@ -4254,7 +4212,8 @@ function shutdownRuntime(reason = 'unknown', { exitCode = 0 } = {}) {
   // Stops the timer at once; a check in flight ends with the discoveries above.
   void modelRefreshScheduler.dispose();
   for (const [label, service] of [['Claude auth service', () => claudeAuthService], ['CLI install service', () => cliInstallService],
-    ['agent SDK store', () => agentSdkStore], ['Grok auth service', () => grokAuthService], ['Telegram bots', () => telegramBots], ['message search', () => messageSearch], ['pipelines', () => pipelineParts]]) {
+    ['agent SDK store', () => agentSdkStore], ['Grok auth service', () => grokAuthService], ['Telegram bots', () => telegramBots], ['message search', () => messageSearch], ['pipelines', () => pipelineParts],
+    ['Gemini plan sign-in', () => geminiPlanProvider], ['Codex sign-in', () => sharedRouteDeps.openAICodexProvider]]) {
     try { service().dispose(); } catch (error) { console.warn(`${runtimeLogPrefix()}${label} shutdown failed: ${error?.message || error}`); }
   }
   sessionWorkerWebSocketService.stop();

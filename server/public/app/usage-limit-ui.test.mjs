@@ -273,3 +273,14 @@ test('at the Claude API cap the paused chat says why it cannot move to the key',
   assert.equal(banner().querySelector('.usage-limit-switch-blocked'), null);
   assert.equal(ui.usageLimitSwitchBlockedText(CONV), '');
 });
+
+test('a gemini-plan pause asks rather than states, names a reset only when one is ahead, and offers Resume now', () => {
+  const pause = pauseFor(CONV, { provider: 'gemini-plan', providerLabel: 'Gemini plan', label: 'limit', rateLimitType: null, auto: false, resumeAt: null, resetsAt: null });
+  ui.setUsageLimitConversation(CONV, { pause, providerType: 'gemini-plan' });
+  assert.equal(banner().dataset.state, 'paused');
+  assert.equal(bannerText(), '⏸ Gemini plan limit reached? — resume once it has reset');
+  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  const resetsAt = inMinutes(3 * 24 * 60);
+  assert.equal(ui.usageLimitPauseText({ ...pause, resetsAt }), `⏸ Gemini plan limit reached? — the last quota check named the reset: ${ui.formatUsageLimitTime(resetsAt)}`);
+  assert.doesNotMatch(ui.usageLimitPauseText({ ...pause, resetsAt }), /Claude/);
+});

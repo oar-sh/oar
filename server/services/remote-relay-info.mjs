@@ -8,6 +8,7 @@ import {
   REMOTE_RELAY_PROVIDERS,
   remoteConversationUrl,
 } from '../../shared/remote-relay-contract.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES } from '../../shared/model-bridge-providers.mjs';
 import { isOpenAIImageModelId } from '../../shared/openai-image-options.mjs';
 import { OPENAI_IMAGE_PRESETS_PATH } from '../../shared/openai-image-spend.mjs';
 import { publicStorageHold } from './storage-hold-signals.mjs';
@@ -19,7 +20,7 @@ import { publicStorageHold } from './storage-hold-signals.mjs';
 
 // The provider settings routes a relay serves; github (Copilot) has none with
 // models — its catalogue is /api/models.
-const SETTINGS_PROVIDERS = Object.freeze(['claude', 'cursor', 'grok', 'openai', 'claude-cloud', 'deepseek', 'claude-api']);
+const SETTINGS_PROVIDERS = Object.freeze(['claude', 'cursor', 'grok', 'openai', 'claude-cloud', 'deepseek', 'claude-api', ...MODEL_BRIDGE_PROVIDER_TYPES, 'gemini-plan', 'openai-codex', 'codex-plan']);
 const CLOUD_PROVIDER = REMOTE_RELAY_CLOUD_PROVIDER;
 // What relay_info tells an agent about a Claude Cloud session.
 const CLOUD_CREATE_NOTE = 'create_session needs repo (https://github.com/owner/repo or owner/repo) and takes branch instead of cwd. The session works on a fresh clone in a sandbox at Anthropic: write a self-contained prompt and name the branch to work on and to push.';
@@ -33,7 +34,16 @@ const CATALOG_PROVIDER_LABELS = Object.freeze({
   'claude-cloud': 'claude-cloud',
   deepseek: 'deepseek',
   'claude-api': 'claude-api',
+  // The bridge kinds tag their models with their own ids.
+  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, kind])),
+  'gemini-plan': 'gemini-plan',
+  'openai-codex': 'openai-codex',
+  'codex-plan': 'codex-plan',
 });
+/** The settings providers relay_info reads and the catalog labels (the parity test's view). */
+export function relayInfoProviderLists() {
+  return { settingsProviders: [...SETTINGS_PROVIDERS], catalogLabels: { ...CATALOG_PROVIDER_LABELS } };
+}
 const CLAUDE_LONG_CONTEXT_SUFFIX = /\[1m\]$/i;
 // relay_info: efforts per provider, as groups of models that take the same ones.
 const EFFORT_LEVELS_MAX = 12;
@@ -225,7 +235,9 @@ export function offeredModelList(catalog, provider) {
     return listed.length ? listed : null;
   }
   const settings = catalog?.settings?.[provider];
-  const listed = Array.isArray(settings?.models) ? settings.models.map(toText).filter(Boolean) : [];
+  // gemini-plan's route lists agy's models as objects; what a chat may name is offeredModels.
+  const offered = provider === 'gemini-plan' && Array.isArray(settings?.offeredModels) ? settings.offeredModels : settings?.models;
+  const listed = Array.isArray(offered) ? offered.map(toText).filter(Boolean) : [];
   return listed.length ? listed : null;
 }
 
@@ -249,8 +261,10 @@ export function catalogEffortsFor(models, provider, model) {
   const key = toText(model).toLowerCase();
   if (!key || !isPlainObject(models)) return null;
   const keys = uniqueTexts([key, key.replace(CLAUDE_LONG_CONTEXT_SUFFIX, '')]);
+  // A Codex chat takes the openai-api table's efforts (codex-provider.mjs).
+  const own = provider === 'openai-codex' ? 'openai-api' : provider;
   const maps = [
-    isPlainObject(models.reasoningByProvider) ? models.reasoningByProvider[provider] : null,
+    isPlainObject(models.reasoningByProvider) ? models.reasoningByProvider[own] : null,
     models.reasoningByModel,
   ];
   for (const map of maps) {
@@ -322,11 +336,21 @@ export function listProviders(catalog) {
       };
     }
     // What POST /api/conversation/bootstrap requires, plus "not switched off".
+    // openai-codex's state has `enabled` only with the key set and switched
+    // on; a new openai-api chat also needs the Features flag in that state
+    // (a relay without openai-codex has no flag and takes it).
+    const codex = catalog.settings['openai-codex'];
+    // codex-plan's state: `enabled` is its switch, `signedIn` the sign-in.
     const configured = settings.enabled === true
-      && (provider === 'claude' || provider === 'grok' || settings.configured === true);
+      && (provider === 'codex-plan' ? settings.signedIn === true
+        : provider === 'claude' || provider === 'grok' || provider === 'openai-codex' || settings.configured === true)
+      && (provider !== 'openai-api' || !codex || codex.bridgeChats === true);
+    // A model-bridge kind's route names what discovery stored in `models`
+    // (empty until a discovery ran) and what it offers in `offeredModels`.
     const listed = provider === 'openai'
       ? catalogModelsLabelled(catalog, CATALOG_PROVIDER_LABELS.openai)
-      : (Array.isArray(settings.models) ? settings.models : []);
+      : (Array.isArray(settings.offeredModels) ? settings.offeredModels
+        : (Array.isArray(settings.models) ? settings.models : []));
     return {
       provider,
       configured,

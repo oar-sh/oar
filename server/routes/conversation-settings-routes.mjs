@@ -5,7 +5,7 @@
 // root, registered by registerSessionsRoutes.
 import { persistConversationPreferences, readKeepAwake, readPlanOnly } from '../services/conversation-preferences-service.mjs';
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
-import { parseThinkingDisplay, parseThinkingEnabled } from '../../shared/claude-thinking.mjs';
+import { parseThinkingDisplay, parseThinkingEnabled, thinkingControlFor } from '../../shared/claude-thinking.mjs';
 import {
   readWorkspaceRootPathFromBody,
   validateRequestedWorkspaceRoot, normalizeWorkspaceRootKey } from '../services/workspace-root-path-policy.mjs';
@@ -45,6 +45,7 @@ import {
 import { PLAN_ONLY_REFUSAL, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
 import { applyAgentTools, readSessionTools, readToolsSetBy, toolKeysAboveDefault, toolKeysIgnored, toolKeysOff, validateToolsInput } from '../../shared/session-tools.mjs';
 import { admitSessionWrite } from '../services/agent-session-reach.mjs';
+import { reservedConversationId } from '../services/project-slice-rules.mjs';
 import { mergeConversationTools, readConversationTools, readConversationToolsSetBy, toolsAboveDefaultRefusal, toolsDefaultFor, toolsSetByOrigin, writeConversationTools } from '../services/session-tools-service.mjs';
 import {
   bootstrapGroupRefusal,
@@ -144,6 +145,8 @@ export function diffDraftAttachmentHashes(previous = [], next = []) {
 }
 
 const MAX_CONVERSATION_TITLE_LENGTH = 120;
+// The pipeline engine's creator id: no conversation is made or named under it.
+const RESERVED_ID_ERROR = 'This conversation id is reserved.';
 
 export function normalizeConversationTitle(value) {
   const title = String(value || '').replace(/[\r\n]+/g, ' ').trim();
@@ -264,6 +267,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
   const relaunchCoalescer = createRelaunchCoalescer({ windowMs: RELAUNCH_COALESCE_WINDOW_MS });
 
   app.patch('/api/conversation/:id', auth, (req, res) => {
+    if (reservedConversationId(req.params.id)) return res.status(400).json({ error: RESERVED_ID_ERROR });
     const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params.id, kind: 'settings' });
     if (!admitted) return;
     const conversationId = admitted.id;
@@ -370,6 +374,8 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
   app.patch('/api/conversation/:id/preferences', auth, (req, res) => {
     const conversationId = String(req.params.id || '').trim();
     if (!conversationId) return res.status(400).json({ error: 'Missing conversation id' });
+    // This route makes a missing conversation under the id it is given.
+    if (reservedConversationId(conversationId)) return res.status(400).json({ error: RESERVED_ID_ERROR });
     const senderClientId = String(req.body?.clientId || '').trim() || null;
 
     const existing = stmts.getConvAnyStatus.get(conversationId);
@@ -656,8 +662,17 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       plan.preferences.thinkingDisplay = wanted.thinking_display;
       change('thinking_display');
     }
-    if (provider !== 'claude' && provider !== 'claude-api' && ['auto_compact_window', 'thinking_enabled', 'thinking_display'].some((key) => wanted[key] !== undefined)) {
-      plan.notes.push(`auto_compact_window and thinking apply to Claude sessions only; this one runs on ${provider}, so they are stored but change nothing there.`);
+    const thinkingControl = thinkingControlFor(provider);
+    const inert = [
+      ...(provider !== 'claude' && provider !== 'claude-api' ? ['auto_compact_window'] : []),
+      ...(thinkingControl?.toggle ? [] : ['thinking_enabled']),
+      ...(thinkingControl ? [] : ['thinking_display']),
+    ].filter((key) => wanted[key] !== undefined);
+    if (inert.length) {
+      const named = inert.length > 1 ? `${inert.slice(0, -1).join(', ')} and ${inert.at(-1)}` : inert[0];
+      plan.notes.push(inert.length > 1
+        ? `${named} change nothing on this ${provider} session; they are stored.`
+        : `${named} changes nothing on this ${provider} session; it is stored.`);
     }
     if (wanted.title !== undefined) {
       const title = normalizeConversationTitle(wanted.title);

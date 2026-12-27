@@ -9,6 +9,10 @@ import {
   parseThinkingEnabled,
   parseThinkingDisplay,
   resolveDeliveredThinking,
+  THINKING_CONTROL_PROVIDERS,
+  thinkingControlFor,
+  workerHidesThoughts,
+  withoutHiddenThoughts,
 } from './claude-thinking.mjs';
 import * as browserMirror from '../server/public/app/claude-thinking-options.mjs';
 
@@ -97,4 +101,56 @@ test('the browser mirror stays identical to the shared module', () => {
       );
     }
   }
+});
+
+test('thinking control registry: Claude toggles, Codex and the Gemini kinds hide text only, the browser mirror agrees', () => {
+  assert.deepEqual(thinkingControlFor('claude'), { toggle: true });
+  assert.deepEqual(thinkingControlFor('claude-api'), { toggle: true });
+  for (const kind of ['openai-codex', 'gemini', 'gemini-plan']) assert.deepEqual(thinkingControlFor(kind), { toggle: false }, kind);
+  assert.deepEqual(thinkingControlFor(' Gemini '), { toggle: false });
+  for (const kind of ['github', 'cursor', 'grok', 'openai-api', 'deepseek', 'claude-cloud', '', null, undefined, 'toString', '__proto__']) {
+    assert.equal(thinkingControlFor(kind), null, String(kind));
+  }
+  assert.deepEqual(browserMirror.THINKING_CONTROL_PROVIDERS, THINKING_CONTROL_PROVIDERS);
+  for (const kind of [...Object.keys(THINKING_CONTROL_PROVIDERS), 'grok', '']) {
+    assert.deepEqual(browserMirror.thinkingControlFor(kind), thinkingControlFor(kind), kind);
+  }
+});
+
+test('workerHidesThoughts: only a provider without the toggle, only while Hidden', () => {
+  const hidden = { enabled: true, display: 'omitted' };
+  for (const kind of ['gemini', 'gemini-plan', 'openai-codex']) assert.equal(workerHidesThoughts(kind, hidden), true, kind);
+  assert.equal(workerHidesThoughts('gemini', { display: 'summarized' }), false);
+  assert.equal(workerHidesThoughts('gemini', null), false);
+  for (const kind of ['claude', 'claude-api', 'deepseek', 'openai', '']) assert.equal(workerHidesThoughts(kind, hidden), false, kind);
+});
+
+test('withoutHiddenThoughts: one filter for every SDK frame, main thread and sub-agent alike', () => {
+  const hidden = { enabled: true, display: 'omitted' };
+  const assistant = { type: 'assistant', parent_tool_use_id: 'toolu-sub', message: { id: 'm1', content: [
+    { type: 'thinking', thinking: 'secret' }, { type: 'redacted_thinking', data: 'x' }, { type: 'text', text: 'visible' },
+  ] } };
+  const kept = withoutHiddenThoughts(assistant, 'gemini', hidden);
+  assert.deepEqual(kept.message.content, [{ type: 'text', text: 'visible' }]);
+  assert.equal(kept.parent_tool_use_id, 'toolu-sub');
+  assert.equal(assistant.message.content.length, 3, 'the original frame is not changed');
+  const frame = (event) => ({ type: 'stream_event', parent_tool_use_id: null, event });
+  assert.equal(withoutHiddenThoughts(frame({ type: 'content_block_start', index: 0, content_block: { type: 'thinking' } }), 'gemini', hidden), null);
+  assert.equal(withoutHiddenThoughts(frame({ type: 'content_block_start', index: 0, content_block: { type: 'redacted_thinking' } }), 'gemini', hidden), null);
+  assert.equal(withoutHiddenThoughts(frame({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 's' } }), 'gemini', hidden), null);
+  assert.equal(withoutHiddenThoughts(frame({ type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 's' } }), 'gemini', hidden), null);
+  for (const event of [
+    { type: 'content_block_start', index: 1, content_block: { type: 'text' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'hi' } },
+    { type: 'content_block_stop', index: 0 },
+  ]) {
+    const message = frame(event);
+    assert.equal(withoutHiddenThoughts(message, 'gemini', hidden), message, event.type);
+  }
+  // Shown, or a provider with a real toggle: every frame as it came.
+  assert.equal(withoutHiddenThoughts(assistant, 'gemini', { display: 'summarized' }), assistant);
+  assert.equal(withoutHiddenThoughts(assistant, 'claude', hidden), assistant);
+  const result = { type: 'result', subtype: 'success' };
+  assert.equal(withoutHiddenThoughts(result, 'gemini', hidden), result);
+  assert.equal(withoutHiddenThoughts(null, 'gemini', hidden), null);
 });

@@ -19,7 +19,7 @@
 // the bodies of fanoutPlan (shared/pipeline-fanout.mjs) in fanoutFrames,
 // which the browser cannot import (pipeline-model-edit.test.mjs compares).
 
-import { LAYOUT_GAPS, NODE_GEOMETRY, layeredLayout } from './pipeline-layout.mjs';
+import { LAYOUT_ASPECT, LAYOUT_GAPS, NODE_GEOMETRY, layeredLayout } from './pipeline-layout.mjs';
 import { placeCards } from './pipeline-place.mjs';
 
 export const SEGMENT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -390,6 +390,11 @@ export function removeSegment(model, key) {
       if (!segment.when.length) delete segment.when;
     }
   }
+  // The header's finally: names it too; that reference goes with it.
+  if (next.finally === key) {
+    delete next.finally;
+    routes += 1;
+  }
   if (isMap(next.layout)) {
     delete next.layout[key];
     if (!Object.keys(next.layout).length) delete next.layout;
@@ -490,6 +495,7 @@ export function renameSegment(model, from, to) {
     else if (ref.kind === 'failure') owner.failure.then = to;
     else if (ref.kind === 'differ') owner.executor_must_differ_from = to;
   }
+  if (next.finally === from) next.finally = to;
   if (isMap(next.layout) && Object.hasOwn(next.layout, from)) {
     next.layout = Object.fromEntries(Object.entries(next.layout).map(([key, at]) => [key === from ? to : key, at]));
   }
@@ -630,10 +636,11 @@ function layoutInput(model, schema) {
 
 /**
  * Arrange: every node in columns (pipeline-layout.mjs layeredLayout), left to
- * right along the lines, close together. Answers a Map node → [x, y]. `seed`
- * picks another order in the columns; 0 is the plain one.
+ * right along the lines, close together; a long row wraps into bands (`aspect`,
+ * null for one row). Answers a Map node → [x, y]. `seed` picks another order
+ * in the columns; 0 is the plain one.
  */
-export function arrangedPositions(model, schema = null, { seed = 0, input = layoutInput(model, schema) } = {}) {
+export function arrangedPositions(model, schema = null, { seed = 0, input = layoutInput(model, schema), aspect = LAYOUT_ASPECT } = {}) {
   return layeredLayout({
     nodes: input.nodes,
     edges: input.edges.map(({ from, to, wire, fromAt, toAt }) => (wire ? { from, to, fromY: fromAt[1], toY: toAt[1] } : { from, to })),
@@ -641,6 +648,7 @@ export function arrangedPositions(model, schema = null, { seed = 0, input = layo
     groups: input.groups,
     first: input.nodes[0] === INPUTS_NODE ? INPUTS_NODE : null,
     seed,
+    aspect,
   });
 }
 
@@ -651,7 +659,7 @@ export function arrangedPositions(model, schema = null, { seed = 0, input = layo
  */
 export function clearPositions(model, schema = null, { seed = 0 } = {}) {
   const input = layoutInput(model, schema);
-  return placeCards({ ...input, sizeOf: (node) => input.sizes.get(node), start: arrangedPositions(model, schema, { input }), seed });
+  return placeCards({ ...input, sizeOf: (node) => input.sizes.get(node), start: arrangedPositions(model, schema, { input, aspect: null }), seed });
 }
 
 /** The model with every node arranged anew: in columns, or with `clear` as Arrange+ places them. */

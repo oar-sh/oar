@@ -62,3 +62,30 @@ export function sanitizeRelayQuestionContext(rawContext, {
   if (rawContext.personOnly === true) context.personOnly = true;
   return Object.keys(context).length ? context : null;
 }
+
+// The question text and the stored request envelope of a POST
+// /api/relay-question body (moved here from server-runtime.mjs).
+export function sanitizeRelayQuestionPrompt(requestBody) {
+  const prompt = String(
+    requestBody?.prompt ||
+    requestBody?.text ||
+    requestBody?.message ||
+    requestBody?.question ||
+    requestBody?.content ||
+    ''
+  ).trim();
+  if (prompt) return prompt;
+  const keys = requestBody && typeof requestBody === 'object' ? Object.keys(requestBody).slice(0, 8) : [];
+  return keys.length ? `Clarification needed (${keys.join(', ')})` : 'Clarification needed';
+}
+
+export function sanitizeRelayQuestionRequest(requestBody) {
+  if (!requestBody) return null;
+  if (typeof requestBody === 'string') return requestBody;
+  if (typeof requestBody !== 'object') return null;
+  try {
+    return JSON.stringify(requestBody);
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,94 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      better-sqlite3:
+        specifier: 13.0.3
+        version: 13.0.3
+      demo-server:
+        specifier: 1.0.0
+        version: 1.0.0
+    devDependencies:
+      demo-test:
+        specifier: 2.0.0
+        version: 2.0.0
+      demo-watch:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  better-sqlite3@13.0.3:
+    resolution: {integrity: sha512-c3FsaXRlLWJldHRlcg==}
+    engines: {node: '>=22'}
+
+  demo-addon-api@8.0.0:
+    resolution: {integrity: sha512-YWRkb24tYXBp}
+
+  demo-dev-only@1.0.0:
+    resolution: {integrity: sha512-ZGV2LW9ubHk=}
+
+  demo-server@1.0.0:
+    resolution: {integrity: sha512-c2VydmVy}
+    engines: {node: '>=18'}
+    hasBin: true
+
+  demo-test@2.0.0:
+    resolution: {integrity: sha512-dGVzdA==}
+
+  demo-util@1.2.0:
+    resolution: {integrity: sha512-dXRpbA==}
+
+  demo-view@3.0.0:
+    resolution: {integrity: sha512-dmlldw==}
+    peerDependencies:
+      demo-util: '>=1'
+    peerDependenciesMeta:
+      demo-util:
+        optional: true
+
+  demo-watch@1.0.0:
+    resolution: {integrity: sha512-d2F0Y2g=}
+    engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
+    os: [darwin]
+
+  demo-width@4.2.3:
+    resolution: {integrity: sha512-d2lkdGg=}
+
+snapshots:
+
+  better-sqlite3@13.0.3:
+    dependencies:
+      demo-addon-api: 8.0.0
+
+  demo-addon-api@8.0.0: {}
+
+  demo-dev-only@1.0.0: {}
+
+  demo-server@1.0.0:
+    dependencies:
+      demo-util: 1.2.0
+      demo-view: 3.0.0(demo-util@1.2.0)
+      demo-width-cjs: demo-width@4.2.3
+
+  demo-test@2.0.0:
+    dependencies:
+      demo-dev-only: 1.0.0
+      demo-util: 1.2.0
+
+  demo-util@1.2.0: {}
+
+  demo-view@3.0.0(demo-util@1.2.0):
+    dependencies:
+      demo-util: 1.2.0
+
+  demo-watch@1.0.0:
+    optional: true
+
+  demo-width@4.2.3: {}

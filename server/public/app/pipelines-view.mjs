@@ -8,6 +8,8 @@ export const PIPELINES_CHANGED_EVENT = 'pipelines_changed';
 export const PIPELINE_PARAM = 'pipeline';
 // The run a session's pipeline link names (pipeline-session-ref.mjs).
 const PIPELINE_RUN_PARAM = 'run';
+// `&canvas=1`: the canvas alone, in a window of its own (the pop-out).
+const PIPELINE_CANVAS_PARAM = 'canvas';
 // Narrower than this, the editor is read-only: the list, the canvas
 // to look at, the text and the history. A phone held upright is narrow; a
 // phone turned sideways (about 700 to 900 px) can edit.
@@ -94,22 +96,25 @@ export function conflictText(details) {
 /**
  * `?pipeline=<id or key>` of `href`: the pipeline ('' when none), the run a
  * session's link names (`&run=<runId>`, pipeline-session-ref.mjs; '' when
- * none), and the address without them (path + query + hash), or null when it
- * has no pipeline parameter.
+ * none), whether it asks for the canvas alone (`&canvas=1`, the pop-out),
+ * and the address without them (path + query + hash), or null when it has no
+ * pipeline parameter.
  */
 export function readPipelineDeepLink(href) {
   let url;
   try {
     url = new URL(String(href || ''));
   } catch {
-    return { pipelineId: '', runId: '', cleanedPath: null };
+    return { pipelineId: '', runId: '', canvas: false, cleanedPath: null };
   }
-  if (!url.searchParams.has(PIPELINE_PARAM)) return { pipelineId: '', runId: '', cleanedPath: null };
+  if (!url.searchParams.has(PIPELINE_PARAM)) return { pipelineId: '', runId: '', canvas: false, cleanedPath: null };
   const pipelineId = toText(url.searchParams.get(PIPELINE_PARAM));
   const runId = toText(url.searchParams.get(PIPELINE_RUN_PARAM));
+  const canvas = url.searchParams.get(PIPELINE_CANVAS_PARAM) === '1';
   url.searchParams.delete(PIPELINE_PARAM);
   url.searchParams.delete(PIPELINE_RUN_PARAM);
-  return { pipelineId, runId, cleanedPath: `${url.pathname}${url.search}${url.hash}` };
+  url.searchParams.delete(PIPELINE_CANVAS_PARAM);
+  return { pipelineId, runId, canvas, cleanedPath: `${url.pathname}${url.search}${url.hash}` };
 }
 
 /** The link to a pipeline: `base` with `?pipeline=<id>` (and `&run=<run id>`). */
@@ -118,6 +123,76 @@ export function pipelineLink(base, id, runId = '') {
   url.searchParams.set(PIPELINE_PARAM, String(id));
   if (runId) url.searchParams.set(PIPELINE_RUN_PARAM, String(runId));
   return url.href;
+}
+
+// ─── The canvas pop-out ──────────────────────────────────────────────────────
+
+/** The pop-out's address: the pipeline's link with `&canvas=1`, no hash. */
+export function pipelineCanvasLink(base, id, runId = '') {
+  const url = new URL(pipelineLink(base, id, runId));
+  url.searchParams.set(PIPELINE_CANVAS_PARAM, '1');
+  url.hash = '';
+  return url.href;
+}
+
+/** The pop-out's window name: one window per pipeline (and per run), opened again it comes to the front. */
+export function canvasWindowName(id, runId = '') {
+  return `oar-pipeline-canvas-${String(id).replace(/[^\w-]/g, '_')}${runId ? `-${String(runId).replace(/[^\w-]/g, '_')}` : ''}`;
+}
+
+// What each end takes. The editor's tab ('main') holds the draft: it takes a
+// pop-out's hello, edits, selection and goodbye. The pop-out takes the
+// draft's state, the editor's "here" (a new editor tab) and its goodbye.
+const LINK_TAKES = Object.freeze({
+  main: new Set(['hello', 'edit', 'select', 'bye']),
+  popout: new Set(['state', 'here', 'bye']),
+});
+
+/**
+ * The link between an editor's tab and the pop-outs of the same pipeline:
+ * a BroadcastChannel of this browser (same origin), nothing leaves it.
+ * Messages are { kind, from, to?, ... }; one from this end or for another
+ * end is dropped, and so is a kind this role does not take. Null without
+ * BroadcastChannel (the pop-out then shows the saved revision, read-only).
+ */
+export function createCanvasLink({ role, pipelineId, onMessage, Channel = globalThis.BroadcastChannel, me = '' }) {
+  if (typeof Channel !== 'function' || !pipelineId || !LINK_TAKES[role]) return null;
+  const self = me || `${role}-${Math.random().toString(36).slice(2, 10)}`;
+  const channel = new Channel(`oar-pipeline-canvas:${pipelineId}`);
+  // Node's channel (tests) would hold the process open; a browser's has no unref.
+  channel.unref?.();
+  channel.onmessage = (event) => {
+    const message = event?.data;
+    if (!message || typeof message !== 'object' || message.from === self) return;
+    if (message.to && message.to !== self) return;
+    if (!LINK_TAKES[role].has(message.kind)) return;
+    onMessage?.(message);
+  };
+  return {
+    me: self,
+    post: (kind, body = {}, to = '') => channel.postMessage({ ...body, kind, from: self, ...(to ? { to } : {}) }),
+    close: () => channel.close(),
+  };
+}
+
+/**
+ * The pop-out's side of the link: { main, sent }, the editor's tab it follows
+ * ('' when none) and the number of its own edits sent. Answers the next
+ * state and what to do: 'take' a draft (none of its own edits is still
+ * unanswered), 'link' (a first editor's tab answered: take it), 'unlink'
+ * (its editor's tab is gone), 'hello' (an editor's tab came: greet it) or ''.
+ */
+export function popoutHears(link, message, me) {
+  const from = String(message?.from || '');
+  if (message?.kind === 'here') return { link, act: link.main ? '' : 'hello' };
+  if (message?.kind === 'bye') return from && from === link.main ? { link: { ...link, main: '' }, act: 'unlink' } : { link, act: '' };
+  if (message?.kind !== 'state' || !from) return { link, act: '' };
+  if (link.main && link.main !== from) return { link, act: '' };
+  const acked = Number(message.ack?.[me]) || 0;
+  const next = { ...link, main: from };
+  // A new tab counts this pop-out's edits from 0: so does the pop-out.
+  if (!link.main) return { link: { ...next, sent: 0 }, act: 'link' };
+  return { link: next, act: acked >= link.sent ? 'take' : '' };
 }
 
 // ─── The switches (the pipeline's controls) ─────────────────────────────────
@@ -346,6 +421,39 @@ export function renderAgentAccess(doc, pipeline, { busy = false } = {}) {
   return box;
 }
 
+const MAINTAINER_STATE_TEXT = Object.freeze({
+  allowed: 'allowed',
+  waiting: 'Allow pending',
+  denied: 'not allowed',
+  invalid: 'has problems',
+});
+
+/** Who maintains the pipeline: "session abc12345" for a named one, else a session per case. */
+export function maintainerWhoText(maintainer) {
+  const session = toText(maintainer?.session);
+  if (maintainer?.kind === 'permanent' && session) return `session ${session.slice(0, 8)}`;
+  return 'a session started for its cases';
+}
+
+/**
+ * The pipeline's maintainer line in the editor's head: who, its state
+ * (allowed, Allow pending, not allowed, has problems) and what that means.
+ * Null without a maintainer.
+ */
+export function renderMaintainerLine(doc, pipeline) {
+  const maintainer = pipeline?.maintainer;
+  if (!pipeline?.id || !maintainer || typeof maintainer !== 'object') return null;
+  const state = MAINTAINER_STATE_TEXT[maintainer.state] ? maintainer.state : 'invalid';
+  const box = el(doc, 'div', `pipeline-maintainer is-${state}`);
+  box.append(el(doc, 'span', 'pipeline-maintainer-who', `Maintainer: ${maintainerWhoText(maintainer)}`));
+  box.append(el(doc, 'span', `pipeline-maintainer-state is-${state}`, MAINTAINER_STATE_TEXT[state]));
+  const note = state === 'waiting'
+    ? 'Allow it on its card in the Inbox; until then its cases go to you.'
+    : state === 'allowed' ? '' : toText(maintainer.message);
+  if (note) box.append(el(doc, 'span', 'pipeline-maintainer-note', note));
+  return box;
+}
+
 // ─── The editor's frame ──────────────────────────────────────────────────────
 
 /**
@@ -412,6 +520,8 @@ export function renderEditorFrame(doc, {
   // So does the owner's "Agents may run and control": it changes no text.
   const agentAccess = renderAgentAccess(doc, pipeline, { busy: agentAccessBusy });
   if (agentAccess) root.append(agentAccess);
+  const maintainer = renderMaintainerLine(doc, pipeline);
+  if (maintainer) root.append(maintainer);
   if (narrow) root.append(el(doc, 'p', 'pipeline-banner', 'Read-only on a narrow screen: open this pipeline on a wider one to edit it.'));
   if (notice) root.append(el(doc, 'p', 'pipeline-banner is-notice', notice));
   if (conflict) {
@@ -625,6 +735,9 @@ export const PIPELINES_CSS = `
   .pipeline-agent-access { display: grid; gap: calc(2px * var(--ui-scale)); min-width: 0; }
   .pipeline-agent-access-note { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; }
   .pipeline-agent-access-note.is-warn { color: var(--warn); }
+  .pipeline-maintainer { display: flex; flex-wrap: wrap; align-items: baseline; gap: calc(8px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-sm); overflow-wrap: anywhere; }
+  .pipeline-maintainer-state { padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); color: var(--text); }
+  .pipeline-maintainer-state.is-waiting, .pipeline-maintainer-state.is-denied, .pipeline-maintainer-state.is-invalid { border-color: var(--warn); }
   @media (prefers-reduced-motion: reduce) { .pipeline-switch-track, .pipeline-switch-thumb { transition: none; } }
   .pipeline-key, .pipeline-version { color: var(--muted); font-size: var(--fs-meta-sm); font-family: var(--font-mono, monospace); }
   .pipeline-state { padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: 999px; font-size: var(--fs-meta-xs); color: var(--muted); }
@@ -649,6 +762,11 @@ export const PIPELINES_CSS = `
     .pipeline-canvas-split { grid-template-columns: minmax(0, 1fr); height: auto; }
     .pipeline-canvas-split .pipeline-canvas { height: 60vh; }
   }
+  body.pipeline-popout .pipeline-tab-body.is-canvas .pipeline-canvas-tab, body.pipeline-canvas-full .pipeline-tab-body.is-canvas .pipeline-canvas-tab { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; padding: calc(8px * var(--ui-scale)); background: var(--bg); }
+  body.pipeline-popout .pipeline-canvas-tab .pipeline-canvas-split, body.pipeline-canvas-full .pipeline-canvas-tab .pipeline-canvas-split { flex: 1 1 auto; min-height: 0; height: auto; grid-template-columns: minmax(0, 1fr); }
+  body.pipeline-popout .pipeline-canvas-tab .pipeline-canvas-split .pipeline-canvas, body.pipeline-canvas-full .pipeline-canvas-tab .pipeline-canvas-split .pipeline-canvas { height: 100%; }
+  body.pipeline-popout .pipeline-canvas-tab .pipeline-side, body.pipeline-canvas-full .pipeline-canvas-tab .pipeline-side { display: none; }
+  body.pipeline-popout .pipeline-tab-body.is-runs .pipeline-canvas { position: fixed; inset: 0; z-index: 100; height: auto; border: 0; border-radius: 0; }
   .pipeline-text-frame { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: stretch; border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); overflow: auto; max-height: 70vh; background: var(--bg); }
   .pipeline-text-gutter { padding: calc(6px * var(--ui-scale)) 0; background: var(--bg3); color: var(--muted); text-align: right; user-select: none; }
   .pipeline-text-line, .pipeline-text-area { font-family: var(--font-mono, monospace); font-size: 13px; line-height: 20px; }

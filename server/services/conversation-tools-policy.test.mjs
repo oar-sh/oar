@@ -169,7 +169,7 @@ test('carryToolsPolicyToCompacted: the successor keeps its source\'s policy; non
 
 test('toolsPolicyLaunchRefusal: a policy under a provider that cannot enforce it, and nothing else', () => {
   for (const policy of ['decision', 'none']) {
-    for (const provider of ['claude', 'claude-api', 'deepseek']) assert.equal(toolsPolicyLaunchRefusal(policy, provider), '', `${policy} ${provider}`);
+    for (const provider of ['claude', 'claude-api', 'deepseek', 'openai-api', 'gemini']) assert.equal(toolsPolicyLaunchRefusal(policy, provider), '', `${policy} ${provider}`);
     for (const provider of ['github', 'openai', 'cursor', 'grok', 'claude-cloud']) {
       const refusal = toolsPolicyLaunchRefusal(policy, provider);
       assert.match(refusal, new RegExp(`tools policy ${policy}\\), which ${provider} cannot enforce; it is not started`));

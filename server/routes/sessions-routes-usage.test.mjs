@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PERSON_ONLY_ROUTES, ROUTE_ACCESS, routePolicyFor } from '../../shared/relay-route-policy.mjs';
 import Database from 'better-sqlite3';
 
 import { registerSessionsRoutes } from './sessions-routes.mjs';
@@ -9,6 +10,7 @@ import { createMessageRepository } from '../repositories/message-repository.mjs'
 import { createPlanUsageService } from '../services/plan-usage-service.mjs';
 import { createTokenUsageService } from '../services/token-usage-service.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
+import { captureRoutes, invokeRoute, makeRouteDeps } from './messages-routes-test-harness.mjs';
 
 // GET /api/usage with the Claude account's live usage: read best-effort beside
 // the other providers' fetches, never a reason for the modal to fail or wait.
@@ -54,7 +56,7 @@ async function getUsage(app, query = {}) {
   return res;
 }
 
-function setup({ cloudEnabled = true, claudeAccountUsageService, cloudRows = [], fetchUsageSummary, fetchCopilotBillingUsage, grokEnabled = false, fetchGrokBillingUsage, deepseekEnabled = false, deepseekBalanceService, deepseekUsageImportService, withTokens = false, copilotEnabled = null } = {}) {
+function setup({ cloudEnabled = true, claudeAccountUsageService, cloudRows = [], fetchUsageSummary, fetchCopilotBillingUsage, grokEnabled = false, fetchGrokBillingUsage, deepseekEnabled = false, deepseekBalanceService, deepseekUsageImportService, withTokens = false, copilotEnabled = null, geminiPlanSettingsService = null, getModelBridgeSettings = null, codexPlanAccount = null, codexPlanEnabled = false, openAICodexProvider = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   if (copilotEnabled !== null) db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES ('copilot_enabled', ?, ?)`).run(copilotEnabled, NOW);
@@ -89,8 +91,12 @@ function setup({ cloudEnabled = true, claudeAccountUsageService, cloudRows = [],
     ...(deepseekBalanceService === undefined ? {} : { deepseekBalanceService }),
     ...(deepseekUsageImportService === undefined ? {} : { deepseekUsageImportService }),
     ...(tokenUsageService ? { tokenUsageService } : {}),
+    ...(geminiPlanSettingsService ? { geminiPlanSettingsService } : {}),
+    ...(getModelBridgeSettings ? { getModelBridgeSettings } : {}),
+    ...(codexPlanAccount ? { codexPlanAccount } : {}),
+    ...(openAICodexProvider ? { openAICodexProvider } : { isCodexPlanEnabled: () => codexPlanEnabled }),
   });
-  return { app, planUsageService, tokenUsageService };
+  return { app, planUsageService, tokenUsageService, db };
 }
 
 test('the report carries the live Claude card and the Claude Cloud card after it', async () => {
@@ -169,7 +175,7 @@ test('the legacy answer never asks for the account usage', async () => {
 test('every provider is live when nothing is asked for, and the answer says so', async () => {
   const { app } = setup({ claudeAccountUsageService: { getAccountUsage: async () => ACCOUNT } });
   const res = await getUsage(app);
-  assert.deepEqual(res.body.live, ['github', 'claude', 'claude-cloud', 'cursor', 'grok', 'deepseek', 'claude-api']);
+  assert.deepEqual(res.body.live, ['github', 'claude', 'claude-cloud', 'cursor', 'grok', 'deepseek', 'claude-api', 'gemini-plan', 'codex-plan', 'openai-api', 'gemini']);
   assert.equal(typeof res.body.fetchedAt.github, 'string');
   assert.equal(res.body.fetchedAt.claude, ACCOUNT.fetchedAt);
   assert.equal(res.body.providers[0].capturedAt, res.body.fetchedAt.github);
@@ -226,7 +232,7 @@ test('asked for one provider, the others come from the last live answer without 
 
   // Unknown ids are ignored; `all` means everything live.
   const fourth = await getUsage(app, { providers: 'all' });
-  assert.equal(fourth.body.live.length, 7);
+  assert.equal(fourth.body.live.length, 11);
   assert.deepEqual([quotaReads, billingReads, grokReads], [2, 2, 3]);
 });
 
@@ -457,4 +463,291 @@ test('Copilot on: its card is there as before', async () => {
   const { app } = setup({ cloudEnabled: false, copilotEnabled: 'true' });
   const res = await getUsage(app);
   assert.deepEqual(res.body.providers.map((card) => card.provider), ['github', 'claude', 'cursor']);
+});
+
+// Gemini (Google AI plan): ACP tokens and context, the last quota check, and
+// no agy run from any card read (only POST /api/gemini-plan/usage/check runs one).
+test('the Gemini plan card: the context of the open chat, the last check, the Tokens and charts; a read never checks the quota', async () => {
+  let checks = 0;
+  let lastReads = 0;
+  const geminiPlanSettingsService = {
+    readSettings: () => ({ enabled: true }),
+    checkQuota: async () => { checks += 1; return { ok: true, buckets: [] }; },
+    lastQuota: () => {
+      lastReads += 1;
+      return { ok: true, checkedAt: '2026-10-02T09:30:00.000Z', note: '', buckets: [{ id: 'gemini-weekly', name: 'Gemini weekly', remainingFraction: 0.5, resetAt: '2026-10-08T00:00:00.000Z' }] };
+    },
+  };
+  const { app, tokenUsageService, db } = setup({ withTokens: true, cloudEnabled: false, cloudRows: [['conv-g', 'gemini-plan', null]], geminiPlanSettingsService });
+  const { report } = normalizeTurnTokenUsageReport({ conversationId: 'conv-g', turnId: 't-g', models: [{ model: 'gemini-helium', inputTokens: 900, outputTokens: 100 }] });
+  tokenUsageService.recordTurn({ conversationId: 'conv-g', provider: 'gemini-plan', billing: '', report });
+  db.prepare(`UPDATE runtime_sessions SET context_usage_json = ? WHERE conversation_id = 'conv-g'`)
+    .run(JSON.stringify({ model: 'gemini-helium', contextUsage: { totalTokens: 1200, maxTokens: 1048576 } }));
+  for (const query of [{ conversationId: 'conv-g' }, { conversationId: 'conv-g', providers: 'gemini-plan' }, { providers: 'claude' }]) {
+    const res = await getUsage(app, query);
+    const card = res.body.providers.find((entry) => entry.provider === 'gemini-plan');
+    assert.ok(card, JSON.stringify(query));
+    const fill = card.notes.find((note) => note.id === 'gemini-plan-context');
+    if (query.conversationId) assert.equal(fill.value, '1.2k of 1M (0.1 %)');
+    else assert.equal(fill, undefined, 'no chat, no context row');
+    assert.deepEqual(card.meters, []);
+    assert.equal(card.actions[0].id, 'gemini-plan-quota-check');
+    assert.equal(card.notes.find((note) => note.id === 'gemini-plan-quota-gemini-weekly').value, '50 % left');
+    assert.ok(card.charts.length > 0, 'the token charts by day');
+    assert.ok(card.details.length > 0, 'the Tokens sections');
+    assert.equal(typeof res.body.fetchedAt['gemini-plan'], 'string');
+  }
+  assert.equal(checks, 0, 'no agy usage from a card read');
+  assert.equal(lastReads, 3);
+});
+
+test('the Gemini plan card is not there while the provider is off and has no turns', async () => {
+  const { app } = setup({ cloudEnabled: false, geminiPlanSettingsService: { readSettings: () => ({ enabled: false }), lastQuota: () => null, checkQuota: async () => { throw new Error('no'); } } });
+  const res = await getUsage(app);
+  assert.equal(res.body.providers.some((card) => card.provider === 'gemini-plan'), false);
+});
+
+test('Check Usage from an OpenAI API (Codex engine) chat: providers=openai-codex reads the openai-api card live', async () => {
+  const { app } = setup({ getModelBridgeSettings: (kind) => (kind === 'openai-api' ? { enabled: true, configured: true } : null) });
+  const res = await getUsage(app, { providers: 'openai-codex' });
+  assert.equal(res.statusCode, 200);
+  assert.ok(res.body.live.includes('openai-api'), String(res.body.live));
+  assert.equal(res.body.live.includes('openai-codex'), false);
+  assert.ok(res.body.providers.some((card) => card.provider === 'openai-api'), 'the openai-api card is in the answer');
+});
+
+// ---------------------------------------------------------------------------
+// Codex (ChatGPT plan): the 5-hour and weekly limits
+
+// The card reads the wall clock: a reset in the past would show the window empty.
+const CODEX_RESET = Math.floor(Date.now() / 1000) + 3600;
+const codexLimits = (usedPercent) => ({
+  rateLimits: { limitId: 'codex', primary: { usedPercent, windowDurationMins: 300, resetsAt: CODEX_RESET }, secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: CODEX_RESET + 86400 }, planType: 'plus', credits: null, rateLimitReachedType: null },
+});
+
+test('the Codex card: off with nothing stored there is none; on, the first open reads the limits once through the account host', async () => {
+  const off = setup({ cloudEnabled: false });
+  assert.equal((await getUsage(off.app)).body.providers.some((card) => card.provider === 'codex-plan'), false);
+
+  let reads = 0;
+  const codexPlanAccount = { status: async () => ({ state: 'signed_in' }), readRateLimits: async () => { reads += 1; return codexLimits(42); } };
+  const { app, planUsageService } = setup({ cloudEnabled: false, codexPlanAccount, codexPlanEnabled: true });
+  const res = await getUsage(app, { providers: 'codex-plan' });
+  assert.deepEqual(res.body.live, ['codex-plan']);
+  assert.equal(typeof res.body.fetchedAt['codex-plan'], 'string');
+  const card = res.body.providers.find((entry) => entry.provider === 'codex-plan');
+  assert.equal(card.label, 'Codex · Plus');
+  assert.deepEqual(card.meters.map((meter) => [meter.label, meter.used, meter.remaining]), [['5-hour limit', 42, 58], ['Weekly limit', 10, 90]]);
+  assert.equal(card.actions[0].id, 'codex-plan-limits-check');
+  assert.equal(reads, 1);
+  assert.equal(planUsageService.readSnapshot('codex-plan').source, 'live');
+  // Another provider's refresh reads no limits; the stored card still comes.
+  const other = await getUsage(app, { providers: 'claude' });
+  assert.equal(reads, 1);
+  assert.equal(other.body.providers.find((entry) => entry.provider === 'codex-plan').meters[0].used, 42);
+  // Not read in this answer, so not stamped: the Codex tab's next open reads.
+  assert.equal(other.body.fetchedAt['codex-plan'], null);
+});
+
+test('Check now on the Codex card reads once; signed out, the card is hidden', async () => {
+  let state = 'signed_in';
+  let used = 5;
+  const codexPlanAccount = { status: async () => ({ state }), readRateLimits: async () => codexLimits(used) };
+  const { app } = setup({ cloudEnabled: false, codexPlanAccount, codexPlanEnabled: true });
+  const check = app.routes.get('POST /api/codex-plan/usage/check');
+  assert.ok(check, 'the check route is registered');
+  const call = async () => {
+    const res = { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(payload) { this.body = payload; return this; } };
+    await check({ body: {}, params: {}, query: {}, headers: {} }, res);
+    return res;
+  };
+  used = 64;
+  const ok = await call();
+  assert.equal(ok.statusCode, 200);
+  assert.equal(ok.body.ok, true);
+  assert.equal((await getUsage(app, { providers: 'codex-plan' })).body.providers.find((entry) => entry.provider === 'codex-plan').meters[0].used, 64);
+  state = 'signed_out';
+  const out = await call();
+  assert.equal(out.statusCode, 502);
+  assert.equal(out.body.check.code, 'signed_out');
+  assert.equal((await getUsage(app, { providers: 'codex-plan' })).body.providers.some((entry) => entry.provider === 'codex-plan'), false);
+});
+
+test('the Codex card on the account host openAICodexProvider.account() holds: its answers, its plan name, hidden while signed out', async () => {
+  let onDisk = true;
+  let reads = 0;
+  let starts = 0;
+  const host = {
+    signedInOnDisk: () => onDisk,
+    status: async () => { starts += 1; return { state: 'signed_in', email: 'user@example.com', planType: 'pro', plan: 'Pro' }; },
+    readRateLimits: async () => { reads += 1; return { ok: true, ...codexLimits(21), rateLimitsByLimitId: null }; },
+  };
+  const { app } = setup({ cloudEnabled: false, openAICodexProvider: { account: () => host } });
+  const card = (await getUsage(app, { providers: 'codex-plan' })).body.providers.find((entry) => entry.provider === 'codex-plan');
+  assert.equal(card.label, 'Codex · Pro');
+  assert.deepEqual(card.meters.map((meter) => [meter.label, meter.remaining]), [['5-hour limit', 79], ['Weekly limit', 90]]);
+  assert.ok(!JSON.stringify(card).includes('user@example.com'), 'the card names no account');
+  assert.equal(reads, 1);
+  // Signed out on disk: no Codex start, no card.
+  onDisk = false;
+  const before = starts;
+  const res = { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(payload) { this.body = payload; return this; } };
+  await app.routes.get('POST /api/codex-plan/usage/check')({ body: {}, params: {}, query: {}, headers: {} }, res);
+  assert.equal(res.body.check.code, 'signed_out');
+  assert.equal(starts, before);
+  assert.equal((await getUsage(app, { providers: 'codex-plan' })).body.providers.some((entry) => entry.provider === 'codex-plan'), false);
+});
+
+test('Check now on the Codex card is the person\'s only: an agent credential and a paired relay are refused', () => {
+  const key = 'POST /api/codex-plan/usage/check';
+  assert.ok(PERSON_ONLY_ROUTES.includes(key));
+  const policy = routePolicyFor('POST', '/api/codex-plan/usage/check');
+  assert.equal(policy.agent, ROUTE_ACCESS.deny);
+  assert.equal(policy.peer, ROUTE_ACCESS.deny);
+});
+
+test('L-1 the stored Codex limits go with the sign-in: a sign-out or another account clears them, and the new account is read', async () => {
+  let email = 'first@example.com';
+  let reads = 0;
+  let used = 30;
+  let credits = { hasCredits: true, unlimited: false, balance: '12' };
+  const host = {
+    signedInOnDisk: () => true,
+    status: async () => ({ state: 'signed_in', email, planType: 'plus', plan: 'Plus' }),
+    readRateLimits: async () => { reads += 1; const answer = codexLimits(used); answer.rateLimits.credits = credits; answer.rateLimits.rateLimitReachedType = reads === 1 ? 'primary' : null; return { ok: true, ...answer, rateLimitsByLimitId: null }; },
+  };
+  const listeners = [];
+  const provider = { account: () => host, onAccountEvent: (fn) => { listeners.push(fn); return () => {}; } };
+  const { app, planUsageService } = setup({ cloudEnabled: false, openAICodexProvider: provider });
+  const codexCard = async () => (await getUsage(app, { providers: 'codex-plan' })).body.providers.find((entry) => entry.provider === 'codex-plan');
+  const first = await codexCard();
+  assert.equal(first.meters[0].used, 30);
+  assert.ok(first.notes.some((n) => n.id === 'codex-plan-credits'));
+  // The card and Settings → Codex (its chats stop at a sign-out) listen.
+  assert.equal(listeners.length, 2, 'the card listens to the account host');
+  const tell = (event) => { for (const listener of listeners) listener(event); };
+
+  tell({ type: 'signed_out', reason: 'sign_out' });
+  assert.deepEqual(planUsageService.readSnapshot('codex-plan').payload.limits, {});
+  used = 4;
+  credits = null;
+  const after = await codexCard();
+  assert.equal(after.meters[0].used, 4, 'the next open reads the account signed in now');
+  assert.ok(!after.notes.some((n) => n.id === 'codex-plan-credits' || n.id === 'codex-plan-limit-reached'));
+  assert.equal(reads, 2);
+
+  email = 'second@example.com';
+  tell({ type: 'changed' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(planUsageService.readSnapshot('codex-plan').payload.limits, {}, 'another account: the old limits are gone');
+  assert.ok(!JSON.stringify(planUsageService.readSnapshot('codex-plan')).includes('example.com'), 'the row keeps no address');
+});
+
+test('L-2 the usage surfaces carry fixed texts only: no path, token or raw host text from the account host', async () => {
+  const raw = "Codex's plan home holds a config of its own: /home/dev/.oar/codex-plan/config.toml (token sk-test-0000000000000000)";
+  let mode = 'status';
+  const host = {
+    signedInOnDisk: () => true,
+    status: async () => (mode === 'status' ? { state: 'error', code: 'openai-codex.foreign_config', message: raw } : { state: 'signed_in' }),
+    readRateLimits: async () => (mode === 'refusal' ? { ok: false, code: 'codex-plan.host_failed', message: raw } : (() => { throw new Error(raw); })()),
+  };
+  const { app, planUsageService } = setup({ cloudEnabled: false, openAICodexProvider: { account: () => host } });
+  const check = app.routes.get('POST /api/codex-plan/usage/check');
+  for (const next of ['status', 'refusal', 'throw']) {
+    mode = next;
+    const res = { statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(payload) { this.body = payload; return this; } };
+    await check({ body: {}, params: {}, query: {}, headers: {} }, res);
+    const usage = await getUsage(app, { providers: 'codex-plan' });
+    const text = JSON.stringify([res.body, usage.body, planUsageService.readSnapshot('codex-plan')]);
+    for (const bit of ['/home/dev', 'config.toml', 'sk-test', 'plan home']) assert.equal(text.includes(bit), false, next + ': ' + bit);
+    assert.equal(res.body.check.code, 'failed', next);
+  }
+});
+
+test('the Codex card follows codex-plan\'s switch: signed in but switched off, no read and no card', async () => {
+  let on = false;
+  let reads = 0;
+  const host = {
+    signedInOnDisk: () => true,
+    status: async () => ({ state: 'signed_in', planType: 'plus', plan: 'Plus' }),
+    readRateLimits: async () => { reads += 1; return { ok: true, ...codexLimits(30), rateLimitsByLimitId: null }; },
+  };
+  const { app } = setup({ cloudEnabled: false, openAICodexProvider: { account: () => host, plan: { isEnabled: () => on } } });
+  const hasCard = async () => (await getUsage(app, { providers: 'codex-plan' })).body.providers.some((entry) => entry.provider === 'codex-plan');
+  assert.equal(await hasCard(), false);
+  assert.equal(reads, 0);
+  on = true;
+  assert.equal(await hasCard(), true);
+  assert.equal(reads, 1);
+});
+
+test('Check Usage from another provider\'s chat still holds the OpenAI API card once its key is set', async () => {
+  const { app } = setup({ getModelBridgeSettings: (kind) => (kind === 'openai-api' ? { enabled: false, configured: true } : null) });
+  for (const query of [{ providers: 'claude' }, { providers: 'github' }, {}]) {
+    const res = await getUsage(app, query);
+    assert.equal(res.statusCode, 200);
+    const card = res.body.providers.find((entry) => entry.provider === 'openai-api');
+    assert.ok(card, `the openai-api card is in the answer for ${JSON.stringify(query)}`);
+    assert.equal(card.label, 'OpenAI API');
+    assert.equal(typeof res.body.fetchedAt['openai-api'], 'string');
+  }
+  // No key, nothing switched on, no turns: no card, from any chat.
+  const { app: bare } = setup({ getModelBridgeSettings: () => ({ enabled: false, configured: false }) });
+  assert.equal((await getUsage(bare, { providers: 'claude' })).body.providers.some((card) => card.provider === 'openai-api'), false);
+});
+
+// The worker route and the card share one Codex plan usage per store: its
+// account host (the sign-out drop) and the account key a check named.
+function codexWorkerRoute(planUsageService, openAICodexProvider) {
+  const routes = captureRoutes(makeRouteDeps({
+    planUsageService,
+    openAICodexProvider,
+    stmts: { getRuntimeSessionByConversation: { get: (id) => (id === 'conv-codex' ? { id: 'rs-9', provider_type: 'codex-plan', provider_model: 'gpt-6.2-sol' } : null) } },
+  }));
+  return (rateLimits) => invokeRoute(routes, 'POST', '/api/codex-plan-rate-limits', { body: { conversationId: 'conv-codex', rateLimits } });
+}
+const codexWorkerLimits = (usedPercent) => ({ limitId: 'codex', primary: { usedPercent, windowDurationMins: 300, resetsAt: 1780000000 }, secondary: null, planType: 'plus', credits: null, rateLimitReachedType: null });
+
+test('the Codex worker route drops limits that arrive while the relay is signed out of Codex', async () => {
+  let onDisk = false;
+  const host = {
+    signedInOnDisk: () => onDisk,
+    status: async () => ({ state: 'signed_in', email: 'user@example.com' }),
+    readRateLimits: async () => ({ ok: true, ...codexLimits(10), rateLimitsByLimitId: null }),
+  };
+  const provider = { account: () => host, onAccountEvent: () => () => {} };
+  const { planUsageService } = setup({ cloudEnabled: false, openAICodexProvider: provider });
+  const post = codexWorkerRoute(planUsageService, provider);
+  const dropped = await post(codexWorkerLimits(40));
+  assert.equal(dropped.status, 200);
+  assert.equal(dropped.body.stored, false);
+  assert.equal(planUsageService.readSnapshot('codex-plan'), null, 'nothing stored while signed out');
+  onDisk = true;
+  const kept = await post(codexWorkerLimits(40));
+  assert.equal(kept.status, 200);
+  assert.equal(planUsageService.readSnapshot('codex-plan').payload.limits.codex.windows['300'].usedPercent, 40);
+});
+
+test('after a check names the account, a worker update through the route carries its key', async () => {
+  let readOk = false;
+  const host = {
+    signedInOnDisk: () => true,
+    status: async () => ({ state: 'signed_in', email: 'user@example.com', planType: 'plus' }),
+    readRateLimits: async () => (readOk ? { ok: true, ...codexLimits(15), rateLimitsByLimitId: null } : { ok: false, code: 'codex-plan.host_failed' }),
+  };
+  const provider = { account: () => host, onAccountEvent: () => () => {} };
+  const { app, planUsageService } = setup({ cloudEnabled: false, openAICodexProvider: provider });
+  const check = app.routes.get('POST /api/codex-plan/usage/check');
+  const post = codexWorkerRoute(planUsageService, provider);
+  const res = () => ({ statusCode: 200, body: null, status(code) { this.statusCode = code; return this; }, json(payload) { this.body = payload; return this; } });
+  // The read fails, but the status named the account.
+  const failed = res();
+  await check({ body: {}, params: {}, query: {}, headers: {} }, failed);
+  assert.equal(failed.body.check.ok, false);
+  assert.equal((await post(codexWorkerLimits(20))).status, 200);
+  const stamped = planUsageService.readSnapshot('codex-plan').payload.accountKey;
+  assert.match(String(stamped), /^[0-9a-f]{16}$/, 'the worker row carries the checked account\'s key');
+  readOk = true;
+  await check({ body: {}, params: {}, query: {}, headers: {} }, res());
+  assert.equal(planUsageService.readSnapshot('codex-plan').payload.accountKey, stamped, 'the same key a whole read stores');
 });

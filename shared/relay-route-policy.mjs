@@ -16,6 +16,8 @@
 // router and fails on any route behind `auth` that is not listed, and on any
 // listed route that no longer exists.
 
+import { MODEL_BRIDGE_PROVIDER_TYPES } from './model-bridge-providers.mjs';
+
 export const ROUTE_ACCESS = Object.freeze({ allow: 'allow', deny: 'deny', row: 'row' });
 export const AUTH_ERROR_CODES = Object.freeze({
   personRequired: 'AUTH_PERSON_REQUIRED',
@@ -149,6 +151,11 @@ const TABLE = [
   ['GET', '/api/settings/cursor', A, A],
   ['GET', '/api/settings/deepseek', A, A],
   ['GET', '/api/settings/claude-api', A, A],
+  // The bridge providers' (model-bridge-settings-routes.mjs).
+  ...MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => ['GET', `/api/settings/${kind}`, A, A]),
+  ['GET', '/api/settings/gemini-plan', A, A],
+  ['GET', '/api/settings/openai-codex', A, A],
+  ['GET', '/api/settings/codex-plan', A, A],
   ['GET', '/api/settings/claude-cloud', A, A],
   ['GET', '/api/settings/turn-ceiling', A, D],
   ['GET', '/api/settings/subagent-record-retention', A, D],
@@ -168,6 +175,7 @@ const TABLE = [
   ['GET', '/api/settings/shares', A, D],
   ['GET', '/api/claude/auth/status', A, D],
   ['GET', '/api/grok/auth/status', A, D],
+  ['GET', '/api/gemini-plan/auth/status', A, D],
   ['GET', '/api/openai-image-presets', A, A],
 
   // ── Prompt and session life (owner_approved ignored, plan-only and
@@ -218,7 +226,22 @@ const TABLE = [
   ['POST', '/api/claude-context-usage', A, D],
   ['POST', '/api/cursor-context-usage', A, D],
   ['POST', '/api/grok-context-usage', A, D],
+  // The gemini-plan worker's reports (gemini-plan-worker-routes.mjs).
+  ['POST', '/api/gemini-plan-native-session', A, D],
+  ['POST', '/api/gemini-plan-context-usage', A, D],
+  ['POST', '/api/gemini-plan-models', A, D],
+  ['POST', '/api/gemini-plan-session-info', A, D],
+  ['POST', '/api/gemini-plan-signed-out', A, D],
+  // The openai-codex worker's reports (openai-codex-worker-routes.mjs).
+  ['POST', '/api/openai-codex-native-session', A, D],
+  ['POST', '/api/openai-codex-context-usage', A, D],
+  // A Codex worker's account/rateLimits/updated (the Codex plan's usage card).
+  ['POST', '/api/codex-plan-rate-limits', A, D],
+  // A codex-plan chat's Codex refused as signed out: the relay checks the sign-in.
+  ['POST', '/api/codex-plan-signed-out', A, D],
   ['POST', '/api/turn-token-usage', A, D],
+  // The spend cap check of the Codex and bridge workers (read-only).
+  ['GET', '/api/turn-token-usage/spend-cap', A, D],
   ['POST', '/api/claude-plan-usage', A, D],
   ['POST', '/api/claude-usage-limit', A, D],
   ['POST', '/api/claude-api-usage', A, D],
@@ -326,6 +349,8 @@ const TABLE = [
   ['POST', '/api/projects/remote/:relayId/:projectId/write', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/check-again', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/reopen', D, D],
+  ['POST', '/api/projects/:projectId/slices/:sliceId/warnings/dismiss', D, D],
+  ['POST', '/api/projects/:projectId/slices/:sliceId/warnings/undismiss', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/move', D, D],
   ['POST', '/api/projects/:projectId/milestones/:milestoneId/slices/order', D, D],
   ['POST', '/api/projects/:projectId/milestones/order', D, D],
@@ -391,6 +416,7 @@ const TABLE = [
   ['GET', '/api/pipelines/:pipelineId/runs/:runId/steps/:stepId/log', D, D],
   // The person's answer to a held run, as its card's (an agent uses control_run).
   ['POST', '/api/pipelines/:pipelineId/runs/:runId/holds/:holdId/answer', D, D],
+  ['POST', '/api/pipelines/:pipelineId/runs/:runId/control', D, D],
   // Settings → Secrets: the person's; no route answers a value.
   ['GET', '/api/settings/secrets', D, D],
   ['PUT', '/api/settings/secrets/:name', D, D],
@@ -549,6 +575,10 @@ export const INTERNAL_API_ROUTES = Object.freeze([
   'GET /api/settings/claude-cloud',
   'GET /api/settings/deepseek',
   'GET /api/settings/claude-api',
+  ...MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => `GET /api/settings/${kind}`),
+  'GET /api/settings/gemini-plan',
+  'GET /api/settings/openai-codex',
+  'GET /api/settings/codex-plan',
   'POST /api/conversation/bootstrap',
   'GET /api/context/:conversationId',
   'POST /api/conversation/:id/archive',
@@ -635,7 +665,30 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/settings/cursor',
   'POST /api/settings/deepseek',
   'POST /api/settings/claude-api',
+  // The bridge providers': the key check calls the vendor with the stored
+  // key, the person's, like the write.
+  ...MODEL_BRIDGE_PROVIDER_TYPES.flatMap((kind) => [`POST /api/settings/${kind}`, `POST /api/settings/${kind}/test`]),
   'POST /api/settings/claude-cloud',
+  // Gemini (Google AI plan): the settings, a status check that runs agy, and
+  // the sign-in, whose code route carries the pasted code.
+  'POST /api/settings/gemini-plan',
+  'POST /api/settings/gemini-plan/status',
+  'POST /api/settings/openai-codex',
+  'POST /api/settings/codex-plan',
+  'POST /api/gemini-plan/auth/login/start',
+  'POST /api/gemini-plan/auth/login/code',
+  'POST /api/gemini-plan/auth/login/cancel',
+  'POST /api/gemini-plan/auth/logout',
+  // "Check quota now": one agy usage call (it sends Google telemetry), the person's click only.
+  'POST /api/gemini-plan/usage/check',
+  // Codex on the ChatGPT plan: the sign-in, all of it (the status carries the
+  // user code and link while a sign-in waits).
+  'GET /api/codex-plan/auth/status',
+  'POST /api/codex-plan/auth/login/start',
+  'POST /api/codex-plan/auth/login/cancel',
+  'POST /api/codex-plan/auth/logout',
+  // The Codex card's "Check now": one limits read through the account host, the person's click.
+  'POST /api/codex-plan/usage/check',
   // The tool selection's defaults and "Set all sessions to default"
   'GET /api/settings/tools',
   'POST /api/settings/tools',

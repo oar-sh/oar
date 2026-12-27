@@ -86,9 +86,9 @@ async function runOnce(t, pipeline = 'chain') {
 test('the routes are registered and person-only in the route policy', () => {
   const t = setup();
   try {
-    assert.deepEqual([...t.routes.keys()].sort(), [`GET ${P.runs}`, `GET ${P.run}`, `GET ${P.stepLog}`, `POST ${P.holdAnswer}`].sort());
+    assert.deepEqual([...t.routes.keys()].sort(), [`GET ${P.runs}`, `GET ${P.run}`, `GET ${P.stepLog}`, `POST ${P.holdAnswer}`, `POST ${P.control}`].sort());
     for (const [key, route] of Object.entries(P)) {
-      const policy = routePolicyFor(key === 'holdAnswer' ? 'POST' : 'GET', route);
+      const policy = routePolicyFor(['holdAnswer', 'control'].includes(key) ? 'POST' : 'GET', route);
       assert.ok(policy, `${route} is in the route policy`);
       assert.equal(policy.agent, ROUTE_ACCESS.deny);
       assert.equal(policy.peer, ROUTE_ACCESS.deny);
@@ -229,7 +229,7 @@ test('an agent token and another relay are refused', async () => {
     const { runId } = await runOnce(t);
     const stepId = (await t.call(P.run, { params: { pipelineId: 'chain', runId } })).body.steps[0].id;
     for (const principal of [agentPrincipal(), peerPrincipal()]) {
-      for (const [route, params, method = 'GET'] of [[P.runs, { pipelineId: 'chain' }], [P.run, { pipelineId: 'chain', runId }], [P.stepLog, { pipelineId: 'chain', runId, stepId }], [P.holdAnswer, { pipelineId: 'chain', runId, holdId: 'h1' }, 'POST']]) {
+      for (const [route, params, method = 'GET'] of [[P.runs, { pipelineId: 'chain' }], [P.run, { pipelineId: 'chain', runId }], [P.stepLog, { pipelineId: 'chain', runId, stepId }], [P.holdAnswer, { pipelineId: 'chain', runId, holdId: 'h1' }, 'POST'], [P.control, { pipelineId: 'chain', runId }, 'POST']]) {
         const answer = await t.call(route, { method, params, principal, body: { choice: 'Stop run' } });
         assert.equal(answer.status, 403);
         assert.equal(answer.body.code, CODES.forbidden);
@@ -260,6 +260,41 @@ test('the person answers a held run\'s hold: an option ends it; a second answer 
     assert.equal((await t.call(P.run, { params: { pipelineId: 'chain', runId } })).body.run.state, 'failed');
     const again = await t.call(P.holdAnswer, { method: 'POST', params, body: { choice: 'Stop run' } });
     assert.deepEqual([again.status, again.body.code], [409, 'PIPELINE_HOLD_GONE']);
+  } finally {
+    t.done();
+  }
+});
+
+test('the person controls a run: pause and resume, retry the failed step, stop; other actions and ended runs are refused', async () => {
+  const t = setup();
+  try {
+    const { runId } = await runOnce(t);
+    const params = { pipelineId: 'chain', runId };
+    const control = (body, at = params) => t.call(P.control, { method: 'POST', params: at, body });
+    const runNow = async () => (await t.call(P.run, { params })).body;
+    const sendBack = await control({ action: 'send_back', segment: 'a' });
+    assert.deepEqual([sendBack.status, sendBack.body.code], [400, 'PIPELINE_RUN_INVALID']);
+    const elsewhere = await control({ action: 'pause' }, { ...params, pipelineId: 'other' });
+    assert.deepEqual([elsewhere.status, elsewhere.body.code], [404, 'PIPELINE_RUN_NOT_FOUND']);
+    const pause = await control({ action: 'pause' });
+    assert.deepEqual([pause.status, pause.body], [200, { ok: true, runId, action: 'pause' }]);
+    assert.ok((await runNow()).run.holds.some((entry) => entry.kind === 'paused'));
+    const twice = await control({ action: 'pause' });
+    assert.deepEqual([twice.status, twice.body.code], [409, 'PIPELINE_RUN_STATE']);
+    assert.equal((await control({ action: 'resume' })).status, 200);
+    assert.equal((await runNow()).run.holds.some((entry) => entry.kind === 'paused'), false);
+    t.started[0].fail({ code: 'boom', message: 'it broke' });
+    await t.engine.idle();
+    const failed = (await runNow()).steps.find((step) => step.state === 'failed');
+    const retry = await control({ action: 'retry_step', step: failed.id });
+    assert.deepEqual([retry.status, retry.body.action], [200, 'retry_step']);
+    await t.engine.idle();
+    assert.equal(t.started.length, 2);
+    assert.equal((await control({ action: 'stop' })).status, 200);
+    await t.engine.idle();
+    assert.equal((await runNow()).run.state, 'failed');
+    const ended = await control({ action: 'cancel' });
+    assert.deepEqual([ended.status, ended.body.code], [409, 'PIPELINE_RUN_STATE']);
   } finally {
     t.done();
   }
@@ -315,7 +350,7 @@ test('the editor\'s registration adds the run routes when it gets the engine', a
   const without = register({});
   const withEngine = register({ engine: () => null });
   assert.equal(without.some((key) => key.includes('/runs')), false);
-  assert.deepEqual(withEngine.filter((key) => !without.includes(key)).sort(), [`GET ${P.runs}`, `GET ${P.run}`, `GET ${P.stepLog}`, `POST ${P.holdAnswer}`].sort());
+  assert.deepEqual(withEngine.filter((key) => !without.includes(key)).sort(), [`GET ${P.runs}`, `GET ${P.run}`, `GET ${P.stepLog}`, `POST ${P.holdAnswer}`, `POST ${P.control}`].sort());
 });
 
 test('the editor\'s list carries each pipeline\'s run facts: its newest run, its queue against queue_cap', async () => {

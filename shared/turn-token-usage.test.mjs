@@ -102,6 +102,11 @@ test('a report: ids, provider, billing, at, and models or session totals', () =>
   assert.equal(bare.report.nativeSessionId, null);
   assert.equal(bare.report.models[0].inputTokens, null);
 
+  // A Codex worker books its turns as openai-codex (codex-turn-runner.mjs).
+  const codex = normalizeTurnTokenUsageReport({ ...base, provider: 'openai-codex', models: [{ model: 'gpt-6.2-sol', inputTokens: 1 }] });
+  assert.equal(codex.ok, true);
+  assert.equal(codex.report.provider, 'openai-codex');
+
   const cloud = normalizeTurnTokenUsageReport({ ...base, nativeSessionId: 'cloud-1', sessionTotals: [{ model: 'claude-opus-5-5', inputTokens: 1 }] });
   assert.equal(cloud.ok, true);
   assert.equal(cloud.report.sessionTotals.length, 1);

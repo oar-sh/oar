@@ -113,9 +113,11 @@ async function spawnSessionWorkerCli(deps, targetSessionId, { allowProcessReuse 
   const workerLaunchEnv = buildSessionWorkerLaunchEnvWithAgentToken(normalizedTargetSessionId);
   // Synchronous: nothing between the gate and the launch can start a
   // second worker for the session.
-  const agentSdkDir = agentSdkLaunchGate.check(normalizedTargetSessionId, resolveWorkerKind(workerLaunchEnv));
-  if (agentSdkDir.deferred) return { deferred: agentSdkDir.deferred };
-  if (agentSdkDir.dir) workerLaunchEnv[agentSdkDirEnvName(agentSdkDir.sdk)] = agentSdkDir.dir;
+  const agentSdks = typeof agentSdkLaunchGate.checkAll === 'function'
+    ? agentSdkLaunchGate.checkAll(normalizedTargetSessionId, resolveWorkerKind(workerLaunchEnv))
+    : (({ sdk, dir, deferred }) => (deferred ? { deferred } : { folders: dir ? [{ sdk, dir }] : [] }))(agentSdkLaunchGate.check(normalizedTargetSessionId, resolveWorkerKind(workerLaunchEnv)));
+  if (agentSdks.deferred) return { deferred: agentSdks.deferred };
+  for (const { sdk, dir } of agentSdks.folders) workerLaunchEnv[agentSdkDirEnvName(sdk)] = dir;
   const launched = await launchSessionCli({
     workerScope,
     targetSessionId: normalizedTargetSessionId,
@@ -133,7 +135,7 @@ async function spawnSessionWorkerCli(deps, targetSessionId, { allowProcessReuse 
   const workerPid = Number.isInteger(Number(launched?.pid)) ? Number(launched.pid) : null;
   // The worker leases its folder when it loads the SDK; this covers the
   // seconds before, so no clean-up takes it in between.
-  if (agentSdkDir.dir && workerPid) agentSdkStore.lease(agentSdkDir.dir, workerPid);
+  if (workerPid) for (const { dir } of agentSdks.folders) agentSdkStore.lease(dir, workerPid);
   const workerId = `worker-${normalizedTargetSessionId.slice(0, 8)}`;
   const launchMode = String(launched?.launchMode || 'detached').trim();
   const tmuxSessionName = String(launched?.tmuxSessionName || '').trim();

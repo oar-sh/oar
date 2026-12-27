@@ -2,6 +2,9 @@
 
 // The settings routes (/api/settings/*) and the OpenAI image presets,
 // registered by registerSessionsRoutes.
+import { registerModelBridgeSettingsRoutes } from './model-bridge-settings-routes.mjs';
+import { registerGeminiPlanSettingsRoutes } from './gemini-plan-settings-routes.mjs';
+import { registerOpenAICodexSettingsRoutes } from './openai-codex-settings-routes.mjs';
 import { createOpenAIAudioSpendService } from '../services/openai-image-spend-service.mjs';
 import { describeWindowsAutostart, handMadeLines, switchBlockers } from '../services/windows-boot-autostart-service.mjs';
 import {
@@ -379,6 +382,9 @@ export function registerSettingsRoutes(app, deps, shared) {
     refreshGrokProviderModels,
     deepseekSettingsService,
     claudeApiSettingsService,
+    modelBridgeSettingsService = null,
+    geminiPlanSettingsService = null,
+    openAICodexProvider = null,
     tokenUsageService,
     getCursorDashboardTokenSettings,
     planUsageService,
@@ -1093,6 +1099,21 @@ export function registerSettingsRoutes(app, deps, shared) {
       warning: discoveryWarning('claude-api', discovery, 'Claude API model discovery failed'),
     });
   });
+
+  // The bridge providers (OpenAI API): model-bridge-settings-routes.mjs.
+  registerModelBridgeSettingsRoutes(app, {
+    auth,
+    io,
+    settingsService: modelBridgeSettingsService,
+    stopWorkers: (kind) => stopLiveProviderWorkersForKeyRotation(kind),
+    onModelsChanged: () => io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState())),
+  });
+
+  // Settings → Gemini → Google AI plan (gemini-plan-settings-routes.mjs).
+  registerGeminiPlanSettingsRoutes(app, { auth, geminiPlanSettingsService });
+
+  // Settings → Providers → OpenAI API: the Codex state and the bridge-chats flag (openai-codex-settings-routes.mjs).
+  registerOpenAICodexSettingsRoutes(app, { auth, io, openAICodexProvider, stopWorkers: (kind) => stopLiveProviderWorkersForKeyRotation(kind), onModelsChanged: () => io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState())) });
 
   // Settings → Tools: the tool selection's defaults (tools-settings-routes.mjs).
   registerToolsSettingsRoutes(app, { auth, io, db, stmts, remoteRelayInbound });

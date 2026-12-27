@@ -1,0 +1,142 @@
+{
+  "about": "Real icacls output on Windows 11 (English UI), one case per ACL, recorded with `icacls <path>` (display) and `icacls <path> /save <file>` (sddl). Names, SIDs and paths are rewritten: the relay user is EXAMPLE\\dev with userSid, an orphaned account SID is S-1-5-21-2000000001-2000000002-2000000003-1003. The display names principals in the system language (Everyone is Jeder on a German Windows); the sddl does not, so the gate reads only the sddl. writable is what the agy gate must decide for that object.",
+  "userSid": "S-1-5-21-1000000001-1000000002-1000000003-1001",
+  "cases": [
+    {
+      "name": "owner-only folder (SYSTEM, Administrators, user)",
+      "display": [
+        "D:\\work\\acl\\owner-only EXAMPLE\\dev:(OI)(CI)(F)",
+        "                         BUILTIN\\Administrators:(OI)(CI)(F)",
+        "                         NT AUTHORITY\\SYSTEM:(OI)(CI)(F)"
+      ],
+      "sddl": "D:PAI(A;OICI;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)",
+      "writable": false
+    },
+    {
+      "name": "owner-only file, inherited",
+      "display": [
+        "D:\\work\\acl\\owner-only\\agy.exe EXAMPLE\\dev:(I)(F)",
+        "                                 BUILTIN\\Administrators:(I)(F)",
+        "                                 NT AUTHORITY\\SYSTEM:(I)(F)"
+      ],
+      "sddl": "D:AI(A;ID;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)(A;ID;FA;;;BA)(A;ID;FA;;;SY)",
+      "writable": false
+    },
+    {
+      "name": "the user's own LOCALAPPDATA\\Temp (the default under a profile)",
+      "display": [
+        "C:\\Users\\dev\\AppData\\Local\\Temp NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)",
+        "                                BUILTIN\\Administrators:(I)(OI)(CI)(F)",
+        "                                EXAMPLE\\dev:(I)(OI)(CI)(F)"
+      ],
+      "sddl": "D:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": false
+    },
+    {
+      "name": "file with Users:(W)",
+      "display": [
+        "D:\\work\\acl\\users-write\\agy.exe BUILTIN\\Users:(W)",
+        "                                  EXAMPLE\\dev:(I)(F)"
+      ],
+      "sddl": "D:AI(A;;0x100116;;;BU)(A;ID;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": true
+    },
+    {
+      "name": "file with Everyone:(M)",
+      "display": [
+        "D:\\work\\acl\\everyone-modify\\agy.exe Everyone:(M)",
+        "                                      EXAMPLE\\dev:(I)(F)"
+      ],
+      "sddl": "D:AI(A;;0x1301bf;;;WD)(A;ID;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": true
+    },
+    {
+      "name": "folder with Authenticated Users:(F)",
+      "display": [
+        "D:\\work\\acl\\authusers-full-dir NT AUTHORITY\\Authenticated Users:(F)",
+        "                                 EXAMPLE\\dev:(OI)(CI)(F)"
+      ],
+      "sddl": "D:PAI(A;;FA;;;AU)(A;OICI;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": true
+    },
+    {
+      "name": "folder granting Users:(OI)(CI)(M) to its children",
+      "display": [
+        "D:\\work\\acl\\inherited-write BUILTIN\\Users:(OI)(CI)(M)",
+        "                              EXAMPLE\\dev:(OI)(CI)(F)"
+      ],
+      "sddl": "D:PAI(A;OICI;0x1301bf;;;BU)(A;OICI;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": true
+    },
+    {
+      "name": "file inheriting Users:(M)",
+      "display": [
+        "D:\\work\\acl\\inherited-write\\agy.exe BUILTIN\\Users:(I)(M)",
+        "                                      EXAMPLE\\dev:(I)(F)"
+      ],
+      "sddl": "D:AI(A;ID;0x1301bf;;;BU)(A;ID;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": true
+    },
+    {
+      "name": "folder with Users:(AD) only (may add subfolders)",
+      "display": [
+        "D:\\work\\acl\\users-append-only BUILTIN\\Users:(AD)",
+        "                                EXAMPLE\\dev:(OI)(CI)(F)"
+      ],
+      "sddl": "D:PAI(A;;LC;;;BU)(A;OICI;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": true
+    },
+    {
+      "name": "folder on a data drive, inherited from the drive root (Users may add files and folders, an orphaned account has full control)",
+      "display": [
+        "D:\\work\\tmp EXAMPLE\\dev:(I)(OI)(CI)(F)",
+        "            BUILTIN\\Administrators:(I)(F)",
+        "            CREATOR OWNER:(I)(OI)(CI)(IO)(F)",
+        "            S-1-5-21-2000000001-2000000002-2000000003-1003:(I)(OI)(CI)(F)",
+        "            NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)",
+        "            BUILTIN\\Administrators:(I)(OI)(CI)(IO)(F)",
+        "            BUILTIN\\Users:(I)(CI)(S,AD)",
+        "            BUILTIN\\Users:(I)(CI)(S,WD)"
+      ],
+      "sddl": "D:AI(A;OICIID;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)(A;ID;FA;;;BA)(A;OICIIOID;FA;;;CO)(A;OICIID;FA;;;S-1-5-21-2000000001-2000000002-2000000003-1003)(A;OICIID;FA;;;SY)(A;OICIIOID;FA;;;BA)(A;CIID;0x100004;;;BU)(A;CIID;0x100002;;;BU)",
+      "writable": true
+    },
+    {
+      "name": "read-only folder (Everyone:(R), Users:(RX))",
+      "display": [
+        "D:\\work\\acl\\read-only Everyone:(OI)(CI)(R)",
+        "                        BUILTIN\\Users:(OI)(CI)(RX)",
+        "                        EXAMPLE\\dev:(OI)(CI)(F)"
+      ],
+      "sddl": "D:PAI(A;OICI;FR;;;WD)(A;OICI;0x1200a9;;;BU)(A;OICI;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": false
+    },
+    {
+      "name": "read-only file (read-only attribute; Everyone:(R), Users:(RX) inherited)",
+      "display": [
+        "D:\\work\\acl\\read-only\\agy.exe Everyone:(I)(R)",
+        "                                BUILTIN\\Users:(I)(RX)",
+        "                                EXAMPLE\\dev:(I)(F)"
+      ],
+      "sddl": "D:AI(A;ID;FR;;;WD)(A;ID;0x1200a9;;;BU)(A;ID;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": false
+    },
+    {
+      "name": "file with Users:(DENY)(W)",
+      "display": [
+        "D:\\work\\acl\\deny-users-write\\agy.exe BUILTIN\\Users:(DENY)(W)",
+        "                                       EXAMPLE\\dev:(I)(F)"
+      ],
+      "sddl": "D:AI(D;;0x100116;;;BU)(A;ID;FA;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": false
+    },
+    {
+      "name": "pinned copy: read-only attribute, inheritance removed, the user's read and execute only",
+      "display": [
+        "D:\\work\\acl\\pinned\\agy.exe EXAMPLE\\dev:(RX)"
+      ],
+      "sddl": "D:PAI(A;;0x1200a9;;;S-1-5-21-1000000001-1000000002-1000000003-1001)",
+      "writable": false
+    }
+  ]
+}

@@ -4,9 +4,9 @@
 //
 // `source` is what New Chat loads when it opens: { catalog, settings }, with
 // `catalog` the answer of GET /api/models and `settings` the provider
-// payloads keyed as in provider readiness (copilot, openai, claude,
-// claudeApi, claudeCloud, cursor, grok, deepseek). Missing pieces read as
-// "nothing known", never as an error.
+// payloads keyed as in provider readiness (copilot, openai, openaiApi,
+// claude, claudeApi, claudeCloud, cursor, grok, deepseek, geminiPlan, geminiApi). Missing pieces
+// read as "nothing known", never as an error.
 //
 // The pure builders come first; the DOM part (fillPickerSelect) only puts a
 // list of entries into a <select>.
@@ -16,6 +16,12 @@ import { buildNewConversationModelChoices, reasoningChoicesForProviderModel } fr
 import { buildCatalogModelOptions } from './model-selector-options.mjs';
 import { CLAUDE_CLOUD_PROVIDER, claudeCloudModelIds, newChatRowVisibility } from './claude-cloud-ui.mjs';
 import { isReasoningOffUnsupported, reasoningEffortOptionLabel, reasoningEffortOptionTitle } from './reasoning-effort-labels.mjs';
+import { GEMINI_PLAN_PROVIDER, geminiPlanPickerEfforts, geminiPlanPickerModels } from './gemini-plan-picker.mjs';
+import { MODEL_BRIDGE_KINDS, isModelBridgeKind } from './model-bridge-kinds.mjs';
+import { CODEX_PLAN_PROVIDER, OPENAI_CODEX_PROVIDER } from './openai-codex-picker.mjs';
+
+// The settings payload key of each bridge kind (provider readiness's).
+const BRIDGE_SETTINGS_KEY = Object.freeze({ 'openai-api': 'openaiApi', gemini: 'geminiApi' });
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 
@@ -32,6 +38,10 @@ export function normalizePickerProvider(value = '') {
   if (normalized === 'cursor') return 'cursor';
   if (normalized === 'grok') return 'grok';
   if (normalized === 'deepseek') return 'deepseek';
+  if (isModelBridgeKind(normalized)) return normalized;
+  if (normalized === GEMINI_PLAN_PROVIDER) return GEMINI_PLAN_PROVIDER;
+  if (normalized === OPENAI_CODEX_PROVIDER) return OPENAI_CODEX_PROVIDER;
+  if (normalized === CODEX_PLAN_PROVIDER) return CODEX_PLAN_PROVIDER;
   return 'github';
 }
 
@@ -66,6 +76,16 @@ function settingsModelIds(settings) {
   return Array.isArray(settings?.models) ? settings.models.map((entry) => String(entry || '').trim()).filter(Boolean) : [];
 }
 
+// Native OpenAI's settings name the offered models (`offeredModels`, the
+// stored list or the relay's table) and of those the ones Select Models has
+// on (`pickerModels`); `models` is only what the key listed.
+function bridgeSettingsModelIds(settings) {
+  const picked = Array.isArray(settings?.pickerModels) ? settings.pickerModels.map((entry) => String(entry || '').trim()).filter(Boolean) : [];
+  if (picked.length) return picked;
+  const offered = Array.isArray(settings?.offeredModels) ? settings.offeredModels.map((entry) => String(entry || '').trim()).filter(Boolean) : [];
+  return offered.length ? offered : settingsModelIds(settings);
+}
+
 /** Whether a catalog model belongs to `provider`'s list (New Chat's rule). */
 export function modelMatchesPickerProvider(catalog = {}, modelId = '', providerType = 'github', settings = {}) {
   const normalizedModelId = String(modelId || '').trim();
@@ -79,6 +99,8 @@ export function modelMatchesPickerProvider(catalog = {}, modelId = '', providerT
   const hasGrok = providers.includes('grok');
   const hasDeepSeek = providers.includes('deepseek');
   const hasClaudeApi = providers.includes('claude-api');
+  // A bridge kind's rows (native OpenAI's are OpenAI ids the Copilot-key
+  // provider may list too): the row decides, never the id's shape.
   if (wantsOpenAI) {
     if (hasOpenAIByok || settingsModelIds(settings?.openai).includes(normalizedModelId)) return true;
     // Fallback when provider metadata is temporarily stale/missing.
@@ -90,6 +112,9 @@ export function modelMatchesPickerProvider(catalog = {}, modelId = '', providerT
   if (normalizedProvider === 'grok') return hasGrok || settingsModelIds(settings?.grok).includes(normalizedModelId);
   if (normalizedProvider === 'deepseek') return hasDeepSeek || settingsModelIds(settings?.deepseek).includes(normalizedModelId);
   if (normalizedProvider === 'claude-api') return hasClaudeApi || settingsModelIds(settings?.claudeApi).includes(normalizedModelId);
+  if (isModelBridgeKind(normalizedProvider)) {
+    return providers.includes(normalizedProvider) || bridgeSettingsModelIds(settings?.[BRIDGE_SETTINGS_KEY[normalizedProvider]]).includes(normalizedModelId);
+  }
   // Claude API serves the Claude provider's ids: still none of Copilot's.
   const claudeOnly = hasClaude && providers.every((provider) => provider === 'claude' || provider === 'claude-api');
   if (claudeOnly) return false;
@@ -103,7 +128,7 @@ export function modelMatchesPickerProvider(catalog = {}, modelId = '', providerT
   // Copilot's than the other runtimes' rows are.
   const exclusiveOnly = providers.length > 0 && providers.every((provider) => (
     provider === 'claude' || provider === 'cursor' || provider === 'grok' || provider === 'deepseek'
-    || provider === 'claude-api' || provider === CLAUDE_CLOUD_PROVIDER
+    || provider === 'claude-api' || isModelBridgeKind(provider) || provider === OPENAI_CODEX_PROVIDER || provider === CODEX_PLAN_PROVIDER || provider === CLAUDE_CLOUD_PROVIDER
   ));
   if (exclusiveOnly) return false;
   return providers.some((provider) => (
@@ -113,6 +138,9 @@ export function modelMatchesPickerProvider(catalog = {}, modelId = '', providerT
     && provider !== 'grok'
     && provider !== 'deepseek'
     && provider !== 'claude-api'
+    && !isModelBridgeKind(provider)
+    && provider !== OPENAI_CODEX_PROVIDER
+    && provider !== CODEX_PLAN_PROVIDER
     && provider !== CLAUDE_CLOUD_PROVIDER
   )) || !hasOpenAIByok;
 }
@@ -121,6 +149,12 @@ export function modelMatchesPickerProvider(catalog = {}, modelId = '', providerT
 export function pickerModelIds(source = {}, providerType = 'github') {
   const provider = normalizePickerProvider(providerType);
   if (provider === CLAUDE_CLOUD_PROVIDER) return claudeCloudModelIds(source?.settings?.claudeCloud || null);
+  // The base models agy listed; the catalog has no rows of agy's.
+  if (provider === GEMINI_PLAN_PROVIDER) return geminiPlanPickerModels(source?.settings?.geminiPlan).map((entry) => entry.value);
+  // Codex runs the openai-api catalog's models, as its state lists them.
+  if (provider === OPENAI_CODEX_PROVIDER) return (Array.isArray(source?.settings?.openaiCodex?.models) ? source.settings.openaiCodex.models : []).map((id) => String(id || '').trim()).filter(Boolean);
+  // Codex on the plan: its account's models, as its state lists them (Select Models' on).
+  if (provider === CODEX_PLAN_PROVIDER) return (Array.isArray(source?.settings?.codexPlan?.models) ? source.settings.codexPlan.models : []).map((id) => String(id || '').trim()).filter(Boolean);
   const catalog = source?.catalog || {};
   if (!Array.isArray(catalog.models)) return [];
   return catalog.models
@@ -136,6 +170,7 @@ export function pickerModelIds(source = {}, providerType = 'github') {
  */
 export function pickerModelChoices(source = {}, providerType = 'github') {
   const provider = normalizePickerProvider(providerType);
+  if (provider === GEMINI_PLAN_PROVIDER) return geminiPlanPickerModels(source?.settings?.geminiPlan);
   const isCloud = provider === CLAUDE_CLOUD_PROVIDER;
   const eligibleModels = pickerModelIds(source, provider);
   const hasAuto = eligibleModels.some((modelId) => modelId.toLowerCase() === 'auto');
@@ -156,8 +191,11 @@ export function pickerEffortChoices(source = {}, providerType = 'github', modelI
   if (!newChatRowVisibility(provider).reasoning) return [];
   const model = String(modelId || '').trim().toLowerCase();
   if (!model) return [];
+  // The efforts are the suffixes agy lists for the base model.
+  if (provider === GEMINI_PLAN_PROVIDER) return geminiPlanPickerEfforts(source?.settings?.geminiPlan, model);
   return reasoningChoicesForProviderModel(source?.catalog || {}, {
-    provider: provider === 'openai-image' ? 'openai' : provider,
+    // Codex takes the openai-api table's efforts.
+    provider: provider === 'openai-image' ? 'openai' : (provider === OPENAI_CODEX_PROVIDER ? 'openai-api' : provider),
     modelId: model,
   });
 }
@@ -188,6 +226,10 @@ export const PIPELINE_PROVIDER_FOR_PICKER = Object.freeze({
   cursor: 'cursor',
   grok: 'grok',
   deepseek: 'deepseek',
+  ...Object.fromEntries(MODEL_BRIDGE_KINDS.map((kind) => [kind, kind])),
+  [GEMINI_PLAN_PROVIDER]: GEMINI_PLAN_PROVIDER,
+  [OPENAI_CODEX_PROVIDER]: OPENAI_CODEX_PROVIDER,
+  [CODEX_PLAN_PROVIDER]: CODEX_PLAN_PROVIDER,
 });
 
 // The provider create_session gives a session when none is named (the

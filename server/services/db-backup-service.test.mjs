@@ -61,6 +61,7 @@ function makeInstall({ rows = 3 } = {}) {
   fs.mkdirSync(install.dataDir, { recursive: true });
   install.dbPath = path.join(install.dataDir, 'oar.db');
   const db = new Database(install.dbPath);
+  db.pragma('synchronous = OFF');
   db.pragma('journal_mode = WAL');
   applySchema(db);
   const insert = db.prepare('INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)');

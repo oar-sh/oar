@@ -1,0 +1,26 @@
+# pnpm settings for this checkout (pnpm 11, pinned by "packageManager" in
+# package.json). server/pnpm-workspace.test.mjs holds every line of it.
+# .npmrc keeps the same policy for the npm commands the repository still runs.
+
+# A version is installable 21 days (in minutes) after its publish time.
+minimumReleaseAge: 30240
+# An urgent fix younger than that: one exact name@version entry, with its
+# publish time as a "# published <ISO time>" comment. The test fails once the
+# entry is 21 days old, so it is removed then.
+minimumReleaseAgeExclude:
+  - pnpm@11.29.1  # published 2026-12-10T19:51:31Z
+
+trustPolicy: no-downgrade
+blockExoticSubdeps: true
+ignoreScripts: true
+strictDepBuilds: true
+dangerouslyAllowAllBuilds: false
+# Every installed package with an install script or a binding.gyp, each false.
+allowBuilds:
+  better-sqlite3: false
+  fsevents: false
+saveExact: true
+updateNotifier: false
+
+overrides:
+  source-map-js: 1.2.2

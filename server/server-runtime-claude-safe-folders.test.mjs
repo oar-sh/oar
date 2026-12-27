@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 // The safe folders' way from the setting to the card: the runtime hands the
 // Claude settings' getClaudeSafeFolders to the worker socket delivery, which
-// puts them on every Claude, Claude API and DeepSeek delivery (not Claude
+// puts them on every Claude, Claude API, DeepSeek and bridge (openai-api) delivery (not Claude
 // Cloud, which runs no local CLI); the worker keeps the last copy and the
 // session runner reads it at each person-only ask.
 
@@ -25,7 +25,7 @@ test('every local Claude-family delivery carries them; Claude Cloud does not', (
   const end = delivery.indexOf('\n      routing: {', start);
   assert.ok(start > 0 && end > start);
   const branch = delivery.slice(start, end);
-  assert.equal(branch.match(/\.\.\.safeFoldersSetting\(\)/g)?.length, 2, 'DeepSeek and the local Claude branch');
+  assert.equal(branch.match(/\.\.\.safeFoldersSetting\(\)/g)?.length, 3, 'DeepSeek, the bridge providers and the local Claude branch');
   assert.match(branch, /\.\.\.\(localClaude\s*\?\s*\{ claudeBackgroundCommandLimitMs: [^\n]*, \.\.\.safeFoldersSetting\(\) \}\s*: \{\}\)/);
   assert.match(delivery, /return safeFolders \? \{ claudeSafeFolders: safeFolders \} : \{\};/);
 });

@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import Database from 'better-sqlite3';
 
 import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
 import {
@@ -8,7 +7,7 @@ import {
   REMOTE_RELAY_LIMITS,
   REMOTE_RELAY_PROJECT_PEER_PATHS as PEER_PATHS,
 } from '../../shared/remote-relay-contract.mjs';
-import { applySchema } from '../db-schema.mjs';
+import { schemaDatabase } from './schema-template-test-harness.mjs';
 import { GROUP_LINKS_TABLE } from '../migrations/0068-project-group-links.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
@@ -46,8 +45,7 @@ function sessionToken(conversationId) {
 }
 
 function makeRelay(w, name) {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   const parts = createProjectParts({
     db,
     selfRelayId: () => IDS[name],

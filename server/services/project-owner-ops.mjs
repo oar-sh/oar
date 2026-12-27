@@ -224,6 +224,18 @@ export function createProjectOwnerOps({ parts, registry = null, client = null, r
       },
     },
 
+    // The owner's "Dismiss" / "Mark confirmed" of a commit-check warning
+    // ({ kind, mode?, note, commit }), or its "Undo" ({ kind, commit, undo:
+    // true }); the service's own rule (project-warning-dismiss.mjs).
+    'slice.warning_dismiss': {
+      what: 'dismiss warning',
+      run({ service, actor, projectRef, params, body }) {
+        if (body.undo !== undefined && typeof body.undo !== 'boolean') throw invalid('undo is true or false', 'undo');
+        const input = { ...textFields(body, ['kind', 'mode', 'note', 'commit']), undo: body.undo === true };
+        return okAnswer(service.dismissWarning(actor, projectRef, toText(params.sliceId), input));
+      },
+    },
+
     // "Move to milestone…": after `after`, else at its end. The slice's
     // version and the target milestone's pin what the dialog showed.
     'slice.move': {

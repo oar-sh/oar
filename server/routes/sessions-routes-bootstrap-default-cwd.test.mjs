@@ -109,7 +109,8 @@ test('the bootstrap keeps a pipeline executor\'s auto-compact window only for a 
     assert.deepEqual(bootstrapWindowPreference({ autoCompactWindow: 500000 }, provider), { autoCompactWindow: 500000 }, provider);
   }
   // An executor that names no provider asks anyway; Copilot and the others keep none.
-  for (const provider of ['github', 'openai', 'cursor', 'grok', 'claude-cloud', '']) {
+  // A Codex chat compacts at its own cap (codex-config.mjs): no window kept.
+  for (const provider of ['github', 'openai', 'cursor', 'grok', 'claude-cloud', 'openai-codex', '']) {
     assert.deepEqual(bootstrapWindowPreference({ autoCompactWindow: 500000 }, provider), {}, provider);
   }
   for (const body of [{}, null, { autoCompactWindow: 0 }, { autoCompactWindow: -1 }, { autoCompactWindow: 'many' }]) {

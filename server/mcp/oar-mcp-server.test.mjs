@@ -9,11 +9,19 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 import {
+  OAR_MCP_CALLER_KIND_ENV,
+  OAR_MCP_STEP_ONLY_ENV,
+  OAR_MCP_STEP_ONLY_REFUSED,
+  stepOnlyRelayArgs,
   OAR_MCP_DEFAULT_PROTOCOL_VERSION,
+  OAR_MCP_WAIT_CAPS,
   OAR_MCP_RELAY_ENV_KEYS,
   OAR_MCP_SERVER_SCRIPT_PATH,
+  OAR_MCP_TOOLS_UNAVAILABLE,
   buildOarMcpServerLaunch,
+  capRelayToolWait,
   createOarMcpServer,
+  oarMcpWaitCap,
   parseConversationIdArg,
   parseToolsArg,
   withOarMcpTools,
@@ -24,7 +32,8 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { PREVIEW_TOOL_DESCRIPTION, PREVIEW_TOOL_INPUT_SCHEMA } from '../../shared/preview-tool-core.mjs';
 import { REMOTE_RELAY_NOTIFY_SENTENCE } from '../../shared/remote-relay-notify.mjs';
-import { mintAgentTokenWithKey } from '../../shared/relay-credentials.mjs';
+import { mintAgentTokenWithKey, mintStepTokenWithKey } from '../../shared/relay-credentials.mjs';
+import { loadStepToken } from '../../shared/worker-runtime/config-loader.mjs';
 import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 const TOKEN = 'test-token-oar-mcp';
@@ -166,7 +175,10 @@ async function withMcp({ summary = 'fails', hangTool = false, derive = false, en
     extraEnv.COPILOT_WEB_RELAY_DATA_DIR = dataDir;
   }
   const relay = await startFakeRelay({ summary, hangTool, token });
-  const env = { ...process.env, COPILOT_WEB_RELAY_CONFIG: config.configPath, COPILOT_WEB_RELAY_SERVER_URL: relay.url, ...extraEnv };
+  // The notify switch comes only from the test's launchEnv, never from the
+  // environment the tests run in (a relay with Telegram set up has it on).
+  const { OAR_TELEGRAM_NOTIFY: _inheritedNotify, ...parentEnv } = process.env;
+  const env = { ...parentEnv, COPILOT_WEB_RELAY_CONFIG: config.configPath, COPILOT_WEB_RELAY_SERVER_URL: relay.url, ...extraEnv };
   if (derive) delete env.OAR_AGENT_TOKEN;
   const mcp = startMcp({
     args: ['--conversation-id', 'conv-mcp-1'],
@@ -621,4 +633,234 @@ test('relay_tool off: its old name remote_relay is an unknown tool too, and reac
     assert.equal(call.error?.message, `Unknown tool: ${name}`, name);
   }
   assert.deepEqual(calls.filter((args) => JSON.stringify(args).includes('remote-relays/tool')), [], 'no relay_tool request');
+});
+// ─── the caller kind's wait cap (agy ends an MCP call after 180 s) ──────────
+
+test('the gemini-plan cap is 150 seconds; no other kind has one', () => {
+  assert.deepEqual(OAR_MCP_WAIT_CAPS, { 'gemini-plan': 150 });
+  assert.equal(oarMcpWaitCap('gemini-plan'), 150);
+  assert.equal(oarMcpWaitCap(' Gemini-Plan '), 150);
+  for (const kind of ['', undefined, null, 'grok', 'github', 'constructor', '__proto__']) assert.equal(oarMcpWaitCap(kind), null, String(kind));
+});
+
+test('capRelayToolWait only lowers wait_seconds', () => {
+  assert.deepEqual(capRelayToolWait({ action: 'send', wait_seconds: 600 }, 150), { action: 'send', wait_seconds: 150 });
+  assert.deepEqual(capRelayToolWait({ action: 'wait', wait_seconds: 151 }, 150), { action: 'wait', wait_seconds: 150 });
+  const kept = { action: 'send', wait_seconds: 150 };
+  assert.equal(capRelayToolWait(kept, 150), kept);
+  assert.deepEqual(capRelayToolWait({ action: 'send', wait_seconds: 0 }, 150), { action: 'send', wait_seconds: 0 });
+  assert.deepEqual(capRelayToolWait({ action: 'send', wait_seconds: 'lots' }, 150), { action: 'send', wait_seconds: 150 });
+  const none = { action: 'send' };
+  assert.equal(capRelayToolWait(none, 150), none, 'no wait_seconds: the relay default (120) applies');
+  assert.equal(capRelayToolWait(kept, null), kept);
+  // A browser op's timeout_ms, in the same clamp.
+  assert.deepEqual(capRelayToolWait({ action: 'browser', op: 'dom', timeout_ms: 300000 }, 150), { action: 'browser', op: 'dom', timeout_ms: 150000 });
+  const quick = { action: 'browser', op: 'dom', timeout_ms: 60000 };
+  assert.equal(capRelayToolWait(quick, 150), quick);
+  assert.deepEqual(capRelayToolWait({ action: 'x', wait_seconds: 900, timeout_ms: 200000 }, 150), { action: 'x', wait_seconds: 150, timeout_ms: 150000 });
+});
+
+test('a launch names the kind only for a kind with a cap; without one it is unchanged', () => {
+  const base = { nodePath: '/usr/local/bin/node', conversationId: 'conv-9', scriptPath: '/srv/oar/server/mcp/oar-mcp-server.mjs', env: { COPILOT_WEB_RELAY_CONFIG: '/srv/oar/server/config.json' } };
+  const plain = buildOarMcpServerLaunch(base);
+  assert.deepEqual(buildOarMcpServerLaunch({ ...base, callerKind: 'grok' }), plain);
+  assert.deepEqual(buildOarMcpServerLaunch({ ...base, callerKind: '' }), plain);
+  const gemini = buildOarMcpServerLaunch({ ...base, callerKind: 'gemini-plan' });
+  assert.deepEqual(gemini, { ...plain, env: { ...plain.env, [OAR_MCP_CALLER_KIND_ENV]: 'gemini-plan' } });
+  // The data folder rides along only with such a kind.
+  const withData = { ...base, env: { ...base.env, COPILOT_WEB_RELAY_DATA_DIR: '/home/dev/oar-data' } };
+  assert.deepEqual(buildOarMcpServerLaunch(withData).env, { COPILOT_WEB_RELAY_CONFIG: '/srv/oar/server/config.json' });
+  assert.deepEqual(buildOarMcpServerLaunch({ ...withData, callerKind: 'grok' }).env, { COPILOT_WEB_RELAY_CONFIG: '/srv/oar/server/config.json' });
+  assert.deepEqual(buildOarMcpServerLaunch({ ...withData, callerKind: 'gemini-plan' }).env, {
+    COPILOT_WEB_RELAY_CONFIG: '/srv/oar/server/config.json',
+    COPILOT_WEB_RELAY_DATA_DIR: '/home/dev/oar-data',
+    [OAR_MCP_CALLER_KIND_ENV]: 'gemini-plan',
+  });
+  assert.equal(OAR_MCP_CALLER_KIND_ENV, 'OAR_MCP_CALLER_KIND');
+});
+
+test('without a cap the tool list is byte-identical to the shared definitions', async () => {
+  const listed = async (options) => JSON.stringify(await createOarMcpServer({ api: async () => ({}), notify: false, ...options }).listTools());
+  const reference = await listed({});
+  assert.equal(await listed({ waitCapSeconds: null }), reference);
+  assert.equal(await listed({ waitCapSeconds: undefined }), reference);
+  const relayTool = JSON.parse(reference)[0];
+  assert.deepEqual(relayTool.inputSchema, REMOTE_RELAY_TOOL_INPUT_SCHEMA);
+  assert.equal(relayTool.description, REMOTE_RELAY_TOOL_DESCRIPTION);
+});
+
+test('with the cap the schema and description say 150 and nothing else changes', async () => {
+  const [relayTool, preview] = await createOarMcpServer({ api: async () => ({}), notify: false, waitCapSeconds: 150 }).listTools();
+  assert.equal(relayTool.inputSchema.properties.wait_seconds.maximum, 150);
+  assert.equal(relayTool.inputSchema.properties.timeout_ms.maximum, 150000);
+  assert.match(relayTool.inputSchema.properties.wait_seconds.description, /at most 150 seconds.*call wait again/);
+  assert.match(relayTool.description, /at most 150 seconds/);
+  assert.ok(relayTool.description.startsWith(REMOTE_RELAY_TOOL_DESCRIPTION));
+  const rest = JSON.parse(JSON.stringify(relayTool.inputSchema));
+  const reference = JSON.parse(JSON.stringify(REMOTE_RELAY_TOOL_INPUT_SCHEMA));
+  delete rest.properties.wait_seconds;
+  delete reference.properties.wait_seconds;
+  delete rest.properties.timeout_ms.maximum;
+  delete reference.properties.timeout_ms.maximum;
+  assert.deepEqual(rest, reference);
+  assert.equal(preview.name, 'preview');
+});
+
+test('a call through the capped server waits at most 150 s; a shorter wait passes as asked', async () => {
+  const seen = [];
+  const api = async (method, route, body) => { seen.push(body); return { ok: true, status: 'running', message_id: 'msg-1' }; };
+  const server = createOarMcpServer({ api, conversationId: 'conv-1', notify: false, waitCapSeconds: 150 });
+  await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'relay_tool', arguments: { action: 'wait', relay: 'this', session: 's-1', message_id: 'msg-1', wait_seconds: 600 } } });
+  await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'relay_tool', arguments: { action: 'send', relay: 'this', session: 's-1', text: 'hi', wait_seconds: 30 } } });
+  assert.equal(seen[0].args.wait_seconds, 150);
+  assert.equal(seen[1].args.wait_seconds, 30);
+  const uncapped = [];
+  const plain = createOarMcpServer({ api: async (m, r, body) => { uncapped.push(body); return { ok: true }; }, conversationId: 'conv-1', notify: false });
+  await plain.handleMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'relay_tool', arguments: { action: 'wait', relay: 'this', session: 's-1', message_id: 'msg-1', wait_seconds: 600 } } });
+  assert.equal(uncapped[0].args.wait_seconds, 600, 'no kind: nothing lowered');
+});
+
+test('the stdio server takes the kind from its env and caps the forwarded wait', async () => {
+  await withMcp({ env: { [OAR_MCP_CALLER_KIND_ENV]: 'gemini-plan' } }, async ({ mcp, relay }) => {
+    await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    const listed = await mcp.request('tools/list', {});
+    assert.equal(listed.result.tools[0].inputSchema.properties.wait_seconds.maximum, 150);
+    await mcp.request('tools/call', { name: 'relay_tool', arguments: { action: 'send', relay: 'linux-test', session: 'sess-7', text: 'go', wait_seconds: 500 } });
+    const forwarded = relay.requests.find((request) => request.url === '/api/remote-relays/tool');
+    assert.equal(forwarded.body.args.wait_seconds, 150);
+  });
+});
+
+test('with the gemini-plan kind and no data dir the tools fail visibly and reach no relay', async () => {
+  const config = writeRelayConfig();
+  const relay = await startFakeRelay({ token: TOKEN });
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-mcp-nodata-'));
+  const env = {
+    PATH: process.env.PATH,
+    COPILOT_WEB_RELAY_CONFIG: config.configPath,
+    COPILOT_WEB_RELAY_SERVER_URL: relay.url,
+    COPILOT_WEB_RELAY_DATA_DIR: empty,
+    [OAR_MCP_CALLER_KIND_ENV]: 'gemini-plan',
+  };
+  const mcp = startMcp({ args: ['--conversation-id', 'conv-mcp-1'], env, replaceEnv: true });
+  try {
+    await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    for (const [name, args] of [['relay_tool', { action: 'list_relays' }], ['preview', { action: 'list' }]]) {
+      const called = await mcp.request('tools/call', { name, arguments: args });
+      assert.equal(called.result.isError, true, name);
+      const payload = JSON.parse(called.result.content[0].text);
+      assert.equal(payload.ok, false);
+      assert.equal(payload.code, OAR_MCP_TOOLS_UNAVAILABLE);
+      assert.match(payload.error, /relay tools unavailable: no data dir/);
+    }
+    assert.equal(relay.requests.filter((request) => /\/api\//.test(request.url)).length, 0, 'nothing reached the relay');
+  } finally {
+    await mcp.close();
+    await relay.close();
+    config.cleanup();
+    fs.rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test('createOarMcpServer: unavailable answers every call as an error; without it nothing changes', async () => {
+  const calls = [];
+  const api = async (...args) => { calls.push(args); return { ok: true }; };
+  const down = createOarMcpServer({ api, conversationId: 'conv-1', notify: false, unavailable: 'relay tools unavailable: no data dir' });
+  const answer = await down.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'relay_tool', arguments: { action: 'list_relays' } } });
+  assert.equal(answer.result.isError, true);
+  assert.equal(calls.length, 0);
+  const up = createOarMcpServer({ api, conversationId: 'conv-1', notify: false });
+  const ok = await up.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'relay_tool', arguments: { action: 'list_relays' } } });
+  assert.equal(ok.result.isError, undefined);
+});
+
+// A step_result-only session whose host runs this server out of process (agy).
+test('step-only: the arguments it sends on are step_result to this relay, nothing else', () => {
+  assert.deepEqual(stepOnlyRelayArgs({ action: 'step_result', run: 'r1', step: 's1', status: 'ok' }), { action: 'step_result', run: 'r1', step: 's1', status: 'ok', relay: 'this' });
+  assert.deepEqual(stepOnlyRelayArgs({ action: 'step_result', relay: 'self' }), { action: 'step_result', relay: 'this' });
+  assert.equal(stepOnlyRelayArgs({ action: 'step_result', relay: 'relay-b' }), null);
+  for (const action of ['list_relays', 'send', 'create_session', 'read_session', '']) assert.equal(stepOnlyRelayArgs({ action, relay: 'this' }), null, action);
+});
+
+test('step-only: the launch says so and names the data folder; no token rides in its env', () => {
+  const launch = buildOarMcpServerLaunch({
+    conversationId: 'conv-1',
+    env: { COPILOT_WEB_RELAY_DATA_DIR: '/home/dev/.oar-test-data', OAR_AGENT_TOKEN: 'oara1_s.fake', OAR_STEP_TOKEN: 'oart1_fake' },
+    stepOnly: true,
+  });
+  assert.equal(launch.env[OAR_MCP_STEP_ONLY_ENV], '1');
+  assert.equal(launch.env.COPILOT_WEB_RELAY_DATA_DIR, '/home/dev/.oar-test-data');
+  assert.equal(Object.values(launch.env).some((value) => /^oar[a-z]1_/.test(value)), false);
+  assert.equal(OAR_MCP_STEP_ONLY_ENV in buildOarMcpServerLaunch({ conversationId: 'conv-1', env: {} }).env, false);
+});
+
+test('step-only: relay_tool alone is listed; other actions are refused without a call, step_result goes to this relay', async () => {
+  const calls = [];
+  const server = createOarMcpServer({ api: async (...args) => { calls.push(args); return { ok: true }; }, conversationId: 'conv-1', stepOnly: true });
+  assert.deepEqual((await server.listTools()).map((tool) => tool.name), ['relay_tool']);
+  const refused = await server.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'relay_tool', arguments: { action: 'list_relays' } } });
+  assert.match(JSON.stringify(refused.result), new RegExp(OAR_MCP_STEP_ONLY_REFUSED));
+  assert.deepEqual(calls, [], 'nothing reached the relay');
+  await server.handleMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'relay_tool', arguments: { action: 'step_result', run: 'run-1', step: 'st-1', status: 'ok', outputs: {} } } });
+  assert.equal(calls.length, 1);
+  assert.match(JSON.stringify(calls[0]), /step_result/);
+});
+
+test('loadStepToken: the conversation\'s step token from the secrets file, never from the environment', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-step-token-'));
+  try {
+    const agentKey = crypto.randomBytes(32).toString('base64url');
+    fs.writeFileSync(path.join(dataDir, 'relay-secrets.json'), JSON.stringify({ version: 1, agentKey }));
+    const env = { COPILOT_WEB_RELAY_DATA_DIR: dataDir, OAR_STEP_TOKEN: 'oart1_from-env', OAR_AGENT_TOKEN: 'oara1_s.from-env' };
+    assert.equal(loadStepToken({ env, conversationId: 'conv-1' }), mintStepTokenWithKey(agentKey, 'conv-1'));
+    assert.equal(loadStepToken({ env, conversationId: '' }), '');
+    assert.equal(loadStepToken({ env: { COPILOT_WEB_RELAY_DATA_DIR: path.join(dataDir, 'none') }, conversationId: 'conv-1' }), '');
+  } finally {
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('step-only server over stdio: the relay call carries the step token from the secrets file, never the env agent token', async () => {
+  const config = writeRelayConfig();
+  const dataDir = path.join(config.dir, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const agentKey = crypto.randomBytes(32).toString('base64url');
+  fs.writeFileSync(path.join(dataDir, 'relay-secrets.json'), JSON.stringify({ version: 1, owner: { hash: 'a'.repeat(64) }, agentKey }));
+  const stepToken = mintStepTokenWithKey(agentKey, 'conv-mcp-1');
+  const envAgentToken = mintAgentTokenWithKey(agentKey, { kind: 's', subject: 'conv-mcp-1' });
+  assert.match(stepToken, /^oart1_/);
+  assert.notEqual(stepToken, envAgentToken);
+  // This relay accepts the step token alone: the agent token gets a 401.
+  const relay = await startFakeRelay({ token: stepToken });
+  const mcp = startMcp({
+    args: ['--conversation-id', 'conv-mcp-1'],
+    env: {
+      ...process.env,
+      COPILOT_WEB_RELAY_CONFIG: config.configPath,
+      COPILOT_WEB_RELAY_SERVER_URL: relay.url,
+      COPILOT_WEB_RELAY_DATA_DIR: dataDir,
+      OAR_AGENT_TOKEN: envAgentToken,
+      [OAR_MCP_STEP_ONLY_ENV]: '1',
+    },
+    replaceEnv: true,
+  });
+  try {
+    await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    const called = await mcp.request('tools/call', {
+      name: 'relay_tool',
+      arguments: { action: 'step_result', run: 'run-1', step: 'st-1', status: 'ok', outputs: {} },
+    });
+    assert.equal(called.result.isError, undefined);
+    assert.equal(JSON.parse(called.result.content[0].text).ok, true);
+    const forwarded = relay.requests.filter((request) => request.url === '/api/remote-relays/tool');
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].headers.authorization, `Bearer ${stepToken}`);
+    assert.equal(forwarded[0].body.action, 'step_result');
+    assert.equal(relay.requests.some((request) => request.headers.authorization === `Bearer ${envAgentToken}`), false);
+  } finally {
+    const code = await mcp.close();
+    await relay.close();
+    config.cleanup();
+    assert.equal(code, 0);
+  }
 });

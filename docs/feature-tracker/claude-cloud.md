@@ -28,8 +28,7 @@ Where the code lives:
 
 It is a provider of its own, never an alias of `claude`: every `=== 'claude'` check stays
 Claude-only, and the type is listed where it needs the same treatment
-(`shared/provider-routing.mjs` → `SESSION_WORKER_PROVIDER_TYPES`,
-`session-worker-launch-service.mjs` → `NODE_WORKER_DESCRIPTORS`, `ensureRuntimeSessionBinding` and
+(`session-worker-launch-service.mjs` → `NODE_WORKER_DESCRIPTORS`, `ensureRuntimeSessionBinding` and
 `buildSessionWorkerLaunchEnvForSession` in `server/server-runtime.mjs`).
 
 ## Turn execution
@@ -149,7 +148,7 @@ Claude-only, and the type is listed where it needs the same treatment
   `sessions-routes-usage.test.mjs`, `server-runtime-claude-cloud-provider.test.mjs`,
   `session-worker-launch-service.claude-cloud.test.mjs`, `git-remote-service.test.mjs`,
   `claude-account-usage-service.test.mjs`, `plan-usage-claude-cloud.test.mjs`,
-  `0007-claude-cloud.test.mjs`, `shared/provider-routing.test.mjs`, and the browser helpers'
+  `0007-claude-cloud.test.mjs`, and the browser helpers'
   `claude-cloud-*.test.mjs` and `journal-view.claude-cloud.test.mjs`.
 - End to end: `tests/claude-cloud.spec.mjs` boots a relay of its own with worker launches allowed
   and drives the real settings tab, New Chat modal, composer, routes, queue and a really launched

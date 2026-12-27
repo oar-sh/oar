@@ -562,6 +562,7 @@ test('close stops the hashing before the database goes, and leaves the file hash
   fs.writeFileSync(model, Buffer.alloc(4 * 1024 * 1024, 7));
   const open = () => {
     const db = new Database(dbFile);
+    db.pragma('synchronous = OFF');
     applySchema(db);
     const parts = createPipelineParts({ db, selfRelayId: () => 'relay-a', emit: () => {}, mirrorRoot: () => null, dataDir: path.join(root, 'data'), logger: QUIET });
     const h = { db, parts, row: (id) => db.prepare('SELECT state, sha256 FROM pipeline_files WHERE id = ?').get(id) };
@@ -1669,6 +1670,31 @@ test('the server runtime hands the parts the dispatcher\'s pipelineCalls, read w
   assert.ok(call.includes('pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls || null'), 'the getter reads the dispatcher\'s pipelineCalls');
   const dispatcher = fs.readFileSync(new URL('./remote-relay-dispatcher.mjs', import.meta.url), 'utf8');
   assert.match(dispatcher, /\n\s+pipelineCalls: \{ actions: ACTIONS, resolveTarget, refuseLocalCreate, adjustLocalCreates, call, relays: /);
+});
+
+test('the server runtime sends every pipeline card\'s answer to the parts, a pipeline_maintainer answer to the maintainer, and only the loop guard\'s card to the loop guard', () => {
+  const runtime = fs.readFileSync(new URL('../server-runtime.mjs', import.meta.url), 'utf8');
+  const line = runtime.match(/\n\s+onSystemAnswer: (\(ask\) => .+),\n/);
+  assert.ok(line, 'the runtime wires onSystemAnswer');
+  const seen = [];
+  const pipelineParts = { cardAnswered: (ask) => seen.push(['parts', ask.system]) };
+  const remoteRelayDispatcher = { loopGuardCardAnswered: (ask) => seen.push(['loop_guard', ask.system]) };
+  const onSystemAnswer = new Function('pipelineParts', 'remoteRelayDispatcher', `return ${line[1]};`)(pipelineParts, remoteRelayDispatcher);
+  for (const system of ['pipeline_hold', 'pipeline_gate', 'pipeline_maintainer', 'loop_guard']) onSystemAnswer({ system });
+  assert.deepEqual(seen, [['parts', 'pipeline_hold'], ['parts', 'pipeline_gate'], ['parts', 'pipeline_maintainer'], ['loop_guard', 'loop_guard']]);
+
+  // The parts hand a maintainer card to the maintainer, never to the run engine.
+  const db = new Database(':memory:');
+  applySchema(db);
+  const parts = createPipelineParts({ db, selfRelayId: () => 'relay-a', emit: () => {}, mirrorRoot: () => null, logger: QUIET });
+  const maintainer = parts.maintainer();
+  const got = [];
+  maintainer.answerCard = (ask) => { got.push(['answer', ask.id]); return true; };
+  maintainer.cardClosed = (ask) => { got.push(['closed', ask.id]); return true; };
+  assert.equal(parts.cardAnswered({ id: 'ask_one', system: 'pipeline_maintainer' }), true);
+  assert.equal(parts.cardClosed({ id: 'ask_two', system: 'pipeline_maintainer' }), true);
+  assert.deepEqual(got, [['answer', 'ask_one'], ['closed', 'ask_two']]);
+  parts.close();
 });
 
 test('the server runtime hands the parts the session-state root the read route gets, and the parts hand it to the image step', () => {

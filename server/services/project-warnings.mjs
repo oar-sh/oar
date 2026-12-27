@@ -41,6 +41,12 @@
 // - reopened: the owner reopened the verified slice and it is not verified or
 //   dropped since. Shown, not told.
 //
+// The owner may dismiss (or mark confirmed) a commit_check, commit_pending or
+// commit_drift warning with a note (project-warning-dismiss.mjs): it is left
+// out of everything here (the read, the count, the Inbox, the told set and
+// its events) while the slice's commit is the one dismissed. A new commit or
+// another kind raises it again.
+//
 // None for a draft, an archived or a moving project; a paused project only
 // has working_while_paused, a done project only commit_check, commit_pending,
 // commit_drift, verified_before_dependency and reopened; a slice of a parked
@@ -59,6 +65,7 @@
 import { RELAY_EVENT_LEAD } from '../../shared/relay-events.mjs';
 import { RELAY_SCHEDULE_LEAD_PATTERN } from '../../shared/relay-schedules.mjs';
 import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
+import { DISMISSABLE_WARNING_KINDS, WARNING_DISMISS_ACTIONS, dismissalsFrom, isWarningDismissed, sliceWarningCommit } from './project-warning-dismiss.mjs';
 
 export const WARNING_KINDS = Object.freeze([
   'stale_in_progress', 'stale_implemented', 'commit_check', 'commit_pending', 'commit_drift', 'unverified_dependency', 'working_while_paused',
@@ -171,13 +178,15 @@ export function warningKey(warning) {
  *   confirmedAt, pausedAt (ms or null), workingWhilePaused (count),
  *   reopenedBySlice: Map(sliceId → ms of the owner's last Reopen not
  *   settled since), leftVerifiedBySlice: Map(sliceId → ms of its last move
- *   off verified) }.
- * Answers { project: [w], bySlice: Map(sliceId → [w]), all: [w], count };
+ *   off verified), dismissals: Map(sliceId → Map(kind → dismissal)) from
+ *   dismissalsFrom }.
+ * Answers { project: [w], bySlice: Map(sliceId → [w]), all: [w], count,
+ * dismissed: Map(sliceId → [dismissal on the slice's commit now]) };
  * w = { kind, sliceId?, sliceKey?, since, text, quiet? } (`quiet`: shown, not told).
  */
 export function warningsOf({ view, pending = [], activity = {}, now = Date.now() } = {}) {
   const project = view?.project || {};
-  const out = { project: [], bySlice: new Map(), all: [], count: 0 };
+  const out = { project: [], bySlice: new Map(), all: [], count: 0, dismissed: new Map() };
   if (project.state === 'draft' || project.archived || project.moving) return out;
   const slices = (view.milestones || []).flatMap((milestone) => milestone.slices || []);
   // A parked milestone's slices are not stale: nobody is meant to work on them.
@@ -193,6 +202,8 @@ export function warningsOf({ view, pending = [], activity = {}, now = Date.now()
   const clockFrom = latest(activity.resumedAt ?? null, activity.confirmedAt ?? null);
   const waiting = new Map((pending || []).map((item) => [item.sliceId, item]));
   const add = (slice, warning) => {
+    // The owner dismissed this kind on the slice's commit now.
+    if (DISMISSABLE_WARNING_KINDS.includes(warning.kind) && isWarningDismissed(activity.dismissals, slice, warning.kind)) return;
     const made = { ...warning, sliceId: slice.id, sliceKey: slice.key };
     const list = out.bySlice.get(slice.id) || [];
     list.push(made);
@@ -200,6 +211,8 @@ export function warningsOf({ view, pending = [], activity = {}, now = Date.now()
     out.all.push(made);
   };
   for (const slice of slices) {
+    const kept = [...(activity.dismissals?.get(slice.id)?.values() || [])].filter((item) => item.commit && item.commit === sliceWarningCommit(slice));
+    if (kept.length) out.dismissed.set(slice.id, kept);
     // A paused project has only working_while_paused.
     if (slice.state === 'dropped' || paused) continue;
     const stale = !done && !parked.has(slice.id);
@@ -344,6 +357,9 @@ export function createProjectWarnings({
         WHERE project_id = ? AND action IN ('slice.state', 'slice.import') AND slice_id IS NOT NULL
           AND json_valid(after_json) AND json_extract(after_json, '$.state') IN ('verified', 'dropped')
         GROUP BY slice_id`),
+      // The owner's dismissals and their undos, in order (project-warning-dismiss.mjs).
+      dismissals: db.prepare(`SELECT seq, at, actor_json, action, slice_id, before_json, after_json FROM project_history
+        WHERE project_id = ? AND action IN ('${WARNING_DISMISS_ACTIONS.dismiss}', '${WARNING_DISMISS_ACTIONS.undo}') AND slice_id IS NOT NULL ORDER BY seq`),
       own: db.prepare(`SELECT slice_id, json_extract(actor_json, '$.relayId') AS relay_id,
           json_extract(actor_json, '$.conversationId') AS conversation_id, MAX(at) AS at
         FROM project_history WHERE project_id = ? AND action IN ('slice.update', 'link.add')
@@ -451,7 +467,8 @@ export function createProjectWarnings({
       if (row.seq > (settled.get(row.slice_id) ?? 0)) reopenedBySlice.set(row.slice_id, ms(row.at) ?? at);
     }
     const leftVerifiedBySlice = new Map(q.leftVerified.all(projectId).map((row) => [row.slice_id, ms(row.at) ?? at]));
-    return { lastBySlice, runningSlices, pausedAt, resumedAt, confirmedAt, workingWhilePaused, reopenedBySlice, leftVerifiedBySlice };
+    const dismissals = dismissalsFrom(q.dismissals.all(projectId));
+    return { lastBySlice, runningSlices, pausedAt, resumedAt, confirmedAt, workingWhilePaused, reopenedBySlice, leftVerifiedBySlice, dismissals };
   }
 
   /** The paired relays' answers about a project (gather's), kept for the evaluation. */
@@ -657,7 +674,11 @@ export function createProjectWarnings({
     }
   }
 
-  /** The read shapes: `warnings` on the answer, and on each slice that has any. */
+  /**
+   * The read shapes: `warnings` on the answer, and on each slice that has
+   * any; `dismissedWarnings` on a slice whose commit now has the owner's
+   * dismissals ({ kind, commit, mode, note, at, by }).
+   */
   function attach(view) {
     let result = null;
     try {
@@ -672,7 +693,12 @@ export function createProjectWarnings({
         ...milestone,
         slices: (milestone.slices || []).map((slice) => {
           const list = result?.bySlice.get(slice.id);
-          return list?.length ? { ...slice, warnings: list.map(shown) } : slice;
+          const dismissed = result?.dismissed?.get(slice.id);
+          return {
+            ...slice,
+            ...(list?.length ? { warnings: list.map(shown) } : {}),
+            ...(dismissed?.length ? { dismissedWarnings: dismissed.map((item) => ({ ...item })) } : {}),
+          };
         }),
       })),
       warnings: (result?.all || []).map(shown),

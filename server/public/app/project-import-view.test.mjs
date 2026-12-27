@@ -57,7 +57,7 @@ test('import mode offers only the import providers, in New Chat\'s order', () =>
   assert.deepEqual(PROJECT_IMPORT_PROVIDERS, ['github', 'openai', 'claude']);
   const on = { enabled: true };
   const all = newChatProviderOptions({ copilot: on, openai: on, claude: on, claudeApi: on, claudeCloud: on, cursor: on, grok: on, deepseek: on });
-  assert.deepEqual(projectImportProviderOptions(all).map((option) => option.value), ['github', 'openai', 'claude'], 'no Claude API or DeepSeek');
+  assert.deepEqual(projectImportProviderOptions(all).map((option) => option.value), ['claude', 'github', 'openai'], 'no Claude API or DeepSeek; A to Z as New Chat');
   assert.deepEqual(projectImportProviderOptions(newChatProviderOptions({ copilot: { enabled: false }, cursor: on, grok: on })), []);
   assert.deepEqual(projectImportProviderOptions(null), []);
 });

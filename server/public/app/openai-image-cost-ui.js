@@ -1,7 +1,7 @@
 // What OpenAI image turns cost, on screen: the relay's spend state (GET
 // OPENAI_IMAGE_USAGE_PATH, then live through OPENAI_IMAGE_USAGE_EVENT), the
 // banner of an image chat, the chat menu's cost line, the image cap section
-// of Settings → Providers → OpenAI, and the image presets the composer and
+// of Settings → Providers → OpenAI API, and the image presets the composer and
 // that section share. The wording is openai-image-spend.mjs's.
 
 import {
@@ -157,7 +157,7 @@ export async function syncChatMenuImageCost({ conversationId = '', imageChat = f
   applyOpenAIImageSpendState(answer);
 }
 
-// ---- Settings → Providers → OpenAI: the cap ----------------------------------
+// ---- Settings → Providers → OpenAI API: the cap ----------------------------------
 
 function showSpendError(text) {
   const error = el('openai-image-spend-error');

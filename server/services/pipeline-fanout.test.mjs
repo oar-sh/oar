@@ -550,6 +550,32 @@ test('a waiting gate takes no step slot: an independent branch runs, and at most
   assert.equal(h.step(run, 'other').state, 'running');
 });
 
+// Per item a step, then a gate; parallel 1 (the default).
+const GATEFAN = header('gatefan',
+  'run: { max_steps: 16 }',
+  'inputs:',
+  '  - { name: refs, type: list, items: { type: text } }',
+  'segments:',
+  '  split: { type: fanout, inputs: { items: inputs.refs }, max_parallel: 4 }',
+  '  prep: { type: agent, inputs: { ref: split.item }, outputs: [{ name: p, type: text }] }',
+  '  gate: { type: owner_gate, inputs: { p: prep.p }, options: [ok] }',
+  '  collect: { type: join, fanout: split, inputs: { choices: gate.choice } }',
+);
+
+test('parallel: a fanout run frees its slot only once every open item step is a gate hold', async () => {
+  const h = setup([GATEFAN]);
+  const first = await start(h, 'gatefan', { refs: ['a', 'b'] });
+  const second = await start(h, 'gatefan', { refs: ['c'] });
+  assert.equal(h.run(second).run.state, 'queued');
+  await h.finish('prep', 'split#0', { p: 'p0' });
+  assert.deepEqual(h.states(first, (step) => step.segment !== 'split'), ['prep[split#0]#1:succeeded', 'prep[split#1]#1:running', 'gate[split#0]#1:held']);
+  // One item at its gate, the other still working: the run keeps its slot.
+  assert.equal(h.run(second).run.state, 'queued');
+  await h.finish('prep', 'split#1', { p: 'p1' });
+  assert.deepEqual(h.states(first, (step) => step.segment === 'gate'), ['gate[split#0]#1:held', 'gate[split#1]#1:held']);
+  assert.equal(h.run(second).run.state, 'running');
+});
+
 test('restart with several items running: each is re-attached and the fanout\'s progress comes back', async () => {
   const h = setup([FAN]);
   const run = await start(h, 'fan', { refs: ['r0', 'r1', 'r2'] });

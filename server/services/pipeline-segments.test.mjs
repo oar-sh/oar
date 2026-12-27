@@ -15,7 +15,10 @@ import {
   buildStepPrompt,
   checkExclude,
   checkResult,
+  clipNoted,
   createAgentHandlers,
+  createOwnerGateHandler,
+  GATE_NOTE_ROOM,
   createHttpHandler,
   gateCard,
   ownerGateHandler,
@@ -74,6 +77,8 @@ test('the gate card: the run in the question, the options, a line per input and 
     question: 'Pipeline triage, run 7: gate — Look at the drawboard.',
     options: ['approve', 'redo'],
     detail: [
+      'Look at the drawboard.\nMore text.',
+      '',
       'drawboard (image): board.png /api/pipelines/runs/run_a1/files/pf_abc',
       'sheets (image): s1.png /api/pipelines/runs/run_a1/files/pf_s1',
       'sheets: /home/dev/run/s2.png',
@@ -102,6 +107,104 @@ test('the gate card: the run in the question, the options, a line per input and 
     'spec: spec.pdf /api/pipelines/runs/run_a1/files/pf_3',
     'named (image): two words.JPG /api/pipelines/runs/run_a1/files/pf_4',
   ]);
+});
+
+test('the gate card\'s detail holds the whole section with its placeholders filled, clipped with a note at the limit', () => {
+  const segment = { type: 'owner_gate', options: ['ok'], prompt: 'Approve {{ inputs.title }}?\n\nCheck {{ design.board }} for run {{ run.marker }}.\nMissing: {{ nowhere.x }}' };
+  const { ctx } = fakeCtx({ segment, inputs: { title: 'the board' } });
+  const card = gateCard(ctx, { upstream: { design: { board: 'sheet-3' } } });
+  assert.equal(card.question, 'Pipeline triage, run 7: gate — Approve {{ inputs.title }}?');
+  assert.equal(card.detail, 'Approve the board?\n\nCheck sheet-3 for run triage#7.\nMissing: {{ nowhere.x }}\n\ntitle: the board');
+
+  // The handler fills the earlier steps' outputs it is given.
+  const held = fakeCtx({ segment });
+  createOwnerGateHandler({ upstream: () => ({ design: { board: 'sheet-4' } }) }).start(held.ctx);
+  assert.match(held.calls[0][1].detail, /Check sheet-4 for run triage#7\./);
+
+  // Too long: clipped visibly, filling the detail limit, the input lines kept.
+  const long = fakeCtx({ segment: { options: ['ok'], prompt: `Decide.\n${'z'.repeat(5000)}` }, inputs: { title: 'short' } }).ctx;
+  const clipped = gateCard(long).detail;
+  assert.equal(clipped.length <= 2000, true);
+  assert.equal(clipped.length > 1980, true);
+  assert.match(clipped, /^Decide\.\nz+…\n\[clipped: \d+ of 5008 characters shown\]\n\ntitle: short$/);
+  const shown = Number(clipped.match(/\[clipped: (\d+) of/)[1]);
+  assert.equal(clipped.indexOf('…'), shown);
+  // A maintainer_gate keeps GATE_NOTE_ROOM free for its maintainer's note on the owner's card.
+  const kept = gateCard(fakeCtx({ segment: { type: 'maintainer_gate', options: ['ok'], prompt: `Decide.\n${'z'.repeat(5000)}` } }).ctx).detail;
+  assert.equal(kept.length <= 2000 - GATE_NOTE_ROOM, true);
+  assert.equal(kept.length > 2000 - GATE_NOTE_ROOM - 20, true);
+  // An owner_gate keeps nothing back: one big input fits whole.
+  const big = fakeCtx({ segment: { type: 'owner_gate', options: ['ok'], prompt: 'Ship it?' }, inputs: { report: 'r'.repeat(1900) } }).ctx;
+  assert.equal(gateCard(big).detail, `Ship it?\n\nreport: ${'r'.repeat(1900)}`);
+});
+
+test('clipNoted: whole when it fits, else the kept part and a marker, never longer than max but for the bare [clipped]', () => {
+  assert.equal(clipNoted('short', 10), 'short');
+  const cut = clipNoted('a'.repeat(500), 100);
+  assert.equal(cut.length <= 100, true);
+  assert.match(cut, /^a+…\n\[clipped: \d+ of 500 characters shown\]$/);
+  assert.equal(clipNoted('a'.repeat(500), 30), '[clipped: 500 characters]');
+  assert.equal(clipNoted('a'.repeat(500), 0), '[clipped]');
+});
+
+test('the gate card keeps file lines and short texts whole; the long texts share the rest, each clipped visibly', () => {
+  const longSection = `Decide.\n${'z'.repeat(5000)}`;
+  const { ctx } = fakeCtx({
+    segment: { options: ['ok'], prompt: longSection },
+    inputs: {
+      report: 'r'.repeat(1500),
+      shot: { relay: 'relay-a', path: '/home/dev/run/shot.png', fileId: 'pf_9' },
+    },
+  });
+  const { detail } = gateCard(ctx, { note: 'owner note' });
+  assert.equal(detail.length <= 2000, true);
+  assert.match(detail, /^Decide\.\nz+…\n\[clipped: \d+ of 5008 characters shown\]\n\n/);
+  assert.match(detail, /\nreport: r+…\n\[clipped: \d+ of 1500 characters shown\]\n/);
+  assert.match(detail, /\nshot \(image\): shot\.png \/api\/pipelines\/runs\/run_a1\/files\/pf_9\nNote so far: owner note$/);
+  // The section gets a double share of what the long texts share.
+  const sectionShown = Number(detail.match(/\[clipped: (\d+) of 5008/)[1]);
+  const reportShown = Number(detail.match(/\[clipped: (\d+) of 1500/)[1]);
+  assert.equal(sectionShown > reportShown * 1.8, true);
+
+  // A short input after a big one stays whole.
+  const shortAfter = fakeCtx({ segment: { options: ['ok'], prompt: `Decide.\n${'z'.repeat(992)}` }, inputs: { report: 'r'.repeat(1500), decision: 'yes' } }).ctx;
+  const both = gateCard(shortAfter).detail;
+  assert.equal(both.length <= 2000, true);
+  assert.ok(both.startsWith(`Decide.\n${'z'.repeat(992)}\n\nreport: r`), 'the 1000-character section is whole');
+  assert.ok(both.endsWith('\ndecision: yes'));
+
+  // Many text inputs: the markers count, so the file line and the note are still there.
+  const many = Object.fromEntries(Array.from({ length: 30 }, (_, idx) => [`in${idx}`, 'm'.repeat(80)]));
+  const crowded = fakeCtx({ segment: { options: ['ok'], prompt: longSection }, inputs: { ...many, shot: { relay: 'relay-a', path: '/home/dev/run/shot.png', fileId: 'pf_9' } } }).ctx;
+  const full = gateCard(crowded, { note: 'owner note' }).detail;
+  assert.equal(full.length <= 2000, true);
+  assert.match(full, /\nshot \(image\): shot\.png \/api\/pipelines\/runs\/run_a1\/files\/pf_9\nNote so far: owner note$/);
+  assert.match(full, /^Decide\.\nz+…\n\[clipped: \d+ of 5008/);
+
+  // A long note so far is clipped visibly; the short section and input stay whole.
+  const noted = fakeCtx({ segment: { options: ['ok'], prompt: 'Ship it?\nLook at the log.' }, inputs: { go: 'ship' } }).ctx;
+  const again = gateCard(noted, { note: 'n'.repeat(2000) }).detail;
+  assert.equal(again.length <= 2000, true);
+  assert.match(again, /^Ship it\?\nLook at the log\.\n\ngo: ship\nNote so far: n+…\n\[clipped: \d+ of 2000 characters shown\]$/);
+  // With a long section too, the section keeps the bigger share.
+  const both2 = gateCard(fakeCtx({ segment: { options: ['ok'], prompt: longSection } }).ctx, { note: 'n'.repeat(2000) }).detail;
+  assert.equal(both2.length <= 2000, true);
+  assert.equal(Number(both2.match(/\[clipped: (\d+) of 5008/)[1]) > Number(both2.match(/\[clipped: (\d+) of 2000/)[1]), true);
+});
+
+test('registerSegmentHandlers hands the gate the outputs of the run\'s earlier steps for its placeholders', () => {
+  const registered = new Map();
+  const steps = [
+    { id: 'stp_d1', segment: 'design', state: 'succeeded', outputs: { board: 'sheet-9' } },
+    { id: 'stp_s1', segment: 'gate', state: 'running', outputs: null },
+  ];
+  const engine = { registerHandler: (type, handler) => registered.set(type, handler), readRun: (runId) => (runId === 'run_a1' ? { steps } : { steps: [] }) };
+  registerSegmentHandlers(engine, {});
+  for (const type of ['owner_gate', 'maintainer_gate']) {
+    const { ctx, calls } = fakeCtx({ segment: { type, options: ['ok'], prompt: 'Ship it?\nThe board: {{ design.board }}' } });
+    registered.get(type).start(ctx);
+    assert.equal(calls[0][1].detail, 'Ship it?\nThe board: sheet-9');
+  }
 });
 
 test('the gate holds at start; an option ends it with { choice, note } and its route', () => {
@@ -330,6 +433,18 @@ test('the step prompt: placeholders filled once, refs as local paths, feedback, 
     'Inputs:\n- id: c-{{run.id}}\n- refs:\n  /home/dev/a.png\n  /home/dev/b.png',
     'This step runs again. Address this feedback:\nFrom design-check (attempt 1):\n- the hands are wrong\n- too dark',
     'Output ports:\n- drawboard (image, {"minWidth":512})\n- notes (text, optional)',
+  ].join('\n\n'));
+  // A failure with no findings (an agent's failed note, a refused booking) hands its message on.
+  const noted = buildStepPrompt(fakeCtx({
+    segment: { type: 'agent', prompt: 'Fix it.' },
+    feedback: [
+      { fromStep: 'stp_c', segment: 'check', attempt: 2, error: { code: 'agent_failed', message: 'the check passed, but booking verified was refused' }, findings: [] },
+      { fromStep: 'stp_d', segment: 'gate', attempt: 1, error: { code: 'agent_failed' }, findings: [] },
+    ],
+  }).ctx);
+  assert.equal(noted.text, [
+    'Fix it.',
+    'This step runs again. Address this feedback:\nFrom check (attempt 2):\n- the step failed: the check passed, but booking verified was refused',
   ].join('\n\n'));
   const secret = buildStepPrompt(fakeCtx({ segment: { prompt: 'Use {{secret.API_KEY}}' } }).ctx);
   assert.deepEqual(secret.problems.map((problem) => problem.code), ['secret_not_allowed']);
@@ -577,11 +692,11 @@ test('agent and check handlers hand the executors the prompt, the images and the
 test('registerSegmentHandlers registers owner_gate, branch and http, agent and check with executors', () => {
   const registered = new Map();
   const engine = { registerHandler: (type, handler) => registered.set(type, handler), readRun: () => ({ steps: [] }) };
-  assert.deepEqual(registerSegmentHandlers(engine, {}), ['owner_gate', 'branch', 'http']);
-  assert.deepEqual([...registered.keys()], ['owner_gate', 'branch', 'http']);
+  assert.deepEqual(registerSegmentHandlers(engine, {}), ['owner_gate', 'maintainer_gate', 'branch', 'http']);
+  assert.deepEqual([...registered.keys()], ['owner_gate', 'maintainer_gate', 'branch', 'http']);
   for (const handler of registered.values()) assert.equal(typeof handler.start, 'function');
   registered.clear();
-  assert.deepEqual(registerSegmentHandlers(engine, { executors: () => ({}) }), ['owner_gate', 'branch', 'http', 'agent', 'check']);
+  assert.deepEqual(registerSegmentHandlers(engine, { executors: () => ({}) }), ['owner_gate', 'maintainer_gate', 'branch', 'http', 'agent', 'check']);
 });
 
 // Checks version 6 made a gate's choice/note and an http step's status/body
@@ -593,8 +708,10 @@ test('registerSegmentHandlers registers owner_gate, branch and http, agent and c
 // Version 12 added the relay rules: offline, relay conditions and calls on a paired relay.
 // Version 13 added a script segment's script, args and program, and the checks against the pipeline's own scripts.
 // Version 14 added failure.skip and its check against failure.then.
+// Version 15 added maintainer.
+// Version 16 added finally and its checks.
 test('checks version 6: a gate or http text stored clean under version 5 reads usable false with port_twice; a row of the current version is taken as stored', () => {
-  assert.equal(PIPELINE_CHECKS_VERSION, 14);
+  assert.equal(PIPELINE_CHECKS_VERSION, 16);
   const lines = (...parts) => parts.join('\n');
   const texts = {
     gated: lines('---', 'pipeline: gated', 'segments:', '  a: { type: agent }',

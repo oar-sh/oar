@@ -88,7 +88,7 @@ test('the banner: warning from 80 %, reached until allowed, nothing without a ca
   assert.deepEqual(warning, { kind: 'warning', text: "Today's OpenAI image spend: USD 4.10 of 5.00" });
   const reached = spend.imageSpendBanner(spend.normalizeImageSpendState({ ...STATE, spentUsd: 5, warning: true, reached: true }));
   assert.equal(reached.kind, 'reached');
-  assert.equal(reached.text, 'Daily image cap reached: image turns are refused until tomorrow (relay time) or until you allow more today in Settings → Providers → OpenAI');
+  assert.equal(reached.text, 'Daily image cap reached: image turns are refused until tomorrow (relay time) or until you allow more today in Settings → Providers → OpenAI API');
   const allowed = spend.imageSpendBanner(spend.normalizeImageSpendState({ ...STATE, spentUsd: 5.2, reservedUsd: 0, warning: true, reached: true, allowedToday: true }));
   assert.deepEqual(allowed, { kind: 'warning', text: "Today's OpenAI image spend: USD 5.20 of 5.00 (allowed past the cap today)" });
   assert.equal(spend.imageSpendBanner(spend.normalizeImageSpendState({ ...STATE, capUsd: null, warning: true })), null);

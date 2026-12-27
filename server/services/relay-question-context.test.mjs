@@ -72,3 +72,18 @@ test('a Safety check card keeps its listed kind and its person-only flag, only a
   assert.equal('personOnly' in sanitizeRelayQuestionContext({ source: 's', personOnly: 'true' }), false, 'only a real boolean true');
   assert.equal('personOnly' in sanitizeRelayQuestionContext({ source: 's', personOnly: false }), false);
 });
+
+test('the question text and the stored request of a relay-question body', async () => {
+  const { sanitizeRelayQuestionPrompt, sanitizeRelayQuestionRequest } = await import('./relay-question-context.mjs');
+  assert.equal(sanitizeRelayQuestionPrompt({ prompt: '  Which one?  ' }), 'Which one?');
+  assert.equal(sanitizeRelayQuestionPrompt({ question: 'Q' }), 'Q');
+  assert.equal(sanitizeRelayQuestionPrompt({ a: 1, b: 2 }), 'Clarification needed (a, b)');
+  assert.equal(sanitizeRelayQuestionPrompt(null), 'Clarification needed');
+  assert.equal(sanitizeRelayQuestionRequest({ a: 1 }), '{"a":1}');
+  assert.equal(sanitizeRelayQuestionRequest('raw'), 'raw');
+  assert.equal(sanitizeRelayQuestionRequest(7), null);
+  assert.equal(sanitizeRelayQuestionRequest(null), null);
+  const loop = {};
+  loop.self = loop;
+  assert.equal(sanitizeRelayQuestionRequest(loop), null);
+});

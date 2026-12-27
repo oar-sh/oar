@@ -26,7 +26,7 @@
  * DeepSeek (`readActuals`), so the other keys of the account stay out of it.
  * The relay's own usage tables are never touched.
  *
- * CLI: npm run deepseek:import -- amount.csv cost.csv [path/to/oar.db]
+ * CLI: pnpm run deepseek:import amount.csv cost.csv [path/to/oar.db]
  */
 
 import { fileURLToPath } from 'url';
@@ -440,7 +440,7 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const [amountArg, costArg, dbArg] = process.argv.slice(2);
   if (!amountArg || !costArg) {
-    console.error('Usage: npm run deepseek:import -- amount.csv cost.csv [path/to/oar.db]');
+    console.error('Usage: pnpm run deepseek:import amount.csv cost.csv [path/to/oar.db]');
     process.exit(2);
   }
   try {

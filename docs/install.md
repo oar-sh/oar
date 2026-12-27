@@ -11,13 +11,14 @@ You need Node.js plus whatever the runtimes you actually use need. Nothing else 
 | Node.js 22.13 or newer | always | The macOS and Linux installer fetches its own copy when yours is missing or too old; the Windows installer only checks. Running the development test suite needs Node 24 (see [DEVELOPING.md](../DEVELOPING.md#node-version)) |
 | GitHub Copilot CLI (`copilot`), signed in | Copilot chats; OpenAI (BYOK) and OpenAI Image chats need it installed and run once, not signed in | Install it from **⚙️ Settings → Providers → Copilot** (see [Installing a provider CLI from the relay](providers.md#installing-a-provider-cli-from-the-relay)) or with `npm install -g @github/copilot`, then run `copilot` once in a terminal on the relay host and sign in. On Linux and macOS the Settings install runs GitHub's install script from its main branch, unpinned (`https://raw.githubusercontent.com/github/copilot-cli/main/install.sh`), and puts `copilot` into `~/.local/bin` only after the script printed its own checksum line. A `copilot` installed another way must be on the relay's PATH or in one of the places the relay also looks: `~/.local/bin` and `/usr/local/bin`, on Windows `%APPDATA%\npm`, and, right after an npm install from Settings on Windows, npm's global prefix (`npm prefix -g`). Otherwise Settings shows it as not installed, and Install adds a second copy that shares its login and cache. The relay looks for the CLI's runtime each time such a chat's worker starts, so installing or upgrading the CLI needs no relay restart; without it those chats fail with *Copilot SDK not found* (see [GitHub Copilot](providers.md#github-copilot)). Needs a GitHub Copilot plan that includes Copilot CLI |
 | GitHub CLI (`gh`), signed in (optional) | The Copilot card in **Check Usage** | The usage card also accepts a token in `GH_TOKEN` or `GITHUB_TOKEN` |
-| OpenAI API key | OpenAI and OpenAI Image chats | Entered in **⚙️ Settings**, stored in the relay database |
+| OpenAI API key | OpenAI API chats (Codex engine and Claude Code engine), OpenAI (BYOK) and OpenAI Image chats | Entered in **⚙️ Settings → Providers → OpenAI API**, stored in the relay database. OpenAI API chats on the Codex engine run on Codex, which the relay downloads itself when you switch them on, on Linux x64 and Windows x64 (see [Agent SDKs](#agent-sdks)) |
 | A Claude login on the relay host | Claude chats | Log in from **⚙️ Settings → Providers → Claude → Relogin** (the panel can install the Claude Code CLI first), or run `claude` once on the host. Turns run on the Claude Code build that comes with the Claude Agent SDK, which the relay downloads itself (see [Agent SDKs](#agent-sdks)), so the CLI is needed for the login, not for the chats (see [Claude](providers.md#claude-agent-sdk)). The relay stores no Claude key |
 | The same Claude login, from a claude.ai account with GitHub connected | Claude Cloud chats | The Claude GitHub app must be allowed on each repository a cloud chat works on (see [Claude Cloud](providers.md#claude-cloud)) |
 | Cursor API key | Cursor chats | Entered in **⚙️ Settings**, stored in the relay database |
 | DeepSeek API key | DeepSeek chats | Entered in **⚙️ Settings**, stored in the relay database. No CLI is needed: the turns run on the Claude Code build that comes with the Claude Agent SDK, which the relay downloads itself (see [DeepSeek](providers.md#deepseek)) |
 | The npm registry, once per SDK version | Claude, Claude API, DeepSeek and Cursor chats | The relay downloads these providers' agent SDK when you set one up or start its first chat, with your npm config; it does not work offline (see [Agent SDKs](#agent-sdks)) |
 | Grok CLI, signed in | Grok chats | Install it from **⚙️ Settings → Providers → Grok** and sign in there or save an xAI API key in the same tab, or set `XAI_API_KEY` in the relay's environment |
+| Google's `agy` CLI, at a version OAR lists, signed in | Gemini (Google AI plan) chats | Install it yourself with Google's installer; OAR never downloads or ships it. Sign in from **⚙️ Settings → Providers → Gemini → Google AI plan (agy)** (see [Gemini (Google AI plan): agy](#gemini-google-ai-plan-agy)) |
 | `cloudflared` (optional) | the built-in Cloudflare tunnel | Not included; install it yourself (see [Cloudflare Tunnel](remote-access.md#optional-remote-internet-access-cloudflare-tunnel)) |
 | Python 3, make and a C++ compiler | only where better-sqlite3 ships no SQLite binding: Android (Termux), 32-bit ARM, FreeBSD | OAR builds the binding there with `oar build-native` (see [npm](#npm)). On Termux: `pkg install python clang make` |
 | Internet access in the browser | nothing: Markdown, code colours and formulas work offline | marked, highlight.js and KaTeX 0.19.1 (with its fonts) come with OAR and the page loads them from the relay itself, with integrity hashes, so neither the browser nor the relay host needs internet access for them |
@@ -76,10 +77,12 @@ better-sqlite3 ships its SQLite binding for Linux, macOS and Windows on x64 and 
 ```bash
 git clone https://github.com/oar-sh/oar
 cd oar
-npm install
+pnpm install --frozen-lockfile
 node bin/oar.js setup   # writes server/config.json and makes a relay token, shown once
-npm start               # the same as: node server/server.js
+pnpm start              # the same as: node server/server.js
 ```
+
+A checkout installs with pnpm 11.29.1, the version `package.json` pins; `DEVELOPING.md` ("Getting pnpm") says how to install it. Only the checkout needs pnpm: the installers, `npm install -g` and `oar update` use npm as before.
 
 A checkout keeps all of its state inside the repository (`server/config.json`, `server/data/`, `server/uploads/`, `server/logs/`) and never updates itself. It downloads the agent SDKs like a global install, into the same folder (see [Agent SDKs](#agent-sdks)). `node server/server.js --port <port>` overrides the config's port for one run without saving it (`--token <token>` is read on the very first start only, when no relay token is stored yet: it becomes the relay token. Once the relay keeps its token, a `--token` is ignored with a warning, since other processes on the host can read a command line).
 
@@ -163,11 +166,11 @@ A global install keeps its state in `~/.oar` (`%APPDATA%\oar` on Windows; `OAR_S
 
 ## Agent SDKs
 
-Claude, Claude API and DeepSeek chats run on the Claude Agent SDK, Cursor chats on the Cursor SDK. Neither comes in the package: the relay downloads the SDK a provider needs from the npm registry, at the exact version this release of OAR pins. Providers you never use cost no download and no disk space. Copilot and OpenAI (BYOK) chats need nothing downloaded: they run on the SDK that comes with the Copilot CLI. Claude Cloud and Grok need no SDK either.
+Claude, Claude API and DeepSeek chats run on the Claude Agent SDK, Cursor chats on the Cursor SDK, OpenAI API chats on OpenAI's Codex (`@openai/codex`), and Claude Code engine chats on the Claude Agent SDK and the OpenAI SDK. None comes in the package: the relay downloads the SDK a provider needs from the npm registry, at the exact version this release of OAR pins. Providers you never use cost no download and no disk space. Copilot and OpenAI (BYOK) chats need nothing downloaded: they run on the SDK that comes with the Copilot CLI. Claude Cloud and Grok need no SDK either.
 
 **When the relay downloads an SDK.** Always in the background:
 
-- when you set its provider up: a Claude login, or Claude, Claude API, DeepSeek or Cursor switched on or given a key in **⚙️ Settings → Providers**;
+- when you set its provider up: a Claude login, or Claude, Claude API, DeepSeek or Cursor switched on or given a key in **⚙️ Settings → Providers**, or an OpenAI API switch turned on (the Codex engine's switch installs Codex, the Claude Code engine's the SDKs its chats need; saving the key alone downloads nothing);
 - at the first chat of a provider whose SDK is missing. The chat opens at once and shows *⏳ Installing the Claude Agent SDK on the relay host, once for this version* (or the Cursor SDK); your message waits in the queue and is delivered when the install ends. If the install fails, the chat shows the cause and the message stays queued until a **Retry** in Settings, or the automatic retry, installs the SDK, which delivers it;
 - when the relay starts, for each provider in use (switched on, logged in, or with a conversation that is not archived). After an update these are the new release's versions, so the first Claude or Cursor chat after an update may wait for this one-time download. The relay is up meanwhile; the start never waits for it.
 
@@ -175,7 +178,7 @@ Claude, Claude API and DeepSeek chats run on the Claude Agent SDK, Cursor chats 
 
 **Network.** OAR does not work offline for these providers: it needs the npm registry once per SDK version. The download runs the npm next to the relay's Node.js with your npm config, so a registry mirror, a proxy, `cafile`, npm's cache and its `offline` and `prefer-offline` settings apply. npm settings that only a parent process put into the relay's environment, other than these, are left out.
 
-**Disk space.** The SDKs live in `sdks/<sdk>/<version>-<hash>/` in the state root (`~/.oar/sdks`, `%APPDATA%\oar\sdks` on Windows). `OAR_SDK_DIR` moves that folder; on Windows (only there) it must be a local folder, not a network path, and at most 120 characters long. The Claude Agent SDK takes about 360–370 MB on Windows and Linux x64 and about 345–350 MB on macOS arm64, most of it the Claude Code binary in its platform package; the Cursor SDK takes 40–50 MB, the Windows helper (Windows only) about 3 MB. The relay keeps the pinned version and the one before it, and any folder a running session still uses; older ones are deleted at the next start or install, so after an update an SDK can take twice its size for a while. `oar uninstall` leaves the folder with the rest of the state root; `--purge` deletes it with the state root, but a folder that `OAR_SDK_DIR` puts outside the state root stays: delete it yourself.
+**Disk space.** The SDKs live in `sdks/<sdk>/<version>-<hash>/` in the state root (`~/.oar/sdks`, `%APPDATA%\oar\sdks` on Windows). `OAR_SDK_DIR` moves that folder; on Windows (only there) it must be a local folder, not a network path, and at most 120 characters long. The Claude Agent SDK takes about 360–370 MB on Windows and Linux x64 and about 345–350 MB on macOS arm64, most of it the Claude Code binary in its platform package; the Cursor SDK takes 40–50 MB, the OpenAI SDK about 35 MB (plain JavaScript, every platform), Codex only its own platform's package, the Windows helper (Windows only) about 3 MB. The relay keeps the pinned version and the one before it, and any folder a running session still uses; older ones are deleted at the next start or install, so after an update an SDK can take twice its size for a while. `oar uninstall` leaves the folder with the rest of the state root; `--purge` deletes it with the state root, but a folder that `OAR_SDK_DIR` puts outside the state root stays: delete it yourself.
 
 **What is installed.** Each SDK, and the Windows helper, is installed with `npm ci` from a lockfile that comes with OAR, at exact versions and with npm's scripts disabled, into a new folder that is moved into place once it is complete. The package ships each pin as `server/agent-sdks/<sdk>/pin.json` and `pin-lock.json` (not as `package.json` and `package-lock.json`, which dependency scanners would read as OAR's own dependencies); the relay writes them into the new folder as `package.json` and `package-lock.json` for `npm ci`. A folder counts as installed only when the marker file written last lists its files with their sizes and they match; a half-finished or damaged one is installed again.
 
@@ -183,26 +186,53 @@ Claude, Claude API and DeepSeek chats run on the Claude Agent SDK, Cursor chats 
 
 **Platforms.** An SDK is there only where its vendor publishes a build. Without one, the provider's row says *Not available on this platform* and nothing is retried. In the table, *has a build* means the vendor publishes one and npm picks it for that platform; the on-demand install was not tried there yet.
 
-| Platform | Claude Agent SDK | Cursor SDK |
-| -------- | ---------------- | ---------- |
-| Windows x64 | tested with a turn | has a build |
-| Linux x64 (glibc) | tested: installs, and its Claude Code binary runs | has a build |
-| Linux arm64 (glibc) | tested in a proot Debian: installs and loads, and a turn ran on the host's Claude Code CLI | tested: installs and loads |
-| macOS arm64 and x64 | has a build | has a build |
-| Linux with musl (Alpine) | has a build | no musl build: npm installs the glibc one, untested |
-| Windows arm64 | has a build | not available |
-| Android (Termux), 32-bit ARM, FreeBSD | not available | not available |
+| Platform | Claude Agent SDK | Cursor SDK | Codex |
+| -------- | ---------------- | ---------- | ----- |
+| Windows x64 | tested with a turn | has a build | supported |
+| Linux x64 (glibc) | tested: installs, and its Claude Code binary runs | has a build | supported |
+| Linux arm64 (glibc) | tested in a proot Debian: installs and loads, and a turn ran on the host's Claude Code CLI | tested: installs and loads | not supported yet |
+| macOS arm64 and x64 | has a build | has a build | not supported yet |
+| Linux with musl (Alpine) | has a build | no musl build: npm installs the glibc one, untested | not supported |
+| Windows arm64 | has a build | not available | not supported yet |
+| Android (Termux), 32-bit ARM, FreeBSD | not available | not available | not available |
+
+Codex runs only where OAR's list holds the sha256 of that platform's Codex binary; on any other platform an OpenAI API chat on the Codex engine does not start and says so.
 
 On Android, run OAR inside a Debian under proot (for example with `proot-distro`), which counts as Linux arm64.
 
-**From a git checkout.** A checkout's relay downloads and uses the SDKs like a global install, in the same `sdks/` folder of the state root unless `OAR_SDK_DIR` names another: `npm install` in the checkout does not install them. The first chat for a provider downloads its SDK, or run `node bin/oar.js sdk install claude` (or `cursor`) beforehand. The checkout's unit tests use a folder of their own, filled with `npm run test:sdks` (see `DEVELOPING.md`).
+**From a git checkout.** A checkout's relay downloads and uses the SDKs like a global install, in the same `sdks/` folder of the state root unless `OAR_SDK_DIR` names another: `pnpm install` in the checkout does not install them. The first chat for a provider downloads its SDK, or run `node bin/oar.js sdk install claude` (or `cursor`) beforehand. The checkout's unit tests use a folder of their own, filled with `pnpm run test:sdks` (see `DEVELOPING.md`).
+
+## Gemini (Google AI plan): agy
+
+Gemini (Google AI plan) chats run Google's `agy` CLI, an external program that you install; it is not an SDK the relay downloads, and OAR's package does not contain it. Install it as the user the relay runs as, with Google's installer, from Google's [install page](https://antigravity.google/docs/install.md):
+
+- macOS and Linux: `curl -fsSL https://antigravity.google/cli/install.sh | bash`
+- Windows (PowerShell): `irm https://antigravity.google/cli/install.ps1 | iex`
+
+Exact versions are on the official [releases page](https://github.com/google-antigravity/antigravity-cli/releases). Take agy from nowhere else: fake installers have carried malware. Then sign in from Settings (see [Gemini (Google AI plan)](providers.md#gemini-google-ai-plan)).
+
+**Where OAR looks.** The **agy path** in **⚙️ Settings → Providers → Gemini → Google AI plan (agy)** when you set one (an absolute path to the file; nothing else is tried then); otherwise the installer's location (`~/.local/bin/agy`, on Windows `%LOCALAPPDATA%\agy\bin\agy.exe`); then the relay's PATH. A link is followed to the real file.
+
+**The version allow-list.** OAR runs only agy builds it lists by exact version, per platform, with the SHA-256 of the binary; no ranges, no "latest". This release lists **agy 1.6.4**, with a verified binary for **Linux x64** and **Windows x64**. On other platforms (macOS, Linux arm64, Windows arm64) the section says that OAR has no verified agy build for that platform yet. Before every start of agy OAR checks, and refuses on any miss:
+
+1. The file and its folder belong to the relay's user or to root (on Windows also SYSTEM, Administrators or TrustedInstaller), and no other user can write them (`gemini-plan.agy_writable`).
+2. The file is executable for the relay's user (`gemini-plan.agy_not_executable`).
+3. Its SHA-256 is the listed one for this platform (`gemini-plan.agy_hash`). The hash is computed again whenever the file is replaced or its size or times change.
+4. On Linux, the processor has the instructions the build needs (`gemini-plan.cpu_unsupported`): agy 1.6.4 for Linux x64 needs PCLMUL, POPCNT, SSSE3 and CMPXCHG16B among others, which older x86-64 processors lack. Elsewhere agy stopping at start for that reason is reported with the same code.
+5. After the start, agy's own version answer is the listed version, on ACP protocol 1 (`gemini-plan.agy_unsupported`).
+
+OAR sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` for every agy it starts and never runs `agy update`. If agy is updated anyway (by you, by its installer, or in the background), the hash no longer matches and agy is refused until an OAR release lists that version. A running chat keeps the agy it started with. See [Troubleshooting](troubleshooting.md#gemini-google-ai-plan) for each refusal.
+
+**Read-only pinned copy (off by default).** **Run a read-only pinned copy of agy** makes OAR copy the verified file into `gemini-plan/bin/<version>-<platform>/` in the relay's data folder, file and folder read-only (on Windows also an ACL that gives the relay's user read and execute only), and run that copy. An update of your install then cannot change what OAR runs. It is off by default because it copies Google's program, which Google's terms do not clearly allow.
+
+**Its files.** agy keeps its sign-in, settings and conversations in `gemini-plan/home/` in the relay's data folder (readable by the relay's user only), or the sign-in in the system keyring where there is one. OAR never reads that folder, and backups and moves of OAR's state leave it out: on another machine you sign in again. `gemini-plan/probe/` is the empty folder the sign-in check runs in.
 
 ## Updating
 
 *On oar.sh: [Updates](https://oar.sh/docs/updates/)*
 
 - **Global install:** **⚙️ Settings → General → Check for updates** shows a newer release with an **Update** button, which installs it with npm and restarts the relay once no turn is running. `oar update` does the same from a terminal. Automatic checks are opt-in: **Check for updates automatically** asks oar.sh about twice a day. `OAR_NO_UPDATE_CHECK=1` in the relay's environment blocks every check, manual ones included. A release that pins newer agent SDKs downloads them when the new relay starts, in the background, so the first Claude or Cursor chat after the update may wait for that (see [Agent SDKs](#agent-sdks)); sessions that were running before keep the SDK they started with.
-- **Git checkout:** `git pull`, `npm install`, then restart the relay (**🌄 Restart web relay** in the conversation's **︙** menu).
+- **Git checkout:** `git pull`, then `pnpm install --frozen-lockfile`, then restart the relay (**🌄 Restart web relay** in the conversation's **︙** menu).
 - **From 0.9.26 or older: stop and start the relay once.** The restart after an update replaces the relay's runtime, not the process that watches it (its supervisor), which keeps running the version and the command line it was started with. How to start the new one, by install:
   - under the systemd user service (a global install or a git checkout, on Linux): nothing more; the restart after the update restarts the whole service;
   - a global install started with `oar start`, and Termux: `oar stop`, then `oar start`, once;

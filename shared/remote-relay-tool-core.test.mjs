@@ -71,7 +71,9 @@ test('the name, description and schema are the contract\'s, not copies', () => {
 });
 
 test('SDKs get a private, mutable deep copy of the frozen contract schema', () => {
-  const copy = cloneRemoteRelayToolInputSchema();
+  // notify off explicitly: on a relay with Telegram set up (OAR_TELEGRAM_NOTIFY)
+  // the copy gains the notify action, which is not what this test is about.
+  const copy = cloneRemoteRelayToolInputSchema({ notify: false });
   assert.deepEqual(copy, REMOTE_RELAY_TOOL_INPUT_SCHEMA);
   assert.notEqual(copy, REMOTE_RELAY_TOOL_INPUT_SCHEMA);
   assert.notEqual(copy.properties, REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties);
@@ -250,13 +252,20 @@ test('the core holds no registration decision: every worker lists the tool', asy
   }
 });
 
-test('inflight: the count of running calls, 0 on any failure', async () => {
+test('inflight: the count of running calls, 0 on any failure', { timeout: 5_000 }, async (t) => {
   const stub = recordingApi({ inflight: 2 });
   assert.equal(await fetchRemoteRelayInflight({ api: stub.api, conversationId: 'conv 1' }), 2);
   assert.equal(stub.calls[0].method, 'GET');
   assert.equal(stub.calls[0].path, `${REMOTE_RELAY_INFLIGHT_PATH}?conversationId=conv%201`);
   assert.equal(await fetchRemoteRelayInflight({ api: async () => ({ inflight: 0 }), conversationId: 'c' }), 0);
   assert.equal(await fetchRemoteRelayInflight({ api: async () => { throw new Error('down'); }, conversationId: 'c' }), 0);
+  // The timeout timer is unref'd (it must not keep a worker alive) and this api
+  // never answers, so nothing else holds the event loop: node 22's runner then
+  // cancels this test and every later one. Hold the loop while it waits; the
+  // test's own timeout fails it if the call never ends, and t.after clears the
+  // hold then too (a finally would never run while the await is stuck).
+  const hold = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(hold));
   assert.equal(await fetchRemoteRelayInflight({ api: () => new Promise(() => {}), conversationId: 'c', timeoutMs: 20 }), 0);
   assert.equal(await fetchRemoteRelayInflight({ api: stub.api }), 0, 'no conversation, no question');
 });

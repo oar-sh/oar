@@ -9,6 +9,9 @@
 
 import { randomUUID } from 'node:crypto';
 
+import { isModelBridgeProviderType, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
+import { openAICodexBootstrapSettings } from '../openai-codex/codex-provider.mjs';
+
 import { buildCloudSourceRecord, CLAUDE_CLOUD_PROVIDER_TYPE, parseCloudSourceJson } from './claude-cloud-session-service.mjs';
 import { carryKeepAwakeToCompacted, carryPlanOnlyToCompacted } from './conversation-preferences-service.mjs';
 import { carryToolsPolicyToCompacted } from './conversation-tools-policy.mjs';
@@ -82,6 +85,12 @@ export function createConversationCompactionService({
   getCursorProviderSettings = () => null,
   getGrokProviderSettings = () => null,
   getDeepSeekProviderSettings = () => null,
+  // (kind) → a bridge provider's settings (OpenAI API, Gemini).
+  getModelBridgeSettings = null,
+  // gemini-plan's saved settings (gemini-plan-settings-service readSettings).
+  getGeminiPlanSettings = null,
+  // codex-plan's bootstrap check (codex-provider.mjs plan.bootstrapSettings).
+  getCodexPlanSettings = null,
   // Getters: these services are built after this one.
   getRelayScheduleService = () => null,
   getRelayAskService = () => null,
@@ -109,7 +118,7 @@ export function createConversationCompactionService({
     }
     if (providerType === 'openai') {
       return getOpenAIProviderSettings()?.configured === true ? null : refusal(providerType, 'OPENAI_NOT_CONFIGURED',
-        `OpenAI has no API key on this relay, ${NOT_COMPACTED} Add it in Settings → Providers → OpenAI.`);
+        `OpenAI has no API key on this relay, ${NOT_COMPACTED} Add it in Settings → Providers → OpenAI API.`);
     }
     if (providerType === 'claude') {
       return getClaudeProviderSettings()?.enabled === true ? null : refusal(providerType, 'CLAUDE_NOT_CONFIGURED',
@@ -156,6 +165,29 @@ export function createConversationCompactionService({
       return refusal(providerType, 'DEEPSEEK_NOT_CONFIGURED', settings?.configured === true
         ? `DeepSeek is switched off on this relay, ${NOT_COMPACTED} Switch it on in Settings → Providers → DeepSeek.`
         : `DeepSeek has no API key on this relay, ${NOT_COMPACTED} Add it in Settings → Providers → DeepSeek.`);
+    }
+    if (isModelBridgeProviderType(providerType)) {
+      const settings = typeof getModelBridgeSettings === 'function' ? getModelBridgeSettings(providerType) : null;
+      if (settings?.enabled === true) return null;
+      const { label, settingsPath } = modelBridgeProvider(providerType);
+      return refusal(providerType, `${providerType.toUpperCase().replace(/-/g, '_')}_NOT_CONFIGURED`, settings?.configured === true
+        ? `${label} is switched off on this relay, ${NOT_COMPACTED} Switch it on in ${settingsPath}.`
+        : `${label} has no API key on this relay, ${NOT_COMPACTED} Add it in ${settingsPath}.`);
+    }
+    if (providerType === 'openai-codex') {
+      // Codex runs on the openai-api provider's key and switch.
+      const settings = openAICodexBootstrapSettings(getModelBridgeSettings);
+      return settings.enabled ? null : refusal(providerType, settings.code, `OpenAI API is not ready on this relay, ${NOT_COMPACTED} ${settings.refusal}`);
+    }
+    if (providerType === 'codex-plan') {
+      const settings = typeof getCodexPlanSettings === 'function' ? getCodexPlanSettings() : null;
+      return settings?.enabled === true ? null : refusal(providerType, settings?.code || 'CODEX_PLAN_NOT_CONFIGURED',
+        `Codex is not ready on this relay, ${NOT_COMPACTED} ${settings?.refusal || 'Sign in to Codex in Settings → Providers → Codex.'}`);
+    }
+    if (providerType === 'gemini-plan') {
+      const settings = typeof getGeminiPlanSettings === 'function' ? getGeminiPlanSettings() : null;
+      return settings?.enabled === true ? null : refusal(providerType, 'GEMINI_PLAN_NOT_CONFIGURED',
+        `Gemini (Google AI plan) is switched off on this relay, ${NOT_COMPACTED} Switch it on in Settings → Gemini → Google AI plan.`);
     }
     return refusal(providerType, COMPACT_NOT_SUPPORTED_CODE,
       `This chat's provider (${providerType.slice(0, 40)}) cannot start a new chat on this relay, so it cannot be compacted. Nothing was changed.`);
@@ -222,12 +254,16 @@ export function createConversationCompactionService({
         stmts.updateConvCloudSource.run(JSON.stringify(record), targetConversationId);
       }
       // A fresh runtime row on the source's provider and model (a Claude
-      // chat's billing included, a pending swap's too), with no session ids.
+      // chat's billing included, a pending swap's too), bound to the new
+      // conversation's own id as a bootstrapped chat is
+      // (conversation-bootstrap-routes.mjs): without it a send is refused as
+      // not session-bound. No provider's session id is copied, so its first
+      // turn starts a new session, never a resume.
       targetRuntimeSession = ensureRuntimeSessionBinding(
         targetConversationId,
         String(sourceRuntime?.model || '').trim() || null,
         createdAt,
-        null,
+        targetConversationId,
         {
           assignConfiguredProvider: true,
           providerType,

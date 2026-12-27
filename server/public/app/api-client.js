@@ -971,6 +971,154 @@ export async function updateClaudeApiSettings({
   return settingsRequest('/api/settings/claude-api', payload, 'Failed to update Claude API settings');
 }
 
+// Settings → Gemini → Google AI plan (agy). `probe` runs the relay's cached
+// sign-in check (Settings open); without it the last known state comes back.
+export async function loadGeminiPlanSettings({ probe = false } = {}) {
+  return apiFetch(`/api/settings/gemini-plan${probe ? '?probe=1' : ''}`);
+}
+
+/** Saves the fields named: the switch, the agy path ('' = find it), the pinned copy, the models. */
+export async function updateGeminiPlanSettings({ enabled = undefined, agyPath = undefined, pinCopy = undefined, enabledModels = undefined } = {}) {
+  const payload = {};
+  if (typeof enabled === 'boolean') payload.enabled = enabled;
+  if (typeof agyPath === 'string') payload.agyPath = agyPath.trim();
+  if (typeof pinCopy === 'boolean') payload.pinCopy = pinCopy;
+  if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
+  return settingsRequest('/api/settings/gemini-plan', payload, 'Failed to update the Google AI plan settings');
+}
+
+/** Checks the sign-in now (the relay runs agy once). */
+export async function checkGeminiPlanSignIn() {
+  return settingsRequest('/api/settings/gemini-plan/status', null, 'Failed to check the Google sign-in');
+}
+
+/** The sign-in flow's state; no agy run. */
+export async function loadGeminiPlanLoginState() {
+  return apiFetch('/api/gemini-plan/auth/status');
+}
+
+/**
+ * The sign-in steps: 'start' (answers the Google link), 'code' (the pasted
+ * code or landing address, sent once), 'cancel'; 'logout' signs agy out.
+ */
+export async function geminiPlanLoginStep(step, code = '') {
+  const route = step === 'logout' ? '/api/gemini-plan/auth/logout' : `/api/gemini-plan/auth/login/${step}`;
+  if (!['start', 'code', 'cancel', 'logout'].includes(step)) throw new Error('Unknown sign-in step');
+  return settingsRequest(route, step === 'code' ? { code: String(code || '') } : null, 'The Google sign-in step failed');
+}
+
+export async function loadOpenAIApiSettings() {
+  return apiFetch('/api/settings/openai-api');
+}
+
+/** Settings → Providers → OpenAI API: the Codex state (key configured, switch, install, ready, code, flag). */
+export async function loadOpenAICodexSettings() {
+  return apiFetch('/api/settings/openai-codex');
+}
+
+/** Settings → Codex: the ChatGPT plan's sign-in state (with the code and link while one waits). */
+export async function loadCodexPlanAuthStatus() {
+  return apiFetch('/api/codex-plan/auth/status');
+}
+
+/** The Codex sign-in steps: 'start' ({ variant }), 'cancel' ({ loginId }), 'logout'. */
+export async function codexPlanAuthStep(step, body = null) {
+  if (!['start', 'cancel', 'logout'].includes(step)) throw new Error('Unknown sign-in step');
+  const route = step === 'logout' ? '/api/codex-plan/auth/logout' : `/api/codex-plan/auth/login/${step}`;
+  return settingsRequest(route, body, 'The Codex sign-in step failed');
+}
+
+/** Saves the models Codex's Select Models tab has on ([] = all). */
+export async function updateOpenAICodexEnabledModels(enabledModels = []) {
+  return settingsRequest('/api/settings/openai-codex', { enabledModels: Array.isArray(enabledModels) ? enabledModels : [] }, 'Failed to save the Codex engine model selection');
+}
+
+/** Switches OpenAI API chats (Codex engine on the key) on or off for New Chat. */
+export async function loadCodexPlanSettings() {
+  return apiFetch('/api/settings/codex-plan');
+}
+
+/** Codex (the ChatGPT plan): its switch and/or Select Models list. */
+export async function updateCodexPlanSettings(body = {}) {
+  return settingsRequest('/api/settings/codex-plan', body, 'Failed to save the Codex settings');
+}
+
+/** Switches OpenAI API chats (Codex engine on the key) on or off for New Chat. */
+export async function updateOpenAICodexEnabled(on) {
+  return settingsRequest('/api/settings/openai-codex', { enabled: on === true }, 'Failed to save the OpenAI API chats switch');
+}
+
+/** Turns new OpenAI API (Claude Code engine, openai-api) chats on or off. */
+export async function updateOpenAIBridgeChats(on) {
+  return settingsRequest('/api/settings/openai-codex', { bridgeChats: on === true }, 'Failed to save the OpenAI API (Claude Code engine) chats setting');
+}
+
+/**
+ * Saves what the caller names in the native OpenAI section (Settings →
+ * Providers → OpenAI): a key (the one the Copilot-key OpenAI provider uses
+ * too; written, never read back), the switch, the base URL (null: OpenAI's),
+ * the cost levers (null: their defaults) and whether to list the key's
+ * models. `remove` only switches the provider off: the key stays the OpenAI
+ * tab's.
+ */
+export async function updateOpenAIApiSettings(fields = {}) {
+  return settingsRequest('/api/settings/openai-api', modelBridgeSettingsPayload(fields), 'Failed to update OpenAI API settings');
+}
+
+// A bridge provider's settings save: only the fields named here reach the
+// relay (api-client.openai-api-settings.test.mjs).
+function modelBridgeSettingsPayload({
+  apiKey = '',
+  enabled = undefined,
+  baseUrl = undefined,
+  levers = undefined,
+  discover = undefined,
+  enabledModels = undefined,
+  monthlyCapUsd = undefined,
+  remove = false,
+} = {}) {
+  const payload = remove === true ? { remove: true } : {};
+  if (!payload.remove) {
+    const key = String(apiKey || '').trim();
+    if (key) payload.apiKey = key;
+    if (typeof enabled === 'boolean') payload.enabled = enabled;
+    if (baseUrl === null || typeof baseUrl === 'string') payload.baseUrl = baseUrl === null ? null : String(baseUrl).trim();
+    if (levers === null || (levers && typeof levers === 'object' && !Array.isArray(levers))) payload.levers = levers;
+    if (typeof discover === 'boolean') payload.discover = discover;
+    // Select Models: the ids it has on.
+    if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
+    // The monthly spend cap in USD (OpenAI); 0 or null clears it.
+    if (monthlyCapUsd === null || Number.isFinite(monthlyCapUsd)) payload.monthlyCapUsd = monthlyCapUsd;
+  }
+  return payload;
+}
+
+/** Tries the saved OpenAI key (or `apiKey`, which is not saved) against OpenAI's model list. */
+export async function testOpenAIApiKey({ apiKey = '' } = {}) {
+  const key = String(apiKey || '').trim();
+  return settingsRequest('/api/settings/openai-api/test', key ? { apiKey: key } : {}, 'Failed to test the OpenAI key');
+}
+
+export async function loadGeminiApiSettings() {
+  return apiFetch('/api/settings/gemini');
+}
+
+/**
+ * Saves what the caller names in Settings → Gemini → API key: the Gemini API
+ * key (its own; written, never read back), the switch, the base URL (null:
+ * Google's), the cost levers (null: their defaults) and whether to list the
+ * key's models. `remove` deletes the key and switches the provider off.
+ */
+export async function updateGeminiApiSettings(fields = {}) {
+  return settingsRequest('/api/settings/gemini', modelBridgeSettingsPayload(fields), 'Failed to update the Gemini API settings');
+}
+
+/** Tries the saved Gemini API key (or `apiKey`, which is not saved) against Google's model list. */
+export async function testGeminiApiKey({ apiKey = '' } = {}) {
+  const key = String(apiKey || '').trim();
+  return settingsRequest('/api/settings/gemini/test', key ? { apiKey: key } : {}, 'Failed to test the Gemini API key');
+}
+
 /**
  * Imports DeepSeek's usage export: the texts of its amount and cost files.
  * Answers `{ ok, summary }`; a refused export throws with the relay's reason.

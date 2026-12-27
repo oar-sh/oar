@@ -1,0 +1,25 @@
+{
+  "model": "gpt-6.2-sol",
+  "input": [
+    { "type": "message", "role": "user", "content": [ { "type": "input_text", "text": "Read a.txt, then list the relays." }, { "type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo=", "detail": "auto" } ] },
+    { "type": "reasoning", "summary": [ { "type": "summary_text", "text": "Reading the file first.\n\nThen the relay." } ], "encrypted_content": "gAAAAB-encrypted-state-1", "id": "rs_1" },
+    { "type": "message", "role": "assistant", "content": [ { "type": "output_text", "text": "Let me look.", "annotations": [] } ] },
+    { "type": "function_call", "call_id": "call_read_1", "name": "Read", "arguments": "{\"file_path\":\"/home/dev/a.txt\"}" },
+    { "type": "function_call", "call_id": "call_relay_1", "name": "mcp__relay__relay_tool", "arguments": "{\"action\":\"list_relays\"}" },
+    { "type": "function_call_output", "call_id": "call_read_1", "output": "hello" },
+    { "type": "function_call_output", "call_id": "call_relay_1", "output": "relay A" },
+    { "type": "message", "role": "user", "content": [ { "type": "input_text", "text": "Thanks." } ] }
+  ],
+  "store": false,
+  "stream": true,
+  "include": ["reasoning.encrypted_content"],
+  "instructions": "You are Claude Code.\n\nWork in /home/dev/project.",
+  "tools": [
+    { "type": "function", "name": "Read", "parameters": { "type": "object", "properties": { "file_path": { "type": "string" } }, "required": ["file_path"] }, "strict": false, "description": "Read a file." },
+    { "type": "function", "name": "mcp__relay__relay_tool", "parameters": { "type": "object", "properties": { "action": { "type": "string", "enum": ["list_relays", "send"] } }, "required": ["action"] }, "strict": false, "description": "Work with sessions on OAR relays." }
+  ],
+  "tool_choice": "auto",
+  "reasoning": { "effort": "high", "summary": "auto" },
+  "max_output_tokens": 32000,
+  "prompt_cache_key": "sess-1"
+}

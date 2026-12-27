@@ -44,7 +44,7 @@ test('the doctor block: the folder and per SDK the pinned version and its state'
   // This host's own platform: the folders are made for it.
   const store = describeAgentSdks({ env: { OAR_AGENT_SDK_SOURCE: 'store', OAR_SDK_DIR: root }, platform: process.platform }); // host-platform: the folders are made for this host
   assert.equal(store.root, path.resolve(root));
-  assert.deepEqual(store.rows.map((row) => row.id), process.platform === 'win32' ? ['claude', 'cursor', 'koffi'] : ['claude', 'cursor'], 'koffi only on Windows'); // host-platform: the block lists what this host installs
+  assert.deepEqual(store.rows.map((row) => row.id), process.platform === 'win32' ? ['claude', 'cursor', 'openai', 'codex', 'gemini', 'koffi'] : ['claude', 'cursor', 'openai', 'codex', 'gemini'], 'koffi only on Windows'); // host-platform: the block lists what this host installs
   const claude = store.rows.find((row) => row.id === 'claude');
   assert.equal(claude.installed, readAgentSdkPin('claude').version);
   assert.match(claude.state, /^ready/);
@@ -57,14 +57,14 @@ test('the doctor block: the folder and per SDK the pinned version and its state'
   // names none; a developer may have installed them there by hand).
   const checkoutRoot = tempRoot();
   fs.mkdirSync(path.join(checkoutRoot, '.git'));
-  const handCopies = { '@anthropic-ai/claude-agent-sdk': '0.0.1-hand', '@cursor/sdk': readAgentSdkPin('cursor').version, koffi: readAgentSdkPin('koffi').version };
+  const handCopies = { '@anthropic-ai/claude-agent-sdk': '0.0.1-hand', '@cursor/sdk': readAgentSdkPin('cursor').version, openai: readAgentSdkPin('openai').version, '@openai/codex': readAgentSdkPin('codex').version, '@google/genai': readAgentSdkPin('gemini').version, koffi: readAgentSdkPin('koffi').version };
   for (const [name, version] of Object.entries(handCopies)) {
     fs.mkdirSync(path.join(checkoutRoot, 'node_modules', name), { recursive: true });
     fs.writeFileSync(path.join(checkoutRoot, 'node_modules', name, 'package.json'), JSON.stringify({ name, version }));
   }
   const checkout = describeAgentSdks({ env: {}, platform: 'win32', packageRoot: checkoutRoot });
   assert.equal(checkout.fromCheckout, true, 'a checkout with the packages installed');
-  assert.deepEqual(checkout.rows.map((row) => row.id), ['claude', 'cursor', 'koffi']);
+  assert.deepEqual(checkout.rows.map((row) => row.id), ['claude', 'cursor', 'openai', 'codex', 'gemini', 'koffi']);
   const checkoutLines = renderAgentSdkLines(checkout).join('\n');
   assert.match(checkoutLines, /agent SDKs {4}: from the checkout's node_modules/);
   const claudePin = readAgentSdkPin('claude').version.replace(/\./g, '\\.');

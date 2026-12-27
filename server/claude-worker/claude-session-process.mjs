@@ -31,7 +31,7 @@ import {
   permissionModeForRelayMode,
 } from './claude-sdk-adapter.mjs';
 import { createDeliveryRespawn, takeSettingsRespawn } from './claude-delivery-respawn.mjs';
-import { parseThinkingDisplay, parseThinkingEnabled } from '../../shared/claude-thinking.mjs';
+import { parseThinkingDisplay, parseThinkingEnabled, withoutHiddenThoughts } from '../../shared/claude-thinking.mjs';
 import { sameClaudeAttribution } from '../../shared/claude-attribution.mjs';
 import { relocateClaudeTranscriptForCwd } from './claude-transcript-relocator.mjs';
 import {
@@ -633,7 +633,7 @@ export function createClaudeSessionRunner({
     ...(claudeBillingOf(workerKind) ? { billingUsageRoute: '/api/claude-api-usage', billingKind: workerKind } : {}),
     // Every Claude-family worker books its turns' tokens.
     turnTokenProvider: workerKind,
-    ...(typeof backend?.turnTokenCost === 'function' ? { turnTokenCost: backend.turnTokenCost } : {}),
+    ...(typeof backend?.turnTokenCost === 'function' ? { turnTokenCost: backend.turnTokenCost, turnTokensBooked: backend.turnTokensBooked } : {}),
     ...(backend
       ? {
           describeFailure: backend.describeFailure,
@@ -2969,11 +2969,12 @@ export function createClaudeSessionRunner({
     if (!proc || proc !== processRef) return;
     proc.lastEventAt = Date.now();
     quietTurn.observe(sdkMessage);
-    // Counted for as long as this message is being handled: the stream is
-    // not read meanwhile, so the silence is this worker's, not the CLI's.
+    // Counted while it is handled (the stream is not read meanwhile, so the
+    // silence is this worker's). Hidden thoughts leave before anything reads.
     processRef.dispatching += 1;
     try {
-      await handleSdkMessage(sdkMessage);
+      const kept = withoutHiddenThoughts(sdkMessage, workerKind, getThinking());
+      if (kept) await handleSdkMessage(kept);
     } finally {
       processRef.dispatching -= 1;
       if (proc === processRef) proc.liveness.traffic('handled');
@@ -2981,8 +2982,7 @@ export function createClaudeSessionRunner({
   }
 
   async function handleSdkMessage(sdkMessage) {
-    // Before any turn takes the frame: a background agent's frames arrive
-    // between turns too, and belong to the run, not to whichever turn is open.
+    // Before any turn takes it: a background agent's frames belong to its run.
     timelineRecorder.observe(sdkMessage);
     const usageLimitReport = usageLimit.observe(sdkMessage);
     if (usageLimitReport) publisher.publishUsageLimitReport({ conversationId: sdkSessionId, sdkSessionId, report: usageLimitReport });

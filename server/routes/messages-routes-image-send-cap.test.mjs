@@ -164,7 +164,7 @@ function bookToday(relay, usd, runId = 'image:claim_seed:try1') {
   });
 }
 
-const CAP_TEXT = 'Today\'s estimated OpenAI image spend on this relay, USD 0.50, has reached the daily cap of USD 0.50 (Settings → Providers → OpenAI). Nothing was sent. Allow more for today there, or wait until tomorrow (relay time).';
+const CAP_TEXT = 'Today\'s estimated OpenAI image spend on this relay, USD 0.50, has reached the daily cap of USD 0.50 (Settings → Providers → OpenAI API). Nothing was sent. Allow more for today there, or wait until tomorrow (relay time).';
 
 test('at the cap a send to an image model is refused for the owner and for an agent, nothing stored', async (t) => {
   const relay = boot(t, { settings: { openai_image_daily_cap_usd: '0.5' } });

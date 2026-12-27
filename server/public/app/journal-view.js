@@ -77,23 +77,17 @@ import {
   bootstrapConversationSession,
   scheduleContextUsageRefresh,
   loadModelCatalog,
-  loadClaudeSettings,
-  loadClaudeCloudSettings,
-  loadCursorSettings,
   loadGitRemote,
   loadClaudeCloudBranches,
   loadClaudeCloudRepos,
-  loadGrokSettings,
-  loadDeepSeekSettings,
-  loadClaudeApiSettings,
-  loadOpenAISettings,
-  loadCopilotSettings,
 } from './api-client.js';
+import { loadNewChatPayloads } from './new-chat-payloads.mjs';
 import { isSetupRequired, updateProviderReadinessInputs } from './provider-readiness.mjs';
 import { newChatProviderOptions, preselectedNewChatProvider, readLastNewChatProvider, rememberNewChatProvider } from './new-chat-providers.mjs';
 import { SETUP_TEXT } from './no-conversation-state.mjs';
 import { openSettingsModal } from './settings-modal.js';
-import { newChatClaudeApiRefusalActions } from './relay-error-ctas.mjs';
+import { newChatClaudeApiRefusalActions, newChatOpenAIApiRefusalActions } from './relay-error-ctas.mjs'; import { isModelBridgeKind } from './model-bridge-kinds.mjs';
+import { newChatProviderHelpText } from './new-chat-provider-help.mjs';
 import { newChatImportProviderOptions, readProjectImportRequest, showNewConversationClaudeApiRefusal, showProjectImportRefusal, syncProjectImportModal } from './project-import-ui.js';
 import { captureReadingBlock, restoreReadingBlock } from './transcript-viewport-anchor.mjs';
 import { runRelayErrorCta, renderMessages, renderNoConversationState, restoreInFlightThinking, focusConversationMessageById, noteTranscriptJump, getTranscriptJumpEpoch, getTranscriptLiveRowEpoch, flushConversationDraft, hydrateConversationDraft, beginConversationDraftSwitch, openStopTurnConfirmationForConversation, conversationHasActiveTurn, captureConversationReadingAnchor, restoreConversationReadingAnchor, detachConversationWindowFromTail, mergeMessagesIntoTranscript, isConversationWindowAtTail } from './conversation-view.js';
@@ -258,7 +252,9 @@ let newConversationClaudeSettingsCache = null;
 let newConversationCursorSettingsCache = null;
 let newConversationGrokSettingsCache = null;
 let newConversationDeepSeekSettingsCache = null;
+let newConversationGeminiPlanSettingsCache = null; let newConversationOpenAICodexSettingsCache = null; let newConversationCodexPlanSettingsCache = null;
 let newConversationClaudeApiSettingsCache = null;
+let newConversationOpenAIApiSettingsCache = null; let newConversationGeminiApiSettingsCache = null;
 let newConversationClaudeCloudSettingsCache = null;
 // Claude Cloud fields of the New Chat modal: what the selected folder's git
 // remote said, and what was written into Repository/Branch from it (so a later
@@ -1624,10 +1620,12 @@ function newConversationPickerSource(catalog = newConversationCatalogCache) {
       openai: newConversationOpenAISettingsCache,
       claude: newConversationClaudeSettingsCache,
       claudeApi: newConversationClaudeApiSettingsCache,
+      openaiApi: newConversationOpenAIApiSettingsCache, geminiApi: newConversationGeminiApiSettingsCache,
       claudeCloud: newConversationClaudeCloudSettingsCache,
       cursor: newConversationCursorSettingsCache,
       grok: newConversationGrokSettingsCache,
       deepseek: newConversationDeepSeekSettingsCache,
+      geminiPlan: newConversationGeminiPlanSettingsCache, openaiCodex: newConversationOpenAICodexSettingsCache, codexPlan: newConversationCodexPlanSettingsCache,
     },
   };
 }
@@ -1742,10 +1740,10 @@ async function populateNewConversationReasoningSelect(selectedModel = '') {
     if (title) option.title = title;
     select.appendChild(option);
   }
-  // A DeepSeek chat with nothing remembered starts at DeepSeek's own default.
+  // A DeepSeek or native OpenAI chat with nothing remembered starts at its provider's own default.
   const storedEffort = localStorage.getItem(REASONING_STORAGE_KEY);
   const preferred = resolvePreferredReasoningEffort(efforts, [
-    storedEffort || (provider === 'deepseek' ? 'high' : ''),
+    storedEffort || ({ deepseek: 'high', 'openai-api': 'medium', gemini: 'high' }[provider] || ''),
   ]);
   select.value = preferred || efforts[0];
   select.disabled = false;
@@ -1758,41 +1756,7 @@ async function populateNewConversationReasoningSelect(selectedModel = '') {
 
 function updateNewConversationProviderHelp(provider = 'github') {
   const help = document.getElementById('new-conversation-provider-help');
-  if (!help) return;
-  const normalizedProvider = normalizeNewConversationProviderType(provider);
-  if (normalizedProvider === 'openai-image') {
-    help.textContent = 'OpenAI image chats call the Images API directly using your BYOK key.';
-    return;
-  }
-  if (normalizedProvider === 'openai') {
-    help.textContent = 'OpenAI models use your saved BYOK API key.';
-    return;
-  }
-  if (normalizedProvider === 'claude') {
-    help.textContent = "Claude chats run through the Claude Agent SDK with the relay host's Claude login.";
-    return;
-  }
-  if (normalizedProvider === 'claude-api') {
-    help.textContent = 'Claude API chats run through the Claude Agent SDK on the API key saved in Settings, billed to its Claude Console organisation. The chat can switch to the subscription later.';
-    return;
-  }
-  if (normalizedProvider === CLAUDE_CLOUD_PROVIDER) {
-    help.textContent = "Claude Cloud chats run in a sandbox at Anthropic on a clone of a GitHub repository, billed to the relay host's Claude account.";
-    return;
-  }
-  if (normalizedProvider === 'cursor') {
-    help.textContent = 'Cursor chats run through the Cursor Agent SDK using your saved Cursor API key.';
-    return;
-  }
-  if (normalizedProvider === 'grok') {
-    help.textContent = "Grok chats use the xAI API key saved in Settings, otherwise XAI_API_KEY in the relay's environment, otherwise the host's grok login (under tmux, an XAI_API_KEY in ~/.profile comes before the login).";
-    return;
-  }
-  if (normalizedProvider === 'deepseek') {
-    help.textContent = "DeepSeek chats run Claude Code on the relay host against DeepSeek's API, billed to your saved DeepSeek key.";
-    return;
-  }
-  help.textContent = normalizedProvider === 'github' ? 'Copilot chats run on the GitHub Copilot CLI and its login on the relay host.' : '';
+  if (help) help.textContent = newChatProviderHelpText(normalizeNewConversationProviderType(provider));
 }
 
 async function populateNewConversationModelSelect(providerType = 'github') {
@@ -2358,21 +2322,11 @@ function applyNewConversationSetupState(setupRequired) {
 }
 
 async function openNewConversationModelModal() {
-  const [catalog, settings, claudeSettings, cursorSettings, grokSettings, claudeCloudSettings, deepseekSettings, claudeApiSettings, copilotSettings] = await Promise.all([
-    loadModelCatalog(),
-    loadOpenAISettings(),
-    loadClaudeSettings(),
-    loadCursorSettings(),
-    loadGrokSettings(),
-    // null on a relay without Claude Cloud: the option is simply not offered.
-    loadClaudeCloudSettings(),
-    // The same for a relay without DeepSeek.
-    loadDeepSeekSettings(),
-    // And without Claude API.
-    loadClaudeApiSettings(),
-    // The Copilot switch: listed like the others while it is on.
-    loadCopilotSettings(),
-  ]);
+  // A provider the relay does not have answers null: simply not offered.
+  const payloads = await loadNewChatPayloads();
+  const { catalog, openai: settings, claude: claudeSettings, cursor: cursorSettings, grok: grokSettings } = payloads;
+  const { claudeCloud: claudeCloudSettings, deepseek: deepseekSettings, claudeApi: claudeApiSettings } = payloads;
+  const { copilot: copilotSettings, openaiApi: openaiApiSettings, geminiPlan: geminiPlanSettings, geminiApi: geminiApiSettings, openaiCodex: openaiCodexSettings, codexPlan: codexPlanSettings } = payloads;
   newConversationCatalogCache = catalog || null;
   newConversationOpenAISettingsCache = settings || null;
   newConversationClaudeSettingsCache = claudeSettings || null;
@@ -2381,6 +2335,8 @@ async function openNewConversationModelModal() {
   newConversationClaudeCloudSettingsCache = claudeCloudSettings || null;
   newConversationDeepSeekSettingsCache = deepseekSettings || null;
   newConversationClaudeApiSettingsCache = claudeApiSettings || null;
+  newConversationOpenAIApiSettingsCache = openaiApiSettings || null; newConversationGeminiApiSettingsCache = geminiApiSettings || null;
+  newConversationGeminiPlanSettingsCache = geminiPlanSettings || null; newConversationOpenAICodexSettingsCache = openaiCodexSettings || null; newConversationCodexPlanSettingsCache = codexPlanSettings || null;
   // Fresh answers for the readiness question, shared with the empty screen
   // and the composer. With no provider known to be ready the modal opens in
   // its setup state: Settings is the main button, Start stays as "anyway".
@@ -2393,6 +2349,8 @@ async function openNewConversationModelModal() {
     grok: grokSettings || null,
     deepseek: deepseekSettings || null,
     claudeApi: claudeApiSettings || null,
+    openaiApi: openaiApiSettings || null,
+    geminiPlan: geminiPlanSettings || null, geminiApi: geminiApiSettings || null, openaiCodex: openaiCodexSettings || null, codexPlan: codexPlanSettings || null,
     catalog: catalog || null,
   });
   applyNewConversationSetupState(isSetupRequired(readiness));
@@ -2403,8 +2361,9 @@ async function openNewConversationModelModal() {
   bindNewConversationCloudInputs();
   const providerSelect = document.getElementById('new-conversation-provider-select');
   const options = newChatImportProviderOptions(newChatProviderOptions({
-    copilot: copilotSettings, openai: settings, claude: claudeSettings, claudeApi: claudeApiSettings,
+    copilot: copilotSettings, openai: settings, claude: claudeSettings, claudeApi: claudeApiSettings, openaiApi: openaiApiSettings,
     claudeCloud: claudeCloudSettings, cursor: cursorSettings, grok: grokSettings, deepseek: deepseekSettings,
+    geminiPlan: geminiPlanSettings, geminiApi: geminiApiSettings, openaiCodex: openaiCodexSettings, codexPlan: codexPlanSettings,
   }));
   if (providerSelect) {
     providerSelect.replaceChildren(...options.map((option) => Object.assign(document.createElement('option'), { value: option.value, textContent: option.label })));
@@ -2624,7 +2583,8 @@ async function createNewConversation(selectedModel, selectedReasoningEffort = ''
       ? newChatClaudeApiRefusalActions(error?.payload?.code, {
         subscriptionOffered: newConversationProviderOffered('claude'),
       })
-      : [];
+      // A bridge provider's refusals (no key, switched off, a model it lacks): the settings.
+      : (!recovered && (isModelBridgeKind(selectedProvider) || selectedProvider === 'openai-codex') ? newChatOpenAIApiRefusalActions(error?.payload?.code) : []);
     if (claudeApiActions.length) {
       showNewConversationClaudeApiRefusal(error?.message || 'Claude API could not start this chat.', claudeApiActions, selectedModel, { startNewConversationOnSubscription, closeNewConversationModelModal, runRelayErrorCta });
       return;

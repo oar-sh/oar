@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import Database from 'better-sqlite3';
 
 import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
 import {
@@ -10,7 +9,7 @@ import {
   REMOTE_RELAY_PROJECT_PEER_PATHS as PEER_PATHS,
 } from '../../shared/remote-relay-contract.mjs';
 import { buildRelayEventMessageText } from '../../shared/relay-events.mjs';
-import { applySchema } from '../db-schema.mjs';
+import { schemaDatabase } from './schema-template-test-harness.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
@@ -47,8 +46,7 @@ function sessionToken(conversationId) {
 }
 
 function makeRelay(w, name) {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   const relay = { name, db, logs: [], rightCards: [], approvals: [], unlocks: new Set(), inbound: true };
   if (name === 'oak') {
     relay.events = createRelayEventService({
@@ -568,8 +566,7 @@ test('while the home is off every write answers PROJECT_HOME_OFFLINE and stores 
 });
 
 test('the last read is in memory only: a fresh outbox resolves no key', () => {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   const outbox = createProjectOutbox({ db, setTimer: () => ({}), clearTimer: () => {}, logger: quiet });
   const own = { homeRelayId: IDS.tin, projectId: 'prj_q' };
   const view = { project: { id: 'prj_q', key: 'quince', repo: { url: 'https://example.test/q.git', branch: 'main' } }, milestones: [{ slices: [{ id: 'slc_1', key: 's1' }] }] };
@@ -964,8 +961,7 @@ test('a queue that gives a row up and refuses another in one pass is told once',
 });
 
 test('a home that fails in a pass does not get another home\'s given-up rows told twice', async () => {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   const clock = { now: Date.parse('2026-12-01T10:00:00.000Z') };
   const told = [];
   const outbox = createProjectOutbox({
@@ -1059,8 +1055,7 @@ test('a failure is unsent only before a connection, unsure after a send, moving 
 });
 
 test('a row refused earlier in a queue is told once when the queue fails later in the same pass', async () => {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   const told = [];
   let clock = Date.parse(AT);
   const outbox = createProjectOutbox({
@@ -1091,8 +1086,7 @@ test('a row refused earlier in a queue is told once when the queue fails later i
 });
 
 test('telling a fate that throws ends no pass: the other queues are told and settled', async () => {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   const tried = [];
   const warned = [];
   const outbox = createProjectOutbox({
@@ -1120,8 +1114,7 @@ test('telling a fate that throws ends no pass: the other queues are told and set
 });
 
 test('the sweep arms only while rows wait, and a kick runs a pass soon', async () => {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   const timers = [];
   const outbox = createProjectOutbox({ db, setTimer: (fn, ms) => { const timer = { fn, ms }; timers.push(timer); return timer; }, clearTimer: () => {}, logger: quiet });
   const replayed = [];
@@ -1148,8 +1141,7 @@ test('the sweep arms only while rows wait, and a kick runs a pass soon', async (
 // ─── The move sweep at the end of a pass ─────────────────────────────────────
 
 function sweepOutbox(warned = []) {
-  const db = new Database(':memory:');
-  applySchema(db);
+  const db = schemaDatabase();
   const outbox = createProjectOutbox({ db, setTimer: () => ({}), clearTimer: () => {}, logger: { log() {}, warn: (line) => warned.push(String(line)) } });
   outbox.setReplayer({ replay: async () => ({ applied: true, status: 200, done: [] }) });
   const add = (writeId) => outbox.enqueue({ home: IDS.tin, projectId: 'prj_q', writeId, action: 'update_slice', body: { args: {} }, conversationId: 'c-b' });

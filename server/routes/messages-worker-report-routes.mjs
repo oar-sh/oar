@@ -3,6 +3,12 @@ import { claudePlanUsageFromResult, normalizeClaudePlanUsage } from '../services
 import { normalizeCopilotWorkerUsage } from '../services/plan-usage-copilot.mjs';
 import { normalizeGrokTurnUsage } from '../services/plan-usage-grok.mjs';
 import { normalizeDeepSeekUsageReport } from '../services/plan-usage-deepseek.mjs';
+import { CODEX_PLAN_PROVIDER_ID, CODEX_PLAN_RATE_LIMITS_ROUTE, sharedCodexPlanUsage } from '../services/plan-usage-codex-plan.mjs';
+
+// A codex-plan chat's Codex refused as signed out (codex-turn-runner.mjs OPENAI_CODEX_ROUTES.planSignedOut).
+export const CODEX_PLAN_SIGNED_OUT_ROUTE = '/api/codex-plan-signed-out';
+// A refresh that worked this recently answers for the sign-in: no forced one.
+export const CODEX_PLAN_SIGNED_OUT_DEBOUNCE_MS = 5 * 60_000;
 import { normalizeBackgroundTaskDigest } from '../../shared/worker-runtime/background-task-digest.mjs';
 import { normalizeBuildId } from '../../shared/build-id.mjs';
 import { recordClaudeCliStart } from '../services/claude-session-leftovers.mjs';
@@ -19,6 +25,8 @@ import {
 } from './messages-helpers.mjs';
 import { agentConversationOf, isAgent } from '../services/relay-principal.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
+import { MODEL_BRIDGE_SPEND_CAP_PATH, modelBridgeKeyOwner } from '../../shared/model-bridge-providers.mjs';
+import { modelBridgeCapState } from '../services/plan-usage-model-bridge.mjs';
 
 // The reports a session worker posts: its heartbeat (with the recovery of
 // the rows it no longer holds), its native session ids, and its context,
@@ -556,9 +564,10 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     }
     // The DeepSeek worker runs the same CLI (against DeepSeek) and resumes
     // its sessions the same way; the Claude API worker is the Claude one on
-    // an API key.
+    // an API key; the bridge kinds (openai-api, gemini) run it against the
+    // worker's model bridge.
     const nativeSessionProvider = String(runtimeSession.provider_type || 'github').trim().toLowerCase();
-    if (nativeSessionProvider !== 'claude' && nativeSessionProvider !== 'deepseek' && nativeSessionProvider !== 'claude-api') {
+    if (!['claude', 'deepseek', 'claude-api', 'openai-api', 'gemini'].includes(nativeSessionProvider)) {
       return res.status(409).json({ error: 'Conversation is not bound to the Claude provider' });
     }
     if (typeof stmts.updateRuntimeSessionClaudeNativeSessionId?.run !== 'function') {
@@ -601,9 +610,9 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     }
     // The Claude Cloud worker reports the same shape (the cloud session's
     // context and token usage), and so do the DeepSeek and Claude API ones
-    // (the same CLI).
+    // (the same CLI), and the model bridge's (OpenAI API, Gemini).
     const contextUsageProvider = String(runtimeSession.provider_type || 'github').trim().toLowerCase();
-    if (!['claude', 'claude-cloud', 'deepseek', 'claude-api'].includes(contextUsageProvider)) {
+    if (!['claude', 'claude-cloud', 'deepseek', 'claude-api', 'openai-api', 'gemini'].includes(contextUsageProvider)) {
       return res.status(409).json({ error: 'Conversation is not bound to the Claude provider' });
     }
     if (typeof stmts.updateRuntimeSessionContextUsage?.run !== 'function') {
@@ -648,6 +657,50 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     });
     if (!applied) return res.status(400).json({ error: 'Missing usable usage metrics' });
     res.json({ ok: true, cycle: applied.cycle.key });
+  });
+
+  // POST /api/codex-plan-rate-limits — a Codex worker forwards each
+  // account/rateLimits/updated it sees ({ conversationId, rateLimits }).
+  // Only a codex-plan chat's: a key chat's limits are not the plan's. The
+  // update is sparse; it is merged into the stored `codex-plan` row.
+  app.post(CODEX_PLAN_RATE_LIMITS_ROUTE, auth, (req, res) => {
+    touchCli();
+    if (!planUsageService?.saveSnapshot) return res.status(500).json({ error: 'Plan usage storage is unavailable' });
+    const conversationId = String(req.body?.conversationId || '').trim();
+    if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });
+    const runtimeSession = stmts.getRuntimeSessionByConversation.get(conversationId);
+    if (!runtimeSession) return res.status(404).json({ error: 'Runtime session not found for conversation' });
+    if (String(runtimeSession.provider_type || '').trim().toLowerCase() !== CODEX_PLAN_PROVIDER_ID) {
+      return res.status(409).json({ error: 'Conversation is not bound to the Codex plan provider' });
+    }
+    const usage = sharedCodexPlanUsage(deps, planUsageService);
+    // Limits that reach the relay after a sign-out are that sign-in's: dropped.
+    if (usage.signedIn() === false) return res.json({ ok: true, stored: false });
+    const merged = usage.recordUpdate(req.body);
+    if (!merged) return res.status(400).json({ error: 'Missing rateLimits' });
+    res.json({ ok: true });
+  });
+
+  // POST /api/codex-plan-signed-out — a codex-plan chat's Codex was refused
+  // as signed out (a 401) ({ conversationId }). The relay asks ChatGPT once
+  // (a forced refresh on the account host): a refusal for good ends the
+  // sign-in and stops every plan chat (onAccountEvent); an auth.json another
+  // Codex rotated meanwhile stays signed in (codex-account.mjs).
+  app.post(CODEX_PLAN_SIGNED_OUT_ROUTE, auth, (req, res) => {
+    touchCli();
+    const conversationId = String(req.body?.conversationId || '').trim();
+    if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });
+    const runtimeSession = stmts.getRuntimeSessionByConversation.get(conversationId);
+    if (!runtimeSession) return res.status(404).json({ error: 'Runtime session not found for conversation' });
+    if (String(runtimeSession.provider_type || '').trim().toLowerCase() !== CODEX_PLAN_PROVIDER_ID) {
+      return res.status(409).json({ error: 'Conversation is not bound to the Codex plan provider' });
+    }
+    const account = deps.openAICodexProvider?.account?.() || null;
+    if (typeof account?.refreshIfDue !== 'function') return res.json({ ok: true, checked: false });
+    const lastOk = Number(account.lastRefreshOkAt) || 0;
+    if (lastOk && Date.now() - lastOk < CODEX_PLAN_SIGNED_OUT_DEBOUNCE_MS) return res.json({ ok: true, checked: false, recent: true });
+    Promise.resolve().then(() => account.refreshIfDue({ force: true })).catch(() => {});
+    return res.json({ ok: true, checked: true });
   });
 
   // POST /api/deepseek-plan-usage — DeepSeek worker reports, after a turn,
@@ -757,7 +810,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
       // The worker that ran the turn, then the chat's billing; the report's
       // own word only when the chat has no binding.
       provider = registeredKind || normalizeClaudeBilling(chatProvider);
-    } else if (!['claude-cloud', 'deepseek', 'cursor', 'grok'].includes(chatProvider)) {
+    } else if (!['claude-cloud', 'deepseek', 'cursor', 'grok', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan'].includes(chatProvider)) {
       return res.status(409).json({ error: 'Conversation keeps no token usage' });
     }
     if (report.provider && report.provider !== provider) {
@@ -771,6 +824,27 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
       : tokenUsageService.recordTurn({ conversationId, provider, billing, report });
     if (!booked) return res.status(501).json({ error: 'Token usage storage is unavailable' });
     res.json({ ok: true, provider, billing, models: booked.map((entry) => entry.model) });
+  });
+
+  // GET MODEL_BRIDGE_SPEND_CAP_PATH?kind=<worker kind>: the monthly spend cap
+  // of the key that kind runs on and the month's booked cost over its paths
+  // (plan-usage-model-bridge.mjs). Read-only; the cap is set by the person
+  // alone (POST /api/settings/<kind>). 503 when the relay cannot say: the
+  // worker refuses the call then.
+  app.get(MODEL_BRIDGE_SPEND_CAP_PATH, auth, (req, res) => {
+    const workerKind = String(req.query?.kind || '').trim().toLowerCase();
+    if (!modelBridgeKeyOwner(workerKind)) return res.status(400).json({ error: 'kind must be a worker kind on a bridge provider\'s key' });
+    try {
+      if (!tokenUsageService || typeof deps.getModelBridgeSettings !== 'function') throw new Error('Spend cap storage is unavailable');
+      res.json(modelBridgeCapState({
+        workerKind,
+        getModelBridgeSettings: deps.getModelBridgeSettings,
+        readPeriods: (options) => tokenUsageService.readPeriods(options),
+      }));
+    } catch (error) {
+      console.warn(`[${ts()}] spend cap state kind=${workerKind} failed: ${error?.message || error}`);
+      res.status(503).json({ error: 'The spend cap state is unavailable' });
+    }
   });
 
   // POST /api/claude-plan-usage — Claude worker reports the session's

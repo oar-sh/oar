@@ -7,6 +7,8 @@
 // the global current model (e.g. "claude-opus-5") whenever the requested id
 // was missing from that catalog.
 
+import { MODEL_BRIDGE_PROVIDER_TYPES, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
+
 export const AUTO_MODEL_SENTINEL = 'auto';
 
 export function normalizeProviderModelId(value) {
@@ -101,6 +103,11 @@ const PROVIDER_LABELS = Object.freeze({
   'claude-cloud': 'Claude Cloud',
   deepseek: 'DeepSeek',
   'claude-api': 'Claude API',
+  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, `${modelBridgeProvider(kind).label} API`])),
+  'openai-api': 'OpenAI API (Claude Code engine)',
+  'gemini-plan': 'Gemini (Google AI plan)',
+  'openai-codex': 'OpenAI API',
+  'codex-plan': 'Codex',
 });
 const CLAUDE_PROVIDERS = new Set(['claude', 'claude-cloud', 'claude-api']);
 const LONG_CONTEXT_SUFFIX = /\[1m\]$/i;

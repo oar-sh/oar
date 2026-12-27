@@ -94,7 +94,9 @@ function fresh() {
 }
 
 test('index.html mounts Claude\'s SDK in three provider tabs, Cursor\'s in one, the helper under General', () => {
-  assert.deepEqual(AGENT_SDK_IDS, ['claude', 'cursor', 'koffi']);
+  assert.deepEqual(AGENT_SDK_IDS, ['claude', 'cursor', 'openai', 'gemini', 'codex', 'koffi']);
+  assert.equal(row('agent-sdk-openai-codex-row').dataset.agentSdk, 'codex');
+  assert.ok(row('agent-sdk-openai-codex-row').closest('#settings-provider-panel-openai #openai-codex-section'));
   for (const id of CLAUDE_ROWS) assert.equal(row(id).dataset.agentSdk, 'claude', id);
   assert.ok(row('agent-sdk-claude-row').closest('#settings-provider-panel-claude'));
   assert.ok(row('agent-sdk-claude-api-row').closest('#settings-provider-panel-claude-api'));
@@ -103,6 +105,18 @@ test('index.html mounts Claude\'s SDK in three provider tabs, Cursor\'s in one, 
   assert.equal(row('agent-sdk-cursor-row').dataset.agentSdk, 'cursor');
   assert.ok(row('agent-sdk-koffi-row').closest('#settings-panel-general .settings-section'));
   assert.equal(row('agent-sdk-koffi-row').hidden, true, 'hidden until a snapshot says otherwise');
+});
+
+test('the OpenAI tab\'s native section mounts Claude\'s SDK and the OpenAI SDK its bridge runs on', () => {
+  for (const [id, sdkId] of [['agent-sdk-openai-native-claude-row', 'claude'], ['agent-sdk-openai-native-openai-row', 'openai']]) {
+    assert.equal(row(id).dataset.agentSdk, sdkId, id);
+    assert.ok(row(id).closest('#settings-provider-panel-openai #openai-native-section'), id);
+  }
+  fresh();
+  applyAgentSdkState(snapshot({ openai: { ...sdk('openai'), label: 'OpenAI SDK', pinned: '7.69.0' } }));
+  assert.equal(partOf('agent-sdk-openai-native-openai-row', 'label').textContent, 'OpenAI SDK');
+  assert.equal(partOf('agent-sdk-openai-native-openai-row', 'status').textContent, 'Not installed · pinned 7.69.0 · none installed');
+  assert.deepEqual(visibleButtons('agent-sdk-openai-native-openai-row'), ['Install']);
 });
 
 test('a missing SDK offers Install in every tab it is mounted in', () => {

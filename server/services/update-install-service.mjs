@@ -20,7 +20,7 @@ import {
   prepareSelfUpdateBuild,
 } from './native-addon-build-service.mjs';
 import { restoreSqliteTempEnv } from './database-file.mjs';
-import { resolveNpmInvocation, selfUpdateInstallArgs } from './oar-cli-helpers.mjs';
+import { npmSpawnSpec, resolveNpmInvocation, selfUpdateInstallArgs } from './oar-cli-helpers.mjs';
 import { compareSemverIsh, parseSemverIsh } from '../../shared/update-semver.mjs';
 
 // Applies an OAR self-update: `npm i -g @oar-sh/oar@<version>` with the log
@@ -243,17 +243,19 @@ export function createUpdateInstallService({
       broadcast();
       return { ok: false, statusCode: 500, error: lastError };
     };
-    // npm itself is a shim on Windows; spawn npm.cmd through a shell there
-    // (args are fixed strings + a validated semver, so no injection surface).
+    // On Windows npm is this Node with its npm-cli.js, no shell; only an
+    // npm.cmd fallback runs through cmd.exe, every token quoted (the args are
+    // fixed strings + a validated semver, so no injection surface).
     const npm = resolveNpmInvocation({ execPath, packageRoot, platform, env, existsImpl });
     // npm, node-gyp and the new install's binding check write their temp files to the system's folder, not the relay's data/tmp.
     const npmEnv = restoreSqliteTempEnv({ ...npm.env }, { env });
     const npmInstall = async (version) => {
+      const spec = npmSpawnSpec(npm, selfUpdateInstallArgs(npm, `${UPDATE_PACKAGE_NAME}@${version}`), { platform });
       const outcome = await runToCompletion(
-        () => spawnImpl(npm.command, selfUpdateInstallArgs(npm, `${UPDATE_PACKAGE_NAME}@${version}`), {
+        () => spawnImpl(spec.command, spec.args, {
           stdio: ['ignore', 'pipe', 'pipe'],
           env: npmEnv,
-          ...(platform === 'win32' ? { windowsHide: true, shell: true } : { detached: true }),
+          ...(platform === 'win32' ? { windowsHide: true, ...(spec.shell ? { shell: true } : {}) } : { detached: true }),
         }),
         {
           timeoutMs: UPDATE_INSTALL_TIMEOUT_MS,

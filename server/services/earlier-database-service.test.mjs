@@ -875,7 +875,7 @@ test('a launcher that ran the relay on the package database, with nothing of it 
   const base = { unpinnedLaunchers: ['launcher.cmd'], serverDir: path.join('pkg', 'server'), dbPath: path.join('state', 'data', 'copilot.db') };
   // With a trace of such a relay it is said as a fact, without one as a may.
   const line = lostPackageDatabaseWarning({ ...base, earlierDatabase: { status: 'no-earlier-database' }, evidence: true });
-  assert.match(line, /^\[data\] WARNING: an autostart launcher of an earlier version ran this relay on the database inside the installed package \(.+\), and no copy of it was found: the update removed it with the old version\. This relay runs on .+\. If you saved that folder, see "save your data before this update" in the upgrade notes \(CHANGELOG\.md\)\.$/);
+  assert.match(line, /^\[data\] WARNING: an autostart launcher of an earlier version ran this relay on the database inside the installed package \(.+\), and no copy of it was found: the update removed it with the old version\. This relay runs on .+\. If you saved that folder, see "save your data before this update" in the 0\.9\.14 upgrade notes of the full changelog \(https:\/\/github\.com\/oar-sh\/oar\/blob\/main\/CHANGELOG\.md\)\.$/);
   assert.ok(!line.includes('\n'));
   const maybe = lostPackageDatabaseWarning({ ...base, earlierDatabase: { status: 'no-earlier-database' } });
   assert.match(maybe, /^\[data\] WARNING: an autostart launcher of an earlier version may have run this relay on the database inside the installed package \(.+\), and no copy of it was found: if it did, the update removed it with the old version\./);

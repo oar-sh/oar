@@ -170,7 +170,7 @@ function describeOther(other) {
 
 // What an older `oar` does instead (it refuses `oar update` itself).
 function olderHint(cli) {
-  const renew = cli.checkout ? 'update this checkout (git pull)' : 'install this one again with the npm of its own Node.js (npm install -g @oar-sh/oar)';
+  const renew = cli.checkout ? 'update this checkout (git pull, then pnpm install)' : 'install this one again with the npm of its own Node.js (npm install -g @oar-sh/oar)';
   return `This oar: ${cli.path}. Use the oar that came with the relay (which -a oar; on Windows: where oar), or ${renew}.`;
 }
 

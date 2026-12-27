@@ -1,6 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
+
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { waitForApp } from "./helpers/browser-signin.mjs";
+import { repoRoot } from "./relay-server-harness.mjs";
 
 // The settings modal was split from one long scrolling column into tab
 // panels (General | Appearance | Providers | … ) with per-provider
@@ -155,9 +159,18 @@ const LEGACY_SETTINGS_IDS = [
 ];
 
 const TABS = ["general", "appearance", "providers", "tools", "relays", "security", "browser-link", "previews", "shares", "notifications", "bots"];
-// Copilot leads, matching the DOM order in index.html: it is the default
-// provider, so its panel is the one a first-time visitor lands on.
-const PROVIDER_TABS = ["copilot", "openai", "claude", "claude-api", "claude-cloud", "grok", "cursor", "deepseek"];
+// The provider sub-tabs, as the app lists them (SETTINGS_PROVIDER_TABS in
+// settings-tabs.js), so a new provider's tab needs no edit here. Copilot
+// leads, matching the DOM order in index.html: it is the default provider,
+// so its panel is the one a first-time visitor lands on.
+const PROVIDER_TABS = appProviderTabs();
+
+function appProviderTabs() {
+  const source = fs.readFileSync(path.join(repoRoot, "server", "public", "app", "settings-tabs.js"), "utf8");
+  const list = source.match(/^const SETTINGS_PROVIDER_TABS = \[([^\]]*)\];$/m);
+  if (!list) throw new Error("settings-tabs.js names no SETTINGS_PROVIDER_TABS list");
+  return [...list[1].matchAll(/'([a-z0-9-]+)'/g)].map((match) => match[1]);
+}
 
 // A test that acts before the app's start is over opens Settings during the
 // sign-in (its requests go without the session's key and are refused), and
@@ -253,9 +266,19 @@ test.describe("tabbed settings modal", () => {
 
     await page.locator("#settings-tab-providers").click();
     await expectActiveTab(page, "providers");
-    await expect(page.locator("#settings-modal [data-settings-provider-tab]")).toHaveCount(
+    // Every listed tab shows; the Codex (ChatGPT plan) tab is in the DOM but
+    // stays hidden, with its panel, until its sign-in works.
+    await expect(page.locator("#settings-modal [data-settings-provider-tab]").filter({ visible: true })).toHaveCount(
       PROVIDER_TABS.length,
     );
+    expect(
+      await page.locator("#settings-modal [data-settings-provider-tab]").evaluateAll((tabs) =>
+        tabs.map((tab) => tab.dataset.settingsProviderTab).sort(),
+      ),
+    ).toEqual([...PROVIDER_TABS, "codex"].sort());
+    await expect(page.locator("#settings-provider-tab-codex")).toBeHidden();
+    await expect(page.locator("#settings-provider-tab-codex")).toHaveAttribute("hidden", "");
+    await expect(providerPanel(page, "codex")).toBeHidden();
 
     for (const providerTab of PROVIDER_TABS) {
       await page.locator(`#settings-provider-tab-${providerTab}`).click();
@@ -658,9 +681,17 @@ test.describe("the tab strip on a phone", () => {
     expect(state.room).toBeGreaterThan(0);
     expect(state.fade).toBe("right");
 
-    await page.locator("#settings-provider-tab-deepseek").dispatchEvent("click");
-    await expectActiveProviderTab(page, "deepseek");
-    state = await readStrip(page, SUB_STRIP, "settings-provider-tab-deepseek");
+    // The last tab the strip shows (A to Z by label), read from the page: the
+    // strip goes to its end.
+    const shown = await page.locator("#settings-modal [data-settings-provider-tab]").filter({ visible: true })
+      .evaluateAll((tabs) => tabs.map((tab) => ({ id: tab.dataset.settingsProviderTab, label: tab.textContent.trim() })));
+    expect(shown.length).toBeGreaterThan(1);
+    const labels = shown.map((tab) => tab.label);
+    expect(labels).toEqual([...labels].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" })));
+    const last = shown[shown.length - 1].id;
+    await page.locator(`#settings-provider-tab-${last}`).dispatchEvent("click");
+    await expectActiveProviderTab(page, last);
+    state = await readStrip(page, SUB_STRIP, `settings-provider-tab-${last}`);
     expect(state.fade).toBe("left");
     expect(state.scrollLeft).toBeGreaterThanOrEqual(state.room - 1);
     expectClear(state);
