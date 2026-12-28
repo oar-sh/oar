@@ -3,6 +3,467 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
+## [0.9.51] — 2026-12-28
+
+0.9.51 also ships the changes of 0.9.50, which was not released on its own;
+they follow in the next section. Coming from 0.9.49, read both.
+
+Highlights: **MCP servers grow up.** Test a server and accept its tools
+before any session sees them; a tool that is new or changed later stays
+hidden until you accept it again. Local (stdio) servers and npm packages
+are served, and pipeline steps can name the MCP servers they get.
+**Pipelines are easier to find and arrange:** search, tags, pins, groups
+and families in the overview, a **Paused** switch of your own, and your
+Quick switches in the chat header. **Untrusted text in pipelines:** mark an
+input as untrusted, and text from outside reaches agent steps fenced as
+data, also through called pipelines and paired relays. Steps that are sent
+back are told what you sent the earlier attempts, and a step that forgets
+its `step_result` is reminded once. **Codex plan mode** now runs every
+command inside Codex's read-only sandbox, and git reads there start no
+program a repository's config names. Seven database migrations on top of
+0.9.50's four: going back to 0.9.49 means restoring the backup made before
+the update (see Upgrade notes).
+
+### Added
+
+- **Finding and arranging pipelines.** The pipelines overview gets a
+  search (`/`) over the key, the title and the use line; tags (🏷) with a
+  chip per tag to filter by; a **Needs attention** chip; a sort by name,
+  last run or last change; pins (📌) that keep pipelines at the top, in the
+  order you drag them; and a Quick switches bar (⚡ on a row) with the
+  switches you flip most. A **Paused** switch of your own holds a pipeline
+  like `run.paused: true` without editing its file. Pins, tags, Quick
+  switches and the pause switch belong to this relay, make no revision, and
+  only you change them (see
+  [Finding and arranging pipelines](docs/pipelines.md#finding-and-arranging-pipelines)).
+- **Groups and families.** Group pipelines into named groups (drag a row in
+  or use 📁), reorder them, or view them by family: the pipelines that call
+  each other.
+- **Quick switches in the header.** Flip your Quick switches from anywhere
+  through the ⚡ menu.
+- **Agents may tidy up.** With a new switch on, agents may tag pipelines and
+  sort them into groups; each change shows in your Inbox with Undo. Pins,
+  Quick switches and the pause switch stay yours alone.
+- **Untrusted text in pipelines.** Mark a pipeline input `untrusted: true`
+  for text from outside, such as a mail or a form; an `http` segment's
+  outputs are always untrusted. An agent or check step gets such text in a
+  fenced block under a line that says where it came from and that it is
+  data, in its Inputs list and where a placeholder fills it into the
+  prompt; a value handed on unchanged keeps the mark. The editor warns
+  (`untrusted_tools_open`) when a step reads untrusted text with its tools
+  open (see [Untrusted text](docs/pipelines.md#untrusted-text)).
+- **Untrusted text follows a pipeline call.** Text a called pipeline took
+  from outside (an http answer, an untrusted input) stays marked and fenced
+  when its outputs come back to the calling pipeline, also across paired
+  relays (an older paired relay's outputs count as untrusted), in the
+  maintainer's case prompts, and in `read_run`.
+- **Orders survive a send-back.** When a step is sent back or retried in a
+  fresh session, its new attempt is told what the maintainer and you sent
+  to the earlier attempts, including what you typed into a failed step's
+  session before **Retry** or the send-back.
+- **One reminder for a forgotten step_result.** An agent whose turn ends
+  without handing in its step's result is reminded once, in the same
+  session.
+- **Placeholder defaults.** `{{ x | default: "none" }}` fills in a text when
+  a value is missing or empty, instead of holding the run. The editor now
+  warns `placeholder_syntax` ("… is not a placeholder: the only filter is
+  | default: "<text>"") at any other `{{ x | ... }}`; such text still runs
+  as before. A secret with a default, or a default over 200 characters, is
+  a problem. A placeholder name no run fills (a misspelt segment, a bare
+  name) warns `placeholder_name`, and a default in a cmd script's argument
+  is checked for the characters cmd refuses.
+- **The relay's own name in pipelines.** `{{ run.relay }}` in pipeline
+  texts and `OAR_RELAY` for scripts give the relay's own name, so one
+  pipeline file works on every relay.
+- **Pick the model per run.** A pipeline's executor `model` and `effort`
+  take placeholders, e.g. `{{ inputs.model }}`, so one segment can run with
+  the model a run asks for; values from untrusted text are refused. An image
+  step prices its spend limits at the model it fills in. An executor `cwd`
+  placeholder that reads untrusted text, from a called pipeline too, is
+  refused as well.
+- **MCP servers for pipeline steps.** A step's executor names the MCP
+  servers its session gets in `mcp` (at most 8, each optionally limited to
+  some of its tools); the session gets exactly those. It works with every
+  `tools` setting, a server needs **Pipelines may use this server**, and
+  every output of a step with servers counts as untrusted. Before each step
+  the servers are checked again, and one that cannot serve fails the step
+  with `executor_mcp_unavailable` before a session is made (see
+  [Executors](docs/pipelines.md#executors)).
+- **MCP servers: tools are pinned.** **Test** lists a server's tools with
+  their parameters, and **Accept tools** accepts the set the panel shows. A
+  tool that is new or changed since then stays hidden from every session
+  until you accept it again, and the row shows what changed. A server can be
+  switched on only once its tools are accepted. Invisible characters
+  (control characters except tab and newline, zero-width and bidi
+  characters and the like) are taken out of a tool's names and texts before
+  it is shown, accepted or served. A tool is hidden as `invisible characters`
+  only when two of its keys become the same that way, and as
+  `schema too deep` when its schema nests deeper than 32 levels. A set you
+  accepted before this update whose tools held invisible characters shows as
+  changed and needs a new **Accept tools** (see
+  [MCP servers](docs/mcp-servers.md)).
+- **Local (stdio) MCP servers.** A server can now be a command the relay
+  runs: one process per session and server, started on first use in the
+  session's folder or in a fixed folder you name (**Folder**), with only a
+  small environment plus the variables you give it. A crash restarts it
+  after 1, 5 and 30 s, then it stays down; **Test** shows its error output. A local server can also run an npm package at an exact
+  version: **Install** fetches it without running any install scripts, and
+  the server can be switched on only after you looked at the package card
+  and pressed **Confirm package**. Another version needs a new confirm and a
+  new accept of its tools. Agents can add local servers only while
+  **Agents may add local (stdio) servers** is on, as well as **Agents may
+  manage MCP servers**.
+- **Legacy SSE MCP servers.** Servers that speak the older SSE transport are
+  served too, one stream per session. The endpoint the server names must be
+  on the same origin as its URL, and redirects are not followed. An event
+  over the size limit ends the stream with "an event was over N bytes".
+  Requests the server sends on the stream are refused, a bounded number at a
+  time.
+- **Agents may manage MCP servers.** With **Agents may manage MCP servers**
+  on, agents can add, test, switch on, edit and delete MCP servers through
+  `relay_tool`; stdio servers need a second switch. Agents get the same
+  checks as you, and each change leaves a notice in your Inbox.
+- **Agents may store secrets.** Agents can store secrets (`set_secret`, with
+  a `value` or a `value_file`) but never read them back. They can replace a
+  secret you made only if you turned on **agents may replace**. Settings
+  shows who made each secret.
+- **A server an agent points at your secrets waits for you.** When an agent
+  adds an MCP server, or points one somewhere else, and it names a secret
+  you made, the server makes no connection, not even a test, until you
+  accept it in Settings → MCP servers: use **Accept** or **Reject** on its
+  row. **Reject** switches it off and takes your secrets out of it. If an
+  agent later changes where it points or which of your secrets it names, it
+  waits again; your own edits never do. Secrets made by agents don't count.
+  A stdio server's environment and a server's extra headers are part of
+  what you accept: an agent adding, changing or removing an entry, or giving
+  a new value to a secret there that agents can write, makes the server wait
+  for you again.
+- When the relay stops a session worker, it now asks the worker to stop
+  first and gives it time to end on its own. The worker's cleanup then runs:
+  its turn's usage is booked and its CLI is ended. Only what is still
+  running after that wait is ended by force. You can set the wait in
+  Settings → General → **Grace period when the relay stops a worker**: from
+  **None** (stop at once, as before) up to 30 s in 0.5 s steps, 3 s by
+  default. It applies at once, without a restart. Workers stopped together
+  share one wait. The stop never takes another session's worker, or anything
+  that worker started, along with it.
+- **Projects: a slice's dependencies are editable.** The slice's **Edit**
+  dialog has a **Depends on** field, and `update_slice` takes `depends_on`,
+  the whole list (`[]` removes them all). A dependency that was dropped no
+  longer counts in the warning that a slice was verified before its
+  dependencies.
+- **Projects: `update_slice` takes `milestone`,** to move a slice to
+  another milestone with the same rights and refusals as `slices.move`.
+
+### Changed
+
+- **Codex plan mode runs every command inside Codex's read-only sandbox as
+  well as under OAR's command list,** and git reads there no longer start
+  programs named in a repository's config (external diff, textconv,
+  fsmonitor, filters).
+- In Codex ask, agent and autopilot chats, git commands run with fsmonitor
+  and external diff switched off, so git can be slower in a very large
+  repository that relies on fsmonitor. Codex asks about the programs on
+  OAR's list, and OAR accepts each once.
+- **Pipelines:** `read_run` compact lists failed fan-out items with their
+  clipped error.
+- **Pipelines:** cards no longer cut a long maintainer note silently; a cut
+  text ends with a clip marker.
+- **Pipelines:** steps are no longer reminded after you stop a turn, and a
+  new attempt is told only what you typed to the earlier one. Stopping a
+  turn after its step_result was refused now fails the step with
+  `port_check` instead of leaving it running.
+- **MCP servers in agy and Grok sessions:** the local forwarder no longer
+  reads the relay's agent key. It swaps a one-time code from a private file
+  at the gateway for a token bound to that server, and renews it at the
+  gateway while the session and the server allow it.
+
+### Fixed
+
+- **Codex plan mode:** the two plan-mode issues the 0.9.49 and 0.9.50 notes
+  left open (no OS sandbox, programs named in a repository's git config)
+  are fixed; see Changed.
+- **Pipelines:** a gate is fenced when it reads untrusted text through a
+  placeholder. A step whose run can't be read fails (`run_unreadable`)
+  instead of starting unfenced. An overlong list of marked names from a
+  paired relay marks everything. An untrusted value in a model or effort
+  placeholder holds the run at once.
+- **Pipelines:** a `{{ inputs.<port> }}` placeholder takes the mark of the
+  step port's source, so a port named differently from the pipeline input
+  it is wired from is fenced as well.
+- **Remote relays:** a turn stopped on a paired relay now reads as stopped,
+  not failed, so a pipeline step running there gets no step_result reminder
+  after a Stop.
+- **Projects:** Claude agents did not see `slices.move` in `update_project`;
+  they do now.
+- **Projects: the project page nests by release group.** Each group is a
+  fold with its milestones and its single slices (an open one unfolded, a
+  released one folded, remembered in this browser). A slice put into
+  another group than its milestone's shows there and stays greyed in its
+  milestone with → and that group's key. Milestones in no group follow
+  below. A paired relay's page shows the same nesting, read-only.
+- **Projects on a paired relay:** its view of the project page no longer
+  shows the session that made or closed a group or milestone on a third
+  relay.
+- **Sign-in:** when the token was right but the browser did not keep the
+  session cookie, the sign-in page now says so, instead of showing the
+  sign-in again (see
+  [Troubleshooting](docs/troubleshooting.md)).
+- **Gemini (Google AI plan):** the *Why:* text's path scrub no longer shows
+  the last part of a path when that name only stands inside a longer name
+  (two short paths with spaces between them).
+- **Gemini (Google AI plan):** agy's command list right after it starts no
+  longer opens an empty background turn that could hold the next message.
+
+### Upgrade notes
+
+- **Seven database migrations, 0086 to 0092, on top of 0.9.50's 0082 to
+  0085; the schema goes to 92.** They add the MCP agent changes, secrets,
+  pins, tags, Quick switches, the pause switch, groups and agents' organize
+  changes, and the wait on a server an agent points at your secrets, and
+  switch registered MCP servers off in the pipeline step sessions made
+  before the update.
+  With backups on, the relay first writes a copy of the database named for
+  the version it replaces (`oar-<version>-<date and time>-pre-update.db`);
+  if backups are off, run `oar backup` before the update.
+- **Downgrading:** 0.9.51 moves the database to schema 92 (migrations
+  0082-0092). OAR 0.9.49 refuses to start on it (`DB_SCHEMA_NEWER`, exit
+  code 78). The only way back is the backup OAR made before the update
+  (Settings → Backups): restore it, then start 0.9.49. Everything done on
+  0.9.51 after that backup is lost.
+- **Pipeline steps** now get only the MCP servers their executor names in
+  `executor.mcp`; a step that names none gets none, even servers that are on
+  by default. Step sessions kept from before the update have their MCP
+  servers switched off once by the upgrade. If a step needs a server, name it
+  in its `executor.mcp`.
+- **Placeholders:** a saved pipeline with `{{ x | ... }}` text other than
+  `| default:` shows a `placeholder_syntax` warning and runs as before.
+- **The 0.9.50 upgrade notes apply as well** (its four migrations run in
+  the same update). Coming from 0.9.48 or older, the 0.9.49 upgrade notes
+  apply too.
+
+### Known issues
+
+- In OpenAI/Codex chats in agent mode, a long command that waits for OAR's
+  approval shows no live background row and no Stop button; its result and
+  exit code arrive when it ends. A fix is planned for 0.9.52.
+- A local (stdio) MCP server whose command or folder an agent can write to
+  runs those files as they are at the time, with the secrets you gave it.
+  Accepting a server covers its settings, not later changes to those files.
+- On Linux and macOS, if every process of a worker ends during the stop
+  grace and only an orphan it started during the grace is left, the stop
+  reports a graceful end and does not stop the orphan, because orphans are
+  reparented and can't be traced back to the worker.
+- When a pipeline step gets a new attempt, a board card's follow-up and a
+  message an agent sent to the step's session with its token (not from
+  another relay) are carried over as if the owner had typed them. A fix is
+  planned for 0.9.52.
+- A step's `model` and `effort` refuse values from untrusted text, a called
+  pipeline's outputs included, but the untrusted mark does not yet follow a
+  script step's outputs: a value passed on that way can still fill them. A
+  fix is planned for 0.9.52.
+- Codex and OpenAI API chats: on Windows, and on a host where Codex's
+  sandbox self-test has failed or has not passed yet, plan mode declines
+  every command Codex asks about; the other modes work there as usual.
+- **Codex usage on a stop:** the relay now asks a Codex worker to stop and
+  waits the grace period first, and a worker that ends within it books the
+  calls of the turn it was in. When the relay ends the worker by force
+  (grace **None**, or the worker still running after the wait), those calls
+  may still go unbooked.
+- The 0.9.50 known issues apply otherwise; the Codex usage item above
+  replaces its "Codex usage on a relay stop".
+
+## 0.9.50 — not released on its own
+
+Its changes ship in 0.9.51.
+
+Highlights: **MCP servers.** Register MCP servers of your own on the relay,
+and switch them on per session; the relay's MCP gateway adds the server's
+credential, so the session never sees it. Only http servers are served in
+this release. Projects get **release groups**: collect milestones and slices
+into a release, and close the group as the release step. A pipeline's new
+**Agent edits keep agents may run** switch lets agents you gave an edit
+grant save it without switching agents may run off. Codex's web search and
+sub-agents can be switched in Settings → Tools, a Codex turn at the ChatGPT
+plan's limit pauses instead of failing, and DeepSeek no longer prices the
+web searches DeepSeek stopped billing. Four database migrations: take a
+backup before the first start (see Upgrade notes).
+
+### Added
+
+- **MCP servers:** Settings → **MCP** lists the MCP servers you register on
+  the relay, with an add and edit form, an on switch and a health dot. A
+  server names its credentials (a header or environment values) by secret
+  name from Settings → Security → Secrets; the form never holds a value, and
+  a secret an MCP server names cannot be deleted. A URL is `https://`, or
+  `http://` for a loopback or private address with **Allow http://** ticked.
+  A new server starts off. Only the owner, in the browser, registers,
+  changes and deletes servers.
+- **MCP servers: http only.** stdio and sse servers can be registered but
+  are listed off with a reason: the gateway does not serve their transport
+  yet, and they cannot be switched on for a session.
+- **MCP servers in a session:** a server you switched on reaches a session
+  through the relay's MCP gateway on a loopback port. The session's CLI gets
+  the gateway's address and a token bound to that session, never the
+  server's own credential, which the gateway adds. A server is off for every
+  session until you switch it on in Settings → **Tools** (a row per enabled
+  server, Global and per provider) or in a session's **🧰 Tools** tab, group
+  **MCP servers**. Switching one on applies from the next turn (the CLI
+  restarts while idle and resumes the same session); switching it off acts
+  at once, at the gateway. Every text a server returns reaches the agent
+  fenced as untrusted data. A server that is down answers its tool calls
+  with an error and does not stop the session from starting.
+- **MCP servers: which providers.** Claude, Claude API, DeepSeek, OpenAI API
+  (Claude Code engine), Gemini API, Gemini (Google AI plan) and Grok are
+  wired. Copilot, Codex, OpenAI API (Codex engine) and Cursor sessions show
+  the server greyed out and cannot use it. Gemini (Google AI plan) and Grok
+  start a small local forwarder per server (`oar-mcp-bridge`), which makes
+  its own session token from the relay's data folder, so no credential goes
+  into their MCP config. The forwarder makes that token again before it runs
+  out, so agy and Grok sessions renew their gateway token on their own, even
+  within a long turn; the gateway still checks the session, the server and
+  the session's tools on every call.
+- **MCP servers for agents:** `relay_tool`'s `tools` takes `mcp.<name>` for
+  a registered server, within the relay's Tools defaults
+  (`TOOL_ABOVE_DEFAULT`); `relay_info` lists the servers in `mcpServers`,
+  `list_sessions` names the ones on in `mcp`, and `read_session` shows each
+  with `on`, `available` and a `reason` when it is not. A server the relay
+  does not have, a provider that is not wired, a disabled server, a server
+  whose transport the gateway does not serve and a relay of an older OAR are
+  refused with their own codes (see
+  [agents together](docs/agents-together.md)).
+- **MCP servers: "Pipelines may use this server"** is a checkbox of the
+  form. It is stored but not used yet: pipeline steps get no registered MCP
+  servers in this release.
+- **Release groups:** a project's page has a **Releases** section above
+  the milestones. A release group collects whole milestones (open, closed or
+  parked; they keep their state) and single slices; a slice sits in one
+  group at most, and each slice row shows its group as a chip, with
+  **Release group…** in its **⋮** menu. Closing a group is the release step:
+  it records the version, the release commit as given, an optional tag, the
+  slices that shipped and the ones dropped, and release notes drafted from
+  the slice titles, editable before and after. It is refused while a slice
+  of the group is neither merged nor dropped, and lists those slices. Only
+  the owner reopens a released group or closes a group with no slices.
+  Publishing (npm, GitHub) stays outside the project. Agents with the right
+  to plan the project keep groups with `update_project` and `releases`;
+  `next_slice` takes the ready slices of the open groups first and names the
+  group, `read_project` lists the groups, usage adds up per group, and a
+  `project_changed` subscription hears `release_closed`. A project that
+  moves takes its groups along.
+- **Pipelines: Agent edits keep agents may run** is a second switch under
+  **Agents may run**, off by default, and only you set it, in the browser.
+  When on, saves by agents with an edit grant for this pipeline, including
+  its maintainer, keep agents may run. Saves through a paired relay still
+  turn it off. A kept save gives no card, and the agent's answer says
+  `agentsMayRunKept` with the new revision; `list_pipelines` and
+  `read_pipeline` show the switch as `agentEditsKeep`.
+- **Pipelines:** when an agent's change turns **Agents may run** off, the
+  agent's answer says so (`agentsMayRunOff`), and your Inbox gets one card
+  naming the pipeline, the agent and the new revision, with **Turn on
+  again** and **Show diff**. A newer change replaces the open card; turning
+  the switch on, or deleting the pipeline, closes it. The card shows
+  every agent change since the switch went off. **Turn on again** leaves a
+  pipeline off that changed after the card was raised, or that calls one
+  that did.
+- **Codex: web search and sub-agents switchable.** Settings → Tools' **Codex**
+  and **OpenAI API · Codex engine** columns switch web search and sub-agents
+  besides shell commands and file edits. Codex starts without them when
+  off; a change restarts Codex, which resumes the chat.
+- **Codex (ChatGPT plan): its own install row.** The Codex tab of Settings →
+  Providers installs Codex itself (**Install**, with the log, **Retry** and
+  **Reinstall**); it is the same install as OpenAI API chats'. Before, the
+  sign-in failed until Codex was installed on the OpenAI API tab.
+
+### Changed
+
+- **Codex (ChatGPT plan) at the plan's limit:** a turn ChatGPT refuses at
+  the usage limit is paused, not failed, as a Claude turn at the Claude
+  usage limit is: a note in the chat, the pause banner with **Resume now**
+  and **Cancel**, and a follow-up held until the reset. At the 5-hour limit
+  the turn carries on by itself after the reset; at the weekly limit, or
+  when no reading named the reset, it waits for **Resume now**.
+- **Codex (ChatGPT plan) naming:** its chats say **Codex**, not "Codex
+  engine" or "OpenAI API"; OpenAI API chats name the **OpenAI API · Codex
+  engine**.
+- **Codex (ChatGPT plan) sign-in:** the Codex tab says that ChatGPT refuses
+  a sign-in with a code until **Device code sign-in** is on in ChatGPT →
+  Settings → Security, links there, and says so again if ChatGPT refuses.
+- **DeepSeek web searches:** DeepSeek stopped billing the web searches the
+  model triggers on 2026-11-18 (04:00 UTC). The DeepSeek card still counts
+  them but prices only those between 2026-10-31 16:00 UTC and then. The
+  upgrade takes the search cost booked from 2026-11-19 on off the days and
+  the totals; 2026-11-18 keeps what it booked.
+- **Gemini (Google AI plan) usage:** **Check quota now** shows the count
+  left for a count-based quota bucket, which newer agy builds report without
+  a share; the line beside the button says the check sends Google
+  telemetry; a failed check's *Why:* line ends with the refusal's code when
+  agy was refused before it started.
+
+### Fixed
+
+- **Codex usage on a stop mid-turn:** a Codex worker stopped in the middle of
+  a turn now books the calls the turn had already made. Codex usage is
+  booked when a session ends normally, not on a relay stop (see Known
+  issues).
+- **Gemini (Google AI plan):** **Refresh** in 🤗 Select Models says *not
+  signed in* for a signed-out Gemini plan, not *unknown error*.
+- **Gemini (Google AI plan):** the *Why:* text's path scrub keeps the prose
+  after a path, hides a name with two spaces whole, and leaves a `/command`
+  in prose as it is.
+- **New Chat:** a slow Claude Cloud repository list is no longer dropped
+  when the folder lookup answers first; the suggestions show without a
+  refresh.
+
+### Upgrade notes
+
+- **Four database migrations, 0082 to 0085; the schema goes to 85.** 0082
+  adds the MCP server registry and a session's MCP switches, 0083 takes the
+  DeepSeek search cost booked after 2026-11-18 off, 0084 adds release groups
+  and 0085 the pipeline switch **Agent edits keep agents may run**. Take a
+  backup before the first start: with backups on, the relay first writes a
+  copy of the database named for the version it replaces
+  (`oar-<version>-<date and time>-pre-update.db`); if backups are off, run
+  `oar backup` before the update. Rolling back to an older build works only
+  by restoring that backup, never by running the old build on the new
+  database (see Downgrade notes).
+- **Nothing new is on by default:** no MCP server is registered or on,
+  **Agent edits keep agents may run** is off, and no project has a release
+  group.
+- **Coming from 0.9.48 or older,** the 0.9.49 upgrade notes apply as well.
+
+### Downgrade notes
+
+Rolling back to an older build works only by restoring the backup taken
+before the first start, never by running the old build on the new database:
+an older build reads the schema stamp, does not start on schema 85, stops
+with exit code 78 and `DB_SCHEMA_NEWER`, and changes nothing. Restore the
+backup as [Restore a database backup](docs/troubleshooting.md#restore-a-database-backup)
+says, then start the older build. Everything since that backup is not in it.
+
+### Known issues
+
+- **MCP servers:** Copilot, Codex, OpenAI API (Codex engine) and Cursor
+  sessions cannot use MCP servers. In 0.9.50 only http servers were served
+  and pipeline steps got none; 0.9.51 serves local (stdio)
+  and legacy SSE servers too and lets pipeline steps name theirs.
+- **MCP servers: a turn longer than its gateway token.** A session's gateway
+  token lasts at least 12 hours from the start of a turn, unless the CLI is
+  still busy with background work when the turn starts. In the wired
+  sessions other than Gemini (Google AI plan) and Grok, a turn that outlives
+  its token (no turn ceiling set, or a long wait on a question) keeps
+  running, but its calls to registered MCP servers then fail with "A valid
+  gateway token is needed. If it has expired, the session's next turn renews
+  it."; the next turn restarts the CLI with a fresh token.
+- **MCP servers:** a server of your own in the host's `.mcp.json` with the
+  same name as a registered one clashes with it.
+- **Codex usage on a relay stop:** Codex usage is booked when a session ends
+  normally, not on a relay stop: when the relay stops a Codex worker by
+  force, the calls of the turn it was in may go unbooked.
+- The 0.9.49 known issues apply otherwise, except the two plan-mode issues
+  in Codex and OpenAI API chats (no OS sandbox, programs named in a
+  repository's git config): 0.9.51 fixes them.
+
 ## [0.9.49] — 2026-12-27
 
 Highlights: four new providers. **Codex** runs OpenAI's Codex on your own

@@ -27,6 +27,9 @@ import {
 import { openAIReasoningEffortsForModel } from '../../shared/openai-reasoning.mjs';
 import { isOpenAIImageModelId } from '../../shared/openai-image-options.mjs';
 import { SESSION_TOOL_KEYS } from '../../shared/session-tools.mjs';
+import { mcpToolKeys, relayInfoMcpServers } from '../../shared/mcp-wiring.mjs';
+import { readMcpServers, readToolsDefaults } from '../services/session-tools-service.mjs';
+import { createMcpAgentAccess } from '../services/mcp-agent-access.mjs';
 import {
   DEFAULT_SHARE_PATH_PRIVACY_MODE,
 } from '../../shared/share-path-privacy.mjs';
@@ -1276,7 +1279,17 @@ export function registerSessionsRoutes(app, deps) {
       supportedRelayModes: SUPPORTED_RELAY_MODES,
       defaultRelayMode: DEFAULT_RELAY_MODE,
       // The keys a session's tool selection takes: an agent's relay tells a relay that takes `tools` by them.
-      toolKeys: [...SESSION_TOOL_KEYS],
+      // and one `mcp.<name>` per enabled MCP server, which `mcpServers` lists (an older OAR lists none).
+      ...(() => {
+        const servers = readMcpServers(db);
+        const defaults = readToolsDefaults(db);
+        return {
+          toolKeys: [...SESSION_TOOL_KEYS, ...mcpToolKeys(servers)],
+          mcpServers: relayInfoMcpServers({ servers, globalDefaults: defaults.global, providerDefaults: defaults.providers }),
+          // The owner's switches for agents and MCP servers (read only here; relay_tool's MCP family checks them).
+          mcpAgents: createMcpAgentAccess({ db }).read(),
+        };
+      })(),
       supportedConversationSessionModes: SUPPORTED_CONVERSATION_SESSION_MODES,
       conversationSessionMode: configuredConversationSessionMode,
       contextIndicatorMode,

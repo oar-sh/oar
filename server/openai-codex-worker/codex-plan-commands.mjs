@@ -2,11 +2,18 @@
  * The commands a plan turn may run (plan §3.1, 6b condition 4): OAR's own
  * reading of each command Codex asks for, default-deny.
  *
- * In plan mode, OAR's answer is the only boundary for every command Codex
- * asks about. Under approvalPolicy `untrusted`, a command OAR accepts MAY run
- * OUTSIDE Codex's sandbox (it did, measured with 0.174.0). Codex's read-only
- * sandbox (and the self-test at worker start, checkCodexSandbox in codex-launch.mjs) guards
- * only commands Codex runs without asking. So this list must hold on its own.
+ * In plan mode with Codex's sandbox proven (approvalPolicy `on-request`,
+ * read-only sandbox, OAR's rules file in the chat's CODEX_HOME,
+ * codex-rules.mjs), Codex asks OAR about every command whose program the
+ * rules file names: every program below, git's `git-<name>` programs, the
+ * shells and a list of wrappers and interpreters. Without a proven sandbox
+ * (win32, a self-test that failed or has not run) a plan turn is `untrusted`
+ * and OAR declines every command (codex-approvals.mjs). A command OAR accepts then
+ * runs inside Codex's read-only, no-network sandbox as well. This list must
+ * still hold on its own: the sandbox is never the only boundary for a
+ * command OAR accepts. A program no rule names runs without asking OAR, and
+ * only inside the sandbox (the self-test at worker start, checkCodexSandbox
+ * in codex-launch.mjs, fails closed).
  *
  * A command passes only when every one of these holds:
  * - Codex's parse names exactly one action, and it is a read, list or search.
@@ -24,13 +31,19 @@
  *   refused.
  * - sed takes only `-n`, exactly one print-only script, and file operands.
  * - git: the subcommand comes first (no options before it); its own flags
- *   are listed per subcommand.
+ *   are listed per subcommand. diff, log and show must carry --no-ext-diff
+ *   and --no-textconv, blame --no-textconv (GIT_REQUIRED), so no program a
+ *   repository's config names (external diff, textconv) runs. fsmonitor,
+ *   diff.external and log.showSignature are off and the pager is cat in
+ *   every command's env (codex-config.mjs), and a
+ *   repository with git filters gets object reads only (codex-plan-git-probe.mjs).
  * - find: only listed tests and actions (no -exec, -execdir, -ok, -okdir,
  *   -delete or -fprint*).
  */
 
 const READ_ACTIONS = Object.freeze(['read', 'listFiles', 'search']);
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', '/bin/bash', '/bin/sh', '/bin/zsh', '/bin/dash', '/usr/bin/bash', '/usr/bin/sh', '/usr/bin/zsh', '/usr/bin/dash']);
+const SHELL_NAMES = Object.freeze(['bash', 'sh', 'zsh', 'dash']);
+const SHELLS = new Set([...SHELL_NAMES, ...['/bin', '/usr/bin'].flatMap((dir) => SHELL_NAMES.map((name) => `${dir}/${name}`))]);
 const SHELL_FLAGS = new Set(['-c', '-lc']);
 // Unquoted characters that make a line more than one simple command, or that
 // the shell would expand.
@@ -149,7 +162,7 @@ const GIT = Object.freeze({
   'rev-parse': spec({ short: 'q', long: ['--abbrev-ref', '--show-toplevel', '--git-dir', '--is-inside-work-tree', '--verify', '--symbolic-full-name',
     '--show-prefix', '--show-cdup', '--absolute-git-dir', '--git-common-dir', '--is-bare-repository'], longOptional: ['--short'] }),
   'ls-files': spec({ short: 'cdmoksuz', long: ['--others', '--cached', '--modified', '--deleted', '--stage', '--exclude-standard', '--full-name', '--directory', '--error-unmatch'] }),
-  blame: spec({ short: 'wslefMCn', valued: 'L', long: ['--porcelain', '--line-porcelain', '--show-email'] }),
+  blame: spec({ short: 'wslefMCn', valued: 'L', long: ['--porcelain', '--line-porcelain', '--show-email', '--no-textconv'] }),
   // No -O/--open-files-in-pager (runs a program on the hits).
   grep: spec({ short: 'nilLcwvEFPhHIzo', valued: 'eABCm', long: ['--cached', '--no-index', '--untracked', '--full-name', '--heading', '--break',
     '--ignore-case', '--line-number', '--count', '--files-with-matches', '--name-only', '--word-regexp', '--invert-match', '--extended-regexp',
@@ -157,6 +170,30 @@ const GIT = Object.freeze({
   describe: spec({ long: ['--tags', '--always', '--long', '--all', '--contains', '--exact-match'], longValued: ['--abbrev', '--match', '--exclude', '--candidates'] }),
   shortlog: spec({ short: 'sne', long: ['--summary', '--numbered', '--email'] }),
 });
+
+// Words a git subcommand must carry in plan mode, before any `--`: no external
+// diff and no textconv driver a repository's config names.
+export const GIT_REQUIRED = Object.freeze({
+  diff: Object.freeze(['--no-ext-diff', '--no-textconv']),
+  log: Object.freeze(['--no-ext-diff', '--no-textconv']),
+  show: Object.freeze(['--no-ext-diff', '--no-textconv']),
+  blame: Object.freeze(['--no-textconv']),
+});
+
+/**
+ * The line Codex gets in its thread's developer instructions, so a plan turn
+ * asks for the forms the list allows (built from GIT_REQUIRED).
+ */
+export const PLAN_GIT_FORMS_INSTRUCTION = `In plan mode OAR runs git only in these forms: ${
+  [['diff', 'log', 'show'], ['blame']].map((names) => `git ${names.join('/')} ${GIT_REQUIRED[names[0]].join(' ')}`).join(', ')
+}; any other form of these commands is declined.`;
+
+/** The programs a plan turn may run, by bare name (the rules file prompts for each). */
+export const PLAN_PROGRAM_NAMES = Object.freeze([...Object.keys(PROGRAMS), 'git', 'find', 'sed']);
+/** git's subcommands on the list (the rules file also prompts for their `git-<name>` programs). */
+export const PLAN_GIT_SUBCOMMANDS = Object.freeze(Object.keys(GIT));
+/** The shells whose `-c`/`-lc` wrapper OAR reads through, by bare name. */
+export const PLAN_SHELL_NAMES = SHELL_NAMES;
 
 const FIND_OPTIONS = new Set(['-L', '-H', '-P']);
 const FIND_BOOL = new Set(['-print', '-print0', '-ls', '-empty', '-readable', '-writable', '-executable', '-prune', '-not', '-o', '-a', '-and', '-or',
@@ -243,21 +280,34 @@ function sedAllowed(args) {
   return files.every((file) => !file.startsWith('-') || afterEnd.includes(file));
 }
 
-function gitAllowed(args) {
+const READ_ONLY_REASON = 'plan mode: read-only commands only';
+
+/** Why a git command is refused, or '' when it passes. */
+function gitRefusal(args) {
   const [sub, ...rest] = args;
-  if (!Object.hasOwn(GIT, sub)) return false;
-  return operandsUnder(GIT[sub], rest) !== null;
+  if (!Object.hasOwn(GIT, sub)) return READ_ONLY_REASON;
+  if (operandsUnder(GIT[sub], rest) === null) return READ_ONLY_REASON;
+  const required = GIT_REQUIRED[sub] || [];
+  const end = rest.indexOf('--');
+  const flags = end < 0 ? rest : rest.slice(0, end);
+  if (required.some((word) => !flags.includes(word))) return `plan mode: write git ${sub} ${required.join(' ')} …`;
+  return '';
+}
+
+/** Why `words` (program first) is refused, or '' for a reader with allowed flags only. */
+export function planWordsRefusal(words) {
+  const [program, ...args] = words;
+  if (!program || program.includes('/')) return READ_ONLY_REASON;
+  if (program === 'git') return gitRefusal(args);
+  if (program === 'find') return findAllowed(args) ? '' : READ_ONLY_REASON;
+  if (program === 'sed') return sedAllowed(args) ? '' : READ_ONLY_REASON;
+  if (!Object.hasOwn(PROGRAMS, program)) return READ_ONLY_REASON;
+  return operandsUnder(PROGRAMS[program], args) !== null ? '' : READ_ONLY_REASON;
 }
 
 /** Whether `words` (program first) is a reader with allowed flags only. */
 export function planWordsAllowed(words) {
-  const [program, ...args] = words;
-  if (!program || program.includes('/')) return false;
-  if (program === 'find') return findAllowed(args);
-  if (program === 'sed') return sedAllowed(args);
-  if (program === 'git') return gitAllowed(args);
-  if (!Object.hasOwn(PROGRAMS, program)) return false;
-  return operandsUnder(PROGRAMS[program], args) !== null;
+  return !planWordsRefusal(words);
 }
 
 /** The words Codex runs, without a `bash -lc '…'` wrapper; null when not plain words. */
@@ -276,16 +326,21 @@ export function commandWords(command) {
  * the head of this file). Anything else is no.
  */
 export function isPlanReadOnlyCommand(params = {}) {
+  return !planCommandRefusal(params);
+}
+
+/** Why a command request is refused in plan mode by OAR's own reading, or '' when it passes. */
+export function planCommandRefusal(params = {}) {
   const actions = Array.isArray(params?.commandActions) ? params.commandActions : [];
-  if (actions.length !== 1) return false;
-  if (!READ_ACTIONS.includes(String(actions[0]?.type || ''))) return false;
-  if (params?.additionalPermissions || params?.networkApprovalContext) return false;
+  if (actions.length !== 1) return READ_ONLY_REASON;
+  if (!READ_ACTIONS.includes(String(actions[0]?.type || ''))) return READ_ONLY_REASON;
+  if (params?.additionalPermissions || params?.networkApprovalContext) return READ_ONLY_REASON;
   const words = commandWords(params?.command);
-  if (!words || !words.length) return false;
+  if (!words || !words.length) return READ_ONLY_REASON;
   const actionCommand = String(actions[0]?.command || '').trim();
   if (actionCommand) {
     const parsed = shellWords(actionCommand);
-    if (!parsed || parsed.length !== words.length || parsed.some((word, index) => word !== words[index])) return false;
+    if (!parsed || parsed.length !== words.length || parsed.some((word, index) => word !== words[index])) return READ_ONLY_REASON;
   }
-  return planWordsAllowed(words);
+  return planWordsRefusal(words);
 }

@@ -39,6 +39,7 @@ import { queueIntoConversation } from '../repositories/queue-insert.mjs';
 import { createPipelineSessionRepository } from '../repositories/pipeline-session-repository.mjs';
 import { peerPipelineRef } from '../services/remote-relay-session-create.mjs';
 import { bootstrapToolsPolicy, writeToolsPolicy } from '../services/conversation-tools-policy.mjs';
+import { bootstrapStepMcp, withStepMcpKeys, writeStepMcpAllowLists } from '../services/step-mcp-bootstrap.mjs';
 import { newSessionTools, requestedSessionTools, toolsSetByOrigin, writeConversationTools } from '../services/session-tools-service.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
 import { agentGroupCreateDecision, agentGroupRefusal, newGroupName, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
@@ -875,6 +876,11 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     if (askedTools.refusal) return res.status(askedTools.refusal.status).json(askedTools.refusal.body);
     const sessionTools = newSessionTools(db, { providerType: bootstrapProviderType, asked: askedTools.asked });
     if (sessionTools.refusal) return res.status(sessionTools.refusal.status).json(sessionTools.refusal.body);
+    // A pipeline step's MCP servers, the only ones its session has on (this relay's own call only);
+    // a session held to step_result that names none has none.
+    const stepMcp = bootstrapStepMcp(db, req, req.body, { providerType: bootstrapProviderType, tools: sessionTools.tools, toolsPolicy: toolsPolicy.policy });
+    if (stepMcp.refusal) return res.status(stepMcp.refusal.status).json(stepMcp.refusal.body);
+    sessionTools.tools = withStepMcpKeys(sessionTools.tools, stepMcp);
     const noRelayTool = importRefusal(relayToolOffered(sessionTools.tools));
     if (noRelayTool) return res.status(noRelayTool.status).json(noRelayTool.body);
 
@@ -890,6 +896,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         if (pipelineRef) createPipelineSessionRepository(db).setRef(conversationId, pipelineRef);
         writeToolsPolicy(db, conversationId, toolsPolicy.policy);
         if (sessionTools.tools) writeConversationTools(db, conversationId, sessionTools.tools, askedTools.asked ? toolsSetByOrigin(remoteRequest.origin) : null);
+        writeStepMcpAllowLists(db, conversationId, stepMcp);
         if (requestedProject.ref) projectRefs.writeChecked(conversationId, requestedProject.ref);
         if (bootstrapGroupId) {
           // The group named in the request. Dissolved since it was looked up:

@@ -70,6 +70,7 @@ import { previewWindowRetention, syncWindowRetentionSlider, updateWindowRetentio
 import { conversationPayloadCache, mergeReloadIntoWindow } from './conversation-payload-cache.mjs';
 import {
   apiFetch,
+  resolveAuthErrorMessage,
   verifyExistingSession,
   verifyToken,
   onSignedOut,
@@ -1433,19 +1434,6 @@ async function initSharedConversationReader() {
 
 function showAuthError(msg) {
   document.getElementById('auth-error').textContent = msg;
-}
-
-function resolveAuthErrorMessage(result = null) {
-  if (result?.status === 401) return 'Invalid token';
-  if (result?.status === 429) {
-    const seconds = Number(result?.payload?.retryAfterSeconds);
-    return Number.isFinite(seconds) && seconds > 0
-      ? `Too many failed sign-in attempts. Try again in ${Math.ceil(seconds)} seconds.`
-      : 'Too many failed sign-in attempts. Try again in a minute.';
-  }
-  if (result?.status === 403) return 'Access denied';
-  if (result?.status > 0) return `Authentication failed (${result.status})`;
-  return String(result?.error || 'Could not reach the relay').trim() || 'Could not reach the relay';
 }
 
 function syncPwaVersionMenuEntry() {
@@ -4785,15 +4773,14 @@ let headerPriorityFitSignature = '';
 let headerFitHold = null; // a pointer pressing on the header holds the placement
 
 function headerPriorityActionAvailability() {
-  const pins = document.getElementById('pinned-messages-btn');
-  const hiddenBtn = document.getElementById('hidden-messages-btn');
-  const fullscreen = document.getElementById('fullscreen-btn');
+  const count = (id) => Number(document.getElementById(id)?.dataset.count || 0);
   return resolveHeaderActionAvailability({
     sharedMode: isSharedReaderMode(),
-    questionCount: Number(document.getElementById('questions-btn')?.dataset.count || 0),
-    pinCount: Number(pins?.dataset.count || 0),
-    hiddenCount: Number(hiddenBtn?.dataset.count || 0),
-    fullscreenAvailable: fullscreen?.dataset.headerAvailable === '1',
+    questionCount: count('questions-btn'),
+    pinCount: count('pinned-messages-btn'),
+    hiddenCount: count('hidden-messages-btn'),
+    fullscreenAvailable: document.getElementById('fullscreen-btn')?.dataset.headerAvailable === '1',
+    quickCount: count('quick-switches-btn'),
     projectsView: document.body.classList.contains('projects-view-active'),
     pipelinesView: document.body.classList.contains('pipelines-view-active'),
   });
@@ -5029,8 +5016,9 @@ function initHeaderPriorityActions({ sharedMode = false } = {}) {
     bindHeaderPriorityAction('usage', () => showUsage().catch((error) => alert(error?.message || 'Failed to load usage')));
     // 📁's own button opens Projects by its onclick (index.html); its twin here.
     bindHeaderPriorityAction('projects', () => { void window.toggleProjectsView?.(); }, { inline: false });
-    // 🔀 likewise (Pipelines).
+    // 🔀 and ⚡ likewise (pipelines-ui.js; ⚡'s twin opens its menu under ︙).
     bindHeaderPriorityAction('pipelines', () => { void window.togglePipelinesView?.(); }, { inline: false });
+    bindHeaderPriorityAction('quick', () => window.toggleQuickSwitches?.({ anchor: 'chat-actions-menu-btn' }), { inline: false });
     bindHeaderPriorityAction('fullscreen', () => { void toggleFullscreen(); }, { inline: false });
   }
   if (window.__headerPriorityObserversBound) return;

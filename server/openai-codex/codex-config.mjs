@@ -23,7 +23,14 @@
 //     and request compression (the tap reads the request).
 //   - History persistence none; the shell environment of the agent's own
 //     commands keeps the defaults' exclusion of *KEY*, *TOKEN*, *SECRET* and
-//     drops OAR_*, OPENAI_* and CODEX_* on top.
+//     drops OAR_*, OPENAI_*, CODEX_*, GIT_CONFIG_* and GIT_EXTERNAL_DIFF on
+//     top. It sets git's command-line config (CODEX_GIT_CONFIG_ENV, git 2.31
+//     or later) in every mode: no fsmonitor, no external diff, `cat` as the
+//     pager and no signatures shown in logs (no gpg run), whatever a
+//     repository's config says, so git run by Codex starts none of them.
+//   - The session's folder is an untrusted project (`projects."<cwd>"`), so a
+//     repository's own .codex/ config and rules never load. OAR's own rules
+//     file lies in CODEX_HOME (codex-rules.mjs).
 //   - Web search only when the session's builtin.web key is on, sub-agents
 //     ([agents] enabled) only with builtin.subagents.
 
@@ -45,7 +52,30 @@ export const CODEX_FEATURES_OFF = Object.freeze([
   'unbounded_connection_retries', 'enable_request_compression',
 ]);
 
-export const CODEX_SHELL_EXCLUDES = Object.freeze(['OAR_*', 'OPENAI_*', 'CODEX_*']);
+export const CODEX_SHELL_EXCLUDES = Object.freeze(['OAR_*', 'OPENAI_*', 'CODEX_*', 'GIT_CONFIG_*', 'GIT_EXTERNAL_DIFF']);
+
+// Command-line-level git config for every command Codex runs (it beats the
+// repository's): no fsmonitor hook, no external diff, no pager program, no
+// gpg run to show signatures (as IMPORT_GIT_CONFIG_OVERRIDES,
+// shared/import-session-guard.mjs). Set after the excludes above, so nothing
+// inherited overrides it.
+export const CODEX_GIT_CONFIG_ENV = Object.freeze({
+  GIT_CONFIG_COUNT: '4',
+  GIT_CONFIG_KEY_0: 'core.fsmonitor',
+  GIT_CONFIG_VALUE_0: '',
+  GIT_CONFIG_KEY_1: 'diff.external',
+  GIT_CONFIG_VALUE_1: '',
+  GIT_CONFIG_KEY_2: 'core.pager',
+  GIT_CONFIG_VALUE_2: 'cat',
+  GIT_CONFIG_KEY_3: 'log.showSignature',
+  GIT_CONFIG_VALUE_3: 'false',
+});
+
+/** `projects` for config: the session's folder as an untrusted project, or {} without one. */
+export function codexUntrustedProjects(projectDir) {
+  const dir = String(projectDir || '').trim();
+  return dir ? { [dir]: { trust_level: 'untrusted' } } : {};
+}
 
 const BARE_KEY = /^[A-Za-z0-9_-]+$/;
 
@@ -118,6 +148,9 @@ export function toToml(object) {
  *   servers, no DPAPI user key under Windows S4U) and only that sign-in
  *   (forced_login_method). Everything else as in key mode; per-chat values
  *   travel in thread/start's config because the file is shared.
+ * @param {string} [opts.projectDir] key mode: the session's folder, marked an
+ *   untrusted project (the shared plan file holds none; plan chats send it in
+ *   thread/start's config, codexThreadConfig).
  */
 export function buildCodexConfig({
   tapPort,
@@ -127,6 +160,7 @@ export function buildCodexConfig({
   autoCompactTokens = 0,
   tokenVia = 'config',
   mode = 'key',
+  projectDir = '',
 } = {}) {
   if (mode !== 'key' && mode !== 'plan') throw new Error('codex config: mode must be key or plan');
   const plan = mode === 'plan';
@@ -155,7 +189,9 @@ export function buildCodexConfig({
       inherit: 'core',
       ignore_default_excludes: false,
       exclude: [...CODEX_SHELL_EXCLUDES],
+      set: { ...CODEX_GIT_CONFIG_ENV },
     },
+    ...(plan || !projectDir ? {} : { projects: codexUntrustedProjects(projectDir) }),
     ...(plan ? {} : { model_providers: {
       [CODEX_PROVIDER_NAME]: {
         name: 'OAR',

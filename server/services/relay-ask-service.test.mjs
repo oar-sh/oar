@@ -388,6 +388,28 @@ test('a maintainer\'s Allow card is the relay\'s own pipeline_maintainer card wi
   assert.deepEqual(closed.map((ask) => [ask.id, ask.system]), [[gone, 'pipeline_maintainer']]);
 });
 
+test('a switch-off card is the relay\'s own pipeline_access card in the Inbox: it carries its pipeline and rev, answers go to onSystemAnswer, the pipeline withdraws it', () => {
+  const seen = [];
+  const { service, db } = setup({ onSystemAnswer: (ask) => seen.push(ask) });
+  const id = service.createPipelineCard({ conversationId: '', pipelineId: 'ppl_one', system: 'pipeline_access', question: 'An agent\'s change turned Agents may run off', options: ['Turn on again', 'Show diff'], ref: { key: 'demo', rev: 3, scriptId: 'pls_1', scriptName: 'room.py', scriptRev: 2, extra: 'x'.repeat(5000) } });
+  const stored = JSON.parse(db.prepare('SELECT creator_json FROM relay_asks WHERE id = ?').get(id).creator_json);
+  assert.deepEqual(stored, { system: 'pipeline_access', runId: null, stepId: null, pipelineId: 'ppl_one', ref: { key: 'demo', rev: 3, scriptId: 'pls_1', scriptName: 'room.py', scriptRev: 2 } });
+  const card = service.get(id);
+  assert.equal(card.system, 'pipeline_access');
+  assert.deepEqual(card.pipeline, { id: 'ppl_one', key: 'demo', rev: 3, scriptId: 'pls_1', scriptName: 'room.py', scriptRev: 2 });
+  assert.equal(card.conversationId, '');
+  assert.throws(() => service.withdraw(id, { byConversationId: LEAD }), (error) => error instanceof RelayAskError && error.code === 'forbidden');
+  service.answer(id, { choice: 'Turn on again' });
+  assert.deepEqual(seen.map((ask) => [ask.system, ask.choice, ask.pipeline?.rev]), [['pipeline_access', 'Turn on again', 3]]);
+  const next = service.createPipelineCard({ conversationId: '', pipelineId: 'ppl_one', system: 'pipeline_access', question: 'Again', options: ['Turn on again', 'Show diff'], ref: { key: 'demo', rev: 4 } });
+  assert.deepEqual(service.get(next).pipeline, { id: 'ppl_one', key: 'demo', rev: 4 });
+  assert.equal(service.withdrawPipelineCard(next), true);
+  // Another system keeps no ref and shows no pipeline.
+  const other = service.createPipelineCard({ conversationId: LEAD, pipelineId: 'ppl_one', system: 'pipeline_maintainer', question: 'Allow?', ref: { key: 'demo', rev: 1 } });
+  assert.equal(JSON.parse(db.prepare('SELECT creator_json FROM relay_asks WHERE id = ?').get(other).creator_json).ref, undefined);
+  assert.equal(service.get(other).pipeline, undefined);
+});
+
 test('a pipeline card of no session is an Inbox card: listed, counted, answered and dismissed like any; a session-gone sweep leaves it', () => {
   const seen = [];
   const closed = [];

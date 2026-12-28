@@ -262,3 +262,42 @@ test('the relay records session_idle_stopped once per stop, with the session\'s 
     projectId: 'prj_demo', sliceId: 'slc_demo', idleMinutes: 125, stoppedAt: '2026-01-01T00:00:00.000Z',
   }]]);
 });
+
+test('one sweep stops its idle workers together, on one grace deadline', async () => {
+  const registry = createSessionWorkerRegistry();
+  const base = Date.now();
+  const sids = ['sid-idle-a', 'sid-idle-b', 'sid-idle-c'];
+  sids.forEach((sid, index) => registry.upsertWorker({ sdkSessionId: sid, workerId: `w-${index}`, pid: 5100 + index, status: 'ready', startedAt: new Date(base).toISOString() }));
+  const at = base + 3 * HOUR;
+  const supervisor = createSessionWorkerSupervisor({ registry, now: () => at, isPidAlive: () => true });
+  let running = 0;
+  let most = 0;
+  const graces = [];
+  const batches = [];
+  const service = createIdleWorkerStopService({
+    getIdleStopHours: () => 2,
+    supervisor,
+    conversationIdFor: (sid) => `conv-${sid}`,
+    lastDeliveryAt: () => base,
+    stopWorker: async (sid, options) => {
+      running += 1;
+      most = Math.max(most, running);
+      graces.push(typeof options?.stopGraceMs);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      running -= 1;
+      registry.removeWorker(sid);
+      return { ok: true };
+    },
+    stopTogether: async (items, stopOne) => {
+      batches.push(items.map((item) => item.sdkSessionId));
+      return Promise.all(items.map((item) => stopOne(item, { stopGraceMs: () => 1_000 })));
+    },
+    now: () => at,
+    logger: { log: () => {}, warn: () => {} },
+  });
+  assert.deepEqual((await service.sweep()).sort(), [...sids].sort());
+  assert.equal(batches.length, 1, 'one batch per sweep');
+  assert.deepEqual(batches[0].sort(), [...sids].sort());
+  assert.equal(most, 3, 'the stops ran at the same time');
+  assert.deepEqual(graces, ['function', 'function', 'function'], 'each stop got its share of the shared deadline');
+});

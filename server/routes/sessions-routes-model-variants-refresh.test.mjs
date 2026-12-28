@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { registerSessionsRoutes } from './sessions-routes.mjs';
-import { buildModelVariantCatalogPayload } from './model-routes.mjs';
+import { GEMINI_PLAN_REFRESH_SIGNED_OUT, buildModelVariantCatalogPayload } from './model-routes.mjs';
+import { modelDiscoveryFailureNotices } from '../public/app/model-refresh-ui.mjs';
 
 function createMockApp() {
   const routes = new Map();
@@ -808,4 +809,38 @@ test('POST /api/model-variants/refresh reports a failed refresh of the 0.9.49 pr
   assert.deepEqual(refreshed.body.geminiPlanModelDiscovery, { ok: false, error: 'agy did not start' });
   assert.deepEqual(refreshed.body.geminiApiModelDiscovery, { ok: false, models: [], error: 'API key not valid' });
   assert.deepEqual(refreshed.body.openaiApiModelDiscovery, { ok: false, error: 'socket hang up' });
+});
+
+test('POST /api/model-variants/refresh: a signed-out Gemini plan says not signed in (with where to sign in), not unknown error', async () => {
+  // agy-acp-probe answers a signed-out agy (ACP auth required) with the state alone, no message.
+  let answer = { state: 'signed_out' };
+  const { app } = createRuntimeDeps({
+    rows: { current: [] },
+    modelState: { current: { models: [], reasoningEfforts: [] } },
+    onRefresh: async () => {},
+    extraDeps: {
+      getModelBridgeSettings: () => null,
+      geminiPlanSettingsService: {
+        readSettings: () => ({ enabled: true, models: [], enabledModels: [] }),
+        agyState: () => ({ state: 'ok' }),
+        status: async () => answer,
+      },
+      modelBridgeSettingsService: { getSettings: () => null, setModels: () => [] },
+    },
+  });
+  const refresh = async () => (await callRoute(app.routes.get('POST /api/model-variants/refresh'), {})).body.geminiPlanModelDiscovery;
+  assert.deepEqual(await refresh(), { ok: false, error: GEMINI_PLAN_REFRESH_SIGNED_OUT });
+  assert.match(GEMINI_PLAN_REFRESH_SIGNED_OUT, /^not signed in\. Sign in under Settings → Providers → Gemini/);
+  // The Select Models notice built from it.
+  assert.deepEqual(modelDiscoveryFailureNotices({ geminiPlanModelDiscovery: await refresh() }), [
+    `Gemini (Google AI plan) model discovery failed. Cached Gemini (Google AI plan) models were kept: ${GEMINI_PLAN_REFRESH_SIGNED_OUT}`,
+  ]);
+  // A launch refused before agy ran: the refusal's own message.
+  answer = { state: 'unknown', agy: { ok: false, code: 'gemini-plan.agy_hash', message: 'agy is not a listed build' } };
+  assert.deepEqual(await refresh(), { ok: false, error: 'agy is not a listed build' });
+  // A status with its own message keeps it; one with nothing at all stays null (the notice's fallback).
+  answer = { state: 'unknown', message: 'the status check failed' };
+  assert.deepEqual(await refresh(), { ok: false, error: 'the status check failed' });
+  answer = { state: 'unknown' };
+  assert.deepEqual(await refresh(), { ok: false, error: null });
 });

@@ -158,6 +158,9 @@ async function main() {
         return false;
       }
     },
+    // The relay asks this worker to stop before it ends it by force: the
+    // shutdown SIGTERM runs, dispose hooks and all.
+    onStopRequested: (reason) => shutdown(reason),
   });
   keepalive = createWorkerKeepalive({ heartbeat, link: wsLink, busyMs: HEARTBEAT_MS });
 

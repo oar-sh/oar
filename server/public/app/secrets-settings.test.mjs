@@ -35,7 +35,7 @@ function reply(status, body) {
 
 const listBody = () => ({
   ok: true,
-  secrets: [...store].map(([name, { description = null, createdAt, updatedAt, lastUsedAt }]) => ({ name, description, createdAt, updatedAt, lastUsedAt })),
+  secrets: [...store].map(([name, { description = null, createdAt, updatedAt, lastUsedAt, madeBy = { kind: 'owner' }, agentsMayReplace = false }]) => ({ name, description, createdAt, updatedAt, lastUsedAt, madeBy, agentsMayReplace })),
 });
 
 globalThis.fetch = async (rawUrl, opts = {}) => {
@@ -50,6 +50,11 @@ globalThis.fetch = async (rawUrl, opts = {}) => {
     if (name === 'BROKEN') return reply(503, { ok: false, error: 'The secret store is not available on this relay.', code: 'SECRET_STORE_UNAVAILABLE' });
     const created = !store.has(name);
     const old = store.get(name);
+    if (body.value === undefined && 'agentsMayReplace' in body) {
+      if (!old) return reply(404, { ok: false, error: `No secret ${name} is set on this relay.`, code: 'SECRET_NOT_FOUND' });
+      old.agentsMayReplace = body.agentsMayReplace === true;
+      return reply(200, { ok: true, created: false, secret: { name, agentsMayReplace: old.agentsMayReplace } });
+    }
     if (body.value === undefined) {
       if (!old) return reply(404, { ok: false, error: `No secret ${name} is set on this relay.`, code: 'SECRET_NOT_FOUND' });
       old.description = body.description ? String(body.description).trim() : null;
@@ -244,4 +249,30 @@ test('delete takes the row away', async () => {
   assert.equal(rows().length, before - 1);
   assert.ok(!rows().some((row) => row.dataset.secretName === 'HOOK_KEY'));
   assert.equal(await settings.deleteSecret('NOT_THERE'), false);
+});
+
+test('an agent-made secret reads who made it and has no tick; an owner-made one has the "agents may replace" tick, sent alone', async () => {
+  // One stamp: set and never changed (two iso() calls can fall a millisecond apart).
+  const setAt = iso(10);
+  store.set('AGENT_TOKEN', { createdAt: setAt, updatedAt: setAt, lastUsedAt: null, value: 'stored-elsewhere', madeBy: { kind: 'agent', conversationId: 'conv-1', title: 'Demo session', relay: 'this' } });
+  store.set('OWNER_TOKEN', { createdAt: setAt, updatedAt: setAt, lastUsedAt: null, value: 'stored-elsewhere' });
+  settings.resetSecretsSettingsForTest();
+  await settings.refreshSecretsSection();
+  const byName = (name) => rows().find((row) => row.dataset.secretName === name);
+  assert.equal(byName('AGENT_TOKEN').querySelector('.security-session-meta').textContent, 'made by agent "Demo session" · set 10 min ago · not used yet');
+  assert.equal(byName('AGENT_TOKEN').querySelector('.secret-replace-input'), null);
+  const tick = byName('OWNER_TOKEN').querySelector('.secret-replace-input');
+  assert.equal(byName('OWNER_TOKEN').querySelector('.secret-replace').textContent, ' agents may replace');
+  assert.equal(tick.checked, false);
+  requests.length = 0;
+  tick.checked = true;
+  tick.dispatchEvent(new Event('change'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(requests, [{ method: 'PUT', path: '/api/settings/secrets/OWNER_TOKEN', body: { agentsMayReplace: true } }]);
+  assert.equal(byName('OWNER_TOKEN').querySelector('.secret-replace-input').checked, true);
+  assert.equal(settings.describeSecretMaker({ madeBy: { kind: 'owner' } }), '');
+  assert.equal(settings.describeSecretMaker({ madeBy: { kind: 'agent', title: '' } }), 'made by an agent session');
+  assert.equal(el('secrets-list').textContent.includes('stored-elsewhere'), false);
+  store.delete('AGENT_TOKEN');
+  store.delete('OWNER_TOKEN');
 });

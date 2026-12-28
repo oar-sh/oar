@@ -21,6 +21,8 @@ import { createPreviewToolDefinition } from './claude-preview-tool.mjs';
 import { createRemoteRelayToolDefinition } from './claude-remote-relay-tool.mjs';
 import { createStepMcpServer, decisionSessionOptions } from './claude-decision-tools.mjs';
 import { claudeToolSelection, guardCanUseTool } from './claude-session-tools.mjs';
+import { claudeGatewayMcpServers, guardGatewayServersOff, withGatewayMcpServers } from './claude-mcp-servers.mjs';
+import { mcpServersOn } from '../../shared/mcp-wiring.mjs';
 import { watchCliChild } from './claude-cli-process.mjs';
 import { CLAUDE_LIVE_FLAG_SETTINGS_CODE, CLAUDE_LIVE_FLAG_SETTINGS_GUIDANCE } from './claude-turn-failure.mjs';
 
@@ -445,6 +447,11 @@ export function startClaudeSession({
   // The session's tool selection (claude-session-tools.mjs; null: every
   // tool on). A policy session ignores it.
   sessionTools = null,
+  // The MCP servers it has on, through the relay's gateway ({ url, token,
+  // servers } or null; claude-mcp-servers.mjs), and the selection as it is
+  // now (a server switched off before the respawn is refused at once).
+  mcpGateway = null,
+  getLiveSessionTools = null,
   liveFlagSettingsTimeoutMs = LIVE_FLAG_SETTINGS_TIMEOUT_MS,
   queryImpl = query,
   // Windows only: which child process the CLI is (claude-cli-process.mjs).
@@ -480,7 +487,12 @@ export function startClaudeSession({
   const relayMcpServer = typeof api === 'function' && !toolsPolicy
     ? createRelayMcpServer({ api, getConversationId, dbg, tools: selection.oarTools })
     : null;
-  const guardedCanUseTool = guardCanUseTool(canUseTool, selection.refused);
+  // Gateway entries for the servers on in the selection; none in a policy session (its own wiring).
+  const mcpOn = new Set(mcpServersOn(sessionTools));
+  const gatewayServers = !toolsPolicy && mcpGateway && mcpOn.size
+    ? claudeGatewayMcpServers({ url: mcpGateway.url, token: mcpGateway.token, servers: (mcpGateway.servers || []).filter((server) => mcpOn.has(server.name)) })
+    : {};
+  const guardedCanUseTool = guardGatewayServersOff(guardCanUseTool(canUseTool, selection.refused), Object.keys(gatewayServers), getLiveSessionTools);
   // A backend's CLI always gets an environment of its own: the worker's
   // carries the backend's secret and maybe the host's Anthropic settings.
   // The model goes in as well: the backend pins Claude Code's model aliases to
@@ -537,7 +549,9 @@ export function startClaudeSession({
     // An import session's CLI loads no settings file: no allow rule, no
     // hooks and no disableAllHooks from the user or the imported folder.
     ...(importSpawn ? { settingSources: [] } : {}),
-    ...(relayMcpServer ? { mcpServers: { [RELAY_MCP_SERVER_NAME]: relayMcpServer } } : {}),
+    ...(relayMcpServer || Object.keys(gatewayServers).length
+      ? { mcpServers: withGatewayMcpServers({ mcpServers: relayMcpServer ? { [RELAY_MCP_SERVER_NAME]: relayMcpServer } : {} }, gatewayServers).mcpServers }
+      : {}),
     ...(String(pathToClaudeCodeExecutable || '').trim()
       ? { pathToClaudeCodeExecutable: String(pathToClaudeCodeExecutable).trim() }
       : {}),
@@ -545,7 +559,7 @@ export function startClaudeSession({
   // A policy session: step_result alone, whatever the relay mode, the
   // backend or the host's settings say.
   const options = toolsPolicy
-    ? decisionSessionOptions(sessionOptions, { stepMcpServer: typeof stepApi === 'function' ? createStepMcpServer({ stepApi, getConversationId, dbg }) : null })
+    ? decisionSessionOptions(sessionOptions, { stepMcpServer: typeof stepApi === 'function' ? createStepMcpServer({ stepApi, getConversationId, dbg }) : null, mcpGateway })
     : sessionOptions;
   const { stream, push, end, release, fail } = createPushableUserMessageStream({ held: Boolean(live) });
   // Asked before the SDK starts the CLI, so the child it announces is this one.

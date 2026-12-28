@@ -21,7 +21,9 @@
  *   event of an entry in a pause is a skipped row with code `paused` (dedupe
  *   key `paused:<entry>:<version>`); the later ones of that pause are counted
  *   under `<entry>#paused`, not rowed. An edit while paused is a new version,
- *   so at most one more row per entry. Resuming replays nothing: a schedule
+ *   so at most one more row per entry. The owner's pause switch makes no
+ *   version: while it pauses, the key ends in `:s<epoch>` (one more each
+ *   time it is switched on), so each switch pause rows its first skip. Resuming replays nothing: a schedule
  *   fires at its next slot; a once schedule due while paused ends with its skip.
  * - Webhooks: hooks the owner makes (`createHook`, `rotateHook`,
  *   `deleteHook`; the secret is shown once, only its SHA-256 is kept), and
@@ -290,7 +292,9 @@ export function createPipelineTriggers({
    * Answers { runId, made }: the row, and whether this call wrote it.
    */
   function pausedTrigger(view, entryKey, { inputs = {}, source }) {
-    const dedupeKey = `paused:${entryKey}:${view.version}`;
+    // The owner's pause switch makes no new version: its epoch tells one switch pause from the next.
+    const epoch = Array.isArray(view.pausedBy) && view.pausedBy.includes('switch') ? `:s${Number(view.pauseEpoch) || 0}` : '';
+    const dedupeKey = `paused:${entryKey}:${view.version}${epoch}`;
     const existing = skippedRowOf(view.id, dedupeKey);
     if (existing) {
       countIgnored(view.id, `${entryKey}#paused`);

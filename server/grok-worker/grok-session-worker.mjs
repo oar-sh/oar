@@ -20,7 +20,7 @@ import { installWorkerCrashGuard } from '../../shared/worker-crash-guard.mjs';
 import { createGrokTurnRunner } from './grok-turn-runner.mjs';
 import { buildGrokSteeringState } from './grok-worker-steering.mjs';
 import { createGrokTaskPublisher } from './grok-background-tasks.mjs';
-import { resolveDeliveredSessionTools, sessionToolsFromEnv } from '../claude-worker/claude-session-tools.mjs';
+import { resolveDeliveredMcpGateway, resolveDeliveredSessionTools, sessionToolsFromEnv } from '../claude-worker/claude-session-tools.mjs';
 
 // Windows console launch: the launcher names the worker log, this copies
 // stdout/stderr into it. A no-op wherever the launcher redirects instead.
@@ -98,6 +98,9 @@ async function main() {
   // The session's tool selection: OAR_SESSION_TOOLS at launch, then the map
   // of every delivery; a changed one restarts the CLI before its turn.
   let sessionTools = sessionToolsFromEnv(process.env);
+  // The MCP servers it has on, through the relay's gateway (delivered); a
+  // changed set restarts the CLI before its turn, like the selection.
+  let mcpGateway = null;
   const turnRunner = createGrokTurnRunner({
     api,
     sdkSessionId,
@@ -108,6 +111,7 @@ async function main() {
     controlPoller,
     taskPublisher,
     getSessionTools: () => sessionTools,
+    getMcpGateway: () => mcpGateway,
     dbg,
   });
 
@@ -161,6 +165,7 @@ async function main() {
       if (Number.isFinite(deliveredCeiling) && deliveredCeiling >= 0) {
         turnRunner.setTurnCeilingMs?.(deliveredCeiling);
       }
+      mcpGateway = resolveDeliveredMcpGateway(mcpGateway, pending?.settings);
       sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
       try {
         return await turnRunner.handlePendingPayload(pending);
@@ -180,6 +185,9 @@ async function main() {
       }
       dbg('unknown worker control ignored', type || '(none)');
     },
+    // The relay asks this worker to stop before it ends it by force: the
+    // shutdown SIGTERM runs, dispose hooks and all.
+    onStopRequested: (reason) => shutdown(reason),
   });
   keepalive = createWorkerKeepalive({ heartbeat, link: wsLink, busyMs: HEARTBEAT_MS });
 

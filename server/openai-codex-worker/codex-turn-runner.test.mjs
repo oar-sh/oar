@@ -5,12 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CODEX_MODE_INSTRUCTIONS, CODEX_RESUME_FAILED_NOTE, CODEX_SUMMARY_REFUSED_GUIDANCE, CODEX_SUMMARY_REFUSED_NOTE, OPENAI_CODEX_ROUTES, buildCodexInput, codexEffortOf, codexKeyFingerprint, codexReasoningSummaryOf, createCodexSummaryGate, createCodexTurnRunner, isReasoningSummaryRefusal, withoutReasoningSummary } from './codex-turn-runner.mjs';
+import { CODEX_MODE_INSTRUCTIONS, CODEX_PLAN_RESUME_FAILED_NOTE, CODEX_RESUME_FAILED_NOTE, codexEngineNotes, CODEX_SUMMARY_REFUSED_GUIDANCE, CODEX_SUMMARY_REFUSED_NOTE, OPENAI_CODEX_ROUTES, buildCodexInput, codexEffortOf, codexKeyFingerprint, codexReasoningSummaryOf, createCodexSummaryGate, createCodexTurnRunner, isReasoningSummaryRefusal, withoutReasoningSummary } from './codex-turn-runner.mjs';
 import { createCodexUsageLedger, createSpendCapCheck } from './codex-usage.mjs';
 import { CODEX_TURN_CODES } from './codex-errors.mjs';
 import { recordingApi, waitFor } from '../gemini-plan-worker/gemini-plan-test-harness.mjs';
 import { createFakeCodexAppServer } from '../../tests/fixtures/fake-codex-app-server.mjs';
 import { STEER_FOLDED_TEXT } from '../../shared/steer-settle-markers.mjs';
+import { buildCodexThreadConfig } from './codex-session-worker.mjs';
+import { PLAN_GIT_FORMS_INSTRUCTION } from './codex-plan-commands.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CWD = process.cwd();
@@ -56,14 +58,15 @@ test('a turn: thread/start with OAR as the approvals reviewer and the thread con
   const done = runner.handlePendingPayload({ message: message('m1', { reasoningEffort: 'high' }) });
   await turnStarted(fake);
   assert.deepEqual(requests(fake, 'thread/start'), [{
-    cwd: CWD, model: 'gpt-6.2-sol', approvalPolicy: 'never', sandbox: 'danger-full-access', approvalsReviewer: 'user',
+    cwd: CWD, model: 'gpt-6.2-sol', approvalPolicy: 'on-request', sandbox: 'danger-full-access', approvalsReviewer: 'user',
+    developerInstructions: PLAN_GIT_FORMS_INSTRUCTION,
     config: { 'model_providers.oar.experimental_bearer_token': 'tok', selection: 'null' },
   }]);
   const start = requests(fake, 'turn/start')[0];
   assert.deepEqual(start.input, [{ type: 'text', text: 'prompt m1' }]);
   assert.equal(start.threadId, 'thr_fake_1');
   assert.equal(start.effort, 'high');
-  assert.equal(start.approvalPolicy, 'never');
+  assert.equal(start.approvalPolicy, 'on-request');
   assert.deepEqual(start.sandboxPolicy, { type: 'dangerFullAccess' });
   assert.equal(start.approvalsReviewer, 'user');
   assert.deepEqual(start.collaborationMode, { mode: 'default', settings: { model: 'gpt-6.2-sol', developer_instructions: null, reasoning_effort: 'high' } });
@@ -161,12 +164,49 @@ test('a booking whose every post fails still counts toward the cap: the next cal
   assert.deepEqual(await check(), { allowed: true }, 'the old month\'s unbooked cost no longer counts');
 });
 
-test('plan mode: read-only, untrusted, Codex\'s plan collaboration mode, and OAR declines an edit and a write command (6b condition 4)', async () => {
+test('a worker stopped mid-turn books the calls the turn already made, once, before dispose returns; the rows are left to the relay', async () => {
+  const ledger = createCodexUsageLedger({ now: () => new Date('2026-12-26T00:00:00Z') });
+  const base = recordingApi();
+  // The booking post is held open: dispose must not resolve before it lands.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let tokenCalls = 0;
+  const api = async (method, route, body) => {
+    if (route === OPENAI_CODEX_ROUTES.turnTokens) {
+      tokenCalls += 1;
+      await held;
+    }
+    return base(method, route, body);
+  };
+  api.posts = base.posts;
+  const { fake, runner } = setup({ ledger, api });
+  const done = runner.handlePendingPayload({ message: message('d1', { attemptId: 'a1' }) });
+  await turnStarted(fake);
+  ledger.record({ model: 'gpt-6.2-sol', usage: { inputTokens: 120, cachedInputTokens: 20, outputTokens: 9 } });
+  let disposed = false;
+  const disposal = runner.dispose().then(() => { disposed = true; });
+  await waitFor(() => tokenCalls === 1, { label: 'booking post sent' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(disposed, false, 'dispose waits for the booking post');
+  release();
+  await disposal;
+  const posted = api.posts(OPENAI_CODEX_ROUTES.turnTokens);
+  assert.equal(posted.length, 1, 'booked by the time dispose returns');
+  assert.equal(tokenCalls, 1);
+  assert.deepEqual([posted[0].turnId, posted[0].runId, posted[0].models[0].inputTokens, posted[0].models[0].outputTokens], ['d1', 'a1', 100, 9]);
+  await done;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(api.posts(OPENAI_CODEX_ROUTES.turnTokens).length, 1, 'settle does not book the turn again');
+  assert.equal(responses(api).length, 0);
+  assert.equal(ledger.unbookedUsd(), 0);
+});
+
+test('plan mode: read-only, on-request, Codex\'s plan collaboration mode, and OAR declines an edit and a write command (6b condition 4)', async () => {
   const { fake, runner } = setup();
   const done = runner.handlePendingPayload({ message: message('p1', { relayMode: 'plan' }) });
   await turnStarted(fake);
   const start = requests(fake, 'turn/start')[0];
-  assert.equal(start.approvalPolicy, 'untrusted');
+  assert.equal(start.approvalPolicy, 'on-request');
   assert.deepEqual(start.sandboxPolicy, { type: 'readOnly', networkAccess: false });
   assert.deepEqual(start.collaborationMode, { mode: 'plan', settings: { model: 'gpt-6.2-sol', developer_instructions: null, reasoning_effort: null } });
   assert.equal(requests(fake, 'thread/start')[0].sandbox, 'read-only');
@@ -264,7 +304,7 @@ test('a stop that Codex answers: turn/completed interrupted settles the turn as 
   assert.equal(api.posts('/api/stream').at(-1).done, true);
 });
 
-test('Codex exiting mid-turn ends the turn with "The Codex engine stopped"; a failed resume starts a new thread with a note', async () => {
+test('Codex exiting mid-turn ends the turn with "The OpenAI API Codex engine stopped"; a failed resume starts a new thread with a note', async () => {
   let failResume = true;
   const { api, fake, runner } = setup({
     handlers: { 'thread/resume': (params) => { if (failResume) throw new Error('no rollout'); return { thread: { id: params.threadId } }; } },
@@ -275,7 +315,7 @@ test('Codex exiting mid-turn ends the turn with "The Codex engine stopped"; a fa
   await first;
   const [failed] = responses(api);
   assert.equal(failed.terminalError.code, CODEX_TURN_CODES.stopped);
-  assert.match(failed.text, /The Codex engine stopped \(exit 101\)/);
+  assert.match(failed.text, /The OpenAI API Codex engine stopped \(exit 101\)/);
   const second = runner.handlePendingPayload({ message: message('m2') });
   await turnStarted(fake, 2);
   assert.deepEqual(requests(fake, 'thread/resume').map((params) => params.threadId), ['thr_fake_1']);
@@ -285,6 +325,44 @@ test('Codex exiting mid-turn ends the turn with "The Codex engine stopped"; a fa
   await second;
   assert.equal(runner.threadId, 'thr_fake_1_2');
   assert.deepEqual(api.posts(OPENAI_CODEX_ROUTES.nativeSession).map((body) => body.nativeSessionId), ['thr_fake_1', 'thr_fake_1_2']);
+});
+
+// Naming: "Codex" alone is the ChatGPT plan's (codex-plan); an OpenAI API
+// chat (openai-codex) names the OpenAI API's Codex engine.
+test('the engine notes name Codex in a codex-plan chat and the OpenAI API Codex engine in an OpenAI API chat', async () => {
+  assert.deepEqual(codexEngineNotes('codex-plan'), { resumeFailed: CODEX_PLAN_RESUME_FAILED_NOTE, stopped: 'Codex stopped', retrying: 'Codex is retrying' });
+  assert.deepEqual(codexEngineNotes('openai-codex'), { resumeFailed: CODEX_RESUME_FAILED_NOTE, stopped: 'The OpenAI API Codex engine stopped', retrying: 'The OpenAI API Codex engine is retrying' });
+  assert.equal(CODEX_PLAN_RESUME_FAILED_NOTE, 'System note: Codex could not resume its thread; the agent starts without its earlier context.');
+  assert.equal(CODEX_RESUME_FAILED_NOTE, 'System note: the OpenAI API Codex engine could not resume its thread; the agent starts without its earlier context.');
+  for (const [provider, stopped, retrying, resumeNote] of [
+    ['codex-plan', /System note: Codex stopped \(exit 101\)/, /^Codex is retrying: Reconnecting/, CODEX_PLAN_RESUME_FAILED_NOTE],
+    ['openai-codex', /The OpenAI API Codex engine stopped \(exit 101\)/, /^The OpenAI API Codex engine is retrying: Reconnecting/, CODEX_RESUME_FAILED_NOTE],
+  ]) {
+    let failResume = true;
+    const { api, fake, runner } = setup({
+      provider,
+      handlers: { 'thread/resume': (params) => { if (failResume) throw new Error('no rollout'); return { thread: { id: params.threadId } }; } },
+    });
+    const first = runner.handlePendingPayload({ message: message('m1') });
+    await turnStarted(fake);
+    fake.notify('error', { threadId: 'thr_fake_1', turnId: 'turn_1', willRetry: true, error: { message: 'Reconnecting... 1/2', codexErrorInfo: null } });
+    await waitFor(() => api.posts('/api/activity').some((body) => /retrying/.test(body.text)), { label: `${provider} retrying` });
+    fake.exit({ code: 101, signal: null });
+    await first;
+    const activity = api.posts('/api/activity').map((body) => body.text);
+    assert.ok(activity.some((text) => retrying.test(text)), `${provider}: ${activity.join(' | ')}`);
+    const [failed] = responses(api);
+    assert.match(failed.text, stopped, provider);
+    const second = runner.handlePendingPayload({ message: message('m2') });
+    await turnStarted(fake, 2);
+    assert.ok(api.posts('/api/activity').some((body) => body.text === resumeNote), provider);
+    fake.completeTurn({ turnId: fake.lastTurnId, thread: runner.threadId });
+    await second;
+    if (provider === 'codex-plan') {
+      const texts = [...api.posts('/api/activity').map((body) => body.text), failed.text].join('\n');
+      assert.doesNotMatch(texts, /Codex engine|OpenAI API/, 'a codex-plan chat never says "Codex engine" or "OpenAI API"');
+    }
+  }
 });
 
 test('a failed turn carries the stable code; /compact runs thread/compact/start; a changed tool selection restarts Codex and resumes', async () => {
@@ -311,6 +389,28 @@ test('a failed turn carries the stable code; /compact runs thread/compact/start;
   assert.deepEqual(requests(fake, 'thread/resume')[0].config, { 'model_providers.oar.experimental_bearer_token': 'tok', selection: '{"relay_tool":false}' });
   fake.completeTurn();
   await after;
+});
+
+test('key mode: sub-agents switched off and back on mid-chat restart Codex each time (agents.enabled is in the thread config)', async () => {
+  const threadConfigFor = (selection) => buildCodexThreadConfig({ tapToken: ['tap', 'token', 'for', 'tests', 'only', '0123456789'].join('-'), tools: selection });
+  const { fake, runner, setTools } = setup({ threadConfigFor });
+  const turn = async (id, count) => {
+    const done = runner.handlePendingPayload({ message: message(id) });
+    await turnStarted(fake, count);
+    fake.completeTurn();
+    await done;
+  };
+  await turn('m1', 1);
+  assert.equal(requests(fake, 'thread/start')[0].config['agents.enabled'], true, 'on by default');
+  setTools({ 'builtin.subagents': false });
+  await turn('m2', 2);
+  assert.equal(fake.starts.length, 2, 'switching off starts a new app-server');
+  assert.equal(fake.starts[0].closed, 1);
+  assert.equal(requests(fake, 'thread/resume')[0].config['agents.enabled'], false);
+  setTools({ 'builtin.subagents': true });
+  await turn('m3', 3);
+  assert.equal(fake.starts.length, 3, 'switching back on starts a new app-server');
+  assert.equal(requests(fake, 'thread/resume')[1].config['agents.enabled'], true);
 });
 
 test('images go as localImage items; efforts Codex does not name are left out', () => {
@@ -442,12 +542,20 @@ test('a delivery in another relay mode is never steered into the running turn: i
   await planTurn;
 });
 
-test('plan mode without Codex\'s sandbox: one note in the chat, and every command is declined, reads too', async () => {
-  for (const [label, timers] of [['self-test failed', { getSandboxState: () => ({ available: false, reason: 'bwrap failed' }) }], ['win32', { platform: 'win32' }]]) {
+test('plan mode without Codex\'s sandbox (self-test failed, not yet passed, win32): approval policy untrusted, one note in the chat, and every command is declined, reads too', async () => {
+  for (const [label, timers] of [
+    ['self-test failed', { getSandboxState: () => ({ available: false, reason: 'bwrap failed' }) }],
+    ['self-test not yet passed', { getSandboxState: () => null }],
+    ['win32', { platform: 'win32' }],
+  ]) {
     const { api, fake, runner } = setup({ timers });
     const first = runner.handlePendingPayload({ message: message('p1', { relayMode: 'plan' }) });
     await turnStarted(fake);
-    assert.deepEqual(await fake.ask('item/commandExecution/requestApproval', { command: '/bin/bash -lc ls', commandActions: [{ type: 'listFiles', command: 'ls' }] }), { decision: 'decline' }, label);
+    assert.equal(requests(fake, 'turn/start')[0].approvalPolicy, 'untrusted', label);
+    assert.equal(requests(fake, 'thread/start')[0].approvalPolicy, 'untrusted', label);
+    for (const [command, actions] of [['/bin/bash -lc ls', [{ type: 'listFiles', command: 'ls' }]], ['/bin/bash -lc \'touch made.txt\'', [{ type: 'unknown', command: 'touch made.txt' }]]]) {
+      assert.deepEqual(await fake.ask('item/commandExecution/requestApproval', { command, commandActions: actions }), { decision: 'decline' }, `${label} ${command}`);
+    }
     fake.completeTurn();
     await first;
     const second = runner.handlePendingPayload({ message: message('p2', { relayMode: 'plan' }) });

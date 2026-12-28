@@ -32,8 +32,8 @@ test('0064 makes relay_secrets once; a second run changes nothing', () => {
 test('a fresh schema has the table; one row per name, the value and times required, last use empty', () => {
   const db = new Database(':memory:');
   applySchema(db);
-  // Migration 0077 adds the description after these.
-  assert.deepEqual(columns(db), [...COLUMNS, 'description']);
+  // Migration 0077 adds the description after these, 0087 who made it and whether agents may replace it.
+  assert.deepEqual(columns(db), [...COLUMNS, 'description', 'created_by_json', 'agents_may_replace']);
   const insert = db.prepare(`INSERT INTO ${RELAY_SECRETS_TABLE} (name, value, created_at, updated_at) VALUES (?, ?, ?, ?)`);
   insert.run('API_KEY', 'v', AT, AT);
   assert.equal(db.prepare(`SELECT last_used_at FROM ${RELAY_SECRETS_TABLE}`).get().last_used_at, null);

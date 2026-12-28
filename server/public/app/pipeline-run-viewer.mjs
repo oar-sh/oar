@@ -511,7 +511,7 @@ export function renderRunHead(doc, { run, tree = null, steps = [], model = null,
   if (answers) root.append(answers);
   if (toText(run.waitReason)) root.append(el(doc, 'p', 'pipeline-banner', `Waiting: ${toText(run.waitReason)}`));
   if (run.error) root.append(renderError(doc, run.error, 'The run ended with an error'));
-  if (isMap(run.inputs) && Object.keys(run.inputs).length) root.append(renderValues(doc, 'Run inputs', run.inputs));
+  if (isMap(run.inputs) && Object.keys(run.inputs).length) root.append(renderValues(doc, 'Run inputs', run.inputs, { marked: run.untrusted?.inputs }));
   const calls = renderRunTree(doc, { tree, runId: run.id });
   if (calls) root.append(calls);
   return root;
@@ -631,8 +631,11 @@ function renderValue(doc, port, value) {
   return el(doc, 'pre', 'pipeline-json', prettyJson(value));
 }
 
-/** A port map as a list: each port's name, then its value as JSON (or the file view). */
-export function renderValues(doc, title, values, { empty = 'none' } = {}) {
+/**
+ * A port map as a list: each port's name, then its value as JSON (or the
+ * file view). The ports in `marked` (read_run's untrusted marks) say so.
+ */
+export function renderValues(doc, title, values, { empty = 'none', marked = [] } = {}) {
   const root = el(doc, 'div', 'pipeline-run-values');
   root.append(el(doc, 'h3', 'pipeline-run-section', title));
   if (!isMap(values) || !Object.keys(values).length) {
@@ -641,7 +644,9 @@ export function renderValues(doc, title, values, { empty = 'none' } = {}) {
   }
   const list = el(doc, 'dl', 'pipeline-run-ports');
   for (const [port, value] of Object.entries(values)) {
-    list.append(el(doc, 'dt', 'pipeline-key', port));
+    const name = el(doc, 'dt', 'pipeline-key', port);
+    if (Array.isArray(marked) && marked.includes(port)) name.append(' ', el(doc, 'span', 'pipeline-untrusted-tag', 'untrusted'));
+    list.append(name);
     const cell = el(doc, 'dd', '');
     cell.append(renderValue(doc, port, value));
     list.append(cell);
@@ -708,8 +713,8 @@ export function renderStepDetail(doc, { step, segmentType = '', log = null, back
     feedback.append(el(doc, 'pre', 'pipeline-json', prettyJson(step.feedback)));
     root.append(feedback);
   }
-  root.append(renderValues(doc, 'Inputs', step?.inputs, { empty: 'not resolved yet' }));
-  root.append(renderValues(doc, 'Outputs', step?.outputs, { empty: 'none yet' }));
+  root.append(renderValues(doc, 'Inputs', step?.inputs, { empty: 'not resolved yet', marked: step?.untrusted?.inputs }));
+  root.append(renderValues(doc, 'Outputs', step?.outputs, { empty: 'none yet', marked: step?.untrusted?.outputs }));
   root.append(renderLog(doc, log, toText(step?.id)));
   return root;
 }

@@ -186,7 +186,7 @@ export function createWorkerReplacement({
    * outcome, as the archive route leaves it, so nothing relaunches the
    * session meanwhile.
    */
-  async function stopWorker(sid, { keepKilled = false } = {}) {
+  async function stopWorker(sid, { keepKilled = false, stopGraceMs = undefined } = {}) {
     const worker = registry?.getWorker?.(sid) || null;
     // Nothing may start the session while it is being stopped: a launch then
     // would adopt the old process, kind and build and all.
@@ -218,6 +218,9 @@ export function createWorkerReplacement({
         readProcessIdentityImpl: identityReader,
         workerIdentity: before,
         killTmuxSessionImpl: killTmuxSession,
+        // A batch's share of one grace period (stopSessionWorkersTogether);
+        // unset, the setting's.
+        ...(stopGraceMs === undefined ? {} : { stopGraceMs }),
       });
     } catch (error) {
       return backOff(String(error?.message || error || 'worker-stop-failed'));

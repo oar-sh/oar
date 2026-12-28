@@ -44,7 +44,9 @@
 import path from 'node:path';
 
 import { CALL_ERRORS, CALL_LIMITS, pipelineOutputPorts } from '../../shared/pipeline-calls.mjs';
+import { PORT_NAME_RE } from '../../shared/pipeline-ports.mjs';
 import { CALL_CHAIN_MAX, readCallChain as readChain, remoteChainOf } from '../../shared/pipeline-relay-rules.mjs';
+import { UNTRUSTED_OUTPUTS_STATE } from '../../shared/pipeline-untrusted.mjs';
 import {
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_LOCAL_ALIAS,
@@ -52,6 +54,7 @@ import {
   normalizeRemoteRelayPermission,
 } from '../../shared/remote-relay-contract.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
+import { childMarkedOutputs, childMarksOf } from './pipeline-calls.mjs';
 import {
   CHILD_STOPPED_CODE,
   createLaterCancels,
@@ -90,6 +93,18 @@ export const REMOTE_CALL_LIMITS = Object.freeze({
 
 const ENDED = Object.freeze(['succeeded', 'failed', 'cancelled', 'skipped']);
 const KEY_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+// At most this many names in a call's `untrusted` list or an answer's `untrustedOutputs`.
+export const MARKED_NAMES_MAX = 200;
+/**
+ * The port names of a peer's list (`untrusted`, `untrustedOutputs`), or
+ * null when it is not a list. A longer list than MARKED_NAMES_MAX is not
+ * cut: then every name of `all` counts as marked.
+ */
+const markedNames = (value, all) => {
+  if (!Array.isArray(value)) return null;
+  if (value.length > MARKED_NAMES_MAX) return [...new Set(all)];
+  return [...new Set(value.filter((name) => typeof name === 'string' && PORT_NAME_RE.test(name)))];
+};
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const parseJson = (value, fallback = null) => {
@@ -146,6 +161,7 @@ export function createRemoteCalls({
 } = {}) {
   if (!db) throw new Error('createRemoteCalls needs db');
   const engineOf = () => (typeof engine === 'function' ? engine() : engine);
+  const readRunOf = (runId, options) => engineOf().readRun(runId, options);
   const runs = createPipelineRunRepository(db);
   const seen = relaySeen || createRelaySeen({ now });
   const cancelsLater = laterCancels || createLaterCancels({ registry, timers, now, logger });
@@ -289,6 +305,10 @@ export function createRemoteCalls({
     // The child ended there (or that relay no longer knows it): nothing to cancel.
     if (state === 'succeeded' || state === 'unknown' || ENDED.includes(state)) disarm(ctx);
     if (state === 'succeeded') {
+      // The outputs the child there took from a marked value stay marked here. An older
+      // relay does not say them (no `untrustedOutputs`): then every output counts as marked.
+      const names = Object.keys(isMap(status.outputs) ? status.outputs : {});
+      ctx.setState({ [UNTRUSTED_OUTPUTS_STATE]: markedNames(status.untrustedOutputs, names) ?? names });
       // That relay's own files carry its name here; their ids are its registry's, not this one's.
       ctx.complete(mapRefs(status.outputs, (value) => (isRef(value) && value.relay === REMOTE_RELAY_LOCAL_ALIAS ? (({ fileId, ...ref }) => ({ ...ref, relay: relayName }))(value) : value)));
       return true;
@@ -384,6 +404,8 @@ export function createRemoteCalls({
         pipeline: key,
         inputs: isMap(ctx.inputs) ? ctx.inputs : {},
         chain: chainOf(ctx.run.id),
+        // The inputs fed from a marked value: marked in the child there (an older relay ignores it).
+        untrusted: childMarksOf(readRunOf, ctx).untrusted || [],
       });
     } catch (error) {
       // A start that timed out may have reached it: skipLost cancels it there later.
@@ -554,7 +576,9 @@ export function createRemoteCalls({
     if (row.state === 'holding') return { ...base, hold: holdText(row) };
     if (row.state === 'succeeded') {
       // This relay's files as `this`, the way the caller names its pairings' files.
-      return { ...base, outputs: mapRefs(parseJson(row.outputs_json, {}), (value) => (isRef(value) && localRef(value.relay) ? { ...value, relay: REMOTE_RELAY_LOCAL_ALIAS } : value)) };
+      const outputs = mapRefs(parseJson(row.outputs_json, {}), (value) => (isRef(value) && localRef(value.relay) ? { ...value, relay: REMOTE_RELAY_LOCAL_ALIAS } : value));
+      // The outputs taken from a marked value (all of them when that cannot be read).
+      return { ...base, outputs, untrustedOutputs: childMarkedOutputs(readRunOf, row.id, outputs) };
     }
     if (ENDED.includes(row.state)) {
       const error = parseJson(row.error_json, {}) || {};
@@ -596,11 +620,13 @@ export function createRemoteCalls({
     }
     // The caller's own files carry its name here.
     const inputs = mapRefs(isMap(body.inputs) ? body.inputs : {}, (value) => (isRef(value) && value.relay === REMOTE_RELAY_LOCAL_ALIAS ? { ...value, relay: from } : value));
+    // The inputs the caller fed from a marked value are marked in this run too.
+    const untrusted = markedNames(body.untrusted, Object.keys(inputs)) || [];
     let answer;
     try {
       answer = engineOf().trigger({
         pipeline: head.id,
-        source: { kind: 'agent', calledBy: { relay: from, relayId: pairing.relayId, run: body.runId, step: body.stepId, attempt }, chain },
+        source: { kind: 'agent', calledBy: { relay: from, relayId: pairing.relayId, run: body.runId, step: body.stepId, attempt }, chain, ...(untrusted.length ? { untrusted } : {}) },
         inputs,
         dedupeKey: dedupe,
       });

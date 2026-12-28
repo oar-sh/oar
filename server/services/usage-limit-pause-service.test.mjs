@@ -256,3 +256,59 @@ test('the held gemini-plan follow-up waits, is not claimed, says Gemini, and goe
   assert.ok(app.queueChanges.includes('usage-limit-resume'));
   assert.equal(stmts.findPendingForWorker.get('2026-10-02T10:00:01.000Z', 'sid-1')?.id, followUp.id);
 });
+
+// Codex on the ChatGPT plan: a turn refused at the plan's usage limit
+// (codex-errors.mjs codex-plan.usage-limit) pauses like Claude's, with the
+// reset of the stored Check Usage reading (codexPlanLimitReset).
+const codexFailure = {
+  kind: 'openai-codex-turn-failed',
+  code: 'codex-plan.usage-limit',
+  stableCode: 'codex-plan.usage-limit',
+  message: "You've hit your usage limit.",
+};
+
+test('a codex-plan usage-limit refusal pauses: a 5-hour reset carries on by itself, a weekly or unknown one waits', () => {
+  const service = setup();
+  const fiveHour = service.planPause({ terminalError: codexFailure, conversationId: 'conv-1', providerType: 'codex-plan', codexPlanLimitReset: { resetAt: '2026-10-02T12:00:00.000Z', label: '5-hour limit' } });
+  assert.equal(fiveHour.provider, 'codex-plan');
+  assert.equal(fiveHour.auto, true);
+  assert.equal(fiveHour.resetsAt, '2026-10-02T12:00:00.000Z');
+  assert.equal(fiveHour.resumeAt, '2026-10-02T12:01:00.000Z');
+  assert.match(fiveHour.noteText, /^⏸ Paused: the Codex 5-hour limit is reached\. The turn carries on by itself at /);
+  const weekly = service.planPause({ terminalError: codexFailure, conversationId: 'conv-1', providerType: 'codex-plan', codexPlanLimitReset: { resetAt: '2026-10-06T10:00:00.000Z', label: 'Weekly limit' } });
+  assert.equal(weekly.auto, false);
+  assert.equal(weekly.resumeAt, null);
+  assert.equal(weekly.resetsAt, '2026-10-06T10:00:00.000Z');
+  assert.match(weekly.noteText, /^⏸ Paused: the Codex weekly limit is reached and resets .+\. Resume the turn once it has\.$/);
+  for (const codexPlanLimitReset of [null, { resetAt: '2026-10-01T00:00:00.000Z', label: '5-hour limit' }]) {
+    const unknown = service.planPause({ terminalError: codexFailure, conversationId: 'conv-1', providerType: 'codex-plan', codexPlanLimitReset });
+    assert.deepEqual([unknown.auto, unknown.resetsAt, unknown.resumeAt], [false, null, null]);
+    assert.match(unknown.noteText, /^⏸ Paused: the Codex usage limit is reached\. Check Usage shows when it resets; resume the turn once it has\.$/);
+  }
+  assert.match(service.planPause({ terminalError: codexFailure, conversationId: 'conv-1', providerType: 'codex-plan', partialText: 'Half done.' }).noteText, /^Half done\.\n\n⏸ Paused: the Codex/);
+  assert.doesNotMatch(weekly.noteText, /OpenAI|Claude|engine/);
+  // A codex-plan refusal on another provider, a Claude or rate-limit failure on codex-plan: no pause.
+  for (const providerType of ['claude', 'claude-cloud', 'openai-codex', 'openai-api', 'gemini-plan']) {
+    assert.equal(service.planPause({ terminalError: codexFailure, conversationId: 'conv-1', providerType }), null, providerType);
+  }
+  assert.equal(service.planPause({ terminalError: refusal, conversationId: 'conv-1', providerType: 'codex-plan' }), null);
+  assert.equal(service.planPause({ terminalError: { ...codexFailure, code: 'codex-plan.rate-limit', stableCode: 'codex-plan.rate-limit' }, conversationId: 'conv-1', providerType: 'codex-plan' }), null);
+  assert.equal(service.planPause({ terminalError: codexFailure, conversationId: '', providerType: 'codex-plan' }), null);
+});
+
+test('the held codex-plan follow-up says Codex, is due at the reset, and the pause state names the window', () => {
+  const app = setupChat({ provider: 'codex-plan' });
+  const plan = app.service.planPause({ terminalError: codexFailure, conversationId: 'conv-1', providerType: 'codex-plan', queueRow: app.queueRow(), codexPlanLimitReset: { resetAt: '2026-10-02T12:00:00.000Z', label: '5-hour limit' } });
+  assert.equal(app.service.schedulePause(plan, { queueRow: app.queueRow() }).created, true);
+  const [followUp] = app.followUps();
+  assert.equal(followUp.next_attempt_at, '2026-10-02T12:01:00.000Z');
+  const pause = JSON.parse(followUp.usage_limit_pause);
+  assert.deepEqual([pause.provider, pause.windowLabel, pause.prompts], ['codex-plan', '5-hour limit', ['build it']]);
+  assert.match(followUp.text, /^Automatic message from OAR: the work was paused at the Codex usage limit\./);
+  assert.doesNotMatch(followUp.text, /Claude|Gemini|OpenAI/);
+  const state = app.service.getPause('conv-1');
+  assert.deepEqual([state.provider, state.providerLabel, state.label, state.auto, state.resumeAt], ['codex-plan', 'Codex', '5-hour limit', true, '2026-10-02T12:01:00.000Z']);
+  const stmts = createMessageRepository(app.db);
+  assert.equal(stmts.findPendingForWorker.get('2026-10-02T12:00:30.000Z', 'sid-1'), undefined);
+  assert.equal(stmts.findPendingForWorker.get('2026-10-02T12:01:01.000Z', 'sid-1')?.id, followUp.id);
+});

@@ -22,7 +22,8 @@
  * - env: only the names in ENV_ALLOWED (and the CUDA_ / NVIDIA_ ones) pass
  *   from the relay's environment, so the relay's tokens, peer keys and
  *   provider keys never reach a script; then OAR_RUN_ID, OAR_STEP_ID,
- *   OAR_STEP_INPUTS, OAR_STEP_OUTPUTS and OAR_RUN_DIR.
+ *   OAR_STEP_INPUTS, OAR_STEP_OUTPUTS, OAR_RUN_DIR and OAR_RELAY (the run's
+ *   own relay name; for a paired relay's ticket, that relay's).
  * - end: exit 0 and a valid result is success. A non-zero exit
  *   (`script_exit`), a missing or unreadable result (`script_result`), a
  *   result path outside the cwd or the run directory (`script_result`), a
@@ -402,6 +403,8 @@ export async function startScript({
   relay = 'this',
   // This relay's name when the step runs for a paired relay (a ticket): the cwd refusals name it, no path (confineCwd).
   asRelay = null,
+  // OAR_RELAY: the name of the relay whose run this step is.
+  runRelay = '',
   envSource = process.env,
   onOutput = null,
   // Called with the child's pid right after a successful spawn, before anything is awaited.
@@ -441,6 +444,7 @@ export async function startScript({
     OAR_STEP_INPUTS: paths.inputs,
     OAR_STEP_OUTPUTS: paths.outputs,
     OAR_RUN_DIR: paths.runDir,
+    OAR_RELAY: typeof runRelay === 'string' ? runRelay : '',
   });
 
   let job = scriptJob ? await scriptJob() : null;

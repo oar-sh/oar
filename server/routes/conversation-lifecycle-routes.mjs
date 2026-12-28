@@ -47,6 +47,7 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
     resolveSessionStateRoot,
     DEFAULT_RELAY_MODE,
     projectClaims,
+    dropMcpConversation = null,
   } = deps;
   const {
     failQueueMessage,
@@ -514,6 +515,8 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
     try { relayEventService?.noteConversationGone?.(id, { deleted: true }); } catch {}
     try { relayScheduleService?.noteConversationGone?.(id, { deleted: true }); } catch {}
     try { relayAskService?.noteConversationGone?.(id); } catch {}
+    // Its MCP gateway sessions with upstream servers end too.
+    try { dropMcpConversation?.(id); } catch {}
     return { statusCode: 200, body: { ok: true, workerStopped, cliSessionDeleted: cliSession.deleted } };
   }
 
@@ -642,6 +645,8 @@ export function registerConversationLifecycleRoutes(app, deps, shared) {
         try { relayScheduleService?.noteConversationGone?.(id); } catch {}
         // And its project claims, here and on paired relays.
         try { projectClaims?.noteConversationGone?.(id); } catch {}
+        // And its MCP gateway sessions with upstream servers.
+        try { dropMcpConversation?.(id); } catch {}
         // Its cards stay for the Inbox unless the person withdrew them.
         let asks = { kept: 0, withdrawn: 0 };
         try { asks = relayAskService?.noteConversationArchived?.(id, { withdraw: withdrawAsks }) || asks; } catch {}

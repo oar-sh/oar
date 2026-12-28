@@ -5,7 +5,9 @@
 //
 // A pipeline is one Markdown file (shared/pipeline-format.mjs), kept as its
 // text and as the parsed model. Its key is the header's `pipeline:` and its
-// `paused` flag the header's run.paused: the text is the single source.
+// `paused` flag the header's run.paused or the owner's pause switch
+// (pipeline-organizer.mjs, migration 0088; `pausedBy` names which): the
+// text is the single source of everything else.
 // `state` is draft or active. A text that cannot be read is refused in
 // every state. A text with property, port, schema, wiring or route problems
 // (shared/pipeline-properties.mjs, shared/pipeline-ports.mjs) may be saved
@@ -54,7 +56,21 @@
 // the pipeline and on every pipeline here that calls it (directly or
 // further up), and records who and when; the owner's saves keep it. Each
 // change tells `onChange({ pipelineId, key, version, action:
-// 'agents_may_run', agentsMayRun, agentsMayRunChange })`.
+// 'agents_may_run', agentsMayRun, agentsMayRunChange, agentEditsKeep })`.
+//
+// The owner's "Agent edits keep agents may run" (migration 0085, off by
+// default, setAgentEditsKeep, the person only): with it on, a save of this
+// relay's agent whose caller says it holds an edit grant for the pipeline
+// (`keepAccess`: a session grant, an Allow once, or the pipeline's own
+// maintainer) leaves the switch as it is. A caller keeps its switch only
+// with its own setting on too. Paired relays' saves, deletes and new
+// pipelines never keep. A switch-off raises one owner card per pipeline
+// (system `pipeline_access`, Inbox only: "Turn on again", "Show diff"); a
+// newer switch-off replaces it, the owner turning the switch on takes it
+// back. The answer of the write names the switch-off (`agentsMayRunOff`) or
+// the keep (`agentsMayRunKept`) with the rev. The card keeps what it saw of
+// each pipeline it names (accessSnapshot): "Turn on again" turns on only the
+// ones still as seen, with every pipeline they call.
 //
 // A pipeline's own scripts (migration 0076) are kept by the script service
 // this one makes (pipeline-script-service.mjs, `service.scripts`). The steps
@@ -75,7 +91,9 @@ import { randomBytes } from 'node:crypto';
 
 import { unifiedLineDiff } from '../../shared/line-diff.mjs';
 import { PIPELINE_CHECKS_VERSION, parsePipelineText, pipelineModelDifference, validatePipelineText, writePipelineText } from '../../shared/pipeline-format.mjs';
-import { isCallProblem } from '../../shared/pipeline-calls.mjs';
+import { callKeys, isCallProblem } from '../../shared/pipeline-calls.mjs';
+import { EXECUTOR_MCP_REGISTRY_PROBLEMS } from '../../shared/pipeline-mcp.mjs';
+import { executorMcpModelWarnings, executorMcpRegistryProblems } from '../../shared/pipeline-properties.mjs';
 import { createPipelineRepository } from '../repositories/pipeline-repository.mjs';
 import { createPipelineCalls, problemsByLine } from './pipeline-calls.mjs';
 import { readMirrorFile, syncMirror } from './pipeline-mirror.mjs';
@@ -83,11 +101,17 @@ import { declaredControls, switchValue } from '../../shared/pipeline-controls.mj
 import { PIPELINE_CONTROL_FLIPS_TABLE, PIPELINE_CONTROL_VALUES_TABLE, migratePipelineControls } from '../migrations/0072-pipeline-controls.mjs';
 import { PIPELINE_AGENT_ACCESS_TABLE, migratePipelineAgentAccess } from '../migrations/0073-pipeline-agent-access.mjs';
 import { migratePipelineScripts } from '../migrations/0076-pipeline-scripts.mjs';
+import { PIPELINE_AGENT_EDITS_TABLE, migratePipelineAgentEdits } from '../migrations/0085-pipeline-agent-edits-keep.mjs';
 import { PIPELINE_SCRIPT_RENAMED_NOTE, PIPELINE_SCRIPT_STATUS, createPipelineScriptService } from './pipeline-script-service.mjs';
 import { createPipelineMaintainer } from './pipeline-maintainer.mjs';
+import { PIPELINE_ORG_ERRORS, PIPELINE_ORG_STATUS, createPipelineOrganizer } from './pipeline-organizer.mjs';
+import { pipelineFamilies } from './pipeline-org-families.mjs';
 import { maintainerRefusedKeys } from '../../shared/pipeline-graph-equal.mjs';
 
 export const PIPELINE_ID_PREFIX = 'ppl_';
+// The owner's card when an agent's change turned "Agents may run and control" off (relay-ask-service.mjs).
+export const PIPELINE_ACCESS_CARD_SYSTEM = 'pipeline_access';
+export const PIPELINE_ACCESS_CARD_OPTIONS = Object.freeze(['Turn on again', 'Show diff']);
 export const PIPELINE_STATES = Object.freeze(['draft', 'active']);
 export const PIPELINE_ACTOR_KINDS = Object.freeze(['person', 'agent', 'peer', 'cli']);
 export const PIPELINE_LIMITS = Object.freeze({
@@ -132,6 +156,8 @@ const STATUS = Object.freeze({
   PIPELINE_OWNER_ONLY: 403,
   // A pipeline's scripts (pipeline-script-service.mjs).
   ...PIPELINE_SCRIPT_STATUS,
+  // The organizer and the owner's pause switch (pipeline-organizer.mjs).
+  ...PIPELINE_ORG_STATUS,
 });
 
 /**
@@ -204,8 +230,12 @@ export function createPipelineService({
   relayCheck = null,
   // Where this relay runs its scripts (process.platform): the script checks of a segment (script_program).
   platform = process.platform,
+  // () => the MCP server registry (mcp-server-registry.mjs) or null: the checks of executor.mcp that need it.
+  mcpServers = null,
   // The maintainer's model and rights (pipeline-maintainer.mjs); without one, one that raises no card.
   maintainer = null,
+  // The relay's pipeline cards ({ raise(card) => askId, withdraw(askId) }): the switch-off card; none raises no card.
+  cards = null,
   logger = console,
 } = {}) {
   if (!db) throw new Error('createPipelineService needs db');
@@ -215,6 +245,9 @@ export function createPipelineService({
   const calls = createPipelineCalls({ db, repository: repo, now, logger });
   const controls = createPipelineControls({ db, now });
   const access = createPipelineAgentAccess({ db });
+  const edits = createPipelineAgentEdits({ db });
+  // Pins, tags, Quick switches, the sort and the pause switch: never in the text, no revision.
+  const organizer = createPipelineOrganizer({ db, now, randomId, fail });
   migratePipelineScripts(db);
   const maintainers = maintainer || createPipelineMaintainer({ db, selfRelayId: self, now, logger });
   const iso = () => new Date(now()).toISOString();
@@ -223,7 +256,23 @@ export function createPipelineService({
 
   /** What the checks of a script segment read: the pipeline's scripts (none for a new one) and the platform. */
   function scriptContext(pipelineId, { rename = null } = {}) {
-    return { scripts: pipelineId ? scripts.contextOf(pipelineId, { rename }) : [], platform };
+    return { scripts: pipelineId ? scripts.contextOf(pipelineId, { rename }) : [], platform, ...mcpContext() };
+  }
+
+  /** The registry's view of an MCP server by name, or null (no registry, no such server). */
+  function mcpServer(name) {
+    const registry = typeof mcpServers === 'function' ? mcpServers() : null;
+    if (!registry) return null;
+    try {
+      return registry.get(name) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** What the executor.mcp checks read: a reader of the registry, when there is one. */
+  function mcpContext() {
+    return typeof mcpServers === 'function' ? { mcpServer } : {};
   }
 
   // -- actors ---------------------------------------------------------------
@@ -270,12 +319,17 @@ export function createPipelineService({
 
   function summary(row) {
     const mirror = parseJson(row.mirror_json);
+    const pause = row.deleted_at ? { paused: false, epoch: 0 } : organizer.pauseOf(row.id);
+    const pausedBy = [...(row.paused ? ['file'] : []), ...(pause.paused ? ['switch'] : [])];
     return {
       id: row.id,
       key: row.key,
       title: row.title,
       state: row.state,
-      paused: !!row.paused,
+      // The file's run.paused or the owner's switch.
+      paused: pausedBy.length > 0,
+      pausedBy,
+      ...(pause.paused ? { pauseEpoch: pause.epoch } : {}),
       version: row.version,
       homeRelayId: row.home_relay_id,
       createdBy: parseJson(row.created_by_json),
@@ -284,6 +338,7 @@ export function createPipelineService({
       ...(row.deleted_at ? { deletedAt: row.deleted_at } : {}),
       mirror,
       ...access.state(row.id),
+      ...edits.state(row.id),
     };
   }
 
@@ -300,8 +355,34 @@ export function createPipelineService({
   }
 
   // The paired relays the file names are checked again on each read, asking
-  // no relay: a pairing made or removed since the save shows at once.
+  // no relay: a pairing made or removed since the save shows at once. So are
+  // the MCP servers it names (withMcp).
   function withRelays(row, problems) {
+    return withMcp(row, withRelayNames(row, problems));
+  }
+
+  // A server whose pipelines flag went off after the save shows at once, and
+  // one switched back on loses its problem.
+  function withMcp(row, problems) {
+    if (typeof mcpServers !== 'function') return problems;
+    const kept = (problems || []).filter((problem) => !EXECUTOR_MCP_REGISTRY_PROBLEMS.includes(problem.code));
+    const model = parseJson(row.model_json);
+    const fresh = executorMcpRegistryProblems(model, mcpServer);
+    if (!fresh.length) return kept.length === (problems || []).length ? problems : kept;
+    const lineOf = lineOfText(row.text_md);
+    return [...kept, ...fresh.map((problem) => ({ line: lineOf(problem.path), ...problem }))].sort(problemsByLine);
+  }
+
+  function lineOfText(textMd) {
+    try {
+      const parsed = parsePipelineText(textMd);
+      return parsed.ok ? parsed.lineOf : () => null;
+    } catch {
+      return () => null;
+    }
+  }
+
+  function withRelayNames(row, problems) {
     if (typeof relayCheck !== 'function') return problems;
     const model = parseJson(row.model_json);
     const owns = typeof relayCheck.owns === 'function' ? relayCheck.owns : () => false;
@@ -469,7 +550,9 @@ export function createPipelineService({
       if (state === 'active') refuseProblems(relays.problems);
       problems = [...problems, ...relays.problems].sort(problemsByLine);
     }
-    return { problems: withCalls(problems, found.problems), callers: found.callers, warnings: [...found.warnings, ...(relays?.warnings || [])] };
+    const lineOf = lineOfText(text);
+    const mcp = executorMcpModelWarnings(model, typeof mcpServers === 'function' ? mcpServer : null).map((warning) => ({ line: lineOf(warning.path), ...warning }));
+    return { problems: withCalls(problems, found.problems), callers: found.callers, warnings: [...found.warnings, ...(relays?.warnings || []), ...mcp] };
   }
 
   /** A delete inside its transaction: refused while the pipeline is in use; else its callers' problems are rewritten. */
@@ -497,7 +580,7 @@ export function createPipelineService({
    * runs first inside the transaction, also when the text stays (a script
    * rename), and `rename` makes the checks read that script's new name.
    */
-  function change(actorInput, ref, version, next, { during = null, rename = null, maintainerAllow = false, asMaintainer = false } = {}) {
+  function change(actorInput, ref, version, next, { during = null, rename = null, maintainerAllow = false, asMaintainer = false, keepAccess = false } = {}) {
     const record = writerOf(actorInput);
     const at = iso();
     let result = null;
@@ -531,8 +614,8 @@ export function createPipelineService({
     afterMaintainer(result.maintainer);
     const mirror = mirrorOf(row, { at });
     tell({ pipelineId: row.id, key: row.key, version: row.version, action: result.action });
-    for (const off of result.switchedOff || []) tellAccess(off);
-    return { ok: true, pipelineId: row.id, key: row.key, state: row.state, version: row.version, rev: row.version, mirror, ...(warnings.length ? { warnings } : {}), ...(during ? { problems: result.problems } : {}) };
+    const accessFields = afterAgentEdit(result.agentEdit);
+    return { ok: true, pipelineId: row.id, key: row.key, state: row.state, version: row.version, rev: row.version, mirror, ...(warnings.length ? { warnings } : {}), ...(during ? { problems: result.problems } : {}), ...accessFields };
 
     function write(row, wanted, state, ready) {
       const { text, model, diff } = ready;
@@ -573,6 +656,9 @@ export function createPipelineService({
       });
       // A control the file no longer declares loses its value: renamed, it starts at its default.
       if (!wanted.deleted) controls.prune(row.id, model);
+      // The organizer's rows: a delete drops them all, a save the Quick switches of controls gone from the file.
+      if (wanted.deleted) organizer.dropFor(row.id);
+      else organizer.pruneControls(row.id, model);
       repo.insertRevision({
         pipeline_id: row.id,
         rev,
@@ -583,11 +669,11 @@ export function createPipelineService({
         note: wanted.note ?? null,
         created_at: at,
       });
-      // An agent's change: no other agent runs it (or a caller of it) unasked any more.
-      const switchedOff = record.kind === 'person' ? [] : agentEditSwitchesOff(row, key, record, at);
+      // An agent's change: no other agent runs it (or a caller of it) unasked any more, unless the owner lets it keep.
+      const agentEdit = agentEditAccess(row, key, record, at, { keepAccess, rev, deleted: wanted.deleted === true });
       const maintainerFollowUp = maintainers.onSave({ pipelineId: row.id, key, model: wanted.deleted ? null : model, record, at, ownerAllow: maintainerAllow === true });
       if (!wanted.deleted) refuseGateWithoutMaintainer(row.id, model, state);
-      return { row: repo.pipelineById(row.id), action: wanted.action, warnings: found.warnings, switchedOff, problems, maintainer: maintainerFollowUp };
+      return { row: repo.pipelineById(row.id), action: wanted.action, warnings: found.warnings, agentEdit, problems, maintainer: maintainerFollowUp };
     }
   }
 
@@ -616,7 +702,7 @@ export function createPipelineService({
    * transaction. Without a segment that names it the text stays and no
    * revision is made. `version` is the pipeline's as read.
    */
-  function renameScriptRefs(actorInput, ref, version, { from, to, id }, during) {
+  function renameScriptRefs(actorInput, ref, version, { from, to, id }, during, { keepAccess = false } = {}) {
     return change(actorInput, ref, version, (row) => {
       const model = parseJson(row.model_json);
       let hits = 0;
@@ -632,7 +718,7 @@ export function createPipelineService({
       const lost = back.ok ? pipelineModelDifference(model, back.model) : 'the text';
       if (lost) fail(PIPELINE_ERRORS.invalid, `the pipeline text cannot be rewritten for the new script name: ${lost}`, { field: 'name' });
       return { text, action: 'update', note: PIPELINE_SCRIPT_RENAMED_NOTE };
-    }, { during, rename: { id, name: to } });
+    }, { during, rename: { id, name: to }, keepAccess });
   }
 
   scripts = createPipelineScriptService({
@@ -648,9 +734,9 @@ export function createPipelineService({
       noteOf,
       modelOf: (row) => parseJson(row.model_json),
       recheck: recheckProblems,
-      // An agent's script write: no other agent runs the pipeline (or a caller of it) unasked any more.
-      agentEdited: (row, record, at) => (record.kind === 'person' ? [] : agentEditSwitchesOff(row, row.key, record, at)),
-      tellAccess: (row) => tellAccess(row),
+      // An agent's script write: no other agent runs the pipeline (or a caller of it) unasked any more, unless kept.
+      agentEdited: (row, record, at, { keepAccess = false, script = null } = {}) => agentEditAccess(row, row.key, record, at, { keepAccess, rev: row.version, script }),
+      afterAgentEdit: (outcome) => afterAgentEdit(outcome),
       renameRefs: renameScriptRefs,
       tell,
     },
@@ -659,47 +745,412 @@ export function createPipelineService({
   // -- agents may run and control -------------------------------------------
 
   function tellAccess(row) {
-    tell({ pipelineId: row.id, key: row.key, version: row.version, action: 'agents_may_run', ...access.state(row.id) });
+    tell({ pipelineId: row.id, key: row.key, version: row.version, action: 'agents_may_run', ...access.state(row.id), ...edits.state(row.id) });
+  }
+
+  const byOf = (record) => (record?.kind === 'person'
+    ? { kind: 'person' }
+    : { kind: 'agent', relayId: record?.relayId || null, conversationId: record?.conversationId || null, ...(record?.relayName ? { relayName: record.relayName } : {}) });
+
+  /**
+   * Inside an agent's write (a save, revert, delete, new pipeline or script
+   * write): the switch goes off on the changed pipeline and on every pipeline
+   * here that calls it, directly or further up (by its key before and after
+   * the write). With `keepAccess` (the caller checked this relay's agent
+   * holds an edit grant for it, or is its maintainer) and the owner's
+   * "Agent edits keep agents may run" on, the changed pipeline keeps it, and
+   * so does each caller whose own setting is on. A paired relay's write, a
+   * delete and a new pipeline never keep. The switch-off card is prepared
+   * here (one per pipeline: a newer switch-off replaces it; a delete takes it
+   * back) and raised after the commit (afterAgentEdit). It keeps a snapshot
+   * per pipeline it names (`seen`, accessSnapshot). A pipeline carried over
+   * from the replaced card keeps its old snapshot but for the changed
+   * pipeline's entry and the keys new to it: what changed besides, unseen by
+   * the owner, still counts against it when the card is answered.
+   * Answers { pipelineId, key, rev, script, off: [row], kept, card } (off
+   * and kept empty for the person's write).
+   */
+  function agentEditAccess(row, key, record, at, { keepAccess = false, rev = row.version, script = null, deleted = false } = {}) {
+    const outcome = { pipelineId: row.id, key, rev, script, off: [], kept: false, card: null };
+    if (record.kind === 'person') return outcome;
+    const editedKeeps = !deleted && keepAccess === true && record.relayId === self && edits.keeps(row.id);
+    const offIds = [];
+    if (access.anyOn()) {
+      const seen = new Set();
+      const queue = [{ id: row.id, key }, { id: row.id, key: row.key }];
+      while (queue.length) {
+        const next = queue.shift();
+        if (seen.has(next.key)) continue;
+        seen.add(next.key);
+        if (editedKeeps && edits.keeps(next.id)) {
+          if (next.id === row.id && access.state(row.id).agentsMayRun) outcome.kept = true;
+        } else if (access.turnOff(next.id, record, at) && !offIds.includes(next.id)) {
+          offIds.push(next.id);
+        }
+        for (const callerKey of calls.callsOf(next.key, null).calledBy) {
+          const caller = repo.pipelineByKey(callerKey);
+          if (caller && !caller.deleted_at) queue.push({ id: caller.id, key: caller.key });
+        }
+      }
+    }
+    outcome.off = offIds.map((id) => repo.pipelineById(id)).filter(Boolean);
+    const open = edits.offCard(row.id);
+    const withdraw = open?.cardId ? [open.cardId] : [];
+    if (deleted) {
+      if (open) edits.setOffCard(row.id, null);
+      outcome.card = withdraw.length ? { pipelineId: row.id, withdraw, raise: null } : null;
+      return outcome;
+    }
+    // The card names what is still off of the open one and what this write turned off.
+    const ids = [...new Set([...(Array.isArray(open?.ids) ? open.ids : []), ...offIds])].filter((id) => {
+      const found = repo.pipelineById(id);
+      return found && !found.deleted_at && !access.state(id).agentsMayRun;
+    });
+    if (!ids.length) {
+      if (open) edits.setOffCard(row.id, null);
+      outcome.card = withdraw.length ? { pipelineId: row.id, withdraw, raise: null } : null;
+      return outcome;
+    }
+    if (!offIds.length && !open) return outcome;
+    const editedKey = key.toLowerCase();
+    const seen = {};
+    for (const id of ids) {
+      const now = accessSnapshot([id, row.id]);
+      if (!Array.isArray(open?.ids) || !open.ids.includes(id) || offIds.includes(id)) {
+        seen[id] = now;
+        continue;
+      }
+      // Carried over: a card stored without snapshots has none to keep, and its pipeline stays off.
+      const before = open.seen?.[id];
+      if (!before || typeof before !== 'object') continue;
+      seen[id] = Object.fromEntries(Object.entries(now).map(([name, state]) => [name, name === editedKey || !Object.hasOwn(before, name) ? state : before[name]]));
+    }
+    // A replacement card keeps the base, what the owner last accepted.
+    const span = !open ? { base: accessBase(row.id, rev, script), saves: 1 } : open.base ? { base: open.base, saves: open.saves + (open.at !== at) } : {};
+    const stored = { cardId: null, token: randomId('pac_'), rev, ...(script ? { script } : {}), ids, seen, ...span, by: byOf(record), at };
+    edits.setOffCard(row.id, stored);
+    outcome.card = { pipelineId: row.id, key, withdraw, raise: stored };
+    return outcome;
   }
 
   /**
-   * Inside an agent's write: the switch goes off on the changed pipeline and
-   * on every pipeline here that calls it, directly or further up (by its key
-   * before and after the write). Answers the rows whose switch was on.
+   * What a switch-off card sees of the pipelines `ids` (not deleted) and of
+   * every pipeline here they call, directly or further down: by lower-case
+   * key, "<id>@<version>" and each of its scripts' "<id>@<version>", or ''
+   * for a called key no pipeline holds. Two snapshots are equal while none
+   * of these pipelines, their scripts or the keys they call changed.
    */
-  function agentEditSwitchesOff(row, key, record, at) {
-    if (!access.anyOn()) return [];
-    const off = [];
-    const seen = new Set();
-    const queue = [{ id: row.id, key }, { id: row.id, key: row.key }];
+  function accessSnapshot(ids) {
+    const out = new Map();
+    const queue = ids.map((id) => repo.pipelineById(id)).filter((found) => found && !found.deleted_at).map((found) => ({ key: found.key, found }));
     while (queue.length) {
-      const next = queue.shift();
-      if (seen.has(next.key)) continue;
-      seen.add(next.key);
-      if (access.turnOff(next.id, record, at)) off.push(next.id);
-      for (const callerKey of calls.callsOf(next.key, null).calledBy) {
-        const caller = repo.pipelineByKey(callerKey);
-        if (caller && !caller.deleted_at) queue.push({ id: caller.id, key: caller.key });
+      const { key, found } = queue.shift();
+      const name = key.toLowerCase();
+      if (out.has(name)) continue;
+      if (!found) {
+        out.set(name, '');
+        continue;
+      }
+      const parts = scripts.listOf(found).map((script) => `${script.id}@${script.version}`).sort();
+      out.set(name, [`${found.id}@${found.version}`, ...parts].join(' '));
+      for (const called of callKeys(parseJson(found.model_json, {}) || {})) {
+        const child = repo.pipelineByKey(called);
+        queue.push({ key: child ? child.key : called, found: child });
       }
     }
-    return off.map((id) => repo.pipelineById(id)).filter(Boolean);
+    return Object.fromEntries(out);
+  }
+
+  const sameSnapshot = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([name, state]) => Object.hasOwn(b, name) && b[name] === state);
+
+  /** The first pipeline `id` calls, directly or further down, that an agent's change turned off (none of `but`), or ''. */
+  function heldBy(id, but = []) {
+    for (const name of Object.keys(accessSnapshot([id]))) {
+      const found = repo.pipelineByKey(name);
+      const state = found && found.id !== id && !but.includes(found.id) ? access.state(found.id) : null;
+      if (state && !state.agentsMayRun && state.agentsMayRunChange?.reason === 'agent_edit') return found.key;
+    }
+    return '';
+  }
+
+  const keyList = (keys) => (keys.length > 4 ? `${keys.slice(0, 3).join(', ')} and ${keys.length - 3} more` : keys.join(', '));
+
+  /** The rows of a switch-off card's pipelines, the changed one first. */
+  function cardRows(pipelineId, ids) {
+    return [pipelineId, ...ids.filter((id) => id !== pipelineId)].filter((id) => ids.includes(id)).map((id) => repo.pipelineById(id)).filter(Boolean);
+  }
+
+  function conversationTitle(id) {
+    if (!id) return '';
+    try {
+      return trimmed(db.prepare('SELECT title FROM conversations WHERE id = ?').get(id)?.title);
+    } catch {
+      return '';
+    }
+  }
+
+  /** A new card's base: the rev and the script revs before the write (0: no such script then). */
+  function accessBase(id, rev, script) {
+    const was = Object.fromEntries(scripts.listOf(repo.pipelineById(id)).map((entry) => [entry.id, entry.version]));
+    if (!script) return { rev: rev - 1, scripts: was };
+    was[script.id] = script.version - 1;
+    try {
+      if (scripts.revision(id, script.id, was[script.id]).action === 'delete') was[script.id] = 0;
+    } catch { /* the script's first revision */ }
+    return { rev, scripts: was };
+  }
+
+  /** The card's diff, base to now: the text and each script that differs. `whole`: no base to read, so all of the current text. */
+  function cardDiff(pipelineId, stored) {
+    const row = repo.pipelineById(pipelineId);
+    const base = stored.base;
+    const old = base?.rev > 0 ? repo.revision(pipelineId, base.rev) : null;
+    let whole = !base || (base.rev > 0 && !old);
+    const live = scripts.listOf(row);
+    const was = whole ? {} : base.scripts || {};
+    const parts = [[old?.text_md, row.text_md, row.key, base?.rev, row.version]];
+    for (const id of new Set([...Object.keys(was), ...live.map((entry) => entry.id)])) {
+      const now = live.find((entry) => entry.id === id);
+      const before = was[id] ? scripts.revisionCode(id, was[id]) : null;
+      if (was[id] && !before) whole = true;
+      if ((now?.version || 0) !== (was[id] || 0)) parts.push([before?.code, now && scripts.revisionCode(id, now.version)?.code, (now || before)?.name, was[id], now?.version]);
+    }
+    const diff = parts.map(([a, b, name, from, to]) => unifiedLineDiff(whole ? '' : a || '', b || '', { oldLabel: `${name} (revision ${(!whole && from) || 0})`, newLabel: `${name} (revision ${to || 0})` }));
+    return { whole, diff: diff.filter(Boolean).join('\n') };
+  }
+
+  function cardText(pipelineId, key, stored) {
+    const rows = cardRows(pipelineId, stored.ids);
+    const keys = rows.map((entry) => entry.key);
+    const what = stored.script?.name ? `script ${stored.script.name} (rev ${stored.script.version}) of pipeline ${key}` : `pipeline ${key} (rev ${stored.rev})`;
+    const by = stored.by || {};
+    const who = by.relayId && by.relayId !== self
+      ? `an agent of the paired relay ${by.relayName || by.relayId}`
+      : `the agent of session ${conversationTitle(by.conversationId) || by.conversationId || '?'}`;
+    const question = `An agent's change to ${what} turned Agents may run off`.slice(0, 480);
+    const { diff, whole } = cardDiff(pipelineId, stored);
+    const holds = new Map();
+    for (const entry of rows) {
+      const by = heldBy(entry.id, stored.ids);
+      if (by) holds.set(by, [...(holds.get(by) || []), entry.key]);
+    }
+    let head = [
+      `Changed by ${who}.`,
+      `Agents now need a grant again to run or control ${keyList(keys)}.`,
+      ...[...holds].map(([by, held]) => `${keyList(held)} stay${held.length > 1 ? '' : 's'} off: ${by} is off with unreviewed agent changes. Turn ${by} on first.`),
+      `Turn on again: agents may run and control ${keys.length > 1 ? 'them' : 'it'} without a grant again (only while ${key} is still at rev ${stored.rev}${stored.script ? ` and the script at rev ${stored.script.version}` : ''}). A pipeline that changed after the card was raised, or that calls one that did, stays off.`,
+      whole ? 'The revision from before the switch went off is gone: below is the full current text.' : `Below: all changes since the switch went off (rev ${stored.base.rev}), ${stored.saves} agent save(s).`,
+    ].join('\n');
+    // A diff that does not fit is cut: the card says so first, where no cut reaches it.
+    const notice = whole
+      ? `Text clipped: read all of ${key} (rev ${stored.rev}) on its page.`
+      : `Diff clipped. ${stored.saves} agent save(s) since rev ${stored.base.rev}; open History from rev ${stored.base.rev} to rev ${stored.rev}, and each changed script's history, to see everything.`;
+    if (diff.length > 1988 - head.length) head = `${notice}\n${head}`;
+    const room = 1990 - head.length;
+    const clipped = diff && room > 40 ? (diff.length > room - 2 ? `${diff.slice(0, room - 4)}\n…` : diff) : '';
+    return { question, detail: (clipped ? `${head}\n\n${clipped}` : head).slice(0, 1990) };
+  }
+
+  /** After the commit: the old card withdrawn, the new one raised and its id kept (or taken back when stale). */
+  function raiseAccessCard(followUp) {
+    if (!followUp) return null;
+    for (const cardId of followUp.withdraw || []) {
+      try { cards?.withdraw?.(cardId); } catch (error) { logger?.warn?.(`[pipelines] the agents-may-run card ${cardId} was not withdrawn: ${error?.message || error}`); }
+    }
+    const stored = followUp.raise;
+    if (!stored || !cards?.raise) return null;
+    const row = repo.pipelineById(followUp.pipelineId);
+    if (!row) return null;
+    let cardId = null;
+    try {
+      const { question, detail } = cardText(row.id, row.key, stored);
+      cardId = cards.raise({
+        conversationId: '',
+        system: PIPELINE_ACCESS_CARD_SYSTEM,
+        pipelineId: row.id,
+        question,
+        options: [...PIPELINE_ACCESS_CARD_OPTIONS],
+        detail,
+        ref: { key: row.key, rev: stored.rev, ...(stored.script ? { scriptId: stored.script.id, scriptName: stored.script.name, scriptRev: stored.script.version } : {}) },
+      }) || null;
+    } catch (error) {
+      logger?.warn?.(`[pipelines] the agents-may-run card for ${row.key} was not raised: ${error?.message || error}`);
+    }
+    if (!cardId) return null;
+    const kept = db.transaction(() => {
+      const open = edits.offCard(row.id);
+      if (!open || open.token !== stored.token || open.cardId) return false;
+      edits.setOffCard(row.id, { ...open, cardId });
+      return true;
+    }).immediate();
+    if (!kept) {
+      try { cards.withdraw?.(cardId); } catch {}
+      return null;
+    }
+    return cardId;
+  }
+
+  /**
+   * After an agent's write committed: the browsers hear each switch turned
+   * off, the card is raised, and the write's answer gets `agentsMayRunOff`
+   * ({ pipelines: [{ id, key }], rev, note }) or `agentsMayRunKept` ({ rev,
+   * note }), or both (a caller without the setting went off).
+   */
+  function afterAgentEdit(outcome) {
+    if (!outcome) return {};
+    const cardId = raiseAccessCard(outcome.card);
+    const told = new Set();
+    for (const off of outcome.off) {
+      told.add(off.id);
+      tellAccess(repo.pipelineById(off.id) || off);
+    }
+    if (outcome.card && !told.has(outcome.pipelineId)) {
+      const row = repo.pipelineById(outcome.pipelineId);
+      if (row) tellAccess(row);
+    }
+    const fields = {};
+    const where = outcome.script?.name ? `script ${outcome.script.name} (rev ${outcome.script.version}) of ${outcome.key}` : `${outcome.key} rev ${outcome.rev}`;
+    if (outcome.off.length) {
+      const keys = outcome.off.map((entry) => entry.key);
+      fields.agentsMayRunOff = {
+        pipelines: outcome.off.map((entry) => ({ id: entry.id, key: entry.key })),
+        rev: outcome.rev,
+        ...(outcome.script ? { script: outcome.script } : {}),
+        note: `This save (${where}) turned "Agents may run and control" off on ${keys.join(', ')}: agents need a grant again to run or control ${keys.length > 1 ? 'them' : 'it'} until the owner turns it back on${cardId ? '; the owner got a card' : ''}.`,
+      };
+    }
+    if (outcome.kept) {
+      fields.agentsMayRunKept = {
+        rev: outcome.rev,
+        ...(outcome.script ? { script: outcome.script } : {}),
+        note: `"Agents may run and control" stays on for ${outcome.key} (${where}): the owner lets saves by agents with an edit grant keep it.`,
+      };
+    }
+    return fields;
+  }
+
+  /**
+   * The owner answered a `pipeline_access` card. "Turn on again" turns the
+   * switch on for each of the card's pipelines still off whose snapshot on
+   * the card (accessSnapshot) is what it is now; the others stay off and
+   * the log names them. So nothing is turned on once the changed pipeline
+   * (or a script of it) is past the card's rev, and a caller with a change
+   * the card never showed, its own or of a pipeline it calls, stays off.
+   * "Show diff" answered from elsewhere (a bot's button) raises the card
+   * again: the web Inbox opens the diff without answering. Answers true when
+   * the card was this service's.
+   */
+  function accessCardAnswered(ask) {
+    const cardId = trimmed(ask?.id);
+    if (!cardId || ask?.system !== PIPELINE_ACCESS_CARD_SYSTEM) return false;
+    const pipelineId = edits.byCard(cardId);
+    if (!pipelineId) return true;
+    const choice = (trimmed(ask.choice) || trimmed(ask.answer)).toLowerCase();
+    const turnOn = ask.status === 'answered' && choice === PIPELINE_ACCESS_CARD_OPTIONS[0].toLowerCase();
+    const showDiff = ask.status === 'answered' && choice === PIPELINE_ACCESS_CARD_OPTIONS[1].toLowerCase();
+    const at = iso();
+    const done = db.transaction(() => {
+      const open = edits.offCard(pipelineId);
+      if (!open || open.cardId !== cardId) return null;
+      if (showDiff) {
+        const again = { ...open, cardId: null, token: randomId('pac_') };
+        edits.setOffCard(pipelineId, again);
+        return { again };
+      }
+      edits.setOffCard(pipelineId, null);
+      if (!turnOn) return { on: [] };
+      const record = { kind: 'person', relayId: self, conversationId: null, card: cardId };
+      const on = [];
+      let changed = [];
+      let held = {};
+      // Again once one went on: it may have held another back.
+      for (let more = true; more;) {
+        more = false;
+        changed = [];
+        held = {};
+        for (const id of Array.isArray(open.ids) ? open.ids : []) {
+          const found = repo.pipelineById(id);
+          if (!found || found.deleted_at || access.state(id).agentsMayRun) continue;
+          const seen = open.seen?.[id];
+          const by = heldBy(id);
+          if (!seen || typeof seen !== 'object' || !sameSnapshot(seen, accessSnapshot([id, pipelineId]))) changed.push(found.key);
+          else if (by) held[id] = `${found.key} stays off: ${by} is off with unreviewed agent changes`;
+          else if (access.set(id, true, record, at, 'owner')) more = on.push(id) > 0;
+        }
+      }
+      // Held back: the card comes again and names the holder.
+      const again = Object.keys(held).length ? { ...open, ids: Object.keys(held), cardId: null, token: randomId('pac_') } : null;
+      if (again) edits.setOffCard(pipelineId, again);
+      return { on, changed, again, held: Object.values(held) };
+    }).immediate();
+    if (!done) return true;
+    if (done.again) raiseAccessCard({ pipelineId, withdraw: [], raise: done.again });
+    if (!done.on) return true;
+    if (done.held.length) logger?.info?.(`[pipelines] the agents-may-run card ${cardId}: ${done.held.join('; ')}`);
+    if (done.changed?.length) logger?.info?.(`[pipelines] the agents-may-run card ${cardId} was answered after a newer change: ${done.changed.join(', ')} stayed off`);
+    for (const id of done.on || []) {
+      const row = repo.pipelineById(id);
+      if (row) tellAccess(row);
+    }
+    if (!(done.on || []).includes(pipelineId)) {
+      const row = repo.pipelineById(pipelineId);
+      if (row) tellAccess(row);
+    }
+    return true;
+  }
+
+  /** A `pipeline_access` card closed without an answer (withdrawn elsewhere): the pipeline keeps no card. */
+  function accessCardClosed(ask) {
+    const cardId = trimmed(ask?.id);
+    if (!cardId || ask?.system !== PIPELINE_ACCESS_CARD_SYSTEM) return false;
+    const pipelineId = edits.byCard(cardId);
+    if (!pipelineId) return true;
+    db.transaction(() => {
+      const open = edits.offCard(pipelineId);
+      if (open?.cardId === cardId) edits.setOffCard(pipelineId, null);
+    }).immediate();
+    return true;
   }
 
   /**
    * The owner's "Agents may run and control" (`on`: true or false). Only
    * the person: an agent or another relay is refused (PIPELINE_OWNER_ONLY).
+   * Turning it on takes the pipeline's switch-off card back.
    * Answers { ok, pipelineId, key, changed, agentsMayRun, agentsMayRunChange }.
    */
   function setAgentsMayRun(actorInput, ref, on) {
     if (actorInput?.kind !== 'person') fail(PIPELINE_ERRORS.ownerOnly, 'only the owner sets whether agents may run and control a pipeline, on its page', { field: 'agentsMayRun' });
     const record = writerOf(actorInput);
     if (typeof on !== 'boolean') fail(PIPELINE_ERRORS.invalid, 'on must be true or false', { field: 'on' });
+    const { row, changed, withdraw } = db.transaction(() => {
+      const current = locate(ref);
+      const done = access.set(current.id, on, record, iso(), 'owner');
+      const open = on ? edits.offCard(current.id) : null;
+      if (open) edits.setOffCard(current.id, null);
+      return { row: current, changed: done, withdraw: open?.cardId ? [open.cardId] : [] };
+    }).immediate();
+    if (withdraw.length) raiseAccessCard({ pipelineId: row.id, withdraw, raise: null });
+    if (changed || withdraw.length) tellAccess(row);
+    return { ok: true, pipelineId: row.id, key: row.key, changed, ...access.state(row.id) };
+  }
+
+  /**
+   * The owner's "Agent edits keep agents may run" (`on`: true or false), off
+   * by default. Only the person: an agent or another relay is refused
+   * (PIPELINE_OWNER_ONLY); no tool sets it. Answers { ok, pipelineId, key,
+   * changed, agentEditsKeep, agentEditsKeepChange }.
+   */
+  function setAgentEditsKeep(actorInput, ref, on) {
+    if (actorInput?.kind !== 'person') fail(PIPELINE_ERRORS.ownerOnly, 'only the owner sets whether agent edits keep agents may run, on the pipeline\'s page', { field: 'agentEditsKeep' });
+    const record = writerOf(actorInput);
+    if (typeof on !== 'boolean') fail(PIPELINE_ERRORS.invalid, 'on must be true or false', { field: 'on' });
     const { row, changed } = db.transaction(() => {
       const current = locate(ref);
-      return { row: current, changed: access.set(current.id, on, record, iso(), 'owner') };
+      return { row: current, changed: edits.setKeep(current.id, on, byOf(record), iso()) };
     }).immediate();
     if (changed) tellAccess(row);
-    return { ok: true, pipelineId: row.id, key: row.key, changed, ...access.state(row.id) };
+    const state = edits.state(row.id);
+    return { ok: true, pipelineId: row.id, key: row.key, changed, agentEditsKeep: state.agentEditsKeep, ...(state.agentEditsKeepChange ? { agentEditsKeepChange: state.agentEditsKeepChange } : {}) };
   }
 
   // -- the operations -------------------------------------------------------
@@ -708,6 +1159,72 @@ export function createPipelineService({
    * A new pipeline from its file (`text`), or an empty draft from `key` and
    * `title`. `state` defaults to draft. `maintainerAllow` as for update.
    */
+  /**
+   * The owner's pause switch (`on`: true or false). Only the person
+   * (PIPELINE_ORG_OWNER_ONLY). It changes no text, version, revision or
+   * mirror; it tells onChange `pause` or `resume`, so runs and triggers
+   * follow as after a pause in the file. Switching off while the file pauses
+   * is refused (PIPELINE_PAUSED_IN_FILE).
+   * Answers { ok, pipelineId, key, changed, paused, pausedBy }.
+   */
+  function setOwnerPause(actorInput, ref, on) {
+    orgOwner(actorInput);
+    const record = writerOf(actorInput);
+    const { row, changed } = db.transaction(() => {
+      const current = locate(ref);
+      return { row: current, changed: organizer.setPause(actorInput, current.id, on, { filePaused: !!current.paused, record }) };
+    }).immediate();
+    const after = summary(repo.pipelineById(row.id));
+    if (changed) tell({ pipelineId: row.id, key: row.key, version: row.version, action: on ? 'pause' : 'resume', paused: after.paused, pausedBy: after.pausedBy });
+    return { ok: true, pipelineId: row.id, key: row.key, changed, paused: after.paused, pausedBy: after.pausedBy };
+  }
+
+  // -- the organizer (pipeline-organizer.mjs): the owner's, never in the text --
+
+  /** Agents and other relays are refused before any lookup. */
+  function orgOwner(actorInput) {
+    if (actorInput?.kind !== 'person') fail(PIPELINE_ORG_ERRORS.ownerOnly, 'only the owner arranges pipelines and flips the pause switch, in the Pipelines view', {});
+  }
+
+  /** The overview's own facts ({ quick, sort, tagCounts, groups?, families }), or null without migration 0088. */
+  function organizerOverview() {
+    const base = organizer.overview();
+    if (!base) return null;
+    const heads = repo.listPipelines({ deleted: false }).map((row) => ({ id: row.id, key: row.key, model: parseJson(row.model_json, {}) }));
+    return { ...base, families: pipelineFamilies(heads) };
+  }
+
+  /** Pins or unpins a pipeline, replaces its tags and/or moves it into a group: { pinned?, tags?, groupId? }. */
+  function organize(actorInput, ref, body = {}) {
+    orgOwner(actorInput);
+    return organizer.setPipeline(actorInput, locate(ref), body);
+  }
+
+  /**
+   * An agent's organize_pipelines (pipeline-org-agents.mjs): `tags` { pipeline ref: whole new list },
+   * `move` { pipeline, group: ref or null }, `createGroup` (a name), `renameGroup` ({ group, name }).
+   */
+  function organizeAsAgent(actorInput, { tags = {}, move, createGroup, renameGroup } = {}) {
+    if (actorInput?.kind !== 'agent') fail(PIPELINE_ORG_ERRORS.ownerOnly, 'organize_pipelines is for this relay\'s agents', {});
+    return organizer.organizeAsAgent(actorInput, {
+      createGroup,
+      renameGroup,
+      move: move ? { row: locate(move.pipeline), group: move.group } : undefined,
+      tags: Object.entries(tags).map(([ref, list]) => ({ row: locate(ref), tags: list })),
+    });
+  }
+
+  /** The Quick switches bar: { add: { pipelineId, kind, controlKey? } } or { remove: entryId }. */
+  function organizeQuick(actorInput, body = {}) {
+    orgOwner(actorInput);
+    if (body.add && typeof body.add === 'object') {
+      const row = locate(body.add.pipelineId);
+      return organizer.addQuick(actorInput, row, parseJson(row.model_json, {}), body.add);
+    }
+    if (body.remove != null) return organizer.removeQuick(actorInput, body.remove);
+    return fail(PIPELINE_ERRORS.invalid, 'give add or remove', { field: 'add' });
+  }
+
   function create(actorInput, opts = {}) {
     const record = writerOf(actorInput);
     const state = stateOf(opts.state, 'draft');
@@ -725,7 +1242,7 @@ export function createPipelineService({
     refuseReservedKey(model.pipeline);
     const diff = unifiedLineDiff('', text, { oldLabel: '/dev/null', newLabel: `${model.pipeline} (revision 1)` });
     const at = iso();
-    const { row, warnings, switchedOff, maintainerFollowUp } = db.transaction(() => {
+    const { row, warnings, agentEdit, maintainerFollowUp } = db.transaction(() => {
       const holder = repo.pipelineByKey(model.pipeline);
       if (holder) fail(PIPELINE_ERRORS.keyTaken, `a pipeline with the key ${model.pipeline} exists already`, { key: model.pipeline, pipelineId: holder.id });
       const found = checkCalls({ id: null, key: model.pipeline, model, text, state, problems: fileProblems });
@@ -763,16 +1280,17 @@ export function createPipelineService({
       calls.writeCallers(found.callers);
       const made = repo.pipelineById(id);
       // An agent's new pipeline may take a key others already call: those callers stop being run unasked.
-      const switchedOff = record.kind === 'person' ? [] : agentEditSwitchesOff(made, made.key, record, at);
+      // A new pipeline never keeps: there is no edit grant for it yet.
+      const agentEdit = agentEditAccess(made, made.key, record, at, { keepAccess: false, rev: 1 });
       const maintainerFollowUp = maintainers.onSave({ pipelineId: id, key: made.key, model, record, at, ownerAllow: opts.maintainerAllow === true });
       refuseGateWithoutMaintainer(id, model, state);
-      return { row: made, warnings: found.warnings, switchedOff, maintainerFollowUp };
+      return { row: made, warnings: found.warnings, agentEdit, maintainerFollowUp };
     }).immediate();
     afterMaintainer(maintainerFollowUp);
     const mirror = mirrorOf(row, { at });
     tell({ pipelineId: row.id, key: row.key, version: 1, action: 'create' });
-    for (const off of switchedOff) tellAccess(off);
-    return { ok: true, pipelineId: row.id, key: row.key, state: row.state, version: 1, rev: 1, mirror, ...(warnings.length ? { warnings } : {}) };
+    const accessFields = afterAgentEdit(agentEdit);
+    return { ok: true, pipelineId: row.id, key: row.key, state: row.state, version: 1, rev: 1, mirror, ...(warnings.length ? { warnings } : {}), ...accessFields };
   }
 
   /** A pipeline whole: its text, model, errors and problems with their lines, and its mirror state. */
@@ -782,12 +1300,19 @@ export function createPipelineService({
 
   /** Every pipeline not deleted (`deleted: true`: those too), without the texts. */
   function list({ deleted = false } = {}) {
+    const org = deleted || !organizer.available() ? null : organizer.orgById();
     return repo.listPipelines({ deleted }).map((row) => {
       const { errors, problems } = findingsOf(row);
       const model = parseJson(row.model_json);
       // The header's use line (for agents), when it has one.
       const use = typeof model?.use === 'string' ? model.use.trim() : '';
-      return { ...summary(row), problemCount: errors.length + problems.length, controls: controls.state(row.id, model), ...(use ? { use } : {}) };
+      return {
+        ...summary(row),
+        problemCount: errors.length + problems.length,
+        controls: controls.state(row.id, model),
+        ...(use ? { use } : {}),
+        ...(org && !row.deleted_at ? { org: org.get(row.id) || { pinned: null, tags: [] } } : {}),
+      };
     });
   }
 
@@ -815,7 +1340,7 @@ export function createPipelineService({
         if (lost) fail(PIPELINE_ERRORS.invalid, `the model cannot be written as a file without a change: ${lost}`, { field: 'model' });
       }
       return { text, state: stateOf(opts.state, row.state), action: 'update', note };
-    }, { maintainerAllow: opts.maintainerAllow === true, asMaintainer: opts.asMaintainer === true });
+    }, { maintainerAllow: opts.maintainerAllow === true, asMaintainer: opts.asMaintainer === true, keepAccess: opts.keepAccess === true });
   }
 
   const notByMaintainer = (opts, what) => {
@@ -839,7 +1364,7 @@ export function createPipelineService({
       const old = repo.revision(row.id, rev);
       if (!old) fail(PIPELINE_ERRORS.revisionNotFound, `the pipeline has no revision ${rev}`, { pipelineId: row.id, rev });
       return { text: old.text_md, state: stateOf(opts.state, row.state), action: 'revert', note: note || `Reverted to revision ${rev}` };
-    });
+    }, { keepAccess: opts.keepAccess === true });
   }
 
   /**
@@ -1004,6 +1529,20 @@ export function createPipelineService({
     setControl,
     setControls,
     setAgentsMayRun,
+    setAgentEditsKeep,
+    setOwnerPause,
+    organizerOverview,
+    organize,
+    organizeQuick,
+    organizeAsAgent,
+    organizeOrder: (actorInput, body = {}) => organizer.setOrder(actorInput, body),
+    organizeSort: (actorInput, sort) => organizer.setSort(actorInput, sort),
+    organizeGroups: (actorInput, body = {}) => organizer.setGroup(actorInput, body),
+    /** The organizer's own parts: tagsOf (what a later copy carries), available. */
+    organizer,
+    /** The owner answered or closed a `pipeline_access` card (pipeline-parts.mjs). */
+    accessCardAnswered,
+    accessCardClosed,
     checkMirror,
     importMirror,
     overwriteMirror,
@@ -1013,6 +1552,8 @@ export function createPipelineService({
     maintainer: maintainers,
     /** The check context of a pipeline's scripts, for a text checked without saving (the check route). */
     scriptContext: (ref) => scriptContext(locate(ref).id),
+    /** The check context of a text that is no saved pipeline yet: the executor.mcp checks alone. */
+    draftContext: () => mcpContext(),
   };
 }
 
@@ -1148,4 +1689,60 @@ export function createPipelineAgentAccess({ db } = {}) {
   }
 
   return { state, set, turnOff, anyOn };
+}
+
+/**
+ * A pipeline's "Agent edits keep agents may run" owner setting and the open
+ * card of the last agent edit that turned its switch off (migration 0085),
+ * kept by the service above, which checks who may set it.
+ *
+ * - No row: off, no card. `state(id)` answers `{ agentEditsKeep }`, with
+ *   `agentEditsKeepChange: { on, at, by }` once it was ever set, and
+ *   `agentsMayRunCard: true` while a switch-off card is open.
+ * - `offCard(id)`: `{ cardId, token, rev, script?, ids, by, at }` or null.
+ */
+export function createPipelineAgentEdits({ db } = {}) {
+  if (!db) throw new Error('createPipelineAgentEdits needs db');
+  migratePipelineAgentEdits(db);
+  const sql = {
+    get: db.prepare(`SELECT keep, keep_at, keep_by_json, off_card_json FROM ${PIPELINE_AGENT_EDITS_TABLE} WHERE pipeline_id = ?`),
+    setKeep: db.prepare(`INSERT INTO ${PIPELINE_AGENT_EDITS_TABLE} (pipeline_id, keep, keep_at, keep_by_json) VALUES (@pipeline_id, @keep, @keep_at, @keep_by_json)
+      ON CONFLICT (pipeline_id) DO UPDATE SET keep = excluded.keep, keep_at = excluded.keep_at, keep_by_json = excluded.keep_by_json`),
+    setCard: db.prepare(`INSERT INTO ${PIPELINE_AGENT_EDITS_TABLE} (pipeline_id, off_card_json) VALUES (@pipeline_id, @off_card_json)
+      ON CONFLICT (pipeline_id) DO UPDATE SET off_card_json = excluded.off_card_json`),
+    byCard: db.prepare(`SELECT pipeline_id FROM ${PIPELINE_AGENT_EDITS_TABLE} WHERE json_valid(off_card_json) AND json_extract(off_card_json, '$.cardId') = ?`),
+  };
+
+  function state(pipelineId) {
+    const row = sql.get.get(pipelineId);
+    const card = parseJson(row?.off_card_json, null);
+    return {
+      agentEditsKeep: row?.keep === 1,
+      ...(row?.keep_at ? { agentEditsKeepChange: { on: row.keep === 1, at: row.keep_at, by: parseJson(row.keep_by_json, null) } } : {}),
+      ...(card?.cardId ? { agentsMayRunCard: true } : {}),
+    };
+  }
+
+  const keeps = (pipelineId) => sql.get.get(pipelineId)?.keep === 1;
+
+  /** Sets the owner setting; true when that changed it. */
+  function setKeep(pipelineId, on, actor, at) {
+    if (keeps(pipelineId) === on) return false;
+    sql.setKeep.run({ pipeline_id: pipelineId, keep: on ? 1 : 0, keep_at: at, keep_by_json: JSON.stringify(actor || {}) });
+    return true;
+  }
+
+  function offCard(pipelineId) {
+    const card = parseJson(sql.get.get(pipelineId)?.off_card_json, null);
+    return card && typeof card === 'object' && !Array.isArray(card) ? card : null;
+  }
+
+  function setOffCard(pipelineId, card) {
+    sql.setCard.run({ pipeline_id: pipelineId, off_card_json: card ? JSON.stringify(card) : null });
+  }
+
+  /** The pipeline whose open switch-off card is `cardId`, or ''. */
+  const byCard = (cardId) => sql.byCard.get(String(cardId || ''))?.pipeline_id || '';
+
+  return { state, keeps, setKeep, offCard, setOffCard, byCard };
 }

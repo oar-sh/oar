@@ -4,6 +4,8 @@
 // pipelines-ui.js loads, keeps and changes. Every text from the server is
 // drawn as text (textContent), never as markup.
 
+import { arrangePipelines, markMatches, renderAttentionBadges, renderOrgHeader, renderPauseSwitch, renderQuickBar, renderRowOrg, renderSections } from './pipeline-org-view.mjs';
+
 export const PIPELINES_CHANGED_EVENT = 'pipelines_changed';
 export const PIPELINE_PARAM = 'pipeline';
 // The run a session's pipeline link names (pipeline-session-ref.mjs).
@@ -48,6 +50,14 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 export function pipelineStateText(pipeline) {
   const state = pipeline?.state === 'active' ? 'active' : 'draft';
   return pipeline?.paused ? `${state} · paused` : state;
+}
+
+/** The state pill; a paused one says in its tooltip whether the file, the switch or both pause it. */
+function statePill(doc, pipeline, state) {
+  const pill = el(doc, 'span', `pipeline-state is-${state === 'active' ? 'active' : 'draft'}`, pipelineStateText({ ...pipeline, state }));
+  const by = Array.isArray(pipeline?.pausedBy) ? pipeline.pausedBy : [];
+  if (pipeline?.paused && by.length) pill.title = `paused (${by.join(' and ')})`;
+  return pill;
 }
 
 /** Who made a revision, for its line: "you", "session abc… on relay X", "an agent". */
@@ -315,11 +325,72 @@ export function createControlFlips({ request, pipelineUrl, pipelines, show, noti
 // ─── The list ────────────────────────────────────────────────────────────────
 
 /**
+ * One row: title, key, state, version, problems, run facts, switches. With
+ * the organizer (`org`): the search's matches marked, the use line, the
+ * attention badges the facts lack, the row's organizer tools, and a drag
+ * handle on a pinned row.
+ */
+function renderRow(doc, pipeline, org) {
+  const row = el(doc, 'li', 'pipeline-row');
+  row.dataset.pipelineId = toText(pipeline.id);
+  row.tabIndex = 0;
+  const pinned = !!org && Number.isInteger(pipeline.org?.pinned);
+  if (pinned) row.dataset.pipelinePinned = String(pipeline.org.pinned);
+  const head = el(doc, 'div', 'pipeline-row-head');
+  if (pinned) {
+    const handle = el(doc, 'span', 'pipeline-org-drag', '⠿');
+    handle.draggable = true;
+    handle.dataset.pipelineOrgDrag = toText(pipeline.id);
+    handle.title = 'Drag to reorder the pins (or Alt+↑/↓ on the row)';
+    head.append(handle);
+  }
+  const search = org?.view?.search || '';
+  head.append(markMatches(doc, el(doc, 'span', 'pipeline-name'), toText(pipeline.title) || toText(pipeline.key), search));
+  head.append(markMatches(doc, el(doc, 'span', 'pipeline-key'), toText(pipeline.key), search));
+  head.append(statePill(doc, pipeline, pipeline.state));
+  row.append(head);
+  if (org && toText(pipeline.use)) {
+    const use = el(doc, 'p', 'pipeline-use', toText(pipeline.use));
+    use.title = toText(pipeline.use);
+    row.append(use);
+  }
+  const facts = el(doc, 'div', 'pipeline-row-facts');
+  facts.append(el(doc, 'span', '', `revision ${Number(pipeline.version) || 1}`));
+  const when = shortTime(pipeline.updatedAt);
+  if (when) facts.append(el(doc, 'span', '', `changed ${when}`));
+  const runs = pipeline.runs;
+  if (runs?.last) facts.append(el(doc, 'span', '', `last run ${toText(runs.last.state)} ${shortTime(runs.last.at)}`));
+  if (Number(runs?.queued) > 0) facts.append(el(doc, 'span', '', `${plural(Number(runs.queued), 'run', 'runs')} queued`));
+  if (runs?.full) facts.append(el(doc, 'span', 'pipeline-warn-badge', `queue full (${Number(runs.queueCap) || 0})`));
+  if (Number(pipeline.problemCount) > 0) facts.append(el(doc, 'span', 'pipeline-warn-badge', plural(Number(pipeline.problemCount), 'problem', 'problems')));
+  if (pipeline.mirror?.warning) facts.append(el(doc, 'span', 'pipeline-warn-badge', 'mirror file changed'));
+  if (org) facts.append(...renderAttentionBadges(doc, pipeline));
+  row.append(facts);
+  // The switches show always, under the row's facts; a tap flips one and opens nothing.
+  const switches = renderControlSwitches(doc, pipeline);
+  if (switches) row.append(switches);
+  if (org) row.append(renderRowOrg(doc, pipeline, org));
+  return row;
+}
+
+function listOf(doc, pipelines, org) {
+  const list = el(doc, 'ul', 'pipelines-list');
+  for (const pipeline of pipelines) list.append(renderRow(doc, pipeline, org));
+  return list;
+}
+
+/**
  * The list: its toolbar (New pipeline, with its form while open) and one row
  * per pipeline: title, key, state, version, problems. Run facts (last run,
  * queue length) join the row once the engine reports them (`runs`).
+ *
+ * `org` (pipeline-org-view.mjs: the actions' state plus `organizer`, the
+ * list's organizer facts) adds the search and sort line, the chips, the
+ * Quick switches bar, the Pinned and All pipelines headings while a pin
+ * exists (or the Group by sections), and each row's tools. Without it (no migration 0088) the list is
+ * the plain one.
  */
-export function renderPipelineList(doc, { pipelines = [], loading = false, failed = '', creating = null, createError = '', narrow = false } = {}) {
+export function renderPipelineList(doc, { pipelines = [], loading = false, failed = '', creating = null, createError = '', narrow = false, org = null } = {}) {
   const root = el(doc, 'section', 'pipelines-view');
   root.setAttribute('aria-label', 'Pipelines');
   const toolbar = el(doc, 'div', 'pipelines-toolbar');
@@ -348,35 +419,33 @@ export function renderPipelineList(doc, { pipelines = [], loading = false, faile
   if (failed) root.append(el(doc, 'p', 'pipelines-problem', `The pipelines could not be loaded: ${failed}`));
   else if (loading) root.append(el(doc, 'p', 'pipelines-empty', 'Loading…'));
   else if (!pipelines.length) root.append(el(doc, 'p', 'pipelines-empty', 'No pipelines yet.'));
-  if (pipelines.length) {
-    const list = el(doc, 'ul', 'pipelines-list');
-    for (const pipeline of pipelines) {
-      const row = el(doc, 'li', 'pipeline-row');
-      row.dataset.pipelineId = toText(pipeline.id);
-      row.tabIndex = 0;
-      const head = el(doc, 'div', 'pipeline-row-head');
-      head.append(el(doc, 'span', 'pipeline-name', toText(pipeline.title) || toText(pipeline.key)));
-      head.append(el(doc, 'span', 'pipeline-key', toText(pipeline.key)));
-      head.append(el(doc, 'span', `pipeline-state is-${pipeline.state === 'active' ? 'active' : 'draft'}`, pipelineStateText(pipeline)));
-      row.append(head);
-      const facts = el(doc, 'div', 'pipeline-row-facts');
-      facts.append(el(doc, 'span', '', `revision ${Number(pipeline.version) || 1}`));
-      const when = shortTime(pipeline.updatedAt);
-      if (when) facts.append(el(doc, 'span', '', `changed ${when}`));
-      const runs = pipeline.runs;
-      if (runs?.last) facts.append(el(doc, 'span', '', `last run ${toText(runs.last.state)} ${shortTime(runs.last.at)}`));
-      if (Number(runs?.queued) > 0) facts.append(el(doc, 'span', '', `${plural(Number(runs.queued), 'run', 'runs')} queued`));
-      if (runs?.full) facts.append(el(doc, 'span', 'pipeline-warn-badge', `queue full (${Number(runs.queueCap) || 0})`));
-      if (Number(pipeline.problemCount) > 0) facts.append(el(doc, 'span', 'pipeline-warn-badge', plural(Number(pipeline.problemCount), 'problem', 'problems')));
-      if (pipeline.mirror?.warning) facts.append(el(doc, 'span', 'pipeline-warn-badge', 'mirror file changed'));
-      row.append(facts);
-      // The switches show always, under the row's facts; a tap flips one and opens nothing.
-      const switches = renderControlSwitches(doc, pipeline);
-      if (switches) row.append(switches);
-      list.append(row);
-    }
-    root.append(list);
+  if (!pipelines.length) return root;
+  if (!org?.organizer) {
+    root.append(listOf(doc, pipelines, null));
+    return root;
   }
+  const arranged = arrangePipelines(pipelines, org.view, org.organizer.sort);
+  root.append(renderOrgHeader(doc, { view: org.view, organizer: org.organizer, arranged }));
+  const bar = renderQuickBar(doc, { organizer: org.organizer, pipelines, editing: org.quickEdit });
+  if (bar) root.append(bar);
+  if (!arranged.pinned.length && !arranged.rest.length) {
+    const empty = el(doc, 'p', 'pipelines-empty', 'No pipeline matches. ');
+    empty.append(button(doc, 'chat-title-action-btn', 'Clear', { pipelineOrgClear: '1' }));
+    root.append(empty);
+    return root;
+  }
+  const sections = renderSections(doc, arranged, org, (pipeline) => renderRow(doc, pipeline, org));
+  if (sections) {
+    if (arranged.pinned.length) root.append(el(doc, 'h3', 'pipelines-group-heading', 'Pinned'), listOf(doc, arranged.pinned, org));
+    root.append(...sections);
+    return root;
+  }
+  if (!arranged.hasPins) {
+    root.append(listOf(doc, arranged.rest, org));
+    return root;
+  }
+  if (arranged.pinned.length) root.append(el(doc, 'h3', 'pipelines-group-heading', 'Pinned'), listOf(doc, arranged.pinned, org));
+  if (arranged.rest.length) root.append(el(doc, 'h3', 'pipelines-group-heading', 'All pipelines'), listOf(doc, arranged.rest, org));
   return root;
 }
 
@@ -389,26 +458,33 @@ function scriptKeys(pipeline) {
   return Object.entries(segments).filter(([, segment]) => segment?.type === 'script').map(([key]) => key);
 }
 
-/**
- * The owner's "Agents may run and control" on the pipeline's page: a switch
- * (data-pipeline-agents-may-run, the pipeline's id), one line on what it
- * does, a note when the pipeline has script segments, and who turned it off
- * when an agent's change did.
- */
-export function renderAgentAccess(doc, pipeline, { busy = false } = {}) {
-  if (!pipeline?.id) return null;
-  const on = pipeline.agentsMayRun === true;
-  const box = el(doc, 'div', 'pipeline-agent-access');
-  const item = button(doc, 'pipeline-switch', '', { pipelineAgentsMayRun: toText(pipeline.id) });
+function ownerSwitch(doc, label, on, data, busy) {
+  const item = button(doc, 'pipeline-switch', '', data);
   item.setAttribute('role', 'switch');
   item.setAttribute('aria-checked', on ? 'true' : 'false');
   item.disabled = !!busy;
   const track = el(doc, 'span', 'pipeline-switch-track');
   track.setAttribute('aria-hidden', 'true');
   track.append(el(doc, 'span', 'pipeline-switch-thumb'));
-  item.append(track, el(doc, 'span', 'pipeline-switch-label', 'Agents may run and control'));
-  box.append(item);
-  box.append(el(doc, 'p', 'pipeline-agent-access-note', 'On: agents here, and agents of paired relays with prompt or full permission, run it and control its runs without asking you. Changes still ask, and an agent\'s change turns this off.'));
+  item.append(track, el(doc, 'span', 'pipeline-switch-label', label));
+  return item;
+}
+
+/**
+ * The owner's "Agents may run and control" on the pipeline's page: a switch
+ * (data-pipeline-agents-may-run, the pipeline's id), one line on what it
+ * does, a note when the pipeline has script segments, and who turned it off
+ * when an agent's change did (with "card in your Inbox" while its card is
+ * open). Below it the owner's "Agent edits keep agents may run"
+ * (data-pipeline-agent-edits-keep), off by default, and its line.
+ */
+export function renderAgentAccess(doc, pipeline, { busy = false } = {}) {
+  if (!pipeline?.id) return null;
+  const on = pipeline.agentsMayRun === true;
+  const keep = pipeline.agentEditsKeep === true;
+  const box = el(doc, 'div', 'pipeline-agent-access');
+  box.append(ownerSwitch(doc, 'Agents may run and control', on, { pipelineAgentsMayRun: toText(pipeline.id) }, busy));
+  box.append(el(doc, 'p', 'pipeline-agent-access-note', `On: agents here, and agents of paired relays with prompt or full permission, run it and control its runs without asking you. Changes still ask, and an agent's change turns this off${keep ? ' unless the setting below keeps it' : ''}.`));
   const scripts = scriptKeys(pipeline);
   if (scripts.length) {
     box.append(el(doc, 'p', 'pipeline-agent-access-note is-warn', `It has script segments (${scripts.join(', ')}): agents run its commands as they are.`));
@@ -416,8 +492,10 @@ export function renderAgentAccess(doc, pipeline, { busy = false } = {}) {
   const change = pipeline.agentsMayRunChange;
   if (!on && change?.reason === 'agent_edit') {
     const when = shortTime(change.at);
-    box.append(el(doc, 'p', 'pipeline-agent-access-note is-warn', `Turned off by a change from ${actorText(change.by)}${when ? ` at ${when}` : ''}.`));
+    box.append(el(doc, 'p', 'pipeline-agent-access-note is-warn', `Turned off by a change from ${actorText(change.by)}${when ? ` at ${when}` : ''}${pipeline.agentsMayRunCard === true ? ' (card in your Inbox)' : ''}.`));
   }
+  box.append(ownerSwitch(doc, 'Agent edits keep agents may run', keep, { pipelineAgentEditsKeep: toText(pipeline.id) }, busy));
+  box.append(el(doc, 'p', 'pipeline-agent-access-note', 'On: a change by an agent you gave an edit grant or made maintainer leaves Agents may run as it is. Paired relays still turn it off.'));
   return box;
 }
 
@@ -476,6 +554,7 @@ export function renderEditorFrame(doc, {
   runForm = null,
   body = null,
   agentAccessBusy = false,
+  organizer = true,
 } = {}) {
   const root = el(doc, 'section', 'pipeline-editor');
   root.dataset.pipelineId = toText(pipeline?.id);
@@ -485,7 +564,7 @@ export function renderEditorFrame(doc, {
   title.append(el(doc, 'span', 'pipeline-name', toText(pipeline?.title) || toText(pipeline?.key)));
   title.append(el(doc, 'span', 'pipeline-key', toText(pipeline?.key)));
   const state = draftState || pipeline?.state;
-  title.append(el(doc, 'span', `pipeline-state is-${state === 'active' ? 'active' : 'draft'}`, pipelineStateText({ ...pipeline, state })));
+  title.append(statePill(doc, pipeline, state));
   title.append(el(doc, 'span', 'pipeline-version', `revision ${Number(pipeline?.version) || 1}`));
   if (dirty) title.append(el(doc, 'span', 'pipeline-dirty', 'unsaved changes'));
   head.append(title);
@@ -518,6 +597,9 @@ export function renderEditorFrame(doc, {
   const switches = renderControlSwitches(doc, pipeline);
   if (switches) root.append(switches);
   // So does the owner's "Agents may run and control": it changes no text.
+  // And the owner's pause switch: no revision, the file's run.paused stays.
+  const pause = renderPauseSwitch(doc, pipeline, { busy: agentAccessBusy, available: organizer });
+  if (pause) root.append(pause);
   const agentAccess = renderAgentAccess(doc, pipeline, { busy: agentAccessBusy });
   if (agentAccess) root.append(agentAccess);
   const maintainer = renderMaintainerLine(doc, pipeline);
@@ -740,6 +822,7 @@ export const PIPELINES_CSS = `
   .pipeline-maintainer-state.is-waiting, .pipeline-maintainer-state.is-denied, .pipeline-maintainer-state.is-invalid { border-color: var(--warn); }
   @media (prefers-reduced-motion: reduce) { .pipeline-switch-track, .pipeline-switch-thumb { transition: none; } }
   .pipeline-key, .pipeline-version { color: var(--muted); font-size: var(--fs-meta-sm); font-family: var(--font-mono, monospace); }
+  .pipeline-untrusted-tag { font-family: inherit; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; }
   .pipeline-state { padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: 999px; font-size: var(--fs-meta-xs); color: var(--muted); }
   .pipeline-state.is-active { border-color: var(--accent); color: var(--accent); }
   .pipeline-dirty { color: var(--warn); font-size: var(--fs-meta-sm); }

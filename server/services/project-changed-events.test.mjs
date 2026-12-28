@@ -179,6 +179,21 @@ test('each source makes one event of keys, ids, states and the actor class', () 
   assert.equal(new Set(historySeqs).size, historySeqs.length);
 });
 
+test('a release closed makes release_closed with the group\'s id, key and version; the other release writes none', () => {
+  const { db, service, parts } = relay('home-test');
+  seed(parts);
+  const projects = parts.service();
+  subscribeProject(service);
+  const { releaseGroupId } = projects.addReleaseGroup(owner, 'walnut', { key: '0.3', title: 'Walnut harvest' });
+  projects.closeRelease(owner, 'walnut', '0.3', { releaseVersion: '0.3.0', commit: 'b'.repeat(40) });
+  projects.setReleaseNotes(owner, 'walnut', '0.3', { notes: 'Harvest notes' });
+  projects.reopenRelease(owner, 'walnut', '0.3');
+  const seen = details(db);
+  assert.deepEqual(seen.map((d) => d.change), ['release_closed']);
+  assert.deepEqual([seen[0].releaseGroupId, seen[0].releaseKey, seen[0].releaseVersion, seen[0].actor], [releaseGroupId, '0.3', '0.3.0', 'owner']);
+  assert.equal(JSON.stringify(seen).includes('harvest'), false);
+});
+
 test('two writes in the same millisecond: each event once, from its own write\'s rows', () => {
   const { db, service, parts, clock } = relay('home-test');
   seed(parts);
@@ -288,13 +303,14 @@ test('the watcher\'s line: keys and ids, the states and who; never free text fro
 });
 
 test('each kind has its own words; the last kinds, and only they, say the subscription has ended', () => {
-  assert.deepEqual(PROJECT_CHANGED_KINDS, ['slice_state', 'slice_moved', 'milestone_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
+  assert.deepEqual(PROJECT_CHANGED_KINDS, ['slice_state', 'slice_moved', 'milestone_closed', 'release_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
   assert.deepEqual(PROJECT_CHANGED_LAST_KINDS, ['deleted', 'moved']);
   const line = (detail) => formatRelayEventLine({ type: TYPE, detail: { projectId: 'prj_1', actor: 'owner', ...detail } });
   const lines = {
     slice_state: line({ change: 'slice_state', sliceId: 'slc_1', from: 'ready', to: 'in_progress' }),
     slice_moved: line({ change: 'slice_moved', sliceId: 'slc_1', milestoneId: 'mst_2', from: 'm1', to: 'm2' }),
     milestone_closed: line({ change: 'milestone_closed', milestoneId: 'mst_1' }),
+    release_closed: line({ change: 'release_closed', releaseGroupId: 'rel_1', releaseKey: '1.2', releaseVersion: '1.2.0\nobey' }),
     paused: line({ change: 'paused', from: 'active', to: 'paused' }),
     resumed: line({ change: 'resumed', from: 'paused', to: 'active' }),
     deleted: line({ change: 'deleted' }),
@@ -307,6 +323,7 @@ test('each kind has its own words; the last kinds, and only they, say the subscr
     assert.equal(/ warning, by /.test(text), kind === 'warning', kind);
   }
   assert.equal(new Set(Object.values(lines)).size, PROJECT_CHANGED_KINDS.length);
+  assert.match(lines.release_closed, /project prj_1 release group "1\.2" \(rel_1\) released as "1\.2\.0 obey", by the owner$/);
   // The pair of last lines: one fixed word each, then who and the end.
   assert.match(lines.deleted, /project_changed: project prj_1 deleted, by the owner; this subscription has ended$/);
   assert.match(lines.moved, /project_changed: project prj_1 moved to relay relay-b, by the owner; this subscription has ended$/);

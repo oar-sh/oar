@@ -154,12 +154,14 @@ export function bindProjectPageDrag(host, {
   };
 
   // The rows a drop may go between: the slices of the same list, the
-  // projects of the same section, or the milestones shown.
+  // projects of the same section, or the milestones shown in the same list
+  // (one release group's, or the ones in no group).
   const rowsOf = (drag) => {
     if (drag.kind === 'slice') return [...drag.list.querySelectorAll(':scope > li.project-slice[data-slice-id]')];
     if (drag.kind === 'project') return [...drag.list.querySelectorAll(':scope > li.project-row[data-project-id]')];
     return [...host.querySelectorAll('.project-milestone-fold[data-milestone-id]')]
-      .map((fold) => (fold.parentElement?.matches?.('.project-milestone') ? fold.parentElement : fold));
+      .map((fold) => (fold.parentElement?.matches?.('.project-milestone') ? fold.parentElement : fold))
+      .filter((row) => row.parentElement === drag.row.parentElement);
   };
   const idOf = (drag, row) => {
     if (drag.kind === 'slice') return row.dataset.sliceId;

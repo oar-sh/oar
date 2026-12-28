@@ -43,13 +43,15 @@ import { controlPortType, declaredControl } from './pipeline-controls.mjs';
 import { PIPELINE_SEGMENT_TYPE, checkPipelineOutputs } from './pipeline-calls.mjs';
 import { FANOUT_ITEMS_INPUT, FANOUT_TYPE, JOIN_TYPE, checkFanouts, fanoutPlan } from './pipeline-fanout.mjs';
 import { FINALLY_REFUSED_TYPES, IMPLICIT_OUTPUTS, ROUTING_SEGMENT_TYPES, SEGMENT_TYPE_PROPERTIES, checkPipelineProperties, effectiveExecutor } from './pipeline-properties.mjs';
-import { placeholderNames } from './pipeline-placeholders.mjs';
+import { PLACEHOLDER_RUN_FIELDS, placeholderNames, placeholderSyntaxProblems } from './pipeline-placeholders.mjs';
 
 export const PORT_TYPES = Object.freeze(['text', 'number', 'boolean', 'json', 'file', 'image', 'model3d', 'audio', 'video', 'folder', 'list']);
 export const FILE_PORT_TYPES = Object.freeze(['file', 'image', 'model3d', 'audio', 'video']);
 export const MODEL3D_EXTENSIONS = Object.freeze(['glb', 'gltf', 'vrm', 'fbx', 'obj']);
 // The segment types whose steps fill their executor's cwd.
 const EXECUTOR_CWD_TYPES = Object.freeze(['agent', 'check', 'script']);
+// The steps that run in a session, whose executor model and effort a step fills.
+const EXECUTOR_SESSION_TYPES = Object.freeze(['agent', 'check', 'image']);
 export const PORT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 export const REFERENCE_RE = /^([A-Za-z0-9][A-Za-z0-9_-]*)\.([A-Za-z_][A-Za-z0-9_-]*)$/;
 // A control of the pipeline (shared/pipeline-controls.mjs): its key follows the segment-key rule.
@@ -771,11 +773,22 @@ function checkPortShape(port, { schemas, path, named, keys }, out) {
   }
 }
 
-/** What is wrong with a port as written (a pipeline input or a segment output): [{ code, message, path }]. */
-export function checkPortDef(port, { schemas = {}, path = [] } = {}) {
+/**
+ * What is wrong with a port as written (a pipeline input or a segment output): [{ code, message, path }].
+ * `untrusted: true` (shared/pipeline-untrusted.mjs) is a mark of the pipeline's input ports alone (`input`).
+ */
+export function checkPortDef(port, { schemas = {}, path = [], input = false } = {}) {
   const out = [];
-  if (!isMap(port)) out.push({ code: 'port_shape', message: 'a port must be a map with its name and type', path });
-  else checkPortShape(port, { schemas, path, named: true, keys: PORT_KEYS }, out);
+  if (!isMap(port)) {
+    out.push({ code: 'port_shape', message: 'a port must be a map with its name and type', path });
+    return out;
+  }
+  checkPortShape(port, { schemas, path, named: true, keys: [...PORT_KEYS, 'untrusted'] }, out);
+  if (port.untrusted === undefined) return out;
+  const label = typeof port.name === 'string' ? `port ${port.name}` : 'the port';
+  const at = [...path, 'untrusted'];
+  if (!input) out.push({ code: 'port_untrusted', message: `${label}: untrusted marks a pipeline input; an http segment's outputs are untrusted always, other ports are not marked`, path: at });
+  else if (typeof port.untrusted !== 'boolean') out.push({ code: 'port_shape', message: `${label}: untrusted must be true or false`, path: at });
   return out;
 }
 
@@ -1034,6 +1047,54 @@ function checkFinally(model) {
  * empty, shebang }], platform }); without it a text checked alone leaves out
  * the checks that need them (script_unknown, script_empty, script_program).
  */
+/** A segment's texts that take placeholders: [[field, value, path]]. */
+function placeholderFields(model, key, segment) {
+  const own = Object.hasOwn(SEGMENT_TYPE_PROPERTIES, segment.type) ? SEGMENT_TYPE_PROPERTIES[segment.type].properties : {};
+  const fields = [['prompt', segment.prompt, ['segments', key, 'prompt']]];
+  for (const [prop, spec] of Object.entries(own)) {
+    if (spec.placeholders === true || spec.values?.placeholders === true) fields.push([prop, segment[prop], ['segments', key, prop]]);
+  }
+  const names = [
+    ...(EXECUTOR_CWD_TYPES.includes(segment.type) ? ['cwd'] : []),
+    ...(EXECUTOR_SESSION_TYPES.includes(segment.type) ? ['model', 'effort'] : []),
+  ];
+  const exec = names.length ? effectiveExecutor(model, key) : {};
+  for (const name of names) {
+    const own = isMap(segment.executor) && typeof segment.executor[name] === 'string';
+    fields.push([`executor.${name}`, exec[name], own ? ['segments', key, 'executor', name] : ['executor', name]]);
+  }
+  return fields;
+}
+
+/**
+ * Editor warnings (they block nothing): a `{{ name | ... }}` that is not a
+ * placeholder, for example another filter than default. A run leaves such
+ * text as it is, so a pipeline saved before defaults existed runs unchanged.
+ * And a name no run fills (placeholder_name): a bare one, a root that is not
+ * inputs, run, secret or a segment, an unknown run field; a default would
+ * hide the typo.
+ */
+export function placeholderSyntaxWarnings(model) {
+  const out = [];
+  const segments = isMap(model?.segments) ? model.segments : {};
+  for (const [key, segment] of Object.entries(segments)) {
+    if (!isMap(segment)) continue;
+    for (const [field, value, path] of placeholderFields(model, key, segment)) {
+      for (const bad of placeholderSyntaxProblems(value)) {
+        if (!bad.blocking) out.push({ code: 'placeholder_syntax', message: `segment ${key}, ${field}: ${bad.message}`, path });
+      }
+      for (const name of placeholderNames(value)) {
+        const [root, ...rest] = name.split('.');
+        const known = rest.length > 0 && rest.every(Boolean) && (root === 'run'
+          ? rest.length === 1 && PLACEHOLDER_RUN_FIELDS.includes(rest[0])
+          : root === 'inputs' || root === 'secret' || Object.hasOwn(segments, root));
+        if (!known) out.push({ code: 'placeholder_name', message: `segment ${key}, ${field}: {{ ${name} }} names no input, segment port or run field (${PLACEHOLDER_RUN_FIELDS.map((f) => `run.${f}`).join(', ')}), so no run fills it`, path });
+      }
+    }
+  }
+  return out;
+}
+
 export function checkPipelineModel(model, context = null) {
   if (!isMap(model)) return [{ code: 'shape', message: 'the pipeline model must be a map', path: [] }];
   const out = checkPipelineProperties(model, context);
@@ -1041,18 +1102,18 @@ export function checkPipelineModel(model, context = null) {
   const schemas = isMap(model.schemas) ? model.schemas : {};
   for (const [name, schema] of Object.entries(schemas)) checkSchemaDef(schema, ['schemas', name], out);
 
-  function checkPortList(list, path, owner) {
+  function checkPortList(list, path, owner, input = false) {
     const names = new Set();
     list.forEach((port, index) => {
       const at = [...path, index];
-      out.push(...checkPortDef(port, { schemas, path: at }));
+      out.push(...checkPortDef(port, { schemas, path: at, input }));
       if (!isMap(port) || typeof port.name !== 'string') return;
       if (names.has(port.name)) add('port_twice', `${owner} has the port ${port.name} twice`, at);
       names.add(port.name);
     });
   }
   const pipelineInputs = Array.isArray(model.inputs) ? model.inputs : [];
-  checkPortList(pipelineInputs, ['inputs'], 'the pipeline');
+  checkPortList(pipelineInputs, ['inputs'], 'the pipeline', true);
   const inputPort = (name) => pipelineInputs.find((port) => isMap(port) && port.name === name) || null;
 
   const segments = isMap(model.segments) ? Object.entries(model.segments).filter(([, segment]) => isMap(segment)) : [];
@@ -1135,16 +1196,10 @@ export function checkPipelineModel(model, context = null) {
   // cwd uses must be mapped under its inputs:.
   for (const [key, segment] of segments) {
     const mapped = new Set(isMap(segment.inputs) ? Object.keys(segment.inputs) : []);
-    const own = Object.hasOwn(SEGMENT_TYPE_PROPERTIES, segment.type) ? SEGMENT_TYPE_PROPERTIES[segment.type].properties : {};
-    const fields = [['prompt', segment.prompt, ['segments', key, 'prompt']]];
-    for (const [prop, spec] of Object.entries(own)) {
-      if (spec.placeholders === true || spec.values?.placeholders === true) fields.push([prop, segment[prop], ['segments', key, prop]]);
-    }
-    if (EXECUTOR_CWD_TYPES.includes(segment.type)) {
-      const ownCwd = isMap(segment.executor) && typeof segment.executor.cwd === 'string';
-      fields.push(['executor.cwd', effectiveExecutor(model, key).cwd, ownCwd ? ['segments', key, 'executor', 'cwd'] : ['executor', 'cwd']]);
-    }
-    for (const [field, value, path] of fields) {
+    for (const [field, value, path] of placeholderFields(model, key, segment)) {
+      // Only a bad default blocks; other filters are warnings (placeholderSyntaxWarnings).
+      for (const bad of placeholderSyntaxProblems(value)) if (bad.blocking) add('placeholder_syntax', `segment ${key}, ${field}: ${bad.message}`, path);
+      // A default covers a missing value, not a wiring mistake: still unmapped.
       for (const name of placeholderNames(value)) {
         const [root, port] = name.split('.');
         if (root !== 'inputs' || (port && mapped.has(port))) continue;

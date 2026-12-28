@@ -302,6 +302,21 @@ test('on a filtered list a slice drags among the shown ones, and a milestone und
   assert.deepEqual([open.calls.refused, open.calls.hold, open.calls.drops], [[], [], []]);
 });
 
+test('nested by release group: a milestone drags among its own list only, a group\'s or the ones in no group', () => {
+  const data = page();
+  data.releaseGroups = [{
+    id: 'rel_a', key: '1.0.0', title: '', goal: '', state: 'open', position: 0, version: 1, milestones: ['mil_rows', 'mil_fence'], slices: [], keptOut: [], effective: [],
+    progress: null, merged: { merged: 0, pending: 0, dropped: 0, total: 0 }, open: [], release: null, notesDraft: '',
+  }];
+  const env = setup({ data });
+  const top = (id) => env.host.querySelector(`.project-milestone-fold[data-milestone-id="${id}"]`).parentElement.getBoundingClientRect().top;
+  // Fence held over Later (in no group): its own group's end, where it is; no drop, never next to Later.
+  mouseDrag(env, env.milestoneHead('mil_fence'), 60, top('mil_later') + 5);
+  // Later held over Rows (in the group): among the ones in no group.
+  mouseDrag(env, env.milestoneHead('mil_later'), 60, top('mil_rows') + 5);
+  assert.deepEqual(env.calls.drops.map((drop) => [drop.id, drop.target, drop.shown]), [['mil_later', 'mil_done', ['mil_done', 'mil_later']]]);
+});
+
 test('a milestone dragged by its head under Unfinished lands among those shown', () => {
   const env = setup({ options: { filterMode: 'unfinished' } });
   const rows = (id) => env.host.querySelector(`.project-milestone-fold[data-milestone-id="${id}"]`).parentElement.getBoundingClientRect();

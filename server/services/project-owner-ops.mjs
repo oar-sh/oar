@@ -302,6 +302,76 @@ export function createProjectOwnerOps({ parts, registry = null, client = null, r
     'milestone.park': milestoneStep((service) => service.parkMilestone, 'park milestone'),
     'milestone.unpark': milestoneStep((service) => service.unparkMilestone, 'unpark milestone'),
 
+    // Release groups and the release step (project-release-groups.mjs).
+    // A new group pins the project's version; every other op the group's.
+    'release.add': {
+      what: 'add release group',
+      run({ service, actor, projectRef, body }) {
+        const version = versionOf(body, 'version', 'project\'s version as shown');
+        return okAnswer(service.addReleaseGroup(actor, projectRef, textFields(body, ['key', 'title', 'goal', 'after']), { version }));
+      },
+    },
+    'release.change': {
+      what: 'change release group',
+      run({ service, actor, projectRef, params, body }) {
+        const version = versionOf(body, 'version', 'release group\'s version as shown');
+        const changes = textFields(body, ['key', 'title', 'goal', 'after']);
+        if (!Object.keys(changes).length) throw invalid('key, title, goal or after: what to change', 'title');
+        return okAnswer(service.updateReleaseGroup(actor, projectRef, toText(params.releaseId), changes, { version }));
+      },
+    },
+    // { add?: { milestones?, slices? }, remove?: { milestones?, slices? } }, keys or ids.
+    'release.members': {
+      what: 'fill release group',
+      run({ service, actor, projectRef, params, body }) {
+        const version = versionOf(body, 'version', 'release group\'s version as shown');
+        const input = {};
+        for (const part of ['add', 'remove']) {
+          if (body[part] === undefined) continue;
+          if (!isPlainObject(body[part])) throw invalid(`${part} is { milestones, slices }`, part);
+          input[part] = {};
+          for (const field of ['milestones', 'slices']) {
+            const list = body[part][field];
+            if (list === undefined) continue;
+            if (!Array.isArray(list) || list.some((item) => typeof item !== 'string')) throw invalid(`${part}.${field} is a list of keys or ids`, `${part}.${field}`);
+            input[part][field] = list;
+          }
+        }
+        return okAnswer(service.setReleaseMembers(actor, projectRef, toText(params.releaseId), input, { version }));
+      },
+    },
+    // A close refused for slices neither merged nor dropped answers 409
+    // PROJECT_RELEASE_NOT_DONE with details.open.
+    'release.close': {
+      what: 'close release',
+      run({ service, actor, projectRef, params, body }) {
+        const version = versionOf(body, 'version', 'release group\'s version as shown');
+        const input = textFields(body, ['releaseVersion', 'commit', 'tag', 'notes']);
+        return okAnswer(service.closeRelease(actor, projectRef, toText(params.releaseId), input, { version }));
+      },
+    },
+    'release.notes': {
+      what: 'edit release notes',
+      run({ service, actor, projectRef, params, body }) {
+        const version = versionOf(body, 'version', 'release group\'s version as shown');
+        return okAnswer(service.setReleaseNotes(actor, projectRef, toText(params.releaseId), textFields(body, ['notes']), { version }));
+      },
+    },
+    'release.reopen': {
+      what: 'reopen release',
+      run({ service, actor, projectRef, params, body }) {
+        const version = versionOf(body, 'version', 'release group\'s version as shown');
+        return okAnswer(service.reopenRelease(actor, projectRef, toText(params.releaseId), { version }));
+      },
+    },
+    'release.delete': {
+      what: 'delete release group',
+      run({ service, actor, projectRef, params, body }) {
+        const version = body?.version === undefined ? undefined : versionOf(body, 'version', 'release group\'s version as shown');
+        return okAnswer(service.deleteReleaseGroup(actor, projectRef, toText(params.releaseId), { version }));
+      },
+    },
+
     'slice.add': {
       what: 'add slice',
       run({ service, actor, projectRef, body }) {

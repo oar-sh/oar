@@ -791,6 +791,20 @@ async function dismissSameName() {
   return result.ok;
 }
 
+// Undo or OK on agents' tags and groups of pipelines (all changes of the notice).
+async function answerPipelineOrg(data, answer) {
+  const result = await postJson(`/api/pipeline-organizer/agent-changes/${encodeURIComponent(data.itemId || '')}`, { answer });
+  if (!result.ok) showTransientRelayNotice(result.refusal || 'Nothing was changed. Try again.', 6000);
+  return result.ok;
+}
+
+// Dismiss one notice of an agent's change to an MCP server.
+async function dismissMcpChange(itemId) {
+  const result = await postJson('/api/inbox/mcp-agent-changes/dismiss', { ids: [itemId] });
+  if (!result.ok) showTransientRelayNotice(result.refusal || 'The notice was not dismissed. Try again.', 6000);
+  return result.ok;
+}
+
 function findImportItem(itemId) {
   const own = relays.find((relay) => relay?.self === true);
   return (Array.isArray(own?.items) ? own.items : []).find((entry) => entry?.kind === PROJECT_IMPORT_KIND && entry.id === itemId) || null;
@@ -926,6 +940,14 @@ async function handleAction(target) {
     }
     return;
   }
+  if (data.inboxAction === 'pipeline-diff') {
+    // A switch-off card's Show diff: the change on the pipeline's page (it leaves the Inbox); the card stays.
+    const id = String(data.pipelineId || '').trim();
+    if (!id) return;
+    previousConversationId = '';
+    await window.togglePipelinesView?.({ focus: id, rev: Number(data.pipelineRev) || null, script: data.scriptId || '', scriptRev: Number(data.scriptRev) || null });
+    return;
+  }
   if (data.inboxAction === 'import-open') {
     // The draft's page, in the Projects view (it leaves the Inbox).
     const id = String(data.projectId || '').trim();
@@ -971,12 +993,18 @@ async function handleAction(target) {
     window.openSettingsModal?.('relays');
     return;
   }
+  if (data.inboxAction === 'mcp-change-settings') {
+    window.openSettingsModal?.('mcp-servers');
+    return;
+  }
   const buttons = card ? [...card.querySelectorAll('button')] : [target];
   for (const node of buttons) node.disabled = true;
   let done = false;
   try {
     if (data.inboxAction === 'relay-notice-dismiss') done = !!(await dismissRemoteRelayRefusalNotice(data.relayEntryId))?.ok;
     else if (data.inboxAction === 'same-name-dismiss') done = await dismissSameName();
+    else if (data.inboxAction === 'pipeline-org-undo' || data.inboxAction === 'pipeline-org-ok') done = await answerPipelineOrg(data, data.inboxAction.slice(13));
+    else if (data.inboxAction === 'mcp-change-dismiss') done = await dismissMcpChange(data.itemId);
     else if (data.inboxAction === 'choice') done = await answerAsk(card, data, { choice: data.choice });
     else if (data.inboxAction === 'answer') done = await answerAsk(card, data);
     else if (data.inboxAction === 'dismiss') done = await answerAsk(card, data, { dismiss: true });

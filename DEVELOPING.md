@@ -841,7 +841,8 @@ read `[deepseek-worker …]`, under `tmux attach` and in `worker-<sdk-session-id
   total cannot be told apart from earlier turns. Claude Code's `total_cost_usd` is at
   Claude's prices and is not sent; the relay estimates the cost from `shared/deepseek-pricing.mjs`,
   searches (and a fetch, should DeepSeek ever report one) at $0.75 / ¥5 per 1,000 from 2026-10-31
-  16:00 UTC.
+  16:00 UTC until 2026-11-18 04:00 UTC (`chargedFrom` / `chargedUntil`); before and after that they
+  cost nothing (migration 0083 takes the cost booked from 2026-11-19 on off again).
 - **Left out.** No Claude plan usage and no Claude usage-limit reports. A refused request is
   explained in DeepSeek's terms: `deepseek-balance` (402), `deepseek-api-key` (401) and
   `deepseek-rate-limit` (429). Every failure of a DeepSeek chat prints as `relay.deepseek-<code>`
@@ -1744,7 +1745,12 @@ SIGTERM, SIGHUP). With `--keep` it keeps them but deletes their databases (`oar.
 
 The provider kinds come from the relay's registries (the worker kinds on the Claude SDK; a
 model-bridge kind once it has a catalog row), never from a list in the tool. The live part
-needs the test SDK folder (`pnpm run test:sdks`).
+needs the test SDK folder (`pnpm run test:sdks`; on Windows `%LOCALAPPDATA%\oar\test-sdks`
+unless `OAR_TEST_SDK_DIR` names another folder). At the end the tool stops relay B's session
+workers through their kill route before it stops the relay, since workers outlive a relay stop;
+on Windows a worker still running is then ended with its tree (`taskkill /T`), and one that
+outlives that is a FAIL row. A part of the run that throws is a FAIL row of its own, and the
+summary is still written.
 
 Credentials reach the scratch relay only through its own settings routes. There are three
 ways to provide them:

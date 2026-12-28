@@ -23,6 +23,10 @@ test('absolute paths keep only their last part, short ones nothing; other text s
   assert.doesNotMatch(scrubAgyPaths("a '/home/o'name/x' b /home/Dev Person/y/z c open:/home/dev/q/r"), /Person|name|dev/);
   // Web links are not paths.
   assert.equal(scrubAgyPaths('see https://example.com/a/b/c'), 'see https://example.com/a/b/c');
+  // Linear with capitalised words and runs of spaces too.
+  scrubAgyPaths(`/a/ ${'Bbbb '.repeat(20_000)}`);
+  scrubAgyPaths(`C:\\a${'        B'.repeat(20_000)}`);
+  scrubAgyPaths(`/a/b${' '.repeat(50_000)}/`);
   // Linear on a long run of slashes and letters.
   const started = Date.now();
   scrubAgyPaths(`/${'a/'.repeat(50_000)}`);
@@ -32,6 +36,74 @@ test('absolute paths keep only their last part, short ones nothing; other text s
   scrubAgyPaths(`'/${"a'".repeat(50_000)}`);
   scrubAgyPaths(`file:${'/'.repeat(50_000)}`);
   assert.ok(Date.now() - started < 2000);
+});
+
+// The Why-text nits (shapes of agy's and Node's error lines; neutral names).
+test('a dot, colon or other mark before a space never ends a path: a folder name may hold one', () => {
+  // Each row is what the scrub before 0.9.50 showed; none may show more.
+  const rows = [
+    ['spawn C:\\Users\\A. Example\\AppData\\Local\\agy\\bin\\agy.exe ENOENT', 'spawn …/agy.exe ENOENT'],
+    ['mkdir /Users/A. Example/.oar/data/x.txt failed', 'mkdir …/x.txt failed'],
+    ['open /My Disk/Dev Person/y/a.txt failed', 'open …/a.txt failed'],
+    ["open /o'name/projects/secret/a.txt failed", 'open …/a.txt failed'],
+    ['spawn \\\\fileserver\\share\\Dev Person\\agy\\agy.exe ENOENT', 'spawn …/agy.exe ENOENT'],
+    ['open /home/brötchen-käse/projekt/a.txt failed', 'open …/a.txt failed'],
+    ['open /home/Dev! Person/q/a.txt failed', 'open …/a.txt failed'],
+    ['open /home/Dev: Person/q/a.txt failed', 'open …/a.txt failed'],
+    // Prose with a slash right after a path goes with it, as before.
+    ['read /home/dev/.oar/data/x.txt: input/output error', 'read …/output error'],
+    ['open /home/dev/q/r. and/or retry', 'open …/or retry'],
+  ];
+  for (const [line, expected] of rows) assert.equal(scrubAgyPaths(line), expected, line);
+  // A spaced folder before a slash belongs to the path; a mark ending the text is prose.
+  assert.equal(scrubAgyPaths('mkdir /home/Dev Person/.oar/data/x.txt: denied'), 'mkdir …/x.txt: denied');
+  assert.equal(scrubAgyPaths('missing: /home/dev/q/r.'), 'missing: …/r.');
+  assert.equal(scrubAgyPaths('scandir /home/dev: denied'), 'scandir …: denied');
+});
+
+test('a joined path shows its last part only when the one-space scrub shows that name as a whole part', () => {
+  // Two short paths with spaces between them: the one-space rule shows neither name.
+  assert.equal(scrubAgyPaths('/x  C:\\Users\\Dev'), '…');
+  assert.equal(scrubAgyPaths('/  C:\\Dev/x.txt'), '…');
+  // Letters inside a longer name the one-space rule shows are no whole part.
+  assert.equal(scrubAgyPaths('/a/b/Alpha  C:\\x\\Al'), '…');
+  assert.equal(scrubAgyPaths('/a/b/Al  C:\\x\\Alpha'), '…');
+  // The same name as a whole part still shows.
+  assert.equal(scrubAgyPaths('/a/b/Alpha  C:\\x\\Alpha'), '…/Alpha');
+});
+
+test('the path scrub stays linear on inputs of 100k characters and more', () => {
+  const started = Date.now();
+  scrubAgyPaths(`/a ${'B  '.repeat(40_000)}`);
+  scrubAgyPaths(`C:\\a${'       Bb'.repeat(15_000)}`);
+  scrubAgyPaths(`/a/ ${'Q. '.repeat(40_000)}/`);
+  scrubAgyPaths(`/${'ä/'.repeat(60_000)}`);
+  scrubAgyPaths(`${'/a  '.repeat(30_000)}x`);
+  assert.ok(Date.now() - started < 3000, `took ${Date.now() - started} ms`);
+});
+
+test('unquoted names with two spaces, or a spaced last part, are hidden whole', () => {
+  assert.equal(scrubAgyPaths('mkdir /home/Dev  Person/.oar/data/x.txt failed'), 'mkdir …/x.txt failed');
+  assert.equal(scrubAgyPaths('lstat C:\\Users\\Dev  Person\\AppData\\oar\\home gone'), 'lstat …/home gone');
+  // The user folder as the last part: nothing of it shows.
+  assert.equal(scrubAgyPaths('EPERM: operation not permitted, open C:\\Users\\Dev Person'), 'EPERM: operation not permitted, open …');
+  assert.equal(scrubAgyPaths('scandir /home/Dev Person: denied'), 'scandir …: denied');
+  assert.equal(scrubAgyPaths('scandir /Users/Dev  Person, retry'), 'scandir …, retry');
+  for (const line of ['open C:\\Users\\Dev Person', 'open /home/Dev  Person/x', 'open /Users/Dev Person: denied']) {
+    assert.doesNotMatch(scrubAgyPaths(line), /Person|Dev/, line);
+  }
+  // A lower-case word after a short path stays prose.
+  assert.equal(scrubAgyPaths('open /home/dev failed'), 'open … failed');
+});
+
+test('a slash command in prose is no path', () => {
+  assert.equal(scrubAgyPaths('Not signed in: run /login first'), 'Not signed in: run /login first');
+  assert.equal(scrubAgyPaths('type /usage or /model to see more'), 'type /usage or /model to see more');
+  assert.equal(scrubAgyPaths('Run /login.'), 'Run /login.');
+  assert.equal(scrubAgyPaths('then /model: pick one'), 'then /model: pick one');
+  // A real path still goes, and so does a spaced single part.
+  assert.equal(scrubAgyPaths('run /login first, then open /home/dev/x'), 'run /login first, then open …/x');
+  assert.equal(scrubAgyPaths('open /Dev Person: denied'), 'open …: denied');
 });
 
 // ── The pasted code, percent-encoded ─────────────────────────────────────────

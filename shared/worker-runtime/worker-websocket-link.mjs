@@ -50,6 +50,10 @@ export function createWorkerWebSocketLink({
   // Fire-and-forget control pushes from the server (e.g. stop a background
   // task). Never blocks delivery; failures are the handler's to log.
   onControl = () => {},
+  // The relay asks this worker to stop (worker.control stop_worker, before
+  // it ends the worker by force after its grace period): the worker runs its
+  // own shutdown, the one SIGTERM runs. Called once per link.
+  onStopRequested = () => {},
   getSessionReady = () => false,
   // Mid-turn steering opt-in. A worker whose runner can absorb another
   // delivered message into the live turn (the Claude session runner; the
@@ -145,6 +149,8 @@ export function createWorkerWebSocketLink({
   // server.hello, and the log needs the news only once per connection.
   let relayBuildId = null;
   let buildMismatchLogged = false;
+  // The relay's stop_worker came: the shutdown runs once.
+  let stopRequested = false;
 
   function getNowMs() {
     const value = Number(now());
@@ -521,6 +527,19 @@ export function createWorkerWebSocketLink({
         return;
       }
       if (payload?.type === "worker.control") {
+        if (payload.control?.type === "stop_worker") {
+          if (stopRequested) return;
+          stopRequested = true;
+          dbg("worker ws stop requested by the relay");
+          try {
+            void Promise.resolve(onStopRequested("relay-stop")).catch((error) => {
+              dbg("worker ws stop handler failed", error?.message || String(error));
+            });
+          } catch (error) {
+            dbg("worker ws stop handler failed", error?.message || String(error));
+          }
+          return;
+        }
         try {
           void onControl(payload.control || null);
         } catch (error) {

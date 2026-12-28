@@ -41,7 +41,7 @@ import { OAR_MCP_TOOL_NAMES, buildOarMcpServerLaunch, isOarMcpServerDisabled, wi
 import { REMOTE_RELAY_TOOL_NAME } from '../../shared/remote-relay-tool-core.mjs';
 import { findReadyAgentSdkDir, writeAgentSdkLease } from '../services/agent-sdk-paths.mjs';
 import { startResponsesTap } from '../model-bridge/responses-tap.mjs';
-import { codexThreadConfig } from '../openai-codex/codex-config.mjs';
+import { codexThreadConfig, codexUntrustedProjects } from '../openai-codex/codex-config.mjs';
 import { checkCodexSandbox, resolveCodexLaunch } from '../openai-codex/codex-launch.mjs';
 import { CodexHostError, startCodexAppServer } from './app-server-client.mjs';
 import { CODEX_WEB_KEY, isStepOnlyPolicy } from './codex-approvals.mjs';
@@ -108,17 +108,27 @@ export function codexOarToolsOn(tools, toolsPolicy = '') {
   return OAR_MCP_TOOL_NAMES.filter((name) => tools?.[name] !== false);
 }
 
+/** Whether Codex's sub-agents are on: builtin.subagents, on unless the map turns it off (step-only: off). */
+export function codexSubagentsOn(tools, toolsPolicy = '') {
+  return !isStepOnlyPolicy(toolsPolicy) && tools?.['builtin.subagents'] !== false;
+}
+
 /**
  * thread/start's config for a selection: the tap token, OAR's MCP server
  * with the tools that are on (none when every OAR tool is off or the server
- * is switched off), and web search per builtin.web.
+ * is switched off), web search per builtin.web and sub-agents per builtin.subagents.
  */
-export function buildCodexThreadConfig({ tapToken, tools = null, toolsPolicy = '', mcpLaunch = null, dataDir = '', mode = 'key' } = {}) {
+export function buildCodexThreadConfig({ tapToken, tools = null, toolsPolicy = '', mcpLaunch = null, dataDir = '', mode = 'key', projectDir = '' } = {}) {
   const extra = {
     web_search: !isStepOnlyPolicy(toolsPolicy) && tools?.[CODEX_WEB_KEY] !== false ? 'live' : 'disabled',
   };
-  // The shared plan config.toml has sub-agents off; a plan chat turns them on here.
-  if (mode === 'plan') extra['agents.enabled'] = !isStepOnlyPolicy(toolsPolicy) && tools?.['builtin.subagents'] !== false;
+  // The shared plan config.toml names no project: a plan chat marks its own
+  // folder untrusted here (a key chat's config.toml does it, codex-config.mjs).
+  if (mode === 'plan' && projectDir) extra.projects = codexUntrustedProjects(projectDir);
+  // The shared plan config.toml has sub-agents off; a plan chat turns them on
+  // here. A key chat's config.toml has the same value: it stands here too, so
+  // a change makes the turn runner restart Codex (a new config key).
+  extra['agents.enabled'] = codexSubagentsOn(tools, toolsPolicy);
   const on = codexOarToolsOn(tools, toolsPolicy);
   if (mcpLaunch && on.length) {
     const launch = withOarMcpTools(mcpLaunch, on);
@@ -259,7 +269,8 @@ export async function main() {
       config: {
         model: settings.model || undefined,
         webSearch: !isStepOnlyPolicy(settings.toolsPolicy) && tools?.[CODEX_WEB_KEY] !== false,
-        subagents: !isStepOnlyPolicy(settings.toolsPolicy) && tools?.['builtin.subagents'] !== false,
+        subagents: codexSubagentsOn(tools, settings.toolsPolicy),
+        projectDir: cwd,
       },
       env: launchEnv,
     });
@@ -305,7 +316,7 @@ export async function main() {
     provider: settings.plan ? CODEX_PLAN_PROVIDER_ID : OPENAI_CODEX_PROVIDER_ID,
     startAppServer,
     threadConfigFor: (tools) => buildCodexThreadConfig({
-      tapToken: tap?.token || '', tools, toolsPolicy: settings.toolsPolicy, mcpLaunch, dataDir: settings.dataDir, mode: settings.plan ? 'plan' : 'key',
+      tapToken: tap?.token || '', tools, toolsPolicy: settings.toolsPolicy, mcpLaunch, dataDir: settings.dataDir, mode: settings.plan ? 'plan' : 'key', projectDir: cwd,
     }),
     getSessionTools: () => sessionTools,
     getThinking: () => thinking,
@@ -378,6 +389,9 @@ export async function main() {
       }
     },
     onControl: createCodexWorkerControl({ taskPublisher, dbg }),
+    // The relay asks this worker to stop before it ends it by force: the
+    // shutdown SIGTERM runs, dispose hooks and all.
+    onStopRequested: (reason) => shutdown(reason),
   });
   keepalive = createWorkerKeepalive({ heartbeat, link: wsLink, busyMs: HEARTBEAT_MS });
 

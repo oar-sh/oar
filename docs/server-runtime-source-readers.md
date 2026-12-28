@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 41 files, 348 assertions: 255 presence, 29 absence (3 without an anchor), 64 other.
+Readers: 42 files, 350 assertions: 257 presence, 29 absence (3 without an anchor), 64 other.
 
 ## Absence assertions without a positive anchor
 
@@ -48,7 +48,7 @@ Readers: 41 files, 348 assertions: 255 presence, 29 absence (3 without an anchor
 | Express + Socket.io Setup | 11 | 16 | 0 | 0 |
 | Dead-worker detection | 8 | 25 | 1 | 3 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
-| Remote Relays | 22 | 49 | 1 | 5 |
+| Remote Relays | 23 | 51 | 1 | 5 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
 | Helpers | 5 | 10 | 0 | 0 |
 | CLI Routes | 2 | 2 | 0 | 4 |
@@ -79,6 +79,13 @@ Readers: 41 files, 348 assertions: 255 presence, 29 absence (3 without an anchor
 | 375 | presence | source (file) | `runtimeTimers\.memoryLog = memoryTimers\.log;` | Remote Relays |  |
 | 376 | presence | source (file) | `runtimeTimers\.memoryWatch = memoryTimers\.check;` | Remote Relays |  |
 | 377 | presence | source (file) | `function clearRuntimeTimers\(\) \{\r?\n {2}for \(const timer of Objec…` | Preview Lane |  |
+
+### server/routes/cache-routes.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 121 | presence | runtimeSource (file) | `dropMcpConversation: \(id\) => pipelineParts\.dropMcpConversation\(id…` | Remote Relays |  |
+| 122 | presence | runtimeSource (file) | `registerCacheRoutes\(app, sharedRouteDeps\);` | Remote Relays |  |
 
 ### server/routes/relay-restart-routes.test.mjs
 
@@ -558,11 +565,11 @@ Reads the file; no assertion on its text was recognised.
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 1668 | other | from (slice) | `the runtime builds the parts` | Remote Relays |  |
-| 1670 | presence | call (slice) | `pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls \|\| null` | Remote Relays |  |
-| 1678 | other | line (slice) | `the runtime wires onSystemAnswer` | (whole file) |  |
-| 1704 | presence | call (slice) | `[{,]\s*resolveSessionStateRoot\s*[,}]` | Web Push |  |
-| 1713 | presence | call (slice) | `config: () => config, configPath: CONFIG_PATH` | Remote Relays |  |
+| 1669 | other | from (slice) | `the runtime builds the parts` | Remote Relays |  |
+| 1671 | presence | call (slice) | `pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls \|\| null` | Remote Relays |  |
+| 1679 | other | line (slice) | `the runtime wires onSystemAnswer` | (whole file) |  |
+| 1712 | presence | call (slice) | `[{,]\s*resolveSessionStateRoot\s*[,}]` | Web Push |  |
+| 1721 | presence | call (slice) | `config: () => config, configPath: CONFIG_PATH` | Remote Relays |  |
 
 ### server/services/project-session-hint.test.mjs
 

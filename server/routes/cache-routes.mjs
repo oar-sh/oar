@@ -19,6 +19,7 @@ export function registerCacheRoutes(app, deps) {
     relayScheduleService = null,
     relayAskService = null,
     projectClaims = null,
+    dropMcpConversation = null,
   } = deps;
 
   const cacheRebuildService = createCacheRebuildService({
@@ -37,6 +38,7 @@ export function registerCacheRoutes(app, deps) {
       relayScheduleService?.noteConversationGone?.(conversationId, options);
       relayAskService?.noteConversationGone?.(conversationId);
       projectClaims?.noteConversationGone?.(conversationId, options);
+      try { dropMcpConversation?.(conversationId); } catch {}
     },
   });
 

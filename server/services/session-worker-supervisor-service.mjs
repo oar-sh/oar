@@ -115,6 +115,8 @@ export function createSessionWorkerSupervisor({
   const lifecycleBySession = new Map();
   // sessionId → the timer that reports the end of its kill block.
   const killBlockTimers = new Map();
+  // sessionId → ms its current kill block holds past killGraceMs.
+  const killBlockExtraMs = new Map();
   const retryLimit = Math.max(0, clampInt(maxRestartRetries, 5));
   const backoffBaseMs = Math.max(1, clampInt(restartBackoffBaseMs, 1_000));
   const backoffMaxMs = Math.max(backoffBaseMs, clampInt(restartBackoffMaxMs, 30_000));
@@ -335,9 +337,14 @@ export function createSessionWorkerSupervisor({
     return true;
   }
 
-  function markKilled(sessionId) {
+  // `extraMs`: how much longer than the block's own grace this mark holds (a
+  // kill that first gives the worker its stop grace period).
+  function markKilled(sessionId, { extraMs = 0 } = {}) {
     if (!normalizeSessionId(sessionId)) return null;
     const killed = setLifecycle(sessionId, { killedAtMs: nowMs() });
+    const extra = Math.max(0, Number(extraMs) || 0);
+    if (extra > 0) killBlockExtraMs.set(sessionId, extra);
+    else killBlockExtraMs.delete(sessionId);
     // The block itself is read off the clock (isKillBlocked); this timer only
     // says when it ends, so the rows that waited go out then.
     if (killGraceMs > 0 && typeof onKillBlockLifted === 'function') {
@@ -347,7 +354,7 @@ export function createSessionWorkerSupervisor({
         if (!isKillBlocked(sessionId)) reportKillBlockLifted(sessionId);
         // A few ms past the grace: the timer's clock and nowMs() may differ
         // by a tick.
-      }, killGraceMs + 5);
+      }, killGraceMs + extra + 5);
       timer?.unref?.();
       killBlockTimers.set(sessionId, timer);
     }
@@ -358,7 +365,7 @@ export function createSessionWorkerSupervisor({
     if (killGraceMs <= 0) return false;
     const lifecycle = lifecycleBySession.get(sessionId);
     if (!lifecycle?.killedAtMs) return false;
-    return (nowMs() - lifecycle.killedAtMs) < killGraceMs;
+    return (nowMs() - lifecycle.killedAtMs) < killGraceMs + (killBlockExtraMs.get(sessionId) || 0);
   }
 
   function checkPidLiveness(worker) {
@@ -598,6 +605,7 @@ export function createSessionWorkerSupervisor({
     const liftsKillBlock = resetKilledMarker && clearKillBlockTimer(sessionId);
     if (resetKilledMarker) {
       patch.killedAtMs = null;
+      killBlockExtraMs.delete(sessionId);
     }
     const cleared = setLifecycle(sessionId, patch);
     if (liftsKillBlock) reportKillBlockLifted(sessionId);
@@ -1186,10 +1194,10 @@ export function createSessionWorkerSupervisor({
       if (!sessionId) return false;
       return isKillBlocked(sessionId);
     },
-    markKilled: (sdkSessionId) => {
+    markKilled: (sdkSessionId, options) => {
       const sessionId = normalizeSessionId(sdkSessionId);
       if (!sessionId) return null;
-      return markKilled(sessionId);
+      return markKilled(sessionId, options);
     },
     cancelPendingStart,
     getLifecycleState,

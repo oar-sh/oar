@@ -10,7 +10,10 @@
 // agy 1.5.24's answer (`agy usage --json`):
 //   { command: { data: { groups: [{ description?, buckets: [
 //       { id, name, window, remaining_fraction, reset_time } ] }] } } }
-// Plus has one bucket, `gemini-weekly`.
+// Plus has one bucket, `gemini-weekly`. Since agy 1.5.28 a bucket leaves out
+// remaining_fraction and remaining_amount when it has no data for them, and a
+// count-based bucket carries remaining_amount (a count left) instead of the
+// fraction: both are read, each null when absent.
 import { spawn } from 'node:child_process';
 
 import { agyLaunchSpawn } from './agy-launch.mjs';
@@ -31,6 +34,14 @@ function fraction(value) {
   return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
 }
 
+// A count left: a whole number at or above 0, else null.
+function amount(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+}
+
 function iso(value) {
   const ms = Date.parse(String(value ?? ''));
   return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
@@ -39,7 +50,8 @@ function iso(value) {
 /**
  * The buckets of agy's usage answer, or null when the text is not one.
  * @returns {{ buckets: Array<{ id: string, name: string, window: string,
- *   remainingFraction: number|null, resetAt: string|null }>, note: string } | null}
+ *   remainingFraction: number|null, remainingAmount: number|null,
+ *   resetAt: string|null }>, note: string } | null}
  */
 export function parseAgyUsageJson(stdout) {
   let parsed;
@@ -63,6 +75,7 @@ export function parseAgyUsageJson(stdout) {
         name: text(bucket?.name) || id,
         window: text(bucket?.window),
         remainingFraction: fraction(bucket?.remaining_fraction),
+        remainingAmount: amount(bucket?.remaining_amount),
         resetAt: iso(bucket?.reset_time),
       });
     }
@@ -175,9 +188,11 @@ export function quotaResetOf(result, nowMs = Date.now()) {
   if (!result?.ok || !Array.isArray(result.buckets)) return null;
   const ahead = result.buckets.filter((bucket) => Date.parse(bucket.resetAt || '') > nowMs);
   if (!ahead.length) return null;
-  const least = Math.min(...ahead.map((bucket) => (bucket.remainingFraction ?? 1)));
+  // A count-based bucket (no fraction) counts as used up at an amount of 0.
+  const leftOf = (bucket) => bucket.remainingFraction ?? (bucket.remainingAmount === 0 ? 0 : 1);
+  const least = Math.min(...ahead.map(leftOf));
   const resetAt = ahead
-    .filter((bucket) => (bucket.remainingFraction ?? 1) === least)
+    .filter((bucket) => leftOf(bucket) === least)
     .map((bucket) => bucket.resetAt)
     .sort()[0];
   return { resetAt, checkedAt: result.checkedAt || null };

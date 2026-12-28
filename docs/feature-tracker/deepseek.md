@@ -1,6 +1,6 @@
 # DeepSeek provider
 
-Updated: 2026-10-25 · Part of the [SDK Feature Tracker](README.md)
+Updated: 2026-12-26 · Part of the [SDK Feature Tracker](README.md)
 
 DeepSeek has no agent SDK of its own. Its API comes in three formats: OpenAI-compatible, Responses, and
 Anthropic-compatible. The DeepSeek provider uses the third: a DeepSeek conversation runs the **Claude
@@ -29,6 +29,7 @@ worker it becomes the CLI's `ANTHROPIC_AUTH_TOKEN`.
 | Images | Implemented | Inline only for models that take images (`deepseekModelAcceptsImages`: flash yes, v4-pro no); otherwise a path note. `POST /api/message` refuses a switch to a text-only model once the history holds images (`DEEPSEEK_MODEL_TEXT_ONLY`) |
 | Failures | Implemented | `describeDeepSeekFailure`: 402 → `deepseek-balance`, 401 → `deepseek-api-key`, 429 → `deepseek-rate-limit`, each with DeepSeek's advice and buttons in the transcript (`relay-error-ctas.mjs`). Every failure prints as `relay.deepseek-<code>` (any other refusal: `relay.deepseek-api-error`); before 2026-10-25 they printed as `relay.claude-deepseek-balance` and the like, which the buttons never matched |
 | Token booking | Implemented (2026-10-28) | The worker posts each turn's tokens to `POST /api/turn-token-usage`, cache writes and reads apart, sub-agents under the model that served them, priced from `shared/deepseek-pricing.mjs` (`turnTokenCost`). Migration 0036 copied the earlier UTC days with cache writes inside input. The card's own section, titled **Priced tokens by model** since 0.9.20 (id `deepseek-tokens-by-model`, with the imported actuals), stays beside the new Tokens sections |
+| Web search booking | Implemented (2026-12-26) | WebSearch requests are counted per model and day. They are priced from `DEEPSEEK_SEARCH_PRICING` only between `chargedFrom` (2026-10-31 16:00 UTC) and `chargedUntil` (2026-11-18 04:00 UTC, when DeepSeek stopped billing model-triggered searches). Migration 0083 takes the search cost booked from 2026-11-19 on off the days and the totals; 2026-11-18, a mixed day, keeps what it booked |
 | Claude plan usage / usage limit | Not applicable | `reportsPlanUsage` / `reportsUsageLimit` are false: no `/api/claude-plan-usage` and no `/api/claude-usage-limit` posts, and no pause |
 
 ## Models, settings, context

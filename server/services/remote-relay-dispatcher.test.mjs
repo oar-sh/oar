@@ -34,6 +34,8 @@ import { registerOpenAICodexSettingsRoutes } from '../routes/openai-codex-settin
 import { createOpenAICodexProvider } from '../openai-codex/codex-provider.mjs';
 import { createModelBridgeSettingsService } from './model-bridge-settings-service.mjs';
 import { MODEL_BRIDGE_PROVIDERS } from '../../shared/model-bridge-providers.mjs';
+import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
+import { buildTerminalFailureTextForChat } from '../routes/messages-helpers.mjs';
 import { modelBridgeCatalog } from '../../shared/model-bridge-catalogs.mjs';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -2017,6 +2019,42 @@ test('only a reply that opens with the relay\'s failure text is a failure', () =
   assert.equal(settle(`${'All checks pass. '.repeat(40)}An earlier run ended with Error code: relay.grok-cli-missing. That is fixed.`), 'done');
   assert.equal(settle('The text "error code: relay.grok-cli-missing" appears when the CLI is absent.'), 'done');
   assert.equal(settle('I will retry. Relay timeout after 3 attempts was the last message.'), 'done');
+});
+
+test('a turn stopped on the remote relay settles as stopped; every other failure note stays failed', () => {
+  // The row a Stop writes on the remote relay: the failure note of relay.turn-aborted.
+  const stopNote = buildTerminalFailureTextForChat(buildRelayStopFailure());
+  assert.match(stopNote, /Error code: relay\.turn-aborted/);
+  const own = (text) => settleRemoteReply([{ id: 'r-1', role: 'assistant', sourceMessageId: 'm-1', text }], 'm-1');
+  const stopped = own(stopNote);
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.reply, undefined);
+  assert.match(stopped.note, /stopped/);
+  // Folded into a turn that was stopped, or answered in a background turn that was: stopped too.
+  const folded = settleRemoteReply([
+    { id: 'r-1', role: 'assistant', sourceMessageId: 'm-1', kind: 'folded', text: 'stub' },
+    { id: 'r-2', role: 'assistant', text: stopNote },
+  ], 'm-1');
+  assert.equal(folded.status, 'stopped');
+  const elsewhere = settleRemoteReply([
+    { id: 'r-0', role: 'assistant', kind: 'continuation', text: stopNote },
+    { id: 'r-1', role: 'assistant', sourceMessageId: 'm-1', kind: 'answered-elsewhere', text: 'marker' },
+  ], 'm-1');
+  assert.equal(elsewhere.status, 'stopped');
+  // Other failure notes, a replay the relay ended (its record's kind is turn-aborted, its code is not) among them: failed.
+  const replayBlocked = buildTerminalFailureTextForChat({ kind: 'turn-aborted', code: 'turn-replay-blocked', message: 'System note: This turn had already started, so it was ended instead of being replayed.' });
+  for (const text of [
+    replayBlocked,
+    buildTerminalFailureTextForChat({ code: 'worker-crashed', message: 'The worker exited.' }),
+    'The Grok CLI is not installed. Error code: relay.grok-cli-missing. Install it on the relay host.',
+    'Relay timeout after 3 attempts. Message was skipped to keep the queue moving.',
+  ]) {
+    const settled = own(text);
+    assert.equal(settled.status, 'failed', text);
+    assert.equal(settled.reply.messageId, 'r-1');
+  }
+  // A reply that quotes the stop note is a reply.
+  assert.equal(own(`The last turn said:\n\n> ${stopNote}\n\nI ran it again and it passes.`).status, 'done');
 });
 
 test('settleRemoteReply keeps waiting while a fold has no reply yet', () => {
@@ -6942,6 +6980,15 @@ test('relay_info lists the target\'s toolKeys; an older relay has none', async (
   remote.status.toolKeys = TOOL_KEYS;
   const current = await run('relay_info', { relay: 'linux-test' });
   assert.deepEqual(current.body.toolKeys, TOOL_KEYS);
+});
+
+test('relay_info shows the owner\'s MCP agent switches; stdio counts only with manage; an older relay has none', async () => {
+  const { run, remote } = setup();
+  assert.equal('mcpAgents' in (await run('relay_info', { relay: 'linux-test' })).body, false);
+  remote.status.mcpAgents = { manage: false, stdio: true };
+  assert.deepEqual((await run('relay_info', { relay: 'linux-test' })).body.mcpAgents, { agentsMayManage: false, agentsMayAddStdio: false });
+  remote.status.mcpAgents = { manage: true, stdio: true };
+  assert.deepEqual((await run('relay_info', { relay: 'linux-test' })).body.mcpAgents, { agentsMayManage: true, agentsMayAddStdio: true });
 });
 
 test('create_session tools to a relay that takes them: sent with the bootstrap, the resolved map answered, no warning', async () => {

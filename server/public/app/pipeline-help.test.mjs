@@ -31,3 +31,10 @@ test('every property the panel shows has a help text, and no help names an unkno
   for (const id of Object.keys(FIELD_HELP)) assert.ok(known.has(id), `${id} is a known property`);
   for (const type of Object.keys(SEGMENT_HELP)) assert.ok(schema.segmentTypes.includes(type), `${type} is a known type`);
 });
+
+test('executor.mcp help: only these servers, the allow-list form, the segment list replaces, [] is none', () => {
+  const help = fieldHelp('executor', 'mcp');
+  assert.match(help, /and no others/);
+  assert.match(help, /\{ server, tools: \[\.\.\.\] \}/);
+  assert.match(help, /replaces the pipeline's; \[\] is none/);
+});

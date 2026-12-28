@@ -144,3 +144,58 @@ test('startClaudeSession without a policy is as before: the relay server, the ca
   assert.equal(options.permissionMode, 'default');
   for (const key of ['tools', 'strictMcpConfig', 'allowedTools', 'disallowedTools']) assert.equal(key in options, false, key);
 });
+
+// Executor `mcp` (plan §3.6): a step session gets the servers its step names, through the gateway.
+const FAKE_GATEWAY_TOKEN = 'oarg1_fake.gateway-token';
+const STEP_GATEWAY = {
+  url: 'http://127.0.0.1:4567',
+  token: FAKE_GATEWAY_TOKEN,
+  servers: [{ name: 'tracker', timeoutMs: 1000, tools: ['search', 'get_issue'] }, { name: 'docs' }],
+};
+
+test('decisionSessionOptions with step MCP servers: their http entries beside step_result, the token in the header and never in the env', () => {
+  const server = { type: 'sdk', name: STEP_MCP_SERVER_NAME };
+  const options = decisionSessionOptions({ env: { HOME: '/home/dev', OAR_AGENT_TOKEN: FAKE_AGENT }, mcpServersDelivery: 'env' }, { stepMcpServer: server, mcpGateway: STEP_GATEWAY });
+  assert.deepEqual(Object.keys(options.mcpServers).sort(), ['docs', STEP_MCP_SERVER_NAME, 'tracker'].sort());
+  assert.equal(options.mcpServers[STEP_MCP_SERVER_NAME], server);
+  assert.equal(options.mcpServers.tracker.type, 'http');
+  assert.equal(options.mcpServers.tracker.url, 'http://127.0.0.1:4567/s/tracker');
+  assert.equal(options.mcpServers.tracker.headers.Authorization, 'Bearer ' + FAKE_GATEWAY_TOKEN);
+  assert.equal(JSON.stringify(options.env).includes(FAKE_GATEWAY_TOKEN), false);
+  assert.equal('mcpServersDelivery' in options, false);
+  assert.equal(options.strictMcpConfig, true);
+  assert.deepEqual(options.settingSources, []);
+  assert.deepEqual(options.tools, []);
+});
+
+test('decisionSessionOptions with step MCP servers: allowedTools exact, per listed tool or the server\'s wildcard', () => {
+  const options = decisionSessionOptions({}, { stepMcpServer: { type: 'sdk' }, mcpGateway: STEP_GATEWAY });
+  assert.deepEqual(options.allowedTools, [STEP_RESULT_TOOL, 'mcp__tracker__get_issue', 'mcp__tracker__search', 'mcp__docs__*']);
+  assert.equal(options.allowedTools.includes('mcp__*'), false);
+  // No step client: no tool, no server, whatever the gateway carries.
+  const none = decisionSessionOptions({}, { stepMcpServer: null, mcpGateway: STEP_GATEWAY });
+  assert.deepEqual(none.mcpServers, {});
+  assert.deepEqual(none.allowedTools, []);
+  // No servers: as before.
+  const plain = decisionSessionOptions({}, { stepMcpServer: { type: 'sdk' }, mcpGateway: { ...STEP_GATEWAY, servers: [] } });
+  assert.deepEqual(plain.allowedTools, [STEP_RESULT_TOOL]);
+  assert.equal(plain.canUseTool, decisionCanUseTool);
+});
+
+test('decisionSessionOptions with step MCP servers: canUseTool allows exactly those tools and step_result', async () => {
+  const { canUseTool } = decisionSessionOptions({}, { stepMcpServer: { type: 'sdk' }, mcpGateway: STEP_GATEWAY });
+  for (const name of [STEP_RESULT_TOOL, 'mcp__tracker__search', 'mcp__tracker__get_issue', 'mcp__docs__read', 'mcp__docs__anything']) {
+    assert.equal((await canUseTool(name, {})).behavior, 'allow', name);
+  }
+  for (const name of ['mcp__tracker__delete_issue', 'mcp__other__search', 'mcp__relay__relay_tool', 'mcp__oar_step__other', 'Bash', 'mcp__tracker__', 'mcp__docs']) {
+    assert.equal((await canUseTool(name, {})).behavior, 'deny', name);
+  }
+});
+
+test('startClaudeSession with a policy and a step gateway: the step servers, not the selection\'s', () => {
+  const { options } = capture({ toolsPolicy: 'decision', stepApi: async () => ({}), mcpGateway: STEP_GATEWAY, sessionTools: { 'mcp.other': true } });
+  assert.deepEqual(Object.keys(options.mcpServers).sort(), ['docs', STEP_MCP_SERVER_NAME, 'tracker'].sort());
+  assert.deepEqual(options.allowedTools, [STEP_RESULT_TOOL, 'mcp__tracker__get_issue', 'mcp__tracker__search', 'mcp__docs__*']);
+  for (const key of ['OAR_AGENT_TOKEN', 'OAR_STEP_TOKEN', 'OAR_TOOLS_POLICY']) assert.equal(key in (options.env || {}), false, key);
+  assert.equal(JSON.stringify(options.env || {}).includes(FAKE_GATEWAY_TOKEN), false);
+});

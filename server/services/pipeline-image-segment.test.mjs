@@ -65,6 +65,8 @@ function setup({
   started = true,
   checked = null,
   stateRoot = () => STATE_ROOT,
+  filled = null,
+  runRelay = null,
 } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
@@ -77,6 +79,8 @@ function setup({
       ctx.setState({ __executor: { queueMessageIds: [MSG] } });
       return true;
     },
+    // The executor as start() fills it (pipeline-executors.mjs filledExecutor); null: none filled.
+    filledExecutor: (ctx) => (filled ? filled(ctx) : null),
     onEvent: () => false,
     ownTurnEnd: (ctx, event) => (event.data?.queueMessageIds || []).some((id) => (ctx.state().__executor?.queueMessageIds || []).includes(id)),
   };
@@ -102,6 +106,7 @@ function setup({
     files,
     steps: () => [],
     ...(stateRoot ? { resolveSessionStateRoot: stateRoot } : {}),
+    ...(runRelay ? { runRelay } : {}),
     logger: QUIET,
   });
   const state = {};
@@ -190,6 +195,34 @@ test('I1: the step sends its filled prompt, the rerun\'s feedback, its input ima
   assert.equal(h.limits.calls[0].images, 2, 'the count is held');
   assert.ok(h.limits.calls[0].estimateUsd > 0);
   assert.deepEqual(h.limits.calls[0].limits, { images_per_run: 4 });
+});
+
+test('{{ run.relay }} in the prompt is the run\'s own relay name', async () => {
+  const h = setup({ segment: { prompt: 'Draw {{ inputs.animal }} for {{ run.relay }}.' }, runRelay: () => 'relay-a' });
+  assert.equal(await h.handler.start(h.ctx), true);
+  assert.equal(h.sent[0].text, 'Draw a cat for relay-a.');
+});
+
+test('a templated executor model is priced as filled; one the send refuses fails before any limit is held', async () => {
+  {
+    const model = (ctx) => ({ ...ctx.model.executor, model: ctx.inputs.model });
+    // Under a $0.10 cap: the filled gpt-image-1-mini (about $0.05) passes; the
+    // unfilled text would be priced at the stand-in (about $0.25) and raise the card.
+    const h = setup({ inputs: { animal: 'a cat', model: 'gpt-image-1-mini' }, limits: fakeLimits({ cap: { spent: 0, max: 0.1 } }), filled: model });
+    h.ctx.model.executor.model = '{{ inputs.model }}';
+    assert.equal(await h.handler.start(h.ctx), true);
+    assert.equal(h.limits.calls.length, 1);
+    assert.equal(h.limits.calls[0].estimateUsd, imageEstimate({ model: 'gpt-image-1-mini', image: null }).estimateUsd);
+    assert.deepEqual(h.ctx.held, []);
+    assert.equal(h.sent.length, 1);
+  }
+  const refused = setup({ filled: () => { throw Object.assign(new Error('the model {{ inputs.model }} reads untrusted text (inputs.model)'), { code: 'executor_untrusted' }); } });
+  assert.equal(await refused.handler.start(refused.ctx), false);
+  assert.deepEqual(refused.ctx.failed.map((error) => error.code), ['executor_untrusted']);
+  assert.match(refused.ctx.failed[0].message, /reads untrusted text/);
+  assert.equal(refused.limits.calls.length, 0, 'no limit held, so no spend card');
+  assert.deepEqual(refused.ctx.held, []);
+  assert.equal(refused.sent.length, 0);
 });
 
 test('I2: a list<image> port gets every image the turn made, registered in place; the hold is released', async () => {

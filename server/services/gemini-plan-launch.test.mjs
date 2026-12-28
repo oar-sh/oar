@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 
 import {
@@ -104,7 +105,10 @@ test('the relay launch: the default data dir set like the Cursor launch, the mod
 
 test('what reaches agy from that launch: no key, no OAR_* or COPILOT_WEB_RELAY_* variable, telemetry off', () => {
   const install = fakeAgyInstall();
-  const relayEnv = launchEnvFor({ policy: 'decision', base: { HTTPS_PROXY: 'http://proxy.example.com:3128' } });
+  // The relay's real base env carries the Windows USERNAME (the private home's
+  // ACL names that user); this stub base has to carry it too.
+  const windowsUser = process.platform === 'win32' ? { USERNAME: process.env.USERNAME || os.userInfo().username } : {}; // host-platform: the real icacls runs on this host
+  const relayEnv = launchEnvFor({ policy: 'decision', base: { HTTPS_PROXY: 'http://proxy.example.com:3128', ...windowsUser } });
   assert.ok(relayEnv.OAR_AGENT_TOKEN && relayEnv.OAR_STEP_TOKEN, 'the worker itself has its tokens');
   const { launchEnv } = prepareGeminiPlanWorkerEnv(relayEnv);
   const launch = resolveAgyLaunch({

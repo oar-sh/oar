@@ -36,21 +36,106 @@ function mcpRequest(tool, params = {}, server = 'oar') {
   };
 }
 
-test('§3.1: the sandbox, approval policy and collaboration mode of every row', () => {
-  assert.deepEqual(codexTurnSettings({ mode: 'plan' }), { sandbox: 'read-only', approvalPolicy: 'untrusted', collaborationMode: 'plan', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
+test('§3.12.1 (option B): the sandbox, approval policy and collaboration mode of every row', () => {
+  // plan with Codex's sandbox proven (Linux, self-test passed): on-request, read-only, no network (the plan-settings pin).
+  const proven = { platform: 'linux', sandboxAvailable: true };
+  assert.deepEqual(codexTurnSettings({ mode: 'plan', ...proven }), { sandbox: 'read-only', approvalPolicy: 'on-request', collaborationMode: 'plan', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
+  assert.deepEqual(codexTurnSettings({ mode: 'plan', ...proven, tools: { 'builtin.edit': false } }).approvalPolicy, 'on-request', 'plan has no edits anyway');
+  assert.deepEqual(codexTurnSettings({ mode: 'plan', ...proven, tools: { 'builtin.shell': false } }), { sandbox: 'read-only', approvalPolicy: 'untrusted', collaborationMode: 'plan', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
   for (const mode of ['ask', 'agent', 'autopilot']) {
-    assert.deepEqual(codexTurnSettings({ mode }), { sandbox: 'danger-full-access', approvalPolicy: 'never', collaborationMode: 'default', sandboxPolicy: { type: 'dangerFullAccess' } }, mode);
+    assert.deepEqual(codexTurnSettings({ mode }), { sandbox: 'danger-full-access', approvalPolicy: 'on-request', collaborationMode: 'default', sandboxPolicy: { type: 'dangerFullAccess' } }, mode);
     assert.equal(codexTurnSettings({ mode, tools: { 'builtin.shell': false } }).approvalPolicy, 'untrusted', `${mode} shell off`);
     assert.equal(codexTurnSettings({ mode, tools: { 'builtin.edit': false } }).approvalPolicy, 'untrusted', `${mode} edit off`);
-    assert.equal(codexTurnSettings({ mode, tools: { 'builtin.web': false } }).approvalPolicy, 'never', `${mode} web off needs no gate`);
+    assert.equal(codexTurnSettings({ mode, tools: { 'builtin.web': false } }).approvalPolicy, 'on-request', `${mode} web off needs no gate`);
   }
-  assert.equal(codexTurnSettings({ mode: 'plan', tools: { 'builtin.shell': false } }).sandbox, 'read-only');
   for (const toolsPolicy of ['decision', 'none']) {
     for (const mode of MODES) {
       assert.deepEqual(codexTurnSettings({ mode, toolsPolicy }), { sandbox: 'read-only', approvalPolicy: 'untrusted', collaborationMode: 'default', sandboxPolicy: { type: 'readOnly', networkAccess: false } }, `${toolsPolicy} ${mode}`);
     }
   }
-  assert.equal(codexTurnSettings({ mode: 'weird' }).approvalPolicy, 'never', 'an unknown mode is agent');
+  assert.equal(codexTurnSettings({ mode: 'weird' }).approvalPolicy, 'on-request', 'an unknown mode is agent');
+  // No mode uses `never`: a prompt rule would reject the command unasked.
+  for (const mode of MODES) {
+    for (const tools of [null, { 'builtin.shell': false }, { 'builtin.edit': false }]) {
+      assert.notEqual(codexTurnSettings({ mode, tools }).approvalPolicy, 'never', `${mode} ${JSON.stringify(tools)}`);
+    }
+  }
+});
+
+// The three cases where Codex's sandbox is not proven (MED 1 of the 0.9.51 check).
+const UNPROVEN = Object.freeze([
+  ['win32', { platform: 'win32', sandboxAvailable: true }],
+  ['self-test failed', { platform: 'linux', sandboxAvailable: false }],
+  ['self-test not yet passed', { platform: 'linux', sandboxAvailable: null }],
+]);
+
+test('plan without a proven sandbox (win32, self-test failed, self-test not yet passed): approval policy untrusted and every command declined, touch included; a mode the user picks still runs', () => {
+  for (const [label, sandbox] of UNPROVEN) {
+    assert.deepEqual(codexTurnSettings({ mode: 'plan', ...sandbox }), { sandbox: 'read-only', approvalPolicy: 'untrusted', collaborationMode: 'plan', sandboxPolicy: { type: 'readOnly', networkAccess: false } }, label);
+    const plan = { mode: 'plan', ...sandbox };
+    for (const params of [TOUCH, READ_LS, commandRequest('cat a.txt', [{ type: 'read', command: 'cat a.txt' }])]) {
+      for (const method of CODEX_COMMAND_REQUESTS) {
+        const decided = decideCodexServerRequest(method, params, plan);
+        assert.equal(decided.allow, false, `${label} ${method} ${params.command}`);
+        assert.deepEqual(decided.result, method === 'execCommandApproval' ? { decision: 'denied' } : { decision: 'decline' });
+      }
+    }
+    // Not a lock: the user's own pick of another mode keeps that mode's settings and answers.
+    for (const mode of ['ask', 'agent', 'autopilot']) {
+      assert.deepEqual(codexTurnSettings({ mode, ...sandbox }), codexTurnSettings({ mode }), `${label} ${mode}`);
+      assert.equal(decideCodexServerRequest('item/commandExecution/requestApproval', TOUCH, { mode, ...sandbox }).allow, true, `${label} ${mode}`);
+    }
+  }
+  // No sandbox state given at all counts as not proven.
+  assert.equal(codexTurnSettings({ mode: 'plan', platform: 'linux' }).approvalPolicy, 'untrusted');
+  assert.equal(decideCodexServerRequest('item/commandExecution/requestApproval', READ_LS, { mode: 'plan', platform: 'linux' }).allow, false);
+});
+
+test('agent, ask and autopilot answer every command and file change with a one-shot accept', () => {
+  const requests = [READ_LS, TOUCH, commandRequest('python3 -c 1'), commandRequest('git diff'), { ...TOUCH, additionalPermissions: { network: true } }];
+  for (const mode of ['ask', 'agent', 'autopilot']) {
+    const context = { mode, platform: 'linux', sandboxAvailable: false };
+    for (const params of requests) {
+      assert.deepEqual(decideCodexServerRequest('item/commandExecution/requestApproval', params, context).result, { decision: 'accept' }, `${mode} ${params.command}`);
+    }
+    assert.deepEqual(decideCodexServerRequest('item/fileChange/requestApproval', FILE_CHANGE, context).result, { decision: 'accept' }, mode);
+  }
+});
+
+test('plan on win32 and after a failed sandbox self-test declines every command (fail closed)', () => {
+  for (const context of [{ mode: 'plan', platform: 'win32', sandboxAvailable: true }, { mode: 'plan', platform: 'linux', sandboxAvailable: false }]) {
+    for (const params of [READ_LS, commandRequest('cat a.txt', [{ type: 'read', command: 'cat a.txt' }])]) {
+      const decided = decideCodexServerRequest('item/commandExecution/requestApproval', params, context);
+      assert.deepEqual(decided.result, { decision: 'decline' }, JSON.stringify(context));
+    }
+  }
+  assert.equal(decideCodexServerRequest('item/commandExecution/requestApproval', READ_LS, { mode: 'plan', platform: 'linux', sandboxAvailable: true }).allow, true);
+});
+
+test('plan: git without --no-ext-diff --no-textconv is declined with the form to write; a git filter declines working-tree reads', () => {
+  const git = (inner) => commandRequest(inner, [{ type: 'read', command: inner }]);
+  const calls = [];
+  const probeWith = (filters) => (cwd, pathspecs) => { calls.push({ cwd, pathspecs }); return { filters }; };
+  const plan = (filters) => ({ mode: 'plan', platform: 'linux', sandboxAvailable: true, gitFilterProbe: probeWith(filters) });
+  const bare = decideCodexServerRequest('item/commandExecution/requestApproval', git('git diff'), plan([]));
+  assert.equal(bare.allow, false);
+  assert.match(bare.reason, /plan mode: write git diff --no-ext-diff --no-textconv/);
+  assert.equal(decideCodexServerRequest('item/commandExecution/requestApproval', git('git diff --no-ext-diff --no-textconv'), plan([])).allow, true);
+  // A filter in use: working-tree reads are declined, object reads stay allowed.
+  const filtered = plan(['x']);
+  for (const inner of ['git status', 'git diff --no-ext-diff --no-textconv']) {
+    const decided = decideCodexServerRequest('item/commandExecution/requestApproval', git(inner), filtered);
+    assert.equal(decided.allow, false, inner);
+    assert.match(decided.reason, /plan mode: this repository defines a git filter \(filter\.x\); use --cached or log\/show/);
+  }
+  for (const inner of ['git diff --cached --no-ext-diff --no-textconv', 'git log --no-ext-diff --no-textconv --oneline -5', 'git show --no-ext-diff --no-textconv HEAD']) {
+    assert.equal(decideCodexServerRequest('item/commandExecution/requestApproval', git(inner), filtered).allow, true, inner);
+  }
+  // The probe looks in the command's own folder.
+  assert.ok(calls.length && calls.every((call) => call.cwd === '/w'));
+  // A probe that could not tell declines (fail closed).
+  const unknown = { mode: 'plan', platform: 'linux', sandboxAvailable: true, gitFilterProbe: () => ({ filters: null, error: 'x' }) };
+  assert.equal(decideCodexServerRequest('item/commandExecution/requestApproval', git('git status'), unknown).allow, false);
 });
 
 test('plan mode holds through OAR\'s answers alone: no write command, no file change, whatever the sandbox does (6b condition 4)', () => {
@@ -75,7 +160,7 @@ test('plan mode holds through OAR\'s answers alone: no write command, no file ch
 
 test('plan mode\'s read-only check: one read/list/search action, a known reader, no shell syntax, no writing flag', () => {
   const ok = (inner, type = 'read') => isPlanReadOnlyCommand(commandRequest(inner, [{ type, command: inner }]));
-  for (const inner of ['ls', 'ls -la src', 'cat README.md', 'head -n 20 a.txt', 'rg -n foo src', 'grep -rn foo .', 'find . -name "*.mjs"', 'sed -n 1,40p a.txt', 'git status', 'git log --oneline -5', 'git diff HEAD~1', 'wc -l a b', 'pwd']) {
+  for (const inner of ['ls', 'ls -la src', 'cat README.md', 'head -n 20 a.txt', 'rg -n foo src', 'grep -rn foo .', 'find . -name "*.mjs"', 'sed -n 1,40p a.txt', 'git status', 'git log --no-ext-diff --no-textconv --oneline -5', 'git diff --no-ext-diff --no-textconv HEAD~1', 'wc -l a b', 'pwd']) {
     assert.equal(ok(inner), true, inner);
   }
   for (const inner of [
@@ -166,11 +251,13 @@ test('user input, dynamic tools and anything unknown: no answers, a failed call,
   assert.ok(logs.some((line) => /decline plan mode: no edits/.test(line)));
 });
 
-test('plan mode fails closed: win32 and a failed sandbox self-test decline every command; stdin, human checkpoints, extra permissions and ended turns are declined', () => {
+test('plan mode fails closed: win32, a failed and a not-yet-passed sandbox self-test decline every command; stdin, human checkpoints, extra permissions and ended turns are declined', () => {
   const linux = { mode: 'plan', platform: 'linux', sandboxAvailable: true };
   const ask = (params, context) => decideCodexServerRequest('item/commandExecution/requestApproval', params, context);
   assert.equal(ask(READ_LS, linux).allow, true);
-  assert.equal(ask(READ_LS, { ...linux, sandboxAvailable: null }).allow, true, 'not yet known: the allow-list decides');
+  const notYet = ask(READ_LS, { ...linux, sandboxAvailable: null });
+  assert.deepEqual([notYet.allow, notYet.result], [false, { decision: 'decline' }], 'not yet known: fail closed');
+  assert.match(notYet.reason, /self-test passed/);
   const win = ask(READ_LS, { ...linux, platform: 'win32' });
   assert.deepEqual([win.allow, win.result], [false, { decision: 'decline' }]);
   assert.match(win.reason, /Windows/);

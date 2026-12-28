@@ -246,6 +246,9 @@ export function setCurrentConv(id) {
 // The views that take the transcript's place (main-views.js), each by its
 // `<name>-view-active` class on <body>.
 export const TRANSCRIPT_VIEWS = Object.freeze(['inbox', 'media', 'status', 'projects', 'pipelines']);
+// Their roots in #messages (`.<name>-view`): one left there after its view
+// closed is cleared by the next renderMessages, even an unchanged one.
+export const TRANSCRIPT_VIEW_ROOTS = TRANSCRIPT_VIEWS.map((name) => `.${name}-view`).join(', ');
 
 /**
  * True while one of them is up with no conversation open. A refresh of the
@@ -562,16 +565,41 @@ export function formatBytes(bytes) {
   return `${rounded} ${units[idx]}`;
 }
 
+// fmtDate's formatters, kept: toLocaleTimeString/toLocaleDateString build one
+// on every call, most of fmtDate's time on a long chat. Each is built as those
+// build theirs (the default locale and time zone, the same options), so the
+// text is the same. They are built again when the language (navigator.language)
+// or the time zone (its offset now) changes.
+const DATE_FORMAT_OPTIONS = Object.freeze({
+  time: Object.freeze({ hour: '2-digit', minute: '2-digit' }),
+  day: Object.freeze({ month: 'short', day: 'numeric' }),
+});
+const dateFormatters = new Map();
+let dateFormattersFor = null;
+
+function dateFormatter(kind, now) {
+  const environment = `${globalThis.navigator?.language || ''}|${now.getTimezoneOffset()}`;
+  if (environment !== dateFormattersFor) {
+    dateFormatters.clear();
+    dateFormattersFor = environment;
+  }
+  let formatter = dateFormatters.get(kind);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat([], DATE_FORMAT_OPTIONS[kind]);
+    dateFormatters.set(kind, formatter);
+  }
+  return formatter;
+}
+
 export function fmtDate(iso) {
   if (!iso) return '';
   const timestampMs = parseTimestampMs(iso);
   if (!timestampMs) return '';
   const d = new Date(timestampMs);
   const now = new Date();
-  if (d.toDateString() === now.toDateString()) {
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  }
-  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  const time = dateFormatter('time', now).format(d);
+  if (d.toDateString() === now.toDateString()) return time;
+  return `${dateFormatter('day', now).format(d)} ${time}`;
 }
 
 export function parseTimestampMs(value) {

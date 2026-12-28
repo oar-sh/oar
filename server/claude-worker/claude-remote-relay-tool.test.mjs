@@ -173,6 +173,42 @@ test('the zod mirror has parity with the contract schema', () => {
   }
 });
 
+// Every property path of a JSON schema, nested objects and list items
+// included ("slices.move[].version"); the branches of anyOf / oneOf walked.
+function propertyPaths(schema, prefix = '', out = new Set()) {
+  if (!schema || typeof schema !== 'object') return out;
+  for (const branch of [...(schema.anyOf || []), ...(schema.oneOf || [])]) propertyPaths(branch, prefix, out);
+  if (schema.items) propertyPaths(schema.items, `${prefix}[]`, out);
+  for (const [key, property] of Object.entries(schema.properties || {})) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    out.add(path);
+    propertyPaths(property, path, out);
+  }
+  return out;
+}
+
+test('the zod mirror has every property path of the contract schema, nested ones included (drift)', async () => {
+  const { z } = await loadAgentSdk('claude');
+  const contract = propertyPaths(REMOTE_RELAY_TOOL_INPUT_SCHEMA);
+  const mirror = propertyPaths(z.toJSONSchema(REMOTE_RELAY_TOOL_ZOD_SCHEMA, { io: 'input', unrepresentable: 'any' }));
+  assert.ok(contract.has('slices.move[].version'), 'the walk reaches list items');
+  assert.deepEqual([...contract].filter((path) => !mirror.has(path)), [], 'contract paths the zod mirror lacks');
+  assert.deepEqual([...mirror].filter((path) => !contract.has(path)), [], 'zod mirror paths the contract lacks');
+});
+
+test('the zod mirror takes slices.move and update_slice milestone and after', () => {
+  const move = { action: 'update_project', project: 'garden', slices: { move: [{ slice: 's1', milestone: 'm2', after: 'p1', version: 3 }] } };
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse(move).success, true);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ ...move, slices: { move: { slice: 's1' } } }).success, false);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ ...move, slices: { move: [{ slice: 1 }] } }).success, false);
+  assert.equal(REMOTE_RELAY_TOOL_ZOD_SCHEMA.safeParse({ action: 'update_slice', project: 'garden', slice: 's1', milestone: 'm2', after: 'p1' }).success, true);
+  const moveItem = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.slices.properties.move;
+  const mirrored = REMOTE_RELAY_TOOL_ZOD_SHAPE.slices.unwrap().shape.move;
+  assert.equal(mirrored.description, moveItem.description);
+  assert.deepEqual(Object.keys(mirrored.unwrap().element.shape), Object.keys(moveItem.items.properties));
+  assert.match(REMOTE_RELAY_TOOL_ZOD_SHAPE.milestone.description, /update_slice: move the slice/);
+});
+
 test('the zod mirror takes the subscription options, and the handler hands them on checked', async () => {
   assert.equal(REMOTE_RELAY_TOOL_ZOD_SHAPE.quiet_hours.safeParse({ from: '23:00', to: '06:00', tz: 'Europe/Berlin' }).success, true);
   // A partial window reaches the contract, which says what is missing.

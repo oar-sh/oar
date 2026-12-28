@@ -262,6 +262,30 @@ test('sums per slice and milestone; a milestone is the sum of its slices; turns 
   assert.equal(out.noSlice, null);
 });
 
+test('release groups add up the slices in them now; a turn across two slices of one group counts once there; no list without groups', () => {
+  const s = setup();
+  s.session('conv-parser', ref());
+  s.session('conv-docs', ref({ sliceId: 'slc_docs' }));
+  s.session('conv-lexer', ref({ sliceId: 'slc_lexer' }));
+  s.turn('conv-parser', 'turn-1', composer(100));
+  s.move('conv-parser', ref({ sliceId: 'slc_docs' }));
+  s.turn('conv-parser', 'turn-1', composer(10), { runId: 'run-2' });
+  s.turn('conv-lexer', 'turn-2', composer(5));
+  const view = {
+    ...VIEW,
+    releaseGroups: [{ id: 'rel_one', key: '1.0' }, { id: 'rel_empty', key: '2.0' }],
+    milestones: [
+      { id: 'mil_roots', key: 'm1', slices: [{ id: 'slc_parser', key: 'parser', releaseGroupId: 'rel_one' }, { id: 'slc_lexer', key: 'lexer', releaseGroupId: null }] },
+      { id: 'mil_beds', key: 'm2', slices: [{ id: 'slc_docs', key: 'docs', releaseGroupId: 'rel_one' }] },
+    ],
+  };
+  const out = s.usage.summary(view, [s.local()]);
+  assert.deepEqual(out.releaseGroups.map((row) => [row.releaseGroupId, row.key, row.turns, row.inputTokens]), [['rel_one', '1.0', 1, 110]]);
+  assert.deepEqual([out.totals.turns, out.totals.inputTokens], [2, 115]);
+  assert.equal('releaseGroups' in s.summary(), false);
+  assert.equal('releaseGroups' in s.usage.summary(view, [s.local()], { milestone: 'mil_roots' }), false);
+});
+
 test('a turn split across two slices of one milestone counts once in each slice, once in the milestone, the week and the total; tokens split', () => {
   const s = setup();
   s.session('conv-parser', ref());

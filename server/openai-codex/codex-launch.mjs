@@ -14,6 +14,7 @@ import { resolveCodexBinary } from './codex-binary.mjs';
 import { CODEX_CONFIG_FILE, ensureCodexHome, findForeignCodexConfig } from './codex-paths.mjs';
 import { codexConfigToml } from './codex-config.mjs';
 import { buildCodexEnv } from './codex-env.mjs';
+import { writeCodexRules } from './codex-rules.mjs';
 
 // stdio JSON-RPC; an unknown config key stops Codex instead of being ignored.
 export const CODEX_APP_SERVER_ARGS = Object.freeze(['app-server', '--strict-config', '--listen', 'stdio://']);
@@ -85,6 +86,7 @@ export function resolveCodexLaunch({
   fsImpl = fs,
   resolveBinary = resolveCodexBinary,
   ensureHome = ensureCodexHome,
+  writeRules = writeCodexRules,
   binaryOptions = {},
 } = {}) {
   const binary = resolveBinary({ storeDir, platform, arch, fsImpl, ...binaryOptions });
@@ -98,6 +100,7 @@ export function resolveCodexLaunch({
   // By default the tap token travels in thread/start's config (codexThreadConfig)
   // and Codex's env holds none; `tapToken` here is the env fallback.
   const configPath = writeCodexConfig(codexHome, codexConfigToml({ ...config, tapPort, tokenVia: tapToken ? 'env' : 'config' }), { fsImpl });
+  const rulesPath = writeRules(codexHome, { fsImpl });
   return {
     ok: true,
     command: binary.command,
@@ -105,6 +108,7 @@ export function resolveCodexLaunch({
     env: buildCodexEnv(env, { codexHome, tapToken, platform }),
     codexHome,
     configPath,
+    rulesPath,
     entry: binary.entry,
     platformKey: binary.platformKey,
     binary,
@@ -135,10 +139,10 @@ export function codexLaunchSpawn(launch, spawnImpl) {
  *   would prove nothing.
  * - `sh -c 'touch <probe>'` must fail, and the probe file must not exist.
  *
- * What it guards: only the commands Codex runs WITHOUT asking OAR. A command
- * OAR accepts under `untrusted` runs outside the sandbox anyway. For plan
- * mode it is the fail-closed switch: no sandbox (this test failed, or win32),
- * no command at all (codex-approvals.mjs).
+ * What it guards: in plan mode (`on-request`, read-only) every command runs
+ * in the sandbox, the ones OAR accepts and the ones no rule names, which run
+ * without asking OAR. It is the fail-closed switch: no sandbox (this test
+ * failed, or win32), no command at all (codex-approvals.mjs).
  */
 
 export const CODEX_SANDBOX_CHECK_TIMEOUT_MS = 15_000;

@@ -75,10 +75,16 @@ export const MOVE_NOTE_CHARS = 500;
 const MOVE_FIELD_CHARS = 120;
 // Projects with the same key or name on paired relays (server/services/project-same-name-scan.mjs).
 export const INBOX_SAME_NAME_KIND = 'project_same_name';
+// An agent's change to an MCP server, its tools or a secret (server/services/mcp-agent-change-card.mjs).
+export const INBOX_MCP_CHANGE_KIND = 'mcp_agent_change';
+const MCP_DIFF_SHOWN = 20;
+const MCP_DIFF_VALUE_CHARS = 200;
 // The pairs the card lists, at most (the server sends no more).
 export const SAME_NAME_PAIRS_SHOWN = 20;
 // A standing rule an agent proposed (server/services/project-rule-card.mjs).
 export const INBOX_RULE_KIND = 'rule_proposal';
+// Agents' tags and groups of pipelines (server/services/pipeline-org-agents.mjs).
+export const INBOX_PIPELINE_ORG_KIND = 'pipeline_org';
 // A repository line an agent proposed (server/services/project-repo-card.mjs).
 export const INBOX_REPO_KIND = 'repo_proposal';
 // The longest repository URL (the server's PROJECT_LIMITS.url) and branch the card shows or takes.
@@ -354,7 +360,7 @@ export function canAnswerThere(item, relay) {
   if (toText(item?.status) !== 'pending') return false;
   if (!ANSWER_THERE_QID_PATTERN.test(toText(item?.id))) return false;
   const kind = toText(item?.kind);
-  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || kind === INBOX_COMMIT_PENDING_KIND || kind === INBOX_IMPORT_KIND || kind === INBOX_MOVE_KIND || kind === INBOX_RULE_KIND || kind === INBOX_REPO_KIND || kind === INBOX_SAME_NAME_KIND || item?.structured || item?.multiSelect) return false;
+  if (kind === 'plan' || kind === 'relay_notice' || kind === INBOX_VERIFY_KIND || kind === INBOX_COMMIT_PENDING_KIND || kind === INBOX_IMPORT_KIND || kind === INBOX_MOVE_KIND || kind === INBOX_RULE_KIND || kind === INBOX_REPO_KIND || kind === INBOX_SAME_NAME_KIND || kind === INBOX_MCP_CHANGE_KIND || item?.structured || item?.multiSelect) return false;
   // A paired relay's approval comes without its choices: one button, the
   // choice is made there.
   if (kind === 'approval') return true;
@@ -418,6 +424,23 @@ function pairedActions(doc, actions, item, relay) {
  * answer it (this relay's ask, or a paired relay's while the pairing carries
  * answers); a paired relay's ask that is not shows "Open there" instead.
  */
+// The relay's switch-off card (system pipeline_access, pipeline-service.mjs):
+// its Show diff button opens the change instead of answering.
+const ACCESS_CARD_DIFF_OPTION = 'Show diff';
+
+/** A switch-off card of this relay: the pipeline and revision its Show diff opens (data-*), else null. */
+function accessCardDiff(item, relay) {
+  if (item?.system !== 'pipeline_access' || (relay && !relay.self)) return null;
+  const pipeline = item.pipeline;
+  if (!toText(pipeline?.id)) return null;
+  return {
+    pipelineId: toText(pipeline.id),
+    ...(Number(pipeline.rev) > 0 ? { pipelineRev: String(pipeline.rev) } : {}),
+    ...(toText(pipeline.scriptId) ? { scriptId: toText(pipeline.scriptId) } : {}),
+    ...(Number(pipeline.scriptRev) > 0 ? { scriptRev: String(pipeline.scriptRev) } : {}),
+  };
+}
+
 export function buildAskCard(doc, item, { relay = null, mode = 'inbox', now = Date.now(), answerable = true } = {}) {
   const card = el(doc, 'article', `inbox-item inbox-ask${mode === 'session' ? ' relay-ask-card' : ''}`);
   card.dataset.itemId = toText(item.id);
@@ -459,7 +482,13 @@ export function buildAskCard(doc, item, { relay = null, mode = 'inbox', now = Da
     }
     if (options.length) {
       const row = el(doc, 'div', 'inbox-item-options');
+      // A switch-off card's Show diff opens the change on the pipeline's page; it answers nothing.
+      const diffAt = accessCardDiff(item, relay);
       for (const option of options) {
+        if (diffAt && option === ACCESS_CARD_DIFF_OPTION) {
+          row.append(button(doc, 'inbox-choice inbox-pipeline-diff', option, { ...data, ...diffAt, inboxAction: 'pipeline-diff' }));
+          continue;
+        }
         const choice = button(doc, `inbox-choice${option === recommendedOption ? ' recommended' : ''}`, option, { ...data, inboxAction: 'choice', choice: option });
         if (option === recommendedOption) {
           choice.append(el(doc, 'span', 'inbox-recommended-tag', 'recommended'));
@@ -1094,8 +1123,79 @@ export function buildSameNameItem(doc, item, { relay = null, now = Date.now() } 
   return card;
 }
 
+/** This relay's own notice of an agent's tags and groups of pipelines: what changed, one line each, Undo and OK. Text only. */
+export function buildPipelineOrgItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-pipeline-org');
+  card.dataset.itemId = toText(item.id);
+  card.dataset.kind = INBOX_PIPELINE_ORG_KIND;
+  card.append(headLine(doc, item, { relay, now, label: 'Pipelines' }));
+  card.append(el(doc, 'p', 'inbox-item-question', toText(item.question)));
+  const list = el(doc, 'ul', 'inbox-same-name-pairs');
+  for (const line of (Array.isArray(item.lines) ? item.lines : []).slice(0, 21)) list.append(el(doc, 'li', '', toText(line)));
+  card.append(list);
+  if (!relay?.self) return card;
+  const row = el(doc, 'div', 'inbox-item-actions');
+  row.append(button(doc, 'inbox-choice', 'Undo', { itemId: toText(item.id), inboxAction: 'pipeline-org-undo' }));
+  row.append(button(doc, 'inbox-dismiss', 'OK', { itemId: toText(item.id), inboxAction: 'pipeline-org-ok' }));
+  card.append(row);
+  return card;
+}
+
+/** A diff value as the notice shows it: text as is, the rest as JSON, clipped. */
+function mcpDiffValue(value) {
+  if (value === null || value === undefined) return '—';
+  const shown = typeof value === 'string' ? value : JSON.stringify(value);
+  return shown.length > MCP_DIFF_VALUE_CHARS ? `${shown.slice(0, MCP_DIFF_VALUE_CHARS)}…` : shown;
+}
+
+/** The lines of a notice's diff: `field: old → new`, or the tool names an accept added, changed and removed. */
+export function mcpChangeDiffLines(item) {
+  const diff = item?.diff && typeof item.diff === 'object' && !Array.isArray(item.diff) ? item.diff : {};
+  if (toText(item?.action) === 'accept') {
+    return ['added', 'changed', 'removed']
+      .filter((key) => Array.isArray(diff[key]) && diff[key].length)
+      .map((key) => `${key}: ${diff[key].map(toText).join(', ')}`);
+  }
+  return Object.entries(diff).slice(0, MCP_DIFF_SHOWN).map(([field, change]) => (
+    change && typeof change === 'object' && ('old' in change || 'new' in change)
+      ? `${field}: ${mcpDiffValue(change.old)} → ${mcpDiffValue(change.new)}`
+      : `${field}: ${mcpDiffValue(change)}`));
+}
+
+/**
+ * This relay's own notice of a change an agent made to its MCP servers: who
+ * did what to which server, the diff folded, a way to Settings → MCP servers
+ * and Dismiss. All text is plain text.
+ */
+export function buildMcpChangeItem(doc, item, { relay = null, now = Date.now() } = {}) {
+  const card = el(doc, 'article', 'inbox-item inbox-card inbox-mcp-change');
+  card.dataset.itemId = toText(item.id);
+  card.dataset.kind = INBOX_MCP_CHANGE_KIND;
+  if (relay?.id) card.dataset.relayId = relay.id;
+  card.dataset.status = toText(item.status) || 'pending';
+  card.append(headLine(doc, item, { relay, now, label: 'MCP change' }));
+  card.append(el(doc, 'p', 'inbox-item-question', toText(item.question)));
+  const lines = mcpChangeDiffLines(item);
+  if (lines.length) {
+    const fold = el(doc, 'details', 'inbox-mcp-change-diff');
+    fold.append(el(doc, 'summary', '', 'What changed'));
+    const list = el(doc, 'ul', 'inbox-mcp-change-lines');
+    for (const line of lines) list.append(el(doc, 'li', 'inbox-mcp-change-line', line));
+    fold.append(list);
+    card.append(fold);
+  }
+  if (!relay?.self) return card;
+  const row = el(doc, 'div', 'inbox-item-actions');
+  row.append(button(doc, 'inbox-mcp-change-settings', 'Open MCP servers', { relayId: 'self', itemId: toText(item.id), inboxAction: 'mcp-change-settings' }));
+  row.append(button(doc, 'inbox-dismiss inbox-mcp-change-dismiss', 'Dismiss', { relayId: 'self', itemId: toText(item.id), inboxAction: 'mcp-change-dismiss' }));
+  card.append(row);
+  return card;
+}
+
 function buildKind(doc, item, relay, now, paired) {
+  if (item.kind === INBOX_PIPELINE_ORG_KIND) return buildPipelineOrgItem(doc, item, { relay, now });
   if (item.kind === 'relay_notice') return buildRelayNoticeItem(doc, item, { relay, now });
+  if (item.kind === INBOX_MCP_CHANGE_KIND) return buildMcpChangeItem(doc, item, { relay, now });
   if (item.kind === INBOX_SAME_NAME_KIND) return buildSameNameItem(doc, item, { relay, now });
   if (item.kind === 'ask') return buildAskCard(doc, item, { relay, now, mode: 'inbox', answerable: relay?.self === true || paired });
   if (item.kind === 'plan') return buildPlanItem(doc, item, { relay, now, paired });
@@ -1158,6 +1258,8 @@ function foldedKindLabel(item) {
   if (kind === INBOX_RULE_KIND) return 'Rule';
   if (kind === INBOX_REPO_KIND) return 'Repository';
   if (kind === INBOX_SAME_NAME_KIND) return 'Same name';
+  if (kind === INBOX_PIPELINE_ORG_KIND) return 'Pipelines';
+  if (kind === INBOX_MCP_CHANGE_KIND) return 'MCP change';
   if (kind !== 'approval') return 'Question';
   const variant = toText(item.variant);
   return (toText(item.summary) && Object.hasOwn(INBOX_APPROVAL_VARIANT_LABELS, variant) && INBOX_APPROVAL_VARIANT_LABELS[variant]) || 'Approval';

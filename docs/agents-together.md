@@ -266,6 +266,17 @@ provider cannot switch (Cursor's `builtin.skills`, Grok's built-in kinds) are st
 nothing; the answer names them in `toolsIgnored`. `list_sessions` and
 `read_session` show `tools` when one is off, and `toolsSetBy`, the session of the agent that set it.
 
+**MCP servers in a session.** `tools` also takes `mcp.<name>` for an MCP server the owner registered
+in Settings → MCP servers on the target relay; `relay_info` lists them in `mcpServers`. A server is
+off unless the relay's Tools defaults give it on, so an agent can switch it on only where they do
+(`TOOL_ABOVE_DEFAULT`). A name the relay does not have is refused (400, `MCP_UNKNOWN`), and so is a
+provider that is not wired yet (409, `MCP_NOT_WIRED`; Claude, Claude API, DeepSeek, the OpenAI and
+Gemini API sessions, Gemini (Google AI plan) and Grok are), a server disabled there (403, `MCP_DISABLED`) and a relay of an older OAR
+(409, `MCP_NOT_SUPPORTED_THERE`). On applies from the next turn, off at once. `list_sessions` names
+the servers on in `mcp`; `read_session` lists each server the session could use, with `on`,
+`available` and a `reason` when it is not (`not_wired`, `disabled`, `secret_missing`,
+`tools_unaccepted`, `package_unchecked`, `down`).
+
 **A session's project.** An agent's `create_session` or `update_session` may name a project of the
 target relay (`project`, by key or id) and one of its slices (`slice`) for the session to work on.
 The target checks them before anything is created or changed: a project that is not there, a draft,
@@ -1031,13 +1042,13 @@ relay works them out when the project is read and stores nothing. The kinds:
   when it is in progress. Shown, not told: the sessions that worked on it had their own message
   (below), and a `project_changed` subscription the state change.
 - `verified_before_dependency`: verified while a slice it depends on, in any milestone, is not
-  verified; a dropped one counts, one that no longer exists does not. It goes once they are verified
-  or the dependency is removed, and comes back when one of them is reopened. The `update_slice` that
+  verified; a dropped one and one that no longer exists do not count. It goes once they are verified
+  or dropped or the dependency is removed, and comes back when one of them is reopened. The `update_slice` that
   verifies such a slice is taken, never refused, and its answer carries a `note` naming them.
 
 A paused project has only `working_while_paused`; a done project only the commit kinds and
 `reopened` (it refuses every agent write, so there the warning stays until you verify or drop the
-slice), and `verified_before_dependency` (it stays until the dependency is verified or the edge is
+slice), and `verified_before_dependency` (it stays until the dependency is verified or dropped or the edge is
 removed); a draft, archived or moving project none. A slice of a parked milestone (below) is never stale; its commit
 and dependency kinds stay. A `project_changed` subscription is told of a new warning once, by
 the relay (the actor `relay`), with its kind and slice (a verified slice's check pending for less
@@ -1072,6 +1083,38 @@ milestone by its new key. An open or parked milestone takes all three; a closed 
 does not know `update`: the call answers 409 "the home relay is older: milestones.update was not
 applied", with what it did make in `details.done`, and such a write never waits in the queue.
 
+**Release groups.** A release group collects what ships in one release: whole milestones (open,
+closed or parked; they keep their state, a closed one is not reopened) and single slices. A slice
+sits in one group at most: putting it, or its milestone, in another group moves it there, and a
+slice taken out of its milestone's group stays out of it. An agent keeps groups with
+`update_project` and `releases`: `add` (key, title, goal, after), `update`, `put` and `remove`
+(milestones and slices of a group), `delete`, `close` and `notes`. It needs the right to plan a
+project; a session of a paired relay with that right may do the same. The owner does all of it on
+the project's page, under **Releases**.
+
+Closing a group is the release step. It records the version (the group's key unless another is
+given), the release commit as given (not checked, with who gave it), an optional tag, the slices
+that shipped and the ones dropped, and release notes drafted from the slice titles per milestone,
+which can be edited after. It is refused (409 `PROJECT_RELEASE_NOT_DONE`) while any slice of the
+group is neither merged nor dropped; the refusal lists them in `details.open`. A slice is merged
+when its merged mark has a commit check that answered ok against the target branch, or the owner
+marked it without a check; a check still pending is not merged. The mark stays on a slice that
+moves on, so it counts only while the slice is implemented or verified with the implemented commit
+the mark was set for: a slice sent back to work, or implemented again with another commit, holds
+the close (`stale: true` in `details.open`) until it is marked merged again. Publishing (npm, GitHub) stays
+outside the project. A released group takes no new items (409 `PROJECT_RELEASE_CLOSED`) and is not
+deleted; its items may still move out, its record of what shipped stays.
+
+Two safe defaults beyond the plan right: only the owner reopens a released group, and only the
+owner closes a group with no slices. Several groups may be open at once. `next_slice` takes the
+ready slices of the open groups first, in the groups' order, then the rest as before, and names
+the group in `releaseGroup`. `read_project` lists the groups (`releaseGroups`: merged counts and the
+open slices) and each slice its `releaseGroupId`; usage adds up per group too. Closing a group
+tells a `project_changed` subscription (`release_closed`). On a paired relay's project page the
+release steps are not offered: they run on the home relay's page, or through `update_project`. A
+project that moves takes its groups with it; moved to a relay on an older OAR, it arrives without
+them.
+
 **Moving a slice to another milestone.** An agent moves slices with `update_project` and
 `"slices": {"move": [{"slice", "milestone", "after"}]}`, which needs the right to plan milestones
 and slices; from an open milestone into a parked one it also needs the right to close, park and
@@ -1083,6 +1126,18 @@ milestone does not. The history keeps one line per move, kept under the mileston
 milestone a move leaves empty stays open; only you close an empty milestone. A relay on an older OAR
 does not know the move: when it keeps the project, the call is refused with "the home relay is
 older: slices.move was not applied", and the other parts it made are listed in `details.done`.
+`update_slice` moves one slice the same way: `milestone` (by key or id) with an optional `after`
+(the slice of that milestone it goes after; default last) is the same step as `slices.move`, with
+the same rights and refusals, and the slice's `version` guards it like a state change.
+
+**A slice's dependencies.** `update_slice` with `depends_on` (a list of slices of the same project,
+by key or id) replaces the slice's dependencies; `[]` removes them all, and `null` is taken as not
+given and changes nothing. It needs the right to plan a project. The slice itself, an unknown slice
+or one of another project is refused (404 `PROJECT_SLICE_NOT_FOUND`), and so is a cycle
+(`PROJECT_DEPENDENCY`). A home relay on an older OAR answers 409 "the home relay is older:
+depends_on was not applied". A dependency that was dropped does not raise
+`verified_before_dependency`. On the project's page, a slice's **Edit…** has the same list as
+**Depends on**.
 
 On the project's page, **Move to milestone…** in a slice asks for the milestone (an open or a
 parked one of the same project; a parked one is marked as counting nowhere) and the place in it (at

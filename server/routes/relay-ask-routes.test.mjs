@@ -16,6 +16,7 @@ import { questionExpiresAt } from '../../shared/question-timeout.mjs';
 import { registerAskUserRoutes } from './ask-user-routes.mjs';
 import { pairedAnswerFailure, registerRelayAskRoutes } from './relay-ask-routes.mjs';
 import { createPushDispatchService } from '../services/push-dispatch-service.mjs';
+import { createMcpAgentChanges } from '../services/mcp-agent-changes.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
@@ -70,7 +71,7 @@ function formatQuestionRow(row) {
   };
 }
 
-function boot({ inboundEnabled = true, client = null, boards = false, questionNotice = null, pairedRelays = null, notifyAsk = undefined, projects = false, checkAnswer = null } = {}) {
+function boot({ inboundEnabled = true, client = null, boards = false, questionNotice = null, pairedRelays = null, notifyAsk = undefined, projects = false, checkAnswer = null, pipelines = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seed(db);
@@ -126,6 +127,7 @@ function boot({ inboundEnabled = true, client = null, boards = false, questionNo
     remoteRelayInbound,
     relayAskService: asks,
     ...(projectParts ? { projects: projectParts } : {}),
+    ...(pipelines ? { pipelines } : {}),
     remoteRelayRegistry: {
       selfName: () => 'bench-relay',
       list: () => pairedRelays || [PAIRED, { id: 'r-gone', name: 'gone-relay', url: 'https://relay-c.example.test', lastStatus: 'offline' }],
@@ -1428,4 +1430,62 @@ test('a Dismiss the scan could not save is a 500 with the internal code', async 
   const out = await fx.call('POST', SAME_NAME_DISMISS_ROUTE);
   assert.equal(out.status, 500);
   assert.equal(out.body.code, CODES.internal);
+});
+
+test('this relay\'s Inbox lists agents\' tags and groups of pipelines as one card per notice', async () => {
+  const db = new Database(':memory:');
+  applySchema(db);
+  seed(db);
+  const routes = new Map();
+  const app = { get: (path, ...handlers) => routes.set(path, handlers.at(-1)), post() {}, delete() {} };
+  const notice = { id: 'pc_1', conversationId: SESSION, at: NOW, changes: [{ id: 'pc_1', kind: 'move', pipelineId: 'ppl_1', key: 'demo-sync', groupId: 'pg_1' }] };
+  const pipelines = { service: () => ({ organizer: { agentNotices: () => [notice], overview: () => ({ groups: [{ id: 'pg_1', name: 'Reports' }] }) } }) };
+  registerRelayAskRoutes(app, { auth: (_req, _res, next) => next(), db, stmts: createQuestionRepository(db), formatQuestionRow, pipelines, remoteRelayInbound: { listRelays: () => [], selfNames: () => [], inboundEnabled: () => true } });
+  const captured = {};
+  await routes.get('/api/inbox')(asOwner({ headers: {}, query: {}, params: {}, body: {} }), { status() { return this; }, json(payload) { captured.body = payload; return this; } });
+  const card = captured.body.relays[0].items.find((item) => item.kind === 'pipeline_org');
+  assert.deepEqual([card.id, card.session.id, card.question, card.lines], ['pc_1', SESSION, 'Moved 1 into "Reports"', ['demo-sync → "Reports"']]);
+});
+
+test('a paired relay\'s view of this Inbox has no card of agents\' tags and groups of pipelines', async () => {
+  const notice = { id: 'pc_1', conversationId: SESSION, at: NOW, changes: [{ id: 'pc_1', kind: 'tags', pipelineId: 'ppl_1', key: 'demo-sync', added: ['nightly'], removed: [] }] };
+  const fx = boot({ pipelines: { service: () => ({ organizer: { agentNotices: () => [notice], overview: () => ({ groups: [] }) } }) } });
+  const local = await fx.call('GET', '/api/inbox');
+  assert.deepEqual(local.body.relays[0].items.filter((item) => item.kind === 'pipeline_org').map((item) => item.id), ['pc_1']);
+  for (const query of [{}, { kinds: 'pipeline_org' }, { answer: '1' }]) {
+    const paired = await fx.call('GET', '/api/relay-asks/remote/inbox', { headers: FROM_PAIRED, query });
+    assert.equal(paired.status, 200, JSON.stringify(query));
+    assert.deepEqual((paired.body.items || []).filter((item) => item.kind === 'pipeline_org'), [], JSON.stringify(query));
+  }
+});
+
+const MCP_CHANGE_DISMISS_ROUTE = '/api/inbox/mcp-agent-changes/dismiss';
+
+test('an agent\'s MCP change is a notice in this relay\'s Inbox only; Dismiss is the person\'s', async () => {
+  const fx = boot();
+  const changes = createMcpAgentChanges({ db: fx.db });
+  const id = changes.record({ kind: 'server', subject: 'docs', action: 'create', actor: { conversationId: SESSION, title: 'Cache layer', relay: 'this' }, diff: { url: { old: null, new: 'https://mcp.example.com/mcp' } } });
+  const mine = (body) => (body.relays?.[0]?.items || body.items || []).filter((entry) => entry.kind === 'mcp_agent_change');
+  const before = mine((await fx.call('GET', '/api/inbox')).body);
+  assert.deepEqual(before.map((entry) => [entry.id, entry.question, entry.session?.id]), [[id, 'Cache layer added the MCP server docs.', SESSION]]);
+  const paired = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { kinds: 'owner_verify,mcp_agent_change' } });
+  assert.deepEqual(mine(paired.body || {}), []);
+  for (const principal of [agentPrincipal(SESSION), CLI_AGENT_PRINCIPAL, peerPrincipal(PAIRED), null]) {
+    assert.equal((await fx.call('POST', MCP_CHANGE_DISMISS_ROUTE, { principal, body: { all: true } })).status, 403);
+  }
+  assert.equal(changes.open().length, 1);
+  const bad = await fx.call('POST', MCP_CHANGE_DISMISS_ROUTE, { body: { ids: [] } });
+  assert.deepEqual([bad.status, bad.body.code], [400, CODES.invalidInput]);
+  const out = await fx.call('POST', MCP_CHANGE_DISMISS_ROUTE, { body: { ids: [id] } });
+  assert.deepEqual([out.status, out.body], [200, { ok: true, dismissed: 1 }]);
+  assert.deepEqual(mine((await fx.call('GET', '/api/inbox')).body), []);
+  const policy = routePolicyFor('POST', MCP_CHANGE_DISMISS_ROUTE);
+  assert.deepEqual([policy.agent, policy.peer, policy.listed], [ROUTE_ACCESS.deny, ROUTE_ACCESS.deny, true]);
+});
+
+test('without the notices table the Dismiss route says so', async () => {
+  const fx = boot();
+  fx.db.exec('DROP TABLE mcp_agent_changes');
+  assert.equal((await fx.call('POST', MCP_CHANGE_DISMISS_ROUTE, { body: { all: true } })).status, 503);
+  assert.equal((await fx.call('GET', '/api/inbox')).status, 200);
 });

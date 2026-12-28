@@ -166,7 +166,7 @@ function relay({ name = 'home', texts = [], registry = null, client = () => null
       },
     });
     scripts = createPipelineScripts({
-      db, engine, resources, dataDir, workspaceRoot: () => workspaceRoot, registry, client, selfName: () => name,
+      db, engine, resources, dataDir, workspaceRoot: () => workspaceRoot, registry, client, selfName: () => r.name,
       timers: clock.timers, now: clock.now, logger: QUIET, runScript: runner.runScript, processProbe: runner.probe, holdoverFs: disk, logSecrets, readLogTail, checkInputs, placeInputs,
     });
     engine.registerHandler('script', scripts.handler);
@@ -262,6 +262,24 @@ test('placeholders: inputs, upstream ports, run fields and refs fill; unknown na
   // Filled text is not read again.
   assert.deepEqual(fillPlaceholders(['{{inputs.id}}'], { inputs: { id: '{{inputs.id}}' } }).value, ['{{inputs.id}}']);
   assert.equal(runMarker({ pipelineKey: 'gpu', seq: 4 }), 'gpu#4');
+});
+
+test('placeholders: a default fills a missing or empty value in a command, an arg and a cwd; never a wrong name or a secret', () => {
+  const scope = { inputs: { blank: '', zero: 0, no: false, list: [] }, upstream: { a: {} }, run: { id: 'run_1', marker: 'gpu#4' } };
+  const filled = fillPlaceholders(
+    ['tool {{ inputs.absent | default: "all" }}', '--out={{a.mesh|default:"none"}}', '{{ inputs.blank | default: "x y" }}', '{{ inputs.list | default: "[]" }}', '{{ inputs.zero | default: "x" }}', '{{ inputs.no | default: "x" }}'],
+    scope,
+  );
+  assert.deepEqual(filled, { value: ['tool all', '--out=none', 'x y', '[]', '0', 'false'], problems: [], used: ['inputs.absent', 'a.mesh', 'inputs.blank', 'inputs.list', 'inputs.zero', 'inputs.no'] });
+  assert.equal(fillPlaceholders('/work/{{ inputs.slug | default: "shared" }}', scope).value, '/work/shared');
+  const bad = fillPlaceholders(['{{ nope.x | default: "x" }}', '{{ run.seq | default: "x" }}', '{{ secret.KEY | default: "x" }}', `{{ inputs.blank | default: "${'y'.repeat(201)}" }}`], scope, { secret: () => 'v' });
+  assert.deepEqual(bad.value, ['{{ nope.x | default: "x" }}', '{{ run.seq | default: "x" }}', '{{ secret.KEY | default: "x" }}', `{{ inputs.blank | default: "${'y'.repeat(201)}" }}`]);
+  assert.deepEqual(bad.problems.map((problem) => [problem.code, problem.name, problem.message]), [
+    ['placeholder', 'nope.x', '{{nope.x}} names no input, upstream port or run field'],
+    ['placeholder', 'run.seq', '{{run.seq}} names no input, upstream port or run field'],
+    ['placeholder', 'secret.KEY', '{{ secret.KEY }}: a secret takes no default'],
+    ['placeholder', 'inputs.blank', '{{ inputs.blank }}: the default is longer than 200 characters'],
+  ]);
 });
 
 test('upstream outputs: the current succeeded step in the item scope or an enclosing one', () => {
@@ -1319,4 +1337,37 @@ test('a ticket stopped at a shutdown leaves no record; a record whose pid is gon
   assert.deepEqual(recordsOf(box), []);
   assert.deepEqual(lineOf(box), []);
   assert.deepEqual(box.runner.probe.killed, []);
+});
+
+const relayText = (key, options) => gpuText(key, options).replace('"{{run.id}}"', '"{{run.relay}}"').replace('"{{a.n}}"', '"{{ run.relay }}"');
+
+test('{{ run.relay }} and OAR_RELAY: this relay\'s name as it is, read as each step starts (a rename shows in the next step)', async () => {
+  const clock = fakeClock();
+  const home = relay({ name: 'relay A', texts: [relayText('gpu')], clock });
+  const runId = await home.start('gpu');
+  const first = home.runner.last();
+  assert.deepEqual([first.options.command[4], first.options.runRelay], ['relay A', 'relay A']);
+  home.name = 'relay Ä';
+  first.end({ ok: true, outputs: { n: 7 } });
+  await flush(home.engine);
+  const second = home.runner.last();
+  assert.deepEqual([second.options.command, second.options.runRelay], [['python', 'b.py', '7', 'relay Ä'], 'relay Ä']);
+  assert.equal(home.step(runId, 'b').state, 'running');
+});
+
+test('a script on a paired relay: {{ run.relay }} and OAR_RELAY there name the run\'s relay, not the one that runs it; an older home\'s start gets the name its pairing has', async () => {
+  const { home, box, calls, entry } = pair({ home: { name: 'relay A', texts: [relayText('far', { relay: 'gpu-box' })] } });
+  await home.start('far');
+  const start = calls.find((call) => call.body.op === 'start');
+  assert.deepEqual([start.body.command[4], start.body.runRelay], ['relay A', 'relay A']);
+  await flush(box.engine);
+  assert.equal(box.runner.calls.length, 1);
+  assert.equal(box.runner.last().options.runRelay, 'relay A', 'not gpu-box, and not the pairing\'s name');
+
+  const older = pair();
+  const answer = await peerCalls(older.box, older.entry)(startBody());
+  assert.equal(answer.status, 200, JSON.stringify(answer));
+  await flush(older.box.engine);
+  assert.equal(older.box.runner.last().options.runRelay, 'home');
+  assert.equal(entry.name, 'home');
 });

@@ -539,6 +539,46 @@ export function registerProjectRoutes(app, {
     return ownerOp(res, 'milestone.add', req.params.projectId, {}, req.body, 'add milestone');
   });
 
+  // ─── Release groups and the release step ───────────────────────────────────
+  // POST /api/projects/:projectId/releases — add one ({ key, title?, goal?,
+  // after?, version: the project's }). The others pin the group's version.
+  app.post('/api/projects/:projectId/releases', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return ownerOp(res, 'release.add', req.params.projectId, {}, req.body, 'add release group');
+  });
+  // PATCH .../releases/:releaseId — { version, key?, title?, goal?, after? }.
+  app.patch('/api/projects/:projectId/releases/:releaseId', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return ownerOp(res, 'release.change', req.params.projectId, { releaseId: req.params.releaseId }, req.body, 'change release group');
+  });
+  // POST .../releases/:releaseId/members — { version, add?, remove? }, each
+  // { milestones?, slices? }: an item in another group moves here.
+  app.post('/api/projects/:projectId/releases/:releaseId/members', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return ownerOp(res, 'release.members', req.params.projectId, { releaseId: req.params.releaseId }, req.body, 'fill release group');
+  });
+  // POST .../releases/:releaseId/close — the release step ({ version,
+  // releaseVersion?, commit, tag?, notes? }); refused while a slice is open.
+  app.post('/api/projects/:projectId/releases/:releaseId/close', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return ownerOp(res, 'release.close', req.params.projectId, { releaseId: req.params.releaseId }, req.body, 'close release');
+  });
+  // POST .../releases/:releaseId/reopen — the owner takes a release back ({ version }).
+  app.post('/api/projects/:projectId/releases/:releaseId/reopen', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return ownerOp(res, 'release.reopen', req.params.projectId, { releaseId: req.params.releaseId }, req.body, 'reopen release');
+  });
+  // PATCH .../releases/:releaseId/notes — a released group's notes ({ version, notes }).
+  app.patch('/api/projects/:projectId/releases/:releaseId/notes', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return ownerOp(res, 'release.notes', req.params.projectId, { releaseId: req.params.releaseId }, req.body, 'edit release notes');
+  });
+  // DELETE .../releases/:releaseId — an open group ({ version? }); its items stay.
+  app.delete('/api/projects/:projectId/releases/:releaseId', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return ownerOp(res, 'release.delete', req.params.projectId, { releaseId: req.params.releaseId }, req.body, 'delete release group');
+  });
+
   // PATCH /api/projects/:projectId/milestones/:milestoneId — its key, title or
   // goal ({ version, key?, title?, goal? }; a closed one keeps its key).
   app.patch('/api/projects/:projectId/milestones/:milestoneId', auth, (req, res) => {

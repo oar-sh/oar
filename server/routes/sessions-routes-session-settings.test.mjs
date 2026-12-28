@@ -7,6 +7,7 @@ import path from 'node:path';
 import { CLI_AGENT_PRINCIPAL, agentPrincipal, peerPrincipal } from '../services/relay-principal-test-harness.mjs';
 import { SESSION_TOOL_KEYS } from '../../shared/session-tools.mjs';
 import { ROUTE, PREFERENCES, LOCAL_ORIGIN, PAIRED_ORIGIN, agentHeaders, WIN, loopbackHeaders, setup } from './sessions-routes-session-settings-test-harness.mjs';
+import { createMcpServerRegistry } from '../services/mcp-server-registry.mjs';
 
 // PATCH /api/conversation/:id/settings (the relay_tool tool's
 // update_session) and the owner's "agents in this conversation may start
@@ -1183,6 +1184,29 @@ test('the owner changes a session\'s tools on /preferences: a map merges, "defau
     assert.equal(refused.status, 400, JSON.stringify(tools));
   }
   assert.deepEqual(JSON.parse(storedTools(fx, id)), reset.body.tools);
+});
+
+test('"default" on a session whose provider has no MCP wiring stores no MCP server, by the owner or an agent; a Claude session gets it', async () => {
+  const fx = setup();
+  createMcpServerRegistry({ db: fx.db }).create({ name: 'docs', transport: 'http', url: 'https://docs.example.com/mcp' });
+  // Switched on as a server whose tools are accepted is (create refuses enabled).
+  fx.db.prepare('UPDATE mcp_servers SET enabled = 1 WHERE name = ?').run('docs');
+  const set = await setDefaults(fx, { global: { 'mcp.docs': true } });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  // A Copilot session (the bootstrap's model): the owner's Reset.
+  const id = await fx.owned();
+  const reset = await fx.call(PREFERENCES, { params: { id }, body: { tools: 'default' } });
+  assert.equal(reset.status, 200, JSON.stringify(reset.body));
+  assert.equal(Object.hasOwn(JSON.parse(storedTools(fx, id)), 'mcp.docs'), false, 'owner reset');
+  // An agent's update_session tools:"default".
+  const { child } = await fx.agentMade();
+  const viaAgent = await fx.asLocalAgent(child, { settings: { tools: 'default' } });
+  assert.equal(viaAgent.status, 200, JSON.stringify(viaAgent.body));
+  assert.equal(Object.hasOwn(JSON.parse(storedTools(fx, child)), 'mcp.docs'), false, 'agent reset');
+  // A Claude session is wired: the reset turns the server on.
+  seedSession(fx, 'claude-1', 'claude');
+  await fx.call(PREFERENCES, { params: { id: 'claude-1' }, body: { tools: 'default' } });
+  assert.equal(JSON.parse(storedTools(fx, 'claude-1'))['mcp.docs'], true);
 });
 
 test('no agent changes tools on /preferences: this relay\'s and a paired relay\'s agents get 403; without the column 503', async () => {

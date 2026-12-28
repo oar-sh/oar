@@ -1219,12 +1219,15 @@ describe("packed npm updates (0.9.19, 0.9.23) -> this branch", () => {
     assert.deepEqual(oldAfter.deliveries.map((entry) => entry.id), [firstTurn], "the 0.9.23 worker got no message after the update");
     assert.ok(!isAlive(oldWorker.pid), "the 0.9.23 worker was stopped");
     const sid8 = fixture.sdkSessionId.slice(0, 8);
-    assert.ok(output.includes(`[worker-recycle] recycling ${sid8} kind=claude from=${oldPack23.buildId} to=${newPack.buildId}`), `the recycle replaced it\n${output.slice(-20_000)}`);
     for (const line of output.split(/\r?\n/).filter((entry) => entry.includes("[worker-recycle]") || entry.includes(`session=${sid8}`)).slice(0, 40)) {
       t.diagnostic(line.trim().slice(0, 300));
     }
     // No turn failed.
     const statuses = queueStatusesIn(dbFile, fixture.conversationId);
     assert.deepEqual(statuses, { [firstTurn]: "done", [nextTurn]: "done" }, JSON.stringify(statuses));
+    // The recycle's one line (logRecycled in worker-recycle-service.mjs): the
+    // session, the build it left and the one it went to.
+    const recycled = `[worker-recycle] recycled ${fixture.sdkSessionId} from=${oldPack23.buildId} to=${newPack.buildId} `;
+    assert.ok(output.includes(recycled), `the recycle replaced it (no "${recycled}")\n${output.slice(-20_000)}`);
   });
 });

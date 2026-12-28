@@ -15,7 +15,20 @@ import { createAgyQuotaCheck, parseAgyUsageJson, quotaResetOf, runAgyUsage } fro
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../tests/fixtures/fake-agy-usage.mjs');
 const tempDirs = [];
-after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
+const children = [];
+// The hang case's child is killed on timeout, but on Windows its exit (and the
+// release of its cwd inside the temp folder) lands later: wait for every child
+// to end before removing the folders, or rmSync fails with EPERM.
+const exited = (child) => (child.exitCode !== null || child.signalCode !== null
+  ? Promise.resolve()
+  : new Promise((resolve) => {
+    const timer = setTimeout(resolve, 5000);
+    child.once('exit', () => { clearTimeout(timer); resolve(); });
+  }));
+after(async () => {
+  await Promise.all(children.map(exited));
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 function setup(fakeEnv = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-agy-usage-'));
@@ -32,7 +45,9 @@ function setup(fakeEnv = {}) {
   const spawns = [];
   const spawnImpl = (command, args, options) => {
     spawns.push({ command, args, options });
-    return spawn(process.execPath, [FIXTURE, ...args], { ...options, env: { ...options.env, FAKE_AGY_LOG: logFile, ...fakeEnv } });
+    const child = spawn(process.execPath, [FIXTURE, ...args], { ...options, env: { ...options.env, FAKE_AGY_LOG: logFile, ...fakeEnv } });
+    children.push(child);
+    return child;
   };
   const runs = () => (fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
   return { dir, launch, spawnImpl, spawns, runs };
@@ -43,7 +58,7 @@ test('the answer is parsed into buckets: fraction, reset, name, and the group no
     { description: 'Plus has a weekly limit.', buckets: [{ id: 'gemini-weekly', name: 'Gemini weekly', window: 'weekly', remaining_fraction: 0.25, reset_time: '2031-01-08T00:00:00Z' }] },
   ] } } }));
   assert.deepEqual(parsed, {
-    buckets: [{ id: 'gemini-weekly', name: 'Gemini weekly', window: 'weekly', remainingFraction: 0.25, resetAt: '2031-01-08T00:00:00.000Z' }],
+    buckets: [{ id: 'gemini-weekly', name: 'Gemini weekly', window: 'weekly', remainingFraction: 0.25, remainingAmount: null, resetAt: '2031-01-08T00:00:00.000Z' }],
     note: 'Plus has a weekly limit.',
   });
   // Out of range and missing figures are clamped or left unknown.
@@ -51,6 +66,32 @@ test('the answer is parsed into buckets: fraction, reset, name, and the group no
   assert.deepEqual(odd.buckets.map((b) => [b.id, b.name, b.remainingFraction, b.resetAt]), [['b', 'b', 1, null], ['c', 'c', null, null]]);
   assert.equal(parseAgyUsageJson('not json'), null);
   assert.equal(parseAgyUsageJson(JSON.stringify({ command: {} })), null);
+});
+
+test('agy 1.5.28+: a count-based bucket carries remaining_amount without a fraction; both are read', async () => {
+  const s = setup({ FAKE_AGY_USAGE: 'count' });
+  const result = await runAgyUsage(s.launch, { cwd: s.dir, spawnImpl: s.spawnImpl });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.buckets.map((b) => [b.id, b.remainingFraction, b.remainingAmount, b.resetAt]), [
+    ['gemini-weekly', 0.42, null, '2031-01-08T00:00:00.000Z'],
+    ['sample-requests', null, 12, '2031-01-02T00:00:00.000Z'],
+  ]);
+  // Odd amounts: negative, not a number, a boolean or a blank string are unknown; a fraction of a count is cut.
+  const odd = parseAgyUsageJson(JSON.stringify({ command: { data: { groups: [{ buckets: [
+    { id: 'a', remaining_amount: -1 }, { id: 'b', remaining_amount: 'lots' }, { id: 'c', remaining_amount: true }, { id: 'd', remaining_amount: '7.9' }, { id: 'e', remaining_amount: 0 },
+    { id: 'f', remaining_amount: '   ' }, { id: 'g', remaining_amount: '' },
+  ] }] } } }));
+  assert.deepEqual(odd.buckets.map((b) => [b.id, b.remainingAmount]), [['a', null], ['b', null], ['c', null], ['d', 7], ['e', 0], ['f', null], ['g', null]]);
+});
+
+test('quotaResetOf: a count-based bucket at 0 counts as used up, one with a count left as not', () => {
+  const now = Date.parse('2031-01-01T00:00:00Z');
+  const quota = (amount) => ({ ok: true, checkedAt: '2031-01-01T00:00:00.000Z', buckets: [
+    { id: 'w', remainingFraction: 0.5, remainingAmount: null, resetAt: '2031-01-08T00:00:00.000Z' },
+    { id: 'r', remainingFraction: null, remainingAmount: amount, resetAt: '2031-01-02T00:00:00.000Z' },
+  ] });
+  assert.equal(quotaResetOf(quota(0), now).resetAt, '2031-01-02T00:00:00.000Z');
+  assert.equal(quotaResetOf(quota(12), now).resetAt, '2031-01-08T00:00:00.000Z');
 });
 
 test('one run spawns agy once with exactly usage --json, the private HOME and the update switch, no OAR or Google variables', async () => {

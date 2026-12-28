@@ -53,6 +53,32 @@ test('the matrix: a row per key, Global On/Off, each provider Global/On/Off, bui
   assert.deepEqual([...root.querySelectorAll('[data-tools-apply]')].map((button) => button.dataset.toolsApply), SESSION_TOOL_PROVIDERS);
 });
 
+test('Codex: the Tools page and the session\'s Tools tab switch web search; its reads stay greyed out', () => {
+  assert.equal(view.switchableToolKeys('openai-codex').includes('builtin.web'), true);
+  const root = fragment(renderToolsMatrixHtml(payloadOf({ providers: { 'openai-codex': { 'builtin.web': false } } })));
+  assert.equal(selectValue(root, 'openai-codex', 'builtin.web'), 'off');
+  assert.equal(selectValue(root, 'openai-codex', 'builtin.read'), undefined);
+  const tab = fragment(renderSessionToolsTabHtml({ conversationId: 'c', provider: 'openai-codex', tools: { ...ALL_ON, 'builtin.web': false } }));
+  assert.equal(tab.querySelector('input[data-session-tool="builtin.web"]').disabled, false);
+  assert.equal(tab.querySelector('input[data-session-tool="builtin.web"]').checked, false);
+  assert.equal(tab.querySelector('input[data-session-tool="builtin.read"]').disabled, true);
+});
+
+test('Codex: the Tools page and the session\'s Tools tab switch sub-agents, for codex-plan too; its skills stay greyed out', () => {
+  assert.deepEqual(view.switchableToolKeys('openai-codex'), ['relay_tool', 'preview', 'builtin.shell', 'builtin.edit', 'builtin.web', 'builtin.subagents']);
+  assert.deepEqual(view.switchableToolKeys('codex-plan'), view.switchableToolKeys('openai-codex'));
+  const root = fragment(renderToolsMatrixHtml(payloadOf({ providers: { 'openai-codex': { 'builtin.subagents': false } } })));
+  assert.equal(selectValue(root, 'openai-codex', 'builtin.subagents'), 'off');
+  assert.equal(selectValue(root, 'codex-plan', 'builtin.subagents'), 'global');
+  assert.equal(selectValue(root, 'openai-codex', 'builtin.skills'), undefined);
+  for (const provider of ['openai-codex', 'codex-plan']) {
+    const tab = fragment(renderSessionToolsTabHtml({ conversationId: 'c', provider, tools: { ...ALL_ON, 'builtin.subagents': false } }));
+    assert.equal(tab.querySelector('input[data-session-tool="builtin.subagents"]').disabled, false);
+    assert.equal(tab.querySelector('input[data-session-tool="builtin.subagents"]').checked, false);
+    assert.equal(tab.querySelector('input[data-session-tool="builtin.skills"]').disabled, true);
+  }
+});
+
 test('only the providers set up are columns; the phone cards hold the same controls, one card per column', () => {
   assert.deepEqual(toolsMatrixProviders(null), SESSION_TOOL_PROVIDERS, 'not known yet: all');
   assert.deepEqual(toolsMatrixProviders(['openai', 'claude', 'github', 'claude-cloud']), ['claude', 'github']);

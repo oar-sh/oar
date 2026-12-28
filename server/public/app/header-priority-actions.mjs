@@ -23,6 +23,7 @@ export const HEADER_PRIORITY_ACTIONS = Object.freeze([
   Object.freeze({ key: 'usage', inlineId: 'usage-btn', menuId: 'chat-menu-usage' }),
   Object.freeze({ key: 'projects', inlineId: 'projects-btn', menuId: 'chat-menu-projects' }),
   Object.freeze({ key: 'pipelines', inlineId: 'pipelines-btn', menuId: 'chat-menu-pipelines' }),
+  Object.freeze({ key: 'quick', inlineId: 'quick-switches-btn', menuId: 'chat-menu-quick-switches' }),
   Object.freeze({ key: 'theme', inlineId: 'theme-toggle-btn', menuId: 'chat-menu-theme-toggle' }),
   Object.freeze({ key: 'fullscreen', inlineId: 'fullscreen-btn', menuId: 'chat-menu-fullscreen' }),
 ]);
@@ -199,6 +200,7 @@ export function resolveHeaderMetaInline({
  * @param {number} [input.pinCount] pins of the open conversation
  * @param {number} [input.hiddenCount] messages hidden from shared viewers
  * @param {boolean} [input.fullscreenAvailable] pwa-install.js's verdict (a phone, not installed)
+ * @param {number} [input.quickCount] entries of the Quick switches bar (⚡, pipelines-ui.js)
  * @param {boolean} [input.projectsView] Projects fills the transcript's place:
  *   only 📁 shows there (with ✕ and ︙)
  * @returns {Record<string, boolean>}
@@ -209,15 +211,16 @@ export function resolveHeaderActionAvailability({
   pinCount = 0,
   hiddenCount = 0,
   fullscreenAvailable = false,
+  quickCount = 0,
   projectsView = false,
   pipelinesView = false,
 } = {}) {
   if (sharedMode) {
-    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: false, pipelines: false, theme: true, fullscreen: false };
+    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: false, pipelines: false, quick: false, theme: true, fullscreen: false };
   }
   // In Projects and in Pipelines only 📁 and 🔀 show (with the view's ✕ and ︙).
   if (projectsView || pipelinesView) {
-    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: true, pipelines: true, theme: false, fullscreen: false };
+    return { questions: false, pins: false, hidden: false, search: false, context: false, usage: false, projects: true, pipelines: true, quick: false, theme: false, fullscreen: false };
   }
   return {
     questions: Number(questionCount) > 0,
@@ -229,6 +232,8 @@ export function resolveHeaderActionAvailability({
     // Always, with a conversation open or none, and in every view.
     projects: true,
     pipelines: true,
+    // Only with entries; the pipelines view has the bar itself.
+    quick: Number(quickCount) > 0,
     theme: true,
     fullscreen: !!fullscreenAvailable,
   };

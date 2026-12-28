@@ -16,10 +16,10 @@ function fakeSpool() {
   };
 }
 
-function setup({ active = 'turn-1', compacting = false, steerOk = true, continued = true, terminate = async () => ({ terminated: true }) } = {}) {
+function setup({ active = 'turn-1', compacting = false, steerOk = true, continued = true, terminate = async () => ({ terminated: true }), publishAfterMs = 0 } = {}) {
   const api = recordingApi();
   const spool = fakeSpool();
-  const publisher = createGrokTaskPublisher({ api, sdkSessionId: 'conv-1', spool, publishAfterMs: 0, activeTurnId: () => 'm1' });
+  const publisher = createGrokTaskPublisher({ api, sdkSessionId: 'conv-1', spool, publishAfterMs, activeTurnId: () => 'm1' });
   const view = {
     active, compacting, steered: [], continued: [],
     mainThreadId: () => 'thr_main',
@@ -143,6 +143,111 @@ test('a command item without a process id gets no row (nothing Stop could addres
   run.lingering.observe('item/started', { threadId: 'thr_main', turnId: 'turn-1', item: command({ id: 'c2', processId: '  ' }) });
   await settle();
   assert.deepEqual(run.publisher.backgroundTaskIds(), []);
+});
+
+// A command Codex asked OAR about (OAR's prompt rule): the frames of a
+// fake-upstream run, the same on 0.174.0 and 0.180.0. item/started has
+// processId null, the turn ends, a late outputDelta (no processId), then
+// item/completed with the process id and the exit code.
+const askedCommand = (extra = {}) => ({
+  type: 'commandExecution', id: 'call_asked', pluginId: null, scriptPath: null,
+  command: "/bin/bash -lc 'echo early; sleep 3; echo late; exit 7'", cwd: '/home/dev/work', processId: null,
+  source: 'agent', status: 'inProgress', commandActions: [{ type: 'unknown', command: 'echo early; sleep 3; echo late; exit 7' }],
+  aggregatedOutput: null, exitCode: null, durationMs: null, startedAtMs: 1_000, completedAtMs: null, ...extra,
+});
+
+for (const [release, processId] of [['0.174.0', '90791'], ['0.180.0', '84836']]) {
+  test(`an asked command (no process id until its end, Codex ${release}) that outlives its turn: a row at its end, settled with the exit code, and the note wakes the idle chat`, async () => {
+    // The publisher's real delay: the row must not wait for it.
+    const run = setup({ publishAfterMs: 2_000 });
+    run.lingering.observe('item/started', { threadId: 'thr_main', turnId: 'turn-1', startedAtMs: 1_000, item: askedCommand() });
+    await settle();
+    assert.deepEqual(run.publisher.backgroundTaskIds(), [], 'no row while it runs: nothing a Stop could address');
+    run.view.active = '';
+    run.lingering.observe('turn/completed', { threadId: 'thr_main', turn: { id: 'turn-1', status: 'completed' } });
+    run.lingering.observe('item/commandExecution/outputDelta', { threadId: 'thr_main', turnId: 'turn-1', itemId: 'call_asked', delta: 'late\n' });
+    run.lingering.observe('item/completed', {
+      threadId: 'thr_main', turnId: 'turn-1', contentTokenCount: 4, completedAtMs: 4_100,
+      item: askedCommand({ processId, status: 'failed', exitCode: 7, aggregatedOutput: 'early\nlate\n', durationMs: 3_100, completedAtMs: 4_100 }),
+    });
+    await waitFor(() => run.view.continued.length === 1, { label: 'continuation' });
+    assert.ok(rows(run.api).some((post) => post.tasks.some((task) => task.taskId === 'call_asked')), 'a row was posted');
+    assert.equal(settles(run.api).length, 1);
+    assert.equal(settles(run.api)[0].taskId, 'call_asked');
+    assert.equal(settles(run.api)[0].status, 'failed');
+    assert.equal(settles(run.api)[0].exitCode, 7);
+    assert.equal(settles(run.api)[0].startedAt, 1_000);
+    assert.equal(run.spool.files.get('call_asked'), 'early\nlate\n');
+    assert.deepEqual(run.publisher.backgroundTaskIds(), []);
+    assert.match(run.view.continued[0], /<task-id>call_asked<\/task-id>\n<status>failed<\/status>/);
+    assert.match(run.view.continued[0], /failed with exit code 7/);
+    assert.match(run.view.continued[0], /Last lines of its output:\nearly\nlate$/);
+    assert.deepEqual(run.view.terminates, []);
+  });
+}
+
+test('an asked command that ends inside its own turn, or is declined, gets no row and no note; its row\'s Stop at the end does nothing', async () => {
+  const run = setup({ publishAfterMs: 2_000 });
+  run.lingering.observe('item/started', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand() });
+  run.lingering.observe('item/completed', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand({ processId: '501', status: 'completed', exitCode: 0, aggregatedOutput: 'ok\n' }) });
+  run.lingering.observe('item/started', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand({ id: 'call_no' }) });
+  run.view.active = '';
+  run.lingering.observe('item/completed', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand({ id: 'call_no', status: 'declined' }) });
+  await settle();
+  await settle();
+  assert.equal(rows(run.api).length, 0);
+  assert.equal(settles(run.api).length, 0);
+  assert.equal(run.view.continued.length + run.view.steered.length, 0);
+
+  const late = setup({ publishAfterMs: 2_000 });
+  late.lingering.observe('item/started', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand() });
+  late.view.active = '';
+  late.lingering.observe('item/completed', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand({ processId: '502', status: 'completed', exitCode: 0 }) });
+  await waitFor(() => settles(late.api).length === 1, { label: 'settled' });
+  assert.equal(settles(late.api)[0].status, 'completed');
+  assert.equal(await late.kills.get('call_asked')(), false);
+  await settle();
+  assert.deepEqual(late.view.terminates, []);
+});
+
+test('a sub-agent thread\'s command never wakes the idle main chat (no row, no settle, no turn); the main chat\'s command still continues it', async () => {
+  const child = setup({ publishAfterMs: 2_000 });
+  child.view.active = '';
+  // An asked command (no process id until its end) and one with a process id, both on the child thread.
+  child.lingering.observe('item/started', { threadId: 'thr_child', turnId: 'turn-child', item: askedCommand() });
+  child.lingering.observe('item/started', { threadId: 'thr_child', turnId: 'turn-child', item: command({ id: 'call_child_bg' }) });
+  child.lingering.observe('turn/completed', { threadId: 'thr_child', turn: { id: 'turn-child', status: 'completed' } });
+  child.lingering.observe('item/completed', { threadId: 'thr_child', turnId: 'turn-child', item: askedCommand({ processId: '601', status: 'completed', exitCode: 0, aggregatedOutput: 'child\n' }) });
+  child.lingering.observe('item/completed', { threadId: 'thr_child', turnId: 'turn-child', item: command({ id: 'call_child_bg', status: 'completed', exitCode: 0 }) });
+  await settle();
+  await settle();
+  assert.equal(rows(child.api).length, 0, 'no row');
+  assert.equal(settles(child.api).length, 0, 'no settle');
+  assert.deepEqual(child.publisher.backgroundTaskIds(), []);
+  assert.equal(child.lingering.openCount(), 0);
+  assert.deepEqual([child.view.continued, child.view.steered], [[], []], 'no turn, no steer');
+
+  // The same asked command on the main thread, main idle: a row and the continuation, as before.
+  const main = setup({ publishAfterMs: 2_000 });
+  main.view.active = '';
+  main.lingering.observe('item/started', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand() });
+  main.lingering.observe('turn/completed', { threadId: 'thr_main', turn: { id: 'turn-1', status: 'completed' } });
+  main.lingering.observe('item/completed', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand({ processId: '602', status: 'completed', exitCode: 0, aggregatedOutput: 'main\n' }) });
+  await waitFor(() => main.view.continued.length === 1, { label: 'continuation' });
+  assert.equal(settles(main.api).length, 1);
+  assert.equal(settles(main.api)[0].taskId, 'call_asked');
+});
+
+test('the asked-command map is capped: the oldest entry falls out first, the newest still gets its row', async () => {
+  const run = setup({ publishAfterMs: 2_000 });
+  for (let n = 0; n <= 200; n += 1) run.lingering.observe('item/started', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand({ id: `call_${n}` }) });
+  run.view.active = '';
+  run.lingering.observe('item/completed', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand({ id: 'call_0', processId: '700', status: 'completed', exitCode: 0 }) });
+  await settle();
+  assert.equal(settles(run.api).length, 0, 'the oldest was dropped');
+  run.lingering.observe('item/completed', { threadId: 'thr_main', turnId: 'turn-1', item: askedCommand({ id: 'call_200', processId: '701', status: 'completed', exitCode: 0 }) });
+  await waitFor(() => settles(run.api).length === 1, { label: 'settled' });
+  assert.equal(settles(run.api)[0].taskId, 'call_200');
 });
 
 test('a continuation the relay gives no row keeps its notes for the next turn\'s end (CHK-CODEX L1)', async () => {

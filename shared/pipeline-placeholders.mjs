@@ -6,9 +6,14 @@
 //   {{ inputs.<port>[.<path>] }}       a pipeline input
 //   {{ <segment>.<port>[.<path>] }}    an output of an upstream segment
 //   {{ run.id }}  {{ run.marker }}     the run
+//   {{ run.relay }}                    the name of the run's own relay, read
+//                                      when the step starts
 //   {{ secret.<NAME> }}                a value of the relay's secret store,
 //                                      only where the caller passes a resolver
 //                                      (an http segment's url, headers, body)
+//   {{ <name> | default: "<text>" }}   the text when the value is missing,
+//                                      null, empty text, an empty list or map
+//                                      (not for a secret: a missing one fails)
 //
 // A name is [A-Za-z0-9_.-]+, spaces inside the braces are allowed. Nothing
 // else is evaluated. The text is filled in one pass: a filled value is never
@@ -25,7 +30,12 @@
 //
 // No dependency and no Node API, so the browser can load this file too.
 
-const PLACEHOLDER_SOURCE = '\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*\\}\\}';
+// The default's text is double-quoted, `\\"` and `\\\\` are its only escapes,
+// and it holds no `{{` or `}}` (single braces are fine).
+const PLACEHOLDER_SOURCE = '\\{\\{\\s*([A-Za-z0-9_.-]+)\\s*(?:\\|\\s*default\\s*:\\s*"((?:[^"\\\\{}]|\\\\["\\\\]|\\{(?!\\{)|\\}(?!\\}))*)"\\s*)?\\}\\}';
+// What starts like a placeholder with a filter: the save check reads each one.
+const FILTERED_START = /\{\{\s*[A-Za-z0-9_.-]+\s*\|/g;
+export const PLACEHOLDER_DEFAULT_MAX = 200;
 // Same as server/services/relay-secret-service.mjs (its test keeps them equal).
 export const PLACEHOLDER_SECRET_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const PLACEHOLDER_PROBLEMS = Object.freeze({
@@ -33,14 +43,38 @@ export const PLACEHOLDER_PROBLEMS = Object.freeze({
   secretNotAllowed: 'secret_not_allowed',
   secretName: 'secret_name',
   secretMissing: 'secret_missing',
+  syntax: 'placeholder_syntax',
 });
 
-const RUN_FIELDS = new Set(['id', 'marker']);
+export const PLACEHOLDER_RUN_FIELDS = Object.freeze(['id', 'marker', 'relay']);
+const RUN_FIELDS = new Set(PLACEHOLDER_RUN_FIELDS);
 const MAX_DEPTH = 64;
 
 /** A fresh global pattern (a shared one would carry its lastIndex). */
 export function placeholderPattern() {
   return new RegExp(PLACEHOLDER_SOURCE, 'g');
+}
+
+/**
+ * The default of a matched placeholder (its name and the raw quoted text, the
+ * pattern's two groups): { fallback, error }. fallback is the text, or
+ * undefined without a default; error is why the default is refused ('' when
+ * it is fine).
+ */
+export function placeholderDefault(name, raw) {
+  if (raw === undefined) return { fallback: undefined, error: '' };
+  const fallback = raw.replace(/\\(["\\])/g, '$1');
+  if (String(name).startsWith('secret.')) return { fallback: undefined, error: `{{ ${name} }}: a secret takes no default` };
+  if (fallback.length > PLACEHOLDER_DEFAULT_MAX) return { fallback: undefined, error: `{{ ${name} }}: the default is longer than ${PLACEHOLDER_DEFAULT_MAX} characters` };
+  return { fallback, error: '' };
+}
+
+/** Whether a default fills in for this value: missing, null, empty text, an empty list or map. */
+export function isEmptyForDefault(value) {
+  if (value === undefined || value === null) return true;
+  if (typeof value === 'string') return value === '';
+  if (Array.isArray(value)) return value.length === 0;
+  return isPlainObject(value) && Object.keys(value).length === 0;
 }
 
 function isPlainObject(value) {
@@ -119,6 +153,33 @@ export function placeholderNames(value) {
   return names;
 }
 
+/**
+ * The malformed filters in a value's texts, for the save check: [{ text,
+ * message, blocking }]: a filter other than `default: "<text>"`, an unquoted or
+ * unclosed text, one over PLACEHOLDER_DEFAULT_MAX, a secret with a default.
+ * Only the last two are blocking: a run fails on them. The others stay
+ * literal text when a run fills the value, as before defaults existed.
+ */
+export function placeholderSyntaxProblems(value) {
+  const out = [];
+  eachString(value, (text) => {
+    for (const start of text.matchAll(FILTERED_START)) {
+      const pattern = new RegExp(PLACEHOLDER_SOURCE, 'y');
+      pattern.lastIndex = start.index;
+      const match = pattern.exec(text);
+      if (match) {
+        const { error } = placeholderDefault(match[1], match[2]);
+        if (error) out.push({ text: match[0], message: error, blocking: true });
+        continue;
+      }
+      const end = text.indexOf('}}', start.index);
+      const shown = end === -1 ? text.slice(start.index, start.index + 60) : text.slice(start.index, Math.min(end + 2, start.index + 60));
+      out.push({ text: shown, message: `${shown} is not a placeholder: the only filter is | default: "<text>" (double quotes, no {{ or }} inside)`, blocking: false });
+    }
+  });
+  return out;
+}
+
 /** The secret names a value refers to ({{ secret.NAME }}), each once, valid or not. */
 export function secretPlaceholderNames(value) {
   return placeholderNames(value)
@@ -135,9 +196,11 @@ export function secretPlaceholderNames(value) {
  * @param {object} [options]
  * @param {Function|null} [options.secret]  (NAME) => the value, or undefined
  *   when not set; without it `{{ secret.NAME }}` is a problem.
+ * @param {Function|null} [options.wrap]  (name, text) => the text that goes
+ *   in instead (a step prompt fences an untrusted value); not for secrets.
  * @returns {{ value: *, problems: Array<{code, name, message}>, used: string[] }}
  */
-export function fillPlaceholders(value, scope = {}, { secret = null } = {}) {
+export function fillPlaceholders(value, scope = {}, { secret = null, wrap = null } = {}) {
   const problems = [];
   const reported = new Set();
   const used = [];
@@ -148,7 +211,12 @@ export function fillPlaceholders(value, scope = {}, { secret = null } = {}) {
     reported.add(key);
     problems.push({ code, name, message });
   };
-  const resolve = (name) => {
+  const resolve = (name, raw) => {
+    const { fallback, error } = placeholderDefault(name, raw);
+    if (error) {
+      problem(PLACEHOLDER_PROBLEMS.syntax, name, error);
+      return undefined;
+    }
     if (name.startsWith('secret.')) {
       const secretName = name.slice('secret.'.length);
       if (typeof secret !== 'function') {
@@ -166,12 +234,17 @@ export function fillPlaceholders(value, scope = {}, { secret = null } = {}) {
       }
       return text;
     }
-    const text = renderPlaceholderValue(lookupPlaceholder(name, scope));
+    const found = lookupPlaceholder(name, scope);
+    const text = renderPlaceholderValue(found);
+    // The default is the author's own text: it goes in as written, never fenced.
+    // An unknown run field takes none (a wrong name, not a missing value).
+    const known = !name.startsWith('run.') || RUN_FIELDS.has(name.slice('run.'.length));
+    if (fallback !== undefined && known && (isEmptyForDefault(found) || text === undefined)) return fallback;
     if (text === undefined) problem(PLACEHOLDER_PROBLEMS.unknown, name, `{{ ${name} }} has no value in this run`);
-    return text;
+    return text !== undefined && typeof wrap === 'function' ? String(wrap(name, text)) : text;
   };
-  const fillText = (text) => text.replace(placeholderPattern(), (whole, name) => {
-    const filled = resolve(name);
+  const fillText = (text) => text.replace(placeholderPattern(), (whole, name, raw) => {
+    const filled = resolve(name, raw);
     if (filled === undefined) return whole;
     if (!usedSeen.has(name)) { usedSeen.add(name); used.push(name); }
     return filled;

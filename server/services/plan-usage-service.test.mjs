@@ -593,6 +593,17 @@ test('web searches and fetches are counted per turn, priced from 2026-10-31 16:0
   assert.deepEqual(service.readDeepSeekUsageDays({ since: 'nonsense' }).days.length, 3);
 });
 
+test('web searches from 2026-11-18 04:00 UTC are counted and cost nothing', () => {
+  const { service } = makeService();
+  const requests = [{ model: 'deepseek-v4-pro', searchRequests: 1000, fetchRequests: 0 }];
+  service.recordDeepSeekUsageReport({ ...dsReport('native-1', [], { at: '2026-11-18T03:59:00.000Z' }), requests });
+  service.recordDeepSeekUsageReport({ ...dsReport('native-1', [], { at: '2026-11-19T02:00:00.000Z' }), requests });
+  const days = service.readDeepSeekUsageDays().days.map((entry) => [entry.day, entry.searchRequests, entry.toolsCostUsd, entry.toolsCostCny]);
+  assert.deepEqual(days, [['2026-11-18', 1000, 0.75, 5], ['2026-11-19', 1000, 0, 0]]);
+  const [total] = service.readDeepSeekUsageTotals().models;
+  assert.deepEqual([total.searchRequests, total.toolsCostUsd, total.toolsCostCny], [2000, 0.75, 5]);
+});
+
 test('the daily rows follow the checkpoint: a resumed CLI books only the increase, a restarted one in full', () => {
   const { service } = makeService();
   service.recordDeepSeekUsageReport(dsReport('native-1', [flash(5000, 1000, 500)]));

@@ -467,3 +467,25 @@ test('a permission request that arrives after the cancel is answered cancelled, 
   assert.ok(frames.indexOf(answers[0]) > cancelIndex, 'the request came after session/cancel');
   assert.deepEqual(asked, [], 'the policy was never asked after the cancel');
 });
+
+test('agy\'s gateway shims find their one-time codes when it starts: prepare runs before the CLI', async (t) => {
+  const order = [];
+  const fake = inProcessAgent();
+  const mcpServersFor = () => [];
+  mcpServersFor.prepare = (tools) => { order.push(['prepare', tools]); };
+  const runner = createGeminiPlanTurnRunner({
+    api: recordingApi(),
+    sdkSessionId: CONVERSATION,
+    cwd: process.cwd(),
+    launchOptions: fakeLaunchOptions(),
+    createAgentImpl: async () => { order.push(['start']); return fake.agent; },
+    getSessionTools: () => ({ 'mcp.docs': true }),
+    mcpServersFor,
+    controlPoller: { start: () => ({}), stop: () => {} },
+    cancelKillMs: 60_000,
+  });
+  t.after(() => runner.dispose());
+  runner.handlePendingPayload({ message: message('hi') });
+  await waitFor(() => fake.prompts.length === 1, { label: 'prompt' });
+  assert.deepEqual(order, [['prepare', { 'mcp.docs': true }], ['start']]);
+});

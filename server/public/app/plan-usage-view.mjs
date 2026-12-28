@@ -535,14 +535,19 @@ const IMAGE_SPEND_FACT_IDS = new Set(['openai-images-today', 'openai-images-mont
 
 export { runUsageCardAction } from './plan-usage-actions.mjs';
 
-// A card's buttons (`actions`: { id, label, title, busy, tone }), e.g.
+// A card's buttons (`actions`: { id, label, title, hint, busy, tone }), e.g.
 // Gemini's "Check quota now"; plan-usage-actions.mjs runs them on a click
 // only. Amber (the toast's warning look) only for tone 'warn'; any other tone
-// is the neutral look.
+// is the neutral look. `hint` is a visible line beside the button (a title
+// tooltip alone never shows on a phone).
 function renderCardActions(card) {
   const actions = (Array.isArray(card?.actions) ? card.actions : [])
     .filter((action) => /^[a-z0-9-]+$/.test(String(action?.id || '')) && String(action?.label || '').trim());
-  return actions.map((action) => `<button type="button" class="relay-toast-action plan-usage-action${action.tone === 'warn' ? '' : ' plan-usage-action-neutral'}" data-usage-action="${escapeHtml(action.id)}" data-provider="${escapeHtml(card.provider)}"${action.title ? ` title="${escapeHtml(action.title)}"` : ''}${action.busy ? ' disabled aria-busy="true"' : ''}>${escapeHtml(action.label)}</button>`).join('');
+  return actions.map((action) => {
+    const button = `<button type="button" class="relay-toast-action plan-usage-action${action.tone === 'warn' ? '' : ' plan-usage-action-neutral'}" data-usage-action="${escapeHtml(action.id)}" data-provider="${escapeHtml(card.provider)}"${action.title ? ` title="${escapeHtml(action.title)}"` : ''}${action.busy ? ' disabled aria-busy="true"' : ''}>${escapeHtml(action.label)}</button>`;
+    const hint = String(action.hint || '').trim();
+    return hint ? `<span class="plan-usage-action-wrap"><span class="plan-usage-action-hint">${escapeHtml(hint)}</span>${button}</span>` : button;
+  }).join('');
 }
 
 function renderCard(card, now, { active = true, timeZone = undefined, chartWindow = null } = {}) {

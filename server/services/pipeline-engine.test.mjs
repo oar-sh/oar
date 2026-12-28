@@ -393,7 +393,7 @@ test('a send-back re-runs only the target and what depends on it, counted per se
 });
 
 test('a placeholder error holds the run at once: no retry, no send-back, the budget untouched', async () => {
-  for (const code of ['placeholder', 'executor_placeholder']) {
+  for (const code of ['placeholder', 'executor_placeholder', 'executor_untrusted']) {
     const h = setup();
     const { runId } = await start(h);
     await h.finish('a', { x: 'a1' });
@@ -1247,6 +1247,19 @@ test('hooks: beforeStart waits, beforeOwnerCard defers the card, onStall fires o
   assert.match(h.raised[0].detail, /gave up/);
 });
 
+test('hooks: a beforeOwnerCard note without defer ends a long card detail that stays within 2000 characters', async () => {
+  const h = setup();
+  const { runId } = await start(h);
+  const note = `x${'y'.repeat(38)}z`;
+  h.engine.use({ beforeOwnerCard: () => ({ note }) });
+  await h.failNow('a', { code: 'boom', message: 'm'.repeat(1990) });
+  assert.equal(h.run(runId).run.state, 'holding');
+  const { detail } = h.raised[0];
+  assert.ok(detail.endsWith(`\n\n${note}`), 'the note is kept whole at the end');
+  assert.ok(detail.length <= 2000, `${detail.length} characters`);
+  assert.match(detail, /^boom: m+/);
+});
+
 test('owner_gate: its hold raises a pipeline_gate card that no beforeOwnerCard hook defers; the answer reaches the step', async () => {
   const h = setup({ texts: [GATED] });
   let asked = 0;
@@ -1487,4 +1500,64 @@ test('the sessions a run works in now: on the socket payloads and per session, m
   assert.deepEqual(lastOf(runId).sessions, []);
   assert.equal(active.bySession().size, 0);
   assert.deepEqual(active.ofRun(runId), []);
+});
+
+// -- the owner's card: its texts are cut with a marker, never blindly ---------
+
+const CLIP_MARKER = /…\n\[clipped: \d+ of (\d+) characters shown\]$/;
+
+test('owner card: a detail of exactly 2000 characters is whole; past it, and a question past 500, end with the clip marker', async () => {
+  const h = setup({ texts: [GATED] });
+  const { runId } = await start(h, 'gated', {});
+  await h.finish('design', { board: 'v1' });
+  const gate = h.ctxOf('gate');
+  const exact = 'd'.repeat(2000);
+  assert.equal(gate.hold({ question: `${'q'.repeat(600)}?`, options: ['approve', 'redo'], detail: exact }), true);
+  await h.engine.idle();
+  const [card] = h.raised;
+  assert.equal(card.detail, exact, 'no marker at exactly 2000');
+  assert.equal(card.question.length <= 500, true);
+  assert.equal(card.question.match(CLIP_MARKER)?.[1], '601');
+  assert.ok(card.question.startsWith('q'.repeat(400)));
+  assert.equal(h.run(runId).run.holds[0].cardId, 'ask_1');
+
+  // A failure card: the code before a 2000-character message takes it past 2000.
+  const failing = setup({ texts: [GATED] });
+  await start(failing, 'gated', {});
+  await failing.failNow('design', { code: 'boom', message: 'm'.repeat(2000) });
+  const failed = failing.raised.at(-1).detail;
+  assert.equal(failed.length <= 2000, true);
+  assert.equal(failed.match(CLIP_MARKER)?.[1], '2006');
+  assert.ok(failed.startsWith(`boom: ${'m'.repeat(1500)}`));
+});
+
+test('owner card: a long note after a failure keeps its own marker; the error before it is cut to the room left, and the hold keeps the whole note', async () => {
+  const h = setup({ texts: [GATED] });
+  const { runId } = await start(h, 'gated', {});
+  h.engine.use({ beforeOwnerCard: () => ({ defer: true }) });
+  await h.failNow('design', { code: 'boom', message: 'm'.repeat(1900) });
+  const note = `The maintainer gave up: ${'n'.repeat(1500)}`;
+  h.engine.raiseOwnerCard(runId, null, { note });
+  const detail = h.raised.at(-1).detail;
+  assert.equal(detail.length <= 2000, true);
+  const [error, shownNote] = detail.split('\n\n');
+  assert.match(error, CLIP_MARKER);
+  assert.ok(error.startsWith('boom: mmm'));
+  assert.match(shownNote, CLIP_MARKER);
+  assert.ok(shownNote.startsWith('The maintainer gave up: nnn'));
+  assert.equal(shownNote.length, 498);
+  assert.equal(h.run(runId).run.holds[0].deferNote, note, 'the run view keeps the whole note');
+});
+
+test('a pipeline saved before defaults with another filter in a prompt: still saved active, a warning only, and its run starts', async () => {
+  const h = setup();
+  const text = `${CHAIN}\n## a\n\nCheck {{ inputs.id | upper }} now.\n`;
+  const saved = h.pipelines.update(OWNER, 'chain', { text });
+  assert.equal(saved.state, 'active');
+  assert.deepEqual(saved.problems ?? [], []);
+  assert.deepEqual(saved.warnings.map((warning) => warning.code), ['placeholder_syntax']);
+  const answer = await start(h);
+  assert.equal(answer.state, 'running', JSON.stringify(answer));
+  assert.deepEqual(h.states(answer.runId), ['a#1:running', 'side#1:ready']);
+  assert.match(h.ctxOf('a').segment.prompt, /Check \{\{ inputs\.id \| upper \}\} now\./);
 });

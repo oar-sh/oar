@@ -24,6 +24,7 @@ import {
   applyCodexPlanLaunch, applyCodexPlanProviderEnvironment, codexPlanSignedInOnDisk,
 } from './codex-worker-launch.mjs';
 import { CODEX_PLAN_DISABLED_CODE, createCodexPlanProvider, createOpenAICodexProvider } from './codex-provider.mjs';
+import { describeOpenAICodexState } from './codex-settings-state.mjs';
 import { createSessionWorkerLaunchEnv } from '../services/session-worker-launch-env.mjs';
 import { agentSdksForWorkerKind, resolveWorkerKind, workerSecretEnvVarsFor } from '../services/session-worker-launch-service.mjs';
 import { createModelBridgeProviders } from '../services/model-bridge-provider.mjs';
@@ -255,6 +256,19 @@ test('the plan provider: readiness in send order, models from the account, Selec
   const missing = createCodexPlanProvider({ readSetting: (key) => settings[key] ?? '', getAccount: () => account, stateOptions: { findSdkDir: () => null, resolveBinary: () => ({ ok: false, code: 'openai-codex.sdk_missing' }) } });
   assert.equal(missing.state().code, 'openai-codex.sdk_missing');
   assert.equal(missing.bootstrapSettings().enabled, true, 'not installed: the launch says so, as for openai-codex');
+});
+
+test('not installed: the Codex tab\'s reason points to its own install row, OpenAI API keeps its own', () => {
+  const account = fakeAccount({ models: PLAN_MODELS });
+  const none = { findSdkDir: () => null };
+  const plan = createCodexPlanProvider({ readSetting: () => '', getAccount: () => account, stateOptions: none });
+  const { install } = plan.state();
+  assert.deepEqual([install.installed, install.verified, install.code], [false, false, 'openai-codex.sdk_missing']);
+  assert.equal(install.message, 'Codex is not installed; install it in Settings → Providers → Codex');
+  // A reason that names no tab passes as it is.
+  const gone = createCodexPlanProvider({ readSetting: () => '', getAccount: () => account, stateOptions: { findSdkDir: () => null, resolveBinary: () => ({ ok: false, code: 'openai-codex.sdk_missing', message: 'Codex is gone (the install was moved or removed)' }) } });
+  assert.equal(gone.state().install.message, 'Codex is gone (the install was moved or removed)');
+  assert.equal(describeOpenAICodexState({ readSetting: () => '', ...none }).install.message,'The Codex engine is not installed; install it in Settings → Providers → OpenAI API');
 });
 
 test('the catalog: codex-plan rows with the account\'s efforts, only while it is on', async () => {

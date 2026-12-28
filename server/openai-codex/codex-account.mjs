@@ -43,6 +43,7 @@ import { codexPlanLabel } from '../public/app/openai-codex-picker.mjs';
 import { findReadyAgentSdkDir } from '../services/agent-sdk-paths.mjs';
 import { resolveCodexBinary } from './codex-binary.mjs';
 import { codexConfigToml } from './codex-config.mjs';
+import { writeCodexRules } from './codex-rules.mjs';
 import { buildCodexEnv } from './codex-env.mjs';
 import { CODEX_APP_SERVER_ARGS, writeCodexConfig } from './codex-launch.mjs';
 import { codexPlanHome, ensureCodexPlanHome, findForeignCodexConfig } from './codex-paths.mjs';
@@ -66,6 +67,7 @@ export const CODEX_PLAN_CODES = Object.freeze({
   refreshUnreachable: 'codex-plan.refresh_unreachable',
   loginFailed: 'codex-plan.login_failed',
   loginExpired: 'codex-plan.login_expired',
+  deviceAuthOff: 'codex-plan.device_auth_off',
   noLogin: 'codex-plan.no_login',
   insecureStore: 'codex-plan.insecure_store',
   wrongAccount: 'codex-plan.wrong_account',
@@ -74,6 +76,28 @@ export const CODEX_PLAN_CODES = Object.freeze({
 });
 
 export const CODEX_PLAN_SIGN_IN_AGAIN = 'Sign in to Codex again.';
+
+// ChatGPT refuses a device-code sign-in until "Device code sign-in" is on in
+// its Settings → Security. The Codex tab links there (the link is the UI's:
+// the scrub takes every link out of a message).
+export const CODEX_PLAN_DEVICE_AUTH_OFF_TEXT = 'ChatGPT refused the sign-in with a code. Switch on device code sign-in in ChatGPT → Settings → Security, then sign in again.';
+// Codex's words when ChatGPT refuses the device code: a JSON-RPC error on
+// account/login/start (CodexRpcError's message), or the error of a failed
+// account/login/completed. Only an explicit refusal of the device code counts:
+// "not enabled" / "disabled", or a 403 on the device-code request. A 429, a
+// plain 400 or 401, any 5xx, "not available" and an expired code are other
+// failures (login_failed).
+const DEVICE_AUTH_WORDS = /device[ _-]?(?:code|auth)/i;
+const DEVICE_AUTH_OFF = /\bnot enabled\b|\bdisabled\b/i;
+const DEVICE_AUTH_FORBIDDEN = /\b403\b/;
+const NOT_A_REFUSAL = /\bexpired?\b|\b5\d\d\b/i;
+
+/** Whether a sign-in error is ChatGPT refusing the device code (the setting is off). */
+export function isDeviceAuthRefusal(text) {
+  const value = String(text ?? '');
+  if (!DEVICE_AUTH_WORDS.test(value) || NOT_A_REFUSAL.test(value)) return false;
+  return DEVICE_AUTH_OFF.test(value) || DEVICE_AUTH_FORBIDDEN.test(value);
+}
 
 const REDACTED = '[redacted]';
 const LINK_REMOVED = '[link removed]';
@@ -112,6 +136,18 @@ export function scrubCodexAccountText(text, { userCode = '' } = {}) {
 
 function refusal(code, message, extra = {}) {
   return { ok: false, code, message, ...extra };
+}
+
+/**
+ * A Codex install refusal (codex-binary.mjs, in OpenAI API's words: "the
+ * Codex engine", "Settings → Providers → OpenAI API") in the Codex tab's: the
+ * sign-in and Codex chats name Codex, and its tab installs the same engine.
+ */
+export function inCodexPlanWords(text) {
+  return String(text ?? '')
+    .replace(/\bThe Codex engine\b/g, 'Codex')
+    .replace(/\bthe Codex engine\b/g, 'Codex')
+    .replace(/Settings → Providers → OpenAI API\b/g, 'Settings → Providers → Codex');
 }
 
 function defaultRunAcl(args) {
@@ -185,10 +221,11 @@ export function resolveCodexPlanLaunch({
   resolveBinary = resolveCodexBinary,
   ensureHome = ensureCodexPlanHome,
   checkStore = checkCodexPlanStore,
+  writeRules = writeCodexRules,
   binaryOptions = {},
 } = {}) {
   const binary = resolveBinary({ storeDir, platform, arch, fsImpl, ...binaryOptions });
-  if (!binary.ok) return binary;
+  if (!binary.ok) return { ...binary, message: inCodexPlanWords(binary.message) };
   // A home someone else opened up is refused before it is tightened again.
   const home = codexPlanHome(dataDir);
   const before = checkStore(home, { platform, env, fsImpl });
@@ -200,6 +237,7 @@ export function resolveCodexPlanLaunch({
       `a Codex configuration OAR did not write is present (${foreign}); OAR runs Codex only with its own config`, { path: foreign });
   }
   const configPath = writeCodexConfig(codexHome, codexConfigToml({ ...config, mode: 'plan' }), { fsImpl });
+  const rulesPath = writeRules(codexHome, { fsImpl });
   return {
     ok: true,
     command: binary.command,
@@ -207,6 +245,7 @@ export function resolveCodexPlanLaunch({
     env: buildCodexEnv(env, { codexHome, platform }),
     codexHome,
     configPath,
+    rulesPath,
     entry: binary.entry,
     platformKey: binary.platformKey,
     binary,
@@ -372,6 +411,7 @@ export function createCodexAccount({
   function onLoginCompleted(params) {
     if (!pending) return;
     if (params?.loginId && params.loginId !== pending.loginId) return;
+    const device = pending.variant === 'device';
     clearPending();
     if (params?.success === true) {
       const check = checkStore(home, { fix: true, platform, env, fsImpl });
@@ -386,6 +426,9 @@ export function createCodexAccount({
         hostStamp = stampAuth(authFile, fsImpl);
         note('signed in');
       }
+    } else if (device && isDeviceAuthRefusal(params?.error)) {
+      problem = { code: CODEX_PLAN_CODES.deviceAuthOff, message: CODEX_PLAN_DEVICE_AUTH_OFF_TEXT };
+      note('sign-in failed (device code sign-in is off in ChatGPT)');
     } else {
       problem = { code: CODEX_PLAN_CODES.loginFailed, message: scrub(params?.error || 'The sign-in did not complete').slice(0, 300) };
       note('sign-in failed');
@@ -553,6 +596,13 @@ export function createCodexAccount({
       try {
         result = await request('account/login/start', variant === 'browser' ? { type: 'chatgpt' } : { type: 'chatgptDeviceCode' });
       } catch (error) {
+        if (variant === 'device' && !error?.host && isDeviceAuthRefusal(error?.message)) {
+          // Kept as the sign-in's problem too: the status line says it until the next sign-in.
+          problem = { code: CODEX_PLAN_CODES.deviceAuthOff, message: CODEX_PLAN_DEVICE_AUTH_OFF_TEXT };
+          note(`sign-in not started (${CODEX_PLAN_CODES.deviceAuthOff})`);
+          changed();
+          return refusal(problem.code, problem.message);
+        }
         const view = error?.host ? hostRefusal(error) : { code: CODEX_PLAN_CODES.loginFailed, message: scrub(error?.message || 'The sign-in could not be started').slice(0, 300) };
         note(`sign-in not started (${view.code})`);
         return refusal(view.code, view.message);

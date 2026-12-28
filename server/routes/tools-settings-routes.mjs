@@ -12,6 +12,7 @@
  */
 
 import { SESSION_TOOL_PROVIDERS, validateToolsInput } from '../../shared/session-tools.mjs';
+import { isMcpToolKey, mcpToolKey } from '../../shared/mcp-wiring.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import {
@@ -19,6 +20,7 @@ import {
   TOOLS_UNAVAILABLE_ERROR,
   applyToolsDefaultsToSessions,
   readConversationTools,
+  readMcpServers,
   toolsDefaultFor,
   toolsDefaultsPayload,
   writeToolsDefaults,
@@ -67,6 +69,13 @@ export function registerToolsSettingsRoutes(app, { auth, io, db, stmts, remoteRe
     if (refusedAsAgent(req)) return res.status(403).json(OWNER_ONLY);
     const parsed = parseToolsDefaultsUpdate(req.body || {});
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    // An `mcp.*` key in the defaults names a server of the registry (null clears any).
+    const known = new Set(readMcpServers(db).map((server) => mcpToolKey(server.name)));
+    const unknownMcp = [parsed.global, ...Object.values(parsed.providers)]
+      .flatMap((map) => Object.entries(map || {}))
+      .filter(([key, flag]) => isMcpToolKey(key) && flag !== null && !known.has(key))
+      .map(([key]) => key);
+    if (unknownMcp.length) return res.status(400).json({ error: `No MCP server for ${[...new Set(unknownMcp)].join(', ')} in Settings → MCP servers.`, code: 'MCP_UNKNOWN' });
     writeToolsDefaults(db, parsed);
     const payload = toolsDefaultsPayload(db);
     io?.emit?.('tools_defaults_updated', payload);

@@ -942,6 +942,25 @@ test('a card action renders as a button with its tooltip; a bad id or a busy one
   assert.match(neutral, /plan-usage-action plan-usage-action-neutral"/);
   // A card without actions has no button.
   assert.doesNotMatch(renderPlanUsageHtml({ providers: [{ ...card, actions: undefined }] }, { now: NOW }), /plan-usage-action/);
+  // Without a hint: no hint line.
+  assert.doesNotMatch(html, /plan-usage-action-hint/);
+});
+
+test('a card action with a hint shows it as a visible line beside the button (escaped), not only as a tooltip', () => {
+  const card = {
+    provider: 'gemini-plan',
+    label: 'Gemini (Google AI plan)',
+    status: 'ok',
+    source: 'worker',
+    meters: [],
+    notes: [],
+    actions: [{ id: 'gemini-plan-quota-check', label: 'Check quota now', title: 'That call sends Google telemetry.', hint: 'Runs agy usage once; that call sends Google telemetry.' }],
+  };
+  const html = renderPlanUsageHtml({ providers: [card] }, { now: NOW, activeProvider: 'gemini-plan' });
+  assert.match(html, /<span class="plan-usage-action-wrap"><span class="plan-usage-action-hint">Runs agy usage once; that call sends Google telemetry\.<\/span><button type="button" class="relay-toast-action plan-usage-action plan-usage-action-neutral" data-usage-action="gemini-plan-quota-check" data-provider="gemini-plan" title="That call sends Google telemetry\.">Check quota now<\/button><\/span>/);
+  const hostile = renderPlanUsageHtml({ providers: [{ ...card, actions: [{ ...card.actions[0], hint: '<img src=x>' }] }] }, { now: NOW });
+  assert.match(hostile, /plan-usage-action-hint">&lt;img src=x&gt;</);
+  assert.doesNotMatch(hostile, /<img/);
 });
 
 test('bootstrap mergeUsageReports: a card the answer read live gets a read time; one only served unread keeps none', async () => {

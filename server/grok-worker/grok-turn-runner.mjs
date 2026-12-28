@@ -14,6 +14,7 @@ import {
   isOarMcpServerDisabled,
   withOarMcpTools,
 } from '../mcp/oar-mcp-server.mjs';
+import { gatewayBridgeLaunches, writeGatewayBridgeHandoffs } from '../mcp/oar-mcp-bridge.mjs';
 import { createPreviewInstructionsProvider } from '../../shared/preview-instructions.mjs';
 import { REMOTE_RELAY_TOOL_NAME, fetchRemoteRelayInflight } from '../../shared/remote-relay-tool-core.mjs';
 import { PREVIEW_TOOL_NAME } from '../../shared/preview-tool-core.mjs';
@@ -167,6 +168,11 @@ export function createGrokTurnRunner({
   // the tools that are on (--tools), and none on means no server; Grok's own
   // tools have no switch.
   getSessionTools = () => null,
+  // The session's MCP gateway as delivered ({ url, servers } or null): one
+  // stdio shim (oar-mcp-bridge.mjs) per registry server the selection has
+  // on, as `<server>__<tool>`. The gateway refuses a server switched off at
+  // once; the CLI drops its entry at the next restart.
+  getMcpGateway = () => null,
   dbg = () => {},
 } = {}) {
   const finishedTurns = finishedTurnsOption || createFinishedTurnStore({ api, dbg });
@@ -189,12 +195,16 @@ export function createGrokTurnRunner({
     })();
   // The ACP server entries for a tool selection: the server with --tools
   // when a selection is known, none when it leaves no OAR tool on.
-  const acpMcpServersFor = (tools) => {
+  const ownMcpServersFor = (tools) => {
     if (!oarMcpLaunch) return [];
     if (!tools) return [toAcpStdioMcpServer(oarMcpLaunch, OAR_MCP_SERVER_NAME)];
     const on = OAR_MCP_TOOL_NAMES.filter((name) => tools[name] !== false);
     return on.length ? [toAcpStdioMcpServer(withOarMcpTools(oarMcpLaunch, on), OAR_MCP_SERVER_NAME)] : [];
   };
+  const acpMcpServersFor = (tools) => [
+    ...ownMcpServersFor(tools),
+    ...gatewayBridgeLaunches({ tools, gateway: getMcpGateway(), conversationId: sdkSessionId, env, nodePath }).map(({ name, launch }) => toAcpStdioMcpServer(launch, name)),
+  ];
   // The selection the running CLI's session was opened with, and its servers.
   let handleSessionTools = getSessionTools() || null;
   let acpMcpServers = acpMcpServersFor(handleSessionTools);
@@ -256,7 +266,8 @@ export function createGrokTurnRunner({
 
   async function ensureAgentHandle(message, model) {
     const sessionTools = getSessionTools() || null;
-    if (agentHandle && !sameOarTools(sessionTools, handleSessionTools)) {
+    // A changed set of gateway servers restarts it the same way.
+    if (agentHandle && (!sameOarTools(sessionTools, handleSessionTools) || JSON.stringify(acpMcpServersFor(sessionTools)) !== JSON.stringify(acpMcpServers))) {
       // The MCP servers are fixed when the session opens: restart the CLI and
       // load the same session with the new list (and tell the model again).
       dbg('grok tool selection changed, restarting the CLI');
@@ -277,6 +288,9 @@ export function createGrokTurnRunner({
     // installed (classifyGrokError).
     const missingFolder = checkWorkingDirectoryImpl(cwd);
     if (missingFolder) throw missingFolder;
+    // Each shim of the CLI about to start takes its one-time code from its
+    // handoff file and swaps it at the gateway for its bridge token.
+    writeGatewayBridgeHandoffs({ tools: sessionTools, gateway: getMcpGateway(), conversationId: sdkSessionId, env, log: (text) => dbg(text) });
     const resumeId = String(message.grokNativeSessionId || grokNativeSessionId || '').trim();
     agentHandle = await createAgentHandleImpl({
       command,
@@ -554,7 +568,7 @@ export function createGrokTurnRunner({
     // The formula notation rides with the media block, once per worker.
     const mediaBlock = mediaInstructionsSent ? '' : `${renderMediaEmbedInstructionBlock()}\n\n${renderMathInstructionBlock()}`;
     // Only with OAR's MCP server attached, once per worker like the blocks above.
-    const oarToolNamesBlock = !oarToolNamesSent && acpMcpServers.length
+    const oarToolNamesBlock = !oarToolNamesSent && acpMcpServers.some((server) => server.name === OAR_MCP_SERVER_NAME)
       ? grokOarToolNamesNote(OAR_MCP_SERVER_NAME, grokOarToolsOn(handleSessionTools))
       : '';
     const promptText = [previewBlock, mediaBlock, oarToolNamesBlock, modeNudge, userText].filter(Boolean).join('\n\n');

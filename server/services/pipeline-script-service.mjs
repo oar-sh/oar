@@ -31,7 +31,10 @@
 //   its name while that is free. The scripts of a deleted pipeline stay with
 //   it and are read, never written.
 // - An agent's write turns "Agents may run and control" off, as an agent's
-//   save of the pipeline does (host.agentEdited).
+//   save of the pipeline does (host.agentEdited), unless the owner lets agent
+//   edits keep it and the write's `keepAccess` says the agent holds an edit
+//   grant for the pipeline (pipeline-service.mjs). The answer says which
+//   (host.afterAgentEdit).
 //
 // After a committed write `host.tell({ pipelineId, key, version, action:
 // 'script', script: { id, name, action, version } })`. This service asks for
@@ -107,7 +110,7 @@ export function normalizeScriptCode(code) {
  * @param {object} options
  * @param {object} options.db     better-sqlite3 database (migration 0076 applied)
  * @param {object} options.host   the pipeline service's parts: { locate, writerOf, fail, invalid, conflict,
- *                                tooLong, noteOf, modelOf, recheck, agentEdited, tellAccess, renameRefs, tell }
+ *                                tooLong, noteOf, modelOf, recheck, agentEdited, afterAgentEdit, renameRefs, tell }
  */
 export function createPipelineScriptService({
   db,
@@ -289,9 +292,9 @@ export function createPipelineScriptService({
 
   /** The answer of a committed write, after the change was told. */
   function answer(result) {
-    const { pipeline, row, action, problems, switchedOff } = result;
+    const { pipeline, row, action, problems, agentEdit } = result;
     host.tell({ pipelineId: pipeline.id, key: pipeline.key, version: pipeline.version, action: 'script', script: { id: row.id, name: row.name, action, version: row.version } });
-    for (const off of switchedOff || []) host.tellAccess(off);
+    const access = host.afterAgentEdit(agentEdit);
     return {
       ok: true,
       pipelineId: pipeline.id,
@@ -302,6 +305,7 @@ export function createPipelineScriptService({
       ...(row.deleted_at ? { deletedAt: row.deleted_at } : {}),
       pipeline: { version: pipeline.version, problems: problems.length, usable: problems.length === 0 },
       ...(result.pipelineRev ? { pipelineRev: result.pipelineRev } : {}),
+      ...access,
     };
   }
 
@@ -314,7 +318,7 @@ export function createPipelineScriptService({
    * answers { name, code, action, deleted, note } or null for no change. The
    * pipeline's problems are checked again in it.
    */
-  function change(actorInput, pipelineRef, scriptRef, version, next, find = {}) {
+  function change(actorInput, pipelineRef, scriptRef, version, next, find = {}, { keepAccess = false } = {}) {
     const record = host.writerOf(actorInput);
     const wanted = versionOf(version);
     const at = iso();
@@ -331,13 +335,16 @@ export function createPipelineScriptService({
       repo.updateScript({ id: row.id, name, code, version: rev, updated_at: at, deleted_at: step.deleted ? at : null });
       addRevision(row, { rev, action: step.action, record, name, code, diff: diffOf(row.code, code, label(row.version), `${name} (revision ${rev})`), note: step.note, at });
       const problems = host.recheck(pipeline);
-      const switchedOff = host.agentEdited(pipeline, record, at);
-      return { pipeline, row: repo.scriptById(row.id), action: step.action, problems, switchedOff };
+      const agentEdit = host.agentEdited(pipeline, record, at, { keepAccess, script: { id: row.id, name, version: rev } });
+      return { pipeline, row: repo.scriptById(row.id), action: step.action, problems, agentEdit };
     }).immediate();
     return result.unchanged ? unchangedAnswer(result.pipeline, result.row) : answer(result);
   }
 
   // -- the operations ---------------------------------------------------------
+
+  /** A write's agent-edit options: `keepAccess` (the caller checked the agent's edit grant). */
+  const editOf = (opts) => ({ keepAccess: opts?.keepAccess === true });
 
   /** A new script `name` of the pipeline with `code` (default empty). */
   function create(actorInput, pipelineRef, opts = {}) {
@@ -360,8 +367,8 @@ export function createPipelineScriptService({
       const row = repo.scriptById(id);
       addRevision(row, { rev: 1, action: 'create', record, name, code, diff: diffOf('', code, '/dev/null', `${name} (revision 1)`), note, at });
       const problems = host.recheck(pipeline);
-      const switchedOff = host.agentEdited(pipeline, record, at);
-      return { pipeline, row, action: 'create', problems, switchedOff };
+      const agentEdit = host.agentEdited(pipeline, record, at, { keepAccess: opts.keepAccess === true, script: { id, name, version: 1 } });
+      return { pipeline, row, action: 'create', problems, agentEdit };
     }).immediate();
     return answer(result);
   }
@@ -370,7 +377,7 @@ export function createPipelineScriptService({
   function update(actorInput, pipelineRef, scriptRef, opts = {}) {
     const code = codeOf(opts.code);
     const note = host.noteOf(opts.note);
-    return change(actorInput, pipelineRef, scriptRef, opts.version, (row) => (code === row.code ? null : { code, action: 'update', note }));
+    return change(actorInput, pipelineRef, scriptRef, opts.version, (row) => (code === row.code ? null : { code, action: 'update', note }), {}, editOf(opts));
   }
 
   /** A new revision whose code is that of revision `rev` (the name stays). */
@@ -382,7 +389,7 @@ export function createPipelineScriptService({
       const old = repo.revision(row.id, rev);
       if (!old) fail(PIPELINE_SCRIPT_ERRORS.revisionNotFound, `the script ${row.name} has no revision ${rev}`, { pipelineId: pipeline.id, scriptId: row.id, rev });
       return old.code === row.code ? null : { code: old.code, action: 'revert', note: note || `Reverted to revision ${rev}` };
-    });
+    }, {}, editOf(opts));
   }
 
   /** Deletes a script softly; refused while a segment of the pipeline names it. */
@@ -396,7 +403,7 @@ export function createPipelineScriptService({
         });
       }
       return { action: 'delete', deleted: true, note };
-    });
+    }, {}, editOf(opts));
   }
 
   /** A deleted script back under its name, while that name is free and the pipeline has room. */
@@ -407,7 +414,7 @@ export function createPipelineScriptService({
       refuseTaken(pipeline, row.name, row.id);
       refuseLimit(pipeline);
       return { action: 'restore', note };
-    }, { deleted: true, deletedFirst: true });
+    }, { deleted: true, deletedFirst: true }, editOf(opts));
   }
 
   /**
@@ -436,15 +443,15 @@ export function createPipelineScriptService({
       const rev = row.version + 1;
       repo.updateScript({ id: row.id, name, code: row.code, version: rev, updated_at: at, deleted_at: null });
       addRevision(row, { rev, action: 'rename', record, name, code: row.code, diff: '', note: note || `Renamed from ${row.name}`, at });
-      done = { row: repo.scriptById(row.id), switchedOff: host.agentEdited(current, record, at) };
-    });
+      done = { row: repo.scriptById(row.id), agentEdit: host.agentEdited(current, record, at, { keepAccess: opts.keepAccess === true, script: { id: row.id, name, version: rev } }) };
+    }, editOf(opts));
     const now = host.locate(pipeline.id);
     return answer({
       pipeline: now,
       row: done.row,
       action: 'rename',
       problems: pipelineAnswer.problems,
-      switchedOff: done.switchedOff,
+      agentEdit: done.agentEdit,
       pipelineRev: pipelineAnswer.unchanged ? null : pipelineAnswer.version,
     });
   }

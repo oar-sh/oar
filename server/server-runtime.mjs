@@ -63,7 +63,7 @@ import { createDeleteArchiveService } from './services/delete-archive-service.mj
 import { createStatusEventService } from './services/status-event-service.mjs';
 import { createClaudeAuthService } from './services/claude-auth-service.mjs';
 import { createProviderRefreshSecrets } from './services/provider-refresh-secrets.mjs';
-import { createWorkerPostRedaction, readEnvProviderKeys, readSavedProviderKeys } from './services/worker-secret-redaction.mjs';
+import { createWorkerPostRedaction, readEnvProviderKeys, readMcpSecretValues, readSavedProviderKeys } from './services/worker-secret-redaction.mjs';
 import { deepseekCardCurrency } from './services/plan-usage-deepseek.mjs';
 import { createClaudeApiSettingsService } from './services/claude-api-settings-service.mjs';
 import { createProviderModelStateStore } from './services/provider-model-state.mjs';
@@ -790,7 +790,7 @@ function sharePathKnownRoots() {
 
 const {
   getBackgroundTaskTimeoutMinutes, setBackgroundTaskTimeoutMinutes, getTaskStallMinutes, setTaskStallMinutes,
-  getRestartResumeEnabled, setRestartResumeEnabled, getProjectPlacement, setProjectPlacement, getIdleStopHours, setIdleStopHours,
+  getRestartResumeEnabled, setRestartResumeEnabled, getProjectPlacement, setProjectPlacement, getIdleStopHours, setIdleStopHours, getWorkerStopGraceMs, setWorkerStopGraceMs,
 } = createRelaySettingAccessors({ readSetting: readAppSettingValue, getStmts: () => stmts });
 
 function resolveDefaultSessionWorkspaceRootState() {
@@ -1377,7 +1377,7 @@ const { claudeCloudCredentials, claudeCloudClient, claudeCloudSettingsService, g
 // saved keys now, and the DeepSeek and Claude API saves below note each key
 // they write: one
 // changed before any worker has posted is still redacted.
-const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue, readOtherKeys: () => readEnvProviderKeys(process.env) });
+const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue, readOtherKeys: () => [...readEnvProviderKeys(process.env), ...readMcpSecretValues(db)] });
 // Claude API: Claude chats on a Console API key, one key per relay. The key
 // stays in the settings table; GET routes answer `configured`, never the key.
 // Before its own discovery the Claude provider's models stand in.
@@ -2583,7 +2583,7 @@ const { requestSessionWorkerSocketDelivery, recoverUndeliveredSessionWorkerMessa
   sessionWorkerRegistry,
   sessionWorkerSupervisor,
   queueCounts,
-  touchCli,
+  touchCli, mcpDeliveryFor: (args) => pipelineParts.mcpDeliveryFor(args),
   hydrateAttachment,
   ensureRuntimeSessionBinding,
   configuredConversationSessionMode,
@@ -3019,7 +3019,7 @@ const projectParts = createProjectParts({ db, relayEvents: relayEventService, em
 // Pipelines: the service, its run engine, the engine's bus and Settings → Pipeline folder (config `pipelineRoot`) (services/pipeline-parts.mjs).
 const pipelineParts = createPipelineParts({ db, isHeld: storageHold.isHeld, selfRelayId: () => remoteRelayRegistry.instanceId(), peekSelfRelayId: () => remoteRelayRegistry.instanceId({ create: false }), relayEvents: relayEventService,
   relayAsks: () => relayAskService, tracker: () => sessionActivityTracker, emit: (...a) => io.emit(...a), mirrorRoot: () => workspaceRootPath || null, projects: () => projectParts, dataDir: DATA_DIR, config: () => config, configPath: CONFIG_PATH,
-  onPipelinesChanged: (change) => io.emit(PIPELINES_CHANGED_EVENT, change), schedules: () => relayScheduleService, requestApproval: (request) => remoteRelayCallerContext.requestApproval(request), workspaceRoot: () => workspaceRootPath || '', relays: remoteRelayRegistry, relayClient: () => remoteRelayClient, logSecrets: () => [...readSavedProviderKeys({ readSetting: readAppSettingValue }), ...readEnvProviderKeys(process.env)], stmts, wake: () => { wakeSessionWorkerQueue('pipeline-step'); }, pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls || null, imageSpend: openAIImageSpend, audioSpend: createOpenAIAudioSpendService({ tokenUsageService, readSetting: readAppSettingValue, db, emit: (event, payload) => io?.emit?.(event, payload) }), openAISettings: () => getOpenAIProviderSettings(), resolveSessionStateRoot });
+  onPipelinesChanged: (change) => io.emit(PIPELINES_CHANGED_EVENT, change), schedules: () => relayScheduleService, requestApproval: (request) => remoteRelayCallerContext.requestApproval(request), workspaceRoot: () => workspaceRootPath || '', relays: remoteRelayRegistry, relayClient: () => remoteRelayClient, logSecrets: () => [...readSavedProviderKeys({ readSetting: readAppSettingValue }), ...readEnvProviderKeys(process.env)], stmts, wake: () => { wakeSessionWorkerQueue('pipeline-step'); }, pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls || null, imageSpend: openAIImageSpend, audioSpend: createOpenAIAudioSpendService({ tokenUsageService, readSetting: readAppSettingValue, db, emit: (event, payload) => io?.emit?.(event, payload) }), openAISettings: () => getOpenAIProviderSettings(), resolveSessionStateRoot, verifyGatewayToken: (token) => ownerSecretStore.verifyGatewayToken(token), mintGatewayToken: (id) => ownerSecretStore.mintGatewayToken(id), mintBridgeToken: (id, server) => ownerSecretStore.mintBridgeToken(id, server), verifyBridgeToken: (token) => ownerSecretStore.verifyBridgeToken(token) });
 // The linked Chrome extensions (services/browser-link-service.mjs, docs/browser-link.md).
 const browserLinkService = createBrowserLinkService({ db, pathPrefix: remotePath, localRequestCheck, relayEvents: relayEventService, registry: remoteRelayRegistry,
   agentsEnabled: () => browserLinkAgentsEnabled(readAppSettingValue),
@@ -3170,7 +3170,7 @@ const sharedRouteDeps = {
   gitRemoteService,
   currentWorkspaceRootPath,
   io,
-  db, stmts, messageSearch,
+  db, stmts, messageSearch, mcpHealthOf: (name) => pipelineParts.mcpHealthOf(name), dropMcpConversation: (id) => pipelineParts.dropMcpConversation(id),
   config,
   projectHint: (conversationId, messageId) => projectParts.sessionHint(conversationId, messageId),
   // Agent auth: tokens for the relay's own calls, and "one conversation,
@@ -3308,7 +3308,7 @@ const sharedRouteDeps = {
   taskOutputSnapshots,
   // A closure: the poller is built further down the file.
   pokeTaskHealth: () => taskHealthPoller.poke(),
-  getTaskStallMinutes, setTaskStallMinutes, getIdleStopHours, setIdleStopHours,
+  getTaskStallMinutes, setTaskStallMinutes, getIdleStopHours, setIdleStopHours, getWorkerStopGraceMs, setWorkerStopGraceMs,
   getRestartResumeEnabled, setRestartResumeEnabled, getProjectPlacement, setProjectPlacement,
   noteRestartTurnOutcome,
   // A closure, not the registry itself: this deps object is built before the
@@ -3486,7 +3486,7 @@ registerRelayAskRoutes(app, {
   conversationGroups,
   formatQuestionRow, formatRelayBoardRow,
   relayAskService, relayAskLinkService, heldAnswers: relayAskLinkService.heldAnswers,
-  projects: projectParts,
+  projects: projectParts, pipelines: pipelineParts,
   remoteRelayInbound,
   remoteRelayRegistry, remoteRelayClient, ...cardAnswers, // answerQuestion, actOnBoard
   questionNotice: (questionId) => pushDispatchService.questionNotice(questionId),
@@ -3949,7 +3949,7 @@ relayScheduleService.start();
 // The free-space check, and what a resume runs, in this order (storage-hold.mjs).
 storageHold.startWith({ recover: recoverStaleMessagesUnlessHeld, flushEvents: () => relayEventService.flushAllUndelivered(), tickSchedules: () => relayScheduleService.rearm(), pokePipelines: () => pipelineParts.poke(), wakeQueue: () => wakeSessionWorkerQueue('storage-resumed') }, { emit: (event, payload) => io.emit(event, payload), push: pushDispatchService, relayEvents: relayEventService });
 // Pipeline runs left running go on; then the pipelines' schedules follow their texts.
-pipelineParts.recover();
+pipelineParts.recover(); pipelineParts.startMcpGateway();
 // Asks on paired relays still open there: look for their answers again.
 relayAskLinkService.start();
 // Paired relays' Inboxes, every ~20 s.

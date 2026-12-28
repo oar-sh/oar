@@ -23,6 +23,9 @@ import { failure } from './remote-relay-replies.mjs';
 import { createPipelineParts } from './pipeline-parts.mjs';
 import { createPipelineTool } from './pipeline-tool.mjs';
 import { createPipelineExecutors } from './pipeline-executors.mjs';
+import { createAgentHandlers } from './pipeline-segments.mjs';
+import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
+import { buildTerminalFailureTextForChat } from '../routes/messages-helpers.mjs';
 import { readPipelineSessionRef } from '../public/app/pipeline-session-ref.mjs';
 import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
@@ -246,6 +249,11 @@ async function startPeer(home, { allowList = [] } = {}) {
     db.prepare(`INSERT INTO messages (id, conversation_id, role, text, timestamp, source_message_id) VALUES (?, ?, 'assistant', ?, ?, ?)`).run(`reply-${messageId}`, conversationId, text, tick(), messageId);
     db.prepare(`UPDATE queue SET status = 'completed', response_message_id = ? WHERE id = ?`).run(`reply-${messageId}`, messageId);
   };
+  // The turn of `messageId` fails on B as its relay records a failure: the note under its prompt, the queue row failed.
+  const failTurn = (conversationId, messageId, failureRecord) => {
+    db.prepare("INSERT INTO messages (id, conversation_id, role, text, timestamp, source_message_id) VALUES (?, ?, 'assistant', ?, ?, ?)").run('reply-' + messageId, conversationId, buildTerminalFailureTextForChat(failureRecord), tick(), messageId);
+    db.prepare("UPDATE queue SET status = 'failed', response_message_id = ? WHERE id = ?").run('reply-' + messageId, messageId);
+  };
   const listOwn = async () => {
     const response = await fetch(`${baseUrl}/api/conversations`, { headers: { Authorization: `Bearer ${OWNER_B}` } });
     assert.equal(response.status, 200);
@@ -256,11 +264,11 @@ async function startPeer(home, { allowList = [] } = {}) {
     parts.close();
     db.close();
   };
-  return { db, repository, conversationGroups, group, requests, sent, roots, baseUrl, stepResult, finishTurn, listOwn, done };
+  return { db, repository, conversationGroups, group, requests, sent, roots, baseUrl, stepResult, finishTurn, failTurn, listOwn, done };
 }
 
 /** Relay A: the pipelines, its executors on the real dispatcher, its peer route for step results. */
-async function startHome({ permission = 'full', pipeline = PIPELINE, allowList = [] } = {}) {
+async function startHome({ permission = 'full', pipeline = PIPELINE, allowList = [], realAgent = false } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const home = { entryOnPeer: { id: 'rr_a', relayId: 'relay-a', name: 'home-a', url: '', permission: 'full', epoch: 0, tokenMode: 'custom', token: KEY_B_TO_A } };
@@ -299,11 +307,13 @@ async function startHome({ permission = 'full', pipeline = PIPELINE, allowList =
   });
   executors.register();
   const events = [];
+  // realAgent: the agent handler the relay registers (its prompt, the step_result reminder), else a bare one.
+  const real = realAgent ? createAgentHandlers({ executors: () => executors, steps: (ctx) => engine.readRun(ctx.run.id).steps }).agent : null;
   engine.registerHandler('agent', {
-    start: (ctx) => executors.start(ctx, { text: `work on ${ctx.step.segment}` }),
+    start: (ctx) => (real ? real.start(ctx) : executors.start(ctx, { text: `work on ${ctx.step.segment}` })),
     onEvent: (ctx, event) => {
       events.push({ kind: event.kind, stepId: ctx.step.id, own: executors.ownTurnEnd(ctx, event), data: event.data });
-      return executors.onEvent(ctx, event);
+      return real ? real.onEvent(ctx, event) : executors.onEvent(ctx, event);
     },
   });
   parts.service().create(OWNER, { text: pipeline, state: 'active' });
@@ -405,6 +415,44 @@ test('paired over HTTP: created on the peer with its pipeline_ref and group, the
     assert.ok(b.requests.includes(`POST /api/conversation/${far}/archive`));
   } finally {
     await a.done();
+  }
+});
+
+test('paired over HTTP: a turn the person stops on the peer gets no step_result reminder; a turn that fails there gets one', async () => {
+  const cases = [
+    { name: 'stopped on the peer', record: buildRelayStopFailure(), status: 'stopped', reminded: false },
+    { name: 'failed on the peer', record: { code: 'worker-crashed', message: 'The worker exited before the turn ended.' }, status: 'failed', reminded: true },
+  ];
+  for (const { name, record, status, reminded } of cases) {
+    const a = await startHome({ realAgent: true });
+    const b = a.peer;
+    try {
+      const runId = await a.trigger();
+      const started = await until(() => {
+        const row = a.step(runId);
+        return row?.state === 'running' && row.conversationId && b.sent.length === 1 ? row : null;
+      }, `${name}: the step to run on the peer`);
+      const [prompt] = b.sent;
+      assert.match(prompt.text, /step_result/, `${name}: the relay's own step prompt`);
+      // B's turn ends with its relay's failure note, before any step_result.
+      b.failTurn(started.conversationId, prompt.messageId, record);
+      const end = await until(() => a.events.find((e) => e.kind === 'turn_end'), `${name}: the turn_end`);
+      assert.equal(end.own, true, name);
+      assert.equal(end.data.status, status, name);
+      if (reminded) {
+        await until(() => b.sent.length === 2, `${name}: the reminder on the peer`);
+        assert.equal(b.sent[1].conversationId, started.conversationId, name);
+        assert.match(b.sent[1].text, /step_result/, name);
+      } else {
+        // Well past a poll and a reminder's send: nothing more reached the peer.
+        await new Promise((resolve) => { setTimeout(resolve, 300); });
+        await a.engine.idle();
+        assert.equal(b.sent.length, 1, `${name}: no reminder`);
+      }
+      assert.equal(a.step(runId).state, 'running', `${name}: the step waits for its result`);
+    } finally {
+      await a.done();
+    }
   }
 });
 

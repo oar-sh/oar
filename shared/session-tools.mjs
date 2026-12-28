@@ -11,6 +11,13 @@
 // Reading a session's map: '' (a session from before the selection) is every
 // tool on; a key the map lacks (one added later) is on; a key this version
 // does not know is kept in storage and ignored.
+//
+// An MCP server's key `mcp.<name>` (shared/mcp-wiring.mjs) is the one
+// exception to "on unless a layer says": it is off unless a layer sets it,
+// and the maps hold it only where it is on. Its shape is checked here; the
+// relay checks the name against its registry.
+
+import { MCP_TOOL_KEY_DEFAULT, isMcpToolKey } from './mcp-wiring.mjs';
 
 /** The keys a selection may hold, in display order. */
 export const OAR_TOOL_KEYS = Object.freeze(['relay_tool', 'preview']);
@@ -93,10 +100,14 @@ export const GEMINI_PLAN_BUILTINS = Object.freeze({
 
 // Codex (openai-codex) asks per command and per file change on app-server's
 // approval requests; the worker declines them by category, so its "names"
-// are those item types. Its reads and web search are not switchable.
+// are those item types. Web search and sub-agents are no approval: the worker
+// sets Codex's web_search config per builtin.web and its agents config per
+// builtin.subagents. Its reads and skills are not switchable.
 const OPENAI_CODEX_BUILTINS = Object.freeze({
   shell: Object.freeze(['commandExecution']),
   edit: Object.freeze(['fileChange']),
+  web: Object.freeze(['webSearch']),
+  subagents: Object.freeze(['collabAgentToolCall']),
 });
 
 export const BUILTIN_TOOL_NAMES = Object.freeze({
@@ -152,8 +163,8 @@ export function validateToolsInput(value, { allowNull = false } = {}) {
   if (!isPlainObject(value)) return { ok: false, error: 'tools must be an object of tool keys' };
   const tools = {};
   for (const [key, flag] of Object.entries(value)) {
-    if (!SESSION_TOOL_KEYS.includes(key)) {
-      return { ok: false, error: `unknown tool key "${key}"; known keys: ${SESSION_TOOL_KEYS.join(', ')}` };
+    if (!SESSION_TOOL_KEYS.includes(key) && !isMcpToolKey(key)) {
+      return { ok: false, error: `unknown tool key "${key}"; known keys: ${SESSION_TOOL_KEYS.join(', ')}, and mcp.<name> for an MCP server` };
     }
     if (flag === null && allowNull) {
       tools[key] = null;
@@ -200,7 +211,10 @@ export function mergeDefaultTools(stored, patch) {
   return next;
 }
 
-/** Each key's value and the layer it came from. */
+/** The `mcp.*` keys any of the maps names, sorted. */
+const mcpKeysOf = (maps) => [...new Set(maps.flatMap((map) => (map ? Object.keys(map).filter(isMcpToolKey) : [])))].sort();
+
+/** Each key's value and the layer it came from; an `mcp.*` key only where a layer turns it on. */
 function resolveLayers(layers) {
   const tools = {};
   const sources = {};
@@ -208,6 +222,12 @@ function resolveLayers(layers) {
     const found = layers.find(({ map }) => typeof map?.[key] === 'boolean');
     tools[key] = found ? found.map[key] : BUILTIN_TOOL_DEFAULT;
     sources[key] = found ? found.source : 'builtin';
+  }
+  for (const key of mcpKeysOf(layers.map(({ map }) => map))) {
+    const found = layers.find(({ map }) => typeof map?.[key] === 'boolean');
+    if ((found ? found.map[key] : MCP_TOOL_KEY_DEFAULT) !== true) continue;
+    tools[key] = true;
+    sources[key] = found.source;
   }
   return { tools, sources };
 }
@@ -233,12 +253,21 @@ export function defaultTools({ providerDefault, globalDefault } = {}) {
   return resolveCreationTools({ providerDefault, globalDefault });
 }
 
-/** A session's effective map from its stored value: every known key, on where the map does not say. */
+/** A session's effective map from its stored value: every known key, on where the map does not say; the `mcp.*` keys that are on. */
 export function readSessionTools(toolsJson) {
   const stored = parseStoredTools(toolsJson);
   const tools = {};
   for (const key of SESSION_TOOL_KEYS) tools[key] = typeof stored[key] === 'boolean' ? stored[key] : BUILTIN_TOOL_DEFAULT;
+  for (const key of mcpKeysOf([stored])) if (stored[key] === true) tools[key] = true;
   return tools;
+}
+
+/** Whether two maps give the same tools, the `mcp.*` keys included (null = every tool on, no server). */
+export function sameToolsMap(a, b) {
+  const left = readSessionTools(a ?? '');
+  const right = readSessionTools(b ?? '');
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  return [...keys].every((key) => left[key] === right[key]);
 }
 
 /** The keys a map turns off, in display order. */
@@ -265,7 +294,7 @@ export const SESSION_TOOLS_DEFAULT = 'default';
 export function readAgentToolsArgument(value) {
   if (typeof value === 'string' && value.trim().toLowerCase() === SESSION_TOOLS_DEFAULT) return { ok: true, tools: SESSION_TOOLS_DEFAULT };
   if (!isPlainObject(value)) {
-    return { ok: false, error: `tools must be "${SESSION_TOOLS_DEFAULT}" or an object of tool keys (${SESSION_TOOL_KEYS.join(', ')}) set to true, false or null (the default)` };
+    return { ok: false, error: `tools must be "${SESSION_TOOLS_DEFAULT}" or an object of tool keys (${SESSION_TOOL_KEYS.join(', ')}) set to true, false or null (the default), and mcp.<name> for an MCP server` };
   }
   return validateToolsInput(value, { allowNull: true });
 }
@@ -277,15 +306,22 @@ export function readAgentToolsArgument(value) {
  */
 export function toolKeysAboveDefault(tools, defaults) {
   if (!isPlainObject(tools)) return [];
-  return SESSION_TOOL_KEYS.filter((key) => tools[key] === true && defaults?.[key] !== true);
+  return [
+    ...SESSION_TOOL_KEYS.filter((key) => tools[key] === true && defaults?.[key] !== true),
+    ...Object.keys(tools).filter((key) => isMcpToolKey(key) && tools[key] === true && defaults?.[key] !== true).sort(),
+  ];
 }
 
 /** A session's map after an agent's write: "default" the defaults, null a key's default, true or false as named. */
 export function applyAgentTools(stored, tools, defaults) {
   const next = parseStoredTools(stored);
-  if (tools === SESSION_TOOLS_DEFAULT) return { ...next, ...parseStoredTools(defaults) };
+  if (tools === SESSION_TOOLS_DEFAULT) {
+    // An MCP server the defaults do not turn on is off again.
+    for (const key of Object.keys(next)) if (isMcpToolKey(key)) delete next[key];
+    return { ...next, ...parseStoredTools(defaults) };
+  }
   for (const [key, flag] of Object.entries(tools || {})) {
-    if (flag === null) next[key] = defaults?.[key] !== false;
+    if (flag === null) next[key] = isMcpToolKey(key) ? defaults?.[key] === true : defaults?.[key] !== false;
     else if (typeof flag === 'boolean') next[key] = flag;
   }
   return next;

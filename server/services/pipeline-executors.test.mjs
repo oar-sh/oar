@@ -6,6 +6,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
+import { migrateStepSessionsMcpOff } from '../migrations/0091-step-sessions-mcp-off.mjs';
 import { createPipelineService } from './pipeline-service.mjs';
 import { createPipelineEventBus } from './pipeline-events.mjs';
 import { createPipelineEngine } from './pipeline-engine.mjs';
@@ -26,9 +27,11 @@ import {
   executorSessionKey,
   executorSettingsHash,
   executorWindow,
+  PIPELINE_MCP_FOOTER,
   resolveExecutor,
   stepRelay,
 } from './pipeline-executors.mjs';
+import { createAgentHandlers } from './pipeline-segments.mjs';
 
 const OWNER = { kind: 'person' };
 const QUIET = { warn() {}, log() {} };
@@ -147,7 +150,7 @@ function realPorts(db, { sessionsOff, usage, created, loopback, clock, groups })
   return dispatcher.pipelineCalls;
 }
 
-function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0, sessionsOff = false, excludeOthers = false, real = false, usage = null, defaultProvider = 'claude', peerPermission = 'full', peerStores = (asked) => asked || null, workspaceRoot = '', groups = null, images = null } = {}) {
+function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0, sessionsOff = false, excludeOthers = false, real = false, usage = null, defaultProvider = 'claude', peerPermission = 'full', peerStores = (asked) => asked || null, workspaceRoot = '', groups = null, images = null, agents = false, mcpServers = () => null, mcpHealthOf = () => null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   let clock = Date.parse('2026-12-18T08:00:00.000Z');
@@ -309,9 +312,17 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
     timers,
     logger: QUIET,
     workspaceRoot: () => workspaceRoot,
+    mcpServers,
+    mcpHealthOf,
   });
   executors.register();
-  engine.registerHandler('agent', {
+  // agents: the real agent handler (pipeline-segments.mjs), its events still recorded.
+  const realAgent = agents ? createAgentHandlers({ executors: () => executors }).agent : null;
+  if (realAgent) engine.registerHandler('agent', { ...realAgent, onEvent: (ctx, event) => {
+    events.push({ kind: event.kind, stepId: ctx.step.id, own: executors.ownTurnEnd(ctx, event), data: event.data });
+    return realAgent.onEvent(ctx, event);
+  } });
+  else engine.registerHandler('agent', {
     // excludeOthers: a check's pick, never the sessions of the run's other steps.
     start: (ctx) => executors.start(ctx, {
       text: `work on ${ctx.step.segment}`,
@@ -1264,6 +1275,122 @@ test('tools: false is the decision tool set without the decision footer or a dec
   assert.doesNotMatch(full.messages[0].body, /step_result tool|Earlier items/);
 });
 
+// executor.mcp: a registry with one server per state the run-time check refuses.
+const MCP_OK = { name: 'docs', transport: 'http', enabled: true, pipelines: true, secretsMissing: [], tools: { state: 'accepted' }, package: null };
+const mcpRegistry = (overrides = {}) => {
+  const servers = new Map([
+    ['docs', MCP_OK],
+    ['wiki', { ...MCP_OK, name: 'wiki' }],
+    ['off', { ...MCP_OK, name: 'off', enabled: false }],
+    ['private', { ...MCP_OK, name: 'private', pipelines: false }],
+    ['locked', { ...MCP_OK, name: 'locked', tools: { state: 'none_seen' } }],
+    ['keyless', { ...MCP_OK, name: 'keyless', secretsMissing: ['API_KEY'] }],
+  ]);
+  for (const [name, value] of Object.entries(overrides)) servers.set(name, value);
+  return () => ({ get: (name) => servers.get(name) || null });
+};
+
+test('executor.mcp: the step session is asked for only the named servers, allow-lists kept; none asks for none', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus, tools: decision, mcp: [wiki, { server: docs, tools: [search, fetch] }] }'), { mcpServers: mcpRegistry() });
+  const runId = await h.trigger('one');
+  assert.equal(h.step(runId, 'a').state, 'running');
+  assert.deepEqual(h.created[0].ctx.stepMcp, [{ server: 'docs', tools: ['fetch', 'search'] }, 'wiki']);
+  assert.ok(h.messages[0].body.includes(PIPELINE_MCP_FOOTER));
+
+  const none = setup(ONE('{ provider: claude, model: opus, tools: decision }'), { mcpServers: mcpRegistry() });
+  await none.trigger('one');
+  assert.deepEqual(none.created[0].ctx.stepMcp, []);
+  assert.equal(none.messages[0].body.includes(PIPELINE_MCP_FOOTER), false);
+});
+
+test('executor.mcp: a segment\'s list replaces the pipeline\'s, and [] there means none', async () => {
+  for (const [own, expected] of [['[wiki]', ['wiki']], ['[]', []]]) {
+    const h = setup(CHAIN('{ provider: claude, model: opus, tools: decision, mcp: [{ server: docs, tools: [search] }] }', `{ mcp: ${own} }`), { mcpServers: mcpRegistry() });
+    const runId = await h.trigger('chain');
+    assert.deepEqual(h.created[0].ctx.stepMcp, [{ server: 'docs', tools: ['search'] }], own);
+    await h.result(runId, 'a', { x: 'done' });
+    assert.deepEqual(h.created[1].ctx.stepMcp, expected, own);
+  }
+});
+
+test('executor.mcp on full tools: named servers, no MCP footer (the full tool set has its own rules)', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus, mcp: [docs] }'), { mcpServers: mcpRegistry() });
+  await h.trigger('one');
+  assert.deepEqual(h.created[0].ctx.stepMcp, ['docs']);
+  assert.equal(h.messages[0].body.includes(PIPELINE_MCP_FOOTER), false);
+});
+
+test('executor.mcp: a server that cannot serve the step fails it executor_mcp_unavailable before anything is made, naming server and reason', async () => {
+  for (const [server, reason, options] of [
+    ['off', 'disabled', {}],
+    ['private', 'not_for_pipelines', {}],
+    ['locked', 'tools_unaccepted', {}],
+    ['keyless', 'secret_missing', {}],
+    ['gone', 'unknown', {}],
+    ['docs', 'down', { mcpHealthOf: (name) => (name === 'docs' ? 'down' : null) }],
+    ['docs', 'unknown', { mcpServers: () => null }],
+  ]) {
+    const h = setupUnchecked(ONE(`{ provider: claude, model: opus, tools: decision, mcp: [wiki, ${server}] }`), { mcpServers: mcpRegistry(), ...options });
+    const runId = await h.trigger('one');
+    const step = h.step(runId, 'a');
+    assert.equal(step.state, 'failed', server);
+    assert.deepEqual({ code: step.error.code, message: step.error.message }, { code: 'executor_mcp_unavailable', message: `MCP server ${server} cannot serve this step: ${reason}` }, server);
+    assert.equal(h.created.length, 0, server);
+    assert.equal(h.messages.length, 0, server);
+  }
+});
+
+test('executor.mcp: the pipelines switch turned off after the save stops the next step', async () => {
+  let pipelines = true;
+  const registry = () => ({ get: (name) => (name === 'docs' ? { ...MCP_OK, pipelines } : null) });
+  const h = setup(ONE('{ provider: claude, model: opus, tools: decision, mcp: [docs] }'), { mcpServers: registry });
+  const first = await h.trigger('one');
+  assert.equal(h.step(first, 'a').state, 'running');
+  await h.result(first, 'a');
+  pipelines = false;
+  const second = await h.trigger('one');
+  assert.equal(h.step(second, 'a').error.code, 'executor_mcp_unavailable');
+});
+
+test('executor.mcp is in the settings hash: servers and tools change it, order does not, none leaves it as it was', () => {
+  const base = { kind: 'temporary', provider: 'claude', model: 'opus' };
+  const hash = executorSettingsHash;
+  assert.equal(hash({ ...base, mcp: [] }), hash(base));
+  assert.notEqual(hash({ ...base, mcp: ['docs'] }), hash(base));
+  assert.notEqual(hash({ ...base, mcp: ['docs'] }), hash({ ...base, mcp: ['wiki'] }));
+  assert.notEqual(hash({ ...base, mcp: [{ server: 'docs', tools: ['search'] }] }), hash({ ...base, mcp: ['docs'] }));
+  assert.equal(hash({ ...base, mcp: ['wiki', { server: 'docs', tools: ['b', 'a'] }] }), hash({ ...base, mcp: [{ server: 'docs', tools: ['a', 'b'] }, 'wiki'] }));
+});
+
+test('executor.mcp after migration 0091: a kept step session made before it keeps its context with its servers off; naming a server makes a fresh session with exactly that one', async () => {
+  const h = setup(ONE('{ kind: spawned, provider: claude, model: opus, tools: decision }'), { mcpServers: mcpRegistry() });
+  const first = await h.trigger('one');
+  const conv = h.step(first, 'a').conversationId;
+  await h.result(first, 'a');
+  // As a session made before executor mcp left it: the default-on server on.
+  h.db.prepare('INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run(conv, 'step', 'x', 'x');
+  h.db.prepare('UPDATE conversations SET tools_json = ? WHERE id = ?').run(JSON.stringify({ 'mcp.docs': true }), conv);
+  migrateStepSessionsMcpOff(h.db);
+  assert.deepEqual(JSON.parse(h.db.prepare('SELECT tools_json FROM conversations WHERE id = ?').get(conv).tools_json), { 'mcp.docs': false });
+
+  // Unchanged settings: the same session, its context kept.
+  const second = await h.trigger('one');
+  assert.equal(h.step(second, 'a').conversationId, conv);
+  assert.equal(h.created.length, 1);
+  await h.result(second, 'a');
+
+  // executor.mcp [docs]: a fresh bootstrap asked for exactly docs, never the zeroed map.
+  const service = createPipelineService({ db: h.db, selfRelayId: 'relay-a', logger: QUIET });
+  service.update(OWNER, 'one', { text: ONE('{ kind: spawned, provider: claude, model: opus, tools: decision, mcp: [docs] }') });
+  h.engine.pipelineChanged?.(h.run(first).pipelineId);
+  const third = await h.trigger('one');
+  const fresh = h.step(third, 'a').conversationId;
+  assert.notEqual(fresh, conv);
+  assert.equal(h.created.length, 2);
+  assert.deepEqual(h.created[1].ctx.stepMcp, ['docs']);
+  assert.deepEqual(h.rows().map((row) => [row.conversation_id, !!row.retired_at]), [[conv, true], [fresh, false]]);
+});
+
 test('a model that skipped the property check fails the step before anything is made: provider, permanent, peer, rotation', async () => {
   for (const [executor, message] of [
     ['{ provider: github, model: opus, tools: decision }', 'not built yet: executor.tools: decision is not enforced by github'],
@@ -1508,4 +1635,604 @@ test('session busy: a temporary scope:run session takes one of its run\'s indepe
   assert.equal(h.created.length, 1);
   await h.result(runId, 'b');
   assert.equal(h.run(runId).state, 'succeeded');
+});
+
+// -- what a new attempt is told (send_back, retry_step, retry_item) ------------
+
+const CARRY_HEAD = 'Messages to earlier attempts of this step (newest last):';
+/** The newest prompt queued into the step's session. */
+const promptOf = (h, step) => [...h.messages].reverse().find((message) => message.conv === step.conversationId)?.body || '';
+/** A message typed into `conversationId`: the owner's (no kind, no origin), an agent's (origin_json) or the pipeline's (kind). */
+function typed(h, conversationId, body, { at = '2026-12-18T08:00:30.000Z', kind = null, origin = null } = {}) {
+  h.db.prepare('INSERT INTO messages (id, conversation_id, role, text, timestamp, kind, origin_json) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(`typed-${h.db.prepare('SELECT COUNT(*) AS n FROM messages').get().n + 1}`, conversationId, 'user', body, at, kind, origin);
+}
+/** The block's lines after its head, up to the step_result footer. */
+const blockOf = (prompt) => (prompt.split(CARRY_HEAD)[1] || '').split('\n---\n')[0].trim().split('\n');
+const failStep = async (h, runId, step) => {
+  h.engine.submitStepResult({ run: runId, step: step.id, outputs: {}, status: 'failed', note: 'no', caller: { relayId: 'relay-a', conversationId: step.conversationId } });
+  await h.settle();
+};
+
+test('carry: a send-back tells the new attempt in its new session what the maintainer and the owner sent to the earlier one; not an agent\'s, the pipeline\'s own or another segment\'s', async () => {
+  const h = setup(CHAIN('{ provider: claude, model: opus }'));
+  const runId = await h.trigger('chain');
+  const a1 = h.step(runId, 'a');
+  assert.ok(!promptOf(h, a1).includes(CARRY_HEAD), 'a first attempt is told nothing');
+  await h.tick(10_000);
+  assert.equal(h.engine.noteSentMessage(a1.id, { text: 'Use the cached input.' }), true);
+  typed(h, a1.conversationId, 'Take the short route.', { at: '2026-12-18T08:00:12.000Z' });
+  typed(h, a1.conversationId, 'Another agent says hello.', { at: '2026-12-18T08:00:13.000Z', origin: '{"relayName":"far","conversationId":"conv-far"}' });
+  typed(h, a1.conversationId, 'A reminder of the pipeline.', { at: '2026-12-18T08:00:14.000Z', kind: 'pipeline-step' });
+  await h.tick(5_000);
+  await h.result(runId, 'a', { x: 'one' });
+  const b1 = h.step(runId, 'b');
+  h.engine.noteSentMessage(b1.id, { text: 'Only for b.' });
+  typed(h, b1.conversationId, 'Typed to b.', { at: '2026-12-18T08:00:40.000Z' });
+  await failStep(h, runId, b1);
+  h.engine.controlRun(runId, { action: 'send_back', step: b1.id, segment: 'a', actor: OWNER });
+  await h.settle();
+  const a2 = h.step(runId, 'a');
+  assert.notEqual(a2.id, a1.id);
+  assert.notEqual(a2.conversationId, a1.conversationId, 'a new session');
+  const prompt = promptOf(h, a2);
+  assert.match(prompt, /^work on a\n/);
+  const block = prompt.slice(prompt.indexOf(CARRY_HEAD));
+  assert.equal(block.split('\n').slice(0, 3).join('\n'), [
+    CARRY_HEAD,
+    '— maintainer, 2026-12-18 08:00: Use the cached input.',
+    '— owner, 2026-12-18 08:00: Take the short route.',
+  ].join('\n'));
+  assert.doesNotMatch(prompt, /Another agent|A reminder|Only for b|Typed to b/);
+  // The record is in the database: a relay started again reads the same (a fresh reader).
+  const { createCarry } = await import('./pipeline-carry.mjs');
+  const rows = h.db.prepare("SELECT * FROM pipeline_steps WHERE run_id = ? AND segment = 'a' AND id <> ?").all(runId, a2.id);
+  assert.deepEqual(createCarry({ db: h.db }).collect(rows).map((one) => `${one.by}: ${one.text}`), ['maintainer: Use the cached input.', 'owner: Take the short route.']);
+});
+
+test('carry: retry_step carries every earlier attempt, oldest first; past 10 messages the oldest are left out and counted', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'));
+  const runId = await h.trigger('one');
+  const first = h.step(runId, 'a');
+  await h.tick(60_000);
+  h.engine.noteSentMessage(first.id, { text: 'first attempt' });
+  await failStep(h, runId, first);
+  h.engine.controlRun(runId, { action: 'retry_step', step: first.id, actor: OWNER });
+  await h.settle();
+  const second = h.step(runId, 'a');
+  assert.match(blockOf(promptOf(h, second)).join('\n'), /^— maintainer, [\d-]+ [\d:]+: first attempt$/);
+  await h.tick(60_000);
+  h.engine.noteSentMessage(second.id, { text: 'second attempt' });
+  await failStep(h, runId, second);
+  h.engine.controlRun(runId, { action: 'retry_step', step: second.id, actor: OWNER });
+  await h.settle();
+  const third = h.step(runId, 'a');
+  assert.equal(third.attempt, 3);
+  assert.deepEqual(blockOf(promptOf(h, third)).map((line) => line.split(': ').pop()), ['first attempt', 'second attempt']);
+  for (let n = 1; n <= 11; n += 1) {
+    await h.tick(60_000);
+    h.engine.noteSentMessage(third.id, { text: `third ${n}` });
+  }
+  await failStep(h, runId, third);
+  h.engine.controlRun(runId, { action: 'retry_step', step: third.id, actor: OWNER });
+  await h.settle();
+  const fourth = h.step(runId, 'a');
+  const block = blockOf(promptOf(h, fourth));
+  assert.equal(block[0], '(3 earlier messages left out)');
+  assert.deepEqual(block.slice(1).map((line) => line.split(': ').pop()), Array.from({ length: 10 }, (_, i) => `third ${i + 2}`));
+  // Ten exactly: none left out.
+  const h2 = setup(ONE('{ provider: claude, model: opus }'));
+  const run2 = await h2.trigger('one');
+  const only = h2.step(run2, 'a');
+  for (let n = 1; n <= 10; n += 1) {
+    await h2.tick(1000);
+    h2.engine.noteSentMessage(only.id, { text: `m${n}` });
+  }
+  await failStep(h2, run2, only);
+  h2.engine.controlRun(run2, { action: 'retry_step', step: only.id, actor: OWNER });
+  await h2.settle();
+  const lines10 = blockOf(promptOf(h2, h2.step(run2, 'a')));
+  assert.equal(lines10.length, 10);
+  assert.match(lines10[0], /: m1$/);
+});
+
+test('carry: guidance typed into a failed attempt\'s session before Retry is carried; an earlier attempt\'s text goes once', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'));
+  const runId = await h.trigger('one');
+  const first = h.step(runId, 'a');
+  await h.tick(60_000);
+  await failStep(h, runId, first);
+  const after = (step) => {
+    const ended = h.db.prepare('SELECT ended_at FROM pipeline_steps WHERE id = ?').get(step.id).ended_at;
+    return new Date(Date.parse(ended) + 1000).toISOString();
+  };
+  typed(h, first.conversationId, 'Use the second source.', { at: after(first) });
+  await h.tick(5_000);
+  h.engine.controlRun(runId, { action: 'retry_step', step: first.id, actor: OWNER });
+  await h.settle();
+  const second = h.step(runId, 'a');
+  assert.notEqual(second.conversationId, first.conversationId);
+  assert.deepEqual(blockOf(promptOf(h, second)).map((line) => line.split(': ').pop()), ['Use the second source.']);
+  await h.tick(60_000);
+  await failStep(h, runId, second);
+  typed(h, second.conversationId, 'Skip the cache too.', { at: after(second) });
+  await h.tick(5_000);
+  h.engine.controlRun(runId, { action: 'retry_step', step: second.id, actor: OWNER });
+  await h.settle();
+  const third = h.step(runId, 'a');
+  assert.deepEqual(blockOf(promptOf(h, third)).map((line) => line.split(': ').pop()), ['Use the second source.', 'Skip the cache too.']);
+});
+
+test('carry: a reused session (scope run) gets no block; the messages are still kept on the new attempt', async () => {
+  const h = setup(ONE('{ kind: temporary, scope: run, provider: claude, model: opus }'));
+  const runId = await h.trigger('one');
+  const first = h.step(runId, 'a');
+  h.engine.noteSentMessage(first.id, { text: 'Look again.' });
+  await failStep(h, runId, first);
+  h.engine.controlRun(runId, { action: 'retry_step', step: first.id, actor: OWNER });
+  await h.settle();
+  const second = h.step(runId, 'a');
+  assert.equal(second.conversationId, first.conversationId, 'the run\'s session again');
+  assert.equal(h.created.length, 1);
+  assert.ok(!promptOf(h, second).includes(CARRY_HEAD));
+  assert.equal(handlerOf(h, second.id).__carried?.[0]?.text, 'Look again.');
+});
+
+test('carry: a fan-out item is told only what its own earlier attempt was sent', async () => {
+  const h = setup(header('fan',
+    'executor: { provider: claude, model: opus }',
+    'run: { max_steps: 8, parallel: 4 }',
+    'inputs:',
+    '  - { name: refs, type: list, items: { type: text } }',
+    'segments:',
+    '  split: { type: fanout, inputs: { items: inputs.refs }, max_parallel: 2 }',
+    '  sheet: { type: agent, inputs: { ref: split.item }, outputs: [{ name: out, type: text }] }',
+    '  collect: { type: join, fanout: split, inputs: { outs: sheet.out } }',
+  ));
+  const runId = await h.trigger('fan', { refs: ['r-one', 'r-two'] });
+  const sheets = () => h.run(runId).steps.filter((step) => step.segment === 'sheet');
+  const [first, second] = sheets();
+  assert.ok(first && second && first.itemKey !== second.itemKey, JSON.stringify(h.states(runId)));
+  h.engine.noteSentMessage(first.id, { text: 'for the first item' });
+  h.engine.noteSentMessage(second.id, { text: 'for the second item' });
+  await failStep(h, runId, first);
+  h.engine.controlRun(runId, { action: 'retry_item', step: first.id, item: first.itemKey, actor: OWNER });
+  await h.settle();
+  const again = sheets().find((step) => step.itemKey === first.itemKey && step.id !== first.id);
+  assert.ok(again, JSON.stringify(h.states(runId)));
+  const prompt = promptOf(h, again);
+  assert.match(prompt, /for the first item/);
+  assert.doesNotMatch(prompt, /for the second item/);
+});
+
+test('carry: after the fanout ran again, an item is told what was sent to the same item, not to the one that sat at its place', async () => {
+  const h = setup(header('refan',
+    'executor: { provider: claude, model: opus }',
+    'run: { max_steps: 12, parallel: 4 }',
+    'segments:',
+    '  list: { type: agent, outputs: [{ name: refs, type: list, items: { type: text } }] }',
+    '  split: { type: fanout, inputs: { items: list.refs }, max_parallel: 2 }',
+    '  sheet: { type: agent, inputs: { ref: split.item }, outputs: [{ name: out, type: text }] }',
+    '  collect: { type: join, fanout: split, inputs: { outs: sheet.out } }',
+  ));
+  const runId = await h.trigger('refan');
+  await h.result(runId, 'list', { refs: ['r-one', 'r-two'] });
+  const sheets = () => h.run(runId).steps.filter((step) => step.segment === 'sheet' && !step.supersededAt);
+  const [first, second] = sheets();
+  assert.ok(first && second, JSON.stringify(h.states(runId)));
+  h.engine.noteSentMessage(first.id, { text: 'about r-one' });
+  h.engine.noteSentMessage(second.id, { text: 'about r-two' });
+  await failStep(h, runId, first);
+  h.engine.controlRun(runId, { action: 'send_back', step: first.id, segment: 'list', actor: OWNER });
+  await h.settle();
+  await h.result(runId, 'list', { refs: ['r-two', 'r-three'] });
+  const fresh = h.run(runId).steps.filter((step) => step.segment === 'sheet' && ![first.id, second.id].includes(step.id));
+  const at = (key) => fresh.find((step) => step.itemKey === key);
+  assert.ok(at(first.itemKey) && at(second.itemKey), JSON.stringify(h.states(runId)));
+  const zero = promptOf(h, at(first.itemKey));
+  assert.match(zero, /about r-two/, 'r-two moved to the first place and keeps its message');
+  assert.doesNotMatch(zero, /about r-one/, 'not the message of the item that sat there');
+  assert.ok(!promptOf(h, at(second.itemKey)).includes(CARRY_HEAD), 'r-three is new: told nothing');
+});
+
+// -- a turn that ends without step_result: one reminder per attempt ------------
+
+const REMINDER = /^Your turn ended without calling step_result for step /;
+/** The prompts the pipeline queued into a session, oldest first. */
+const queuedInto = (h, conversationId) => h.messages.filter((message) => message.conv === conversationId);
+const ownIds = (h, step) => handlerOf(h, step.id).__executor?.queueMessageIds || [];
+/** This relay's turn tap: the turn of `id` (a queue message id) in the step's session ended. */
+async function endTurn(h, step, id) {
+  h.engine.noteEvent({ kind: 'turn_end', conversationId: step.conversationId, queueMessageId: id, queueMessageIds: [id], status: 'done', replyText: 'all done' });
+  await h.settle();
+}
+
+test('reminder: a turn that ends without step_result gets one reminder in the same session, naming the outputs; its turn is the step\'s own; a second turn end sends none', async () => {
+  const h = setup(CHAIN('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('chain');
+  const a = h.step(runId, 'a');
+  assert.equal(a.state, 'running');
+  const [first] = ownIds(h, a);
+  assert.ok(first);
+  await endTurn(h, a, 'q-someone-else');
+  assert.equal(queuedInto(h, a.conversationId).length, 1, 'another turn in the session is not the step\'s');
+  await endTurn(h, a, first);
+  const sent = queuedInto(h, a.conversationId);
+  assert.equal(sent.length, 2, 'one reminder');
+  const reminder = sent[1];
+  assert.match(reminder.body, REMINDER);
+  assert.match(reminder.body, new RegExp(`step a \\(${a.id}\\)`));
+  assert.match(reminder.body, /call step_result with the outputs x\./);
+  const said = reminder.body.split('\n---\n')[0];
+  assert.match(said, /still waiting on a sub-agent, a child session or a late reply, simply keep waiting/);
+  assert.doesNotMatch(said, /failed/, 'giving up is not the offered way out');
+  assert.match(reminder.body, new RegExp(`step: "${a.id}"`), 'the step_result footer follows');
+  assert.equal(h.kinds.get(reminder.id), 'pipeline-step', 'the pipeline\'s own message: no carry, no owner message');
+  assert.deepEqual(ownIds(h, a), [first, reminder.id]);
+  assert.ok(handlerOf(h, a.id).__reminded);
+  await endTurn(h, a, reminder.id);
+  const ends = h.events.filter((event) => event.kind === 'turn_end' && event.stepId === a.id);
+  assert.deepEqual(ends.map((event) => event.own), [false, true, true], 'the reminder\'s turn end is the step\'s own');
+  assert.equal(queuedInto(h, a.conversationId).length, 2, 'no second reminder');
+  assert.equal(h.step(runId, 'a').state, 'running', 'the step stays running');
+  await h.result(runId, 'a', { x: 'one' });
+  assert.equal(h.step(runId, 'a').state, 'succeeded');
+});
+
+test('reminder: a step with no outputs is told to hand in {}', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  await endTurn(h, a, ownIds(h, a)[0]);
+  assert.match(queuedInto(h, a.conversationId)[1]?.body || '', /with the outputs \{\} \(this step has none\)\./);
+});
+
+test('reminder: after a refused result the turn end fails the step (port_check) and sends no reminder', async () => {
+  const h = setup(CHAIN('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('chain');
+  const a = h.step(runId, 'a');
+  assert.throws(() => h.engine.submitStepResult({ run: runId, step: a.id, outputs: { x: 5 }, status: 'ok', caller: { relayId: 'relay-a', conversationId: a.conversationId } }));
+  await h.settle();
+  assert.equal(h.step(runId, 'a').state, 'running', 'a refusal keeps the step running');
+  await endTurn(h, a, ownIds(h, a)[0]);
+  const failed = h.run(runId).steps.find((step) => step.id === a.id);
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.error.code, 'port_check');
+  assert.equal(queuedInto(h, a.conversationId).length, 1, 'no reminder');
+  assert.equal(handlerOf(h, a.id).__reminded, undefined);
+});
+
+test('reminder: a step that is no longer running is not reminded', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  const state = handlerOf(h, a.id);
+  h.engine.controlRun(runId, { action: 'stop', actor: OWNER });
+  await h.settle();
+  assert.notEqual(h.step(runId, 'a').state, 'running');
+  let set = 0;
+  const ctx = { step: a, state: () => state, setState: () => { set += 1; return true; } };
+  assert.equal(await h.executors.remind(ctx, 'Hand it in.'), false);
+  assert.equal(set, 0, 'nothing is written');
+  assert.equal(queuedInto(h, a.conversationId).length, 1);
+});
+
+test('reminder: a send-back\'s new attempt is reminded once again', async () => {
+  const h = setup(CHAIN('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('chain');
+  const a1 = h.step(runId, 'a');
+  await endTurn(h, a1, ownIds(h, a1)[0]);
+  assert.equal(queuedInto(h, a1.conversationId).length, 2);
+  await h.result(runId, 'a', { x: 'one' });
+  const b = h.step(runId, 'b');
+  await failStep(h, runId, b);
+  h.engine.controlRun(runId, { action: 'send_back', step: b.id, segment: 'a', actor: OWNER });
+  await h.settle();
+  const a2 = h.step(runId, 'a');
+  assert.notEqual(a2.id, a1.id);
+  assert.equal(handlerOf(h, a2.id).__reminded, undefined);
+  await endTurn(h, a2, ownIds(h, a2)[0]);
+  const sent = queuedInto(h, a2.conversationId);
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].body, new RegExp(`step a \\(${a2.id}\\)`));
+  await endTurn(h, a2, sent[1].id);
+  assert.equal(queuedInto(h, a2.conversationId).length, 2);
+});
+
+test('reminder: a paired step\'s reminder is a send there, and the poll follows its turn', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  h.far.turn.set('msg-1', 'done');
+  await h.tick(10_000);
+  assert.equal(h.far.sent.length, 2, 'the reminder is sent there');
+  const [, reminder] = h.far.sent;
+  assert.match(reminder.args.text, REMINDER);
+  assert.deepEqual({ session: reminder.args.session, wait: reminder.args.wait_seconds }, { session: a.conversationId, wait: 0 });
+  assert.deepEqual(ownIds(h, a), ['msg-1', 'msg-2']);
+  assert.equal(h.messages.length, 0, 'nothing is queued on this relay');
+  await h.tick(10_000);
+  assert.equal(h.far.waits.at(-1).args.message_id, 'msg-2', 'the poll follows the reminder\'s turn');
+  h.far.turn.set('msg-2', 'done');
+  await h.tick(10_000);
+  const ends = h.events.filter((event) => event.kind === 'turn_end');
+  assert.deepEqual(ends.map((event) => event.own), [true, true]);
+  assert.equal(h.far.sent.length, 2, 'no second reminder');
+});
+
+test('reminder: after a restart a paired step polls its newest prompt, the reminder, not the first', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  h.far.turn.set('msg-1', 'done');
+  await h.tick(10_000);
+  assert.deepEqual(ownIds(h, a), ['msg-1', 'msg-2']);
+  // The relay went down: no poll is left; the handler's restore arms it again.
+  h.executors.close();
+  const row = h.db.prepare('SELECT relay, conversation_id, state FROM pipeline_steps WHERE id = ?').get(a.id);
+  const ctx = {
+    step: { id: a.id, relay: row.relay, state: row.state, conversationId: row.conversation_id },
+    run: { id: runId },
+    pipeline: { key: 'one' },
+    state: () => handlerOf(h, a.id),
+    touch: () => true,
+  };
+  assert.equal(await h.executors.restore(ctx), true);
+  const before = h.far.waits.length;
+  await h.tick(10_000);
+  assert.ok(h.far.waits.length > before, 'the poll runs again');
+  assert.equal(h.far.waits.at(-1).args.message_id, 'msg-2');
+});
+
+test('reminder: a paired step that ended during the send, or whose state write is refused, keeps no id and gets no poll for the reminder', async () => {
+  for (const how of ['ended', 'refused']) {
+    const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+    const runId = await h.trigger('one');
+    const a = h.step(runId, 'a');
+    let writes = 0;
+    const ctx = {
+      step: h.db.prepare('SELECT * FROM pipeline_steps WHERE id = ?').get(a.id),
+      run: h.db.prepare('SELECT * FROM pipeline_runs WHERE id = ?').get(runId),
+      pipeline: { key: 'one' },
+      state: () => handlerOf(h, a.id),
+      setState: () => {
+        writes += 1;
+        if (writes === 1) {
+          // The guard's write lands; then the step ends (ended) or its next write is refused.
+          if (how === 'ended') h.engine.controlRun(runId, { action: 'stop', actor: OWNER });
+          return true;
+        }
+        // ended: the fake still says yes, so only the re-read of the row stops it.
+        return how === 'ended';
+      },
+      touch: () => true,
+    };
+    assert.equal(await h.executors.remind(ctx, 'Hand it in.'), false, how);
+    assert.equal(h.far.sent.length, 2, `${how}: the reminder went out`);
+    assert.deepEqual(ownIds(h, a), ['msg-1'], `${how}: no id kept`);
+    await h.settle();
+    await h.tick(10_000);
+    assert.ok(!h.far.waits.some((wait) => wait.args.message_id === 'msg-2'), `${how}: no poll for the reminder`);
+  }
+});
+
+/** This relay's error tap: the turn of `id` in the step's session failed (or paused, for usage_limit). */
+async function breakTurn(h, step, id, errorKind = 'turn_failed') {
+  h.engine.noteEvent({ kind: 'turn_error', conversationId: step.conversationId, queueMessageId: id, queueMessageIds: [id], errorKind, message: 'the worker went away' });
+  await h.settle();
+}
+
+test('reminder: a turn the person stopped stays silent; a turn that broke off is reminded once, even when the worker keeps dying', async () => {
+  const stopped = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const run1 = await stopped.trigger('one');
+  const a1 = stopped.step(run1, 'a');
+  stopped.engine.noteEvent({ kind: 'turn_end', conversationId: a1.conversationId, queueMessageId: ownIds(stopped, a1)[0], queueMessageIds: [ownIds(stopped, a1)[0]], status: 'stopped', replyText: '' });
+  await stopped.settle();
+  assert.equal(queuedInto(stopped, a1.conversationId).length, 1, 'no reminder after a stop');
+  assert.equal(handlerOf(stopped, a1.id).__reminded, undefined);
+  assert.equal(stopped.step(run1, 'a').state, 'running');
+
+  const broken = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const run2 = await broken.trigger('one');
+  const a2 = broken.step(run2, 'a');
+  await breakTurn(broken, a2, ownIds(broken, a2)[0]);
+  const sent = queuedInto(broken, a2.conversationId);
+  assert.equal(sent.length, 2, 'one reminder after the break');
+  assert.match(sent[1].body, REMINDER);
+  assert.ok(handlerOf(broken, a2.id).__reminded);
+  await breakTurn(broken, a2, sent[1].id);
+  await breakTurn(broken, a2, sent[1].id);
+  assert.equal(queuedInto(broken, a2.conversationId).length, 2, 'a worker that keeps dying gets no second reminder');
+  assert.equal(broken.step(run2, 'a').state, 'running');
+});
+
+test('reminder: a refused result still fails the step (port_check) when the person then stops the turn; no reminder', async () => {
+  for (const status of ['stopped', 'cancelled', 'done']) {
+    const h = setup(CHAIN('{ provider: claude, model: opus }'), { agents: true });
+    const runId = await h.trigger('chain');
+    const a = h.step(runId, 'a');
+    assert.throws(() => h.engine.submitStepResult({ run: runId, step: a.id, outputs: { x: 7 }, caller: { relayId: 'relay-a', conversationId: a.conversationId } }));
+    const id = ownIds(h, a)[0];
+    h.engine.noteEvent({ kind: 'turn_end', conversationId: a.conversationId, queueMessageId: id, queueMessageIds: [id], status, replyText: '' });
+    await h.settle();
+    const step = h.step(runId, 'a');
+    assert.equal(step.state, 'failed', status);
+    assert.equal(step.error.code, 'port_check', status);
+    assert.equal(queuedInto(h, a.conversationId).length, 1, `${status}: no reminder`);
+  }
+});
+
+test('reminder: per status of this relay\'s turn end and error', async () => {
+  const cases = [
+    { kind: 'turn_end', status: 'done', reminds: true },
+    { kind: 'turn_end', status: 'failed', reminds: true },
+    { kind: 'turn_end', status: 'stopped', reminds: false },
+    { kind: 'turn_end', status: 'cancelled', reminds: false },
+    { kind: 'turn_end', status: 'a-status-added-later', reminds: true },
+    { kind: 'turn_error', errorKind: 'turn_failed', reminds: true },
+    { kind: 'turn_error', errorKind: 'usage_limit', reminds: false },
+  ];
+  for (const one of cases) {
+    const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+    const runId = await h.trigger('one');
+    const a = h.step(runId, 'a');
+    const id = ownIds(h, a)[0];
+    if (one.kind === 'turn_end') h.engine.noteEvent({ kind: 'turn_end', conversationId: a.conversationId, queueMessageId: id, queueMessageIds: [id], status: one.status, replyText: '' });
+    else h.engine.noteEvent({ kind: 'turn_error', conversationId: a.conversationId, queueMessageId: id, queueMessageIds: [id], errorKind: one.errorKind, message: 'x' });
+    await h.settle();
+    assert.equal(queuedInto(h, a.conversationId).length, one.reminds ? 2 : 1, `${one.kind} ${one.status || one.errorKind}`);
+  }
+});
+
+test('reminder: per status of a paired step\'s turn: done and failed remind, stopped and cancelled do not', async () => {
+  for (const [status, reminds] of [['done', true], ['failed', true], ['stopped', false], ['cancelled', false]]) {
+    const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+    await h.trigger('one');
+    h.far.turn.set('msg-1', status);
+    await h.tick(10_000);
+    assert.equal(h.far.sent.length, reminds ? 2 : 1, status);
+    if (reminds) assert.match(h.far.sent[1].args.text, REMINDER);
+  }
+});
+
+test('a cwd with {{ run.relay }} on this relay is filled with this relay\'s name', async (t) => {
+  const root = placedRoot(t);
+  fs.mkdirSync(path.join(root, 'work', 'home-a'), { recursive: true });
+  const h = setup(PLACED('{ provider: claude, model: opus, cwd: "work/{{ run.relay }}" }'), { workspaceRoot: root });
+  const runId = await h.trigger('placed', { id: 'one' });
+  assert.equal(h.step(runId, 'a').state, 'running');
+  assert.equal(h.created[0].args.cwd, path.join(root, 'work', 'home-a'));
+});
+
+// PIPE-EXECUTOR-PLACEHOLDERS: a model and an effort filled per step, as the cwd is.
+const PICKED = (executor, { untrusted = false, bExecutor = '' } = {}) => header('picked',
+  'run: { parallel: 4 }',
+  'inputs:',
+  `  - { name: model, type: text${untrusted ? ', untrusted: true' : ''} }`,
+  `executor: ${executor}`,
+  'segments:',
+  '  a:',
+  '    type: agent',
+  '    inputs: { model: inputs.model }',
+  '    outputs: [{ name: effort, type: text }, { name: model, type: text }]',
+  '  b:',
+  '    type: agent',
+  '    inputs: { effort: a.effort, model: a.model }',
+  ...(bExecutor ? [`    executor: ${bExecutor}`] : []),
+);
+
+test('executor model and effort: the model from the run input reaches create_session; b\'s effort from an upstream output', async () => {
+  const h = setup(PICKED('{ provider: claude, model: "{{ inputs.model }}" }', { bExecutor: '{ model: opus, effort: "{{ inputs.effort }}" }' }));
+  const runId = await h.trigger('picked', { model: 'claude-sonnet-5' });
+  assert.equal(h.step(runId, 'a').state, 'running', JSON.stringify(h.step(runId, 'a').error));
+  assert.equal(h.created[0].args.model, 'claude-sonnet-5');
+  assert.equal(h.step(runId, 'a').executor.model, 'claude-sonnet-5', 'the step keeps the model it ran with');
+  await h.result(runId, 'a', { effort: 'high', model: 'x' });
+  assert.equal(h.step(runId, 'b').state, 'running', JSON.stringify(h.step(runId, 'b').error));
+  assert.deepEqual([h.created[1].args.model, h.created[1].args.effort], ['opus', 'high']);
+});
+
+test('executor model: a default fills a missing input; filled empty is as not written', async () => {
+  const h = setup(PICKED('{ provider: claude, model: "{{ inputs.model | default: \\"claude-haiku-5\\" }}", effort: "{{ inputs.model }}" }'));
+  const runId = await h.trigger('picked', { model: '' });
+  assert.equal(h.step(runId, 'a').state, 'running', JSON.stringify(h.step(runId, 'a').error));
+  assert.equal(h.created[0].args.model, 'claude-haiku-5');
+  assert.equal(h.created[0].args.effort, undefined, 'an effort filled empty is not sent');
+});
+
+test('executor model: unfilled is executor_placeholder, an untrusted input is executor_untrusted; nothing is created', async () => {
+  for (const [text, inputs, code, message] of [
+    [PICKED('{ provider: claude, model: "{{ run.nope }}" }'), { model: 'x' }, 'executor_placeholder', /the model \{\{ run\.nope \}\}: /],
+    [PICKED('{ provider: claude, model: opus, effort: "{{ a.effort }}" }'), { model: 'x' }, 'executor_placeholder', /the effort \{\{ a\.effort \}\}/],
+    [PICKED('{ provider: claude, model: "{{ inputs.model }}" }', { untrusted: true }), { model: 'claude-opus-5' }, 'executor_untrusted', /reads untrusted text \(inputs\.model\): an untrusted value can't pick the model or effort/],
+    [PICKED('{ provider: claude, model: opus, effort: "x{{ inputs.model }}" }', { untrusted: true }), { model: 'high' }, 'executor_untrusted', /the effort .*an untrusted value can't pick/],
+  ]) {
+    const h = setup(text);
+    const step = h.step(await h.trigger('picked', inputs), 'a');
+    assert.equal(step.state, 'failed', code);
+    assert.equal(step.error.code, code);
+    assert.match(step.error.message, message);
+    assert.equal(h.created.length, 0);
+    assert.equal(h.messages.length, 0);
+  }
+});
+
+test('executor model under scope run: the steps with another filled model get another session; the same model shares one', async () => {
+  const h = setup(header('two',
+    'inputs:',
+    '  - { name: m1, type: text }',
+    '  - { name: m2, type: text }',
+    'executor: { provider: claude, scope: run, model: "{{ inputs.m }}" }',
+    'segments:',
+    '  a: { type: agent, inputs: { m: inputs.m1 }, outputs: [{ name: x, type: text }] }',
+    '  b: { type: agent, inputs: { m: inputs.m2, x: a.x }, outputs: [{ name: x, type: text }] }',
+    '  c: { type: agent, inputs: { m: inputs.m1, x: b.x } }',
+  ));
+  const runId = await h.trigger('two', { m1: 'claude-opus-5', m2: 'claude-sonnet-5' });
+  await h.result(runId, 'a', { x: '1' });
+  await h.result(runId, 'b', { x: '2' });
+  assert.equal(h.step(runId, 'c').state, 'running', JSON.stringify(h.step(runId, 'c').error));
+  assert.deepEqual(h.created.map((made) => made.args.model), ['claude-opus-5', 'claude-sonnet-5', 'claude-opus-5']);
+  assert.notEqual(h.step(runId, 'b').conversationId, h.step(runId, 'a').conversationId, 'another model, another session');
+});
+
+test('executor effort under scope run: filled empty and filled blank are both as not written, so the steps share one session', async () => {
+  const h = setup(header('blank',
+    'inputs:',
+    '  - { name: e1, type: text }',
+    '  - { name: e2, type: text }',
+    'executor: { provider: claude, scope: run, model: claude-opus-5, effort: "{{ inputs.e }}" }',
+    'segments:',
+    '  a: { type: agent, inputs: { e: inputs.e1 }, outputs: [{ name: x, type: text }] }',
+    '  b: { type: agent, inputs: { e: inputs.e2, x: a.x } }',
+  ));
+  const runId = await h.trigger('blank', { e1: '', e2: '  ' });
+  await h.result(runId, 'a', { x: '1' });
+  assert.equal(h.step(runId, 'b').state, 'running', JSON.stringify(h.step(runId, 'b').error));
+  assert.equal(h.created.length, 1, 'one session for both');
+  assert.equal(h.step(runId, 'b').conversationId, h.step(runId, 'a').conversationId);
+});
+
+test('plannedCwd fills the executor as start() does: a model from untrusted text is refused there too', async () => {
+  const h = setup(PICKED('{ provider: claude, model: "{{ inputs.model }}" }', { untrusted: true }));
+  const runId = await h.trigger('picked', { model: 'claude-opus-5' });
+  const { run } = h.engine.readRun(runId);
+  const ctx = { run, step: h.step(runId, 'a'), pipeline: { id: run.pipelineId }, inputs: { model: 'claude-opus-5' } };
+  await assert.rejects(h.executors.plannedCwd(ctx), (error) => error.code === 'executor_untrusted');
+});
+
+test('a child run\'s input its caller marked untrusted (trigger.untrusted) can\'t pick the model either', async () => {
+  const h = setup(PICKED('{ provider: claude, model: "{{ inputs.model }}" }'));
+  const runId = await h.trigger('picked', { model: 'claude-opus-5' });
+  const { run } = h.engine.readRun(runId);
+  const ctxOf = (trigger) => ({ run: { ...run, trigger }, step: h.step(runId, 'a'), pipeline: { id: run.pipelineId }, inputs: { model: 'claude-opus-5' } });
+  assert.equal(h.executors.filledExecutor(ctxOf({ untrusted: [] })).model, 'claude-opus-5', 'the input as such is not marked');
+  assert.throws(() => h.executors.filledExecutor(ctxOf({ untrusted: ['model'] })), (error) => error.code === 'executor_untrusted' && /inputs\.model/.test(error.message));
+  await assert.rejects(h.executors.plannedCwd(ctxOf({ untrusted: ['model'] })), (error) => error.code === 'executor_untrusted');
+});
+
+test('filledExecutor: the model and effort as start() fills them, for an image step to price; an untrusted one throws', async () => {
+  const h = setup(PICKED('{ provider: claude, model: "{{ inputs.model }}", effort: high }'));
+  const runId = await h.trigger('picked', { model: 'claude-sonnet-5' });
+  const { run } = h.engine.readRun(runId);
+  const ctx = { run, step: h.step(runId, 'a'), pipeline: { id: run.pipelineId }, inputs: { model: 'claude-sonnet-5' } };
+  const filled = h.executors.filledExecutor(ctx);
+  assert.deepEqual([filled.provider, filled.model, filled.effort], ['claude', 'claude-sonnet-5', 'high']);
+  const untrusted = setup(PICKED('{ provider: claude, model: "{{ inputs.model }}" }', { untrusted: true }));
+  const other = await untrusted.trigger('picked', { model: 'claude-opus-5' });
+  const read = untrusted.engine.readRun(other).run;
+  assert.throws(() => untrusted.executors.filledExecutor({ run: read, step: untrusted.step(other, 'a'), pipeline: { id: read.pipelineId }, inputs: { model: 'claude-opus-5' } }), (error) => error.code === 'executor_untrusted');
+});
+
+test('real dispatcher: an unknown filled model fails the step with the dispatcher\'s refusal; a provider takes no placeholders', async () => {
+  const unknown = setup(PICKED('{ provider: claude, model: "{{ inputs.model }}" }'), { real: true });
+  const step = unknown.step(await unknown.trigger('picked', { model: 'no-such-model' }), 'a');
+  assert.equal(step.state, 'failed');
+  assert.match(step.error.message, /no-such-model/);
+  assert.equal(unknown.created.length, 0);
+  const provider = setup(PICKED('{ provider: "{{ inputs.model }}", model: claude-opus-5 }'), { real: true });
+  const literal = provider.step(await provider.trigger('picked', { model: 'claude' }), 'a');
+  assert.equal(literal.state, 'failed', 'the provider is sent as written');
+  assert.match(literal.error.message, /\{\{ inputs\.model \}\}/);
+  assert.equal(provider.created.length, 0);
 });

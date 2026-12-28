@@ -153,8 +153,12 @@ export function createGrokTaskPublisher({
     }
   }
 
-  /** `terminal/create` spawned a process. */
-  function started({ terminalId, command = '', startedAt = now(), kill = () => {} } = {}) {
+  /**
+   * `terminal/create` spawned a process. `publishNow`: a row at once, not
+   * after publishAfterMs (a process first known at its end, so its exit
+   * right after still settles a row).
+   */
+  function started({ terminalId, command = '', startedAt = now(), kill = () => {}, publishNow = false } = {}) {
     const taskId = String(terminalId || '').trim();
     if (!taskId) return Promise.resolve();
     const entry = {
@@ -184,7 +188,7 @@ export function createGrokTaskPublisher({
       entry.published = true;
       return publish();
     };
-    if (!(publishAfterMs > 0)) return show();
+    if (publishNow || !(publishAfterMs > 0)) return show();
     entry.publishTimer = setTimeout(show, publishAfterMs);
     entry.publishTimer.unref?.();
     return Promise.resolve();

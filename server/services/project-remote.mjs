@@ -668,7 +668,7 @@ export function createProjectRemote({
       ...(commitCheck ? { commitCheck } : {}),
     };
     // An older home knows no slices.move, no milestones.update, no
-    // repository proposal and no merged mark: it drops them unseen and runs the rest, or, with
+    // repository proposal, no merged mark and no update_slice depends_on: it drops them unseen and runs the rest, or, with
     // nothing else to do, refuses the call as empty.
     const moves = plan.steps.filter((step) => step.step === 'move_slice').length;
     const updates = plan.steps.filter((step) => step.step === 'update_milestone').length;
@@ -676,6 +676,7 @@ export function createProjectRemote({
     const proposes = plan.steps.some((step) => step.step === 'propose_repo');
     const marks = plan.steps.some((step) => step.step === 'merged');
     const targets = plan.steps.some((step) => step.step === 'target_branch');
+    const deps = plan.steps.some((step) => step.step === 'depends_on');
     const olderHome = (done, missing) => {
       const created = done.some((step) => step?.step === 'create');
       const what = missing.join(' and ');
@@ -696,6 +697,7 @@ export function createProjectRemote({
         ...(proposes && !list.some((step) => step?.step === 'propose_repo') ? ['the repository proposal'] : []),
         ...(marks && !list.some((step) => step?.step === 'merged') ? ['the merged mark'] : []),
         ...(targets && !list.some((step) => step?.step === 'target_branch') ? ['target_branch'] : []),
+        ...(deps && !list.some((step) => step?.step === 'depends_on') ? ['depends_on'] : []),
       ];
     };
     ctx.writing = true;
@@ -703,7 +705,7 @@ export function createProjectRemote({
     try {
       body = await onHome(ctx, action, payload, { retry: true, callId: view?.project?.id || null });
     } catch (error) {
-      if ((moves || updates || appends || proposes || marks || targets) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
+      if ((moves || updates || appends || proposes || marks || targets || deps) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
       // No answer: one that may have reached the home is told so, with its
       // write id; nothing waits in a queue.
       const failed = outboxFailure(error);

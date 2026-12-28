@@ -1897,14 +1897,14 @@ function ensureNewConversationCloudRepoList() {
   if (newConversationCloudRepoList || newConversationCloudRepoListPromise) return newConversationCloudRepoListPromise;
   const seq = newConversationCloudLookupSeq;
   newConversationCloudRepoListPromise = loadClaudeCloudRepos().then((payload) => {
-    // A reset in the meantime (the modal closed) owns the fields now.
+    // A reset in the meantime (the next open) owns the fields now.
     if (seq !== newConversationCloudLookupSeq) return;
     newConversationCloudRepoList = payload && typeof payload === 'object' ? payload : { ok: false, repos: [] };
     newConversationCloudRepoListPromise = null;
     renderNewConversationCloudWarnings();
     renderNewConversationCloudSuggestions('repo');
   }).catch(() => {
-    newConversationCloudRepoListPromise = null;
+    if (seq === newConversationCloudLookupSeq) newConversationCloudRepoListPromise = null;
   });
   return newConversationCloudRepoListPromise;
 }
@@ -2124,11 +2124,11 @@ async function refreshNewConversationCloudSource() {
     renderNewConversationCloudWarnings();
     return;
   }
-  const seq = ++newConversationCloudLookupSeq;
+  const seq = newConversationCloudLookupSeq; // per open: the repo list reads share it
   newConversationCloudLookupFolder = folder;
   let remote = folder ? await loadGitRemote(folder) : null;
-  // A newer folder choice (or a closed modal) owns the fields by now.
-  if (seq !== newConversationCloudLookupSeq) return;
+  // A newer folder choice (or the next open) owns the fields by now.
+  if (seq !== newConversationCloudLookupSeq || folder !== newConversationCloudLookupFolder) return;
   let lookupFailed = !!folder && !remote;
   // Nobody picked the relay's default folder: when it has no repository to
   // offer there is nothing to warn about, the fields are simply typed.

@@ -415,3 +415,88 @@ test('when the list cannot be read, the recent repositories are offered with the
     routes['/api/claude-cloud/repos'] = () => REPO_LIST;
   }
 });
+
+test('a repository list slower than the folder lookup still shows its suggestions', async () => {
+  // The list answers only after a folder lookup ran; the lookup must not
+  // make the open drop the answer.
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  routes['/api/claude-cloud/repos'] = async () => { await gate; return REPO_LIST; };
+  try {
+    requests.length = 0;
+    await journal.newConversation();
+    await selectProvider('claude-cloud');
+    await pickFolder(FOLDER);
+    assert.equal(requestsTo('/api/git/remote').length, 1, 'the folder lookup ran first');
+    assert.equal(el('new-conversation-cloud-repo').value, REPO_URL);
+    release();
+    await flush();
+    await flush();
+    assert.equal(requestsTo('/api/claude-cloud/repos').length, 1, 'read once, no refresh needed');
+    const repo = el('new-conversation-cloud-repo');
+    type('repo', '');
+    repo.focus();
+    repo.dispatchEvent(new window.Event('focus'));
+    assert.equal(el('new-conversation-cloud-repo-list').hidden, false);
+    assert.deepEqual(suggestionTexts('repo').map(([label]) => label), [
+      'example-org/sample-repo', 'example-org/docs-site', 'sample-user/tiny-tool',
+    ]);
+    journal.closeNewConversationModelModal();
+  } finally {
+    release();
+    routes['/api/claude-cloud/repos'] = () => REPO_LIST;
+  }
+});
+
+test('a slow lookup of an earlier folder does not overwrite the folder picked after it', async () => {
+  const remoteRoute = routes['/api/git/remote'];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  routes['/api/git/remote'] = async (entry) => {
+    if (entry.query.root !== '/home/dev/older-repo') return remoteRoute(entry);
+    await gate;
+    return { ok: true, root: entry.query.root, hasGit: true, repoUrl: 'https://github.com/example-org/older-repo', slug: 'example-org/older-repo', branch: 'old', ahead: 0, behind: 0, dirty: false };
+  };
+  try {
+    await journal.newConversation();
+    await selectProvider('claude-cloud');
+    await pickFolder('/home/dev/older-repo');
+    await pickFolder(FOLDER);
+    assert.equal(el('new-conversation-cloud-repo').value, REPO_URL);
+    release();
+    await flush();
+    await flush();
+    assert.equal(el('new-conversation-cloud-repo').value, REPO_URL);
+    assert.equal(el('new-conversation-cloud-branch').value, 'main');
+    journal.closeNewConversationModelModal();
+  } finally {
+    release();
+    routes['/api/git/remote'] = remoteRoute;
+  }
+});
+
+test('a repository list answering after the modal closed is dropped', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  routes['/api/claude-cloud/repos'] = async () => { await gate; return { ...REPO_LIST, repos: REPO_LIST.repos.slice(2) }; };
+  try {
+    await journal.newConversation();
+    await selectProvider('claude-cloud');
+    journal.closeNewConversationModelModal();
+    routes['/api/claude-cloud/repos'] = () => REPO_LIST;
+    await journal.newConversation();
+    await selectProvider('claude-cloud');
+    await flush();
+    release();
+    await flush();
+    await flush();
+    const repo = el('new-conversation-cloud-repo');
+    repo.focus();
+    repo.dispatchEvent(new window.Event('focus'));
+    assert.equal(suggestionTexts('repo').length, 3, 'the old open\'s answer does not replace this one\'s');
+    journal.closeNewConversationModelModal();
+  } finally {
+    release();
+    routes['/api/claude-cloud/repos'] = () => REPO_LIST;
+  }
+});

@@ -452,6 +452,11 @@ test('nudge: only to a running step\'s live row; an ended or superseded step is 
     const direct = await relay.parts.cases().nudge({ runId, stepId: relay.step(runId, 'b').id, text: 'y'.repeat(2400), pipeline: { key: 'chain' } });
     assert.equal(direct.ok, true);
     assert.equal(relay.queued.at(-1).body.split('\n\n')[1], 'y'.repeat(2000));
+    // Each nudge is kept on its step for a later attempt (pipeline-carry.mjs); the refused ones are not.
+    const sentOf = (stepId) => JSON.parse(relay.db.prepare('SELECT handler_json FROM pipeline_steps WHERE id = ?').get(stepId).handler_json || '{}').__executor?.sentMessages || [];
+    assert.deepEqual(sentOf(relay.step(runId, 'b').id).map((one) => `${one.by}: ${one.text.length}`).slice(-1), ['maintainer: 2000']);
+    assert.equal(sentOf(stalled.stepId).at(-1).text, 'x'.repeat(2000));
+    assert.equal(sentOf(oldA).length, 0);
     assert.equal((await relay.parts.cases().nudge({ runId, stepId: relay.step(runId, 'b').id, text: '  ', pipeline: { key: 'chain' } })).code, 'invalid');
     // Another session (the owner's agent with a grant) nudges nothing: the nudge is the maintainer's.
     relay.state.answer = { approved: true, scope: 'session' };

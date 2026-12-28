@@ -5,7 +5,11 @@
 // CODEX_HOME (the chat's home) and the tap token its `oar` provider sends to
 // the worker's loopback tap. The agent's own shell commands see even less
 // (shell_environment_policy in codex-config.mjs drops OAR_*, OPENAI_*,
-// CODEX_* and everything named like a key, token or secret).
+// CODEX_*, GIT_CONFIG_*, GIT_EXTERNAL_DIFF and everything named like a key,
+// token or secret, then sets git's fsmonitor, diff.external, pager and
+// log.showSignature off). No
+// GIT_* variable is on the pass lists below, so none of the relay's reaches
+// Codex.
 //
 // HOME stays the relay user's own, so the agent's commands see git config and
 // ssh as in a Claude session; Codex reads its own state only from CODEX_HOME.

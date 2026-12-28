@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { checkLockTrust, generate, main, npmVersionProblem, parseArgs } from './agent-sdk-lock.mjs';
 
@@ -74,7 +75,7 @@ test('generate runs npm under the repository .npmrc and passes the exclude flags
 });
 
 test('the repository .npmrc the lock run copies keeps scripts off', () => {
-  const npmrc = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname), '..', '.npmrc'), 'utf8');
+  const npmrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.npmrc'), 'utf8');
   assert.match(npmrc, /^ignore-scripts=true$/m);
 });
 

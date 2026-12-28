@@ -81,7 +81,8 @@ const CEILINGS = new Map([
   // modelDiscoveryFailureNotices in model-refresh-ui.mjs, which also reports
   // the Gemini (Google AI plan), Gemini API and OpenAI API refreshes.
   // -1: the 🧠 modal's thinking control follows the provider registry.
-  ['server/public/app/bootstrap.js', 6354],
+  // -12: the sign-in form's error text (resolveAuthErrorMessage) moved to api-client.js.
+  ['server/public/app/bootstrap.js', 6342],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
   // -9: the BYOK session options and the switch's rebuild decision moved to
@@ -170,11 +171,6 @@ const CEILINGS = new Map([
   // -6: the explorer's upload UI lives in explorer-upload-view.js (+6 to hook
   // it up), and the inline editors' markup moved to explorer-inline-edit-html.js (-12).
   ['server/public/app/attachments-view.js', 3261],
-  // +87 over MAX_LINES in the 0.9.49 r5 merge: the finally segment, the run read's
-  // errors and the gate slot were each under it alone (from 2944 at the merge base).
-  // The r6 engine slices move this ceiling to their own size; the split follows in 0.9.50.
-  // +1: a run waiting only on a wait_control step takes no parallel slot either.
-  ['server/services/pipeline-engine.mjs', 3088],
 ]);
 
 const SOURCE_DIRS = ['server/', 'shared/', 'bin/'];

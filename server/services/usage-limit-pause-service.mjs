@@ -20,6 +20,12 @@
  * agy reports no quota over ACP, so its follow-up always waits for the
  * user's Resume; the note names the reset only when the owner's last "Check
  * quota now" showed one still ahead.
+ *
+ * Codex on the ChatGPT plan (`codex-plan`) pauses on a turn refused at the
+ * plan's usage limit (`codex-plan.usage-limit`). The reset is the one the
+ * stored Check Usage reading names for the used-up window
+ * (codexPlanLimitReset): a 5-hour window carries on by itself, a weekly one
+ * or an unknown reset waits for the user's Resume.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -46,6 +52,24 @@ export const USAGE_LIMIT_ACCOUNT_SOCKET_EVENT = 'claude_usage_limit';
 // model take it up again (captured 2026-09-28, Haiku 4.5).
 export const USAGE_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at the Claude usage limit.';
 export const GEMINI_PLAN_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at what looked like the Gemini plan limit.';
+export const CODEX_PLAN_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at the Codex usage limit.';
+// The worker's code for a codex-plan turn refused at the plan's limit
+// (openai-codex-worker/codex-errors.mjs CODEX_PLAN_TURN_CODES.usageLimit).
+export const CODEX_PLAN_LIMIT_CODE = 'codex-plan.usage-limit';
+export const CODEX_PLAN_LIMIT_LABEL = 'Codex';
+
+/** Whether a response's terminal error is a codex-plan turn refused at the plan's limit. */
+export function isCodexPlanLimitFailure(terminalError) {
+  if (!terminalError || typeof terminalError !== 'object') return false;
+  const code = String(terminalError.stableCode || terminalError.code || '').trim().toLowerCase();
+  return code === CODEX_PLAN_LIMIT_CODE;
+}
+
+function resumeLeadOf(provider) {
+  if (provider === 'gemini-plan') return GEMINI_PLAN_LIMIT_RESUME_LEAD;
+  if (provider === 'codex-plan') return CODEX_PLAN_LIMIT_RESUME_LEAD;
+  return USAGE_LIMIT_RESUME_LEAD;
+}
 const RESUME_CLOSE = 'Continue where you left off, and pick up again what the limit cut off, subagents and background tasks included.';
 const RESUME_CONTINUATION = 'A turn you had opened yourself after a background task finished was refused at the limit: report what that task brought.';
 const QUOTE_MAX_CHARS = 4000;
@@ -68,7 +92,7 @@ export function buildUsageLimitResumePrompt({ prompts = [], continuation = false
     .map((text) => String(text || '').trim())
     .filter(Boolean)
     .slice(-QUOTE_MAX_PROMPTS);
-  const parts = [provider === 'gemini-plan' ? GEMINI_PLAN_LIMIT_RESUME_LEAD : USAGE_LIMIT_RESUME_LEAD];
+  const parts = [resumeLeadOf(provider)];
   if (quoted.length === 1) {
     parts.push(`This request was refused at the limit:\n\n${quotePrompt(quoted[0])}`);
   } else if (quoted.length > 1) {
@@ -115,6 +139,7 @@ export function isUsageLimitTerminalError(terminalError) {
   if (!terminalError || typeof terminalError !== 'object') return false;
   if (String(terminalError.kind || '') === USAGE_LIMIT_KIND) return true;
   if (isGeminiPlanLimitFailure(terminalError)) return true;
+  if (isCodexPlanLimitFailure(terminalError)) return true;
   return TERMINAL_CODES.has(String(terminalError.stableCode || '').trim().toLowerCase())
     || TERMINAL_CODES.has(String(terminalError.code || '').trim().toLowerCase());
 }
@@ -168,12 +193,14 @@ export function createUsageLimitPauseService({
     const heldUntil = Date.parse(String(row.next_attempt_at || ''));
     if (!Number.isFinite(heldUntil) || heldUntil <= now()) return null;
     const gemini = pause.provider === 'gemini-plan';
+    const codex = pause.provider === 'codex-plan';
     return {
       conversationId: String(row.conversation_id),
       messageId: String(row.id),
       ...(gemini ? { provider: 'gemini-plan', providerLabel: GEMINI_PLAN_LIMIT_LABEL } : {}),
+      ...(codex ? { provider: 'codex-plan', providerLabel: CODEX_PLAN_LIMIT_LABEL } : {}),
       rateLimitType: pause.rateLimitType || null,
-      label: gemini ? 'limit' : usageLimitWindowLabel(pause.rateLimitType),
+      label: gemini ? 'limit' : codex ? (pause.windowLabel || 'usage limit') : usageLimitWindowLabel(pause.rateLimitType),
       resetsAt: pause.resetsAt || null,
       resumeAt: pause.auto ? String(row.next_attempt_at) : null,
       auto: pause.auto === true,
@@ -218,17 +245,58 @@ export function createUsageLimitPauseService({
   }
 
   /**
+   * A codex-plan turn refused at the ChatGPT plan's usage limit. `limitReset`
+   * is the used-up window of the stored Check Usage reading ({ resetAt,
+   * label }, codexPlanLimitReset), if it names one still ahead: a reset
+   * within the unattended wait carries on by itself, a later one (the weekly
+   * limit) or none waits for the user's Resume.
+   */
+  function planCodexPlanPause({ conversationId, partialText = '', limitReset = null }) {
+    if (!String(conversationId || '').trim()) return null;
+    const at = now();
+    const written = String(partialText || '').trim();
+    const resetMs = Date.parse(String(limitReset?.resetAt || ''));
+    const known = Number.isFinite(resetMs) && resetMs > at && resetMs - at <= MAX_RESET_AHEAD_MS;
+    // A window whose reset is past is not the one that refused the turn.
+    const windowLabel = (known && String(limitReset?.label || '').trim().toLowerCase()) || 'usage limit';
+    const resetsAt = known ? new Date(resetMs).toISOString() : null;
+    const auto = known && usageLimitResumesByItself(resetsAt, { now: at });
+    const resumeAt = auto ? new Date(Math.max(resetMs + USAGE_LIMIT_RESUME_MARGIN_MS, at + MIN_WAIT_MS)).toISOString() : null;
+    let note;
+    if (auto) note = `⏸ Paused: the ${CODEX_PLAN_LIMIT_LABEL} ${windowLabel} is reached. The turn carries on by itself at ${formatResetTime(resumeAt, { now: at })}.`;
+    else if (resetsAt) note = `⏸ Paused: the ${CODEX_PLAN_LIMIT_LABEL} ${windowLabel} is reached and resets ${formatResetTime(resetsAt, { now: at })}. Resume the turn once it has.`;
+    else note = `⏸ Paused: the ${CODEX_PLAN_LIMIT_LABEL} ${windowLabel} is reached. Check Usage shows when it resets; resume the turn once it has.`;
+    return {
+      conversationId: String(conversationId),
+      provider: 'codex-plan',
+      windowLabel,
+      rateLimitType: null,
+      resetsAt,
+      resumeAt,
+      auto,
+      retries: 0,
+      noteText: written ? `${written}\n\n${note}` : note,
+    };
+  }
+
+  /**
    * Decide whether a refused turn is paused. Returns the plan, or null when
    * the response is to be handled as the terminal failure it says it is.
    */
-  function planPause({ terminalError, conversationId, providerType, chatProviderType = null, queueRow = null, partialText = '', quotaReset = null } = {}) {
+  function planPause({ terminalError, conversationId, providerType, chatProviderType = null, queueRow = null, partialText = '', quotaReset = null, codexPlanLimitReset = null } = {}) {
     if (!isUsageLimitTerminalError(terminalError)) return null;
-    if (String(providerType || '').trim().toLowerCase() === 'gemini-plan') {
+    const provider = String(providerType || '').trim().toLowerCase();
+    if (provider === 'gemini-plan') {
       return isGeminiPlanLimitFailure(terminalError)
         ? planGeminiPlanPause({ terminalError, conversationId, partialText, quotaReset })
         : null;
     }
-    if (isGeminiPlanLimitFailure(terminalError)) return null;
+    if (provider === 'codex-plan') {
+      return isCodexPlanLimitFailure(terminalError)
+        ? planCodexPlanPause({ conversationId, partialText, limitReset: codexPlanLimitReset })
+        : null;
+    }
+    if (isGeminiPlanLimitFailure(terminalError) || isCodexPlanLimitFailure(terminalError)) return null;
     // Claude sessions, local and in the cloud: both run Claude Code on the
     // same account and report the same limit. `providerType` is what the
     // refused turn ran on.
@@ -326,6 +394,7 @@ export function createUsageLimitPauseService({
         .slice(-QUOTE_MAX_PROMPTS);
       return {
         ...(plan.provider ? { provider: plan.provider } : {}),
+        ...(plan.windowLabel ? { windowLabel: plan.windowLabel } : {}),
         rateLimitType: plan.rateLimitType,
         resetsAt: plan.resetsAt,
         auto: plan.auto,
@@ -438,7 +507,7 @@ export function createUsageLimitPauseService({
       try {
         logger.log?.(`[usage-limit] conv=${plan.conversationId.slice(0, 8)} ${plan.provider ? `${plan.provider} ` : ''}${plan.onApiKey
           ? `stopped at the ${usageLimitWindowLabel(plan.rateLimitType)}; carries on on the API key`
-          : `paused at the ${usageLimitWindowLabel(plan.rateLimitType)}; ${plan.auto ? `resumes ${plan.resumeAt}` : `resets ${plan.resetsAt}, waits for the user`}`}`);
+          : `paused at the ${plan.windowLabel || usageLimitWindowLabel(plan.rateLimitType)}; ${plan.auto ? `resumes ${plan.resumeAt}` : `resets ${plan.resetsAt}, waits for the user`}`}`);
       } catch {}
       emitPause(plan.conversationId, state);
       if (plan.onApiKey) {

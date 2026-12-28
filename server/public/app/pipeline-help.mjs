@@ -48,8 +48,8 @@ export const FIELD_HELP = Object.freeze({
   'executor.kind': 'temporary: a new session per step (or per run). spawned: a session the pipeline keeps and reuses. permanent: one of your existing sessions.',
   'executor.relay': 'Run the session on a paired relay instead of this one.',
   'executor.provider': 'The provider, as in New Chat. Empty means Copilot.',
-  'executor.model': 'The model, as in New Chat. A step without a model fails.',
-  'executor.effort': 'The reasoning effort, as in New Chat.',
+  'executor.model': 'The model, as in New Chat. A step without a model fails. Takes placeholders, e.g. {{ inputs.model }}; a value from untrusted text is refused.',
+  'executor.effort': 'The reasoning effort, as in New Chat. Takes placeholders, as the model does.',
   'executor.mode': 'The session mode, as in New Chat.',
   'executor.tools': 'true: the session has the relay\'s tools. false or decision: only the step_result tool (decision also treats earlier text as data).',
   'executor.cwd': 'The working directory. Takes placeholders; filled, it must lie inside the relay\'s pipeline folder (Settings → Security), or its workspace root when none is set.',
@@ -58,6 +58,7 @@ export const FIELD_HELP = Object.freeze({
   'executor.auto_compact_window': 'How many tokens the session gathers before it compacts; 0 is the model\'s default.',
   'executor.scope': 'For temporary: step makes a new session per step, run one session per run.',
   'executor.session': 'For permanent: the id of the session that does the steps.',
+  'executor.mcp': 'The MCP servers the step session gets, and no others: names, or { server, tools: [...] } to allow only those tools. A segment\'s list replaces the pipeline\'s; [] is none. What they return is treated as untrusted.',
   'executor.rotate_after_tokens': 'Replace a kept session with a fresh one once its context grows past this many tokens.',
 
   'pipeline.maintainer': 'A session that looks after the pipeline when a step is held or stalls, and may edit and run it. An agent\'s choice of maintainer waits for your Allow in the Inbox.',

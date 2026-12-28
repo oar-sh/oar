@@ -15,6 +15,10 @@ import { CODEX_PLAN_LIMITS_CHECK_ROUTE, CODEX_PLAN_PROVIDER_ID, sharedCodexPlanU
 import { MODEL_BRIDGE_PROVIDER_TYPES, isModelBridgeProviderType } from '../../shared/model-bridge-providers.mjs';
 import { modelBridgeCatalog, modelBridgeModelLabel, modelBridgeOfferedModels, modelBridgePickerModels } from '../../shared/model-bridge-catalogs.mjs';
 import { discoverModelBridgeModels } from './model-bridge-settings-routes.mjs';
+import { GEMINI_PLAN_LOGIN_STATES } from '../../shared/gemini-plan.mjs';
+
+// Select Models → Refresh with agy signed out (the notice reads "… models were kept: <this>").
+export const GEMINI_PLAN_REFRESH_SIGNED_OUT = 'not signed in. Sign in under Settings → Providers → Gemini → Google AI plan (agy) → Sign in with Google';
 import { MODEL_REFRESH_INTERVAL_HOURS_CHOICES, MODEL_REFRESH_PROVIDERS, DEFAULT_MODEL_REFRESH_AUTO, DEFAULT_MODEL_REFRESH_INTERVAL_HOURS } from '../../shared/model-refresh-schedule.mjs';
 
 export function buildReasoningByModelFromVariantRows(rows = []) {
@@ -198,6 +202,16 @@ export function registerModelRoutes(app, deps, shared) {
     };
   }
 
+  // Why agy's status gave no model list. A signed-out probe answers no
+  // message of its own; a launch refused before agy ran carries the
+  // refusal's message under `agy`.
+  function geminiPlanRefreshError(status) {
+    if (status?.message) return String(status.message);
+    if (status?.state === GEMINI_PLAN_LOGIN_STATES.signedOut) return GEMINI_PLAN_REFRESH_SIGNED_OUT;
+    if (status?.agy?.message) return String(status.agy.message);
+    return null;
+  }
+
   // Refresh: the bridge providers ask their model list again (Codex runs the
   // openai-api list), gemini-plan checks agy's status, which stores agy's list.
   async function refreshNewProviderModels() {
@@ -217,7 +231,7 @@ export function registerModelRoutes(app, deps, shared) {
     const geminiPlan = deps.geminiPlanSettingsService || null;
     if (geminiPlan?.readSettings?.().enabled === true && geminiPlan.agyState?.().state === 'ok') {
       jobs.push(geminiPlan.status({ force: true }).then((status) => {
-        out['gemini-plan'] = { ok: !!status?.models, error: status?.models ? null : (status?.message || null) };
+        out['gemini-plan'] = { ok: !!status?.models, error: status?.models ? null : geminiPlanRefreshError(status) };
       }, (error) => {
         out['gemini-plan'] = { ok: false, error: String(error?.message || error || 'sign-in check failed') };
       }));

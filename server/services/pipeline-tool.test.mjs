@@ -15,6 +15,7 @@ import { pipelineGrantLevelsFor, pipelineScriptSegments } from './pipeline-grant
 import { PIPELINE_ERRORS } from './pipeline-service.mjs';
 import { PIPELINE_RUN_ERRORS } from './pipeline-engine.mjs';
 import { createPipelineTool, pairedPipelineGrantId } from './pipeline-tool.mjs';
+import { createRelayAskService } from './relay-ask-service.mjs';
 import { scriptPaths } from './pipeline-script-runner.mjs';
 
 // relay_tool's pipeline actions: the gates on this relay, the
@@ -58,8 +59,10 @@ function args(action, input = {}) {
  * right asks (allowed while `state.right`). `scripts`: a script part in place
  * of the relay's own; `dataDir` and `logSecrets` go to the relay's own;
  * `relays`: the relays its pipelines may call (pipeline-parts `relays`).
+ * `asks`: the relay's own card store (relay-ask-service), its system answers
+ * going to the parts as in the server runtime.
  */
-function makeRelay({ relayId, name, conversations = ['conv-a', 'conv-b'], scripts = null, dataDir, logSecrets, relays = null, mirrorRoot = () => null }) {
+function makeRelay({ relayId, name, conversations = ['conv-a', 'conv-b'], scripts = null, dataDir, logSecrets, relays = null, mirrorRoot = () => null, asks: withAsks = false }) {
   const db = new Database(':memory:');
   applySchema(db);
   const stamp = '2026-12-01T10:00:00.000Z';
@@ -70,9 +73,12 @@ function makeRelay({ relayId, name, conversations = ['conv-a', 'conv-b'], script
   const cards = [];
   const rights = [];
   const audits = [];
-  const parts = createPipelineParts({
+  let parts = null;
+  const asks = withAsks ? createRelayAskService({ db, onSystemAnswer: (ask) => parts.cardAnswered(ask), onSystemClosed: (ask) => parts.cardClosed(ask), logger: QUIET }) : null;
+  parts = createPipelineParts({
     db,
     selfRelayId: () => relayId,
+    relayAsks: () => asks,
     emit: () => {},
     mirrorRoot,
     requestApproval: async (request) => {
@@ -129,7 +135,7 @@ function makeRelay({ relayId, name, conversations = ['conv-a', 'conv-b'], script
     parts.close();
     db.close();
   };
-  return { relayId, name, db, parts, tool, state, cards, rights, audits, paired, client, inbound, call, done };
+  return { relayId, name, db, parts, tool, state, cards, rights, audits, paired, client, inbound, call, done, asks };
 }
 
 /** Pairs `caller` with `home`: the caller's requests reach the home's peer route with the caller's key. */
@@ -157,6 +163,31 @@ async function stepOf(relay, runId, segment) {
 }
 
 // ─── On this relay ────────────────────────────────────────────────────────────
+
+test('list_pipelines and read_pipeline say what pauses a pipeline: the switch, the file or both', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const keyed = (key) => CHAIN.replace('pipeline: chain', `pipeline: ${key}`);
+    const filed = (key) => keyed(key).replace('version: 1', 'version: 1\nrun: { paused: true }');
+    for (const text of [keyed('plain'), keyed('by-switch'), filed('by-file'), filed('by-both')]) {
+      const made = await relay.call('conv-a', 'update_pipeline', { create: true, text });
+      assert.equal(made.status, 200, JSON.stringify(made.body));
+    }
+    relay.parts.service().setOwnerPause({ kind: 'person' }, 'by-switch', true);
+    relay.parts.service().setOwnerPause({ kind: 'person' }, 'by-both', true);
+    const want = { 'by-both': [true, ['file', 'switch']], 'by-file': [true, ['file']], 'by-switch': [true, ['switch']], plain: [false, undefined] };
+    const listed = await relay.call('conv-a', 'list_pipelines', {});
+    assert.equal(listed.status, 200);
+    assert.deepEqual(Object.fromEntries(listed.body.pipelines.map((entry) => [entry.key, [entry.paused, entry.pausedBy]])), want);
+    for (const [key, expected] of Object.entries(want)) {
+      const read = await relay.call('conv-a', 'read_pipeline', { pipeline: key });
+      assert.equal(read.status, 200);
+      assert.deepEqual([read.body.pipeline.paused, read.body.pipeline.pausedBy], expected, key);
+    }
+  } finally {
+    relay.done();
+  }
+});
 
 test('reading needs no writer; a write needs the session\'s own agent token', async () => {
   const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
@@ -2038,6 +2069,444 @@ test('agents may run and control: an agent\'s change turns it off up a deep chai
   }
 });
 
+// ─── An agent's save turns it off: the owner's card, and "Agent edits keep agents may run" ───
+
+const accessCards = (relay) => relay.asks.listHere().filter((ask) => ask.system === 'pipeline_access');
+const pendingAccessCards = (relay) => accessCards(relay).filter((ask) => ask.status === 'pending');
+const AGENT_A = { kind: 'agent', relayId: 'relay-a', conversationId: 'conv-a' };
+
+/** kid, and top that calls it, made by conv-a, both with the owner's switch on. */
+async function keepChain(relay) {
+  for (const text of [CALLED('kid'), CALLING('top', 'kid')]) {
+    const made = await relay.call('conv-a', 'update_pipeline', { create: true, text, state: 'active' });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+  }
+  const service = relay.parts.service();
+  for (const key of ['kid', 'top']) service.setAgentsMayRun(OWNER, key, true);
+  return service;
+}
+
+async function saveKid(relay, conversationId = 'conv-a', title = 'Kid') {
+  const now = relay.parts.service().read('kid');
+  const next = now.text.includes('title: ') ? now.text.replace(/title: .*/, `title: ${title}`) : now.text.replace('version: 1', `version: 1\ntitle: ${title}`);
+  const saved = await relay.call(conversationId, 'update_pipeline', { pipeline: 'kid', version: now.version, text: next });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  return saved.body;
+}
+
+test('agent edits keep off (the default): an agent\'s save says it turned the switch off and the owner gets one card per pipeline, naming the pipeline, the agent and the rev', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = await keepChain(relay);
+    assert.equal(service.read('kid').agentEditsKeep, false);
+    assert.equal((await relay.call('conv-b', 'read_pipeline', { pipeline: 'kid', view: 'compact' })).body.pipeline.agentEditsKeep, false);
+    assert.deepEqual((await relay.call('conv-b', 'list_pipelines')).body.pipelines.map((entry) => entry.agentEditsKeep), [false, false]);
+
+    const first = await saveKid(relay);
+    assert.equal(first.pipeline.version, 2);
+    assert.deepEqual(first.agentsMayRunOff.pipelines.map((entry) => entry.key).sort(), ['kid', 'top']);
+    assert.equal(first.agentsMayRunOff.rev, 2);
+    assert.match(first.agentsMayRunOff.note, /kid rev 2.*turned "Agents may run and control" off.*the owner got a card/);
+    assert.equal(first.agentsMayRunKept, undefined);
+    const [card] = pendingAccessCards(relay);
+    assert.equal(pendingAccessCards(relay).length, 1);
+    assert.deepEqual(card.options, ['Turn on again', 'Show diff']);
+    assert.deepEqual(card.pipeline, { id: service.read('kid').id, key: 'kid', rev: 2 });
+    assert.equal(card.conversationId, '', 'an Inbox card');
+    assert.match(card.question, /pipeline kid \(rev 2\)/);
+    assert.match(card.detail, /session conv-a/);
+    assert.match(card.detail, /kid, top/);
+    assert.match(card.detail, /title: Kid/, 'the diff to the rev before');
+    assert.equal(service.read('kid').agentsMayRunCard, true);
+
+    // A newer save replaces the open card.
+    const second = await saveKid(relay, 'conv-a', 'Kid two');
+    assert.equal(second.agentsMayRunOff, undefined, 'nothing was on to turn off');
+    const pending = pendingAccessCards(relay);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].pipeline.rev, 3);
+    assert.equal(relay.asks.get(card.id).status, 'withdrawn');
+
+    // Show diff answered elsewhere raises the card again; nothing turns on.
+    relay.asks.answer(pending[0].id, { choice: 'Show diff' });
+    const again = pendingAccessCards(relay);
+    assert.equal(again.length, 1);
+    assert.notEqual(again[0].id, pending[0].id);
+    assert.equal(service.read('kid').agentsMayRun, false);
+
+    // Turn on again: the card's pipelines are on again, by the owner.
+    relay.asks.answer(again[0].id, { choice: 'Turn on again' });
+    for (const key of ['kid', 'top']) {
+      assert.equal(service.read(key).agentsMayRun, true, key);
+      assert.equal(service.read(key).agentsMayRunChange.reason, 'owner', key);
+    }
+    assert.equal(pendingAccessCards(relay).length, 0);
+    assert.equal(service.read('kid').agentsMayRunCard, undefined);
+  } finally {
+    relay.done();
+  }
+});
+
+test('the switch-off card turns nothing on after a newer change; the owner turning it on takes the card back; a delete takes it back', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = await keepChain(relay);
+    await saveKid(relay);
+    const [stale] = pendingAccessCards(relay);
+    // The owner saves again: the card is for rev 2, kid is at rev 3.
+    const kid = service.read('kid');
+    service.update(OWNER, 'kid', { version: kid.version, text: kid.text.replace('title: Kid', 'title: Owner') });
+    relay.asks.answer(stale.id, { choice: 'Turn on again' });
+    for (const key of ['kid', 'top']) assert.equal(service.read(key).agentsMayRun, false, key);
+
+    // The owner's own switch takes the open card back.
+    service.setAgentsMayRun(OWNER, 'kid', true);
+    service.setAgentsMayRun(OWNER, 'top', true);
+    await saveKid(relay, 'conv-a', 'Again');
+    const [open] = pendingAccessCards(relay);
+    service.setAgentsMayRun(OWNER, 'kid', true);
+    assert.equal(relay.asks.get(open.id).status, 'withdrawn');
+
+    // A delete keeps nothing and takes the card back.
+    service.setAgentsMayRun(OWNER, 'top', true);
+    await saveKid(relay, 'conv-a', 'Third');
+    const [last] = pendingAccessCards(relay);
+    // kid is in use while the active top calls it: the owner drafts top first.
+    service.update(OWNER, 'top', { version: service.read('top').version, state: 'draft' });
+    assert.equal(relay.asks.get(last.id).status, 'pending', 'the owner\'s draft leaves the card');
+    service.remove(AGENT_A, 'kid', { version: service.read('kid').version });
+    assert.equal(relay.asks.get(last.id).status, 'withdrawn');
+    assert.equal(pendingAccessCards(relay).length, 0);
+  } finally {
+    relay.done();
+  }
+});
+
+/** An agent's save of `key` (a new title); answers the tool's body. */
+async function agentSave(relay, key, title) {
+  const now = relay.parts.service().read(key);
+  const text = now.text.includes('title: ') ? now.text.replace(/title: .*/, `title: ${title}`) : now.text.replace('version: 1', `version: 1\ntitle: ${title}`);
+  const saved = await relay.call('conv-a', 'update_pipeline', { pipeline: key, version: now.version, text });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  return saved.body;
+}
+const turnOnAgain = (relay, key) => relay.asks.answer(pendingAccessCards(relay).find((ask) => ask.pipeline.key === key).id, { choice: 'Turn on again' });
+const switches = (service, keys) => Object.fromEntries(keys.map((key) => [key, service.read(key).agentsMayRun]));
+
+test('Turn on again leaves a caller off that an agent changed after the card: its change was on no card, and no session runs it without a grant', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = await keepChain(relay);
+    await saveKid(relay);
+    assert.match(pendingAccessCards(relay)[0].detail, /A pipeline that changed after the card was raised, or that calls one that did, stays off\./);
+    // top is off already: the agent's save of it turns nothing off and raises no card.
+    const saved = await agentSave(relay, 'top', 'Top two');
+    assert.equal(saved.agentsMayRunOff, undefined);
+    assert.equal(pendingAccessCards(relay).length, 1);
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: true, top: false });
+    assert.equal(pendingAccessCards(relay).length, 0);
+    relay.state.answer = { approved: false };
+    const asked = relay.cards.length;
+    const run = await relay.call('conv-b', 'run_pipeline', { pipeline: 'top', inputs: { topic: 'x' } });
+    assert.notEqual(run.status, 200, JSON.stringify(run.body));
+    assert.equal(relay.cards.length, asked + 1, 'the run asked for a grant');
+
+    // A second save of kid replaces the card, and top's change since the first one still counts.
+    for (const key of ['kid', 'top']) service.setAgentsMayRun(OWNER, key, true);
+    await saveKid(relay, 'conv-a', 'Kid two');
+    await agentSave(relay, 'top', 'Top three');
+    await saveKid(relay, 'conv-a', 'Kid three');
+    assert.equal(pendingAccessCards(relay).length, 1);
+    assert.equal(pendingAccessCards(relay)[0].pipeline.rev, service.read('kid').version);
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: true, top: false });
+
+    // A card stored before the snapshots turns nothing on, and a pipeline carried over from it stays off.
+    service.setAgentsMayRun(OWNER, 'top', true);
+    const legacy = () => {
+      const row = relay.db.prepare('SELECT pipeline_id, off_card_json FROM pipeline_agent_edits WHERE off_card_json IS NOT NULL').get();
+      const { seen, ...card } = JSON.parse(row.off_card_json);
+      assert.deepEqual(Object.keys(seen).sort(), card.ids.slice().sort());
+      relay.db.prepare('UPDATE pipeline_agent_edits SET off_card_json = ? WHERE pipeline_id = ?').run(JSON.stringify(card), row.pipeline_id);
+    };
+    await saveKid(relay, 'conv-a', 'Kid four');
+    legacy();
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: false, top: false });
+    for (const key of ['kid', 'top']) service.setAgentsMayRun(OWNER, key, true);
+    await saveKid(relay, 'conv-a', 'Kid five');
+    legacy();
+    service.setAgentsMayRun(OWNER, 'top', true);
+    await saveKid(relay, 'conv-a', 'Kid six');
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: false, top: false }, 'kid, off from an agent change, holds top back');
+    assert.match(pendingAccessCards(relay)[0].detail, /\ntop stays off: kid is off with/, 'top went off with this save: its snapshot is new, so the card comes again for it');
+  } finally {
+    relay.done();
+  }
+});
+
+test('Turn on again leaves a caller off while another pipeline it calls, directly or further down, changed since: each card turns on what it showed', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = relay.parts.service();
+    const top = CALLING('top', 'kid').replace('segments:', 'segments:\n  more: { type: pipeline, pipeline: mid, inputs: { topic: inputs.topic } }');
+    for (const text of [CALLED('kid'), CALLED('other'), CALLING('mid', 'other').replace('segments:', 'outputs: []\nsegments:'), top]) service.create(OWNER, { text, state: 'active' });
+    const all = ['kid', 'other', 'mid', 'top'];
+    for (const key of all) service.setAgentsMayRun(OWNER, key, true);
+    await saveKid(relay);
+    assert.deepEqual(switches(service, all), { kid: false, other: true, mid: true, top: false });
+    await agentSave(relay, 'other', 'Other');
+    assert.equal(pendingAccessCards(relay).length, 2);
+    // The kid card showed kid's change alone: top calls mid, which calls the changed other.
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, all), { kid: true, other: false, mid: false, top: false });
+    turnOnAgain(relay, 'other');
+    assert.deepEqual(switches(service, all), { kid: true, other: true, mid: true, top: false });
+    assert.equal(pendingAccessCards(relay).length, 0);
+  } finally {
+    relay.done();
+  }
+});
+
+test('Turn on again leaves a pipeline off whose script, or a caller\'s script, was written after the card', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = await keepChain(relay);
+    service.scripts.create(OWNER, 'kid', { name: 'room.py', code: 'one\n' });
+    service.scripts.create(OWNER, 'top', { name: 'hall.py', code: 'one\n' });
+    // An agent's script write on top, off already, raises no card: top stays off, kid is as the card showed it.
+    await saveKid(relay);
+    service.scripts.update(AGENT_A, 'top', 'hall.py', { code: 'two\n', version: 1 });
+    assert.equal(pendingAccessCards(relay).length, 1);
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: true, top: false });
+
+    // The card of a script write: unchanged, both turn on; after a newer write of the script, neither.
+    service.setAgentsMayRun(OWNER, 'top', true);
+    service.scripts.update(AGENT_A, 'kid', 'room.py', { code: 'two\n', version: 1 });
+    assert.equal(pendingAccessCards(relay)[0].pipeline.scriptRev, 2);
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: true, top: true });
+    service.scripts.update(AGENT_A, 'kid', 'room.py', { code: 'three\n', version: 2 });
+    service.scripts.update(OWNER, 'kid', 'room.py', { code: 'four\n', version: 3 });
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: false, top: false });
+  } finally {
+    relay.done();
+  }
+});
+
+test('Turn on again turns all on after a second save that adds a call; nothing once the changed pipeline moved on, a caller of its old key too', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = await keepChain(relay);
+    service.create(OWNER, { text: CALLED('extra'), state: 'active' });
+    await saveKid(relay);
+    const kid = service.read('kid');
+    service.update(AGENT_A, 'kid', { version: kid.version, text: kid.text.replace('segments:', 'segments:\n  more: { type: pipeline, pipeline: extra, inputs: { topic: inputs.topic } }') });
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: true, top: true });
+
+    // The agent renames kid (top, a draft, still names the old key); the owner then saves it again.
+    service.update(OWNER, 'top', { version: service.read('top').version, state: 'draft' });
+    const now = service.read('kid');
+    service.update(AGENT_A, 'kid', { version: now.version, text: now.text.replace('pipeline: kid', 'pipeline: kid-two') });
+    assert.deepEqual(switches(service, ['kid-two', 'top']), { 'kid-two': false, top: false });
+    const moved = service.read('kid-two');
+    service.update(OWNER, 'kid-two', { version: moved.version, text: moved.text.replace('title: Kid', 'title: Owner') });
+    turnOnAgain(relay, 'kid-two');
+    assert.deepEqual(switches(service, ['kid-two', 'top']), { 'kid-two': false, top: false });
+  } finally {
+    relay.done();
+  }
+});
+
+test('the switch-off card shows every agent save since the switch went off, a script write too; a replacement keeps that base, and a card without one shows the full text', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = await keepChain(relay);
+    service.scripts.create(OWNER, 'kid', { name: 'room.py', code: 'one\n' });
+    const detail = () => pendingAccessCards(relay)[0].detail;
+    const note = (line) => {
+      const now = service.read('kid');
+      service.update(AGENT_A, 'kid', { version: now.version, text: `${now.text}${line}\n` });
+    };
+    await saveKid(relay, 'conv-a', 'Renamed');
+    assert.match(detail(), /since the switch went off \(rev 1\), 1 agent save\(s\)\./);
+    note('A body note.');
+    assert.equal(pendingAccessCards(relay).length, 1);
+    assert.match(detail(), /since the switch went off \(rev 1\), 2 agent save\(s\)\./);
+    assert.match(detail(), /--- kid \(revision 1\)\n\+\+\+ kid \(revision 3\)/);
+    assert.match(detail(), /\+title: Renamed/, 'the first save\'s change is on the second card');
+    assert.match(detail(), /\+A body note\./);
+    // A third write, of a script: the base is still rev 1, and the script's change joins the diff.
+    service.scripts.update(AGENT_A, 'kid', 'room.py', { code: 'two\n', version: 1 });
+    assert.match(detail(), /\(rev 1\), 3 agent save\(s\)\./);
+    assert.match(detail(), /\+title: Renamed[^]*\+A body note\.[^]*--- room\.py \(revision 1\)\n\+\+\+ room\.py \(revision 2\)[^]*-one\n\+two/);
+    turnOnAgain(relay, 'kid');
+    assert.deepEqual(switches(service, ['kid', 'top']), { kid: true, top: true }, 'the card showed all it approved');
+
+    // A script write raises the card: its base is the script's revision before, or none for a restored script.
+    service.scripts.remove(OWNER, 'kid', 'room.py', { version: 2 });
+    service.scripts.restore(AGENT_A, 'kid', 'room.py', { version: 3 });
+    assert.match(detail(), /\(rev 3\), 1 agent save\(s\)\.\n\n--- room\.py \(revision 0\)\n\+\+\+ room\.py \(revision 4\)[^]*\+two/);
+    turnOnAgain(relay, 'kid');
+    service.scripts.update(AGENT_A, 'kid', 'room.py', { code: 'three\n', version: 4 });
+    assert.match(detail(), /\(rev 3\), 1 agent save\(s\)\.\n\n--- room\.py \(revision 4\)\n\+\+\+ room\.py \(revision 5\)[^]*-two\n\+three/);
+    assert.doesNotMatch(detail(), /Renamed/);
+    // The base revision is gone, or the card was stored without a base: the full current text, and the card says so.
+    const whole = /The revision from before the switch went off is gone: below is the full current text\.\n\n--- kid \(revision 0\)\n\+\+\+ kid \(revision \d\)[^]*\+title: Renamed[^]*\+A body note\.[^]*--- room\.py \(revision 0\)/;
+    relay.db.prepare('DELETE FROM pipeline_revisions WHERE rev = 3').run();
+    note('More.');
+    assert.match(detail(), whole);
+    const row = relay.db.prepare('SELECT pipeline_id, off_card_json FROM pipeline_agent_edits WHERE off_card_json IS NOT NULL').get();
+    const { base, saves, ...card } = JSON.parse(row.off_card_json);
+    assert.deepEqual([base.rev, saves], [3, 2]);
+    relay.db.prepare('UPDATE pipeline_agent_edits SET off_card_json = ? WHERE pipeline_id = ?').run(JSON.stringify(card), row.pipeline_id);
+    note('Last.');
+    assert.match(detail(), whole);
+    assert.match(detail(), /\+Last\./);
+  } finally {
+    relay.done();
+  }
+});
+
+test('the switch-off card says first when its diff is clipped, with the base rev, the newest rev and the saves; a diff that fits has no such line', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = await keepChain(relay);
+    const detail = () => pendingAccessCards(relay)[0].detail;
+    const long = () => service.update(AGENT_A, 'kid', { version: service.read('kid').version, text: `${service.read('kid').text}${'A long line of the body.\n'.repeat(120)}` });
+    await saveKid(relay, 'conv-a', 'Renamed');
+    assert.doesNotMatch(detail(), /clipped/);
+    long();
+    assert.match(detail(), /^Diff clipped\. 2 agent save\(s\) since rev 1; open History from rev 1 to rev 3, and each changed script's history, to see everything\.\nChanged by /);
+    assert.match(detail(), /\+title: Renamed[^]*\n…$/);
+    assert.ok(detail().length <= 1990);
+    // Without the base revision the full text is cut the same way.
+    relay.db.prepare('DELETE FROM pipeline_revisions WHERE rev = 1').run();
+    long();
+    assert.match(detail(), /^Text clipped: read all of kid \(rev 4\) on its page\.\nChanged by [^]*\n…$/);
+  } finally {
+    relay.done();
+  }
+});
+
+test('agent edits keep on: a save by the agent with an edit grant keeps the switch, names the rev and raises no card; a caller without its own setting still goes off', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', asks: true });
+  try {
+    const service = await keepChain(relay);
+    // Only the owner sets it: no agent, no paired relay, no relay_tool argument.
+    for (const actor of [AGENT_A, { kind: 'peer', relayId: 'relay-b', conversationId: 'conv-x' }]) {
+      assert.throws(() => service.setAgentEditsKeep(actor, 'kid', true), (error) => error.code === PIPELINE_ERRORS.ownerOnly);
+    }
+    for (const input of [{ pipeline: 'kid', version: 1, agent_edits_keep: true }, { pipeline: 'kid', agentEditsKeep: 'on' }]) {
+      const checked = validateRemoteRelayToolInput({ action: 'update_pipeline', ...input });
+      assert.equal(checked.ok, false);
+      assert.match(checked.error, /owner's setting alone/);
+    }
+    assert.equal(service.setAgentEditsKeep(OWNER, 'kid', true).agentEditsKeep, true);
+    assert.equal((await relay.call('conv-b', 'read_pipeline', { pipeline: 'kid', view: 'compact' })).body.pipeline.agentEditsKeep, true);
+    assert.equal((await relay.call('conv-b', 'list_pipelines')).body.pipelines.find((entry) => entry.key === 'kid').agentEditsKeep, true);
+
+    // conv-a made kid: it holds the edit grant. kid keeps it; top, without its own setting, goes off.
+    const saved = await saveKid(relay);
+    assert.equal(saved.agentsMayRunKept.rev, 2);
+    assert.match(saved.agentsMayRunKept.note, /stays on for kid/);
+    assert.deepEqual(saved.agentsMayRunOff.pipelines.map((entry) => entry.key), ['top']);
+    assert.equal(service.read('kid').agentsMayRun, true);
+    assert.equal(service.read('top').agentsMayRun, false);
+    assert.equal(pendingAccessCards(relay).length, 1);
+
+    // With top's own setting on too, nothing goes off and no card is raised.
+    service.setAgentsMayRun(OWNER, 'top', true);
+    service.setAgentEditsKeep(OWNER, 'top', true);
+    const [open] = pendingAccessCards(relay);
+    const kept = await saveKid(relay, 'conv-a', 'Kid two');
+    assert.equal(kept.agentsMayRunOff, undefined);
+    assert.equal(kept.agentsMayRunKept.rev, 3);
+    for (const key of ['kid', 'top']) assert.equal(service.read(key).agentsMayRun, true, key);
+    assert.equal(pendingAccessCards(relay).length, 0, 'no new card');
+    assert.equal(relay.asks.get(open.id).status, 'withdrawn', 'the open card named only top, which is on again');
+
+    // A session the owner gave an edit grant on a card keeps it too.
+    relay.state.answer = { approved: true, scope: 'session' };
+    const granted = await saveKid(relay, 'conv-b', 'Kid three');
+    assert.equal(granted.agentsMayRunKept.rev, 4);
+    assert.equal(service.read('kid').agentsMayRun, true);
+
+    // Off again: the next agent save turns it off.
+    service.setAgentEditsKeep(OWNER, 'kid', false);
+    service.setAgentEditsKeep(OWNER, 'top', false);
+    const off = await saveKid(relay, 'conv-a', 'Kid four');
+    assert.deepEqual(off.agentsMayRunOff.pipelines.map((entry) => entry.key).sort(), ['kid', 'top']);
+  } finally {
+    relay.done();
+  }
+});
+
+test('agent edits keep on: the pipeline\'s own maintainer keeps it; a right of another resolver does not', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha', conversations: ['conv-a', 'conv-b', 'conv-maint'], asks: true });
+  try {
+    const service = relay.parts.service();
+    const text = CALLED('kid').replace('version: 1', 'version: 1\nmaintainer:\n  kind: permanent\n  session: conv-maint');
+    service.create(OWNER, { maintainerAllow: true, state: 'active', text });
+    service.create(OWNER, { state: 'active', text: CALLED('aside') });
+    for (const key of ['kid', 'aside']) {
+      service.setAgentsMayRun(OWNER, key, true);
+      service.setAgentEditsKeep(OWNER, key, true);
+    }
+    relay.state.answer = { approved: false };
+    const kept = await saveKid(relay, 'conv-maint');
+    assert.equal(kept.agentsMayRunKept.rev, 2);
+    assert.equal(service.read('kid').agentsMayRun, true);
+    assert.equal(relay.cards.length, 0, 'the maintainer asked no card');
+
+    // conv-maint is not aside's maintainer; another resolver's right lets conv-b edit aside: it goes off.
+    const stop = relay.parts.grants().addResolver(({ pipelineId, conversationId }) => pipelineId === service.read('aside').id && conversationId === 'conv-b');
+    try {
+      const now = service.read('aside');
+      const saved = await relay.call('conv-b', 'update_pipeline', { pipeline: 'aside', version: now.version, text: now.text.replace('version: 1', 'version: 1\ntitle: Aside') });
+      assert.equal(saved.status, 200, JSON.stringify(saved.body));
+      assert.deepEqual(saved.body.agentsMayRunOff.pipelines.map((entry) => entry.key), ['aside']);
+      assert.equal(saved.body.agentsMayRunKept, undefined);
+      assert.equal(service.read('aside').agentsMayRun, false);
+      assert.equal(pendingAccessCards(relay).length, 1);
+    } finally {
+      stop();
+    }
+  } finally {
+    relay.done();
+  }
+});
+
+test('agent edits keep on: a paired relay\'s save still turns it off and raises the card', async () => {
+  const home = makeRelay({ relayId: 'relay-b', name: 'beta', asks: true });
+  const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    const { callerEntry } = pair(caller, home);
+    const service = home.parts.service();
+    service.create(OWNER, { state: 'active', text: CHAIN });
+    service.setAgentsMayRun(OWNER, 'chain', true);
+    service.setAgentEditsKeep(OWNER, 'chain', true);
+    const saved = await home.tool.peer({
+      req: asPeer({ body: { action: 'update_pipeline', args: { pipeline: 'chain', version: 1, text: TITLED }, origin: { relayId: 'relay-a', relayName: 'alpha', conversationId: 'conv-remote' }, grantLevels: ['edit'] }, headers: {} }, callerEntry),
+      inbound: home.inbound,
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    assert.deepEqual(saved.body.agentsMayRunOff.pipelines.map((entry) => entry.key), ['chain']);
+    assert.equal(saved.body.agentsMayRunKept, undefined);
+    assert.equal(service.read('chain').agentsMayRun, false);
+    const [card] = pendingAccessCards(home);
+    assert.match(card.detail, /paired relay/);
+  } finally {
+    home.done();
+    caller.done();
+  }
+});
+
 test('agents may run and control on the peer route: with it on a run or control needs no grant levels, at prompt or full permission; read stays refused; off keeps the 403', async () => {
   const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
   const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
@@ -2467,6 +2936,58 @@ test('a script write on a paired relay reads that script there before the card: 
     assert.equal(caller.cards[2].pipelineGrant.script, 'fresh.py');
     assert.equal(writes(), 0);
     assert.deepEqual(scripts.list('demo').scripts.map((entry) => entry.name), ['room.py']);
+  } finally {
+    home.done();
+    caller.done();
+  }
+});
+
+// ─── organize_pipelines (tags and groups, pipeline-org-agents.mjs) ───────────
+
+test('organize_pipelines: the owner\'s switch first, then the pipelines right; tags and groups only, shown in list_pipelines', async () => {
+  const relay = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    assert.equal((await relay.call('conv-a', 'update_pipeline', { create: true, text: CHAIN })).status, 200);
+    relay.rights.length = 0;
+    const move = { pipeline: 'chain', group: 'Reports', create_group: 'Reports', tags: { chain: ['nightly'] } };
+    const off = await relay.call('conv-a', 'organize_pipelines', move);
+    assert.deepEqual([off.status, off.body.code, relay.rights.length], [403, 'PIPELINE_ORG_AGENTS_OFF', 0]);
+    relay.parts.service().organizer.setAgentsMayOrganize({ kind: 'person' }, true);
+    relay.state.right = false;
+    const no = await relay.call('conv-a', 'organize_pipelines', move);
+    assert.deepEqual([no.status, no.body.code, relay.rights.map((r) => r.right)], [403, CODES.agentRightRequired, ['pipelines']]);
+    const cli = await relay.call('conv-a', 'organize_pipelines', move, CLI_AGENT_PRINCIPAL);
+    assert.equal(cli.body.code, PIPELINE_ERRORS.readOnlyCaller);
+    relay.state.right = true;
+    const done = await relay.call('conv-a', 'organize_pipelines', move);
+    assert.equal(done.status, 200, JSON.stringify(done.body));
+    assert.deepEqual(done.body.changes.map((c) => c.kind), ['create_group', 'move', 'tags']);
+    const out = await relay.call('conv-a', 'organize_pipelines', { pipeline: 'chain', group: 'none' });
+    assert.deepEqual(out.body.changes.map((c) => [c.kind, c.groupId]), [['move', null]]);
+    const listed = await relay.call('conv-a', 'list_pipelines', {});
+    assert.deepEqual([listed.body.pipelines[0].tags, listed.body.groups.map((g) => [g.name, g.byAgent]), listed.body.agentsMayOrganize], [['nightly'], [['Reports', true]], true]);
+    assert.equal(relay.parts.service().organizer.agentNotices()[0].conversationId, 'conv-a');
+    for (const owners of [{ pinned: true }, { quick: 'chain' }, { paused: true }, { agents_may_run: true }]) {
+      const checked = validateRemoteRelayToolInput({ action: 'organize_pipelines', tags: { chain: [] }, ...owners });
+      assert.equal(checked.ok, false, JSON.stringify(owners));
+    }
+  } finally {
+    relay.done();
+  }
+});
+
+test('organize_pipelines is refused toward a paired relay and from one; nothing is sent or changed', async () => {
+  const home = makeRelay({ relayId: 'relay-b', name: 'beta' });
+  const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
+  try {
+    home.parts.service().organizer.setAgentsMayOrganize({ kind: 'person' }, true);
+    const { posts, callerEntry } = pair(caller, home);
+    const there = await caller.call('conv-a', 'organize_pipelines', { relay: 'beta', create_group: 'Reports' });
+    assert.deepEqual([there.status, there.body.code, posts.length], [403, 'PIPELINE_ORG_PEER_REFUSED', 0]);
+    const body = { action: 'organize_pipelines', args: { create_group: 'Reports' }, origin: { conversationId: 'conv-remote' } };
+    const sent = await home.tool.peer({ req: asPeer({ body, headers: {} }, callerEntry), inbound: home.inbound });
+    assert.deepEqual([sent.status, sent.body.code], [403, 'PIPELINE_ORG_PEER_REFUSED']);
+    assert.deepEqual([home.parts.service().organizerOverview().groups, home.rights.length], [[], 0]);
   } finally {
     home.done();
     caller.done();

@@ -22,9 +22,10 @@ const SWITCHABLE = Object.freeze({
   grok: OAR_TOOL_KEYS,
   // agy has no sub-agents or skills to switch.
   'gemini-plan': SESSION_TOOL_KEYS.filter((key) => key !== 'builtin.subagents' && key !== 'builtin.skills'),
-  // Codex declines commands and file changes; its reads and web search are not switchable.
-  'openai-codex': [...OAR_TOOL_KEYS, 'builtin.shell', 'builtin.edit'],
-  'codex-plan': [...OAR_TOOL_KEYS, 'builtin.shell', 'builtin.edit'],
+  // Codex declines commands and file changes and turns web search and sub-agents off;
+  // its reads and skills are not switchable. codex-plan runs the same worker.
+  'openai-codex': [...OAR_TOOL_KEYS, 'builtin.shell', 'builtin.edit', 'builtin.web', 'builtin.subagents'],
+  'codex-plan': [...OAR_TOOL_KEYS, 'builtin.shell', 'builtin.edit', 'builtin.web', 'builtin.subagents'],
 });
 
 /** The keys a provider's sessions can switch, in display order ([] for none). */
@@ -82,6 +83,19 @@ export const TOOLS_TEXT = Object.freeze({
   differsFromDefault: 'Differs from the default',
   sessionOarGroup: 'OAR tools',
   sessionBuiltinGroup: 'Built-in tools',
+  sessionMcpGroup: 'MCP servers',
+  mcpNextTurn: 'An MCP server switched on is on from the next turn.',
+  mcpNotWired: (provider) => `Unavailable: not wired for ${provider} sessions yet`,
+  mcpDisabled: 'disabled in Settings',
+  mcpReason: Object.freeze({
+    not_served: 'The OAR gateway does not serve its transport yet',
+    secret_missing: 'Its secret is missing in Settings',
+    tools_unaccepted: 'Its tools are not accepted in Settings',
+    package_unchecked: 'Its package is not confirmed in Settings',
+    down: 'Server down',
+  }),
+  mcpAllowList: (count) => `Allow-list: ${count} ${count === 1 ? 'tool' : 'tools'}`,
+  mcpMatrixHint: 'MCP server (off unless set on)',
   composerOff: (count) => `🧰 ${count} off`,
   composerOffTitle: (count) => `${count} ${count === 1 ? 'tool' : 'tools'} off in this session`,
 });
@@ -124,8 +138,10 @@ function esc(value) {
 }
 
 const normalizeProvider = (provider) => String(provider || '').trim().toLowerCase();
+// An MCP server's key (mcp.<name>; shared/mcp-wiring.mjs): off unless a layer sets it on.
+export const isMcpKey = (key) => typeof key === 'string' && /^mcp\.[a-z][a-z0-9_-]{1,23}$/.test(key);
 const labelOf = (key, provider = '') => {
-  const label = TOOL_LABELS[key] || { name: key, hint: '' };
+  const label = TOOL_LABELS[key] || (isMcpKey(key) ? { name: key.slice(4), hint: TOOLS_TEXT.mcpMatrixHint } : { name: key, hint: '' });
   return provider === 'cursor' && key === 'builtin.subagents' ? { ...label, hint: `. ${TOOLS_TEXT.cursorSubagentsHint}` } : label;
 };
 const providerLabel = (provider) => TOOLS_PROVIDER_LABELS[provider] || provider;
@@ -184,7 +200,8 @@ function cellValue(map, key, { global = false } = {}) {
   const value = map?.[key];
   if (value === true) return 'on';
   if (value === false) return 'off';
-  return global ? 'on' : 'global';
+  if (global) return isMcpKey(key) ? 'off' : 'on';
+  return 'global';
 }
 
 /** The select's value as the POST body's value: true / false, null for "follow the global value". */
@@ -303,7 +320,35 @@ function switchHtml({ conversationId, key, on, differs, disabled = false, provid
  * provider without OAR tools says so; one that cannot switch built-ins shows
  * them greyed out.
  */
-export function renderSessionToolsTabHtml({ conversationId = '', provider = '', tools = null, toolsDefault = null } = {}) {
+/**
+ * The tab's "MCP servers" group: a switch per server the session could use
+ * (`mcp`, read_session's rows from the conversation payload): greyed out
+ * where its provider is not wired, struck through when disabled in Settings,
+ * with why a server is unavailable. '' when there is none.
+ */
+export function renderSessionMcpGroupHtml({ conversationId = '', provider = '', mcp = null } = {}) {
+  const rows = Array.isArray(mcp) ? mcp.filter((row) => row && typeof row.name === 'string') : [];
+  if (!rows.length) return '';
+  const body = rows.map((row) => {
+    const key = `mcp.${row.name}`;
+    const id = `ctx-tool-mcp-${row.name.replace(/[^a-z0-9_-]/gi, '-')}`;
+    const notes = [];
+    if (row.reason === 'not_wired') notes.push(TOOLS_TEXT.mcpNotWired(providerLabel(provider)));
+    else if (row.reason === 'disabled') notes.push(TOOLS_TEXT.mcpDisabled);
+    else if (TOOLS_TEXT.mcpReason[row.reason]) notes.push(TOOLS_TEXT.mcpReason[row.reason]);
+    if (Array.isArray(row.tools) && row.tools.length) notes.push(TOOLS_TEXT.mcpAllowList(row.tools.length));
+    const name = row.reason === 'disabled' ? `<s>${esc(row.name)}</s>` : esc(row.name);
+    // Switching off is always allowed; on only where the server can serve the session.
+    const disabled = !row.on && (row.reason === 'not_wired' || row.reason === 'disabled' || row.reason === 'not_served');
+    return `<div class="ctx-tools-row" data-tools-row="${esc(key)}">`
+      + `<label for="${esc(id)}"><span class="tools-name">${name}</span>${notes.length ? `<span class="tools-hint">${esc(notes.join(' · '))}</span>` : ''}</label>`
+      + `<input type="checkbox" id="${esc(id)}" data-session-tool="${esc(key)}" data-conversation-id="${esc(conversationId)}"${row.on ? ' checked' : ''}${disabled ? ' disabled' : ''}>`
+      + '</div>';
+  }).join('');
+  return `<h4 class="ctx-tools-group">${esc(TOOLS_TEXT.sessionMcpGroup)}</h4>${body}<p class="settings-help">${esc(TOOLS_TEXT.mcpNextTurn)}</p>`;
+}
+
+export function renderSessionToolsTabHtml({ conversationId = '', provider = '', tools = null, toolsDefault = null, mcp = null } = {}) {
   const type = normalizeProvider(provider);
   if (!providerHasSessionTools(type)) {
     return `<div class="ctx-tools"><p class="settings-help">${esc(TOOLS_TEXT.sessionNoTools)}</p></div>`;
@@ -326,6 +371,7 @@ export function renderSessionToolsTabHtml({ conversationId = '', provider = '', 
     + `<h4 class="ctx-tools-group">${esc(TOOLS_TEXT.sessionBuiltinGroup)}</h4>`
     + (builtinsSwitchable ? '' : `<p class="settings-help">${esc(TOOLS_TEXT.sessionNoBuiltins)}</p>`)
     + builtinKeys.map((key) => row(key, !switchable.includes(key))).join('')
+    + renderSessionMcpGroupHtml({ conversationId, provider: type, mcp })
     + `<p class="settings-help">${esc(TOOLS_TEXT.sessionNote)}</p>`
     + `<div class="summary-modal-actions"><button type="button" class="chat-title-action-btn" data-session-tools-reset data-conversation-id="${esc(conversationId)}">${esc(TOOLS_TEXT.sessionReset)}</button></div>`
     + '</div>';

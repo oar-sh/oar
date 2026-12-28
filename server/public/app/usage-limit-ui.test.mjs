@@ -284,3 +284,12 @@ test('a gemini-plan pause asks rather than states, names a reset only when one i
   assert.equal(ui.usageLimitPauseText({ ...pause, resetsAt }), `⏸ Gemini plan limit reached? — the last quota check named the reset: ${ui.formatUsageLimitTime(resetsAt)}`);
   assert.doesNotMatch(ui.usageLimitPauseText({ ...pause, resetsAt }), /Claude/);
 });
+
+test('a codex-plan pause says Codex, the window and when it carries on', () => {
+  const resumeAt = inMinutes(90);
+  const pause = pauseFor(CONV, { provider: 'codex-plan', providerLabel: 'Codex', label: '5-hour limit', rateLimitType: null, auto: true, resumeAt, resetsAt: inMinutes(89) });
+  assert.equal(ui.usageLimitPauseText(pause), `⏸ Paused at the Codex 5-hour limit — carries on at ${ui.formatUsageLimitTime(resumeAt)}`);
+  const weekly = { ...pause, label: 'weekly limit', auto: false, resumeAt: null, resetsAt: inMinutes(3 * 24 * 60) };
+  assert.equal(ui.usageLimitPauseText(weekly), `⏸ Paused at the Codex weekly limit — resets ${ui.formatUsageLimitTime(weekly.resetsAt)}`);
+  assert.doesNotMatch(ui.usageLimitPauseText(weekly), /Claude|OpenAI/);
+});

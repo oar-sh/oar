@@ -4,7 +4,12 @@
 //   { command: { data: { groups: [{ description, buckets: [
 //       { id, name, window, remaining_fraction, reset_time } ] }] } } }
 //
+// Since agy 1.5.28 a bucket leaves out remaining_fraction/remaining_amount it
+// has no data for, and a count-based bucket carries remaining_amount instead.
+//
 // FAKE_AGY_USAGE: plus (default, one weekly bucket) | two (two buckets) |
+//                 count (1.5.28+: a count-based bucket with remaining_amount
+//                 and no fraction, beside a fraction bucket) |
 //                 empty (no bucket) | garbage (not JSON) | fail (exit 1 with
 //                 a token-looking line on stderr) | hang (never ends)
 // FAKE_AGY_LOG:   a file the fake appends one JSON line to per run (argv and
@@ -37,6 +42,14 @@ switch (scenario) {
   case 'two':
     process.stdout.write(JSON.stringify({ command: { data: { groups: [
       { description: 'Sample plan limits.', buckets: [bucket('gemini-weekly', 'Weekly', 0.42, '2031-01-08T00:00:00Z'), bucket('gemini-daily', 'Daily', 0.9, '2031-01-02T00:00:00Z')] },
+    ] } } }));
+    break;
+  case 'count':
+    process.stdout.write(JSON.stringify({ command: { data: { groups: [
+      { description: 'Sample plan limits.', buckets: [
+        bucket('gemini-weekly', 'Weekly', 0.42, '2031-01-08T00:00:00Z'),
+        { id: 'sample-requests', name: 'Sample requests', window: 'daily', remaining_amount: 12, reset_time: '2031-01-02T00:00:00Z' },
+      ] },
     ] } } }));
     break;
   case 'empty':

@@ -13,6 +13,7 @@ import { PIPELINE_RUN_ROUTE_PATHS as R, stepLogPath } from '../routes/pipeline-r
 import { RELAY_SECRET_ROUTE_PATHS as S } from '../routes/relay-secret-routes.mjs';
 import { PIPELINE_FILE_ROUTE_PATH } from '../routes/pipeline-file-routes.mjs';
 import { createPipelineParts, registerPipelinePartRoutes, stepInputPorts } from './pipeline-parts.mjs';
+import { toolFingerprints } from './mcp-gateway/pinning.mjs';
 import { PIPELINE_PAIRED_POLL_MS } from './pipeline-executors.mjs';
 import { createPipelineFileCopy, pipelinePeerRunDir } from './pipeline-file-copy.mjs';
 import { createPipelineFiles, pipelineRunDir } from './pipeline-files.mjs';
@@ -1680,8 +1681,8 @@ test('the server runtime sends every pipeline card\'s answer to the parts, a pip
   const pipelineParts = { cardAnswered: (ask) => seen.push(['parts', ask.system]) };
   const remoteRelayDispatcher = { loopGuardCardAnswered: (ask) => seen.push(['loop_guard', ask.system]) };
   const onSystemAnswer = new Function('pipelineParts', 'remoteRelayDispatcher', `return ${line[1]};`)(pipelineParts, remoteRelayDispatcher);
-  for (const system of ['pipeline_hold', 'pipeline_gate', 'pipeline_maintainer', 'loop_guard']) onSystemAnswer({ system });
-  assert.deepEqual(seen, [['parts', 'pipeline_hold'], ['parts', 'pipeline_gate'], ['parts', 'pipeline_maintainer'], ['loop_guard', 'loop_guard']]);
+  for (const system of ['pipeline_hold', 'pipeline_gate', 'pipeline_maintainer', 'pipeline_access', 'loop_guard']) onSystemAnswer({ system });
+  assert.deepEqual(seen, [['parts', 'pipeline_hold'], ['parts', 'pipeline_gate'], ['parts', 'pipeline_maintainer'], ['parts', 'pipeline_access'], ['loop_guard', 'loop_guard']]);
 
   // The parts hand a maintainer card to the maintainer, never to the run engine.
   const db = new Database(':memory:');
@@ -1694,6 +1695,13 @@ test('the server runtime sends every pipeline card\'s answer to the parts, a pip
   assert.equal(parts.cardAnswered({ id: 'ask_one', system: 'pipeline_maintainer' }), true);
   assert.equal(parts.cardClosed({ id: 'ask_two', system: 'pipeline_maintainer' }), true);
   assert.deepEqual(got, [['answer', 'ask_one'], ['closed', 'ask_two']]);
+  // A switch-off card goes to the pipeline service, never to the run engine or the maintainer.
+  const service = parts.service();
+  service.accessCardAnswered = (ask) => { got.push(['access answer', ask.id]); return true; };
+  service.accessCardClosed = (ask) => { got.push(['access closed', ask.id]); return true; };
+  assert.equal(parts.cardAnswered({ id: 'ask_three', system: 'pipeline_access' }), true);
+  assert.equal(parts.cardClosed({ id: 'ask_four', system: 'pipeline_access' }), true);
+  assert.deepEqual(got.slice(2), [['access answer', 'ask_three'], ['access closed', 'ask_four']]);
   parts.close();
 });
 
@@ -1767,4 +1775,132 @@ test('parts.close() stops the executors: a paired relay step\'s poll leaves no t
   assert.equal(live.size, 1, 'the paired step is polled');
   h.parts.close();
   assert.equal(live.size, 0, 'no poll is left after close');
+});
+
+test('the MCP gateway runs only while a registry server is enabled: none at boot, the first enable starts it, the last disable stops it', async (t) => {
+  // The gateway's idle sweeper is a 60 s setInterval: count those armed and cleared.
+  const live = new Set();
+  const realSet = globalThis.setInterval;
+  const realClear = globalThis.clearInterval;
+  t.mock.method(globalThis, 'setInterval', (fn, ms, ...rest) => {
+    const handle = realSet(fn, ms, ...rest);
+    if (ms === 60_000) live.add(handle);
+    return handle;
+  });
+  t.mock.method(globalThis, 'clearInterval', (handle) => {
+    live.delete(handle);
+    return realClear(handle);
+  });
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-parts-mcp-'));
+  const db = new Database(':memory:');
+  applySchema(db);
+  const dataDir = path.join(root, 'data');
+  const portFile = path.join(dataDir, 'mcp-gateway.json');
+  const parts = createPipelineParts({ db, selfRelayId: () => 'relay-a', emit: () => {}, mirrorRoot: () => null, dataDir, verifyGatewayToken: () => null, logger: QUIET });
+  t.after(() => {
+    parts.close();
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  // A registry change starts or stops the gateway on its own; wait for it without a new sync.
+  const until = async (check) => {
+    for (let i = 0; i < 300 && !check(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    return check();
+  };
+  const at = (port) => 'http://127.0.0.1:' + port + '/s/docs';
+
+  // Boot with an empty registry, then with a server that is off.
+  assert.equal(await parts.startMcpGateway(), 0, 'no port at boot');
+  assert.equal(parts.mcpGateway(), null, 'no gateway at boot');
+  assert.equal(fs.existsSync(portFile), false, 'no port file at boot');
+  assert.equal(live.size, 0, 'no sweeper at boot');
+  assert.equal(parts.mcpHealthOf('docs'), null, 'no health without a gateway');
+  assert.doesNotThrow(() => parts.dropMcpConversation('c1'), 'a drop without a gateway is nothing');
+  const registry = parts.mcpServers();
+  // Tools seen and accepted, as a Test and the owner's accept leave them: only then may a server be on.
+  const accepted = (name) => {
+    db.prepare('UPDATE mcp_servers SET tools_seen_json = ? WHERE name = ?').run(JSON.stringify(toolFingerprints([{ name: 'search', inputSchema: { type: 'object' } }])), name);
+    registry.acceptTools(name, registry.get(name).tools.digest);
+  };
+  registry.create({ name: 'docs', transport: 'http', url: 'https://mcp.example.com/mcp' });
+  assert.equal(await parts.startMcpGateway(), 0, 'a server that is off starts nothing');
+  assert.equal(parts.mcpGateway(), null);
+  assert.equal(fs.existsSync(portFile), false);
+  assert.equal(live.size, 0);
+
+  // The first enable starts it.
+  accepted('docs');
+  registry.update('docs', { enabled: true });
+  assert.ok(await until(() => parts.mcpGateway()?.port() > 0), 'the enable started the gateway');
+  const port = parts.mcpGateway().port();
+  assert.equal(JSON.parse(fs.readFileSync(portFile, 'utf8')).port, port, 'the port file is written');
+  assert.equal(live.size, 1, 'one sweeper while it runs');
+  assert.equal(parts.mcpHealthOf('docs'), 'unknown', 'the running gateway answers for its health');
+  // The relay's archive, delete and cache-rebuild drop (server-runtime.mjs's dropMcpConversation) reaches the running gateway.
+  const drop = t.mock.method(parts.mcpGateway(), 'dropConversation');
+  parts.dropMcpConversation('c1');
+  assert.deepEqual(drop.mock.calls.map((call) => call.arguments), [['c1']]);
+  const reply = await fetch(at(port), { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(reply.status, 401, 'it listens (and wants a token)');
+  // A second enabled server, removed again, leaves it running.
+  registry.create({ name: 'wiki', transport: 'http', url: 'https://wiki.example.com/mcp' });
+  accepted('wiki');
+  registry.update('wiki', { enabled: true });
+  registry.remove('wiki');
+  assert.equal(await parts.startMcpGateway(), port, 'the same gateway runs on');
+  assert.equal(live.size, 1);
+
+  // The last disable stops it: the listener closes and the sweeper is cleared.
+  registry.update('docs', { enabled: false });
+  assert.ok(await until(() => parts.mcpGateway() === null), 'the disable stopped the gateway');
+  assert.equal(await parts.startMcpGateway(), 0);
+  assert.equal(live.size, 0, 'the sweeper is cleared');
+  await assert.rejects(fetch(at(port), { method: 'POST', body: '{}' }), 'the listener is closed');
+
+  // Enabled again, then removed: it starts and stops once more.
+  registry.update('docs', { enabled: true });
+  assert.ok(await until(() => parts.mcpGateway()?.port() > 0), 'it starts again');
+  registry.remove('docs');
+  assert.ok(await until(() => parts.mcpGateway() === null), 'removing the last enabled server stops it');
+  assert.equal(await parts.startMcpGateway(), 0);
+  assert.equal(live.size, 0);
+});
+
+test('real parts fill {{ run.relay }} in a step\'s prompt with this relay\'s name', async (t) => {
+  const world = executorWorld(t);
+  world.relays = { selfName: () => 'relay A', list: () => [], get: () => null, resolve: () => ({ error: 'not_found' }) };
+  const h = world.open();
+  world.add(h, NOTE.replace('Write the note.', 'Write the note on {{ run.relay }}.'));
+  h.engine.trigger({ pipeline: 'note', source: MANUAL });
+  await h.settle(() => world.messages.length >= 1);
+  assert.match(world.messages[0]?.body || '', /^Write the note on relay A\./);
+});
+
+test('the relay stops (close): the running MCP gateway is closed with it and none starts after', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-parts-mcp-stop-'));
+  const db = new Database(':memory:');
+  applySchema(db);
+  const parts = createPipelineParts({ db, selfRelayId: () => 'relay-a', emit: () => {}, mirrorRoot: () => null, dataDir: path.join(root, 'data'), verifyGatewayToken: () => null, logger: QUIET });
+  t.after(() => {
+    db.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const registry = parts.mcpServers();
+  registry.create({ name: 'docs', transport: 'http', url: 'https://mcp.example.com/mcp' });
+  db.prepare('UPDATE mcp_servers SET tools_seen_json = ? WHERE name = ?').run(JSON.stringify(toolFingerprints([{ name: 'search', inputSchema: { type: 'object' } }])), 'docs');
+  registry.acceptTools('docs', registry.get('docs').tools.digest);
+  registry.update('docs', { enabled: true });
+  const port = await parts.startMcpGateway();
+  assert.ok(port > 0, 'it runs');
+  const running = parts.mcpGateway();
+  const closed = t.mock.method(running, 'close');
+  parts.close();
+  assert.equal(closed.mock.callCount(), 1, 'close() closes the gateway (its core kills the stdio children)');
+  assert.equal(parts.mcpGateway(), null);
+  await closed.mock.calls[0].result;
+  await assert.rejects(fetch('http://127.0.0.1:' + port + '/s/docs', { method: 'POST', body: '{}' }), 'the listener is closed');
+  // A registry change or a boot sync after the stop starts nothing.
+  registry.update('docs', { title: 'Docs' });
+  assert.equal(await parts.startMcpGateway(), 0);
+  assert.equal(parts.mcpGateway(), null, 'no gateway after the stop');
 });

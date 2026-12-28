@@ -9,8 +9,9 @@
  *   the command and holds its own GPU line.
  * - Placeholders: `command` and the executor's `cwd` are filled from the
  *   step's inputs, the upstream segments' outputs in the step's item scope and
- *   `run.id` / `run.marker`; any problem fails the step (`placeholder`) before
- *   anything runs.
+ *   `run.id` / `run.marker` / `run.relay` (this relay's name, read as the step
+ *   starts; the script gets it as OAR_RELAY, on a paired relay too); any
+ *   problem fails the step (`placeholder`) before anything runs.
  * - A stored script (`script:` instead of `command`): the step runs the
  *   revision its run keeps (the run's `scripts`, taken with its revision), never
  *   a newer one. Its program is found when it starts, the run's scripts are
@@ -54,6 +55,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 import { SCRIPT_CMD_UNSAFE_RE, SCRIPT_REF_RELAY, scriptRefRelayText } from '../../shared/pipeline-local-segments.mjs';
+import { PLACEHOLDER_RUN_FIELDS, isEmptyForDefault, placeholderDefault, placeholderPattern } from '../../shared/pipeline-placeholders.mjs';
 import { FILE_PORT_TYPES, checkPortDef, listItemPort, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
 import { stripSgr } from '../../shared/task-output-text.mjs';
 import {
@@ -146,9 +148,9 @@ export function scriptRelayName(model, segmentKey) {
   return text(model?.segments?.[segmentKey]?.relay) || text(resolveExecutor(model, segmentKey).relay) || REMOTE_RELAY_LOCAL_ALIAS;
 }
 
-// -- placeholders (a private copy of the shared placeholder filler) --
+// -- placeholders (a private copy of the shared placeholder filler; the
+// token pattern, the run fields and the default come from the shared one) --
 
-const PLACEHOLDER = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
 const SECRET_PROBLEM = "secrets are filled only in an http segment's url, headers and body";
 const isRef = (value) => isMap(value) && typeof value.path === 'string' && typeof value.relay === 'string';
 
@@ -173,14 +175,14 @@ function asText(value) {
 
 function lookup(name, scope, secret) {
   const [head, ...rest] = name.split('.');
-  const none = { problem: `{{${name}}} has no value` };
+  const none = { problem: `{{${name}}} has no value`, missing: true };
   const unknown = { problem: `{{${name}}} names no input, upstream port or run field` };
   const found = (value) => (value === undefined || value === null ? none : { value });
   if (head === 'secret') {
     if (typeof secret !== 'function' || rest.length !== 1) return { problem: SECRET_PROBLEM };
     return found(secret(rest[0]));
   }
-  if (head === 'run') return rest.length === 1 && ['id', 'marker'].includes(rest[0]) ? found(scope?.run?.[rest[0]]) : unknown;
+  if (head === 'run') return rest.length === 1 && PLACEHOLDER_RUN_FIELDS.includes(rest[0]) ? found(scope?.run?.[rest[0]]) : unknown;
   if (head === 'inputs') {
     if (!rest.length) return unknown;
     return found(walk(scope?.inputs, rest));
@@ -198,9 +200,12 @@ export function fillPlaceholders(value, scope = {}, { secret = null } = {}) {
   const problems = [];
   const used = new Set();
   const told = new Set();
-  const fillText = (input) => input.replace(PLACEHOLDER, (whole, name) => {
+  const fillText = (input) => input.replace(placeholderPattern(), (whole, name, raw) => {
     used.add(name);
-    const found = lookup(name, scope, secret);
+    const { fallback, error } = placeholderDefault(name, raw);
+    const found = error ? { problem: error } : lookup(name, scope, secret);
+    // A default fills in for a missing or empty value, never for a wrong name.
+    if (fallback !== undefined && (found.missing || (!found.problem && isEmptyForDefault(found.value)))) return fallback;
     if (!found.problem) return asText(found.value);
     if (!told.has(name)) {
       told.add(name);
@@ -398,10 +403,12 @@ export function createPipelineScripts({
   function prepare(ctx, inputs = ctx.inputs) {
     const key = ctx.step.segment;
     const executor = resolveExecutor(ctx.model, key);
+    // The run's own relay, read as the step starts: a paired relay that runs the script gets it too.
+    const runRelay = text(selfName());
     const scope = {
       inputs: isMap(inputs) ? inputs : {},
       upstream: upstreamOf(repo.stepsOfRun(ctx.run.id), ctx.model, ctx.step.itemKey),
-      run: { id: ctx.run.id, marker: runMarker(ctx.run) },
+      run: { id: ctx.run.id, marker: runMarker(ctx.run), relay: runRelay },
     };
     const stored = ctx.segment.script !== undefined;
     const command = stored ? { value: null, problems: [] } : fillPlaceholders(ctx.segment.command, scope);
@@ -420,6 +427,7 @@ export function createPipelineScripts({
       ...(script ? { scripts: script.scripts } : {}),
       ...(script?.verbatim ? { verbatim: true } : {}),
       cwd: cwd.value,
+      runRelay,
       // No timeout, or a longer one, is the longest a script may run (1440 min).
       timeoutMs: Number.isFinite(minutes) && minutes > 0 ? Math.min(minutes * 60_000, limits.timeoutMaxMs) : limits.timeoutMaxMs,
       needs: segmentNeeds(ctx.segment),
@@ -448,6 +456,7 @@ export function createPipelineScripts({
       ...(plan.verbatim ? { verbatim: true } : {}),
       ports: plan.ports,
       relay: REMOTE_RELAY_LOCAL_ALIAS,
+      runRelay: plan.runRelay,
       envSource,
       onOutput: () => {
         const at = now();
@@ -750,6 +759,8 @@ export function createPipelineScripts({
         ...(plan.inputPorts ? { inputPorts: plan.inputPorts } : {}),
         timeoutMs: plan.timeoutMs,
         needs: plan.needs,
+        // OAR_RELAY there: this relay's name (an older relay ignores it).
+        runRelay: plan.runRelay,
       });
     } catch (error) {
       // A start that timed out may have reached it: skipLost cancels it there later.
@@ -971,6 +982,7 @@ export function createPipelineScripts({
         relay: REMOTE_RELAY_LOCAL_ALIAS,
         // Its refusals go back to that relay: they name this relay, not a path here.
         asRelay: text(selfName()),
+        runRelay: ticket.runRelay,
         envSource,
         onOutput: (bytes) => { ticket.logBytes += Number(bytes) || 0; },
         // Its restart record (pid, no start time yet) before the runner awaits the job assign:
@@ -1100,6 +1112,8 @@ export function createPipelineScripts({
       waitReason: '',
       command: body.command,
       cwd: typeof body.cwd === 'string' ? body.cwd : '',
+      // OAR_RELAY: the home relay's own name; from an older one, the name its pairing has here.
+      runRelay: text(body.runRelay).slice(0, 200) || text(from),
       inputs: isMap(body.inputs) ? body.inputs : {},
       placed: typeof placeInputs !== 'function',
       placing: false,

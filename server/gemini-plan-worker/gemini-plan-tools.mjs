@@ -34,6 +34,8 @@ import {
   withOarMcpTools,
 } from '../mcp/oar-mcp-server.mjs';
 import { toAcpStdioMcpServer } from '../grok-worker/acp-client.mjs';
+import { gatewayBridgeLaunches, writeGatewayBridgeHandoffs } from '../mcp/oar-mcp-bridge.mjs';
+import { mcpServersOn } from '../../shared/mcp-wiring.mjs';
 import { REMOTE_RELAY_TOOL_NAME } from '../../shared/remote-relay-tool-core.mjs';
 import { PREVIEW_TOOL_NAME } from '../../shared/preview-tool-core.mjs';
 import { agyMcpToolOf } from './gemini-plan-normalizer.mjs';
@@ -67,6 +69,9 @@ export function createGeminiPlanMcpServers({
   nodePath = process.execPath,
   toolsPolicy = '',
   launch = undefined,
+  // The session's MCP gateway as delivered ({ url, servers } or null): one
+  // stdio shim (oar-mcp-bridge.mjs) per registry server the selection has on.
+  getMcpGateway = () => null,
   dbg = () => {},
 } = {}) {
   const base = launch !== undefined
@@ -80,12 +85,47 @@ export function createGeminiPlanMcpServers({
         return null;
       }
     })();
-  return function mcpServersFor(tools) {
-    if (!base) return [];
-    const on = oarToolsOn(tools, { toolsPolicy });
-    if (!on.length) return [];
-    return [toAcpStdioMcpServer(withOarMcpTools(base, on), OAR_MCP_SERVER_NAME)];
-  };
+  function mcpServersFor(tools) {
+    const on = base ? oarToolsOn(tools, { toolsPolicy }) : [];
+    const own = on.length ? [toAcpStdioMcpServer(withOarMcpTools(base, on), OAR_MCP_SERVER_NAME)] : [];
+    return [...own, ...gatewayBridgeServers({ tools, gateway: getMcpGateway(), conversationId, env, nodePath })];
+  }
+  // Right before agy starts: each gateway shim's one-time code goes to its
+  // handoff file, where the shim takes it (in a step_result-only session too:
+  // its delivery carries the servers its step names).
+  mcpServersFor.prepare = (tools) => writeGatewayBridgeHandoffs({ tools, gateway: getMcpGateway(), conversationId, env, log: (text) => dbg(text) });
+  return mcpServersFor;
+}
+
+/**
+ * The ACP stdio entries of the gateway's servers the selection has on, one
+ * shim each. In a step_result-only session those are the servers its step
+ * names (executor `mcp`): the relay turned every other off at the bootstrap,
+ * and its delivery carries only those. The entries carry no credential: the
+ * shim swaps the one-time code of its handoff file (mcpServersFor.prepare) at
+ * the gateway for its token.
+ */
+export function gatewayBridgeServers({ tools, gateway, conversationId, env = process.env, nodePath = process.execPath } = {}) {
+  return gatewayBridgeLaunches({ tools, gateway, conversationId, env, nodePath }).map(({ name, launch }) => toAcpStdioMcpServer(launch, name));
+}
+
+/**
+ * A call to one of the gateway's servers the selection has on: { server,
+ * tool, key: 'mcp.<server>' }, or null. agy names a tool mcp_<server>_<tool>
+ * (a server name may hold '_', so the longest server that fits wins) or
+ * call_mcp_tool with the server in its input.
+ */
+export function geminiPlanGatewayToolOf(name, input = null, tools = null) {
+  const value = String(name || '').trim();
+  const servers = mcpServersOn(tools).filter((server) => server !== OAR_MCP_SERVER_NAME).sort((a, b) => b.length - a.length);
+  if (!servers.length) return null;
+  if (value === LAZY_MCP_TOOL) {
+    const server = String(input?.server || input?.server_name || input?.serverName || '').trim();
+    const tool = String(input?.tool || input?.tool_name || input?.toolName || input?.name || '').trim();
+    return servers.includes(server) && tool ? { server, tool, key: `mcp.${server}` } : null;
+  }
+  const server = servers.find((candidate) => value.startsWith(`mcp_${candidate}_`) && value.length > candidate.length + 5);
+  return server ? { server, tool: value.slice(server.length + 5), key: `mcp.${server}` } : null;
 }
 
 /**

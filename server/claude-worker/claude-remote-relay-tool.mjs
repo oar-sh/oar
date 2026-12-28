@@ -36,6 +36,19 @@ const FIELDS = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties;
 const MILESTONE_ITEM = FIELDS.milestones.properties.add.items.properties;
 const MILESTONE_UPDATE_ITEM = FIELDS.milestones.properties.update.items.properties;
 const SLICE_ITEM = FIELDS.slices.properties.add.items.properties;
+const MOVE_ITEM = FIELDS.slices.properties.move.items.properties;
+const RELEASES = FIELDS.releases.properties;
+
+// A release part's fields, named for the agent and left unchecked: the relay
+// checks their values (a null clears a field), as before they were listed.
+function releasePart(schema) {
+  const shape = {};
+  for (const [key, property] of Object.entries(schema.properties || {})) {
+    const field = z.unknown().optional();
+    shape[key] = property.description ? field.describe(property.description) : field;
+  }
+  return z.looseObject(shape);
+}
 
 function text(field) {
   return z.string().optional().describe(FIELDS[field].description);
@@ -154,6 +167,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   timeout_ms: number('timeout_ms'),
   browser_link: text('browser_link'),
   milestone: text('milestone'),
+  after: text('after'),
   view: choice('view', REMOTE_RELAY_PROJECT_VIEWS),
   // Text: the contract's validator names a state it does not know.
   states: z.array(z.string()).optional().describe(FIELDS.states.description),
@@ -193,10 +207,26 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
       state: z.enum([...SLICE_ITEM.state.enum]).optional().describe(SLICE_ITEM.state.description),
       target_branch: z.string().optional().describe(SLICE_ITEM.target_branch.description),
     })).optional().describe(FIELDS.slices.properties.add.description),
+    move: z.array(z.looseObject({
+      slice: z.string().optional().describe(MOVE_ITEM.slice.description),
+      milestone: z.string().optional().describe(MOVE_ITEM.milestone.description),
+      after: z.string().optional().describe(MOVE_ITEM.after.description),
+      version: z.number().optional().describe(MOVE_ITEM.version.description),
+    })).optional().describe(FIELDS.slices.properties.move.description),
     milestone: z.string().optional().describe(FIELDS.slices.properties.milestone.description),
     order: z.array(z.string()).optional().describe(FIELDS.slices.properties.order.description),
   }).optional().describe(FIELDS.slices.description),
   close_milestone: text('close_milestone'),
+  // Loose like the rest: the relay checks the parts (remote-relay-project-args.mjs).
+  releases: z.looseObject({
+    add: z.array(releasePart(RELEASES.add.items)).optional().describe(RELEASES.add.description),
+    update: z.array(releasePart(RELEASES.update.items)).optional(),
+    put: z.array(releasePart(RELEASES.put.items)).optional().describe(RELEASES.put.description),
+    remove: z.array(releasePart(RELEASES.remove.items)).optional().describe(RELEASES.remove.description),
+    delete: z.array(z.string()).optional().describe(RELEASES.delete.description),
+    close: releasePart(RELEASES.close).optional().describe(RELEASES.close.description),
+    notes: releasePart(RELEASES.notes).optional().describe(RELEASES.notes.description),
+  }).optional().describe(FIELDS.releases.description),
   // A slice's states and a pipeline's (update_pipeline), as in the JSON schema.
   state: choice('state', FIELDS.state.enum),
   note: text('note'),
@@ -211,6 +241,7 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
     commit: z.string().optional().describe(FIELDS.merged.properties.commit.description),
   }).optional().describe(FIELDS.merged.description),
   target_branch: z.string().nullable().optional().describe(FIELDS.target_branch.description),
+  depends_on: z.array(z.string()).optional().describe(FIELDS.depends_on.description),
   commit: text('commit'),
   check_note: text('check_note'),
   version: number('version'),
@@ -230,8 +261,17 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   item: text('item'),
   controls: z.looseObject({}).optional().describe(FIELDS.controls.description),
   outcome: choice('outcome', FIELDS.outcome.enum),
+  tags: z.looseObject({}).optional().describe(FIELDS.tags.description),
+  create_group: text('create_group'),
+  rename_group: text('rename_group'),
   outputs: z.looseObject({}).optional().describe(FIELDS.outputs.description),
   status: choice('status', FIELDS.status.enum),
+  server: text('server'),
+  config: z.looseObject({}).optional().describe(FIELDS.config.description),
+  tools_hash: text('tools_hash'),
+  value: text('value'),
+  value_file: text('value_file'),
+  description: text('description'),
 };
 
 // What the tool registers: the shape as a loose object. A raw shape becomes a

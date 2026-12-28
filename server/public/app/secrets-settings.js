@@ -7,6 +7,11 @@
 // with PUT, and the field is emptied at once, whether the save worked or not.
 // Every route is the person's; agents and paired relays are refused by the
 // relay.
+//
+// A secret one of this relay's agents stored (relay_tool set_secret, while
+// "Agents may manage MCP servers" is on) reads 'made by agent "<title>"'.
+// One the owner set has an "agents may replace" tick: on, agents may
+// replace its value (never read it, never delete it).
 
 import { IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
 import { apiFetchOrThrow } from './api-client.js';
@@ -59,6 +64,13 @@ export function describeSecret(secret, now = Date.now()) {
   return parts.join(' · ');
 }
 
+/** 'made by agent "<title>"' for a secret an agent stored; '' for the owner's. */
+export function describeSecretMaker(secret) {
+  if (secret?.madeBy?.kind !== 'agent') return '';
+  const title = toText(secret.madeBy.title);
+  return title ? `made by agent "${title}"` : 'made by an agent session';
+}
+
 // ─── Rendering ───────────────────────────────────────────────────────────────
 
 function setStatus(id, state, text) {
@@ -82,8 +94,9 @@ function buildRow(secret, now) {
   title.textContent = name;
   const line = document.createElement('div');
   line.className = 'settings-help security-session-meta';
-  line.textContent = describeSecret(secret, now);
+  line.textContent = [describeSecretMaker(secret), describeSecret(secret, now)].filter(Boolean).join(' · ');
   info.append(title, buildDescription(secret), line);
+  if (secret.madeBy?.kind !== 'agent') info.append(buildReplaceTick(secret));
   const key = `delete:${name}`;
   const button = document.createElement('button');
   button.type = 'button';
@@ -96,6 +109,21 @@ function buildRow(secret, now) {
   });
   row.append(info, button);
   return row;
+}
+
+// The owner's "agents may replace" tick on a secret the owner set.
+function buildReplaceTick(secret) {
+  const name = secret.name;
+  const label = document.createElement('label');
+  label.className = 'settings-help secret-replace';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.className = 'secret-replace-input';
+  box.checked = secret.agentsMayReplace === true;
+  box.disabled = busy.has(`replace:${name}`);
+  box.addEventListener('change', () => { void saveAgentsMayReplace(name, box.checked); });
+  label.append(box, document.createTextNode(' agents may replace'));
+  return label;
 }
 
 // The description under the name: a button that turns into a field. Enter or
@@ -168,7 +196,11 @@ async function loadSecrets() {
     if (!payload) return;
     secrets = (Array.isArray(payload.secrets) ? payload.secrets : [])
       .filter((secret) => secret && toText(secret.name))
-      .map(({ name, description, createdAt, updatedAt, lastUsedAt }) => ({ name: toText(name), description: toText(description), createdAt, updatedAt, lastUsedAt }));
+      .map(({ name, description, createdAt, updatedAt, lastUsedAt, madeBy = null, agentsMayReplace = false }) => ({
+        name: toText(name), description: toText(description), createdAt, updatedAt, lastUsedAt,
+        madeBy: madeBy?.kind === 'agent' ? { kind: 'agent', title: toText(madeBy.title) } : { kind: 'owner' },
+        agentsMayReplace: agentsMayReplace === true,
+      }));
     loaded = true;
     loadError = '';
   } catch (error) {
@@ -239,6 +271,30 @@ export async function saveDescription(name, description) {
     return true;
   } catch (error) {
     showTransientRelayNotice(error?.message || 'The description could not be saved.');
+    return false;
+  } finally {
+    busy.delete(busyKey);
+    renderSecrets();
+  }
+}
+
+/** The owner's "agents may replace" tick; its value is not sent. */
+export async function saveAgentsMayReplace(name, allowed) {
+  const key = toText(name);
+  const busyKey = `replace:${key}`;
+  if (!key || busy.has(busyKey)) return false;
+  busy.add(busyKey);
+  renderSecrets();
+  try {
+    const payload = await apiFetchOrThrow(`/api/settings/secrets/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ agentsMayReplace: allowed === true }),
+    });
+    const saved = payload?.secret?.agentsMayReplace === true;
+    secrets = secrets.map((secret) => (secret.name === key ? { ...secret, agentsMayReplace: saved } : secret));
+    return true;
+  } catch (error) {
+    showTransientRelayNotice(error?.message || 'The change could not be saved.');
     return false;
   } finally {
     busy.delete(busyKey);

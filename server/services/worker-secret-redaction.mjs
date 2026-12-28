@@ -24,6 +24,8 @@
 //   saved since the relay started (MAX_REMEMBERED_SECRETS, in memory only,
 //   never logged): those it reads when it is created, each one the settings
 //   save path notes (noteSavedSetting) and those it reads on each post.
+//   The keys of the latest read are never dropped for that bound: a relay
+//   with more saved and MCP-referenced keys than that still redacts each.
 // - The first part of a key that was cut goes too (redactString): at the
 //   end of a text, since stream and thought updates carry the text so far and
 //   go out before the key is complete, and before an ellipsis anywhere in a
@@ -58,6 +60,9 @@ import { replaceRangesAcrossEscapes } from '../../shared/task-output-text.mjs';
 import { CLAUDE_API_KEY_SETTING_KEY, CLAUDE_API_PROVIDER_TYPE } from './claude-api-settings-service.mjs';
 import { DEEPSEEK_API_KEY_SETTING_KEY } from './deepseek-settings-service.mjs';
 import { GROK_API_KEY_SETTING_KEY, GROK_PROVIDER_TYPE } from './grok-provider-settings.mjs';
+// The values of the relay secrets MCP servers name and those agents stored or
+// may replace, for readOtherKeys.
+export { mcpReferencedSecretValues as readMcpSecretValues } from './mcp-server-secret-refs.mjs';
 
 export const REDACTED_SECRET_TEXT = '[redacted]';
 export const MIN_REDACTED_SECRET_LENGTH = 8;
@@ -68,9 +73,11 @@ export const MIN_REDACTED_SECRET_LENGTH = 8;
 // it. And a shorter run of ordinary text, the bare `sk-` or a word a key
 // happens to start with, is no key and must not turn into `[redacted]`.
 export const MIN_REDACTED_KEY_PREFIX_LENGTH = 8;
-// How many keys the middleware remembers; the oldest goes first. A saved key
-// is changed by hand, so this many covers every worker still running.
-export const MAX_REMEMBERED_SECRETS = 16;
+// How many keys the middleware remembers (more only when its latest read has
+// more); the oldest goes first. A saved key is changed by hand, and an agent
+// stores a relay secret now and then (relay_tool set_secret), so this many
+// covers every worker still running.
+export const MAX_REMEMBERED_SECRETS = 32;
 export const WORKER_SESSION_HEADER = 'x-relay-session-id';
 
 /** The providers whose workers get a key saved in the relay's settings. */
@@ -322,12 +329,15 @@ export function createWorkerPostRedaction({
   let warned = false;
   // Oldest first; a key read again moves to the end.
   const remembered = new Set();
+  // How many keys the latest read had: never fewer are kept. Each of them
+  // moved to the end, so the oldest that go are never among them.
+  let latestCount = 0;
   let secrets = [];
   const settingKeys = new Set(entries.map((entry) => entry.settingKey));
 
-  function remember(current) {
+  function remember(keys) {
     let changed = false;
-    for (const key of current) {
+    for (const key of keys) {
       if (remembered.delete(key)) {
         remembered.add(key);
         continue;
@@ -335,7 +345,7 @@ export function createWorkerPostRedaction({
       remembered.add(key);
       changed = true;
     }
-    while (remembered.size > MAX_REMEMBERED_SECRETS) {
+    while (remembered.size > Math.max(MAX_REMEMBERED_SECRETS, latestCount)) {
       remembered.delete(remembered.values().next().value);
       changed = true;
     }
@@ -344,7 +354,9 @@ export function createWorkerPostRedaction({
 
   function readAndRemember() {
     try {
-      remember(normalizeSecrets([...readSavedProviderKeys({ readSetting, entries }), ...(readOtherKeys() || [])]));
+      const read = normalizeSecrets([...readSavedProviderKeys({ readSetting, entries }), ...(readOtherKeys() || [])]);
+      latestCount = read.length;
+      remember(read);
     } catch (error) {
       // The settings could not be read: the post loses the keys read before,
       // and the relay says so once rather than refusing every worker post.

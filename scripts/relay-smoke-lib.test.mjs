@@ -13,7 +13,7 @@ import { describe, it } from 'node:test';
 import {
   FAIL, PASS, SKIP, REDACTED, SUMMARY_SCHEMA,
   accountHomedir, buildSummary, claudeConfigDirProblem, createCleanups, createResults, dropDatabaseFiles, finishStateRoot, formatRow, isInsideDir,
-  liveRelayDirs, parseArgs, redact, scratchPathProblems, summarize,
+  SOCKET_PATH_MAX, liveRelayDirs, runPart, parseArgs, redact, scratchPathProblems, summarize, tmuxDirProblem, tmuxSocketPath, treeKillCommand,
 } from './relay-smoke-lib.mjs';
 
 const FAKE_SAVED = ['fake', 'saved', 'value', 'for', 'tests'].join('-');
@@ -113,13 +113,15 @@ describe('the JSON summary', () => {
 });
 
 describe('the scratch guard', () => {
-  const scratchRoot = path.resolve('/tmp/relay-smoke-test/run-1');
+  // POSIX paths throughout: these cases pass platform 'linux', so a host
+  // path.resolve (a drive prefix on Windows) would not match them.
+  const scratchRoot = path.posix.resolve('/tmp/relay-smoke-test/run-1');
   const scratchEnv = {
-    COPILOT_WEB_RELAY_DATA_DIR: path.join(scratchRoot, 'data'),
-    COPILOT_WEB_RELAY_CONFIG: path.join(scratchRoot, 'config.json'),
+    COPILOT_WEB_RELAY_DATA_DIR: path.posix.join(scratchRoot, 'data'),
+    COPILOT_WEB_RELAY_CONFIG: path.posix.join(scratchRoot, 'config.json'),
     HOME: scratchRoot,
   };
-  const live = [path.resolve('/home/dev/.oar'), path.resolve('/srv/relay-data')];
+  const live = [path.posix.resolve('/home/dev/.oar'), path.posix.resolve('/srv/relay-data')];
 
   it('accepts a relay pinned inside its scratch root', () => {
     assert.deepEqual(scratchPathProblems({ scratchRoot, env: scratchEnv, liveDirs: live, platform: 'linux' }), []);
@@ -180,8 +182,11 @@ describe('the account home and its Claude login', () => {
 
   it('counts the relay folders of the real home and of $HOME', () => {
     const dirs = liveRelayDirs({ hostEnv: { HOME: '/scratch/home' }, platform: 'linux', homedir: '/home/dev' });
-    assert.ok(dirs.some((dir) => dir.startsWith('/home/dev/')), dirs.join(', '));
-    assert.ok(dirs.some((dir) => dir.startsWith('/scratch/home/')), dirs.join(', '));
+    // liveRelayDirs resolves its result with the host's path rules (a drive
+    // prefix on Windows), so compare against the host-resolved homes.
+    const under = (home) => path.resolve(home) + path.sep;
+    assert.ok(dirs.some((dir) => dir.startsWith(under('/home/dev'))), dirs.join(', '));
+    assert.ok(dirs.some((dir) => dir.startsWith(under('/scratch/home'))), dirs.join(', '));
   });
 
   it('refuses the real ~/.claude while $HOME points elsewhere, $CLAUDE_CONFIG_DIR, and relay folders', () => {
@@ -255,6 +260,48 @@ describe('a kept state root', () => {
       assert.equal(dropDatabaseFiles({ stateRoot: root, dataDir: os.tmpdir() }).failed.length, 1);
       assert.equal(finishStateRoot({ keep: true, stateRoot: root, dataDir: data, cleanup: () => {}, fsImpl: stuck }).failed.length, 4);
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('a part of the run', () => {
+  it('turns a throw into a FAIL row with its first line, and gives the value otherwise', async () => {
+    const results = createResults();
+    assert.equal(await runPart(results, 'live', async () => { throw new Error('No free test port at or above 49152\nstack'); }), null);
+    assert.deepEqual(results.rows.map((row) => [row.provider, row.check, row.status, row.reason]),
+      [['relay', 'live', 'FAIL', 'the live part stopped: No free test port at or above 49152']]);
+    assert.equal(summarize(results.rows).exitCode, 1);
+    assert.deepEqual(await runPart(results, 'live', async () => ({ deepseek: 0.01 })), { deepseek: 0.01 });
+    assert.equal(results.rows.length, 1);
+  });
+});
+
+describe('a process left behind', () => {
+  it('ends a worker with its tree on Windows, and leaves the other systems to a signal', () => {
+    assert.deepEqual(treeKillCommand(4100, { platform: 'win32', systemRoot: 'D:\\Win' }),
+      ['D:\\Win\\System32\\taskkill.exe', ['/T', '/F', '/PID', '4100']]);
+    assert.equal(treeKillCommand(4100, { platform: 'win32', systemRoot: '' })[0], 'C:\\Windows\\System32\\taskkill.exe');
+    assert.equal(treeKillCommand(4100, { platform: 'linux' }), null);
+    assert.equal(treeKillCommand(0, { platform: 'win32' }), null);
+    assert.equal(treeKillCommand('4100; x', { platform: 'win32' }), null);
+  });
+});
+
+describe('the tmux socket folder', () => {
+  it('takes a scratch whose socket path fits, refuses a deeper one, and asks nothing on Windows', () => {
+    assert.equal(tmuxDirProblem({ scratchParent: '/home/dev/agents/scratch/ps', uid: 1000, platform: 'linux' }), null);
+    const deep = `/home/dev/agents/scratch/${'d'.repeat(60)}/scratch`;
+    assert.match(String(tmuxDirProblem({ scratchParent: deep, uid: 1000, platform: 'linux' })), /too deep for the relay's tmux socket .*pass a shorter --scratch/);
+    assert.equal(tmuxDirProblem({ scratchParent: deep, uid: 1000, platform: 'win32' }), null);
+    assert.equal(tmuxDirProblem({ scratchParent: deep, uid: undefined, platform: 'linux' }), null);
+  });
+
+  it('draws the line at the longest socket path a Unix socket takes', () => {
+    const fixed = tmuxSocketPath('/t-XXXXXX', 1000).length;
+    const fits = `/${'a'.repeat(SOCKET_PATH_MAX - fixed - 1)}`;
+    assert.equal(tmuxSocketPath(`${fits}/t-XXXXXX`, 1000).length, SOCKET_PATH_MAX);
+    assert.equal(tmuxDirProblem({ scratchParent: fits, uid: 1000, platform: 'linux' }), null);
+    assert.ok(tmuxDirProblem({ scratchParent: `${fits}a`, uid: 1000, platform: 'linux' }));
+    assert.ok(SOCKET_PATH_MAX <= 103, 'under the 104 bytes macOS allows, NUL included');
   });
 });
 

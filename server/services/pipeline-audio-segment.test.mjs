@@ -73,7 +73,7 @@ function holdEventLoop(t) {
   t.after(() => clearInterval(hold));
 }
 
-function setup(t, { settings = {}, openAI = { configured: true, apiKey: 'sk-test-not-real', baseUrl: 'https://api.example.com/v1' }, script = speaks, timeoutMs, Socket = null } = {}) {
+function setup(t, { settings = {}, openAI = { configured: true, apiKey: 'sk-test-not-real', baseUrl: 'https://api.example.com/v1' }, script = speaks, timeoutMs, Socket = null, runRelay = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audio-segment-'));
@@ -95,7 +95,7 @@ function setup(t, { settings = {}, openAI = { configured: true, apiKey: 'sk-test
   const sockets = [];
   const handler = createAudioHandler({
     audioHold: hold, audioSpend: spend, openAISettings: () => openAI, runDir: (runId) => path.join(dir, runId),
-    WebSocket: Socket || fakeSocketClass(script, sockets), ...(timeoutMs ? { timeoutMs } : {}), now: () => clock.ms, logger: silent,
+    WebSocket: Socket || fakeSocketClass(script, sockets), ...(timeoutMs ? { timeoutMs } : {}), ...(runRelay ? { runRelay } : {}), now: () => clock.ms, logger: silent,
   });
   let runs = 0;
   const addRun = (id) => {
@@ -304,6 +304,18 @@ test('a response that never ends times out and closes its socket', { timeout: 5_
   await h.handler.start(ctx);
   assert.equal((await ctx.ended).failed.code, AUDIO_STEP_ERRORS.timeout);
   assert.equal(h.sockets[0].closed, true);
+});
+
+test('{{ run.relay }} in the prompt and the instructions is the run\'s own relay name', async (t) => {
+  const h = setup(t, { runRelay: () => 'relay-a' });
+  h.addRun('run-1');
+  const ctx = ctxOf({ segment: { prompt: 'Hello from {{ run.relay }}.', instructions: 'Say it as {{ run.relay }} would.' } });
+  assert.equal(await h.handler.start(ctx), true);
+  const end = await ctx.ended;
+  assert.equal(end.failed, undefined, JSON.stringify(end.failed));
+  const [socket] = h.sockets;
+  assert.deepEqual(socket.sent[1].item.content, [{ type: 'input_text', text: 'Hello from relay-a.' }]);
+  assert.match(socket.sent[0].session.instructions, /How to speak: Say it as relay-a would\./);
 });
 
 test('no OpenAI key, no prompt, no audio port, or words past the limit: the step fails before any socket', async (t) => {

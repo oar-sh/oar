@@ -115,6 +115,13 @@ test('every field has its visible name as its label: the new pipeline\'s key and
   }
 });
 
+test('the editor frame: the Paused switch shows with the organizer and before the list answers, not without it', () => {
+  const pipeline = { id: 'ppl_1', key: 'demo', title: 'Demo', state: 'active', version: 2, paused: false, pausedBy: [] };
+  assert.ok(renderEditorFrame(doc, { pipeline }).querySelector('[data-pipeline-pause]'), 'unloaded: shown');
+  assert.ok(renderEditorFrame(doc, { pipeline, organizer: true }).querySelector('[data-pipeline-pause]'));
+  assert.equal(renderEditorFrame(doc, { pipeline, organizer: false }).querySelector('[data-pipeline-pause]'), null);
+});
+
 test('the editor frame: actions follow dirty, errors and problems; read-only has none', () => {
   const pipeline = { id: 'ppl_1', key: 'demo', title: 'Demo', state: 'draft', version: 2 };
   const clean = renderEditorFrame(doc, { pipeline });
@@ -238,7 +245,7 @@ test('Agents may run and control: a switch on the pipeline\'s page, its line, th
   assert.equal(item.getAttribute('role'), 'switch');
   assert.equal(item.getAttribute('aria-checked'), 'false');
   assert.equal(item.textContent, 'Agents may run and control');
-  assert.equal(off.querySelectorAll('.pipeline-agent-access-note').length, 1, 'one line of explanation, no script note without scripts');
+  assert.equal(off.querySelectorAll('.pipeline-agent-access-note').length, 2, 'a line for each switch, no script note without scripts');
   assert.match(off.textContent, /without asking you/);
   const scripted = renderAgentAccess(doc, { id: 'ppl_1', agentsMayRun: true, model: { segments: { build: { type: 'script' }, review: { type: 'agent' }, test: { type: 'script' } } } });
   assert.equal(scripted.querySelector('[role="switch"]').getAttribute('aria-checked'), 'true');
@@ -254,6 +261,25 @@ test('Agents may run and control: a switch on the pipeline\'s page, its line, th
   assert.equal(renderAgentAccess(doc, { id: 'ppl_1' }, { busy: true }).querySelector('button').disabled, true);
   assert.equal(renderAgentAccess(doc, null), null);
   assert.equal(isNewRevision({ action: 'agents_may_run', pipelineId: 'ppl_1', version: 9 }, { id: 'ppl_1', version: 2 }), false, 'the switch is no revision');
+});
+
+test('Agent edits keep agents may run: the owner\'s second switch, off by default, its line, and the Inbox card named while one is open', () => {
+  const off = renderAgentAccess(doc, { id: 'ppl_1', key: 'demo', agentsMayRun: true });
+  const keep = off.querySelector('[data-pipeline-agent-edits-keep]');
+  assert.equal(keep.dataset.pipelineAgentEditsKeep, 'ppl_1');
+  assert.equal(keep.getAttribute('role'), 'switch');
+  assert.equal(keep.getAttribute('aria-checked'), 'false');
+  assert.equal(keep.textContent, 'Agent edits keep agents may run');
+  assert.match(off.textContent, /On: a change by an agent you gave an edit grant or made maintainer leaves Agents may run as it is\. Paired relays still turn it off\./);
+  assert.match(off.textContent, /an agent's change turns this off\./);
+  const on = renderAgentAccess(doc, { id: 'ppl_1', agentsMayRun: true, agentEditsKeep: true });
+  assert.equal(on.querySelector('[data-pipeline-agent-edits-keep]').getAttribute('aria-checked'), 'true');
+  assert.match(on.textContent, /turns this off unless the setting below keeps it\./);
+  const change = { on: false, reason: 'agent_edit', at: '2026-12-20T10:00:00.000Z', by: { kind: 'agent', conversationId: 'conv-abcdefgh-1' } };
+  assert.match(renderAgentAccess(doc, { id: 'ppl_1', agentsMayRun: false, agentsMayRunChange: change, agentsMayRunCard: true }).textContent, /\(card in your Inbox\)\./);
+  assert.doesNotMatch(renderAgentAccess(doc, { id: 'ppl_1', agentsMayRun: false, agentsMayRunChange: change }).textContent, /card in your Inbox/);
+  const busy = renderAgentAccess(doc, { id: 'ppl_1' }, { busy: true });
+  assert.equal(busy.querySelector('[data-pipeline-agent-edits-keep]').disabled, true);
 });
 
 function flipsFixture(answers) {

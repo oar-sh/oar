@@ -144,12 +144,25 @@ export function scrubAgyText(text, code = '', { links = 'remove' } = {}) {
 // it, so a home folder or a user name never reaches the page. Quoted paths go
 // first, whole (Windows user folders may hold a space); then bare POSIX,
 // drive and UNC paths, also right after a colon ("open:/…") or as a file://
-// link. Inside a path an apostrophe between letters ("o'name") and a space
-// before a word that goes on to a slash ("Dev Person/") belong to it.
+// link. Inside a path an apostrophe between letters ("o'name") and up to
+// eight spaces belong to it when the word after them goes on to a slash
+// ("Dev  Person/"), or is a capitalised last part that ends the text or comes
+// before : , ; ) or a quote ("C:\Users\Dev Person: denied"). A match only
+// ever grows: no rule ends a path early, since a folder name may hold
+// ". " or ": " ("J. Doe"), so prose with a slash right after a path may be
+// taken with it. Only a lone slash word ("run /login first") is shown: a
+// slash command, and one part says nothing of a home folder.
 // Linear: the alternatives inside a path share no character, and each
-// lookaround is fixed or bounded (255).
+// lookaround is fixed or bounded (255 + 8).
 const QUOTED_PATH_PATTERN = /(['"])((?:file:\/\/)?(?:[A-Za-z]:[\\/]|\\\\|\/)(?:[^'"\r\n]|(?<=\w)'(?=\w)){0,4096})\1/g;
-const BARE_PATH_PATTERN = /(?<![\w./\\~…-])(?:file:\/\/)?(?:[A-Za-z]:[\\/]|\\\\|\/(?!\/))(?:[^\s'"<>()[\]{},;]|(?<=\w)'(?=\w)| (?=[^\s'"<>()[\]{},;\\/]{1,255}[\\/])){1,4096}/g;
+const PATH_PART = String.raw`[^\s'"<>()[\]{},;\\/]`;
+const BARE_PATH_PATTERN = new RegExp(String.raw`(?<![\w./\\~…-])(?:file:\/\/)?(?:[A-Za-z]:[\\/]|\\\\|\/(?!\/))`
+  + String.raw`(?:[^\s'"<>()[\]{},;]|(?<=\w)'(?=\w)| (?= {0,7}(?:${PATH_PART}{1,255}[\\/]|[A-Z][^\s'"<>()[\]{},;\\/:]{0,254}(?:[:,;)'"]|$)))){1,4096}`, 'g');
+// The one-space rule alone: a joined match shows its last part only when the
+// text scrubbed with this rule shows that name as a whole part (two short
+// paths with spaces between them show nothing).
+const NARROW_PATH_PATTERN = /(?<![\w./\\~…-])(?:file:\/\/)?(?:[A-Za-z]:[\\/]|\\\\|\/(?!\/))(?:[^\s'"<>()[\]{},;]|(?<=\w)'(?=\w)| (?=[^\s'"<>()[\]{},;\\/]{1,255}[\\/])){1,4096}/g;
+const SLASH_COMMAND = /^\/[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 export const AGY_PATH_HIDDEN = '…';
 
 function shortPath(value) {
@@ -164,5 +177,27 @@ function shortPath(value) {
 export function scrubAgyPaths(text) {
   return String(text == null ? '' : text)
     .replace(QUOTED_PATH_PATTERN, (_, quote, value) => `${quote}${shortPath(value)}${quote}`)
-    .replace(BARE_PATH_PATTERN, (value) => shortPath(value));
+    // A colon or full stop that ends the match is the prose's, not the path's.
+    .replace(BARE_PATH_PATTERN, (value) => {
+      const tail = /[:.]{1,8}$/.exec(value)?.[0] || '';
+      const path = value.slice(0, value.length - tail.length);
+      if (SLASH_COMMAND.test(path)) return value;
+      const short = shortPath(path);
+      if (short === AGY_PATH_HIDDEN) return `${short}${tail}`;
+      const narrow = path.replace(NARROW_PATH_PATTERN, (part) => shortPath(part));
+      return hasWholePart(narrow, short.slice(AGY_PATH_HIDDEN.length + 1)) ? `${short}${tail}` : `${AGY_PATH_HIDDEN}${tail}`;
+    });
+}
+
+function isPartEdge(text, i) {
+  return i < 0 || i >= text.length || /[\s\\/]/.test(text[i]);
+}
+
+// `name` stands in `text` as a whole part: a slash, backslash, white space or
+// an end of the text on each side of it, never inside a longer name.
+function hasWholePart(text, name) {
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    if (isPartEdge(text, at - 1) && isPartEdge(text, at + name.length)) return true;
+  }
+  return false;
 }

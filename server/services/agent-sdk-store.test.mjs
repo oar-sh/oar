@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   AGENT_SDK_LEASES_DIR,
@@ -1355,7 +1356,7 @@ test('agentSdkNpmEnv keeps registry, proxy, cache, userconfig and auth settings 
 test('the shipped gemini pins (protobufjs has a script) install with scripts off', (t) => {
   const h = createHarness();
   t.after(() => h.dispose());
-  const shipped = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'agent-sdks', 'gemini');
+  const shipped = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'agent-sdks', 'gemini');
   fs.cpSync(shipped, path.join(h.pinsDir, 'gemini'), { recursive: true });
   const store = h.createStore({ ids: ['gemini'] });
   assert.equal(store.install('gemini').ok, true);

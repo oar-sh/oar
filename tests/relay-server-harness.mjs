@@ -143,17 +143,53 @@ function reserveAnyFreePort() {
 }
 
 /**
+ * Whether `port` on 127.0.0.1 can be listened on now (it is closed again at
+ * once).
+ */
+function portIsFree(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.unref();
+    server.once("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+}
+
+const HIGHEST_PORT = 65535;
+
+/**
  * A free port on 127.0.0.1. `RELAY_E2E_PORT_FLOOR` (e.g. 40000) keeps the
  * test relays above a range the host's own services use: the OS is asked
  * again until it hands out a port at or above it. The relay on that port is
  * reached by fetch, so a port fetch refuses is passed over the same way.
+ *
+ * An OS that hands out ports in order from low up (Windows with a dynamic
+ * range from 1024) never reaches a high floor that way: then the ports at or
+ * above the floor are tried one by one, from a random one on, so parallel
+ * runs do not race for the same port. `allocate`, `isFree` and `random` are
+ * for the tests.
  */
-export async function reserveFreePort() {
-  const setFloor = Number(process.env.RELAY_E2E_PORT_FLOOR || 0);
+export async function reserveFreePort({
+  floor: givenFloor,
+  allocate = reserveAnyFreePort,
+  isFree = portIsFree,
+  random = Math.random,
+  attempts = 200,
+} = {}) {
+  const setFloor = Number(givenFloor ?? process.env.RELAY_E2E_PORT_FLOOR ?? 0);
   const floor = Number.isInteger(setFloor) && setFloor > 0 ? setFloor : 0;
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    const port = await reserveAnyFreePort();
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const port = await allocate();
     if (port >= floor && !FETCH_BAD_PORTS.has(port)) return port;
+  }
+  if (floor && floor <= HIGHEST_PORT) {
+    const span = HIGHEST_PORT - floor + 1;
+    const start = Math.floor(random() * span);
+    for (let step = 0; step < span; step += 1) {
+      const port = floor + ((start + step) % span);
+      if (FETCH_BAD_PORTS.has(port)) continue;
+      if (await isFree(port)) return port;
+    }
   }
   throw new Error(floor
     ? `No free test port at or above ${floor}`

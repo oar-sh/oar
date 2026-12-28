@@ -60,10 +60,11 @@ import {
   FAIL, PASS, SKIP,
   accountHomedir, buildSummary, claudeConfigDirProblem, createCleanups, createResults, finishStateRoot, formatRow, isInsideDir, isOwnListener,
   linuxListenInodes, liveRelayDirs, netstatListenPids, parseArgs, redact, scratchPathProblems, summarize,
+  TMUX_DIR_PREFIX, runPart, tmuxDirProblem, treeKillCommand,
 } from './relay-smoke-lib.mjs';
 import {
   LIVE_CHECKS, cheapModel, checkBinding, checkLive, checkRoutes, checkWorkersByPath, collectCredentials, credentialBody, credentialSpec,
-  isUsable, keysFromDataDir, keysFromFiles, liveKinds, pinsToDrop, placeholderRows, saveCredential,
+  isUsable, keysFromDataDir, keysFromFiles, liveKinds, pinsToDrop, placeholderRows, saveCredential, stopWorkers,
 } from './relay-smoke-checks.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -96,6 +97,10 @@ const home = accountHomedir();
 const liveDirs = liveRelayDirs({ hostEnv: process.env, homedir: home, checkouts: [repoRoot], extra: [...(args['live-dir'] || []), ...(args['keys-from'] ? [args['keys-from']] : [])] });
 if (liveDirs.some((dir) => isInsideDir(dir, scratchParent) || isInsideDir(scratchParent, dir))) {
   refuse('the scratch folder is a live relay folder, inside one, or holds one');
+}
+{
+  const problem = tmuxDirProblem({ scratchParent, uid: process.getuid?.() });
+  if (problem) refuse(problem);
 }
 if (args['claude-config-dir']) {
   const problem = claudeConfigDirProblem(path.resolve(args['claude-config-dir']), { liveDirs });
@@ -351,13 +356,15 @@ async function runLive() {
     },
   });
   const env = { ...scratch.env };
-  const tmuxDir = path.join(scratch.stateRoot, 'tmux');
-  fs.mkdirSync(tmuxDir, { recursive: true });
-  env.TMUX_TMPDIR = tmuxDir;
+  // tmux's socket goes in a short folder of its own beside the state root:
+  // inside the state root the socket path can be too long for a Unix socket.
+  const tmuxDir = process.platform === 'win32' ? null : fs.mkdtempSync(path.join(scratchParent, TMUX_DIR_PREFIX));
+  if (tmuxDir) env.TMUX_TMPDIR = tmuxDir;
+  const dropTmuxDir = () => { if (tmuxDir) { try { fs.rmSync(tmuxDir, { recursive: true, force: true }); } catch {} } };
   // The dead-port pins of the harness go only where a real key will be used.
   for (const key of pinsToDrop(credentials, { staticOnly })) delete env[key];
   if (credentials.claude?.configDir) env.CLAUDE_CONFIG_DIR = credentials.claude.configDir;
-  try { guard(scratch.stateRoot, env); } catch (error) { scratch.cleanup(); refuse(error.message); }
+  try { guard(scratch.stateRoot, env); } catch (error) { scratch.cleanup(); dropTmuxDir(); refuse(error.message); }
 
   const missingSdks = (() => {
     try { execFileSync(process.execPath, [path.join(repoRoot, 'scripts', 'check-test-sdks.mjs')], { cwd: repoRoot, stdio: 'pipe', windowsHide: true }); return ''; } catch (error) { return String(error.stdout || error.message).split('\n').find((line) => /Missing/.test(line)) || 'test SDK folder not ready'; }
@@ -373,21 +380,38 @@ async function runLive() {
   proc.stderr.on('data', keep);
   const exited = new Promise((resolve) => proc.once('exit', (code, signal) => resolve({ code, signal })));
   const baseUrl = `http://127.0.0.1:${port}`;
+  const client = clientOf(baseUrl, token);
+  let ready = false;
   const finishB = cleanups.add(async () => {
+    // Its workers first: the relay's own stop leaves them running.
+    let workers = { stopped: [], failed: [], pids: [] };
+    if (ready) workers = await stopWorkers(client);
+    for (const failure of workers.failed) note(`worker not stopped through the relay: ${failure}`);
     await stopRelay({ proc, port, baseUrl, token, exited, tmuxDir });
+    const left = stillRunning(workers.pids.map((pid) => ({ processId: pid })));
+    for (const entry of left) {
+      const command = treeKillCommand(entry.processId);
+      try {
+        if (command) execFileSync(command[0], command[1], { stdio: 'ignore', windowsHide: true });
+        else process.kill(Number(entry.processId), 'SIGKILL');
+      } catch {}
+    }
+    const still = stillRunning(left);
+    if (still.length) results.add('relay', 'workers-stopped', FAIL, `${still.length} session worker(s) still running after the run: pid ${still.map((entry) => entry.processId).join(', ')}`);
+    dropTmuxDir();
     finishRoot('B', scratch.stateRoot, scratch.dataDir, () => scratch.cleanup());
   });
   const conversations = {};
   try {
     try {
       await waitForServerReady(baseUrl, token, proc, 90_000, { windows: 3, log: () => {} });
+      ready = true;
       results.add('relay', 'live-boot', PASS, 'server/server.js ready, workers allowed');
     } catch (error) {
       results.add('relay', 'live-boot', FAIL, `${error.message}: ${output.split('\n').filter(Boolean).slice(-2).join(' | ')}`);
       for (const kind of kinds) results.skipAll(kind, ['binding', ...LIVE_CHECKS], 'the live relay did not start');
       return {};
     }
-    const client = clientOf(baseUrl, token);
     const sessions = await client.call('POST', '/api/settings/agent-sessions', { enabled: true });
     if (sessions.status !== 200) note(`agent sessions could not be switched on: HTTP ${sessions.status}`);
     const workspace = path.join(scratch.stateRoot, 'workspace');
@@ -430,8 +454,9 @@ async function runLive() {
 // ─── Run ───────────────────────────────────────────────────────────────────
 
 note(`commit ${commit || '(unknown)'} on ${process.platform}; kinds ${kinds.join(', ')}`);
-await runStatic();
-const costs = await runLive();
+// A part that throws is a FAIL row of its own; the summary is still written.
+await runPart(results, 'static', runStatic);
+const costs = await runPart(results, 'live', runLive);
 for (const [kind, cost] of Object.entries(costs || {})) process.stdout.write(`cost  ${kind.padEnd(12)}  $${cost.toFixed(4)}\n`);
 const summary = buildSummary({ rows: results.rows, commit, startedAt, endedAt: new Date().toISOString(), providers: kinds, costs: costs || {}, secrets });
 const jsonPath = path.resolve(args.json || path.join(scratchParent, `relay-smoke-${startedAt.replace(/[:.]/g, '-')}.json`));

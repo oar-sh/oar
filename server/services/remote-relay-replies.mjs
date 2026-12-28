@@ -7,7 +7,7 @@
 
 import { clipLine, effortLevels, isPlainObject, toText } from './remote-relay-info.mjs';
 
-import { isFailureNoteText } from '../../shared/failure-note-text.mjs';
+import { matchFailureNote } from '../../shared/failure-note-text.mjs';
 import {
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_LIMITS,
@@ -108,9 +108,16 @@ export function compactQuery(query = {}) {
   return out;
 }
 
-function looksLikeFailureText(text) {
+// The failure note of a turn the person stopped on its relay (shared/relay-stop-failure.mjs).
+const STOPPED_STABLE_CODE = 'relay.turn-aborted';
+const STOPPED_BY_NOTE = Object.freeze({ status: 'stopped', note: 'The remote turn was stopped on its relay before it finished.' });
+
+/** 'stopped' for the note of a stopped turn, 'failed' for any other failure text, else null. */
+function failureOf(text) {
   const value = toText(text);
-  return isFailureNoteText(value) || FAILURE_TEXT_PATTERNS.some((pattern) => pattern.test(value));
+  const note = matchFailureNote(value);
+  if (note) return note.stableCode === STOPPED_STABLE_CODE ? 'stopped' : 'failed';
+  return FAILURE_TEXT_PATTERNS.some((pattern) => pattern.test(value)) ? 'failed' : null;
 }
 
 export function normalizeProvider(value) {
@@ -456,7 +463,9 @@ export function settleRemoteReply(messages, messageId) {
       && (!toText(row.kind) || toText(row.kind).toLowerCase() === 'absorbed'));
     if (!answer) return { foldedWithoutReply: true };
     const note = 'The message was steered into the turn that was already running; this is that turn\'s reply.';
-    if (looksLikeFailureText(answer.text)) return { status: 'failed', reply: replyOf(answer, { folded: true }), note };
+    const failure = failureOf(answer.text);
+    if (failure === 'stopped') return { ...STOPPED_BY_NOTE };
+    if (failure) return { status: 'failed', reply: replyOf(answer, { folded: true }), note };
     return { status: 'done', reply: replyOf(answer, { folded: true }), note };
   }
   if (kind === ANSWERED_ELSEWHERE_KIND) {
@@ -473,12 +482,17 @@ export function settleRemoteReply(messages, messageId) {
       };
     }
     const note = 'The remote relay published the answer to this message as a background turn; this is that turn\'s reply.';
-    if (looksLikeFailureText(answer.text)) {
+    const failure = failureOf(answer.text);
+    if (failure === 'stopped') return { ...STOPPED_BY_NOTE };
+    if (failure) {
       return { status: 'failed', reply: replyOf(answer, { answeredElsewhere: true }), note };
     }
     return { status: 'done', reply: replyOf(answer, { answeredElsewhere: true }), note };
   }
-  if (looksLikeFailureText(own.text)) {
+  const failure = failureOf(own.text);
+  // A Stop on the remote relay ends the message with its failure note: the turn was stopped, not failed.
+  if (failure === 'stopped') return { ...STOPPED_BY_NOTE };
+  if (failure) {
     return { status: 'failed', reply: replyOf(own), note: 'The remote turn failed; the reply is the relay\'s failure text.' };
   }
   if (kind === 'absorbed') {

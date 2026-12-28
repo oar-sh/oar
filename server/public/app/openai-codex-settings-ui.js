@@ -103,6 +103,13 @@ export function __resetOpenAICodexSettingsUiForTests() {
 export const CODEX_PLAN_SIGNIN_ROOT_ID = 'codex-plan-signin';
 export const CODEX_PLAN_LOGIN_POLL_MS = 2_000;
 export const CODEX_PLAN_NOT_SIGNED_IN_TEXT = 'Not signed in. Sign in with your ChatGPT account to use Codex on your plan.';
+// ChatGPT refuses a sign-in with a code until "Device code sign-in" is on in
+// its Settings → Security: the part says so before the sign-in, links there,
+// and names it again when the relay reports the refusal (codex-account.mjs).
+export const CODEX_DEVICE_AUTH_SETTINGS_URL = 'https://chatgpt.com/#settings/Security';
+export const CODEX_DEVICE_AUTH_OFF_CODE = 'codex-plan.device_auth_off';
+export const CODEX_PLAN_DEVICE_AUTH_HINT_TEXT = 'Sign-in with a code needs device code sign-in switched on in ChatGPT first:';
+export const CODEX_DEVICE_AUTH_SETTINGS_LABEL = 'ChatGPT → Settings → Security';
 // The only hosts a sign-in link may point at.
 const CODEX_SIGN_IN_HOSTS = Object.freeze(['openai.com', 'chatgpt.com']);
 
@@ -145,6 +152,7 @@ export function codexPlanStatusText(account) {
         : { text: 'Open the link on any device, sign in to ChatGPT and enter the code.', state: 'pending' };
     case 'signed_out':
       if (account.code === 'codex-plan.refresh_failed') return { text: 'Signed out: the sign-in could not be renewed. Sign in to Codex again.', state: 'unconfigured' };
+      if (account.code === CODEX_DEVICE_AUTH_OFF_CODE) return { text: `Not signed in: ${account.message || 'ChatGPT refused the sign-in with a code. Switch on device code sign-in in ChatGPT → Settings → Security, then sign in again.'}`, state: 'error' };
       if (account.message && account.code) return { text: `${CODEX_PLAN_NOT_SIGNED_IN_TEXT} (${account.message})`, state: 'unconfigured' };
       return { text: CODEX_PLAN_NOT_SIGNED_IN_TEXT, state: 'unconfigured' };
     default:
@@ -161,6 +169,9 @@ export function codexPlanSignInView(account, { browserSignIn = false, busy = fal
   return {
     status,
     signIn: !pending && !signedIn,
+    // The device-code hint and its link, beside Sign in with ChatGPT.
+    hint: !pending && !signedIn,
+    deviceAuthOff: account?.state === 'signed_out' && account.code === CODEX_DEVICE_AUTH_OFF_CODE,
     signInHere: !pending && !signedIn && browserSignIn === true,
     cancel: pending,
     signOut: signedIn,
@@ -186,6 +197,16 @@ function buildPlanSignIn(root) {
   status.id = 'codex-plan-signin-status';
   status.className = 'settings-help';
   status.setAttribute('role', 'status');
+  const hint = doc.createElement('p');
+  hint.id = 'codex-plan-signin-hint';
+  hint.className = 'settings-help';
+  const hintLink = doc.createElement('a');
+  hintLink.id = 'codex-plan-signin-hint-link';
+  hintLink.href = CODEX_DEVICE_AUTH_SETTINGS_URL;
+  hintLink.target = '_blank';
+  hintLink.rel = 'noopener noreferrer';
+  hintLink.textContent = CODEX_DEVICE_AUTH_SETTINGS_LABEL;
+  hint.append(`${CODEX_PLAN_DEVICE_AUTH_HINT_TEXT} `, hintLink, '.');
   const pending = doc.createElement('div');
   pending.id = 'codex-plan-signin-pending';
   pending.hidden = true;
@@ -210,8 +231,8 @@ function buildPlanSignIn(root) {
   buttons.cancel.addEventListener('click', () => { void cancelCodexPlanSignIn(); });
   buttons.signOut.addEventListener('click', () => { void signOutCodexPlan(); });
   row.append(...Object.values(buttons));
-  root.append(status, pending, row);
-  return { root, status, pending, code, link, buttons };
+  root.append(status, hint, pending, row);
+  return { root, status, hint, pending, code, link, buttons };
 }
 
 // Settings → Providers → Codex (index.html): the tab, its readiness line and
@@ -252,6 +273,8 @@ function renderPlanSignIn() {
   const view = codexPlanSignInView(planAccount, { browserSignIn: planBrowserSignIn, busy: planBusy });
   planMounted.status.textContent = view.status.text;
   planMounted.status.dataset.state = view.status.state;
+  planMounted.hint.hidden = !view.hint;
+  planMounted.hint.dataset.state = view.deviceAuthOff ? 'error' : '';
   planMounted.pending.hidden = !(view.code || view.link);
   planMounted.code.textContent = view.code;
   planMounted.code.hidden = !view.code;

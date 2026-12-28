@@ -11,7 +11,9 @@
  *   gemini-plan-tools.mjs; the title never counts), then a browser tool by
  *   name → web, then `other`
  *   only for a name in GEMINI_PLAN_KNOWN_OTHER_TOOLS (none until the live
- *   check lists agy's). Anything else is denied: an MCP tool OAR does not serve, an MCP
+ *   check lists agy's). A tool of a registry MCP server the session has on
+ *   (the OAR gateway's, through oar-mcp-bridge.mjs) maps to its mcp.<server>
+ *   key, by the same two name shapes. Anything else is denied: an MCP tool OAR does not serve, an MCP
  *   shape that does not parse, a name that looks like an MCP call
  *   (`server/tool`, `server__tool`), an unknown name of kind other, an
  *   unknown kind.
@@ -19,13 +21,14 @@
  * - Modes: plan denies shell and edit (execute, edit, delete, move); ask,
  *   agent and autopilot allow what the keys allow.
  * - A step_result-only session (tools policy `decision` / `none`) allows
- *   relay_tool with action step_result to this relay and nothing else, not
- *   `think` or `other` either.
+ *   relay_tool with action step_result to this relay, and the tools of the
+ *   gateway servers its step names (on in its selection, delivered, within
+ *   their allow-lists), and nothing else, not `think` or `other` either.
  * - Replay and cancel are answered `cancelled` by the agent itself
  *   (gemini-plan-agent.mjs) before any policy runs.
  */
 import { BUILTIN_TOOL_PREFIX, GEMINI_PLAN_BUILTINS } from '../../shared/session-tools.mjs';
-import { REMOTE_RELAY_TOOL_NAME, geminiPlanMcpToolOf, isStepOnlyPolicy } from './gemini-plan-tools.mjs';
+import { REMOTE_RELAY_TOOL_NAME, geminiPlanGatewayToolOf, geminiPlanMcpToolOf, isStepOnlyPolicy } from './gemini-plan-tools.mjs';
 
 // The ACP tool kinds of each session tool category: the shared table
 // (BUILTIN_TOOL_NAMES['gemini-plan'] in shared/session-tools.mjs).
@@ -47,7 +50,7 @@ const STEP_RELAYS = Object.freeze(['', 'this', 'self']);
  * What a tool call is: `{ key }` (a session tool key, or null for a free
  * kind), with `input` for MCP calls, or `{ unknown: reason }`.
  */
-export function classifyAgyToolCall(toolCall = {}) {
+export function classifyAgyToolCall(toolCall = {}, { tools = null } = {}) {
   const name = String(toolCall?.name || toolCall?.toolName || '').trim();
   const kind = String(toolCall?.kind || '').trim().toLowerCase();
   const input = toolCall?.rawInput && typeof toolCall.rawInput === 'object' ? toolCall.rawInput : {};
@@ -64,6 +67,10 @@ export function classifyAgyToolCall(toolCall = {}) {
   // Kind other or none: OAR's MCP tools by exact name (both agy shapes;
   // call_mcp_tool by the server and tool in its input: exactly the server id
   // OAR sent in session/new and a tool on OAR's list, else denied).
+  // A gateway server the selection has on (read per call: one switched off
+  // since agy started is denied at once).
+  const gateway = geminiPlanGatewayToolOf(name, input, tools);
+  if (gateway) return { key: gateway.key, server: gateway.server, tool: gateway.tool };
   const mcp = geminiPlanMcpToolOf(name, input);
   if (mcp) {
     if (mcp.unknown) return { unknown: 'an MCP tool call of a shape OAR does not know' };
@@ -80,12 +87,14 @@ export function classifyAgyToolCall(toolCall = {}) {
 
 /**
  * The decision for one permission request: `{ allow, reason }`.
- * `context`: `{ mode, tools, toolsPolicy }` (mode the relay's: plan, ask,
- * agent, autopilot; tools the session's selection or null).
+ * `context`: `{ mode, tools, toolsPolicy, gateway }` (mode the relay's: plan,
+ * ask, agent, autopilot; tools the session's selection or null; gateway the
+ * delivery's MCP gateway, { servers: [{ name, tools? }] } or null).
  */
-export function decideGeminiPlanPermission(params = {}, { mode = 'agent', tools = null, toolsPolicy = '' } = {}) {
-  const call = classifyAgyToolCall(params?.toolCall || {});
+export function decideGeminiPlanPermission(params = {}, { mode = 'agent', tools = null, toolsPolicy = '', gateway = null } = {}) {
+  const call = classifyAgyToolCall(params?.toolCall || {}, { tools });
   if (isStepOnlyPolicy(toolsPolicy)) {
+    if (stepGatewayCall(call, tools, gateway)) return { allow: true, reason: call.key };
     const relay = String(call.input?.relay ?? '').trim().toLowerCase();
     const step = call.key === REMOTE_RELAY_TOOL_NAME
       && String(call.input?.action || '').trim() === 'step_result'
@@ -97,7 +106,20 @@ export function decideGeminiPlanPermission(params = {}, { mode = 'agent', tools 
     return { allow: false, reason: 'plan mode: no commands and no edits' };
   }
   if (call.key && tools?.[call.key] === false) return { allow: false, reason: `${call.key} is off for this session` };
+  if (call.key?.startsWith('mcp.') && tools?.[call.key] !== true) return { allow: false, reason: `${call.key} is off for this session` };
   return { allow: true, reason: call.key || 'free kind' };
+}
+
+/**
+ * A step session's call to a gateway server its step names: on in the
+ * selection, in the delivery, and the tool in that server's allow-list (no
+ * list: every tool the gateway shows it).
+ */
+function stepGatewayCall(call, tools, gateway) {
+  if (!call?.server || !call.tool || tools?.[call.key] !== true) return false;
+  const entry = (Array.isArray(gateway?.servers) ? gateway.servers : []).find((server) => server?.name === call.server);
+  if (!entry) return false;
+  return !Array.isArray(entry.tools) || entry.tools.includes(call.tool);
 }
 
 const ALLOW_WORDS = Object.freeze(['allow', 'approve', 'accept']);

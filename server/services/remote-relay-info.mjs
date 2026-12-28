@@ -492,6 +492,19 @@ export function createRemoteRelayInfo({ call, relayGroups, refuse, browser = () 
       defaultRelayMode: toText(status.defaultRelayMode) || null,
       // The keys create_session and update_session take in tools; none: an older OAR, which takes no tools.
       ...(Array.isArray(status.toolKeys) ? { toolKeys: status.toolKeys.map(toText).filter(Boolean).slice(0, 50) } : {}),
+      // The MCP servers its sessions may switch on (mcp.<name>); none: an older OAR, which refuses mcp.* keys.
+      ...(Array.isArray(status.mcpServers) ? { mcpServers: status.mcpServers.filter(isPlainObject).slice(0, 50).map((server) => ({
+        name: toText(server.name),
+        title: toText(server.title) || null,
+        transport: toText(server.transport),
+        defaultOn: {
+          global: server.defaultOn?.global === true,
+          providers: Array.isArray(server.defaultOn?.providers) ? server.defaultOn.providers.map(toText).filter(Boolean).slice(0, 20) : [],
+        },
+        wired: Array.isArray(server.wired) ? server.wired.map(toText).filter(Boolean).slice(0, 20) : [],
+      })) } : {}),
+      // Whether the owner lets agents manage the MCP servers (list_mcp_servers …) and add local ones; none: an older OAR.
+      ...(isPlainObject(status.mcpAgents) ? { mcpAgents: { agentsMayManage: status.mcpAgents.manage === true, agentsMayAddStdio: status.mcpAgents.manage === true && status.mcpAgents.stdio === true } } : {}),
       // The session groups a create_session there may name (`group`).
       ...(verbose ? groups : summaryGroups(groups)),
       ...(imagePresets ? { imagePresets } : {}),

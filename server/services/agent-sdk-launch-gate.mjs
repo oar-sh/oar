@@ -24,6 +24,18 @@
 
 export const AGENT_SDK_INSTALLING = 'agent-sdk-installing';
 
+// The Settings tab that installs an SDK, and its name there, by the worker
+// kind that met the gate: Codex on the ChatGPT plan (codex-plan) says
+// "Codex" and its own tab for the Codex install OpenAI API chats share.
+const SDK_TABS = Object.freeze({ cursor: 'Cursor', openai: 'OpenAI API', codex: 'OpenAI API', gemini: 'Gemini' });
+const KIND_SDK_NAMES = Object.freeze({ 'codex-plan': Object.freeze({ codex: Object.freeze({ label: 'Codex', tab: 'Codex' }) }) });
+
+/** `{ label, tab }` of `sdk` for a launch of `workerKind`; `label` is the store's. */
+export function agentSdkWordsFor(sdk, workerKind, label) {
+  const own = KIND_SDK_NAMES[String(workerKind || '')]?.[sdk];
+  return own ? { ...own } : { label, tab: SDK_TABS[sdk] || 'Claude' };
+}
+
 /**
  * Whether a stale worker of `kind` may lose its SDK's files to an update,
  * so the recycle replaces it before its next message: a kind on an agent
@@ -92,7 +104,7 @@ export function createAgentSdkLaunchGate({
    * launched now). Throws for an SDK that failed or has no build here.
    */
   function check(sdkSessionId, workerKind) {
-    return checkSdk(sdkSessionId, sdkForWorkerKind(workerKind));
+    return checkSdk(sdkSessionId, sdkForWorkerKind(workerKind), workerKind);
   }
 
   /**
@@ -103,24 +115,23 @@ export function createAgentSdkLaunchGate({
     const sdks = typeof sdksForWorkerKind === 'function' ? sdksForWorkerKind(workerKind) : [sdkForWorkerKind(workerKind)];
     const folders = [];
     for (const sdk of sdks) {
-      const found = checkSdk(sdkSessionId, sdk);
+      const found = checkSdk(sdkSessionId, sdk, workerKind);
       if (found.deferred) return found;
       if (found.dir) folders.push({ sdk: found.sdk, dir: found.dir });
     }
     return { folders };
   }
 
-  function checkSdk(sdkSessionId, sdk) {
+  function checkSdk(sdkSessionId, sdk, workerKind = '') {
     if (!sdk) return { sdk: null };
     const found = resolveSource(sdk);
     if (found?.source === 'checkout') return { sdk: null };
     if (found?.dir) return { sdk, dir: found.dir };
     const status = store.status(sdk);
-    const label = store.getDescriptor?.(sdk)?.label || status?.label || sdk;
+    const { label, tab } = agentSdkWordsFor(sdk, workerKind, store.getDescriptor?.(sdk)?.label || status?.label || sdk);
     if (status && ['error', 'unsupported'].includes(status.state) && !status.active) {
       // Remembered too: a Retry that brings the SDK back launches it.
       remember(sdk, sdkSessionId);
-      const tab = { cursor: 'Cursor', openai: 'OpenAI API', codex: 'OpenAI API', gemini: 'Gemini' }[sdk] || 'Claude';
       const why = status.state === 'unsupported'
         ? `${label} is not available on this platform`
         : `${label} could not be installed: ${status.error || 'unknown error'}`;

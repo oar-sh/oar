@@ -158,7 +158,7 @@ const LEGACY_SETTINGS_IDS = [
   "settings-shares-status",
 ];
 
-const TABS = ["general", "appearance", "providers", "tools", "relays", "security", "browser-link", "previews", "shares", "notifications", "bots"];
+const TABS = ["general", "appearance", "providers", "tools", "mcp-servers", "relays", "security", "browser-link", "previews", "shares", "notifications", "bots"];
 // The provider sub-tabs, as the app lists them (SETTINGS_PROVIDER_TABS in
 // settings-tabs.js), so a new provider's tab needs no edit here. Copilot
 // leads, matching the DOM order in index.html: it is the default provider,

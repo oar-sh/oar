@@ -1059,3 +1059,59 @@ test('calls: an output read from a route target is a warning of the save, not a 
   const changed = service.update(OWNER, 'branched', { version: 1, text: text.replace('outputs:\n  - { name: r, type: text, from: big.r }', 'outputs: []') });
   assert.equal(changed.warnings, undefined);
 });
+
+test('placeholders: a misspelt root behind a default is a warning of the save (placeholder_name), not a problem', () => {
+  const { service } = setup();
+  const text = lines('---', 'pipeline: typo', 'version: 1',
+    'segments:',
+    '  a: { type: agent, outputs: [{ name: r, type: text }] }',
+    '  b: { type: agent, inputs: { r: a.r } }',
+    '---', '', '## b', '', 'Use {{ aa.r | default: "none" }} and {{ a.r }}.', '');
+  const made = service.create(OWNER, { text, state: 'active' });
+  assert.equal(made.state, 'active');
+  assert.deepEqual(made.warnings.map((warning) => [warning.code, warning.path.join('.')]), [['placeholder_name', 'segments.b.prompt']]);
+  assert.match(made.warnings[0].message, /^segment b, prompt: \{\{ aa\.r \}\} names no input, segment port or run field/);
+  assert.ok(made.warnings[0].line > 0, JSON.stringify(made.warnings[0]));
+  assert.deepEqual([service.read('typo').problems, service.read('typo').usable], [[], true]);
+  assert.equal(service.update(OWNER, 'typo', { version: 1, text: text.replace('aa.r', 'a.r') }).warnings, undefined);
+});
+
+// Executor `mcp` (plan §3.6): the registry is read at save and on every read.
+const MCP_TEXT = TEXT.replace('version: 1\n', 'version: 1\nexecutor:\n  provider: claude\n  mcp: [tracker]\n');
+
+test('executor.mcp: a server not for pipelines refuses active and stays on a draft; one switched off later shows when read', () => {
+  const servers = { tracker: { name: 'tracker', pipelines: true } };
+  const registry = { get: (name) => servers[name] || null };
+  const { service } = setup({ mcpServers: () => registry });
+  servers.tracker.pipelines = false;
+  const refusal = refused(() => service.create(OWNER, { text: MCP_TEXT, state: 'active' }), PIPELINE_ERRORS.unusable);
+  assert.deepEqual(refusal.details.problems.map((problem) => [problem.line, problem.code, problem.path.join('.')]), [[8, 'mcp_not_for_pipelines', 'executor.mcp']]);
+  assert.deepEqual(service.list(), []);
+
+  servers.tracker.pipelines = true;
+  const made = service.create(OWNER, { text: MCP_TEXT, state: 'active' });
+  assert.equal(made.state, 'active');
+  assert.deepEqual(service.read('demo').problems, []);
+  // The owner switches "Pipelines may use this server" off: the stored pipeline shows it at once.
+  servers.tracker.pipelines = false;
+  const read = service.read('demo');
+  assert.deepEqual(read.problems.map((problem) => [problem.line, problem.code]), [[8, 'mcp_not_for_pipelines']]);
+  assert.equal(read.usable, false);
+  assert.deepEqual(service.list().map((item) => item.problemCount), [1]);
+  // And back on: gone again.
+  servers.tracker.pipelines = true;
+  assert.deepEqual(service.read('demo').problems, []);
+});
+
+test('executor.mcp: an unknown server and an item without tools are warnings of the save, never problems', () => {
+  const registry = { get: () => null };
+  const { service } = setup({ mcpServers: () => registry });
+  const text = MCP_TEXT.replace('  provider: claude\n', '  provider: claude\n  tools: decision\n');
+  const made = service.create(OWNER, { text, state: 'active' });
+  assert.equal(made.state, 'active');
+  assert.deepEqual((made.warnings || []).map((warning) => [warning.line, warning.code]), [[9, 'mcp_unknown'], [9, 'mcp_tools_unlisted']]);
+  assert.deepEqual(service.read('demo').problems, []);
+  // Without a registry: the shape alone.
+  const plain = setup();
+  assert.equal(plain.service.create(OWNER, { text: MCP_TEXT, state: 'active' }).state, 'active');
+});

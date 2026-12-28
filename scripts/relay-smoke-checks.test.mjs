@@ -11,10 +11,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { FAIL, PASS, SKIP, createResults, isOwnListener, linuxListenInodes, netstatListenPids, summarize } from './relay-smoke-lib.mjs';
+import { FAIL, PASS, SKIP, createResults, isOwnListener, linuxListenInodes, netstatListenPids, redact, summarize } from './relay-smoke-lib.mjs';
+import { modelBridgeCatalog, modelBridgeKeyShape } from '../shared/model-bridge-catalogs.mjs';
+import { MODEL_BRIDGE_PROVIDER_TYPES } from '../shared/model-bridge-providers.mjs';
 import {
-  checkBinding, checkRoutes, continuationHint, credentialSpec, isServiceMissing, judgeWorkerStart, keysFromDataDir, keysFromFiles,
-  checkLive, collectCredentials, credentialBody, isUsable, liveKinds, pickCheapest, pinsToDrop, placeholderRows, routesToProbe, turnState, workerEntries,
+  OPENAI_BRIDGE_CHATS_SWITCH, bridgeFakeKey, checkBinding, checkRoutes, continuationHint, credentialSpec, saveCredential, isServiceMissing, judgeWorkerStart, keysFromDataDir, keysFromFiles,
+  checkLive, collectCredentials, credentialBody, isUsable, liveKinds, pickCheapest, pinsToDrop, placeholderRows, routesToProbe, stopWorkers, turnState, workerEntries,
 } from './relay-smoke-checks.mjs';
 
 const noSleep = async () => {};
@@ -230,10 +232,39 @@ describe('credentials', () => {
 
   it('gives a placeholder the rows its route writes, and no real key', () => {
     const rows = placeholderRows('openai-api');
-    assert.deepEqual(Object.keys(rows).sort(), ['openai_api_enabled', 'openai_api_key', 'openai_base_url']);
+    assert.deepEqual(Object.keys(rows).sort(), ['openai_api_enabled', 'openai_api_key', 'openai_base_url', 'openai_bridge_chats']);
+    assert.equal(rows.openai_bridge_chats, 'true');
     assert.equal(rows.openai_api_enabled, 'true');
     assert.match(rows.openai_api_key, /FAKEnotakey/);
     assert.deepEqual(placeholderRows('claude'), {});
+  });
+
+  it('gives every bridge kind with a catalog a placeholder its own route takes, plainly fake', () => {
+    const kinds = MODEL_BRIDGE_PROVIDER_TYPES.filter((kind) => modelBridgeCatalog(kind));
+    assert.ok(kinds.includes('gemini') && kinds.includes('openai-api'), kinds.join(', '));
+    for (const kind of kinds) {
+      const key = credentialSpec(kind).fake.apiKey;
+      assert.equal(modelBridgeKeyShape(kind, key), 'ok', `${kind}: ${key}`);
+      assert.match(key, /FAKEnotakey/, kind);
+      assert.equal(redact(key), '[redacted]', kind);
+    }
+    assert.match(credentialSpec('gemini').fake.apiKey, /^AIza/);
+    assert.match(credentialSpec('openai-api').fake.apiKey, /^sk-/);
+    assert.match(bridgeFakeKey('none', { shapeOf: () => 'invalid' }), /^sk-/, 'no shape fits: the sk- shape');
+  });
+
+  it('switches new openai-api chats on after its key is saved, and fails when it cannot', async () => {
+    const ok = fakeClient(() => ({ json: { ok: true } }));
+    assert.deepEqual(await saveCredential(ok, 'openai-api', credentialSpec('openai-api').fake), { ok: true });
+    assert.deepEqual(ok.calls.map((call) => [call.route, call.body?.bridgeChats]), [['/api/settings/openai-api', undefined], ['/api/settings/openai-codex', true]]);
+    assert.equal(OPENAI_BRIDGE_CHATS_SWITCH.route, '/api/settings/openai-codex');
+    const refused = fakeClient((method, route) => (route === '/api/settings/openai-codex' ? { status: 501, json: { error: 'unavailable' } } : { json: { ok: true } }));
+    const answer = await saveCredential(refused, 'openai-api', credentialSpec('openai-api').fake);
+    assert.equal(answer.ok, false);
+    assert.match(answer.reason, /openai-codex HTTP 501: unavailable/);
+    const deepseek = fakeClient(() => ({ json: { ok: true } }));
+    await saveCredential(deepseek, 'deepseek', credentialSpec('deepseek').fake);
+    assert.deepEqual(deepseek.calls.map((call) => call.route), ['/api/settings/deepseek'], 'no switch for other kinds');
   });
 
   it('gives each key kind its own settings route and the subscription none', () => {
@@ -391,5 +422,29 @@ describe('the live checks against a fake relay', () => {
   it('says what the turn showed when it times out', () => {
     assert.equal(turnState({ activeTurn: true, inFlight: { status: 'processing', activities: [{ text: 'Tool (Bash): sleep 25' }] }, messages: [] }),
       'activeTurn yes, in flight processing, last activity "Tool (Bash): sleep 25"');
+  });
+});
+
+describe('the scratch relay\'s workers at the end', () => {
+  it('stops each listed worker once through its kill route and keeps the pids', async () => {
+    const client = fakeClient((method, route) => {
+      if (route === '/api/status') {
+        return { json: { sessionWorker: { workers: [
+          { sdkSessionId: 'sdk-a', pid: 4100 }, { sdkSessionId: 'sdk-a', pid: 4100 }, { sdkSessionId: 'sdk b', pid: 4200 }, { pid: 0 },
+        ] } } };
+      }
+      if (route.endsWith('/sdk%20b/kill')) return { status: 409, json: { error: 'still running' } };
+      return { json: { ok: true } };
+    });
+    const stopped = await stopWorkers(client);
+    assert.deepEqual(client.calls.map((call) => `${call.method} ${call.route}`),
+      ['GET /api/status', 'POST /api/session-worker/sdk-a/kill', 'POST /api/session-worker/sdk%20b/kill']);
+    assert.deepEqual(stopped, { stopped: ['sdk-a'], failed: ['sdk b: HTTP 409 still running'], pids: [4100, 4200] });
+  });
+
+  it('has nothing to stop with no workers, and says so when the list cannot be read', async () => {
+    assert.deepEqual(await stopWorkers(fakeClient(() => ({ json: { sessionWorker: { workers: [] } } }))), { stopped: [], failed: [], pids: [] });
+    const broken = await stopWorkers({ async call() { throw new Error('ECONNREFUSED'); } });
+    assert.deepEqual(broken, { stopped: [], failed: ['the worker list could not be read'], pids: [] });
   });
 });

@@ -14,6 +14,10 @@ import {
   mintAgentTokenWithKey,
   mintOwnerToken,
   mintStepTokenWithKey,
+  mintBridgeTokenWithKey,
+  mintGatewayTokenWithKey,
+  verifyBridgeTokenWithKey,
+  verifyGatewayTokenWithKey,
   ownerTokenMatchesHash,
   verifyAgentTokenWithKey,
   verifyStepTokenWithKey,
@@ -451,6 +455,30 @@ export function createOwnerSecretStore({
     return verifyStepTokenWithKey(key, value);
   }
 
+  /** A session's token for the OAR MCP gateway, bound to its conversation; minted per delivery, it expires (GATEWAY_TOKEN_TTL_MS). */
+  function mintGatewayToken(conversationId) {
+    return mintGatewayTokenWithKey(requireKey(), conversationId, { now: now().getTime() });
+  }
+
+  /** `{ conversationId }` for a genuine, unexpired gateway token, else null (the gateway checks the conversation). */
+  function verifyGatewayToken(value) {
+    const key = agentKeyBytes(secrets?.agentKey);
+    if (!key) return null;
+    return verifyGatewayTokenWithKey(key, value, { now: now().getTime() });
+  }
+
+  /** The agy/Grok bridge's token for one server of one conversation (oarg2_); only the gateway mints it, at a claim or a renew. */
+  function mintBridgeToken(conversationId, server) {
+    return mintBridgeTokenWithKey(requireKey(), conversationId, server, { now: now().getTime() });
+  }
+
+  /** `{ conversationId, server, expiresAt, mintedAt }` for a genuine, unexpired bridge token, else null. */
+  function verifyBridgeToken(value) {
+    const key = agentKeyBytes(secrets?.agentKey);
+    if (!key) return null;
+    return verifyBridgeTokenWithKey(key, value, { now: now().getTime() });
+  }
+
   /**
    * The one way to a new owner token. Writes the file first; only then the
    * hash in memory changes, so a failed write leaves the old token working.
@@ -639,6 +667,10 @@ export function createOwnerSecretStore({
     verifyAgentToken,
     mintStepToken,
     verifyStepToken,
+    mintGatewayToken,
+    verifyGatewayToken,
+    mintBridgeToken,
+    verifyBridgeToken,
     hasAgentKey: () => !!agentKeyBytes(secrets?.agentKey),
     // The key file capabilities are signed with (file-capability.mjs),
     // derived from the agentKey; it never leaves the relay.

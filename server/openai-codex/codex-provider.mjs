@@ -11,7 +11,7 @@ import { MODEL_BRIDGE_PROVIDERS, OPENAI_API_PROVIDER_TYPE } from '../../shared/m
 import { modelBridgeDefaultEffort, modelBridgeModelEfforts, modelBridgeOfferedModels, modelBridgePickerModels } from '../../shared/model-bridge-catalogs.mjs';
 import { openAIBridgeChatsEnabled, OPENAI_BRIDGE_CHATS_SETTING } from '../../shared/openai-bridge-chats.mjs';
 import { describeCodexInstall, describeOpenAICodexState, OPENAI_CODEX_DISABLED_CODE } from './codex-settings-state.mjs';
-import { CODEX_PLAN_CODES, createCodexAccount } from './codex-account.mjs';
+import { CODEX_PLAN_CODES, createCodexAccount, inCodexPlanWords } from './codex-account.mjs';
 import { CODEX_PLAN_SETTINGS_PATH, codexPlanSignedInOnDisk, codexPlanSwitchOn } from './codex-worker-launch.mjs';
 
 export const OPENAI_CODEX_SETTINGS_PATH = 'Settings → Providers → OpenAI API';
@@ -170,7 +170,9 @@ export function createCodexPlanProvider({ readSetting, writeAppSetting = null, g
 
   /** The refusal a new chat or a send meets first, or null: signed out, switched off, not installed. */
   function readiness() {
-    const install = describeCodexInstall(stateOptions);
+    // The install's reason in the Codex tab's words: it names that tab's own install row.
+    const shared = describeCodexInstall(stateOptions);
+    const install = shared.message ? { ...shared, message: inCodexPlanWords(shared.message) } : shared;
     const isSignedIn = signedIn();
     const enabled = codexPlanSwitchOn(readSetting);
     const code = !isSignedIn ? CODEX_PLAN_CODES.signedOut

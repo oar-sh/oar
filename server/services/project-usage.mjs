@@ -31,7 +31,8 @@
  *   an earlier shape (turns on its rows) counts no turns until that relay
  *   answers again.
  * - The usage block of read_project and of the project page: totals, per
- *   milestone (the sum of its slices' tokens and cost), per slice, without
+ *   milestone (the sum of its slices' tokens and cost), per release group
+ *   (the slices in it now; whole-project reads only), per slice, without
  *   a slice (a session without one, or with a slice that is not in the
  *   project), per week. Each line counts the turns that have usage in it,
  *   once each: a turn split across slices or weeks counts in each line it
@@ -559,7 +560,7 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
     const milestoneOrder = [];
     for (const m of view?.milestones || []) {
       milestoneOrder.push(m);
-      for (const slice of m.slices || []) sliceOf.set(slice.id, { slice, milestoneId: m.id });
+      for (const slice of m.slices || []) sliceOf.set(slice.id, { slice, milestoneId: m.id, releaseGroupId: slice.releaseGroupId || null });
     }
     let since = null;
     let counted = false;
@@ -589,6 +590,8 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
     let loose = false;
     const bySlice = new Map();
     const byMilestone = new Map();
+    // A release group's line: the sum of the slices in it now (0.9.50).
+    const byRelease = new Map();
     const byWeek = new Map(weekList.map((week) => [week, emptySums()]));
     const lineOf = (map, key) => {
       if (!map.has(key)) map.set(key, emptySums());
@@ -606,6 +609,7 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
         } else {
           lines.add(lineOf(bySlice, sliceId));
           lines.add(lineOf(byMilestone, at.milestoneId));
+          if (at.releaseGroupId) lines.add(lineOf(byRelease, at.releaseGroupId));
         }
       }
       return lines;
@@ -634,6 +638,7 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
       }
     }
     const shown = (m) => !milestone || m.id === milestone;
+    const releaseGroups = Array.isArray(view?.releaseGroups) ? view.releaseGroups : [];
     return {
       measure: USAGE_MEASURES.includes(asked) ? asked : USAGE_MEASURES[0],
       since,
@@ -646,6 +651,8 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
         .filter((slice) => bySlice.has(slice.id))
         .map((slice) => ({ sliceId: slice.id, key: slice.key, milestoneId: m.id, ...measured(bySlice.get(slice.id), fields) }))),
       weeks: weekList.map((week) => ({ week, ...(since > week ? { from: since } : {}), ...measured(byWeek.get(week), fields) })),
+      ...(releaseGroups.length && !milestone ? { releaseGroups: releaseGroups.filter((g) => byRelease.has(g.id))
+        .map((g) => ({ releaseGroupId: g.id, key: g.key, ...measured(byRelease.get(g.id), fields) })) } : {}),
       ...(grok && fields.includes('estimateUsd') ? { grokEstimate: true } : {}),
     };
   }

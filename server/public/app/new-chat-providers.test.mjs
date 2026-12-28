@@ -76,7 +76,7 @@ test('the preselection is the last used while it is listed, else Codex while rea
   // From the payloads: listed while signed in and on, ready only once installed.
   const signedIn = { signedIn: true, enabled: true, ready: false, code: 'openai-codex.not_installed' };
   const listed = newChatProviderOptions({ codexPlan: signedIn });
-  assert.deepEqual(listed.find((option) => option.value === 'codex-plan'), { value: 'codex-plan', label: 'Codex (Install Codex in Settings → Providers)', ready: false });
+  assert.deepEqual(listed.find((option) => option.value === 'codex-plan'), { value: 'codex-plan', label: 'Codex (Install Codex in Settings → Providers → Codex)', ready: false });
   assert.equal(preselectedNewChatProvider(newChatProviderOptions({ codexPlan: { ...signedIn, ready: true, code: null } }), ''), 'codex-plan');
   assert.equal(newChatProviderOptions({ codexPlan: { ...signedIn, signedIn: false } }).some((option) => option.value === 'codex-plan'), false, 'signed out: not listed');
 });

@@ -248,7 +248,7 @@ export function readAction(service, action, args, { importing = '', warnings = n
   }
   const found = service.nextSlice(args.project);
   if (found.draft) throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId: found.projectId });
-  return { projectId: found.projectId, slice: found.slice, blocked: found.blocked };
+  return { projectId: found.projectId, slice: found.slice, blocked: found.blocked, releaseGroup: found.releaseGroup ?? null };
 }
 
 /**
@@ -331,6 +331,19 @@ export function compactRead(view, { states = null } = {}) {
     currentMilestone: view?.currentMilestone ?? null,
     ...(wanted ? { states: [...wanted] } : {}),
     warnings: { count: Object.values(kinds).reduce((sum, n) => sum + n, 0), kinds },
+    // Release groups briefly: what holds a close is in the full view's `open`.
+    ...(Array.isArray(view?.releaseGroups) && view.releaseGroups.length ? {
+      releaseGroups: view.releaseGroups.map((group) => ({
+        id: group.id,
+        key: group.key,
+        title: group.title,
+        state: group.state,
+        version: group.version,
+        merged: group.merged,
+        open: Array.isArray(group.open) ? group.open.map((slice) => slice.key) : [],
+        ...(group.release ? { release: { releaseVersion: group.release.releaseVersion, commit: group.release.commit, tag: group.release.tag } } : {}),
+      })),
+    } : {}),
     milestones: (Array.isArray(view?.milestones) ? view.milestones : []).map((milestone) => {
       const slices = Array.isArray(milestone.slices) ? milestone.slices : [];
       const counts = { total: slices.length };
@@ -362,6 +375,7 @@ function compactSlice(slice) {
     ...(slice.updatePending ? { updatePending: true } : {}),
     ...(isPlainObject(slice.merged) ? { merged: { commit: slice.merged.commit, branch: slice.merged.branch, check: slice.merged.check?.result || 'none' } } : {}),
     ...(slice.targetBranch ? { targetBranch: slice.targetBranch } : {}),
+    ...(slice.releaseGroupId ? { releaseGroupId: slice.releaseGroupId } : {}),
     // A plan stub: its number and whether the owner answered (the full view has the card's text).
     ...(isPlainObject(slice.stub) ? { stub: { number: slice.stub.number, answered: !!slice.stub.answeredAt } } : {}),
   };
@@ -435,6 +449,17 @@ export function planProjectWrite(action, args, view, { importing = false, caller
     }
     if (args.notes !== undefined) {
       steps.push({ step: 'notes', right: PROJECT_RIGHTS.slices, what: 'change its notes', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { notes: args.notes }, versioned(opts)) });
+    }
+    // The whole list of its dependencies; the service refuses other projects'
+    // slices, itself and a cycle.
+    if (args.depends_on !== undefined) {
+      steps.push({ step: 'depends_on', right: PROJECT_RIGHTS.slices, what: 'change its dependencies', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { dependsOn: args.depends_on }, versioned(opts)) });
+    }
+    // milestone: the same move_slice step as slices.move, with its rights;
+    // the slice's version guards it like the other steps.
+    if (args.milestone !== undefined) {
+      const [move] = moveSteps({ slices: { move: [{ slice: slice.id, milestone: args.milestone, after: args.after }] } }, view, () => project.id);
+      steps.push({ ...move, apply: (service, actor, opts) => move.apply(service, actor, versioned(opts)) });
     }
     if (args.append_note !== undefined) {
       steps.push({ step: 'append_note', right: null, apply: (service, actor, opts) => service.appendSliceNote(actor, project.id, slice.id, args.append_note, opts) });
@@ -572,7 +597,53 @@ export function planProjectWrite(action, args, view, { importing = false, caller
   if (args.close_milestone) {
     steps.push({ step: 'close_milestone', right: PROJECT_RIGHTS.milestones, what: `close milestone "${clip(args.close_milestone)}"`, apply: (service, actor, opts) => service.closeMilestone(actor, target(), args.close_milestone, opts) });
   }
+  steps.push(...releaseSteps(args.releases, target));
   return { where, steps, state, sliceId: null, verify: null, ...(ignored.length ? { ignored } : {}) };
+}
+
+/**
+ * update_project's `releases` as steps, after everything else of the call
+ * (its milestones and slices exist then): add, update, put, remove, delete,
+ * then close and the notes. Each needs the right to plan (`slices`); a
+ * release is no owner step, so a paired relay's agent with that right may
+ * close one. Reopening one stays the owner's (the service refuses agents).
+ */
+function releaseSteps(releases, target) {
+  if (!releases) return [];
+  const steps = [];
+  const pinned = (item, opts) => (item.version === undefined ? opts : { ...opts, version: item.version });
+  const plan = (step, what, apply) => steps.push({ step, right: PROJECT_RIGHTS.slices, what, apply });
+  for (const item of releases.add || []) {
+    plan('add_release', 'add release groups', (service, actor, opts) => service.addReleaseGroup(actor, target(), { key: item.key, title: item.title, goal: item.goal, after: item.after }, opts));
+  }
+  for (const item of releases.update || []) {
+    const changes = Object.fromEntries(['key', 'title', 'goal', 'after'].filter((name) => item[name] !== undefined).map((name) => [name, item[name]]));
+    plan('update_release', 'change release groups', (service, actor, opts) => service.updateReleaseGroup(actor, target(), item.release, changes, pinned(item, opts)));
+  }
+  for (const [field, part] of [['put', 'add'], ['remove', 'remove']]) {
+    for (const item of releases[field] || []) {
+      const items = { ...(item.milestones ? { milestones: item.milestones } : {}), ...(item.slices ? { slices: item.slices } : {}) };
+      plan(`${field}_release`, field === 'put' ? 'fill release groups' : 'take items out of release groups', (service, actor, opts) => service.setReleaseMembers(actor, target(), item.release, { [part]: items }, pinned(item, opts)));
+    }
+  }
+  for (const ref of releases.delete || []) {
+    plan('delete_release', `delete release group "${clip(ref)}"`, (service, actor, opts) => service.deleteReleaseGroup(actor, target(), ref, opts));
+  }
+  if (releases.close) {
+    const item = releases.close;
+    const input = {
+      ...(item.release_version !== undefined ? { releaseVersion: item.release_version } : {}),
+      commit: item.commit,
+      ...(item.tag !== undefined ? { tag: item.tag } : {}),
+      ...(item.notes !== undefined ? { notes: item.notes } : {}),
+    };
+    plan('close_release', `close release "${clip(item.release)}"`, (service, actor, opts) => service.closeRelease(actor, target(), item.release, input, pinned(item, opts)));
+  }
+  if (releases.notes) {
+    const item = releases.notes;
+    plan('release_notes', `edit the notes of release "${clip(item.release)}"`, (service, actor, opts) => service.setReleaseNotes(actor, target(), item.release, { notes: item.notes }, pinned(item, opts)));
+  }
+  return steps;
 }
 
 // implemented again on an implemented slice with another commit or branch,

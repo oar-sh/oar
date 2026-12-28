@@ -119,6 +119,31 @@ test('the OpenAI tab\'s native section mounts Claude\'s SDK and the OpenAI SDK i
   assert.deepEqual(visibleButtons('agent-sdk-openai-native-openai-row'), ['Install']);
 });
 
+test('the Codex tab has its own install row for the Codex engine OpenAI API shares, named Codex there; Install from it installs that one', async () => {
+  const id = 'agent-sdk-codex-plan-row';
+  assert.equal(row(id).dataset.agentSdk, 'codex');
+  assert.ok(row(id).closest('#settings-provider-panel-codex #codex-plan-section'));
+  // Above the sign-in, which needs the install.
+  const signIn = document.getElementById('codex-plan-signin');
+  assert.ok(row(id).compareDocumentPosition(signIn) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  fresh();
+  applyAgentSdkState(snapshot({ codex: { ...sdk('codex'), label: 'Codex engine', pinned: '0.174.0' } }));
+  assert.equal(partOf(id, 'label').textContent, 'Codex');
+  assert.equal(partOf('agent-sdk-openai-codex-row', 'label').textContent, 'Codex engine');
+  for (const mount of [id, 'agent-sdk-openai-codex-row']) {
+    assert.equal(partOf(mount, 'status').textContent, 'Not installed · pinned 0.174.0 · none installed', mount);
+    assert.deepEqual(visibleButtons(mount), ['Install'], mount);
+  }
+  answer = () => ({ status: 200, body: snapshot({ codex: { ...sdk('codex'), label: 'Codex engine', state: 'installing', active: true } }) });
+  button(id, 'install').click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const install = requests.find((request) => request.method === 'POST');
+  assert.ok(install, 'an install request');
+  assert.match(install.url, /\/api\/agent-sdks\/install$/);
+  assert.equal(install.body?.sdk ?? install.body?.id, 'codex', JSON.stringify(install.body));
+  assert.deepEqual(visibleButtons(id), ['Cancel']);
+});
+
 test('a missing SDK offers Install in every tab it is mounted in', () => {
   fresh();
   applyAgentSdkState(snapshot());

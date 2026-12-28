@@ -16,13 +16,20 @@ const TELEGRAM_TEXT = /telegram|notify|forward_reply/i;
 test('without a bot the tool and the prompts carry no Telegram text', () => {
   assert.equal(remoteRelayNotifyOffered({}), false);
   assert.equal(remoteRelayNotifyOffered({ [REMOTE_RELAY_NOTIFY_ENV]: '0' }), false);
-  // The test process has no OAR_TELEGRAM_NOTIFY: the defaults are the relay without a bot.
-  assert.equal(remoteRelayNotifyOffered(), false);
-  for (const description of [REMOTE_RELAY_TOOL_DESCRIPTION, remoteRelayToolDescription(), remoteRelayToolDescription({ notify: false })]) {
-    assert.doesNotMatch(description, TELEGRAM_TEXT);
-  }
-  for (const schema of [REMOTE_RELAY_TOOL_INPUT_SCHEMA, cloneRemoteRelayToolInputSchema(), cloneRemoteRelayToolInputSchema({ notify: false })]) {
-    assert.doesNotMatch(JSON.stringify(schema), TELEGRAM_TEXT);
+  // The defaults read process.env: without OAR_TELEGRAM_NOTIFY they are the
+  // relay without a bot, also when the shell running the tests has one set.
+  const saved = process.env[REMOTE_RELAY_NOTIFY_ENV];
+  delete process.env[REMOTE_RELAY_NOTIFY_ENV];
+  try {
+    assert.equal(remoteRelayNotifyOffered(), false);
+    for (const description of [REMOTE_RELAY_TOOL_DESCRIPTION, remoteRelayToolDescription(), remoteRelayToolDescription({ notify: false })]) {
+      assert.doesNotMatch(description, TELEGRAM_TEXT);
+    }
+    for (const schema of [REMOTE_RELAY_TOOL_INPUT_SCHEMA, cloneRemoteRelayToolInputSchema(), cloneRemoteRelayToolInputSchema({ notify: false })]) {
+      assert.doesNotMatch(JSON.stringify(schema), TELEGRAM_TEXT);
+    }
+  } finally {
+    if (saved !== undefined) process.env[REMOTE_RELAY_NOTIFY_ENV] = saved;
   }
   // The prompts: server/services/remote-relay-inbound.test.mjs (formatRemoteRelayViaHint).
 });

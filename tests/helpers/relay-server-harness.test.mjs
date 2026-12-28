@@ -8,7 +8,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { listenOnFetchablePort } from "./fetchable-port.mjs";
-import { buildRelayServerEnv, callerLabel, createRedactingLineWriter, redactRelayLog, repoRoot, playwrightChildEnv, waitForServerReady } from "../relay-server-harness.mjs";
+import { buildRelayServerEnv, callerLabel, createRedactingLineWriter, redactRelayLog, repoRoot, playwrightChildEnv, reserveFreePort, waitForServerReady } from "../relay-server-harness.mjs";
 import { createSessionWorkerLaunchEnv } from "../../server/services/session-worker-launch-env.mjs";
 import { mintAgentTokenWithKey, mintStepTokenWithKey } from "../../shared/relay-credentials.mjs";
 import { sharedTestSdkDir } from "../../server/services/agent-sdk-paths.mjs";
@@ -287,4 +287,35 @@ test("the Playwright child run-e2e starts sees none of the relay session's varia
   const runner = fs.readFileSync(path.join(repoRoot, "tests", "run-e2e.mjs"), "utf8");
   assert.match(runner, /\benv: playwrightChildEnv\(/, "run-e2e.mjs gives the Playwright child playwrightChildEnv()");
   assert.doesNotMatch(runner, /\.\.\.process\.env\b/, "run-e2e.mjs spreads no raw process.env");
+});
+
+test("free port: an OS that hands out only low ports still gives one at or above the floor", async () => {
+  const tried = [];
+  const port = await reserveFreePort({ floor: 40000, allocate: async () => 1100, isFree: async (candidate) => { tried.push(candidate); return candidate >= 40002; }, random: () => 0, attempts: 5 });
+  assert.equal(port, 40002);
+  assert.deepEqual(tried, [40000, 40001, 40002]);
+});
+
+test("free port: the scan passes over ports fetch refuses and wraps round to the floor", async () => {
+  const tried = [];
+  const port = await reserveFreePort({ floor: 6665, allocate: async () => 1100, isFree: async (candidate) => { tried.push(candidate); return true; }, random: () => 0, attempts: 1 });
+  assert.equal(port, 6670, "6665-6669 are fetch-bad ports");
+  assert.deepEqual(tried, [6670]);
+  const wrapped = await reserveFreePort({ floor: 65534, allocate: async () => 1100, isFree: async (candidate) => candidate === 65534, random: () => 0.99, attempts: 1 });
+  assert.equal(wrapped, 65534);
+});
+
+test("free port: a port the OS hands out at or above the floor is taken without a scan", async () => {
+  const port = await reserveFreePort({ floor: 40000, allocate: async () => 51234, isFree: async () => assert.fail("no scan") });
+  assert.equal(port, 51234);
+});
+
+test("free port: nothing free at or above the floor, or no floor and only bad ports, is an error", async () => {
+  await assert.rejects(reserveFreePort({ floor: 65530, allocate: async () => 1100, isFree: async () => false, attempts: 2 }), /No free test port at or above 65530/);
+  await assert.rejects(reserveFreePort({ floor: 0, allocate: async () => 6000, isFree: async () => assert.fail("no scan without a floor"), attempts: 2 }), /No free test port that fetch calls/);
+});
+
+test("free port: the real allocator and scan give a port at or above a high floor", async () => {
+  const port = await reserveFreePort({ floor: 60000, allocate: async () => 1100, attempts: 1 });
+  assert.ok(port >= 60000 && port <= 65535, String(port));
 });

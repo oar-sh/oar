@@ -22,6 +22,10 @@ import {
   buildRuleProposalItem,
   buildRepoProposalItem,
   buildSameNameItem,
+  buildPipelineOrgItem,
+  buildMcpChangeItem,
+  mcpChangeDiffLines,
+  INBOX_MCP_CHANGE_KIND,
   INBOX_SAME_NAME_KIND,
   SAME_NAME_PAIRS_SHOWN,
   INBOX_REPO_KIND,
@@ -60,8 +64,10 @@ import { OWNER_VERIFY_KIND } from '../../services/project-owner-card.mjs';
 import { MOVE_NOTE_CHARS as SERVER_MOVE_NOTE_CHARS, PROJECT_MOVE_KIND } from '../../services/project-move-offer.mjs';
 import { RULE_PROPOSAL_KIND } from '../../services/project-rule-card.mjs';
 import { REPO_PROPOSAL_KIND } from '../../services/project-repo-card.mjs';
+import { PIPELINE_ORG_NOTICE_KIND, pipelineOrgNoticeText } from '../../services/pipeline-org-agents.mjs';
 import { SAME_NAME_CARD_PAIRS_MAX, SAME_NAME_KIND } from '../../services/project-same-name-scan.mjs';
 import { PROJECT_LIMITS } from '../../services/project-service.mjs';
+import { MCP_AGENT_CHANGE_KIND } from '../../services/mcp-agent-change-card.mjs';
 
 const NOW = Date.parse('2026-03-02T12:00:00.000Z');
 const doc = new JSDOM('<!doctype html><body></body>').window.document;
@@ -120,6 +126,25 @@ test('the recommended option is marked; Answer and Dismiss carry what they act o
   const answered = buildAskCard(doc, ask('a2', { status: 'answered', answer: 'SQLite', choice: 'SQLite', answeredVia: 'lab-relay' }), { relay: SELF, now: NOW });
   assert.equal(answered.querySelector('.inbox-item-outcome').textContent, 'Answered: SQLite (from lab-relay)');
   assert.equal(answered.querySelector('button.inbox-answer'), null);
+});
+
+test('a switch-off card: Turn on again answers it; Show diff opens the change on the pipeline\'s page and answers nothing', () => {
+  const card = buildAskCard(doc, ask('a1', {
+    system: 'pipeline_access',
+    session: { id: '', title: null, startedBy: 'owner' },
+    options: ['Turn on again', 'Show diff'],
+    pipeline: { id: 'ppl_1', key: 'demo', rev: 3 },
+  }), { relay: SELF, now: NOW });
+  const [turnOn, diff] = card.querySelectorAll('.inbox-choice');
+  assert.deepEqual({ ...turnOn.dataset }, { relayId: 'self', itemId: 'a1', inboxAction: 'choice', choice: 'Turn on again' });
+  assert.equal(diff.textContent, 'Show diff');
+  assert.deepEqual({ ...diff.dataset }, { relayId: 'self', itemId: 'a1', pipelineId: 'ppl_1', pipelineRev: '3', inboxAction: 'pipeline-diff' });
+  const script = buildAskCard(doc, ask('a2', { system: 'pipeline_access', options: ['Turn on again', 'Show diff'], pipeline: { id: 'ppl_1', key: 'demo', rev: 3, scriptId: 'pls_1', scriptName: 'room.py', scriptRev: 2 } }), { relay: SELF, now: NOW });
+  assert.deepEqual({ ...script.querySelector('.inbox-pipeline-diff').dataset }, { relayId: 'self', itemId: 'a2', pipelineId: 'ppl_1', pipelineRev: '3', scriptId: 'pls_1', scriptRev: '2', inboxAction: 'pipeline-diff' });
+  // Another card's "Show diff" is an answer like any option.
+  const other = buildAskCard(doc, ask('a3', { options: ['Show diff'] }), { relay: SELF, now: NOW });
+  assert.equal(other.querySelector('.inbox-choice').dataset.inboxAction, 'choice');
+  assert.equal(other.querySelector('.inbox-pipeline-diff'), null);
 });
 
 test('in its session the card says it does not block, and names who asked on its behalf', () => {
@@ -1156,4 +1181,60 @@ test('an agent\'s URL that carries markup or control characters stays one line o
   assert.equal(card.querySelector('script'), null);
   assert.equal(card.querySelector('.inbox-repo-url').textContent, '<img src=x onerror=alert(1)>');
   assert.equal(repoLineText('x'.repeat(REPO_URL_CHARS + 50)).length, REPO_URL_CHARS);
+});
+
+test('a Pipelines card: what agents changed, one line each as text, Undo and OK on this relay only', () => {
+  const changes = [
+    { id: 'pc_1', kind: 'create_group', groupId: 'pg_1', name: '<b>Reports</b>' },
+    { id: 'pc_2', kind: 'move', pipelineId: 'ppl_1', key: 'demo-sync', groupId: 'pg_1' },
+    { id: 'pc_3', kind: 'tags', pipelineId: 'ppl_1', key: 'demo-sync', added: ['nightly'], removed: ['old'] },
+  ];
+  const said = pipelineOrgNoticeText(changes, () => '<b>Reports</b>');
+  assert.equal(said.question, 'Tagged 1 pipeline, moved 1 into "<b>Reports</b>" and made the group "<b>Reports</b>"');
+  const item = { id: 'pc_1', kind: PIPELINE_ORG_NOTICE_KIND, status: 'pending', createdAt: '2026-03-02T11:59:00.000Z', ...said };
+  const card = buildPipelineOrgItem(doc, item, { relay: SELF, now: NOW });
+  assert.deepEqual([...card.querySelectorAll('li')].map((node) => node.textContent), ['new group "<b>Reports</b>"', 'demo-sync → "<b>Reports</b>"', 'demo-sync: +nightly −old']);
+  assert.equal(card.querySelector('b'), null, 'names stay text');
+  assert.deepEqual([...card.querySelectorAll('button[data-inbox-action]')].map((node) => [node.textContent, node.dataset.inboxAction, node.dataset.itemId]),
+    [['Undo', 'pipeline-org-undo', 'pc_1'], ['OK', 'pipeline-org-ok', 'pc_1']]);
+  assert.equal(buildPipelineOrgItem(doc, item, { relay: LAB, now: NOW }).querySelector('button'), null);
+  assert.equal(buildFoldedItem(doc, item, { relay: SELF, now: NOW }).querySelector('.inbox-item-kind').textContent, 'Pipelines');
+});
+
+function mcpChange(extra = {}) {
+  return {
+    id: 'mac_1',
+    kind: INBOX_MCP_CHANGE_KIND,
+    status: 'pending',
+    session: { id: 'conv-demo', title: 'Demo session', startedBy: 'agent' },
+    question: '<b>Demo</b> session changed the MCP server docs.',
+    action: 'update',
+    subject: 'docs',
+    diff: { url: { old: 'https://old.example.com/mcp', new: 'https://mcp.example.com/mcp' }, auth: { old: null, new: { header: 'Authorization', scheme: 'bearer', secret: 'DOCS_TOKEN' } } },
+    createdAt: minutesAgo(2),
+    ...extra,
+  };
+}
+
+test('an MCP change notice: the kind matches the server\'s; what changed is folded; text stays text', () => {
+  assert.equal(INBOX_MCP_CHANGE_KIND, MCP_AGENT_CHANGE_KIND);
+  const card = buildMcpChangeItem(doc, mcpChange(), { relay: SELF, now: NOW });
+  assert.match(card.textContent, /MCP change/);
+  assert.equal(card.querySelector('.inbox-item-question').textContent, '<b>Demo</b> session changed the MCP server docs.');
+  assert.equal(card.querySelector('b'), null);
+  assert.deepEqual([...card.querySelectorAll('.inbox-mcp-change-line')].map((line) => line.textContent), [
+    'url: https://old.example.com/mcp → https://mcp.example.com/mcp',
+    'auth: — → {"header":"Authorization","scheme":"bearer","secret":"DOCS_TOKEN"}',
+  ]);
+  assert.deepEqual([...card.querySelectorAll('button')].map((b) => [b.textContent, b.dataset.inboxAction, b.dataset.itemId]), [
+    ['Open MCP servers', 'mcp-change-settings', 'mac_1'],
+    ['Dismiss', 'mcp-change-dismiss', 'mac_1'],
+  ]);
+  assert.equal(buildMcpChangeItem(doc, mcpChange(), { relay: LAB, now: NOW }).querySelectorAll('button').length, 0);
+  assert.equal(canAnswerThere(mcpChange(), { ...LAB, answerLink: true }), false);
+});
+
+test('an accept notice lists the tool names it added, changed and removed', () => {
+  assert.deepEqual(mcpChangeDiffLines(mcpChange({ action: 'accept', diff: { added: ['fetch', 'search'], changed: [], removed: ['old'] } })), ['added: fetch, search', 'removed: old']);
+  assert.deepEqual(mcpChangeDiffLines(mcpChange({ diff: null })), []);
 });

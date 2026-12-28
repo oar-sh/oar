@@ -138,6 +138,12 @@ test('an agent SDK install before the first launch is a note of the episode, clo
   assert.equal(service.openEpisode('sess-1'), null);
 });
 
+test('the install note: "the" before an SDK or engine, none before Codex (a Codex plan chat)', () => {
+  assert.match(buildWorkerLaunchNoteText({ type: 'installing', lifecycle: { sdkLabel: 'Codex' } }), /^⏳ Installing Codex on the relay host, once for this version\./);
+  assert.match(buildWorkerLaunchNoteText({ type: 'installing', lifecycle: { sdkLabel: 'Codex engine' } }), /^⏳ Installing the Codex engine on the relay host/);
+  assert.match(buildWorkerLaunchNoteText({ type: 'installing', lifecycle: {} }), /^⏳ Installing the agent SDK on the relay host/);
+});
+
 test('the same note again is neither written nor broadcast', () => {
   const store = fakeStore();
   const emitted = [];

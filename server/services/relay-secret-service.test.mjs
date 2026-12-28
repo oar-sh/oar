@@ -7,13 +7,15 @@ import Database from 'better-sqlite3';
 
 import { migrateRelaySecrets } from '../migrations/0064-relay-secrets.mjs';
 import { migrateRelaySecretDescription } from '../migrations/0077-relay-secret-description.mjs';
+import { migrateRelaySecretMakers } from '../migrations/0087-relay-secret-makers.mjs';
 import { PLACEHOLDER_SECRET_NAME } from '../../shared/pipeline-placeholders.mjs';
 import { SECRET_ERRORS, SECRET_LIMITS, SECRET_NAME_PATTERN, SecretError, createRelaySecretService, isSecretName, normalizeSecretDescription, redactSecretValues } from './relay-secret-service.mjs';
 
-function store({ migrated = true, described = true } = {}) {
+function store({ migrated = true, described = true, makers = true } = {}) {
   const db = new Database(':memory:');
   if (migrated) migrateRelaySecrets(db);
   if (migrated && described) migrateRelaySecretDescription(db);
+  if (migrated && makers) migrateRelaySecretMakers(db);
   let clock = Date.parse('2026-12-01T10:00:00.000Z');
   const service = createRelaySecretService({ db, now: () => new Date(clock) });
   return { db, service, tick: (ms = 1000) => { clock += ms; } };
@@ -31,7 +33,7 @@ test('names: a capital letter, then up to 63 capitals, digits or _', () => {
 test('set creates, then replaces; the list has names and times, never a value', () => {
   const { service, tick } = store();
   const first = service.set('API_KEY', 'fake-value-one');
-  assert.deepEqual(first, { created: true, secret: { name: 'API_KEY', description: null, createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', lastUsedAt: null } });
+  assert.deepEqual(first, { created: true, secret: { name: 'API_KEY', description: null, createdAt: '2026-12-01T10:00:00.000Z', updatedAt: '2026-12-01T10:00:00.000Z', lastUsedAt: null, madeBy: { kind: 'owner' }, agentsMayReplace: false } });
   tick();
   const second = service.set('API_KEY', 'fake-value-two');
   assert.equal(second.created, false);
@@ -39,7 +41,7 @@ test('set creates, then replaces; the list has names and times, never a value', 
   service.set('ALPHA', 'fake-alpha');
   const list = service.listNames();
   assert.deepEqual(list.map((row) => row.name), ['ALPHA', 'API_KEY']);
-  assert.deepEqual(Object.keys(list[0]).sort(), ['createdAt', 'description', 'lastUsedAt', 'name', 'updatedAt']);
+  assert.deepEqual(Object.keys(list[0]).sort(), ['agentsMayReplace', 'createdAt', 'description', 'lastUsedAt', 'madeBy', 'name', 'updatedAt']);
   assert.equal(JSON.stringify(list).includes('fake-'), false);
 });
 
@@ -197,4 +199,56 @@ test('redaction: the lowercased and URL-host (punycode) forms, as a URL host nam
   // A value the host would only take a part of has no host form.
   assert.equal(redactSecretValues('see abcd here', [{ name: 'HOST_KEY', value: 'abcd/efgh' }]), 'see abcd here');
   assert.equal(redactSecretValues('see abcd here', [{ name: 'HOST_KEY', value: 'abcd:8080' }]), 'see abcd here');
+});
+
+const AGENT = Object.freeze({ conversationId: 'conv-demo', title: 'Demo session', relay: 'this' });
+
+test('an agent creates a secret it made; it replaces and deletes only an agent-made one, or replaces one the owner lets it', () => {
+  const { service, db } = store();
+  const made = service.set('AGENT_KEY', 'fake-agent-one', { actor: AGENT });
+  assert.deepEqual([made.created, made.secret.madeBy], [true, { kind: 'agent', ...AGENT }]);
+  assert.equal(service.set('AGENT_KEY', 'fake-agent-two', { actor: AGENT }).created, false);
+  service.set('OWNER_KEY', 'fake-owner-one');
+  refused(() => service.set('OWNER_KEY', 'fake-owner-two', { actor: AGENT }), SECRET_ERRORS.ownerMade, 403);
+  refused(() => service.remove('OWNER_KEY', { actor: AGENT }), SECRET_ERRORS.ownerMade, 403);
+  assert.equal(db.prepare('SELECT value FROM relay_secrets WHERE name = ?').get('OWNER_KEY').value, 'fake-owner-one');
+  service.setAgentsMayReplace('OWNER_KEY', true);
+  const replaced = service.set('OWNER_KEY', 'fake-owner-two', { actor: AGENT });
+  // Replaced, still the owner's.
+  assert.deepEqual([replaced.created, replaced.secret.madeBy, replaced.secret.agentsMayReplace], [false, { kind: 'owner' }, true]);
+  refused(() => service.remove('OWNER_KEY', { actor: AGENT }), SECRET_ERRORS.ownerMade, 403);
+  refused(() => service.remove('NOT_SET', { actor: AGENT }), SECRET_ERRORS.notFound, 404);
+  // Any agent session replaces an agent-made secret; who made it stays.
+  const OTHER = { conversationId: 'conv-other', title: 'Other session', relay: 'this' };
+  assert.deepEqual(service.set('AGENT_KEY', 'fake-agent-three', { actor: OTHER }).secret.madeBy, { kind: 'agent', ...AGENT });
+  // The owner's replace takes it over, and only ever that way: an agent's
+  // replace of an owner secret (agents may replace) left it the owner's above.
+  assert.deepEqual(service.set('AGENT_KEY', 'fake-agent-four').secret.madeBy, { kind: 'owner' });
+  refused(() => service.set('AGENT_KEY', 'fake-agent-five', { actor: AGENT }), SECRET_ERRORS.ownerMade, 403);
+  refused(() => service.remove('AGENT_KEY', { actor: AGENT }), SECRET_ERRORS.ownerMade, 403);
+  service.set('GONE_KEY', 'fake-agent-six', { actor: AGENT });
+  assert.equal(service.remove('GONE_KEY', { actor: OTHER }), true);
+  assert.equal(service.remove('AGENT_KEY'), true);
+  assert.deepEqual(service.listNames().map((row) => row.name), ['OWNER_KEY']);
+  refused(() => service.setAgentsMayReplace('OWNER_KEY', 'yes'), SECRET_ERRORS.invalid, 400);
+  refused(() => service.setAgentsMayReplace('NOT_SET', true), SECRET_ERRORS.notFound, 404);
+  assert.equal(service.get('NOT_SET'), null);
+  assert.equal(JSON.stringify(service.listNames()).includes('fake-'), false);
+});
+
+test('an agent-made secret an MCP server names is not deleted: SECRET_IN_USE', () => {
+  const db = new Database(':memory:');
+  migrateRelaySecrets(db);
+  migrateRelaySecretDescription(db);
+  migrateRelaySecretMakers(db);
+  const service = createRelaySecretService({ db, usedBy: (name) => (name === 'USED_KEY' ? ['docs'] : []) });
+  service.set('USED_KEY', 'fake-used-value', { actor: AGENT });
+  refused(() => service.remove('USED_KEY', { actor: AGENT }), SECRET_ERRORS.inUse, 409);
+});
+
+test('without migration 0087 an agent set is refused with SECRET_STORE_UNAVAILABLE; the owner\'s store runs', () => {
+  const { service } = store({ makers: false });
+  refused(() => service.set('AGENT_KEY', 'fake-agent-one', { actor: AGENT }), SECRET_ERRORS.unavailable, 503);
+  assert.deepEqual(service.set('OWNER_KEY', 'fake-owner-one').secret.madeBy, { kind: 'owner' });
+  refused(() => service.setAgentsMayReplace('OWNER_KEY', true), SECRET_ERRORS.unavailable, 503);
 });

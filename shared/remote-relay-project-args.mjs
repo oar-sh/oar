@@ -20,6 +20,12 @@ const PROJECT_ITEM_FIELDS = Object.freeze({
   move: Object.freeze(['slice', 'milestone', 'after', 'version']),
   link: Object.freeze(['kind', 'ref', 'title']),
   merged: Object.freeze(['commit']),
+  releases: Object.freeze(['add', 'update', 'put', 'remove', 'delete', 'close', 'notes']),
+  release: Object.freeze(['key', 'title', 'goal', 'after']),
+  releaseUpdate: Object.freeze(['release', 'key', 'title', 'goal', 'after', 'version']),
+  releaseItems: Object.freeze(['release', 'milestones', 'slices', 'version']),
+  releaseClose: Object.freeze(['release', 'release_version', 'commit', 'tag', 'notes', 'version']),
+  releaseNotes: Object.freeze(['release', 'notes', 'version']),
 });
 
 function isPlainObject(value) {
@@ -195,14 +201,62 @@ export function validateProjectArgs(action, input, args, { invalid, isEmptyArgum
       if (key === 'slices' && out.order && !out.milestone) return invalid('slices.order needs slices.milestone (whose slices it orders)');
       if (Object.keys(out).length) args[key] = out;
     }
-    const changes = ['create', 'name', 'goal', 'repo', 'milestones', 'slices', 'close_milestone', 'propose'].filter((key) => args[key] !== undefined);
-    if (!changes.length) return invalid('update_project needs something to do: create, name, goal, repo and branch, milestones, slices, close_milestone or propose');
+    const releases = input?.releases;
+    if (releases !== undefined && releases !== null && !isEmptyArgument(releases)) {
+      if (!isPlainObject(releases)) return invalid('releases must be an object');
+      unknownKeys(releases, PROJECT_ITEM_FIELDS.releases, 'releases.', ignoredInside);
+      const out = {};
+      const lists = [
+        ['add', PROJECT_ITEM_FIELDS.release, [['key', 'text'], ['title', 'text'], ['goal', 'text'], ['after', 'text']], ['key']],
+        ['update', PROJECT_ITEM_FIELDS.releaseUpdate, [['release', 'text'], ['key', 'text'], ['title', 'text'], ['goal', 'text'], ['after', 'text'], ['version', 'version']], ['release']],
+        ['put', PROJECT_ITEM_FIELDS.releaseItems, [['release', 'text'], ['milestones', 'list'], ['slices', 'list'], ['version', 'version']], ['release']],
+        ['remove', PROJECT_ITEM_FIELDS.releaseItems, [['release', 'text'], ['milestones', 'list'], ['slices', 'list'], ['version', 'version']], ['release']],
+      ];
+      for (const [field, itemFields, kinds, required] of lists) {
+        const read = projectItems(releases, field, { itemFields, kinds, required, max: limits.addMax, ignored: ignoredInside, label: `releases.${field}` });
+        if (!read.ok) return invalid(read.error);
+        if (!read.value) continue;
+        for (const [index, item] of read.value.entries()) {
+          // An empty after puts the group on top; an empty goal clears it.
+          if (field === 'update') {
+            for (const name of ['after', 'goal']) {
+              if (typeof releases.update[index][name] === 'string' && item[name] === undefined) item[name] = '';
+            }
+            if (!['key', 'title', 'goal', 'after'].some((name) => item[name] !== undefined)) return invalid(`releases.update[${index}] needs key, title, goal or after (what to change)`);
+          }
+          if ((field === 'put' || field === 'remove') && !item.milestones && !item.slices) return invalid(`releases.${field}[${index}] needs milestones or slices`);
+        }
+        out[field] = read.value;
+      }
+      error = copyProjectFields(releases, out, [['delete', 'list']], 'releases.');
+      if (error) return invalid(error);
+      for (const [field, itemFields, kinds, required] of [
+        ['close', PROJECT_ITEM_FIELDS.releaseClose, [['release', 'text'], ['release_version', 'text'], ['commit', 'text'], ['tag', 'text'], ['notes', 'text'], ['version', 'version']], ['release', 'commit']],
+        ['notes', PROJECT_ITEM_FIELDS.releaseNotes, [['release', 'text'], ['notes', 'text'], ['version', 'version']], ['release', 'notes']],
+      ]) {
+        const value = releases[field];
+        if (value === undefined || value === null || isEmptyArgument(value)) continue;
+        if (!isPlainObject(value)) return invalid(`releases.${field} must be an object: {${itemFields.join(', ')}}`);
+        const prefix = `releases.${field}.`;
+        unknownKeys(value, itemFields, prefix, ignoredInside);
+        const item = {};
+        error = copyProjectFields(value, item, kinds, prefix);
+        if (error) return invalid(error);
+        const missing = required.find((name) => item[name] === undefined);
+        if (missing) return invalid(`${prefix}${missing} is required`);
+        out[field] = item;
+      }
+      if (Object.keys(out).length) args.releases = out;
+    }
+    const changes = ['create', 'name', 'goal', 'repo', 'milestones', 'slices', 'close_milestone', 'releases', 'propose'].filter((key) => args[key] !== undefined);
+    if (!changes.length) return invalid('update_project needs something to do: create, name, goal, repo and branch, milestones, slices, close_milestone, releases or propose');
     return done();
   }
   // update_slice
-  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['append_note', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text'], ['version', 'version']]);
+  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['append_note', 'text'], ['milestone', 'text'], ['after', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text'], ['version', 'version']]);
   if (error) return invalid(error);
   if (!args.slice) return invalid('update_slice needs slice (its key or id)');
+  if (args.after !== undefined && args.milestone === undefined) return invalid('update_slice: after goes with milestone (the milestone the slice moves to). Nothing was changed.');
   if (args.state) {
     args.state = args.state.toLowerCase();
     if (!sliceStates.includes(args.state)) return invalid(`state must be one of: ${sliceStates.join(', ')}`);
@@ -238,11 +292,19 @@ export function validateProjectArgs(action, input, args, { invalid, isEmptyArgum
     if (input.target_branch !== null && typeof input.target_branch !== 'string') return invalid('target_branch must be text: a branch name, or "" or null to clear it');
     args.target_branch = toText(input.target_branch);
   }
+  // The slice's dependencies: the whole list replaces what it has, [] removes
+  // them all; null is not given.
+  if (input?.depends_on !== undefined && input.depends_on !== null) {
+    if (!Array.isArray(input.depends_on) || input.depends_on.some((item) => typeof item !== 'string')) {
+      return invalid('depends_on must be a list of slices of the project (keys or ids), or [] to remove them all');
+    }
+    args.depends_on = [...new Set(input.depends_on.map(toText).filter(Boolean))];
+  }
   if (args.notes !== undefined && args.append_note !== undefined) {
     return invalid('update_slice takes notes (replaces them) or append_note (adds a paragraph), not both. Nothing was changed.');
   }
-  if (!args.state && args.notes === undefined && args.append_note === undefined && !args.link && !args.merged && args.target_branch === undefined) {
-    return invalid('update_slice needs something to do: state, notes, append_note, link, merged or target_branch');
+  if (!args.state && args.notes === undefined && args.append_note === undefined && !args.link && !args.merged && args.target_branch === undefined && args.milestone === undefined && args.depends_on === undefined) {
+    return invalid('update_slice needs something to do: state, notes, append_note, link, merged, target_branch, milestone or depends_on');
   }
   return done();
 }

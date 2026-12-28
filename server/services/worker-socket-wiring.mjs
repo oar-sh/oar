@@ -11,7 +11,8 @@
 // one instance each, made here.
 
 import { WebSocketServer } from 'ws';
-import { stopSessionWorkerProcesses } from './session-worker-stop-service.mjs';
+import { STOP_WORKER_CONTROL_TYPE, configureSessionWorkerStop, stopSessionWorkerProcesses } from './session-worker-stop-service.mjs';
+import { WORKER_STOP_GRACE_SETTING_KEY, readWorkerStopGraceSetting } from '../public/app/idle-worker-stop-setting.mjs';
 import { createDetachedWorkerWatch } from './detached-worker-watch-service.mjs';
 import { killTmuxSession } from './session-worker-launch-service.mjs';
 import { AGENT_TOKEN_KINDS, AGENT_TOKEN_PREFIX } from '../../shared/relay-credentials.mjs';
@@ -168,6 +169,13 @@ export function createWorkerSocketWiring(deps) {
     // when those cannot be installed.
     pollIntervalMs: queueWakeHook.installed ? 10_000 : 500,
     logger: console,
+  });
+  // Every stop of a session worker asks the worker first over its socket and
+  // gives it the grace period of Settings (worker_stop_grace_ms) to end on its
+  // own (session-worker-stop-service.mjs); read at each stop.
+  configureSessionWorkerStop({
+    requestStop: (sid) => sessionWorkerWebSocketService.sendControlToSession(sid, { type: STOP_WORKER_CONTROL_TYPE }) === true,
+    getGraceMs: () => readWorkerStopGraceSetting(stmts.getAppSetting?.get?.(WORKER_STOP_GRACE_SETTING_KEY)?.value),
   });
   const queueWaker = createQueueWaker({
     prime: (reason) => primePendingSessionWorkers(reason),

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { PROJECT_LIMITS } from '../../services/project-service.mjs';
 import {
-  FORM_LIMITS, ITEM_KEY_PATTERN, RELEASE_NOTE, closeBlockText, dropDialogNode, formDialogNode, milestoneDialogNode, milestoneMenuItems, pageModel, releaseDialogNode, releaseNote, removeLinkDialogNode, sliceDialogNode,
+  FORM_LIMITS, ITEM_KEY_PATTERN, RELEASE_NOTE, closeBlockText, dependencyKeysOf, dependencyKeysText, dropDialogNode, formDialogNode, milestoneDialogNode, milestoneMenuItems, pageModel, releaseDialogNode, releaseNote, removeLinkDialogNode, sliceDialogNode,
 } from './project-page-view.mjs';
 
 // The owner's controls for milestones, slices and links: what the menus offer
@@ -89,21 +89,37 @@ test('formDialogNode: every text goes in as text; radios check the value given; 
   assert.equal(dialog.querySelector('input[name="state"]:checked').value, 'ready');
 });
 
-test('sliceDialogNode: Add has key, title, notes and planned (checked) or ready; Edit has title, notes, spec, and the state only while planned or ready', () => {
+test('sliceDialogNode: Add has key, title, notes and planned (checked) or ready; Edit has title, notes, spec, depends on, and the state only while planned or ready', () => {
   const names = (dialog) => [...dialog.querySelectorAll('input:not([type="radio"]), textarea')].map((node) => node.name);
   const add = sliceDialogNode(document, { milestone: { key: 'm1', title: 'Beds' } });
   assert.equal(add.querySelector('h3').textContent, 'Add slice to Beds');
   assert.deepEqual(names(add), ['key', 'title', 'notes']);
   assert.deepEqual([...add.querySelectorAll('input[name="state"]')].map((node) => [node.value, node.checked]), [['planned', true], ['ready', false]]);
   assert.equal(add.querySelector('[name="notes"]').maxLength, 20000);
-  const edit = sliceDialogNode(document, { slice: { key: 's1', title: 'Dig', notes: 'n', specRef: 'docs/x.md', state: 'ready' } });
+  const edit = sliceDialogNode(document, { slice: { key: 's1', title: 'Dig', notes: 'n', specRef: 'docs/x.md', state: 'ready' }, dependsOn: 's0, s2' });
   assert.equal(edit.querySelector('h3').textContent, 'Edit s1');
-  assert.deepEqual(names(edit), ['title', 'notes', 'specRef']);
-  assert.deepEqual([...edit.querySelectorAll('[name]:not([type="radio"])')].map((node) => node.value), ['Dig', 'n', 'docs/x.md']);
+  assert.deepEqual(names(edit), ['title', 'notes', 'specRef', 'dependsOn']);
+  assert.deepEqual([...edit.querySelectorAll('[name]:not([type="radio"])')].map((node) => node.value), ['Dig', 'n', 'docs/x.md', 's0, s2']);
+  assert.equal(edit.querySelector('label[for="' + edit.querySelector('[name="dependsOn"]').id + '"]').textContent, 'Depends on');
+  assert.equal(sliceDialogNode(document, { slice: { key: 's1', title: 'Dig', state: 'ready' } }).querySelector('[name="dependsOn"]').value, '', 'none: empty');
   assert.equal(edit.querySelector('input[name="state"]:checked').value, 'ready');
   for (const state of ['in_progress', 'implemented', 'verified', 'dropped']) {
     assert.equal(sliceDialogNode(document, { slice: { key: 's1', title: 'Dig', state } }).querySelector('input[name="state"]'), null, state);
   }
+});
+
+test('dependencyKeysText shows a slice\'s dependencies as keys of any milestone, in its order; an id the page lacks stays; dependencyKeysOf reads them back', () => {
+  const page = { milestones: [
+    { id: 'mil_1', slices: [{ id: 'slc_a', key: 'a' }, { id: 'slc_b', key: 'b' }] },
+    { id: 'mil_2', slices: [{ id: 'slc_c', key: 'c' }] },
+  ] };
+  assert.equal(dependencyKeysText({ dependsOn: ['slc_c', 'slc_a', 'slc_gone'] }, page), 'c, a, slc_gone');
+  assert.equal(dependencyKeysText({ dependsOn: [] }, page), '');
+  assert.equal(dependencyKeysText({}, page), '', 'an old row without a list');
+  assert.equal(dependencyKeysText({ dependsOn: ['slc_a'] }, null), 'slc_a');
+  assert.deepEqual(dependencyKeysOf(' c, a  b,,c\n'), ['c', 'a', 'b']);
+  assert.deepEqual(dependencyKeysOf('  '), []);
+  assert.deepEqual(dependencyKeysOf(undefined), []);
 });
 
 test('dropDialogNode: asks why, up to 4000 characters, and says Restore takes it back', () => {

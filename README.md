@@ -235,6 +235,7 @@ How keys, cookies, served files, paired relays and Claude Cloud's use of the Cla
 | [Settings and configuration](docs/configuration.md) | Settings, `config.json`, environment variables, stuck-turn detection |
 | [Remote access](docs/remote-access.md) | SSH and Cloudflare tunnels, a reverse proxy on another host, the session-worker path guard |
 | [Agents working together](docs/agents-together.md) | Paired relays, agent sessions, watching sessions |
+| [MCP servers](docs/mcp-servers.md) | HTTP, legacy SSE and local (stdio) servers, npm packages, testing and accepting a server's tools |
 | [Browser link](docs/browser-link.md) | Linking your Chrome to the relay, sharing tabs with agents, the `browser` action, across relays |
 | [Pipelines](docs/pipelines.md) | The pipeline file, ports and types, segment types, executors, triggers, failures, the GPU queue, limits, rights, secrets, two worked examples |
 | [Security notes](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) | The full lists |

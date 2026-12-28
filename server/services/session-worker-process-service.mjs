@@ -64,6 +64,16 @@ function isRelaySessionWorker(proc) {
   return String(proc?.commandLine || '').toLowerCase().includes('-session-worker');
 }
 
+/**
+ * A relay session worker that is not `targetSessionId`'s, or names no
+ * session: never part of that session's tree, though a relay run from its
+ * tool shell starts its workers there.
+ */
+export function isOtherSessionWorker(proc, targetSessionId) {
+  if (!isRelaySessionWorker(proc)) return false;
+  return parseSessionIdFromCommandLine(proc?.commandLine) !== normalizeSessionId(targetSessionId);
+}
+
 // Every process with its parent and the time it was created.
 //
 // The JSON is written to stdout as UTF-8 bytes, not through PowerShell's

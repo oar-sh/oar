@@ -14,9 +14,16 @@
  *   only once Codex confirms it. Codex's `processId` is its own terminal id,
  *   NOT an OS pid (a background sleep reported 87735, its bash was 3758602):
  *   OAR never signals it.
+ * - A command Codex asked OAR about (OAR's prompt rule, codex-rules.mjs)
+ *   starts with no process id: Codex names it only in `item/completed`.
+ *   While it runs there is no row (nothing a Stop could address); one that
+ *   outlives the turn that started it is settled at its end (a row, closed
+ *   with the exit code) and leaves its note like any other.
  * - Sub-agents: a `collabAgentToolCall` spawnAgent item names its child
  *   threads (`receiverThreadIds`); each is an agent row from then until the
  *   child thread's `turn/completed` (its last message is the row's output).
+ *   Commands on a child thread get no row and no note of their own: only
+ *   the main chat's commands do.
  * - Wake-up: a command or sub-agent that ends after the turn that started it
  *   leaves a note. A note is steered into the running turn (not into a
  *   compaction: it waits for that turn to end), and with the chat idle it
@@ -85,6 +92,8 @@ export function createCodexLingering({
 } = {}) {
   // itemId → { taskId, command, processId, threadId, turnId, spooled, ended, terminating }
   const commands = new Map();
+  // itemId → { turnId, threadId }: started with no process id (main thread only, at most MAX_TRACKED).
+  const unaddressed = new Map();
   // child threadId → { taskId, description, spawnTurnId, lastText, ended }
   const subagents = new Map();
   const pending = [];
@@ -149,10 +158,28 @@ export function createCodexLingering({
     }
   }
 
+  /**
+   * A frame of the main chat's thread (or one that names none). A sub-agent's
+   * thread has its own turns: their ids are never the main chat's running
+   * turn, so its commands would read as outliving a turn and wake an idle
+   * chat. Its rows and its end come through the sub-agent row instead.
+   */
+  function onMainThread(threadId) {
+    const value = String(threadId || '');
+    const main = String(runner.mainThreadId() || '');
+    return !value || !main || value === main;
+  }
+
   function commandStarted(item, turnId, threadId) {
     const id = String(item?.id || '');
     const processId = processIdOf(item);
-    if (!id || commands.has(id) || !processId) return;
+    if (!id || commands.has(id) || !onMainThread(threadId)) return;
+    if (!processId) {
+      unaddressed.set(id, { turnId: String(turnId || ''), threadId: String(threadId || '') });
+      // Entries live past their turn (that is what they are for): the oldest go first.
+      while (unaddressed.size > MAX_TRACKED) unaddressed.delete(unaddressed.keys().next().value);
+      return;
+    }
     const entry = {
       taskId: id, command: codexCommandText(item), processId, threadId: String(threadId || '') || runner.mainThreadId(),
       turnId: String(turnId || ''), spooled: '', ended: false, terminating: null,
@@ -201,6 +228,34 @@ export function createCodexLingering({
     note(codexCommandNote({ taskId: entry.taskId, command: entry.command, exitCode, output: aggregated || entry.spooled }));
   }
 
+  /**
+   * The end of a command that started with no process id. Ended inside its
+   * own turn: the model saw it, no row (as before). Outlived it: a row now,
+   * closed by commandEnded with the exit code, and its note.
+   */
+  async function unaddressedEnded(item) {
+    const id = String(item?.id || '');
+    const seen = unaddressed.get(id);
+    unaddressed.delete(id);
+    if (!seen || commands.has(id) || !onMainThread(seen.threadId)) return;
+    if (item.status === 'declined' || !seen.turnId || seen.turnId === runner.activeTurnId()) return;
+    const entry = {
+      taskId: id, command: codexCommandText(item), processId: processIdOf(item), threadId: seen.threadId || runner.mainThreadId(),
+      turnId: seen.turnId, spooled: '', ended: false, terminating: null,
+    };
+    commands.set(id, entry);
+    forgetOldest(commands);
+    await taskPublisher.started({
+      terminalId: id,
+      command: entry.command,
+      startedAt: Number(item.startedAtMs) || now(),
+      publishNow: true,
+      // Already over: nothing to stop.
+      kill: () => Promise.resolve(false),
+    });
+    await commandEnded(item);
+  }
+
   function subagentsSpawned(item, turnId) {
     const children = Array.isArray(item?.receiverThreadIds) ? item.receiverThreadIds : [];
     for (const child of children) {
@@ -232,6 +287,7 @@ export function createCodexLingering({
       const item = params?.item;
       if ((method === 'item/started' || method === 'item/completed') && item?.type === 'commandExecution') {
         if (method === 'item/started') commandStarted(item, params.turnId, params.threadId);
+        else if (!commands.has(String(item.id)) && unaddressed.has(String(item.id))) void unaddressedEnded(item);
         else {
           if (!commands.has(String(item.id)) && processIdOf(item) && item.status === 'inProgress') commandStarted(item, params.turnId, params.threadId);
           void commandEnded(item);
@@ -265,6 +321,7 @@ export function createCodexLingering({
 
   /** Codex is gone, and its processes and sub-agents with it. */
   async function codexExited() {
+    unaddressed.clear();
     for (const entry of commands.values()) {
       if (entry.ended) continue;
       entry.ended = true;

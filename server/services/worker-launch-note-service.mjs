@@ -51,7 +51,11 @@ export function buildWorkerLaunchNoteText({ type, lifecycle = {}, retryEveryMs =
   if (type === 'installing') {
     // The first chat of a provider whose agent SDK is not installed yet
     // (agent-sdk-store.mjs): the relay installs it before the worker starts.
-    return `⏳ Installing the ${lifecycle?.sdkLabel || 'agent SDK'} on the relay host, once for this version. Your message is delivered when it is ready.`;
+    // "the Cursor SDK", "the Codex engine"; a bare product name ("Codex", the
+    // Codex plan's word) takes no article.
+    const label = lifecycle?.sdkLabel || 'agent SDK';
+    const what = /\b(?:SDK|engine|CLI)$/i.test(label) ? `the ${label}` : label;
+    return `⏳ Installing ${what} on the relay host, once for this version. Your message is delivered when it is ready.`;
   }
   if (type === 'launched') {
     return `✅ The worker for this conversation started at ${formatTime(lifecycle?.launchAt || new Date().toISOString())}. The queued message is being delivered.`;

@@ -16,8 +16,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { FAIL, PASS, SKIP } from './relay-smoke-lib.mjs';
-import { MODEL_BRIDGE_PROVIDERS, isModelBridgeProviderType } from '../shared/model-bridge-providers.mjs';
-import { modelBridgeCatalog } from '../shared/model-bridge-catalogs.mjs';
+import { MODEL_BRIDGE_PROVIDERS, OPENAI_API_PROVIDER_TYPE, isModelBridgeProviderType } from '../shared/model-bridge-providers.mjs';
+import { modelBridgeCatalog, modelBridgeKeyShape } from '../shared/model-bridge-catalogs.mjs';
+import { OPENAI_BRIDGE_CHATS_SETTING } from '../shared/openai-bridge-chats.mjs';
 import { DEFAULT_DEEPSEEK_MODEL, DEEPSEEK_PROVIDER_TYPE } from '../shared/deepseek-models.mjs';
 import { NODE_WORKER_DESCRIPTORS, agentSdkForWorkerKind } from '../server/services/session-worker-launch-service.mjs';
 import { CLAUDE_API_ENABLED_SETTING_KEY, CLAUDE_API_KEY_SETTING_KEY, CLAUDE_API_PROVIDER_TYPE } from '../server/services/claude-api-settings-service.mjs';
@@ -66,7 +67,13 @@ export function credentialSpec(kind) {
   if (kind === CLAUDE_API_PROVIDER_TYPE) return { settingKey: CLAUDE_API_KEY_SETTING_KEY, enabledKey: CLAUDE_API_ENABLED_SETTING_KEY, route: '/api/settings/claude-api', fake: { apiKey: fakeKey('sk-ant-api03-') } };
   if (kind === DEEPSEEK_PROVIDER_TYPE) return { settingKey: DEEPSEEK_API_KEY_SETTING_KEY, enabledKey: DEEPSEEK_ENABLED_SETTING_KEY, baseUrlKey: DEEPSEEK_BASE_URL_SETTING_KEY, route: '/api/settings/deepseek', fake: { apiKey: fakeKey('sk-'), baseUrl: DEAD_BASE_URL } };
   const bridge = MODEL_BRIDGE_PROVIDERS[kind];
-  if (bridge) return { settingKey: bridge.settings.apiKey, enabledKey: bridge.settings.enabled, baseUrlKey: bridge.settings.baseUrl, route: `/api/settings/${kind}`, fake: { apiKey: fakeKey('sk-'), baseUrl: DEAD_BASE_URL }, enable: { enabled: true } };
+  if (bridge) {
+    return {
+      settingKey: bridge.settings.apiKey, enabledKey: bridge.settings.enabled, baseUrlKey: bridge.settings.baseUrl, route: `/api/settings/${kind}`,
+      fake: { apiKey: bridgeFakeKey(kind), baseUrl: DEAD_BASE_URL }, enable: { enabled: true },
+      ...(kind === OPENAI_API_PROVIDER_TYPE ? { switches: [OPENAI_BRIDGE_CHATS_SWITCH] } : {}),
+    };
+  }
   return { settingKey: null, route: null, fake: null };
 }
 
@@ -83,7 +90,31 @@ export function placeholderRows(kind) {
     [spec.settingKey]: spec.fake.apiKey,
     ...(spec.enabledKey ? { [spec.enabledKey]: 'true' } : {}),
     ...(spec.baseUrlKey && spec.fake.baseUrl ? { [spec.baseUrlKey]: spec.fake.baseUrl } : {}),
+    ...Object.fromEntries((spec.switches || []).map((each) => each.row)),
   };
+}
+
+/**
+ * Switches a kind needs on before a new chat of it may start, beyond its own
+ * settings route: new openai-api (bridge) chats need the Features flag.
+ * `row` is what the route writes, for the fallback when it cannot be saved.
+ */
+export const OPENAI_BRIDGE_CHATS_SWITCH = Object.freeze({
+  route: '/api/settings/openai-codex',
+  body: Object.freeze({ bridgeChats: true }),
+  row: Object.freeze([OPENAI_BRIDGE_CHATS_SETTING, 'true']),
+});
+
+// The placeholder prefixes a provider's key may take (OpenAI-style, Google).
+const FAKE_KEY_PREFIXES = ['sk-', 'AIza'];
+
+/**
+ * A bridge kind's placeholder: a fake key in that provider's own shape (its
+ * catalog's key rule), so its settings route takes it; else the sk- shape.
+ */
+export function bridgeFakeKey(kind, { shapeOf = modelBridgeKeyShape } = {}) {
+  const keys = FAKE_KEY_PREFIXES.map((prefix) => fakeKey(prefix));
+  return keys.find((key) => shapeOf(kind, key) === 'ok') || keys[0];
 }
 
 // A placeholder of the key's shape, plainly no key (and redacted as one).
@@ -492,6 +523,42 @@ export function pinsToDrop(credentials, { staticOnly }) {
   return isUsable(credentials[CLAUDE_API_PROVIDER_TYPE], { staticOnly }) && credentials[CLAUDE_API_PROVIDER_TYPE]?.value ? ['OAR_ANTHROPIC_API_BASE_URL'] : [];
 }
 
+// ─── The scratch relay's workers at the end ────────────────────────────────
+
+/**
+ * Stops every session worker the scratch relay lists (GET /api/status),
+ * each through its kill route (POST /api/session-worker/<id>/kill), which
+ * stops the worker's processes and checks they are gone. A relay's own
+ * shutdown leaves its workers running by design (they outlive restarts),
+ * and on Windows they run in consoles of their own, outside the relay's
+ * process tree, so stopping the relay alone would leave them holding the
+ * scratch. `{ stopped, failed, pids }`: pids are what the relay last knew,
+ * for a tree kill of what is left.
+ */
+export async function stopWorkers(client) {
+  let workers = [];
+  try {
+    const status = await client.call('GET', '/api/status');
+    workers = status.json?.sessionWorker?.workers || [];
+  } catch {
+    return { stopped: [], failed: ['the worker list could not be read'], pids: [] };
+  }
+  const ids = [...new Set(workers.map((worker) => String(worker?.sdkSessionId || '').trim()).filter(Boolean))];
+  const pids = [...new Set(workers.map((worker) => Number(worker?.pid)).filter((pid) => Number.isInteger(pid) && pid > 0))];
+  const stopped = [];
+  const failed = [];
+  for (const id of ids) {
+    try {
+      const answer = await client.call('POST', `/api/session-worker/${encodeURIComponent(id)}/kill`, {});
+      if (answer.status === 200 && answer.json?.ok !== false) stopped.push(id);
+      else failed.push(`${id}: HTTP ${answer.status}${answer.json?.error ? ` ${answer.json.error}` : ''}`);
+    } catch (error) {
+      failed.push(`${id}: ${error?.message || error}`);
+    }
+  }
+  return { stopped, failed, pids };
+}
+
 /** Saves a credential through the kind's own settings route, as the UI does. */
 export async function saveCredential(client, kind, body) {
   const spec = credentialSpec(kind);
@@ -499,6 +566,13 @@ export async function saveCredential(client, kind, body) {
   const answer = await client.call('POST', spec.route, { ...body, ...(spec.enable || {}) });
   if (answer.status !== 200 || answer.json?.ok === false) {
     return { ok: false, reason: `${spec.route} HTTP ${answer.status}${answer.json?.error ? `: ${answer.json.error}` : ''}` };
+  }
+  // The switches a new chat of the kind needs (the openai-api Features flag).
+  for (const each of spec.switches || []) {
+    const switched = await client.call('POST', each.route, each.body);
+    if (switched.status !== 200 || switched.json?.ok === false) {
+      return { ok: false, reason: `${each.route} HTTP ${switched.status}${switched.json?.error ? `: ${switched.json.error}` : ''}` };
+    }
   }
   return { ok: true };
 }

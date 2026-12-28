@@ -59,3 +59,47 @@ export function formatIdleWorkerStopLabel(hours) {
   if (normalized === IDLE_WORKER_STOP_NEVER) return 'Never';
   return normalized === 1 ? '1 hour' : `${normalized} hours`;
 }
+
+// "Grace period when the relay stops a worker" (app_settings key
+// worker_stop_grace_ms): before the relay ends a session worker by force, it
+// asks the worker to stop and waits up to this long for it to end on its own,
+// so the worker's cleanup runs (a turn's usage booked, its CLI ended). 0 asks
+// nothing and stops at once, as before 0.9.51. Several workers stopped
+// together share one such wait.
+
+export const WORKER_STOP_GRACE_SETTING_KEY = 'worker_stop_grace_ms';
+export const WORKER_STOP_GRACE_MS_MIN = 0;
+export const WORKER_STOP_GRACE_MS_MAX = 30_000;
+export const WORKER_STOP_GRACE_MS_STEP = 500;
+export const DEFAULT_WORKER_STOP_GRACE_MS = 3_000;
+
+/** Milliseconds 0 … 30000; `fallback` for a value that is no number. */
+export function normalizeWorkerStopGraceMs(value, fallback = DEFAULT_WORKER_STOP_GRACE_MS) {
+  if (value === null || value === undefined || typeof value === 'boolean') return fallback;
+  if (typeof value === 'string' && value.trim() === '') return fallback;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(WORKER_STOP_GRACE_MS_MAX, Math.max(WORKER_STOP_GRACE_MS_MIN, Math.round(number)));
+}
+
+/** An unset or unreadable setting is the default. */
+export function readWorkerStopGraceSetting(storedValue) {
+  return normalizeWorkerStopGraceMs(storedValue);
+}
+
+/** An update outside 0 … 30000 is refused, not clamped. */
+export function parseWorkerStopGraceUpdate(value) {
+  const number = normalizeWorkerStopGraceMs(value, null);
+  const raw = Number(value);
+  if (number === null || raw < WORKER_STOP_GRACE_MS_MIN || raw > WORKER_STOP_GRACE_MS_MAX) {
+    return { ok: false, error: `ms must be a number from ${WORKER_STOP_GRACE_MS_MIN} to ${WORKER_STOP_GRACE_MS_MAX}` };
+  }
+  return { ok: true, ms: number };
+}
+
+export function formatWorkerStopGraceLabel(ms) {
+  const value = normalizeWorkerStopGraceMs(ms);
+  if (value === 0) return 'None';
+  const seconds = value / 1000;
+  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} s`;
+}

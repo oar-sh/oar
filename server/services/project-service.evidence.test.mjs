@@ -618,7 +618,7 @@ test('a merged mark comes by itself with an ok check: the owner\'s decision on o
   assert.equal(sliceRow(decided.db).merged_json, null, 'nothing while it waits on the owner');
   decided.service.decideVerification(owner, 'alpha', asked.verificationId, { decision: 'verify' });
   assert.deepEqual(merged(decided.db), {
-    commit: COMMIT, branch: 'main', at: merged(decided.db).at, by: { kind: 'relay', relayId: SELF },
+    commit: COMMIT, implemented: { commit: COMMIT, branch: null, at: merged(decided.db).at }, branch: 'main', at: merged(decided.db).at, by: { kind: 'relay', relayId: SELF },
     check: { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: AT, relayId: SELF },
   });
 

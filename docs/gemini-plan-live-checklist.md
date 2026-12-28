@@ -117,7 +117,7 @@ reason.
    charts of the turns above, and that chat's context fill (it shows only when Check Usage is
    opened from a Gemini chat), with no percent meter and the note *Quota left is not reported
    over ACP; Plus has a weekly limit.*
-2. On a desktop, hover **Check quota now**: the tooltip names the telemetry that call sends.
+2. Beside **Check quota now** a line says that the call sends Google telemetry (on a phone too); on a desktop, its tooltip says so as well.
 3. Click it once: the card shows the bucket rows with share left, reset time and a new check time.
 4. Refresh the page and switch tabs: after that the check time is unchanged.
 5. Run into the limit: the turn ends with the *⏸ Gemini plan limit reached?* note and the chat

@@ -348,6 +348,63 @@ export function finishStateRoot({ keep, stateRoot, dataDir, cleanup, fsImpl = fs
   return { kept: true, failed: dropDatabaseFiles({ stateRoot, dataDir, fsImpl, platform }).failed };
 }
 
+// ─── A process left behind ─────────────────────────────────────────────────
+
+/**
+ * The command that ends process `pid` with everything it started: on
+ * Windows taskkill /T /F (a worker's console and its children), elsewhere
+ * none (a signal to the pid does, and tmux kill-server ends the rest).
+ * `[file, args]` or null.
+ */
+export function treeKillCommand(pid, { platform = process.platform, systemRoot = process.env.SystemRoot } = {}) {
+  const number = Number(pid);
+  if (platform !== 'win32' || !Number.isInteger(number) || number <= 0) return null;
+  return [path.win32.join(systemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/T', '/F', '/PID', String(number)]];
+}
+
+// ─── A part of the run ─────────────────────────────────────────────────────
+
+/**
+ * Runs one part of the run (static, live). A throw becomes a FAIL row
+ * `relay <name>` with its first line, so the summary is still written and
+ * the exit is 1; the value is then null. A refusal (process.exit) is not
+ * caught here.
+ */
+export async function runPart(results, name, fn) {
+  try {
+    return await fn();
+  } catch (error) {
+    const first = String(error?.message || error || 'unknown error').split('\n')[0];
+    results.add('relay', name, FAIL, `the ${name} part stopped: ${first}`);
+    return null;
+  }
+}
+
+// ─── The tmux socket folder ────────────────────────────────────────────────
+
+/** The prefix of the scratch relay's own short TMUX_TMPDIR (mkdtemp adds 6 characters). */
+export const TMUX_DIR_PREFIX = 't-';
+// A Unix socket path holds at most 104 bytes on macOS and 108 on Linux, the NUL included.
+export const SOCKET_PATH_MAX = 103;
+
+/** The path of tmux's socket for TMUX_TMPDIR `dir` and user `uid`. */
+export function tmuxSocketPath(dir, uid) {
+  return `${dir}/tmux-${uid}/default`;
+}
+
+/**
+ * Why the scratch folder cannot hold the relay's tmux socket, or null: the
+ * socket of its TMUX_TMPDIR (`<scratch>/t-XXXXXX`) would be longer than a
+ * Unix socket path may be, and every worker launch would fail. Windows runs
+ * no tmux.
+ */
+export function tmuxDirProblem({ scratchParent, uid, platform = process.platform }) {
+  if (platform === 'win32' || uid === undefined || uid === null) return null;
+  const socket = tmuxSocketPath(path.posix.join(String(scratchParent), `${TMUX_DIR_PREFIX}XXXXXX`), uid);
+  if (socket.length <= SOCKET_PATH_MAX) return null;
+  return `the scratch folder is too deep for the relay's tmux socket (${socket.length} characters, at most ${SOCKET_PATH_MAX}): pass a shorter --scratch`;
+}
+
 // ─── Arguments ─────────────────────────────────────────────────────────────
 
 /**

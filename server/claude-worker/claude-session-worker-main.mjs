@@ -29,7 +29,8 @@ import { installWorkerCrashGuard } from '../../shared/worker-crash-guard.mjs';
 import { createClaudeSessionRunner } from './claude-session-process.mjs';
 import { startClaudeSession } from './claude-sdk-adapter.mjs';
 import { toolsPolicyFromEnv } from './claude-decision-tools.mjs';
-import { resolveDeliveredSessionTools, sessionToolsFromEnv } from './claude-session-tools.mjs';
+import { resolveDeliveredMcpGateway, resolveDeliveredSessionTools, sessionToolsFromEnv } from './claude-session-tools.mjs';
+import { reconnectProcessGateway } from './claude-mcp-servers.mjs';
 import { STEP_TOKEN_ENV } from '../../shared/relay-credentials.mjs';
 import { createRunnerLinkBridge, failSettlingRowsOnShutdown } from './claude-worker-link-wiring.mjs';
 
@@ -104,6 +105,9 @@ export async function runClaudeSessionWorker({
   // The session's tool selection: OAR_SESSION_TOOLS at launch, then the same
   // piggyback. A policy session ignores it (its launch path is stricter).
   let sessionTools = sessionToolsFromEnv(process.env);
+  // The MCP servers it has on, through the relay's gateway (null: none);
+  // same piggyback, applied at spawn (a change respawns an idle CLI).
+  let mcpGateway = null;
 
   const getHeaders = () => ({
     'X-Relay-Process-Pid': String(process.pid),
@@ -137,10 +141,11 @@ export async function runClaudeSessionWorker({
     pathToClaudeCodeExecutable,
     backend,
     ...(toolsPolicy
-      ? { startClaudeSessionImpl: (options) => startClaudeSession({ ...options, toolsPolicy, stepApi }) }
+      // Its gateway carries exactly the MCP servers its step names (none: no entry).
+      ? { startClaudeSessionImpl: (options) => startClaudeSession({ ...options, toolsPolicy, stepApi }), getMcpGateway: () => mcpGateway }
       // A backend may narrow the selection (a bridge provider's levers turn
       // relay_tool or preview off), never widen it.
-      : { getSessionTools: () => (typeof backend?.sessionTools === 'function' ? backend.sessionTools(sessionTools) : sessionTools) }),
+      : { getSessionTools: () => (typeof backend?.sessionTools === 'function' ? backend.sessionTools(sessionTools) : sessionTools), getMcpGateway: () => mcpGateway }),
     idleShutdownMs: Number(process.env.CLAUDE_RELAY_IDLE_SHUTDOWN_MS) > 0
       ? Number(process.env.CLAUDE_RELAY_IDLE_SHUTDOWN_MS)
       : undefined,
@@ -229,7 +234,9 @@ export async function runClaudeSessionWorker({
     // A relay that just (re)started knows nothing of this worker until it
     // heartbeats; the composer's steering snapshot rides that beat, and so
     // does the digest that makes the relay ask for the background tasks.
-    onServerHello: () => heartbeat.requestPulse(),
+    // The CLI may have marked the gateway's servers failed while the relay
+    // was away: it reconnects them once (claude-mcp-servers.mjs).
+    onServerHello: () => { heartbeat.requestPulse(); void reconnectProcessGateway(turnRunner._getProcess?.(), dbg); },
     getSessionId: () => sdkSessionId,
     getPid: () => process.pid,
     workerKind: turnRunner.workerKind,
@@ -252,6 +259,7 @@ export async function runClaudeSessionWorker({
       backgroundCommandLimitMs = resolveDeliveredClaudeBackgroundCommandLimitMs(backgroundCommandLimitMs, pending?.settings);
       safeFolders = resolveDeliveredSafeFolders(safeFolders, pending?.settings);
       sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
+      mcpGateway = resolveDeliveredMcpGateway(mcpGateway, pending?.settings);
       try {
         return await turnRunner.handlePendingPayload(pending);
       } catch (error) {
@@ -277,6 +285,9 @@ export async function runClaudeSessionWorker({
       }
       dbg('unknown worker control ignored', type || '(none)');
     },
+    // The relay asks this worker to stop before it ends it by force: the
+    // shutdown SIGTERM runs, dispose hooks and all.
+    onStopRequested: (reason) => shutdown(reason),
   });
   keepalive = createWorkerKeepalive({ heartbeat, link: wsLink, busyMs: HEARTBEAT_MS });
   linkBridge.attach(wsLink);

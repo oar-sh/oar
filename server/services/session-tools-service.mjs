@@ -35,6 +35,50 @@ import {
   toolsSetByEntry,
 } from '../../shared/session-tools.mjs';
 import { hasConversationTools } from '../migrations/0075-conversation-tools.mjs';
+import { hasMcpServers } from '../migrations/0082-mcp-servers.mjs';
+import { createMcpServerRegistry } from './mcp-server-registry.mjs';
+import { MCP_WIRED_PROVIDERS, isMcpToolKey, isMcpWiredProvider, mcpAgentRefusal, mcpOwnerRefusals, mcpSessionView, mcpToolKeys } from '../../shared/mcp-wiring.mjs';
+
+/** The registry's servers as its routes answer them ([] without the table). */
+export function readMcpServers(db) {
+  if (!db || !hasMcpServers(db)) return [];
+  try {
+    return createMcpServerRegistry({ db }).list();
+  } catch {
+    return [];
+  }
+}
+
+/** An agent's `mcp.*` keys refused for a session of `providerType` (MCP_UNKNOWN, MCP_NOT_WIRED, MCP_DISABLED, MCP_SERVER_PENDING_OWNER, MCP_NOT_SERVED), as { status, body }, or null. */
+export function mcpAgentToolsRefusal(db, tools, { providerType, outcome = '' } = {}) {
+  if (!tools || typeof tools !== 'object' || !Object.keys(tools).some(isMcpToolKey)) return null;
+  const refusal = mcpAgentRefusal({ tools, provider: normalizeProvider(providerType) || 'github', servers: readMcpServers(db) });
+  if (!refusal) return null;
+  const { status, code, message, ...rest } = refusal;
+  return { status, body: { ok: false, code, error: `${message}. ${outcome}`.trim(), ...rest } };
+}
+
+/**
+ * read_session's `mcp` for a conversation row (tools_json, mcp_tools_json):
+ * a row per enabled server, plus a disabled one it still has on; [] without
+ * a registry or servers. `healthOf(name)` is the gateway's state, if known.
+ */
+export function conversationMcpView(db, conv, providerType, { healthOf = () => null } = {}) {
+  const servers = readMcpServers(db);
+  if (!servers.length) return [];
+  let allowLists = null;
+  try { allowLists = conv?.mcp_tools_json ? JSON.parse(conv.mcp_tools_json) : null; } catch { allowLists = null; }
+  return mcpSessionView({ tools: readSessionTools(conv?.tools_json), provider: normalizeProvider(providerType) || 'github', servers, allowLists, healthOf });
+}
+
+/** The owner's write that switches a server on where it cannot be (unknown, not wired, disabled, waiting for the owner, not served), as { status, body }, or null. */
+export function mcpOwnerToolsRefusal(db, tools, { providerType } = {}) {
+  if (!tools || typeof tools !== 'object' || !Object.keys(tools).some(isMcpToolKey)) return null;
+  const refused = mcpOwnerRefusals({ tools, provider: normalizeProvider(providerType) || 'github', servers: readMcpServers(db) });
+  if (!refused.length) return null;
+  const text = refused.map(({ name, reason }) => `${name} (${reason === 'not_wired' ? 'not wired for this provider yet' : reason === 'disabled' ? 'disabled in Settings' : reason === 'pending_owner' ? 'it waits for you to accept it in Settings → MCP servers' : reason === 'not_served' ? 'its transport is not served by the OAR gateway yet' : 'not in Settings → MCP servers'})`).join(', ');
+  return { status: 409, body: { ok: false, code: 'MCP_UNAVAILABLE', error: `Cannot switch on the MCP server ${text}.`, servers: refused } };
+}
 
 export const TOOLS_DEFAULT_SETTING_KEY = 'tools_default';
 export const toolsDefaultSettingKey = (provider) => (provider ? `${TOOLS_DEFAULT_SETTING_KEY}:${provider}` : TOOLS_DEFAULT_SETTING_KEY);
@@ -84,9 +128,14 @@ export function writeToolsDefaults(db, { global, providers } = {}) {
 /** The settings route's answer. */
 export function toolsDefaultsPayload(db) {
   const stored = readToolsDefaults(db);
+  const servers = readMcpServers(db);
+  const mcpKeys = mcpToolKeys(servers);
   const switchable = {};
-  for (const provider of SESSION_TOOL_PROVIDERS) switchable[provider] = switchableToolKeys(provider);
-  return { global: stored.global, providers: stored.providers, keys: [...SESSION_TOOL_KEYS], switchable };
+  for (const provider of SESSION_TOOL_PROVIDERS) {
+    switchable[provider] = [...switchableToolKeys(provider), ...(isMcpWiredProvider(provider) ? mcpKeys : [])];
+  }
+  const mcpServers = servers.filter((server) => server.enabled).map((server) => ({ key: `mcp.${server.name}`, name: server.name, title: server.title || null }));
+  return { global: stored.global, providers: stored.providers, keys: [...SESSION_TOOL_KEYS, ...mcpKeys], switchable, mcpServers, mcpWired: [...MCP_WIRED_PROVIDERS] };
 }
 
 /** A conversation's stored value ('' when it has none or the column is missing). */
@@ -155,9 +204,21 @@ export function requestedSessionTools(db, raw, { providerType, outcome = '' } = 
   if (!checked.ok) return { refusal: { status: 400, body: { ok: false, error: `${checked.error}. ${outcome}`.trim(), code: TOOLS_INVALID_CODE } } };
   if (checked.tools === SESSION_TOOLS_DEFAULT) return { asked: {}, ignored: [] };
   const toolsDefault = toolsDefaultFor(db, providerType);
+  const mcpRefusal = mcpAgentToolsRefusal(db, checked.tools, { providerType, outcome });
+  if (mcpRefusal) return { refusal: mcpRefusal };
   const above = toolKeysAboveDefault(checked.tools, toolsDefault);
   if (above.length) return { refusal: toolsAboveDefaultRefusal(above, toolsDefault, normalizeProvider(providerType), outcome) };
   return { asked: checked.tools, ignored: toolKeysIgnored(providerType, checked.tools) };
+}
+
+/**
+ * `tools` without its MCP servers when `providerType` is not wired: a server
+ * the defaults turn on reaches only a provider that is wired (a new session,
+ * a reset to the defaults by the owner or an agent).
+ */
+export function wiredSessionTools(tools, providerType) {
+  if (isMcpWiredProvider(normalizeProvider(providerType) || 'github')) return tools;
+  return Object.fromEntries(Object.entries(tools || {}).filter(([key]) => !isMcpToolKey(key)));
 }
 
 /**
@@ -170,11 +231,11 @@ export function requestedSessionTools(db, raw, { providerType, outcome = '' } = 
  */
 export function newSessionTools(db, { providerType, asked = null } = {}) {
   const defaults = readToolsDefaults(db);
-  const tools = resolveCreationTools({
+  const tools = wiredSessionTools(resolveCreationTools({
     asked,
     providerDefault: defaults.providers[normalizeProvider(providerType)] || null,
     globalDefault: defaults.global,
-  });
+  }), providerType);
   if (hasConversationTools(db)) return { tools };
   if (!providerHasSessionTools(providerType) || !toolKeysOff(tools).length) return { tools: null };
   return { refusal: { status: 503, body: { ok: false, error: `${TOOLS_UNAVAILABLE_ERROR} No conversation was created.`, code: TOOLS_UNAVAILABLE_CODE } } };
@@ -210,7 +271,13 @@ export function applyToolsDefaultsToSessions(db, { provider = null, dryRun = fal
       const type = normalizeProvider(row.provider_type) || 'github';
       if (only && type !== only) continue;
       if (String(row.tools_policy || '').trim() || !providerHasSessionTools(type)) continue;
-      const next = defaultTools({ providerDefault: defaults.providers[type] || null, globalDefault: defaults.global });
+      // The session's MCP servers stay as they are; the defaults' own `mcp.*` keys do not come along.
+      const given = defaultTools({ providerDefault: defaults.providers[type] || null, globalDefault: defaults.global });
+      const current = readSessionTools(row.tools_json);
+      const next = Object.fromEntries([
+        ...Object.entries(given).filter(([key]) => !isMcpToolKey(key)),
+        ...Object.entries(current).filter(([key]) => isMcpToolKey(key)),
+      ]);
       // Compared as the worker reads it: '' with every default on is no change.
       if (JSON.stringify(readSessionTools(row.tools_json)) === JSON.stringify(next)) {
         unchanged += 1;

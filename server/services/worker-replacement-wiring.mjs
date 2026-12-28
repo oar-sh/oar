@@ -251,7 +251,7 @@ export function createWorkerReplacementWiring(deps) {
     describeActivity: (conversationId) => deps.sessionActivityTracker?.describe?.(conversationId) || null,
     lastDeliveryAt: (sid) => stmts.getOwnerLastActivityAt?.get?.(sid)?.last_activity_at || null,
     exemptionFor: (conversationId) => idleStopExemptions.exemptionFor(conversationId),
-    stopWorker: (sid) => idleStopWorkerReplacement.stopWorker(sid),
+    stopWorker: (sid, options) => idleStopWorkerReplacement.stopWorker(sid, options),
     fence: workerReplacementFence,
     runExclusive: (sid, fn) => sessionLaunchMutex.runExclusive(sid, fn),
     // The stop's killed marker goes, as a failed stop's does: the next message,

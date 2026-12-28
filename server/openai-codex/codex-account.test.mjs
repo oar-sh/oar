@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
-  CODEX_AUTH_FILE, CODEX_PLAN_CODES, checkCodexPlanStore, codexPlanName, createCodexAccount, isPermanentRefreshFailure, resolveCodexPlanLaunch, scrubCodexAccountText,
+  CODEX_AUTH_FILE, CODEX_PLAN_CODES, CODEX_PLAN_DEVICE_AUTH_OFF_TEXT, checkCodexPlanStore, isDeviceAuthRefusal, codexPlanName, createCodexAccount, inCodexPlanWords, isPermanentRefreshFailure, resolveCodexPlanLaunch, scrubCodexAccountText,
 } from './codex-account.mjs';
 import { CODEX_SHELL_EXCLUDES, buildCodexConfig, codexConfigToml } from './codex-config.mjs';
 import { codexPlanHome, ensureCodexPlanHome, isCodexPrivatePath } from './codex-paths.mjs';
@@ -177,6 +177,80 @@ test('the store check: links, other owners and writable modes are refused; read-
 });
 
 // ------------------------------------------------------------ sign-in flows --
+
+// A stub account host (no process): account/login/start answers per `start`,
+// and `notify` sends the host's notifications. Runs on every platform.
+function stubHostAccount(t, start) {
+  let notify = () => {};
+  const lines = [];
+  const account = createCodexAccount({
+    dataDir: tempDir(),
+    findStoreDir: () => null,
+    resolveLaunch: () => ({ ok: true, codexHome: tempDir() }),
+    startAppServer: async ({ onNotification }) => {
+      notify = onNotification;
+      return { exited: false, close: async () => {}, request: async (method, params) => (method === 'account/login/start' ? start(params) : { status: 'canceled' }) };
+    },
+    log: (line) => lines.push(line),
+    idleMs: 60_000,
+  });
+  t.after(() => account.stop());
+  return { account, lines, notify: (...args) => notify(...args) };
+}
+
+test('ChatGPT refusing the device code: the words that name it, not an expired code or a server error', () => {
+  for (const text of [
+    'device code login is not enabled for this Codex server. Use the browser login or verify the server URL.',
+    'device code request failed with status 403 Forbidden',
+    'Device authorization is disabled for this workspace',
+    'device auth failed with status 403',
+  ]) assert.equal(isDeviceAuthRefusal(text), true, text);
+  for (const text of [
+    'device code request failed with status 429 Too Many Requests',
+    'device auth failed with status 400',
+    'device auth failed with status 401',
+    'device code request failed with status 503 Service Unavailable: device code login not available',
+    'device code request failed with status 500: upstream answered 401',
+    'device code request failed with status 500: device code login is not enabled',
+    'device code expired',
+    'device code expired (403)',
+    'device code request failed with status 500 Internal Server Error',
+    'login type refused by the fake',
+    'not enabled',
+    '',
+    null,
+  ]) {
+    assert.equal(isDeviceAuthRefusal(text), false, String(text));
+  }
+});
+
+test('a device-code start ChatGPT refuses: device_auth_off with the Settings → Security words, kept on the status line', async (t) => {
+  const { CodexRpcError } = await import('../openai-codex-worker/app-server-client.mjs');
+  const fx = stubHostAccount(t, () => { throw new CodexRpcError('device code login is not enabled for this Codex server. Use the browser login or verify the server URL.', { code: -32603, method: 'account/login/start' }); });
+  const refused = await fx.account.startLogin();
+  assert.deepEqual(refused, { ok: false, code: CODEX_PLAN_CODES.deviceAuthOff, message: CODEX_PLAN_DEVICE_AUTH_OFF_TEXT });
+  assert.match(CODEX_PLAN_DEVICE_AUTH_OFF_TEXT, /Switch on device code sign-in in ChatGPT → Settings → Security/);
+  assert.deepEqual(await fx.account.status(), { state: 'signed_out', code: CODEX_PLAN_CODES.deviceAuthOff, message: CODEX_PLAN_DEVICE_AUTH_OFF_TEXT });
+  assert.match(fx.lines.join('\n'), /sign-in not started \(codex-plan\.device_auth_off\)/);
+  // The browser variant's own refusal stays as Codex words it.
+  const other = stubHostAccount(t, () => { throw new CodexRpcError('device code login is not enabled', { code: -32603, method: 'account/login/start' }); });
+  assert.equal((await other.account.startLogin({ variant: 'browser' })).code, CODEX_PLAN_CODES.loginFailed);
+  // Any other start failure is unchanged.
+  const plain = stubHostAccount(t, () => { throw new CodexRpcError('device code request failed with status 500', { code: -32603, method: 'account/login/start' }); });
+  assert.equal((await plain.account.startLogin()).code, CODEX_PLAN_CODES.loginFailed);
+});
+
+test('a device-code sign-in that ends refused: device_auth_off; an expired code stays login_failed', async (t) => {
+  const answer = () => ({ type: 'chatgptDeviceCode', loginId: 'login-1', userCode: 'FAKE-0000', verificationUrl: 'https://auth.openai.com/codex/device' });
+  const fx = stubHostAccount(t, answer);
+  assert.equal((await fx.account.startLogin()).ok, true);
+  fx.notify('account/login/completed', { loginId: 'login-1', success: false, error: 'device auth failed with status 403 Forbidden' });
+  assert.deepEqual(await fx.account.status(), { state: 'signed_out', code: CODEX_PLAN_CODES.deviceAuthOff, message: CODEX_PLAN_DEVICE_AUTH_OFF_TEXT });
+  const expired = stubHostAccount(t, answer);
+  await expired.account.startLogin();
+  expired.notify('account/login/completed', { loginId: 'login-1', success: false, error: 'device code expired' });
+  assert.equal((await expired.account.status()).code, CODEX_PLAN_CODES.loginFailed);
+});
 
 test('device-code sign-in: pending with code and link, then signed in; auth.json 0600 in a 0700 home; nothing secret logged', posixOnly, async (t) => {
   const fx = accountFixture(t, { fake: { FAKE_CODEX_LEAK: '1', FAKE_CODEX_LOGIN_DELAY_MS: '150' } });
@@ -600,4 +674,15 @@ test('read_task_output and read_worker_log scrub the Codex shapes; mutant: witho
   fs.writeFileSync(mutantFile, source.replace(rule, ''));
   const mutant = await import(`file://${mutantFile}`);
   assert.ok(mutant.scrubTaskOutput(`refresh with ${FAKE_CODEX_REFRESH_TOKEN} failed`).includes(FAKE_CODEX_REFRESH_TOKEN), 'the mutant leaks the bare refresh token');
+});
+
+test('a Codex install refusal reads in the Codex tab\'s words: Codex, installed in Settings → Providers → Codex', () => {
+  const data = tempDir();
+  const missing = 'The Codex engine is not installed; install it in Settings → Providers → OpenAI API';
+  const refused = resolveCodexPlanLaunch({ dataDir: data, storeDir: null, env: {}, resolveBinary: () => ({ ok: false, code: 'openai-codex.sdk_missing', message: missing }) });
+  assert.equal(refused.code, 'openai-codex.sdk_missing');
+  assert.equal(refused.message, 'Codex is not installed; install it in Settings → Providers → Codex');
+  assert.equal(inCodexPlanWords('the Codex install is not the pinned build (x); reinstall the Codex engine in Settings → Providers → OpenAI API'),
+    'the Codex install is not the pinned build (x); reinstall Codex in Settings → Providers → Codex');
+  assert.equal(inCodexPlanWords(undefined), '');
 });

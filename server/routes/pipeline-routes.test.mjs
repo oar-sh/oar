@@ -11,6 +11,7 @@ import { PIPELINE_ERRORS as E, RESERVED_PIPELINE_KEYS, createPipelineService } f
 import { agentPrincipal, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
 import { PIPELINE_ROUTE_PATHS as P, checkPipelineDraft, pipelineSchema, registerPipelineRoutes } from './pipeline-routes.mjs';
 import { PIPELINE_STORED_SCRIPT_ROUTE_PATHS as S } from './pipeline-stored-script-routes.mjs';
+import { PIPELINE_ORGANIZER_ROUTE_PATHS as O } from './pipeline-organizer-routes.mjs';
 
 // The Pipelines view's routes: the person's list, editor, check, history,
 // revert and mirror, over the real service on an in-memory database.
@@ -87,6 +88,8 @@ test('every route is registered and person-only in the route policy', () => {
     `POST ${P.check}`,
     `POST ${P.controls}`,
     `POST ${P.agentsMayRun}`,
+    `POST ${P.agentEditsKeep}`,
+    `POST ${P.pause}`,
     `POST ${P.list}`,
     `POST ${P.mirrorImport}`,
     `POST ${P.mirrorOverwrite}`,
@@ -100,6 +103,10 @@ test('every route is registered and person-only in the route policy', () => {
     `GET ${S.revisions}`,
     `GET ${S.revision}`,
     `GET ${S.programs}`,
+    // The organizer (pipeline-organizer-routes.test.mjs).
+    ...[O.pipeline, O.order, O.quick, O.settings, O.groups].map((path) => `POST ${path}`),
+    `GET ${O.settings}`,
+    `POST ${O.agentChange}`,
   ].sort());
   for (const key of keys) {
     const [method, path] = key.split(' ');
@@ -343,7 +350,21 @@ test('check: an output read from a route target answers a warning with its line;
   const checked = checkPipelineDraft({ text });
   assert.equal(checked.usable, true, JSON.stringify(checked.problems));
   assert.deepEqual(checked.warnings.map((warning) => [warning.code, warning.line]), [['output_route_target', 10]]);
+  // An agent reading an untrusted input with its tools open: a warning too, still usable.
+  const marked = checkPipelineDraft({ text: text.replace('{ name: n, type: number }', '{ name: n, type: number, untrusted: true }').replace('big: { type: agent,', 'big: { type: agent, inputs: { n: inputs.n },') });
+  assert.equal(marked.usable, true, JSON.stringify(marked.problems));
+  assert.deepEqual(marked.warnings.map((warning) => [warning.code, warning.line]), [['output_route_target', 10], ['untrusted_tools_open', 8]]);
   assert.equal(checkPipelineDraft({ text: TEXT }).warnings, undefined);
+  // Another filter than default in a prompt (text from before defaults): a warning with its line, still usable.
+  const filtered = checkPipelineDraft({ text: `${text}\n## small\n\nRun {{ inputs.n | upper }}.\n` });
+  assert.equal(filtered.usable, true, JSON.stringify(filtered.problems));
+  assert.deepEqual(filtered.warnings.map((warning) => warning.code), ['output_route_target', 'placeholder_syntax']);
+  assert.ok(filtered.warnings[1].line > 0, JSON.stringify(filtered.warnings[1]));
+  // A bare name behind a default: no run fills it, a warning with its line, still usable.
+  const bare = checkPipelineDraft({ text: `${text}\n## small\n\nRun {{ n | default: "1" }}.\n` });
+  assert.equal(bare.usable, true, JSON.stringify(bare.problems));
+  assert.deepEqual(bare.warnings.map((warning) => warning.code), ['output_route_target', 'placeholder_name']);
+  assert.ok(bare.warnings[1].line > 0, JSON.stringify(bare.warnings[1]));
 });
 
 test('schema: the property table and the types, as plain JSON', async () => {
@@ -461,5 +482,28 @@ test('agents may run: the owner turns it on and off; the answer and the change c
   assert.equal(agent.status, 403);
   assert.equal((await call('POST', P.agentsMayRun, { params: { pipelineId: 'demo' }, body: { on: false } })).body.agentsMayRun, false);
   const policy = routePolicyFor('POST', P.agentsMayRun);
+  assert.deepEqual([policy.listed, policy.agent, policy.peer], [true, ROUTE_ACCESS.deny, ROUTE_ACCESS.deny]);
+});
+
+test('agent edits keep: off by default; only the owner turns it on and off; read shows it; agents and peers never reach it', async () => {
+  const { call, changes } = setup();
+  await call('POST', P.list, { body: { text: TEXT } });
+  assert.equal((await call('GET', P.one, { params: { pipelineId: 'demo' } })).body.pipeline.agentEditsKeep, false);
+  const on = await call('POST', P.agentEditsKeep, { params: { pipelineId: 'demo' }, body: { on: true } });
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.equal(on.body.agentEditsKeep, true);
+  assert.equal(on.body.changed, true);
+  assert.equal(on.body.agentEditsKeepChange.by.kind, 'person');
+  assert.equal(changes.at(-1).agentEditsKeep, true);
+  assert.equal((await call('GET', P.one, { params: { pipelineId: 'demo' } })).body.pipeline.agentEditsKeep, true);
+  const again = await call('POST', P.agentEditsKeep, { params: { pipelineId: 'demo' }, body: { on: true } });
+  assert.equal(again.body.changed, false);
+  const bad = await call('POST', P.agentEditsKeep, { params: { pipelineId: 'demo' }, body: { on: 'yes' } });
+  assert.equal(bad.status, 400);
+  const agent = await call('POST', P.agentEditsKeep, { params: { pipelineId: 'demo' }, body: { on: false }, principal: agentPrincipal('conv-a') });
+  assert.equal(agent.status, 403);
+  assert.equal((await call('GET', P.one, { params: { pipelineId: 'demo' } })).body.pipeline.agentEditsKeep, true);
+  assert.equal((await call('POST', P.agentEditsKeep, { params: { pipelineId: 'demo' }, body: { on: false } })).body.agentEditsKeep, false);
+  const policy = routePolicyFor('POST', P.agentEditsKeep);
   assert.deepEqual([policy.listed, policy.agent, policy.peer], [true, ROUTE_ACCESS.deny, ROUTE_ACCESS.deny]);
 });

@@ -21,6 +21,7 @@ export function createGeminiPlanToolHooks({
   env = process.env,
   nodePath = process.execPath,
   getSessionTools = () => null,
+  getMcpGateway = () => null,
   toolsPolicy = '',
   mcpLaunch = undefined,
   acceptsImages = GEMINI_PLAN_ACCEPTS_IMAGES,
@@ -28,10 +29,10 @@ export function createGeminiPlanToolHooks({
 } = {}) {
   const context = { mode: 'agent', tools: getSessionTools() || null, toolsPolicy };
   const mcpServersFor = createGeminiPlanMcpServers({
-    conversationId, env, nodePath, toolsPolicy, ...(mcpLaunch !== undefined ? { launch: mcpLaunch } : {}), dbg,
+    conversationId, env, nodePath, toolsPolicy, getMcpGateway, ...(mcpLaunch !== undefined ? { launch: mcpLaunch } : {}), dbg,
   });
   const permissionPolicy = createGeminiPlanPermissionPolicy({
-    getContext: () => ({ ...context, tools: getSessionTools() || context.tools }),
+    getContext: () => ({ ...context, tools: getSessionTools() || context.tools, gateway: getMcpGateway() || null }),
     dbg,
   });
 

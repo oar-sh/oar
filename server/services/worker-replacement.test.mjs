@@ -314,3 +314,12 @@ test('lifting the killed marker does not lift the fence: clearRestartSchedule({ 
   await replacement.launchWorker('sid-fenced');
   assert.equal(fence.isHeld('sid-fenced', 4242), true);
 });
+
+test('a stop passes a batch\'s share of the grace period on, and names none of its own otherwise', async () => {
+  const app = setup();
+  await app.replacement.stopWorker('sid-1-abcdef');
+  assert.equal(Object.hasOwn(app.stopArgs(), 'stopGraceMs'), false, 'unset: the setting decides');
+  const share = () => 1234;
+  await app.replacement.stopWorker('sid-1-abcdef', { stopGraceMs: share });
+  assert.equal(app.stopArgs().stopGraceMs, share);
+});

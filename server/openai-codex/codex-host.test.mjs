@@ -103,7 +103,13 @@ test('the config: the tap is the only provider, every 6b hardening switch is set
   }
   assert.equal(Object.values(config.features).every((value) => value === false), true);
   assert.deepEqual(Object.keys(config.features), [...CODEX_FEATURES_OFF]);
-  assert.deepEqual(config.shell_environment_policy, { inherit: 'core', ignore_default_excludes: false, exclude: ['OAR_*', 'OPENAI_*', 'CODEX_*'] });
+  assert.deepEqual(config.shell_environment_policy, {
+    inherit: 'core', ignore_default_excludes: false, exclude: ['OAR_*', 'OPENAI_*', 'CODEX_*', 'GIT_CONFIG_*', 'GIT_EXTERNAL_DIFF'],
+    set: {
+      GIT_CONFIG_COUNT: '4', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: '', GIT_CONFIG_KEY_1: 'diff.external', GIT_CONFIG_VALUE_1: '',
+      GIT_CONFIG_KEY_2: 'core.pager', GIT_CONFIG_VALUE_2: 'cat', GIT_CONFIG_KEY_3: 'log.showSignature', GIT_CONFIG_VALUE_3: 'false',
+    },
+  });
   assert.equal(config.web_search, 'disabled');
   assert.deepEqual(config.agents, { enabled: false });
   assert.equal(config.model_auto_compact_token_limit, CODEX_AUTO_COMPACT_CAP);
@@ -189,7 +195,8 @@ test('the launch: verified binary, owner-only config, strict app-server on stdio
   assert.deepEqual(launch.env, { PATH: '/usr/bin', HOME: '/home/dev', CODEX_HOME: path.join(data, 'openai-codex', 'home', 'c1') });
   assert.equal(fs.statSync(launch.configPath).mode & 0o777, 0o600);
   assert.match(fs.readFileSync(launch.configPath, 'utf8'), /base_url = "http:\/\/127\.0\.0\.1:4321\/v1"/);
-  assert.deepEqual(fs.readdirSync(launch.codexHome), ['config.toml'], 'no temporary file left behind');
+  assert.deepEqual(fs.readdirSync(launch.codexHome).sort(), ['config.toml', 'rules'], 'no temporary file left behind');
+  assert.deepEqual(fs.readdirSync(path.join(launch.codexHome, 'rules')), ['oar.rules'], 'OAR\'s rules file alone, no temporary file');
   // A managed config in the home stops it.
   fs.writeFileSync(path.join(launch.codexHome, 'managed_config.toml'), '');
   const foreign = resolveCodexLaunch({ dataDir: data, conversationId: 'c1', storeDir: '/store', tapPort: 4321, fsImpl, resolveBinary: () => binary });

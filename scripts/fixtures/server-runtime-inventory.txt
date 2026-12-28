@@ -180,6 +180,7 @@ keyset K1 deleteOrphanedUploads
 keyset K1 detectCopilotCli
 keyset K1 driveDisplayName
 keyset K1 driveRootFromAbsolutePath
+keyset K1 dropMcpConversation
 keyset K1 emitToClientsExceptSessionId
 keyset K1 ensureRuntimeSessionBinding
 keyset K1 ensureSessionId
@@ -225,6 +226,7 @@ keyset K1 getSharedWatcherCount
 keyset K1 getSubagentRecordRetentionDays
 keyset K1 getTaskStallMinutes
 keyset K1 getTurnCeilingMinutes
+keyset K1 getWorkerStopGraceMs
 keyset K1 gitChangesService
 keyset K1 gitRemoteService
 keyset K1 grokAuthService
@@ -255,6 +257,7 @@ keyset K1 markCopilotModelsSeen
 keyset K1 markProviderModelsSeen
 keyset K1 markSharedViewerPresence
 keyset K1 maybeApplyWorkspaceRootFromMessage
+keyset K1 mcpHealthOf
 keyset K1 mediaTags
 keyset K1 mergeMessageAttachments
 keyset K1 messageSearch
@@ -359,6 +362,7 @@ keyset K1 setSharePathPrivacyMode
 keyset K1 setSubagentRecordRetentionDays
 keyset K1 setTaskStallMinutes
 keyset K1 setTurnCeilingMinutes
+keyset K1 setWorkerStopGraceMs
 keyset K1 setWorkspaceRoot
 keyset K1 sharePathKnownRoots
 keyset K1 shareRepository
@@ -431,6 +435,7 @@ keyset K9 db
 keyset K9 formatQuestionRow
 keyset K9 formatRelayBoardRow
 keyset K9 heldAnswers
+keyset K9 pipelines
 keyset K9 projects
 keyset K9 questionNotice
 keyset K9 relayAskLinkService
@@ -691,6 +696,8 @@ route GET /api/settings/task-stall-minutes
 route POST /api/settings/task-stall-minutes
 route GET /api/settings/idle-worker-stop
 route POST /api/settings/idle-worker-stop
+route GET /api/settings/worker-stop-grace
+route POST /api/settings/worker-stop-grace
 route GET /api/settings/cli-direct-send
 route POST /api/settings/cli-direct-send
 route GET /api/settings/restart-resume
@@ -840,6 +847,7 @@ route POST /api/projects/:projectId/rule-proposals/:proposalId/answer
 route POST /api/projects/:projectId/repo-proposals/:proposalId/answer
 route POST /api/inbox/project-moves/:moveId/answer
 route POST /api/inbox/project-same-name/dismiss
+route POST /api/inbox/mcp-agent-changes/dismiss
 route POST /api/projects/:projectId/import/answer
 route POST /api/relay-asks/remote/ask
 route POST /api/relay-asks/remote/status
@@ -862,6 +870,13 @@ route POST /api/projects/:projectId/slices/:sliceId/move
 route POST /api/projects/:projectId/milestones/:milestoneId/slices/order
 route POST /api/projects/:projectId/milestones/order
 route POST /api/projects/:projectId/milestones
+route POST /api/projects/:projectId/releases
+route PATCH /api/projects/:projectId/releases/:releaseId
+route POST /api/projects/:projectId/releases/:releaseId/members
+route POST /api/projects/:projectId/releases/:releaseId/close
+route POST /api/projects/:projectId/releases/:releaseId/reopen
+route PATCH /api/projects/:projectId/releases/:releaseId/notes
+route DELETE /api/projects/:projectId/releases/:releaseId
 route PATCH /api/projects/:projectId/milestones/:milestoneId
 route POST /api/projects/:projectId/milestones/:milestoneId/close
 route POST /api/projects/:projectId/milestones/:milestoneId/reopen
@@ -890,6 +905,15 @@ route POST /api/pipelines/:pipelineId/mirror/import
 route POST /api/pipelines/:pipelineId/mirror/overwrite
 route POST /api/pipelines/:pipelineId/controls
 route POST /api/pipelines/:pipelineId/agents-may-run
+route POST /api/pipelines/:pipelineId/agent-edits-keep
+route POST /api/pipelines/:pipelineId/pause
+route POST /api/pipeline-organizer/pipelines/:pipelineId
+route POST /api/pipeline-organizer/order
+route POST /api/pipeline-organizer/quick
+route GET /api/pipeline-organizer/settings
+route POST /api/pipeline-organizer/settings
+route POST /api/pipeline-organizer/agent-changes/:changeId
+route POST /api/pipeline-organizer/groups
 route GET /api/pipelines/:pipelineId/scripts
 route POST /api/pipelines/:pipelineId/scripts
 route GET /api/pipelines/:pipelineId/scripts/:script
@@ -908,6 +932,18 @@ route POST /api/pipelines/:pipelineId/runs/:runId/control
 route GET /api/settings/secrets
 route PUT /api/settings/secrets/:name
 route DELETE /api/settings/secrets/:name
+route GET /api/settings/mcp-servers
+route POST /api/settings/mcp-servers
+route PATCH /api/settings/mcp-servers/:name
+route DELETE /api/settings/mcp-servers/:name
+route POST /api/settings/mcp-servers/:name/test
+route POST /api/settings/mcp-servers/:name/accept-tools
+route POST /api/settings/mcp-servers/:name/owner
+route PUT /api/settings/mcp-servers/agent-access
+route POST /api/settings/mcp-servers/:name/package/install
+route POST /api/settings/mcp-servers/:name/package/confirm
+route POST /api/settings/mcp-servers/:name/package/check-note
+route GET /api/settings/mcp-servers/:name/logs
 route GET /api/settings/pipeline-root
 route PUT /api/settings/pipeline-root
 route GET /api/pipelines/runs/:runId/files/:fileId

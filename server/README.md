@@ -1949,7 +1949,14 @@ Copilot CLI and run it once (copilot --version); no relay restart is needed. Loo
 
 `stopSessionWorkerProcesses` serves **☠️ Kill session** (`POST /api/session-worker/:sdkSessionId/kill`),
 the CWD relaunch, an unstarted OpenAI chat's model change and the replacement of a worker without a socket. It reads the
-session's processes from a fresh process list and checks that they are gone: on Linux and macOS
+session's processes from a fresh process list and checks that they are gone. First it asks the worker to
+stop: the `stop_worker` control over its socket, which the worker link (`shared/worker-runtime/worker-websocket-link.mjs`)
+hands to `onStopRequested`, the worker's SIGTERM shutdown with its dispose hooks. It waits up to
+Settings › General › **Grace period when the relay stops a worker** (`worker_stop_grace_ms`, 3000 ms by
+default, 0 to 30000; `configureSessionWorkerStop`, set by `services/worker-socket-wiring.mjs`) for the
+processes to end; a worker without a socket gets no wait. `stopSessionWorkersTogether` stops several
+sessions (the idle sweep, a key rotation) on one shared deadline. Whatever is still alive then goes the
+force path: on Linux and macOS
 SIGTERM to each and `tmux kill-session`, up to 3 s, then SIGKILL to the survivors and up to 2 s
 more; on Windows `Stop-Process -Force` on the process tree, leaf first; processes still alive after 3 s
 are stopped once more, with any new ones on a fresh list, and get up to 2 s more. A process list that cannot be read stops nothing (`process-list-unreadable`), and processes
@@ -2276,6 +2283,13 @@ Queue metrics include `parkedCount`: turns an earlier version parked behind its 
 | POST | `/api/projects/:projectId/milestones/order` | The owner's drag of a milestone: `{ order, version }` (`order` every milestone of the project by id or key, parked and closed ones included, in the new order; `version` the project's, as shown) → `{ ok, projectId, state, version, order }`, or `{ ok, unchanged: true, … }`. One `milestone.reorder` history row; the project's version moves. 409 `PROJECT_CONFLICT` (`details.order` on a list that is not the project's milestones) for another project version or list, 400 `PROJECT_INVALID` for a bad body. Refused to agents and to other relays |
 | POST | `/api/projects/:projectId/milestones` | The owner adds a milestone: `{ key, title, goal?, after?, version }` (`version` the project's as shown; `after` a milestone by key or id, else last) → `{ ok, projectId, milestoneId, state, version, projectVersion }`. A key in use is 409 `PROJECT_KEY_TAKEN`, a stale version 409 `PROJECT_CONFLICT`. Refused to agents and to other relays, as every route below |
 | PATCH | `/api/projects/:projectId/milestones/:milestoneId` | The owner changes a milestone's `key`, `title` or `goal` (`{ version, … }`, the milestone's version as shown; key or id) → `{ ok, milestoneId, state, version }` (`unchanged: true` when nothing differs). A closed milestone keeps its key (409 `PROJECT_MILESTONE_CLOSED`) and takes a new title and goal |
+| POST | `/api/projects/:projectId/releases` | The owner adds a release group (`{ key, title?, goal?, after?, version }`, the project's version) → `{ ok, releaseGroupId, key, state: 'open', version, projectVersion }`. Home relay only, like every release route (a paired relay's page does not offer them) |
+| PATCH | `/api/projects/:projectId/releases/:releaseId` | The owner changes a group's `key`, `title`, `goal` or place (`after`), with the group's `version` |
+| POST | `/api/projects/:projectId/releases/:releaseId/members` | The owner puts milestones and slices in a group or takes them out (`{ add?: { milestones, slices }, remove?: { milestones, slices }, version }`); a slice in another group moves → `{ ok, added, removed, moved, keptOut, stayElsewhere, slices, … }`. A released group takes nothing new (409 `PROJECT_RELEASE_CLOSED`) |
+| POST | `/api/projects/:projectId/releases/:releaseId/close` | The release step (`{ releaseVersion?, commit, tag?, notes?, version }`): records the version (the key unless given), the commit as given, the tag, the shipped and dropped slices and the notes (drafted from the slice titles unless given) → `{ ok, releaseGroupId, key, state: 'released', version, release }`. A group with a slice neither merged nor dropped is 409 `PROJECT_RELEASE_NOT_DONE` with `details.open`; only the owner closes a group with no slices |
+| POST | `/api/projects/:projectId/releases/:releaseId/reopen` | The owner reopens a released group (`{ version }`); only the owner may |
+| PATCH | `/api/projects/:projectId/releases/:releaseId/notes` | The owner edits a released group's notes (`{ notes, version }`) |
+| DELETE | `/api/projects/:projectId/releases/:releaseId` | The owner deletes an open group (`version` optional); its items stay where they are. A released group is 409 `PROJECT_RELEASE_CLOSED`: reopen it first. A group not in the project is 404 `PROJECT_RELEASE_NOT_FOUND` |
 | POST | `/api/projects/:projectId/milestones/:milestoneId/{close,reopen,park,unpark}` | The owner closes, reopens, parks or unparks a milestone (`{ version }`, the milestone's as shown) → `{ ok, milestoneId, state, version }` (close also `pendingChecks`). The owner may close an empty milestone. A close with open slices is 409 `PROJECT_MILESTONE_NOT_DONE` with `details.open` `[{ id, key, title, state }]`, one waiting on the owner's verification the same with `details.awaitingOwner` |
 | POST | `/api/projects/:projectId/slices` | The owner adds a slice: `{ milestone, key, title, notes?, specRef?, dependsOn?, after?, state?, milestoneVersion }` (`state` planned or ready; `milestoneVersion` the milestone's as shown) → `{ ok, sliceId, … }`. A closed milestone is 409 `PROJECT_MILESTONE_CLOSED` |
 | PATCH | `/api/projects/:projectId/slices/:sliceId` | The owner changes a slice's `title`, `notes`, `specRef`, `dependsOn` and its `state` among planned, ready and dropped (with `note`; a drop and a step back from dropped need it): `{ version, … }`, the slice's version as shown. One transaction: the edit, then the state; a refused state keeps the edit out too → `{ ok, sliceId, state, version }` |
@@ -3006,7 +3020,8 @@ diffed against. Additive and idempotent; the plan usage service creates the tabl
 failed boot run is logged and retried on the next boot. An older build ignores both tables.
 `0025-deepseek-usage-requests-daily.mjs` adds to `deepseek_usage_totals` the columns
 `search_requests`, `fetch_requests` (Claude Code's web searches and fetches on DeepSeek's Search
-API), `tools_cost_usd` and `tools_cost_cny` (their cost, 0 before 2026-10-31 16:00 UTC); the table
+API), `tools_cost_usd` and `tools_cost_cny` (their cost, 0 before 2026-10-31 16:00 UTC and from 2026-11-18 04:00 UTC on;
+`0083-deepseek-free-searches.mjs` zeroes what was booked from 2026-11-19 on); the table
 `deepseek_usage_days` (`day` in UTC and `model` as the key, then the same token, request, turn and
 cost columns as the totals): the sums per day the DeepSeek card's daily chart and monthly budget
 read, booked in the same transaction as the totals; and `deepseek_balance_reference` (`currency`

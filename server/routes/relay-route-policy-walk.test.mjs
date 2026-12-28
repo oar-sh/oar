@@ -42,6 +42,7 @@ import { registerPipelineFileRoutes } from './pipeline-file-routes.mjs';
 import { registerPipelineScriptRoutes } from './pipeline-script-routes.mjs';
 import { registerPipelineTriggerRoutes } from './pipeline-trigger-routes.mjs';
 import { registerRelaySecretRoutes } from './relay-secret-routes.mjs';
+import { registerMcpServerRoutes } from './mcp-server-routes.mjs';
 import { registerPipelineRootRoutes } from './pipeline-root-routes.mjs';
 import { registerRelayRestartRoutes } from './relay-restart-routes.mjs';
 import { registerAboutRoutes } from './about-routes.mjs';
@@ -81,6 +82,7 @@ const REGISTRARS = [
   registerPipelineScriptRoutes,
   registerPipelineTriggerRoutes,
   registerRelaySecretRoutes,
+  registerMcpServerRoutes,
   registerPipelineRootRoutes,
   registerRelayRestartRoutes,
   registerAboutRoutes,
@@ -316,6 +318,15 @@ test('person-only routes, group moves and the queued restart have the classifica
     'POST /api/projects/:projectId/milestones/:milestoneId/reopen',
     'POST /api/projects/:projectId/milestones/:milestoneId/park',
     'POST /api/projects/:projectId/milestones/:milestoneId/unpark',
+    // Release groups: the page's routes are the owner's; agents with the
+    // plan right use update_project releases instead.
+    'POST /api/projects/:projectId/releases',
+    'PATCH /api/projects/:projectId/releases/:releaseId',
+    'POST /api/projects/:projectId/releases/:releaseId/members',
+    'POST /api/projects/:projectId/releases/:releaseId/close',
+    'POST /api/projects/:projectId/releases/:releaseId/reopen',
+    'PATCH /api/projects/:projectId/releases/:releaseId/notes',
+    'DELETE /api/projects/:projectId/releases/:releaseId',
     'POST /api/projects/:projectId/slices',
     'PATCH /api/projects/:projectId/slices/:sliceId',
     'DELETE /api/projects/:projectId/links/:linkId',
@@ -368,6 +379,15 @@ test('the openai-codex settings rows: the state read by peers and agents, the fl
   assert.equal(PERSON_ONLY_ROUTES.includes('GET /api/settings/openai-codex'), false);
   assert.ok(routes.some((route) => route.key === 'GET /api/settings/openai-codex' && route.authed));
   assert.ok(routes.some((route) => route.key === 'POST /api/settings/openai-codex' && route.authed));
+});
+
+// The worker stop grace: agents read it; setting it is the person's.
+test('the worker-stop-grace rows: read by agents, set by the person only', () => {
+  assert.equal(PERSON_ONLY_ROUTES.includes('POST /api/settings/worker-stop-grace'), true);
+  assert.equal(PERSON_ONLY_ROUTES.includes('GET /api/settings/worker-stop-grace'), false);
+  assert.deepEqual({ ...RELAY_ROUTE_POLICY.get('GET /api/settings/worker-stop-grace') }, { agent: ROUTE_ACCESS.allow, peer: ROUTE_ACCESS.deny, listed: true });
+  assert.equal(RELAY_ROUTE_POLICY.get('POST /api/settings/worker-stop-grace').agent, ROUTE_ACCESS.deny);
+  assert.ok(routes.some((route) => route.key === 'POST /api/settings/worker-stop-grace' && route.authed));
 });
 
 test('the person-only list and the agent table do not overlap', () => {

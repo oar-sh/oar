@@ -44,6 +44,14 @@ import {
 } from './remote-relay-pipeline-args.mjs';
 export { REMOTE_RELAY_PIPELINE_CONTROLS, REMOTE_RELAY_PIPELINE_STATES, REMOTE_RELAY_STEP_RESULT_STATUSES };
 import {
+  REMOTE_RELAY_MCP_ACTIONS,
+  REMOTE_RELAY_MCP_ACTION_ARGUMENTS,
+  REMOTE_RELAY_MCP_TOOL_PROPERTIES,
+  REMOTE_RELAY_MCP_WRITE_ACTIONS,
+  validateMcpArgs,
+} from './remote-relay-mcp-args.mjs';
+export { REMOTE_RELAY_MCP_ACTIONS, REMOTE_RELAY_MCP_WRITE_ACTIONS };
+import {
   RELAY_ASK_LIMITS,
   RELAY_ASK_URGENCIES,
   REMOTE_RELAY_APPROVAL_SOURCE,
@@ -130,6 +138,8 @@ export const REMOTE_RELAY_ACTIONS = Object.freeze([
   'read_run',
   'control_run',
   'step_result',
+  'organize_pipelines',
+  ...REMOTE_RELAY_MCP_ACTIONS,
 ]);
 
 // Event subscriptions (shared/relay-events.mjs): `relay` may be left out and
@@ -160,8 +170,9 @@ export const REMOTE_RELAY_RULE_PROPOSAL_MAX = 1000;
 // `relay` may be left out and means "this". Creating one needs the agent
 // right `pipelines`; changing, deleting, running or steering one needs the
 // calling session's own grant for that pipeline (pipeline-grants.mjs).
-// step_result comes only from the step's own session.
-export const REMOTE_RELAY_PIPELINE_ACTIONS = Object.freeze(['list_pipelines', 'read_pipeline', 'update_pipeline', 'run_pipeline', 'read_run', 'control_run', 'step_result']);
+// step_result comes only from the step's own session. organize_pipelines
+// (tags and groups) is this relay's alone, behind the owner's switch.
+export const REMOTE_RELAY_PIPELINE_ACTIONS = Object.freeze(['list_pipelines', 'read_pipeline', 'update_pipeline', 'run_pipeline', 'read_run', 'control_run', 'step_result', 'organize_pipelines']);
 // Its states, run controls and step_result statuses: remote-relay-pipeline-args.mjs.
 // The route a paired relay's key calls for the pipeline actions, on the
 // pipeline's home relay (server/services/pipeline-tool.mjs, its peer).
@@ -322,6 +333,14 @@ export const REMOTE_RELAY_ACTION_PERMISSION = Object.freeze({
   control_run: 'prompt',
   // The step's own session only (the engine checks it).
   step_result: 'read',
+  // This relay's own agents only, behind the owner's switch and the right `pipelines`.
+  organize_pipelines: 'full',
+  // This relay's own agents only, behind the owner's switch (mcp-agent-tool.mjs).
+  list_mcp_servers: 'read',
+  update_mcp_server: 'full',
+  test_mcp_server: 'full',
+  accept_mcp_tools: 'full',
+  set_secret: 'full',
 });
 
 /**
@@ -398,6 +417,11 @@ export const REMOTE_RELAY_PROJECT_ERROR_CODES = Object.freeze([
   'PROJECT_NO_RECHECK',
   // A re-check past its week (check_commit), whether or not this relay has settled it yet.
   'PROJECT_RECHECK_EXPIRED',
+  // A release group the project lacks; a close while slices are open (details.open);
+  // a released group that takes no change before the owner reopens it (update_project releases).
+  'PROJECT_RELEASE_NOT_FOUND',
+  'PROJECT_RELEASE_NOT_DONE',
+  'PROJECT_RELEASE_CLOSED',
   // An agent's new session on a paused project that the owner did not allow (create_session).
   'PROJECT_PAUSED',
   // An import session's write outside its own draft, a new project from it,
@@ -982,7 +1006,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'read_pipeline {pipeline, script, rev?, before?} reads one script: its code and revisions, or one revision with its diff. update_pipeline {pipeline, script, version, text? | name? | revert? | delete?, note?} writes that script only (version: the script\'s; text: its whole code; name renames it and the segments that use it), create:true with script and text makes one; the pipeline\'s edit grant covers its scripts. '
   + 'update_pipeline {pipeline, version, text? | state? | delete? | revert?, note?} writes it: text is the whole file, state draft or active; create:true '
   + 'with text (or pipeline as the key of an empty draft) makes a new one (the agent right to create pipelines). Every other write, run_pipeline and control_run '
-  + 'need your session\'s grant for that pipeline: the user\'s Allow on a card (once, or for this session); a run grant covers run_pipeline and control_run, an edit grant every write, and a save of a pipeline that calls others needs a run grant for each of them (on a paired relay a save that adds a call is refused); the session that created it has edit for as long as it runs; with agentsMayRun true (the owner\'s switch, list_pipelines and read_pipeline show it) run_pipeline and control_run need none. '
+  + 'need your session\'s grant for that pipeline: the user\'s Allow on a card (once, or for this session); a run grant covers run_pipeline and control_run, an edit grant every write, and a save of a pipeline that calls others needs a run grant for each of them (on a paired relay a save that adds a call is refused); the session that created it has edit for as long as it runs; with agentsMayRun true (the owner\'s switch, list_pipelines and read_pipeline show it) run_pipeline and control_run need none; an agent\'s save turns it off (the answer says agentsMayRunOff and the owner gets a card) unless the owner\'s agentEditsKeep is on and you hold an edit grant (agentsMayRunKept). '
   + 'run_pipeline {pipeline, inputs?, dedupe_key?, wait_seconds?} starts a run of an active pipeline and answers its id (with run.autostart false it waits queued for the user\'s start); with wait_seconds it also answers status: ok, failed, cancelled or skipped with the run\'s outputs when it ends in time, held with its cards [{id, text}] or paused as soon as it holds, else queued or running; read_run {run, view?} reads a run, its steps and their '
   + 'outputs (a script step also logTail, the last lines of its log here, or logWhere, the relay that runs it) and its call tree (parent, root, children), read_run {pipeline, before?, limit?} lists its runs; control_run {run, control, step?, segment?, item?} pauses, resumes, cancels, stops, retries a failed step, '
   + 'sends the work back to a segment, cancels a step, retries or drops a fanout item; '
@@ -991,6 +1015,16 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'nudge {run, step, text} writes to a running step\'s session, keep_waiting {run, step} ends a stall case and starts the quiet period again, and a maintainer_gate case is answered with step_result {outputs: {choice, note}}; '
   + 'gates of the owner, stop, cancel, pause, resume, drop_item and the switches stay the owner\'s; control_run {pipeline, controls: {<key>: on|off}} sets the pipeline\'s switches (the controls its file declares; read_pipeline shows them with their values), which its runs read when a step starts and its wait_control segments wait on. step_result {run, step, outputs, status?, note?} hands in the result of a step your session was given '
   + '(only that session can; at a maintainer_gate, the session its case went to). '
+  + 'organize_pipelines {tags?, pipeline?, group?, create_group?, rename_group?, name?} tidies this relay\'s pipelines overview, only when its owner switched on "Agents may tag and group pipelines" and with the agent right pipelines, never on a paired relay: '
+  + 'tags {<pipeline>: [tags]} replaces each named pipeline\'s tags (at most 20 a call), pipeline with group moves one into a group or out ("none"), create_group makes a group at the top, rename_group with name renames a group an agent made; '
+  + 'list_pipelines shows the groups and tags. Pins, Quick switches, the pause switch, agents may run and the owner\'s groups stay the owner\'s; the owner sees each change in the Inbox and may undo it. '
+  + 'MCP servers of this relay only (relay "this"; a paired relay\'s are managed by its own agents: MCP_PEER_REFUSED), while its owner has switched on "Agents may manage MCP servers" in Settings (else MCP_AGENTS_OFF; relay_info mcpAgents shows agentsMayManage and agentsMayAddStdio, which no agent sets): '
+  + 'list_mcp_servers lists them as Settings does (secret names only, health, tools seen and accepted, version). update_mcp_server {server, config, version?} edits the fields config names, {server, create: true, config} adds one (it starts off), {server, delete: true} deletes it; '
+  + 'a local (stdio) server or an edit of its command, args, env or cwd also needs the owner\'s "Agents may add local servers" (else MCP_STDIO_OWNER_ONLY). test_mcp_server {server} connects and lists its tools with their toolsHash; accept_mcp_tools {server, tools_hash} accepts exactly the set you looked at (MCP_TOOLS_CHANGED when it changed), and only then may enabled be switched on. '
+  + 'A secret is named in config ({"secret": "NAME"}), never read: values are write-only. set_secret {name, value | value_file, description?} stores one '
+  + '(a new name is yours; one the owner set only when they let agents replace it, else SECRET_OWNER_MADE), {name, delete: true} deletes one you made; '
+  + 'list_mcp_servers lists the secret names. A value passed inline stays in your CLI\'s own transcript: write it to a file in your working folder '
+  + '(a shell redirect, never printed) and pass value_file, which the relay deletes once stored. Each change leaves a notice in the owner\'s Inbox. '
   + 'Browser: browser {relay, op, tab?, args?, timeout_ms?, browser_link?} works in the user\'s own Chrome, which the OAR browser '
   + 'extension links to a relay: "this", or a paired relay (unlocked here, permission full) whose owner lets this relay use its linked '
   + 'browsers. The user shares single tabs there, each in mode look (dom, styles, layout, scroll, screenshot, '
@@ -1034,7 +1068,10 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'slices, moves slices to another milestone of the project (move [{slice, milestone, after?}]: a slice keeps its id, state, history, '
   + 'links, checks, usage and dependencies; a closed milestone on either side refuses it; into a parked milestone from an open one it '
   + 'needs the right to close, park and unpark milestones too) and puts a milestone\'s slices in order (after a move in the same call, '
-  + 'order lists that milestone\'s slices as they are after the move); close_milestone closes a milestone whose slices are all verified or dropped. Each '
+  + 'order lists that milestone\'s slices as they are after the move); close_milestone closes a milestone whose slices are all verified or dropped; '
+  + 'releases {add, update, put, remove, delete, close, notes} keeps release groups (the right to plan; one group per item, an item put '
+  + 'into another group moves; close records release_version, commit, tag? and notes as the release and is refused while a slice of '
+  + 'the group is neither merged nor dropped; only the owner reopens one). Each '
   + 'of those is its own change, in that order; a refusal stops the rest, and its details list the '
   + 'changes already made (done). Over the pairing, close_milestone and a name or goal change are the owner\'s only: a paired relay\'s '
   + 'agent is refused with PROJECT_OWNER_ONLY whatever rights its relay granted, and the owner does them on the home relay. '
@@ -1044,6 +1081,8 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'never yours or one of your line; note is the reason some moves need), notes replaces its notes, append_note adds a dated, signed paragraph at their end (no right needed), link {kind, ref, title?} adds a link, '
   + 'merged {commit} marks the slice merged into the target branch (right to plan; checked as for verified, else pending). '
   + 'target_branch (right to plan; "" or null clears it) names the slice\'s own target branch: verified and merged check against it instead of the project\'s. '
+  + 'milestone (after?) moves the slice to another milestone of the project, as slices.move does (same rights and refusals). '
+  + 'depends_on (right to plan) replaces its dependencies with slices of the same project, [] removes them; a cycle is refused. '
   + 'Pass version (the slice\'s, project\'s or milestone\'s as read_project showed it) with a state change, a notes replace, a move or a '
   + 'rename: if it changed since, nothing is written (PROJECT_CONFLICT with the current slice, who changed it and when); re-read and retry if still valid. '
   + 'Another session\'s in_progress slice cannot be claimed (PROJECT_CLAIMED names the holder); a claim ends when its session is archived or deleted. '
@@ -1080,7 +1119,9 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + 'browser: an op in a tab the user shared from their linked Chrome. '
         + 'list_pipelines / read_pipeline / update_pipeline: the pipelines of this relay or of a paired one, their home (relay may be left out: "this"). '
         + 'run_pipeline / read_run / control_run: start a pipeline run, read runs, pause, resume, cancel or retry them, and set a pipeline\'s switches. '
-        + 'step_result: hand in the result of a pipeline step your session was given.',
+        + 'step_result: hand in the result of a pipeline step your session was given. '
+        + 'organize_pipelines: tag this relay\'s pipelines and sort them into groups, when its owner lets agents. '
+        + 'list_mcp_servers / update_mcp_server / test_mcp_server / accept_mcp_tools / set_secret: this relay\'s MCP servers and their secrets, when its owner lets agents manage them.',
     },
     relay: { type: 'string', description: 'Relay name (or its host) from list_relays, or "this" for the relay you run on. Required except for list_relays.' },
     session: {
@@ -1189,7 +1230,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + 'there or a name several groups share is refused. Default: a session started on this relay joins your own group, one on a paired relay none. '
         + `update_session: move the session into a group (id or name; a new name as for create_session) or out of its group ("${REMOTE_RELAY_NO_GROUP}"). `
         + 'A group the owner made is never removed this way: it stays, empty if the session was its last member; one update_session made goes once empty. '
-        + 'Renaming and dissolving groups is the owner\'s.',
+        + 'Renaming and dissolving groups is the owner\'s. organize_pipelines with pipeline: the pipeline group to move it into (id or name), or out of its group ("none").',
     },
     auto_compact_window: {
       type: 'integer',
@@ -1232,7 +1273,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     },
     tools: {
       type: 'object',
-      description: `create_session / update_session: the session's tools, keyed ${SESSION_TOOL_KEYS.join(', ')}, `
+      description: `create_session / update_session: the session's tools, keyed ${SESSION_TOOL_KEYS.join(', ')}, and mcp.<name> for an MCP server relay_info lists (off unless the relay's defaults give it on), `
         + 'each true or false (null: as the defaults give it), or the text "default" for what the target relay\'s defaults give. Never above those defaults: '
         + 'true for a tool they have off is refused (TOOL_ABOVE_DEFAULT). relay_info lists toolKeys; a paired relay without them runs an older OAR and gets no tools (toolsWarning).',
     },
@@ -1405,13 +1446,20 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: `browser: how long the op may take, in ms (${BROWSER_OP_TIMEOUT_MIN_MS} to ${BROWSER_OP_TIMEOUT_MAX_MS}, default ${BROWSER_OP_TIMEOUT_DEFAULT_MS}).`,
     },
     browser_link: { type: 'string', description: 'browser: which linked browser (its bl_… id), when several are connected.' },
-    milestone: { type: 'string', description: 'read_project: show only this milestone\'s slices, by key or id.' },
+    milestone: {
+      type: 'string',
+      description: 'read_project: show only this milestone\'s slices, by key or id. update_slice: move the slice to this milestone of the '
+        + 'same project (as slices.move does: it keeps its id, state, history, links, checks, usage and dependencies; needs the agent right '
+        + 'to plan slices, and into a parked milestone from an open one the right to close, park and unpark milestones too; a closed '
+        + 'milestone on either side refuses it; version guards it like a state change).',
+    },
+    after: { type: 'string', description: 'update_slice with milestone: the slice of that milestone it goes after (default: last).' },
     view: {
       type: 'string',
       enum: [...REMOTE_RELAY_PROJECT_VIEWS],
       description: 'read_project: full (default) or compact: per milestone its key, title, state and slice counts, per slice its key, '
         + 'title, state, claimer and warning kinds; no notes, links, history or usage. For a project too big to read in full. '
-        + 'read_pipeline: compact leaves out the text and the property table. read_run with run: compact lists the steps without their outputs and log tails, a failed step with its error code and a clipped message, a routed one with its route.',
+        + 'read_pipeline: compact leaves out the text and the property table. read_run with run: compact lists the steps without their outputs and log tails, a failed step with its error code and a clipped message, a routed one with its route, each failed fanout item with its item key and the same clipped error.',
     },
     states: {
       type: 'array',
@@ -1425,7 +1473,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + 'your session may then edit it for as long as it runs). With script: make that script of the pipeline (its edit grant, no version).',
     },
     propose: { type: 'boolean', description: 'update_project, import session only: hand its draft to the owner to confirm or discard.' },
-    name: { type: 'string', description: 'update_project: the project\'s name (with create, or to rename it). update_pipeline with script: the script\'s new name.' },
+    name: { type: 'string', description: 'update_project: the project\'s name (with create, or to rename it). update_pipeline with script: the script\'s new name. organize_pipelines with rename_group: the group\'s new name. set_secret: the secret\'s name.' },
     goal: { type: 'string', description: 'update_project: what the project is for (with create, or to change it).' },
     milestones: {
       type: 'object',
@@ -1535,6 +1583,89 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: 'update_project: add slices, move slices to another milestone, and put a milestone\'s slices in order.',
     },
     close_milestone: { type: 'string', description: 'update_project: close this milestone (key or id) once its slices are verified or dropped.' },
+    releases: {
+      type: 'object',
+      properties: {
+        add: {
+          type: 'array',
+          maxItems: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string', description: 'Its key, e.g. the version it will ship as (prefills release_version).' },
+              title: { type: 'string', description: 'Its title (default: the key).' },
+              goal: { type: 'string' },
+              after: { type: 'string', description: 'The release group it goes after (default: last).' },
+            },
+            required: ['key'],
+          },
+          description: 'New release groups. next_slice offers the slices of open groups first, in group order.',
+        },
+        update: {
+          type: 'array',
+          maxItems: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          items: {
+            type: 'object',
+            properties: {
+              release: { type: 'string', description: 'The release group, by key or id.' },
+              key: { type: 'string' },
+              title: { type: 'string' },
+              goal: { type: 'string' },
+              after: { type: 'string', description: 'The group it goes after; "" puts it first.' },
+              version: { type: 'integer', description: 'The group\'s version as you read it.' },
+            },
+            required: ['release'],
+          },
+        },
+        put: {
+          type: 'array',
+          maxItems: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          items: {
+            type: 'object',
+            properties: {
+              release: { type: 'string' },
+              milestones: { type: 'array', items: { type: 'string' }, description: 'Whole milestones (open or closed, they keep their state).' },
+              slices: { type: 'array', items: { type: 'string' } },
+              version: { type: 'integer' },
+            },
+            required: ['release'],
+          },
+          description: 'Items into a group. An item is in one group at most: one in another group moves.',
+        },
+        remove: {
+          type: 'array',
+          maxItems: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          items: {
+            type: 'object',
+            properties: { release: { type: 'string' }, milestones: { type: 'array', items: { type: 'string' } }, slices: { type: 'array', items: { type: 'string' } }, version: { type: 'integer' } },
+            required: ['release'],
+          },
+          description: 'Items out of a group; a slice that came with its milestone is kept out.',
+        },
+        delete: { type: 'array', items: { type: 'string' }, description: 'Open release groups to delete; their items stay in the project.' },
+        close: {
+          type: 'object',
+          properties: {
+            release: { type: 'string' },
+            release_version: { type: 'string', description: 'Default: the group\'s key.' },
+            commit: { type: 'string', description: 'The release commit, its full id.' },
+            tag: { type: 'string' },
+            notes: { type: 'string', description: 'Release notes (markdown); default: drafted from the merged slices\' titles.' },
+            version: { type: 'integer' },
+          },
+          required: ['release', 'commit'],
+          description: 'The release step: refused while a slice of the group is neither merged nor dropped (the refusal lists them). '
+            + 'Publishing stays outside. Only the owner reopens a release.',
+        },
+        notes: {
+          type: 'object',
+          properties: { release: { type: 'string' }, notes: { type: 'string' }, version: { type: 'integer' } },
+          required: ['release', 'notes'],
+          description: 'New notes for a closed release.',
+        },
+      },
+      description: 'update_project: release groups (each needs the agent right to plan slices), run after the call\'s milestones and slices.',
+    },
     state: {
       type: 'string',
       enum: [...REMOTE_RELAY_SLICE_STATES, ...REMOTE_RELAY_PIPELINE_STATES],
@@ -1580,6 +1711,12 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: 'update_slice: the branch the slice\'s commit checks (verified, merged) run against instead of the project\'s target branch '
         + '(needs the agent right to plan slices); "" or null clears it (the project\'s again). Set with a state in the same call, the check uses it.',
     },
+    depends_on: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'update_slice: the slices it depends on, by key or id, all of the same project, replacing the ones it has; [] removes them all '
+        + '(needs the agent right to plan slices). Itself or a cycle is refused (PROJECT_DEPENDENCY).',
+    },
     commit: {
       type: 'string',
       description: 'update_slice with state implemented or verified: the full commit id (40 or 64 hex); a short hash is refused, '
@@ -1597,7 +1734,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     },
     pipeline: {
       type: 'string',
-      description: 'read_pipeline / update_pipeline / run_pipeline / read_run / control_run with controls: the pipeline, by key or id (list_pipelines lists them). update_pipeline with create: the new pipeline\'s key. subscribe: the pipeline whose run events wake you (this relay only, no sessions).',
+      description: 'read_pipeline / update_pipeline / run_pipeline / read_run / control_run with controls: the pipeline, by key or id (list_pipelines lists them). update_pipeline with create: the new pipeline\'s key. subscribe: the pipeline whose run events wake you (this relay only, no sessions). organize_pipelines: the pipeline to move (with group).',
     },
     // read_pipeline's to control_run's own (remote-relay-pipeline-args.mjs).
     ...REMOTE_RELAY_PIPELINE_TOOL_PROPERTIES,
@@ -1610,6 +1747,8 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       enum: [...REMOTE_RELAY_STEP_RESULT_STATUSES],
       description: 'step_result: ok (default; needs outputs) or failed (the run holds there until someone retries, sends back or cancels).',
     },
+    // The MCP server actions' own (remote-relay-mcp-args.mjs).
+    ...REMOTE_RELAY_MCP_TOOL_PROPERTIES,
   },
   required: ['action'],
 });
@@ -1633,7 +1772,7 @@ const SESSION_ACTIONS = new Set(['read_session', 'read_task_output', 'wait', 'se
 
 // Actions that refuse an argument they do not take (nothing is changed),
 // where the others name it in `ignored`.
-const STRICT_ARGUMENT_ACTIONS = new Set(['create_session', 'update_session']);
+const STRICT_ARGUMENT_ACTIONS = new Set(['create_session', 'update_session', 'update_mcp_server', 'set_secret']);
 
 // The arguments each action reads besides `action` and `relay`, including what
 // the first check hands the second (subscribe's `scope: "all"`). Anything else
@@ -1668,8 +1807,8 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   withdraw: Object.freeze(['question_id']),
   list_projects: Object.freeze([]),
   read_project: Object.freeze(['project', 'milestone', 'view', 'states', 'slice']),
-  update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'propose', 'version']),
-  update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'target_branch', 'commit', 'branch', 'check_note', 'version']),
+ update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'releases', 'propose', 'version']),
+ update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'target_branch', 'milestone', 'after', 'depends_on', 'commit', 'branch', 'check_note', 'version']),
   next_slice: Object.freeze(['project']),
   propose_rule: Object.freeze(['project', 'text']),
   browser: Object.freeze(['op', 'tab', 'args', 'timeout_ms', 'browser_link']),
@@ -1680,6 +1819,8 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   read_run: Object.freeze(['run', 'pipeline', 'view', 'before', 'limit']),
   control_run: Object.freeze(['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls', 'outcome', 'note', 'recommendation', 'text']),
   step_result: Object.freeze(['run', 'step', 'outputs', 'status', 'note']),
+  organize_pipelines: Object.freeze(['tags', 'pipeline', 'group', 'create_group', 'rename_group', 'name']),
+  ...REMOTE_RELAY_MCP_ACTION_ARGUMENTS,
 });
 
 const IGNORED_ARGUMENTS_MAX = 20;
@@ -1803,6 +1944,11 @@ function validateToolInput(input, { maxWaitSeconds, now, providers, sendProvider
   if (REMOTE_RELAY_PIPELINE_ACTIONS.includes(action)) {
     args.relay = toText(input?.relay) || REMOTE_RELAY_LOCAL_ALIAS;
     return validatePipelineArgs(action, input, args, { invalid, views: REMOTE_RELAY_PROJECT_VIEWS, runsPageMax: REMOTE_RELAY_LIMITS.listMax, waitMax: maxWaitSeconds === undefined ? REMOTE_RELAY_LIMITS.waitMaxCeilingSeconds : normalizeRemoteRelayMaxWaitSeconds(maxWaitSeconds) });
+  }
+  // MCP servers: this relay only (mcp-agent-tool.mjs refuses any other).
+  if (REMOTE_RELAY_MCP_ACTIONS.includes(action)) {
+    args.relay = toText(input?.relay) || REMOTE_RELAY_LOCAL_ALIAS;
+    return validateMcpArgs(action, input, args, { invalid });
   }
   const relayOptional = REMOTE_RELAY_EVENT_ACTIONS.includes(action)
     || REMOTE_RELAY_SCHEDULE_ACTIONS.includes(action)
@@ -2779,6 +2925,12 @@ export function summarizeRemoteRelayCall(input = {}) {
   } else if (action === 'browser' && toText(input?.op)) {
     const tab = toText(input?.tab);
     return `browser ${clip(input.op, 20)}${relay ? ` on ${relay}` : ''}${tab ? `, tab ${clip(tab, 20)}` : ''}`;
+  } else if (action === 'set_secret') {
+    // Never the value: its name stands in for it.
+    const name = clip(input?.name, 64);
+    const how = input?.delete === true ? ' (delete)' : (toText(input?.value_file) ? ' from a file' : '');
+    text = name ? `: ${name} = [secret ${name}]${how}` : '';
+    if (input?.delete === true) text = name ? `: ${name}${how}` : '';
   } else if (REMOTE_RELAY_PROJECT_ACTIONS.includes(action) && toText(input?.project)) {
     const slice = toText(input?.slice);
     const state = toText(input?.state);

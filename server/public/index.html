@@ -2342,6 +2342,9 @@
     font-size: var(--fs-meta-sm);
     line-height: 1.35;
   }
+  /* An MCP tool's texts and full schema wrap, so no part of what the owner accepts is cut off at the edge. */
+  .mcp-tool { overflow-wrap: anywhere; }
+  .mcp-tool-full-schema pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .settings-provider-status[data-state="active"] { color: var(--success); }
   .settings-provider-status[data-state="saved"] { color: var(--accent); }
   .settings-provider-status[data-state="error"] { color: var(--danger); }
@@ -4260,6 +4263,10 @@
   /* A card's buttons (plan-usage-view.mjs renderCardActions), e.g. "Check quota now". */
   .plan-usage-action { margin-left: auto; font-size: 0.74rem; }
   .plan-usage-action[disabled] { opacity: 0.6; cursor: progress; }
+  /* An action with a visible hint: the hint sits left of its button. */
+  .plan-usage-action-wrap { margin-left: auto; display: inline-flex; align-items: center; gap: calc(5px * var(--ui-scale)); flex-wrap: wrap; justify-content: flex-end; }
+  .plan-usage-action-wrap .plan-usage-action { margin-left: 0; }
+  .plan-usage-action-hint { color: var(--muted); font-size: 0.72rem; }
   /* Neutral while the quota is fine: scoped with .relay-toast-action so it
      wins over the toast button's amber wherever that rule sits. */
   .relay-toast-action.plan-usage-action-neutral { border-color: var(--border); color: var(--text); }
@@ -9528,6 +9535,7 @@
         <button id="usage-btn" class="header-icon-btn" type="button" title="Check usage" aria-label="Check usage" hidden>📊</button>
         <button id="projects-btn" class="header-icon-btn" type="button" onclick="window.toggleProjectsView()" title="Projects" aria-label="Projects" aria-pressed="false">📁</button>
         <button id="pipelines-btn" class="header-icon-btn" type="button" onclick="window.togglePipelinesView()" title="Pipelines" aria-label="Pipelines" aria-pressed="false">🔀</button>
+        <button id="quick-switches-btn" class="header-icon-btn" type="button" onclick="window.toggleQuickSwitches?.()" title="Quick switches" aria-label="Quick switches" aria-haspopup="dialog" aria-expanded="false" hidden>⚡</button>
         <button id="theme-toggle-btn" class="header-icon-btn" type="button" title="Day/Night mode" aria-label="Day/Night mode" hidden>☀️</button>
         <button id="fullscreen-btn" class="header-icon-btn" onclick="toggleFullscreen()" title="Toggle fullscreen" aria-label="Toggle fullscreen">⛶</button>
         <button id="view-close-btn" class="header-icon-btn" type="button" title="Close" aria-label="Close" hidden>✕</button>
@@ -9550,6 +9558,7 @@
             <button id="chat-menu-usage" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem">📊 Check Usage</button>
             <button id="chat-menu-projects" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>📁 Projects</button>
             <button id="chat-menu-pipelines" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>🔀 Pipelines</button>
+            <button id="chat-menu-quick-switches" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>⚡ Quick switches</button>
             <button id="chat-menu-fullscreen" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>⛶ Fullscreen</button>
             <button id="chat-menu-compact" class="chat-actions-menu-item" type="button" role="menuitem" hidden disabled aria-hidden="true" tabindex="-1" style="display:none">🗜️ Compact</button>
             <button id="chat-menu-share-conversation" class="chat-actions-menu-item" type="button" role="menuitem">➡️ Share conversation</button>
@@ -9845,6 +9854,16 @@
         data-settings-tab="tools"
       >Tools</button>
       <button
+        id="settings-tab-mcp-servers"
+        class="settings-tab"
+        type="button"
+        role="tab"
+        aria-selected="false"
+        aria-controls="settings-panel-mcp-servers"
+        tabindex="-1"
+        data-settings-tab="mcp-servers"
+      >MCP</button>
+      <button
         id="settings-tab-relays"
         class="settings-tab"
         type="button"
@@ -10014,6 +10033,19 @@
             >
           </div>
           <div class="settings-help settings-gap-xs">Stops the worker of a session idle this long; the session wakes on its next message. Sessions kept awake (🧠 settings), and those that watch other sessions or get relay schedules, are never stopped. A setting of this relay.</div>
+          <div class="settings-row settings-row-column settings-gap">
+            <label for="worker-stop-grace-slider">Grace period when the relay stops a worker <span id="worker-stop-grace-value">3 s</span></label>
+            <input
+              id="worker-stop-grace-slider"
+              type="range"
+              min="0"
+              max="30000"
+              step="500"
+              value="3000"
+              aria-label="How long a session worker may take to end on its own when the relay stops it"
+            >
+          </div>
+          <div class="settings-help settings-gap-xs">When the relay stops a session worker (Kill session, an idle stop, a recycle, a key change), it first asks the worker to stop and waits this long for it to finish its cleanup, such as booking the usage of a stopped turn. Then it ends what is left by force. Workers stopped together share one wait. None stops them at once. A setting of this relay.</div>
           <div class="settings-row settings-gap">
             <label for="subagent-record-retention-select">Keep sub-agent tool output</label>
             <select id="subagent-record-retention-select" onchange="updateSubagentRecordRetentionSetting(this.value)" aria-label="Keep sub-agent tool output">
@@ -10070,6 +10102,16 @@
           </div>
           <div id="project-placement-status" class="settings-help" role="status" aria-live="polite" hidden></div>
           <div class="settings-help settings-gap-xs">Where a milestone or slice goes in its list when it is added without a place: from a project's page, by an agent or by a pipeline. A place an agent names always wins; a slice moved to another milestone still goes last, and an import keeps the order it read. The current milestone and the next slice an agent is given follow the list, so with Top a new milestone becomes the current one. For a project kept on another relay, that relay's setting counts. A setting of this relay.</div>
+        </section>
+        <!-- Settings → General → Pipelines (pipeline-agent-settings.js). -->
+        <section class="settings-section" id="settings-section-pipelines" aria-labelledby="settings-section-pipelines-title">
+          <h3 class="settings-section-title" id="settings-section-pipelines-title">Pipelines</h3>
+          <div class="settings-row settings-gap">
+            <label for="pipeline-agents-organize-toggle">Agents may tag and group pipelines</label>
+            <input id="pipeline-agents-organize-toggle" type="checkbox" disabled>
+          </div>
+          <div id="pipeline-agents-organize-status" class="settings-help" role="status" aria-live="polite" hidden></div>
+          <div class="settings-help settings-gap-xs">Off by default. When on, this relay's agents may set pipelines' tags, make and rename their own groups and move pipelines into groups; each change shows in your Inbox with Undo. Pins, Quick switches, the pause switch and agents-may-run stay yours. A setting of this relay.</div>
         </section>
         <section class="settings-section" id="settings-section-computer" aria-labelledby="settings-section-computer-title">
           <h3 class="settings-section-title" id="settings-section-computer-title">This computer</h3>
@@ -10605,6 +10647,10 @@
         >
           <div id="codex-plan-section" class="settings-row settings-row-column settings-gap" data-testid="codex-plan-section">
             <div id="codex-plan-status" class="settings-help settings-provider-status" data-state="unconfigured">Not signed in. Sign in with your ChatGPT account to use Codex on your plan.</div>
+            <!-- The Codex install (agent-sdk-ui.js), the same one OpenAI API chats run on:
+                 the sign-in needs it, so it is installed from here too. -->
+            <div class="settings-help">Codex runs on the relay host. Install it here before you sign in; OpenAI API chats share this install.</div>
+            <div id="agent-sdk-codex-plan-row" data-agent-sdk="codex" data-agent-sdk-label="Codex"></div>
             <div id="codex-plan-signin" data-testid="codex-plan-signin"></div>
             <div class="settings-row settings-row-full settings-row-lead">
               <label for="codex-plan-enabled-toggle">Codex chats in New Chat</label>
@@ -11249,6 +11295,17 @@
           <div id="tools-settings-body" class="settings-gap"></div>
           <div id="tools-settings-status" class="settings-help settings-provider-status" role="status" aria-live="polite" hidden></div>
         </section>
+      </div>
+      <div
+        id="settings-panel-mcp-servers"
+        class="settings-panel"
+        role="tabpanel"
+        tabindex="0"
+        aria-labelledby="settings-tab-mcp-servers"
+        data-settings-panel="mcp-servers"
+        hidden
+      >
+        <div id="mcp-servers-settings-root"></div>
       </div>
       <div
         id="settings-panel-relays"

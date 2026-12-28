@@ -629,6 +629,14 @@ test('what the input check hands on passes it again unchanged, for every action'
     { action: 'control_run', run: 'run_fixture1', control: 'retry_item', item: 'split#3', step: 'stp_fixture1' },
     { action: 'control_run', run: 'run_fixture1', control: 'drop_item', item: 'outer#0/split#1' },
     { action: 'step_result', run: 'run_fixture1', step: 'stp_fixture1', outputs: { summary: 'Done' }, note: 'Short' },
+    { action: 'organize_pipelines', tags: { 'demo-sync': ['nightly'] }, pipeline: 'demo-sync', group: 'none', create_group: 'Reports' },
+    { action: 'organize_pipelines', rename_group: 'Reports', name: 'Weekly' },
+    { action: 'list_mcp_servers' },
+    { action: 'update_mcp_server', relay: 'this', server: 'docs', create: true, config: { transport: 'http', url: 'https://mcp.example.com/mcp' } },
+    { action: 'update_mcp_server', server: 'docs', version: 5, delete: true },
+    { action: 'test_mcp_server', server: 'docs' },
+    { action: 'accept_mcp_tools', server: 'docs', tools_hash: 'a'.repeat(64) },
+    { action: 'set_secret', name: 'DEMO_TOKEN', value_file: '/home/dev/work/token.txt', description: 'Demo bot' },
   ];
   for (const input of inputs) {
     const first = validateRemoteRelayToolInput(input);
@@ -841,7 +849,8 @@ test('group is not an argument of send (taken by create_session and update_sessi
   assert.deepEqual(sent.ignored, ['group']);
   assert.ok(REMOTE_RELAY_ACTION_ARGUMENTS.create_session.includes('group'));
   assert.ok(REMOTE_RELAY_ACTION_ARGUMENTS.update_session.includes('group'));
-  for (const action of REMOTE_RELAY_ACTIONS.filter((name) => name !== 'create_session' && name !== 'update_session')) {
+  assert.ok(REMOTE_RELAY_ACTION_ARGUMENTS.organize_pipelines.includes('group'));
+  for (const action of REMOTE_RELAY_ACTIONS.filter((name) => !['create_session', 'update_session', 'organize_pipelines'].includes(name))) {
     assert.equal(REMOTE_RELAY_ACTION_ARGUMENTS[action].includes('group'), false, action);
   }
 });
@@ -1366,7 +1375,7 @@ test('update_slice takes append_note as text, alone or with a state or link, nev
   for (const [input, error] of [
     [{ notes: 'All new', append_note: 'More' }, /notes \(replaces them\) or append_note \(adds a paragraph\), not both/],
     [{ append_note: 3 }, /append_note must be text/],
-    [{ append_note: '  ' }, /needs something to do: state, notes, append_note, link, merged or target_branch/],
+    [{ append_note: '  ' }, /needs something to do: state, notes, append_note, link, merged, target_branch, milestone or depends_on/],
   ]) {
     const result = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', ...input });
     assert.equal(result.ok, false, JSON.stringify(input));
@@ -1374,6 +1383,53 @@ test('update_slice takes append_note as text, alone or with a state or link, nev
   }
   assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.append_note.type, 'string');
   assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /append_note adds a dated, signed paragraph/);
+});
+
+test('update_slice takes milestone (and after with it) to move the slice; after alone is refused', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const moved = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', milestone: ' m2 ', after: 'p1', version: 4 });
+  assert.equal(moved.ok, true, moved.error);
+  assert.deepEqual(moved.args, { project: 'garden', slice: 's1', milestone: 'm2', after: 'p1', version: 4 });
+  assert.equal(moved.ignored, undefined);
+  assert.equal(validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', milestone: 'm2', state: 'ready' }).ok, true);
+  for (const [input, error] of [
+    [{ after: 'p1' }, /after goes with milestone.*Nothing was changed/],
+    [{ milestone: 7 }, /milestone must be text/],
+  ]) {
+    const result = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, error);
+  }
+  assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.after.type, 'string');
+  assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.milestone.description, /update_slice: move the slice to this milestone/);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /milestone \(after\?\) moves the slice to another milestone/);
+});
+
+test('update_slice takes depends_on as a list of keys or ids: trimmed, deduped, [] kept; null is not given', async () => {
+  const contract = await import('./remote-relay-contract.mjs');
+  const set = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's2', depends_on: [' s1 ', 's1', '', 'slc_abc'], version: 3 });
+  assert.equal(set.ok, true, set.error);
+  assert.deepEqual(set.args, { project: 'garden', slice: 's2', depends_on: ['s1', 'slc_abc'], version: 3 });
+  assert.equal(set.ignored, undefined);
+  const cleared = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's2', depends_on: [] });
+  assert.equal(cleared.ok, true, cleared.error);
+  assert.deepEqual(cleared.args, { project: 'garden', slice: 's2', depends_on: [] });
+  const withState = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's2', state: 'ready', depends_on: null });
+  assert.deepEqual(withState.args, { project: 'garden', slice: 's2', state: 'ready' });
+  for (const [input, error] of [
+    [{ depends_on: 's1' }, /depends_on must be a list of slices of the project/],
+    [{ depends_on: ['s1', 4] }, /depends_on must be a list of slices of the project/],
+    [{ depends_on: null }, /needs something to do/],
+  ]) {
+    const result = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's2', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, error);
+  }
+  const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.depends_on;
+  assert.deepEqual([schema.type, schema.items.type], ['array', 'string']);
+  assert.match(schema.description, /^update_slice: the slices it depends on/);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /depends_on \(right to plan\) replaces its dependencies/);
+  assert.ok(contract.REMOTE_RELAY_ACTION_ARGUMENTS.update_slice.includes('depends_on'));
 });
 
 test('update_slice takes merged {commit}, alone or with notes or a link, never with state', async () => {
@@ -1653,4 +1709,37 @@ test('keepAwake: update_session takes it as a boolean, other actions do not; the
   assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.keepAwake.type, 'boolean');
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /keepAwake:true keeps the session's worker running when the relay stops idle workers \(Settings\); list_sessions and read_session show it/);
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /session_idle_stopped \(the relay stopped the session's idle worker; it wakes on its next message\), only when named in events/);
+});
+
+test('the MCP family: five actions, list reads, the writes are full; update_mcp_server refuses what it does not take', async () => {
+  const { REMOTE_RELAY_MCP_ACTIONS, REMOTE_RELAY_MCP_WRITE_ACTIONS } = await import('./remote-relay-mcp-args.mjs');
+  assert.deepEqual([...REMOTE_RELAY_MCP_ACTIONS], ['list_mcp_servers', 'update_mcp_server', 'test_mcp_server', 'accept_mcp_tools', 'set_secret']);
+  assert.deepEqual([...REMOTE_RELAY_MCP_WRITE_ACTIONS], ['update_mcp_server', 'test_mcp_server', 'accept_mcp_tools', 'set_secret']);
+  assert.deepEqual(REMOTE_RELAY_MCP_ACTIONS.map((action) => REMOTE_RELAY_ACTION_PERMISSION[action]), ['read', 'full', 'full', 'full', 'full']);
+  const check = (input) => validateRemoteRelayToolInput(input);
+  assert.equal(check({ action: 'list_mcp_servers' }).args.relay, 'this');
+  for (const bad of [
+    { action: 'update_mcp_server', server: 'docs' },
+    { action: 'update_mcp_server', config: { title: 'Docs' } },
+    { action: 'update_mcp_server', server: 'docs', create: true, delete: true },
+    { action: 'update_mcp_server', server: 'docs', create: true, version: 3, config: { title: 'Docs' } },
+    { action: 'update_mcp_server', server: 'docs', delete: true, config: { title: 'Docs' } },
+    { action: 'update_mcp_server', server: 'docs', config: { agentsMayManage: true } },
+    { action: 'update_mcp_server', server: 'docs', config: { agents_may_add_stdio: true } },
+    { action: 'update_mcp_server', server: 'docs', config: { stdio: true } },
+    { action: 'update_mcp_server', server: 'docs', config: { title: 'Docs' }, agents_may_manage: true },
+    { action: 'accept_mcp_tools', server: 'docs', tools_hash: 'short' },
+    { action: 'accept_mcp_tools', server: 'docs' },
+    { action: 'test_mcp_server' },
+  ]) assert.equal(check(bad).ok, false, JSON.stringify(bad));
+  assert.equal(check({ action: 'accept_mcp_tools', server: 'docs', tools_hash: 'A'.repeat(64) }).args.tools_hash, 'a'.repeat(64));
+});
+
+test('set_secret\'s activity line names the secret, never its value', () => {
+  const value = 'oar_test_value_line_01';
+  assert.equal(summarizeRemoteRelayCall({ action: 'set_secret', relay: 'this', name: 'DEMO_TOKEN', value }), 'set_secret → this: DEMO_TOKEN = [secret DEMO_TOKEN]');
+  assert.equal(summarizeRemoteRelayCall({ action: 'set_secret', relay: 'this', name: 'DEMO_TOKEN', value_file: '/home/dev/work/t' }), 'set_secret → this: DEMO_TOKEN = [secret DEMO_TOKEN] from a file');
+  assert.equal(summarizeRemoteRelayCall({ action: 'set_secret', relay: 'this', name: 'DEMO_TOKEN', delete: true }), 'set_secret → this: DEMO_TOKEN (delete)');
+  // Even a value sent as text is never quoted.
+  assert.equal(summarizeRemoteRelayCall({ action: 'set_secret', relay: 'this', name: 'DEMO_TOKEN', value, text: value }).includes(value), false);
 });

@@ -18,7 +18,7 @@ import {
   skippedByPolicy,
   skipsOnFailure,
 } from './pipeline-relay-offline.mjs';
-import { SEGMENT_STEP_ERRORS } from './pipeline-segments.mjs';
+import { SEGMENT_STEP_ERRORS, registerSegmentHandlers } from './pipeline-segments.mjs';
 import { IMAGE_STEP_ERRORS } from './pipeline-image-segment.mjs';
 import { AUDIO_STEP_ERRORS } from './pipeline-audio-segment.mjs';
 import { HTTP_STEP_ERRORS } from './pipeline-http-request.mjs';
@@ -46,6 +46,7 @@ const SCRIPT_CODES = ['script_exit', 'script_start', 'script_unknown', 'script_a
 // Keyed by file and the code expression (or the whole argument when it names no code).
 const DYNAMIC_SITES = {
   'pipeline-engine.mjs: error': { codes: [], why: 'ctx.fail itself: the handlers\' sites are walked here one by one' },
+  'pipeline-run-finally.mjs: error': { codes: [], why: 'cutFinally: the error its callers hand in' },
   'pipeline-engine.mjs: hook === \'restore\' ? \'lost_on_restart\' : \'handler_error\'': { codes: ['lost_on_restart', 'handler_error'], why: 'a handler threw' },
   'pipeline-calls.mjs: { ...refused, retry: false }': { codes: Object.values(CALL_ERRORS), why: 'callGuard refuses with a CALL_ERRORS code' },
   'pipeline-calls.mjs: code': { codes: ['call_failed', ...TRIGGER_CODES], why: 'the child run could not start: the trigger\'s code' },
@@ -67,6 +68,7 @@ const DYNAMIC_SITES = {
   'pipeline-executors.mjs: error?.code || \'executor_failed\'': { codes: ['executor_failed'], why: 'the delivery failed: the executor\'s own code' },
   'pipeline-image-hold.mjs: `${what.code}_limit`': { codes: ['image_limit', 'audio_limit'], why: 'stopped at the limit card, the stop did not go through' },
   'pipeline-image-segment.mjs: error?.code || IMAGE_STEP_ERRORS.input': { codes: [IMAGE_STEP_ERRORS.input, 'input_file'], why: 'an input image could not be read' },
+  'pipeline-image-segment.mjs: error?.code || \'executor_placeholder\'': { codes: ['executor_untrusted', 'executor_placeholder'], why: 'the executor model or effort, filled before the limits are held, was refused' },
   'pipeline-image-segment.mjs: capped.code': { codes: [OPENAI_IMAGE_DAILY_CAP_REACHED_CODE], why: 'the relay\'s daily cap' },
   'pipeline-image-segment.mjs: held.failed': { codes: ['image_limits', OPENAI_IMAGE_DAILY_CAP_REACHED_CODE], why: 'the limits could not be checked, or the cap' },
   'pipeline-audio-segment.mjs: capped.code': { codes: [OPENAI_AUDIO_DAILY_CAP_REACHED_CODE], why: 'the relay\'s daily cap' },
@@ -440,6 +442,19 @@ test('exempt codes hold as without the key: a bug, no handler, a cancel by contr
   h.engine.controlRun(runId, { action: 'cancel_step', step: h.ctxOf('only').step.id, actor: OWNER });
   await h.engine.idle();
   assert.deepEqual([h.run(runId).run.state, h.step(runId, 'only').state, h.step(runId, 'only').error.code], ['holding', 'failed', 'cancelled_by_control']);
+});
+
+test('an agent step with failure.skip whose run the relay cannot read holds the run (run_unreadable)', async () => {
+  const h = setup([ALONE]);
+  const reached = [];
+  // The real agent handler, over an engine whose readRun fails as the step starts.
+  const unreadable = { registerHandler: (type, handler) => h.engine.registerHandler(type, handler), readRun: () => { throw new Error('the database is busy'); } };
+  registerSegmentHandlers(unreadable, { executors: () => ({ start: async () => { reached.push('start'); return true; } }) });
+  const runId = await h.start('alone');
+  const read = h.run(runId);
+  assert.deepEqual([read.run.state, read.steps[0].state, read.steps[0].error.code, read.steps[0].error.after], ['holding', 'failed', 'run_unreadable', undefined]);
+  assert.equal(read.run.skippedAfterFailure || 0, 0);
+  assert.deepEqual(reached, [], 'nothing reached an executor');
 });
 
 test('a refusal without retry (retry: false) skips at once, retries left or not', async () => {

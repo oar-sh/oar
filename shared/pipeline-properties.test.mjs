@@ -19,6 +19,7 @@ import {
   MAINTAINER_THRESHOLD_KEYS,
   checkPipelineProperties,
   effectiveExecutor,
+  executorMcpModelWarnings,
   effectiveMaintainer,
   maintainerRuleProblems,
   executorRuleProblems,
@@ -37,7 +38,7 @@ const messages = (problems) => problems.map((problem) => problem.message);
 test('the table holds the properties the plan names, per scope and per segment type', () => {
   const keys = (scope) => Object.keys(scopeProperties(scope));
   assert.deepEqual(keys('pipeline'), [...HEADER_KEYS]);
-  assert.deepEqual(keys('executor'), ['kind', 'relay', 'provider', 'model', 'effort', 'mode', 'tools', 'cwd', 'title', 'group', 'auto_compact_window', 'scope', 'session', 'rotate_after_tokens']);
+  assert.deepEqual(keys('executor'), ['kind', 'relay', 'provider', 'model', 'effort', 'mode', 'tools', 'cwd', 'title', 'group', 'auto_compact_window', 'scope', 'session', 'rotate_after_tokens', 'mcp']);
   assert.deepEqual(keys('run'), ['autostart', 'paused', 'parallel', 'queue_cap', 'max_steps']);
   // Whole, 1 to 16, default 4.
   assert.deepEqual({ ...scopeProperties('run').max_steps }, { kind: 'number', integer: true, minimum: 1, maximum: 16, default: 4 });
@@ -128,6 +129,9 @@ test('every spec is plain data of a known kind, frozen, with a label key', () =>
   assert.throws(() => { PIPELINE_PROPERTY_SCOPES.run.properties.parallel.minimum = 0; }, TypeError);
   // The placeholders flag marks where {{...}} is filled at run time.
   assert.equal(scopeProperties('executor').cwd.placeholders, true);
+  // A step fills its model and effort; never its provider, never the maintainer's.
+  assert.deepEqual(['provider', 'model', 'effort'].map((key) => scopeProperties('executor')[key].placeholders === true), [false, true, true]);
+  assert.deepEqual(['provider', 'model', 'effort', 'cwd'].map((key) => scopeProperties('maintainer')[key].placeholders === true), [false, false, false, false]);
   assert.equal(SEGMENT_TYPE_PROPERTIES.script.properties.command.placeholders, true);
   assert.equal(SEGMENT_TYPE_PROPERTIES.http.properties.url.placeholders, true);
   // A secret may stand only in an http segment's url, header values and body.
@@ -500,6 +504,12 @@ test('cmd reads its line again: an argument with & | < > ^ % ! " or a line break
     only(cmd(['ok', bad]), 'script_args_cmd', /^segment mesh: args\[1\]: cmd reads its line again/, ['segments', 'mesh', 'args', 1]);
   }
   only(cmd(['a&b'], { script: 'build.py', program: 'cmd' }), 'script_args_cmd', /args\[0\]/);
+  // A default is the author's text, cmd may get as written: checked too.
+  assert.deepEqual(check(cmd(['{{ inputs.id | default: "dist" }}'])), []);
+  for (const bad of ['{{ inputs.id | default: "a & b" }}', '--x={{ inputs.id | default: "\\"q\\"" }}', '{{inputs.id|default:"50%"}}']) {
+    only(cmd(['ok', bad]), 'script_args_cmd', /^segment mesh: args\[1\]: cmd reads its line again/, ['segments', 'mesh', 'args', 1]);
+  }
+  only(cmd(['ok'], { script: 'build.py', program: ['cmd', '/c', '{{ inputs.id | default: "a|b" }}'] }), 'script_args_cmd', /program\[2\]/, ['segments', 'mesh', 'program', 2]);
   // Another program reads its arguments as given.
   assert.deepEqual(check(cmd(['a&b'], { script: 'build.py' })), []);
 });
@@ -625,4 +635,64 @@ test('effectiveMaintainer: its defaults and its own keys, never the pipeline exe
   assert.deepEqual(effectiveMaintainer({ executor: { provider: 'claude', model: 'opus' }, maintainer: {} }), { kind: 'spawned', relay: 'this', tools: true });
   assert.deepEqual(effectiveMaintainer({ maintainer: { provider: 'claude', model: '', on: ['held'], stalled_minutes: 9 } }), { kind: 'spawned', relay: 'this', tools: true, provider: 'claude' });
   assert.deepEqual(maintainerRuleProblems({ pipeline: 'x' }), []);
+});
+
+// Executor `mcp` (plan §3.6).
+test('executor.mcp: a list of names or { server, tools }; each of its codes', () => {
+  assert.deepEqual(check((m) => { m.executor.mcp = ['mail-fixture', { server: 'tracker', tools: ['list_issues', 'get_issue'] }]; }), []);
+  assert.deepEqual(check((m) => { m.executor.mcp = []; }), [], '[]: none');
+  only((m) => { m.executor.mcp = 'tracker'; }, 'mcp_invalid', /^executor\.mcp must be a list/, ['executor', 'mcp']);
+  only((m) => { m.executor.mcp = ['Tracker']; }, 'mcp_invalid', /is no MCP server name/);
+  only((m) => { m.executor.mcp = ['tracker', 'tracker']; }, 'mcp_invalid', /names the server tracker twice/);
+  only((m) => { m.executor.mcp = [{ server: 'tracker', tools: [] }]; }, 'mcp_invalid', /tools must be a list of 1 to 64/);
+  only((m) => { m.executor.mcp = [{ server: 'tracker', tools: ['a b'] }]; }, 'mcp_invalid', /is no tool name/);
+  only((m) => { m.executor.mcp = [{ server: 'tracker', tools: ['x', 'x'] }]; }, 'mcp_invalid', /names a tool twice/);
+  only((m) => { m.executor.mcp = [{ server: 'tracker', also: 1 }]; }, 'mcp_invalid', /unknown key "also"/);
+  only((m) => { m.executor.mcp = ['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8', 'a9']; }, 'mcp_invalid', /more than 8 servers/);
+  only((m) => { m.executor.mcp = [{ server: 'tracker', tools: Array.from({ length: 65 }, (_, i) => 't' + i) }]; }, 'mcp_invalid', /1 to 64/);
+  only((m) => { m.executor.mcp = ['tracker']; m.executor.provider = 'codex'; }, 'mcp_not_wired', /do not reach sessions of codex/);
+  only((m) => { m.executor.mcp = ['tracker']; delete m.executor.provider; }, 'mcp_not_wired', /the default provider/);
+  only((m) => { m.executor.mcp = ['tracker']; m.executor.relay = 'relay-b'; }, 'mcp_peer', /paired relay/);
+  only((m) => { m.executor.mcp = ['tracker']; m.executor.kind = 'permanent'; m.executor.session = 'abc'; }, 'mcp_permanent', /kind permanent/);
+  only((m) => { m.segments.design.executor.mcp = ['tracker']; m.segments.design.executor.provider = 'github'; }, 'mcp_not_wired', /^segment design: executor\.mcp/, ['segments', 'design', 'executor', 'mcp']);
+});
+
+test('executor.mcp: the registry\'s problem and warnings; tools_unlisted is a warning only', () => {
+  const servers = { tracker: { pipelines: true }, mail: { pipelines: false } };
+  const lookup = (name) => servers[name] || null;
+  const withRegistry = (edit) => { const value = model(); edit(value); return checkPipelineProperties(value, { mcpServer: lookup }); };
+  assert.deepEqual(codes(withRegistry((m) => { m.executor.mcp = ['tracker']; })), []);
+  const off = withRegistry((m) => { m.executor.mcp = ['tracker', 'mail']; });
+  assert.deepEqual(codes(off), ['mcp_not_for_pipelines']);
+  assert.match(off[0].message, /the MCP server mail is not for pipelines/);
+  assert.deepEqual(off[0].path, ['executor', 'mcp']);
+  // Without a reader of the registry, nothing of it.
+  assert.deepEqual(check((m) => { m.executor.mcp = ['mail']; }), []);
+  // Unknown: a warning, never a problem.
+  assert.deepEqual(codes(withRegistry((m) => { m.executor.mcp = ['nowhere']; })), []);
+  const decision = model();
+  decision.executor.tools = 'decision';
+  decision.executor.mcp = ['nowhere', { server: 'tracker', tools: ['search'] }];
+  assert.deepEqual(codes(checkPipelineProperties(decision, { mcpServer: lookup })), [], 'mcp_tools_unlisted is no problem');
+  assert.deepEqual(codes(executorMcpModelWarnings(decision, lookup)), ['mcp_unknown', 'mcp_tools_unlisted']);
+  assert.match(executorMcpModelWarnings(decision, lookup)[1].message, /nowhere has no tools: list/);
+  decision.executor.mcp = [{ server: 'tracker', tools: ['search'] }];
+  assert.deepEqual(executorMcpModelWarnings(decision, lookup), []);
+  decision.executor.tools = true;
+  decision.executor.mcp = ['tracker'];
+  assert.deepEqual(executorMcpModelWarnings(decision, lookup), [], 'a tools: true step needs no list');
+});
+
+test('executor.mcp: a segment\'s list replaces the pipeline\'s; [] means none', () => {
+  const value = model();
+  value.executor.mcp = ['tracker', 'mail'];
+  value.segments.design.executor.mcp = [{ server: 'docs', tools: ['read'] }];
+  value.segments.review.executor = { mcp: [] };
+  assert.deepEqual(effectiveExecutor(value, 'design').mcp, [{ server: 'docs', tools: ['read'] }]);
+  assert.deepEqual(effectiveExecutor(value, 'review').mcp, []);
+  assert.deepEqual(effectiveExecutor(value, 'paint').mcp, ['tracker', 'mail']);
+  // The registry judges the segment on its own list, not the pipeline's.
+  const servers = { tracker: { pipelines: true }, mail: { pipelines: false }, docs: { pipelines: true } };
+  const problems = checkPipelineProperties(value, { mcpServer: (name) => servers[name] || null });
+  assert.deepEqual(problems.map((problem) => problem.path), [['executor', 'mcp']]);
 });

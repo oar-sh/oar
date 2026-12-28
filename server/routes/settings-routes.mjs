@@ -86,6 +86,13 @@ import {
   parseIdleWorkerStopHoursUpdate,
 } from '../public/app/idle-worker-stop-setting.mjs';
 import {
+  DEFAULT_WORKER_STOP_GRACE_MS,
+  WORKER_STOP_GRACE_MS_MAX,
+  WORKER_STOP_GRACE_MS_MIN,
+  WORKER_STOP_GRACE_MS_STEP,
+  parseWorkerStopGraceUpdate,
+} from '../public/app/idle-worker-stop-setting.mjs';
+import {
   PWA_APP_NAME_DEFAULT,
   PWA_APP_NAME_MAX_LENGTH,
   derivePwaShortName,
@@ -93,6 +100,7 @@ import {
 import { parseRestartResumeUpdate } from '../services/restart-resume-service.mjs';
 import { deepseekStartingBalanceNote } from '../services/plan-usage-deepseek.mjs';
 import { stopIdleWorkspaceRootSession } from './sessions-helpers.mjs';
+import { stopSessionWorkersTogether } from '../services/session-worker-stop-service.mjs';
 import { grokSettingsPayload } from '../services/grok-provider-settings.mjs';
 import { redactProviderSecrets } from '../services/provider-model-refresh.mjs';
 import { registerToolsSettingsRoutes } from './tools-settings-routes.mjs';
@@ -363,6 +371,8 @@ export function registerSettingsRoutes(app, deps, shared) {
     setProjectPlacement = () => ({ ok: false, error: 'Project settings are unavailable' }),
     getIdleStopHours = () => IDLE_WORKER_STOP_NEVER,
     setIdleStopHours = () => ({ ok: false, error: 'Idle stop settings are unavailable' }),
+    getWorkerStopGraceMs = () => DEFAULT_WORKER_STOP_GRACE_MS,
+    setWorkerStopGraceMs = () => ({ ok: false, error: 'Worker stop settings are unavailable' }),
     windowsAutostartService,
     windowsBootAutostartService,
     // Cuts a provider's keys out of a text (provider-model-refresh.mjs).
@@ -895,10 +905,10 @@ export function registerSettingsRoutes(app, deps, shared) {
       const kind = sid ? (sessionWorkerRegistry?.getWorker?.(sid)?.kind || null) : null;
       if (sid && (!kind || kind === providerType)) sids.add(sid);
     }
-    for (const sid of sids) {
-      if (!sid) continue;
-      const workerState = sessionWorkerSupervisor?.getWorkerState?.(sid) || null;
-      if (!workerState) continue;
+    const running = [...sids].filter((sid) => sid && sessionWorkerSupervisor?.getWorkerState?.(sid));
+    // Together, on one grace deadline: each worker is asked to stop and may
+    // end on its own before the force path (session-worker-stop-service.mjs).
+    await stopSessionWorkersTogether(running, async (sid, { stopGraceMs }) => {
       try {
         const stopped = await stopIdleWorkspaceRootSession({
           sdkSessionId: sid,
@@ -906,15 +916,18 @@ export function registerSettingsRoutes(app, deps, shared) {
           sessionWorkerSupervisor,
           sessionWorkerRegistry,
           sessionWorkerProcessInspector,
+          stopOverrides: { stopGraceMs },
         });
         if (stopped.ok) {
           sessionWorkerSupervisor?.clearRestartSchedule?.(sid, { resetKilledMarker: true });
           console.log(`[sessions] ${providerType} worker ${sid.slice(0, 8)} stopped for API key rotation`);
         }
+        return stopped;
       } catch (error) {
         console.warn(`[sessions] ${providerType} worker ${sid.slice(0, 8)} stop failed on key rotation: ${error?.message || error}`);
+        return { ok: false };
       }
-    }
+    });
   }
 
   app.get('/api/settings/cursor', auth, (_req, res) => {
@@ -1244,6 +1257,28 @@ export function registerSettingsRoutes(app, deps, shared) {
     const result = setIdleStopHours(parsed.hours);
     if (!result.ok) return res.status(500).json({ error: result.error });
     return res.json(idleStopPayload(result.hours));
+  });
+
+  // "Grace period when the relay stops a worker" (worker_stop_grace_ms, 3000
+  // by default, 0 … 30000). Every stop reads it: no restart needed.
+  const workerStopGracePayload = (ms) => ({
+    ms,
+    min: WORKER_STOP_GRACE_MS_MIN,
+    max: WORKER_STOP_GRACE_MS_MAX,
+    step: WORKER_STOP_GRACE_MS_STEP,
+    default: DEFAULT_WORKER_STOP_GRACE_MS,
+  });
+
+  app.get('/api/settings/worker-stop-grace', auth, (_req, res) => {
+    res.json(workerStopGracePayload(getWorkerStopGraceMs()));
+  });
+
+  app.post('/api/settings/worker-stop-grace', auth, (req, res) => {
+    const parsed = parseWorkerStopGraceUpdate(req.body?.ms);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
+    const result = setWorkerStopGraceMs(parsed.ms);
+    if (!result.ok) return res.status(500).json({ error: result.error });
+    return res.json(workerStopGracePayload(result.ms));
   });
 
   // Settings → Security → "Direct prompts from host scripts" (the person's).

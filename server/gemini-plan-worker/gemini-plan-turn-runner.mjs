@@ -85,6 +85,8 @@ export const GEMINI_PLAN_CANCEL_KILL_MS = 15_000;
 // How long agy stays quiet before a turn it started by itself is settled.
 export const GEMINI_PLAN_LINGER_QUIET_MS = 5_000;
 export const GEMINI_PLAN_LINGER_TRIGGER = 'gemini_plan_background';
+// Frames that change only the session's state: outside a turn they open none.
+const SESSION_STATE_KINDS = new Set(['available_commands_update', 'current_mode_update']);
 const SETTLE_RETRY_DELAYS_MS = Object.freeze([500, 2_000, 5_000]);
 const COMPACT_COMMAND = 'compact';
 
@@ -225,6 +227,10 @@ export function createGeminiPlanTurnRunner({
 
   function onIdleUpdate(update) {
     if (disposing) return;
+    // Session state, not a turn: agy sends its command list right after
+    // session/new or session/load, which can be read before the turn sets its
+    // sink. The agent keeps the list itself; it never opens a continuation.
+    if (SESSION_STATE_KINDS.has(String(update?.sessionUpdate || ''))) return;
     dbg('agy frame outside a turn', String(update?.sessionUpdate || ''));
     if (!linger) linger = openLinger();
     const current = linger;
@@ -313,6 +319,7 @@ export function createGeminiPlanTurnRunner({
     if (agent) return agent;
     const missing = checkWorkingDirectoryImpl(cwd);
     if (missing) throw missing;
+    mcpServersFor.prepare?.(getSessionTools() || null);
     const resumeId = String(message?.geminiPlanNativeSessionId || message?.nativeSessionId || nativeSessionId || lastAgentSessionId || '').trim();
     agent = await createAgentImpl({
       launchOptions,

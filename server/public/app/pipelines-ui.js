@@ -66,6 +66,8 @@ import { createPipelineTriggerActions } from './pipeline-triggers-ui.mjs';
 import { PIPELINE_TRIGGERS_CSS } from './pipeline-triggers-view.mjs';
 import { PIPELINE_RUN_VIEWER_CSS } from './pipeline-run-viewer.mjs';
 import { createRunViewer } from './pipeline-run-viewer-ui.mjs';
+import { createOrganizerActions, paintQuickBar, PIPELINE_ORG_CSS, renderQuickBar } from './pipeline-org-view.mjs';
+import { notifyHeaderActionsChanged } from './header-priority-actions.mjs';
 import {
   canvasWindowName,
   conflictText,
@@ -100,6 +102,8 @@ let started = false;
 let hostBound = false;
 let previousConversationId = '';
 let pipelines = [];
+// The list's organizer facts (Quick switches, sort, tag counts), or null without migration 0088.
+let organizerData = null;
 let loaded = false;
 let failed = '';
 let creating = null;
@@ -134,7 +138,7 @@ function addStyle() {
   if (document.getElementById('pipelines-style')) return;
   const style = document.createElement('style');
   style.id = 'pipelines-style';
-  style.textContent = `${PIPELINES_CSS}\n${PIPELINE_CANVAS_CSS}\n${PIPELINE_PROPERTIES_CSS}\n${PIPELINE_TRIGGERS_CSS}\n${PIPELINE_RUN_VIEWER_CSS}\n${PIPELINE_SCRIPTS_CSS}`;
+  style.textContent = `${PIPELINES_CSS}\n${PIPELINE_CANVAS_CSS}\n${PIPELINE_PROPERTIES_CSS}\n${PIPELINE_TRIGGERS_CSS}\n${PIPELINE_RUN_VIEWER_CSS}\n${PIPELINE_SCRIPTS_CSS}\n${PIPELINE_ORG_CSS}`;
   document.head.append(style);
 }
 
@@ -168,10 +172,22 @@ const flips = createControlFlips({
   // In place: the nodes stay, so a switch flipped from the keyboard keeps focus and a drag keeps its nodes.
   // A full repaint only when the switches on the page no longer match (it waits while a drag or typing holds).
   show: (pipeline) => {
+    paintQuickBar(document, pipelines);
     if (paintControlSwitches(document.getElementById('messages'), pipeline)) return;
     if (!pointerHeld && !typingInPanel()) renderNow();
   },
   notice: (text) => showTransientRelayNotice(text, 6000),
+});
+// The overview's search, chips, sort, pins, Quick switches and row tools (pipeline-org-view.mjs).
+const organizer = createOrganizerActions({
+  request,
+  pipelineUrl,
+  pipelines: () => pipelines,
+  organizer: () => organizerData,
+  reload: () => loadList(),
+  renderNow: () => renderNow(),
+  notice: (text) => showTransientRelayNotice(text, 6000),
+  flip: (id, key) => flips.flip(id, key),
 });
 const runs = createRunViewer({
   request,
@@ -349,9 +365,12 @@ function renderView() {
   if (popout && editor?.pipeline) document.title = `${editor.pipeline.title || editor.pipeline.key || 'Pipeline'} · canvas`;
   const flipped = focusedSwitch(host);
   if (!editor) {
-    host.replaceChildren(renderPipelineList(document, { pipelines, loading: !loaded && !failed, failed, creating, createError, narrow: isNarrow() }));
+    const keptOrg = organizer.focused(host);
+    const org = organizerData ? { ...organizer.state(), organizer: organizerData } : null;
+    host.replaceChildren(renderPipelineList(document, { pipelines, loading: !loaded && !failed, failed, creating, createError, narrow: isNarrow(), org }));
     host.scrollTop = top;
     if (creating) host.querySelector('.pipelines-new-form input[name="key"]')?.focus?.();
+    else if (keptOrg || org?.tagEditor || org?.groupEdit) organizer.refocus(host, keptOrg);
     else restoreSwitch(host, flipped);
     return;
   }
@@ -382,6 +401,8 @@ function renderView() {
     runForm: triggerActions.runForm(),
     body: editorBody(),
     agentAccessBusy: !!editor.agentAccessBusy,
+    // Shown until the list says the organizer is missing (a deep link opens before the list answers).
+    organizer: !loaded || !!organizerData,
   });
   // Around the kept code field, which never leaves the page (its undo stays).
   if (!scripts.repaint(host, next, code)) host.replaceChildren(next);
@@ -575,14 +596,62 @@ function setFullCanvas(on) {
 
 async function loadList() {
   const answer = await request('GET', '/api/pipelines');
+  const had = !loaded || !!organizerData;
   if (answer.ok && Array.isArray(answer.body.pipelines)) {
     pipelines = answer.body.pipelines;
+    organizerData = answer.body.organizer && typeof answer.body.organizer === 'object' ? answer.body.organizer : null;
     loaded = true;
     failed = '';
   } else if (!loaded) {
     failed = answer.error || 'no answer from this relay';
   }
-  if (!editor) renderNow();
+  // An open page repaints when the organizer's presence flips (its Paused switch).
+  if (!editor || had !== (!loaded || !!organizerData)) renderNow();
+  syncQuickHeader();
+}
+
+// ─── ⚡ in the header: the Quick switches outside the view ─────────────────────
+// header-priority-actions.mjs shows ⚡ (or its ︙ twin) while the bar has
+// entries; the menu is the bar, and its taps go where the bar's go.
+let quickMenu = null;
+
+function syncQuickHeader() {
+  const button = document.getElementById('quick-switches-btn');
+  const bar = renderQuickBar(document, { organizer: organizerData, pipelines, menu: true });
+  const count = String(bar?.querySelectorAll('[data-pipeline-quick-entry]').length || 0);
+  if (button && button.dataset.count !== count) {
+    button.dataset.count = count;
+    notifyHeaderActionsChanged();
+  }
+  if (quickMenu && bar) quickMenu.replaceChildren(bar);
+  else if (quickMenu) closeQuickMenu();
+}
+
+function closeQuickMenu() {
+  quickMenu?.remove();
+  quickMenu = null;
+  document.getElementById('quick-switches-btn')?.setAttribute('aria-expanded', 'false');
+}
+
+/** ⚡: opens the Quick switches under `anchor` (⚡ itself, or ︙ for its twin), or closes them. */
+export function toggleQuickSwitchesMenu({ anchor = 'quick-switches-btn' } = {}) {
+  if (quickMenu) return closeQuickMenu();
+  addStyle();
+  quickMenu = document.createElement('div');
+  quickMenu.className = 'pipelines-quick-menu';
+  quickMenu.setAttribute('role', 'dialog');
+  quickMenu.setAttribute('aria-label', 'Quick switches');
+  const at = document.getElementById(anchor)?.getBoundingClientRect();
+  if (at) Object.assign(quickMenu.style, { top: `${Math.round(at.bottom + 4)}px`, right: `${Math.max(8, Math.round(window.innerWidth - at.right))}px` });
+  quickMenu.addEventListener('click', (event) => {
+    if (event.target instanceof Element) organizer.click(event.target);
+  });
+  document.body.append(quickMenu);
+  document.getElementById('quick-switches-btn')?.setAttribute('aria-expanded', 'true');
+  syncQuickHeader();
+  quickMenu?.querySelector('button:not([disabled])')?.focus();
+  // What it shows now, then the relay's current values.
+  void loadList();
 }
 
 async function loadSchema() {
@@ -691,8 +760,13 @@ function takePipeline(pipeline) {
 }
 
 /** Opens a pipeline's editor (by id or key): the read's answer, or a refusal. */
-export async function openPipeline(id, { tab = 'canvas', run = '' } = {}) {
+export async function openPipeline(id, { tab = 'canvas', run = '', rev = null, script = '', scriptRev = null } = {}) {
   editor = freshEditor(String(id));
+  // `rev`: History at that revision's diff; `script`: the Scripts tab at that script (and `scriptRev`).
+  const revision = Number(rev) > 0 ? Number(rev) : null;
+  const scriptId = String(script || '').trim();
+  if (scriptId) tab = 'scripts';
+  else if (revision) tab = 'history';
   editor.tab = run ? 'runs' : (PIPELINE_TABS.includes(tab) ? tab : 'canvas');
   renderNow();
   const [answer] = await Promise.all([request('GET', pipelineUrl(id)), loadSchema()]);
@@ -709,8 +783,10 @@ export async function openPipeline(id, { tab = 'canvas', run = '' } = {}) {
   renderNow();
   fitToCanvas();
   if (editor.tab === 'history') void loadHistory();
+  if (editor.tab === 'history' && revision && !run) void openRevision(revision);
   if (editor.tab === 'triggers') void triggerActions.load();
   if (editor.tab === 'scripts') void scripts.load();
+  if (editor.tab === 'scripts' && scriptId && !run) void scripts.openAt({ id: scriptId, rev: Number(scriptRev) > 0 ? Number(scriptRev) : null });
   void loadScriptPrograms();
   runs.reset(editor.id);
   if (run) runs.openRun(run, editor.pipeline);
@@ -991,13 +1067,62 @@ async function setAgentsMayRun(id) {
   renderNow();
 }
 
+// The owner's "Agent edits keep agents may run": the relay's answer is what shows.
+async function setAgentEditsKeep(id) {
+  if (!editor?.pipeline || editor.pipeline.id !== id || editor.agentAccessBusy) return;
+  const on = editor.pipeline.agentEditsKeep !== true;
+  editor.agentAccessBusy = true;
+  renderNow();
+  const answer = await request('POST', pipelineUrl(id, '/agent-edits-keep'), { on });
+  if (!editor || editor.id !== id) return;
+  editor.agentAccessBusy = false;
+  if (answer.ok) takeAgentAccess(answer.body);
+  else editor.notice = `Agent edits keep agents may run stays ${on ? 'off' : 'on'}: ${answer.error || 'the relay refused it'}`;
+  renderNow();
+}
+
+// The owner's pause switch on the pipeline's page: no revision; the relay's answer is what shows.
+async function setOwnerPause(id) {
+  if (!editor?.pipeline || editor.pipeline.id !== id || editor.agentAccessBusy) return;
+  const on = !(Array.isArray(editor.pipeline.pausedBy) && editor.pipeline.pausedBy.includes('switch'));
+  editor.agentAccessBusy = true;
+  renderNow();
+  const answer = await request('POST', pipelineUrl(id, '/pause'), { on });
+  if (!editor || editor.id !== id) return;
+  editor.agentAccessBusy = false;
+  if (answer.ok) takePause(answer.body);
+  else editor.notice = `${on ? 'Not paused' : 'Still paused'}: ${answer.error || 'the relay refused it'}`;
+  renderNow();
+}
+
+function takePause(detail) {
+  if (!editor?.pipeline || detail?.pipelineId !== editor.pipeline.id || typeof detail.paused !== 'boolean') return;
+  editor.pipeline = { ...editor.pipeline, paused: detail.paused, pausedBy: Array.isArray(detail.pausedBy) ? detail.pausedBy : [] };
+}
+
+// An answer or a socket event of either owner switch: what it carries is what shows.
 function takeAgentAccess(detail) {
-  if (!editor?.pipeline || detail?.pipelineId !== editor.pipeline.id || typeof detail.agentsMayRun !== 'boolean') return;
-  editor.pipeline = {
-    ...editor.pipeline,
-    agentsMayRun: detail.agentsMayRun,
-    ...(detail.agentsMayRunChange ? { agentsMayRunChange: detail.agentsMayRunChange } : {}),
-  };
+  if (!editor?.pipeline || detail?.pipelineId !== editor.pipeline.id) return;
+  const access = typeof detail.agentsMayRun === 'boolean';
+  const keep = typeof detail.agentEditsKeep === 'boolean';
+  if (!access && !keep) return;
+  const next = { ...editor.pipeline };
+  if (access) {
+    next.agentsMayRun = detail.agentsMayRun;
+    if (detail.agentsMayRunChange) next.agentsMayRunChange = detail.agentsMayRunChange;
+  }
+  if (keep) {
+    next.agentEditsKeep = detail.agentEditsKeep;
+    if (detail.agentEditsKeepChange) next.agentEditsKeepChange = detail.agentEditsKeepChange;
+  }
+  // A socket event carries the whole state: no card flag means the card is gone.
+  if (access && keep) {
+    if (detail.agentsMayRunCard === true) next.agentsMayRunCard = true;
+    else delete next.agentsMayRunCard;
+  } else if (access && detail.agentsMayRun === true) {
+    delete next.agentsMayRunCard;
+  }
+  editor.pipeline = next;
 }
 
 async function deletePipeline() {
@@ -1156,11 +1281,14 @@ async function showNothingOpen() {
  * Opens the Pipelines view, or leaves it for the conversation it was opened
  * from (else `returnTo`). `focus` (a pipeline's id or key) opens its editor.
  */
-export async function togglePipelinesView({ returnTo = '', focus = '', run = '' } = {}) {
+export async function togglePipelinesView({ returnTo = '', focus = '', run = '', rev = null, script = '', scriptRev = null } = {}) {
   const focusId = String(focus || '').trim();
+  // With focus and rev (or script): that revision's diff (an Inbox card's Show diff).
+  const at = { rev, script, scriptRev };
   // With focus: that run of it, in the Runs tab (a session's pipeline pill).
   const runId = String(run || '').trim();
   let cameFrom = '';
+  closeQuickMenu();
   if (active && !viewShown()) {
     cameFrom = previousConversationId;
     leavePipelinesView();
@@ -1168,7 +1296,7 @@ export async function togglePipelinesView({ returnTo = '', focus = '', run = '' 
   if (active && focusId) {
     // Another pipeline (or run) replaces the editor: its unsaved changes are asked about first.
     if (!mayLeavePipelinesView()) return null;
-    return openPipeline(focusId, { run: runId });
+    return openPipeline(focusId, { run: runId, ...at });
   }
   if (active) {
     if (!mayLeavePipelinesView()) return null;
@@ -1205,7 +1333,7 @@ export async function togglePipelinesView({ returnTo = '', focus = '', run = '' 
   void loadSchema();
   if (focusId) {
     void loadList();
-    return openPipeline(focusId, { run: runId });
+    return openPipeline(focusId, { run: runId, ...at });
   }
   await loadList();
   return null;
@@ -1257,6 +1385,10 @@ export function notePipelinesChanged(detail) {
     }
   }
   if (editor?.pipeline) runs.noteChange(detail, editor.pipeline);
+  if ((detail?.action === 'pause' || detail?.action === 'resume') && editor?.pipeline && !editor.agentAccessBusy) {
+    takePause(detail);
+    renderNow();
+  }
   if (detail?.action === 'agents_may_run' && editor?.pipeline && !editor.agentAccessBusy) {
     takeAgentAccess(detail);
     renderNow();
@@ -1276,10 +1408,16 @@ function onClick(event) {
   if (!host?.contains(target)) return;
   const hit = (selector) => target.closest(selector);
   let node;
-  if ((node = hit('[data-pipeline-control]'))) {
+  if (!editor && organizer.click(target)) {
+    // The organizer's: chips, pins, tags, the Quick switches bar, a row's Agents may run.
+  } else if ((node = hit('[data-pipeline-control]'))) {
     void flips.flip(node.dataset.pipelineControlOf, node.dataset.pipelineControl);
   } else if ((node = hit('[data-pipeline-agents-may-run]'))) {
     void setAgentsMayRun(node.dataset.pipelineAgentsMayRun);
+  } else if ((node = hit('[data-pipeline-pause]'))) {
+    void setOwnerPause(node.dataset.pipelinePause);
+  } else if ((node = hit('[data-pipeline-agent-edits-keep]'))) {
+    void setAgentEditsKeep(node.dataset.pipelineAgentEditsKeep);
   } else if ((node = hit('[data-pipeline-new]'))) {
     creating = { key: '', title: '' };
     createError = '';
@@ -1360,7 +1498,9 @@ function bindHost() {
   host.addEventListener('keydown', (event) => {
     if (active && editor?.tab === 'runs' && runs.handleKey(event, editor.pipeline)) return;
     if (active && editor?.tab === 'scripts' && scripts.key(event)) return;
-    const own = event.target instanceof Element && !event.target.closest('[data-pipeline-control]');
+    if (active && !editor && organizer.keydown(event)) return event.preventDefault();
+    // A row opens on Enter or Space, not when they reach a switch, a button or a field in it.
+    const own = event.target instanceof Element && !event.target.closest('[data-pipeline-control], button, input, select, textarea');
     const row = active && !editor && own ? event.target.closest('.pipeline-row[data-pipeline-id]') : null;
     if (row && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
@@ -1379,7 +1519,16 @@ function bindHost() {
     creating = { key, title };
     void createPipeline(key, title);
   });
+  host.addEventListener('change', (event) => {
+    if (active && !editor && event.target instanceof Element) organizer.change(event.target);
+  });
+  host.addEventListener('dragstart', (event) => { if (active && !editor) organizer.dragstart(event); });
+  host.addEventListener('dragover', (event) => { if (active && !editor) organizer.dragover(event); });
+  host.addEventListener('drop', (event) => { if (active && !editor) organizer.drop(event); });
+  // `/` puts the cursor in the overview's search.
+  document.addEventListener('keydown', (event) => { if (active && !editor) organizer.slash(event, host); });
   host.addEventListener('input', (event) => {
+    if (active && !editor && event.target instanceof Element && organizer.input(event.target)) return;
     if (active && editor && event.target instanceof Element && event.target.matches('[data-pipeline-text]')) textEdited(event.target.value);
     else if (active && editor && event.target instanceof Element && scripts.input(event.target)) return;
     else if (active && editor && event.target instanceof Element) triggerActions.input(event.target);
@@ -1511,6 +1660,16 @@ export function startPipelines() {
   narrowQuery?.addEventListener?.('change', () => renderNow());
   bindHost();
   syncButton();
+  // ⚡ shows only with entries: the list once at boot tells.
+  void loadList();
+  document.addEventListener('pointerdown', (event) => {
+    if (quickMenu && !(event.target instanceof Element && event.target.closest('.pipelines-quick-menu, #quick-switches-btn, #chat-actions-menu'))) closeQuickMenu();
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (!quickMenu || event.key !== 'Escape') return;
+    closeQuickMenu();
+    document.getElementById('quick-switches-btn')?.focus();
+  });
   const messages = document.getElementById('messages');
   if (messages && typeof MutationObserver === 'function') new MutationObserver(syncButton).observe(messages, { childList: true });
   window.addEventListener?.('beforeunload', (event) => {

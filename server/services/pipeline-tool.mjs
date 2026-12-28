@@ -52,6 +52,7 @@ import {
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_LIMITS,
   REMOTE_RELAY_LOCAL_ALIAS,
+  REMOTE_RELAY_NO_GROUP,
   REMOTE_RELAY_PIPELINE_ACTIONS,
   REMOTE_RELAY_PIPELINE_PEER_PATH,
   normalizeRemoteRelayPermission,
@@ -69,6 +70,7 @@ import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { REMOTE_INBOUND_DISABLED_RESPONSE, readRemoteRelayRequest, remoteRelayInboundEnabled } from './remote-relay-inbound.mjs';
 import { PIPELINE_ERRORS, PipelineError } from './pipeline-service.mjs';
 import { PIPELINE_SCRIPT_ERRORS } from './pipeline-script-service.mjs';
+import { PIPELINE_ORG_ERRORS } from './pipeline-organizer.mjs';
 import { scriptNameProblem } from '../../shared/pipeline-local-segments.mjs';
 import { compareSemverIsh, parseSemverIsh } from '../../shared/update-semver.mjs';
 import { PIPELINE_RUN_ERRORS, PipelineRunError } from './pipeline-engine.mjs';
@@ -81,7 +83,7 @@ import { PEER_HOP_WAIT_MAX_SECONDS, PEER_READ_FIRST_MS, PEER_READ_MAX_MS, runOut
 const LOG_PREFIX = '[pipelines]';
 const INTERNAL_TEXT = 'The pipeline action failed on this relay; see its server log.';
 // The actions that change something: counted and audited as writes.
-export const PIPELINE_WRITE_ACTIONS = Object.freeze(['update_pipeline', 'run_pipeline', 'control_run', 'step_result']);
+export const PIPELINE_WRITE_ACTIONS = Object.freeze(['update_pipeline', 'run_pipeline', 'control_run', 'step_result', 'organize_pipelines']);
 // The actions a pipeline grant covers (the rest: create needs the right, step_result the step).
 const GRANTED_ACTIONS = Object.freeze(['update_pipeline', 'run_pipeline', 'control_run']);
 // The actions "Agents may run and control" lets an agent do without a grant.
@@ -171,12 +173,16 @@ function createPipelineActions({ parts, logger = console } = {}) {
       title: view.title || '',
       state: view.state,
       paused: !!view.paused,
+      // Why: the file's run.paused and/or the owner's pause switch (the switch is the owner's alone).
+      ...(Array.isArray(view.pausedBy) && view.pausedBy.length ? { pausedBy: view.pausedBy } : {}),
       version: view.version,
       updatedAt: view.updatedAt,
       ...(view.deletedAt ? { deletedAt: view.deletedAt } : {}),
       ...(typeof view.problemCount === 'number' ? { problemCount: view.problemCount } : {}),
       // The owner's "Agents may run and control": run_pipeline and control_run need no grant then.
       agentsMayRun: view.agentsMayRun === true,
+      // The owner's "Agent edits keep agents may run": saves by agents with an edit grant (its maintainer too) keep it on.
+      agentEditsKeep: view.agentEditsKeep === true,
       // The header's use line: when to run it and with which inputs.
       ...(useLineOf(view) ? { use: useLineOf(view) } : {}),
       // Its maintainer's state ("maintainer waiting for the owner's Allow" until allowed).
@@ -276,8 +282,17 @@ function createPipelineActions({ parts, logger = console } = {}) {
     };
   }
 
-  function listPipelines() {
-    return { pipelines: parts.service().list().map(pipelineSummary) };
+  // This relay's own agents also see the tags and groups (organize_pipelines), a paired relay not.
+  function listPipelines(call) {
+    const service = parts.service();
+    const own = call.actor?.kind === 'agent' && service.organizer?.available?.();
+    const pipelines = service.list().map((view) => {
+      const org = own && view.org;
+      return { ...pipelineSummary(view), ...(org?.tags?.length ? { tags: org.tags } : {}), ...(org?.group ? { group: org.group } : {}) };
+    });
+    if (!own) return { pipelines };
+    const groups = (service.organizerOverview()?.groups || []).map(({ id, name, parentId, byAgent }) => ({ id, name, ...(parentId ? { parentId } : {}), ...(byAgent ? { byAgent } : {}) }));
+    return { pipelines, groups, agentsMayOrganize: service.organizer.agentsMayOrganize() };
   }
 
   // Each step's registered files ({ port, relay, path, bytes, sha256, mime }; relay 'this' is the run's relay).
@@ -397,8 +412,8 @@ function createPipelineActions({ parts, logger = console } = {}) {
     if (args.create) checkNewScriptName(view, args.script);
     else if (args.name) refuseScriptRename(args.name);
     const seen = args.create ? null : checkScriptVersion(view, args.script, args.version);
-    await call.needGrant('update_pipeline', view, pipelineScriptSegments(view.model), remoteCallLabels(view.model), seen?.name || args.script);
-    const opts = { ...(args.note ? { note: args.note } : {}) };
+    const decision = await call.needGrant('update_pipeline', view, pipelineScriptSegments(view.model), remoteCallLabels(view.model), seen?.name || args.script);
+    const opts = { ...(args.note ? { note: args.note } : {}), ...(keepsAccess(call, view, decision) ? { keepAccess: true } : {}) };
     const ref = seen?.id;
     let done;
     let how = {};
@@ -427,6 +442,34 @@ function createPipelineActions({ parts, logger = console } = {}) {
       script: { id: done.scriptId, name: done.name, version: done.version, ...(done.deletedAt ? { deletedAt: done.deletedAt } : {}) },
       ...(done.unchanged ? { unchanged: true } : how),
       ...(done.pipelineRev ? { pipelineRev: done.pipelineRev } : {}),
+      ...accessFieldsOf(done),
+    };
+  }
+
+  /**
+   * Whether this save may keep "Agents may run and control" on (the owner's
+   * "Agent edits keep agents may run" decides in the service): this relay's
+   * agent holding an edit grant for this pipeline (a stored one, the
+   * creator's, or the owner's Allow once), or this pipeline's own allowed
+   * maintainer. Any other resolver's right and every paired relay's save
+   * (whose needGrant answers nothing) never keep.
+   */
+  function keepsAccess(call, view, decision) {
+    if (call.actor?.kind !== 'agent' || text(call.actor.relayId) !== text(parts.selfRelayId?.() ?? call.actor.relayId)) return false;
+    if (decision?.scope === 'session' || decision?.scope === 'once') return true;
+    if (decision?.scope !== 'resolver') return false;
+    try {
+      return parts.maintainer?.()?.resolver?.({ pipelineId: view.id, conversationId: call.conversationId, level: 'edit' }) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The save's word on "Agents may run and control": turned off (the owner got a card) or kept on. */
+  function accessFieldsOf(done) {
+    return {
+      ...(done?.agentsMayRunOff ? { agentsMayRunOff: done.agentsMayRunOff } : {}),
+      ...(done?.agentsMayRunKept ? { agentsMayRunKept: done.agentsMayRunKept } : {}),
     };
   }
 
@@ -471,19 +514,25 @@ function createPipelineActions({ parts, logger = console } = {}) {
       } catch (error) {
         logger?.warn?.(`${LOG_PREFIX} the creator's grant of ${made.key} was not stored: ${error?.message || error}`);
       }
-      return { created: true, pipeline: { id: made.pipelineId, key: made.key, state: made.state, version: made.version }, grant: granted ? ['edit'] : [], mirror: mirrorFor(call, made.mirror || null) };
+      return { created: true, pipeline: { id: made.pipelineId, key: made.key, state: made.state, version: made.version }, grant: granted ? ['edit'] : [], mirror: mirrorFor(call, made.mirror || null), ...accessFieldsOf(made) };
     }
     const view = service.read(args.pipeline);
     checkVersion(view, args.version);
     const asMaintainer = maintainerActs(call, view, 'update_pipeline');
     if (asMaintainer) checkMaintainerSave(view, args);
-    await call.needGrant('update_pipeline', view, scriptsOf(view.model, args.text), remoteCallLabels(view.model, args.text));
+    const decision = await call.needGrant('update_pipeline', view, scriptsOf(view.model, args.text), remoteCallLabels(view.model, args.text));
     const newText = args.revert ? service.revision(view.id, args.revert).text : !args.delete && args.text;
     if (newText) await needLinkRight(call, view.model, newText);
     // Every save but a delete, a state-only one too (activate).
     if (!args.delete) await needCalls(call, view.model, newText ? safeModel(newText) : view.model);
     // The version read before the card: a change meanwhile is a conflict.
-    const opts = { version: view.version, ...(args.note ? { note: args.note } : {}), ...(asMaintainer ? { asMaintainer } : {}) };
+    const opts = {
+      version: view.version,
+      ...(args.note ? { note: args.note } : {}),
+      ...(asMaintainer ? { asMaintainer } : {}),
+      // A delete never keeps (the service checks that too).
+      ...(!args.delete && keepsAccess(call, view, decision) ? { keepAccess: true } : {}),
+    };
     let done;
     if (args.delete) done = { ...service.remove(call.actor, view.id, opts), deleted: true };
     else if (args.revert) done = { ...service.revert(call.actor, view.id, { ...opts, rev: args.revert, ...(args.state ? { state: args.state } : {}) }), reverted: args.revert };
@@ -497,6 +546,7 @@ function createPipelineActions({ parts, logger = console } = {}) {
       ...(done.deleted ? { deleted: true } : {}),
       ...(done.reverted ? { revertedTo: done.reverted } : {}),
       ...(done.mirror ? { mirror: mirrorFor(call, done.mirror) } : {}),
+      ...accessFieldsOf(done),
     };
   }
 
@@ -715,7 +765,25 @@ function createPipelineActions({ parts, logger = console } = {}) {
     run_pipeline: runPipeline,
     control_run: controlRun,
     step_result: stepResult,
+    organize_pipelines: organizePipelines,
   });
+
+  // Tags and groups only (pipeline-org-agents.mjs); the switch is read before the `pipelines` right card.
+  async function organizePipelines(call, args) {
+    const service = parts.service();
+    if (!service.organizer?.agentsMayOrganize?.()) {
+      throw new Refusal(403, PIPELINE_ORG_ERRORS.agentsOff, 'The owner has not let agents organize pipelines (Settings → Pipelines). Nothing was changed.');
+    }
+    await call.needOrganize();
+    const group = text(args.group);
+    const { changes } = service.organizeAsAgent(call.actor, {
+      tags: isPlainObject(args.tags) ? args.tags : {},
+      move: text(args.pipeline) ? { pipeline: text(args.pipeline), group: group.toLowerCase() === REMOTE_RELAY_NO_GROUP ? null : group } : undefined,
+      createGroup: text(args.create_group) || undefined,
+      renameGroup: text(args.rename_group) ? { group: text(args.rename_group), name: text(args.name) } : undefined,
+    });
+    return { changes, note: 'Each change shows in the owner\'s Inbox, with Undo.' };
+  }
 
   return { act: (call, action, args) => ACTIONS[action](call, args || {}) };
 }
@@ -971,6 +1039,11 @@ export function createPipelineTool({
     };
   }
 
+  // The organizer is the owner's and stays on its relay: agents of another relay never tag or group there.
+  function peerRefused(name = '') {
+    return new Refusal(403, PIPELINE_ORG_ERRORS.peer, `organize_pipelines works only for this relay's own agents${name ? `, not on relay "${name}"` : ''}. Nothing was changed.`);
+  }
+
   // ─── On this relay ─────────────────────────────────────────────────────────
 
   function localCall(call) {
@@ -980,6 +1053,7 @@ export function createPipelineTool({
       actor: { kind: 'agent', relayId: selfRelayId(), conversationId: call.conversationId, calledAs: call.conversationId, relayName: call.relayName },
       needCreate: (key) => needCreateRight(call, key, where),
       needLink: (link) => needLinkRight(call, link, where),
+      needOrganize: () => needRight(call, CREATE_RIGHT, 'tags and groups of pipelines', where, 'so no pipeline can be organized'),
       needGrant: (action, view, scripts, remote = remoteCallLabels(view.model), script = '') => needGrant(call, action, { grantId: view.id, key: view.key, id: view.id }, scripts, where, remote, script),
       // A call is checked at save time; its runs then start the child without asking.
       needCall: async (child) => {
@@ -1252,6 +1326,7 @@ export function createPipelineTool({
   }
 
   async function runThere(call, action, args, relay) {
+    if (action === 'organize_pipelines') throw peerRefused(relay.name);
     const write = PIPELINE_WRITE_ACTIONS.includes(action);
     if (!access(call.conversationId, relay)) {
       throw new Refusal(403, REMOTE_RELAY_ERROR_CODES.locked,
@@ -1339,6 +1414,7 @@ export function createPipelineTool({
         `This relay gives yours the permission "${permission}"; ${action} needs "${remoteRelayActionPermission(action)}". Nothing was read or changed.`,
         { permission, needed: remoteRelayActionPermission(action) });
     }
+    if (action === 'organize_pipelines') return knownFailure(await selfName(), action, peerRefused());
     const write = PIPELINE_WRITE_ACTIONS.includes(action);
     let relayName = REMOTE_RELAY_LOCAL_ALIAS;
     let conversationId = '';

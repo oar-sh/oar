@@ -4,7 +4,7 @@ import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
 import { CALL_ERRORS, CALL_PROBLEMS } from '../../shared/pipeline-calls.mjs';
-import { callGuard, createPipelineCalls } from './pipeline-calls.mjs';
+import { callGuard, childMarkedOutputs, childMarksOf, createPipelineCalls } from './pipeline-calls.mjs';
 
 const QUIET = { warn() {}, log() {} };
 const AT = '2026-12-17T08:00:00.000Z';
@@ -82,6 +82,29 @@ function ctxOf(run, { segment = 'call', key = 'child', stepId = 'stp_1', inputs 
     fail: (error) => did.push(['fail', error]),
   };
 }
+
+// The run-time marks of a call (shared/pipeline-untrusted.mjs): read from the run, every port marked when it cannot be read.
+const MARK_MODEL = { inputs: [{ name: 'topic', type: 'text' }], segments: { fetch: { type: 'http', url: 'https://api.example.com/x' }, call: { type: 'pipeline', pipeline: 'kid', inputs: { page: 'fetch.body', topic: 'inputs.topic', size: 3 } } } };
+const markCtx = (inputs = MARK_MODEL.segments.call.inputs) => ({ model: MARK_MODEL, run: { id: 'run_p1', trigger: {} }, step: { id: 'stp_c1', segment: 'call', itemKey: '' }, segment: { ...MARK_MODEL.segments.call, inputs } });
+const unreadable = () => { throw new Error('the run is gone'); };
+
+test('childMarksOf: the call\'s inputs fed from a marked value; every input when the run cannot be read, none when it has none', () => {
+  assert.deepEqual(childMarksOf(() => ({ steps: [] }), markCtx()), { untrusted: ['page'] });
+  assert.deepEqual(childMarksOf(unreadable, markCtx()), { untrusted: ['page', 'topic', 'size'] });
+  assert.deepEqual(childMarksOf(unreadable, markCtx({})), {});
+  assert.deepEqual(childMarksOf(unreadable, { ...markCtx(), segment: { type: 'pipeline' } }), {});
+});
+
+test('childMarkedOutputs: the child\'s marked outputs as read_run says them; every output when the child cannot be read', () => {
+  const outputs = { page: 'p', draft: 'd' };
+  const asked = [];
+  const read = (runId, options) => { asked.push([runId, options]); return { run: { untrusted: { inputs: [], outputs: ['page', 7] } } }; };
+  assert.deepEqual(childMarkedOutputs(read, 'run_k1', outputs), ['page']);
+  assert.deepEqual(asked, [['run_k1', { view: 'compact' }]]);
+  assert.deepEqual(childMarkedOutputs(() => ({ run: {} }), 'run_k1', outputs), [], 'a child that marks nothing');
+  assert.deepEqual(childMarkedOutputs(unreadable, 'run_k1', outputs), ['page', 'draft']);
+  assert.deepEqual(childMarkedOutputs(unreadable, 'run_k1', null), []);
+});
 
 test('an active save that closes a cycle is refused; a draft save keeps it as a problem', () => {
   const h = setup();

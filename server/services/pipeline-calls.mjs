@@ -23,6 +23,10 @@
 //   (through the relay's onChange chain) update the step's wait reason.
 //   A child cancelled by hand fails the step without retry; any end of the
 //   parent step cancels the child, queued or running.
+// - A child input fed from an untrusted value of the parent is untrusted
+//   inside the child: its trigger lists it under `untrusted` (childMarks).
+//   A child output taken from an untrusted value stays untrusted here: the
+//   step keeps its name in UNTRUSTED_OUTPUTS_STATE (childMarkedOutputs).
 
 import { parsePipelineText } from '../../shared/pipeline-format.mjs';
 import {
@@ -36,8 +40,9 @@ import {
   isCallProblem,
   outputWarnings,
 } from '../../shared/pipeline-calls.mjs';
-import { checkPortDef, checkPortValue, portTypeText, portTypesMatch, readSegmentInput, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
+import { checkPortDef, checkPortValue, placeholderSyntaxWarnings, portTypeText, portTypesMatch, readSegmentInput, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
 import { remoteChainOf } from '../../shared/pipeline-relay-rules.mjs';
+import { UNTRUSTED_OUTPUTS_STATE, untrustedMarks, untrustedReads, untrustedWarnings, upstreamMarkedRefs } from '../../shared/pipeline-untrusted.mjs';
 import { createPipelineRepository } from '../repositories/pipeline-repository.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
 import { CHILD_STOPPED_CODE } from './pipeline-relay-offline.mjs';
@@ -66,6 +71,45 @@ const parseJson = (value, fallback = null) => {
     return fallback;
   }
 };
+
+/**
+ * The child's inputs fed from an untrusted value of the parent
+ * (shared/pipeline-untrusted.mjs), for its trigger: { untrusted: [name] },
+ * or {} when there are none. The child marks them as its own.
+ */
+export function childMarks(ctx, { refs = [] } = {}) {
+  const marks = untrustedMarks(ctx?.model, { inputs: ctx?.run?.trigger?.untrusted, refs });
+  const reads = untrustedReads({ inputs: ctx?.segment?.inputs }, marks);
+  const names = [...new Set(reads.map((read) => read.name))];
+  return names.length ? { untrusted: names } : {};
+}
+
+/**
+ * childMarks with the run-time marks of the steps the call reads (a called
+ * pipeline's marked outputs), from `readRun(runId)` (the engine's). When the
+ * run cannot be read, every input of the call counts as marked.
+ */
+export function childMarksOf(readRun, ctx) {
+  try {
+    return childMarks(ctx, { refs: upstreamMarkedRefs(readRun(ctx.run.id)?.steps, ctx.step) });
+  } catch {
+    const names = Object.keys(isMap(ctx?.segment?.inputs) ? ctx.segment.inputs : {});
+    return names.length ? { untrusted: names } : {};
+  }
+}
+
+/**
+ * The names of a succeeded child run's outputs it took from a marked value
+ * (read_run's `untrusted.outputs`); every output when that cannot be read.
+ */
+export function childMarkedOutputs(readRun, childRunId, outputs) {
+  try {
+    const marked = readRun(childRunId, { view: 'compact' })?.run?.untrusted?.outputs;
+    return Array.isArray(marked) ? marked.filter((name) => typeof name === 'string') : [];
+  } catch {
+    return Object.keys(isMap(outputs) ? outputs : {});
+  }
+}
 
 /**
  * The run-time guard: null, or { code, message } when a run of
@@ -115,6 +159,7 @@ export function createPipelineCalls({
 } = {}) {
   if (!db) throw new Error('createPipelineCalls needs db');
   const engineOf = () => (typeof engine === 'function' ? engine() : engine);
+  const readRunOf = (runId, options) => engineOf().readRun(runId, options);
   const iso = () => new Date(now()).toISOString();
   const warn = (message) => {
     try { logger?.warn?.(`[pipelines] calls: ${message}`); } catch {}
@@ -187,7 +232,7 @@ export function createPipelineCalls({
     if (!deleted) after.set(key, { id, key, state, model, problems: [] });
     const named = new Set([key, previousKey].filter(Boolean));
     const callers = [];
-    const warnings = deleted ? [] : withLines(outputWarnings(model), textMd);
+    const warnings = deleted ? [] : withLines([...outputWarnings(model), ...untrustedWarnings(model), ...placeholderSyntaxWarnings(model)], textMd);
     for (const head of others.values()) {
       if (!callKeys(head.model).some((called) => named.has(called))) continue;
       const rest = new Map([...after].filter(([name]) => name !== head.key));
@@ -387,7 +432,7 @@ export function createPipelineCalls({
     try {
       answer = engineOf().trigger({
         pipeline: pin.pipelineId,
-        source: { kind: 'pipeline', parentRunId: parentRun.id, parentStepId: ctx.step.id, segment: ctx.step.segment },
+        source: { kind: 'pipeline', parentRunId: parentRun.id, parentStepId: ctx.step.id, segment: ctx.step.segment, ...childMarksOf(readRunOf, ctx) },
         inputs: isMap(ctx.inputs) ? ctx.inputs : {},
         parent: { runId: parentRun.id, stepId: ctx.step.id },
       });
@@ -408,7 +453,12 @@ export function createPipelineCalls({
   /** The child ended: its outputs, or a failed attempt (a cancel by hand without retry). */
   function settle(ctx, child) {
     const key = text(ctx.state().childKey) || text(ctx.segment?.pipeline);
-    if (child.state === 'succeeded') return ctx.complete(parseJson(child.outputs_json, {}) || {});
+    if (child.state === 'succeeded') {
+      // The outputs the child took from a marked value stay marked here.
+      const outputs = parseJson(child.outputs_json, {}) || {};
+      ctx.setState({ [UNTRUSTED_OUTPUTS_STATE]: childMarkedOutputs(readRunOf, child.id, outputs) });
+      return ctx.complete(outputs);
+    }
     const error = parseJson(child.error_json, {}) || {};
     const why = text(error.message) || text(error.code);
     if (child.state === 'cancelled') {

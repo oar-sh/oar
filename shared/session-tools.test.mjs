@@ -95,8 +95,8 @@ test('validation: known keys only, booleans only, null only where allowed', () =
 
 test('which providers can switch what', () => {
   assert.deepEqual(SESSION_TOOL_PROVIDERS, ['claude', 'claude-api', 'deepseek', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan', 'github', 'cursor', 'grok']);
-  // Codex: its shell and its file edits switch; it has no read, web, agent or skill tool of its own.
-  assert.deepEqual(switchableToolKeys('openai-codex'), ['relay_tool', 'preview', 'builtin.shell', 'builtin.edit']);
+  // Codex: its shell, its file edits, its web search and its sub-agents switch; its reads and skills do not.
+  assert.deepEqual(switchableToolKeys('openai-codex'), ['relay_tool', 'preview', 'builtin.shell', 'builtin.edit', 'builtin.web', 'builtin.subagents']);
   assert.equal(providerHasSessionTools('openai-codex'), true);
   assert.deepEqual(switchableToolKeys('codex-plan'), switchableToolKeys('openai-codex'));
   // agy: its own tools by ACP kind; no sub-agents, no skills.

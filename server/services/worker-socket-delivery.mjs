@@ -46,6 +46,9 @@ export function createWorkerSocketDelivery(deps) {
     // The safe folders (Settings → Security) and the folders they may not
     // touch; absent in a test that does not need them.
     getClaudeSafeFolders = () => null,
+    // The session's MCP gateway entries ({ url, token, servers } or null;
+    // mcp-gateway/session-delivery.mjs); absent in a test that does not need them.
+    mcpDeliveryFor = () => null,
     claudeAttributionForConversation,
     deepseekAttributionForConversation,
     computeRetryDelayMs,
@@ -247,6 +250,16 @@ export function createWorkerSocketDelivery(deps) {
             // The session's tool selection, the same map as OAR_SESSION_TOOLS at
             // launch: a worker whose CLI was built with another one rebuilds it.
             sessionTools: readSessionTools(conv?.tools_json),
+            // The MCP servers it has on, through the relay's gateway (null:
+            // none). Present on every delivery, so a worker drops entries
+            // the session switched off.
+            mcpGateway: (() => {
+              try {
+                return mcpDeliveryFor({ conversationId: out.conversationId, providerType: deliveredProvider || 'github', toolsJson: conv?.tools_json, mcpToolsJson: conv?.mcp_tools_json ?? null }) || null;
+              } catch {
+                return null;
+              }
+            })(),
             // What this session's commits and PRs say (Claude and Claude
             // Cloud): the finished settings object, or null for the CLI's own
             // attribution. Always present on such a delivery, so the worker can

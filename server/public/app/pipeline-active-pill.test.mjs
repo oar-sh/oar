@@ -110,9 +110,9 @@ test('a pill opening a run in place of an editor with unsaved changes asks first
   const ui = await readFile(new URL('./pipelines-ui.js', import.meta.url), 'utf8');
   const views = await readFile(new URL('./main-views.js', import.meta.url), 'utf8');
   // The view's own toggle: the focused open is guarded like the plain leave.
-  assert.match(ui, /if \(active && focusId\) \{[^}]*if \(!mayLeavePipelinesView\(\)\) return null;\s*return openPipeline\(focusId, \{ run: runId \}\);/);
+  assert.match(ui, /if \(active && focusId\) \{[^}]*if \(!mayLeavePipelinesView\(\)\) return null;\s*return openPipeline\(focusId, \{ run: runId, \.\.\.at \}\);/);
   // The window wrapper asks before it leaves the other views, so a refusal leaves them as they were.
-  assert.match(views, /window\.togglePipelinesView = \(\{ focus = '', run = '' \} = \{\}\) => \{[^}]*?if \(isPipelinesViewActive\(\) && !mayLeavePipelinesView\(\)\) return null;\s*leaveViews\('inbox', 'media', 'projects'\);/);
+  assert.match(views, /window\.togglePipelinesView = \(\{ focus = '', run = ''[^}]*\} = \{\}\) => \{[^}]*?if \(isPipelinesViewActive\(\) && !mayLeavePipelinesView\(\)\) return null;\s*leaveViews\('inbox', 'media', 'projects'\);/);
 });
 
 test('a list answer asked before a session\'s run edge does not take its pill away', () => {

@@ -35,7 +35,7 @@ const scripted = (key = 'demo', name = 'room.py') => lines(
   '',
 );
 
-function setup() {
+function setup({ cards = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const changes = [];
@@ -48,6 +48,7 @@ function setup() {
     randomId: (prefix) => `${prefix}${String(serial += 1).padStart(4, '0')}`,
     onChange: (change) => changes.push(change),
     platform: 'linux',
+    cards,
     logger: { warn() {} },
   });
   return { db, service, scripts: service.scripts, changes };
@@ -378,6 +379,48 @@ test('every script write by an agent turns "Agents may run" off, and the agent c
     refused(() => service.setAgentsMayRun(AGENT, 'demo', true), E.ownerOnly);
     assert.equal(service.read('demo').agentsMayRun, false, label);
   }
+});
+
+test('a script write by an agent: kept with keepAccess and the owner\'s setting on, else off with one card naming the script and its rev; a rename leaves one card', () => {
+  const raised = [];
+  const withdrawn = [];
+  const cards = {
+    raise: (card) => { raised.push(card); return `ask_${raised.length}`; },
+    withdraw: (id) => withdrawn.push(id),
+  };
+  const { service, scripts } = setup({ cards });
+  service.create(OWNER, { text: scripted() });
+  scripts.create(OWNER, 'demo', { name: 'room.py', code: 'one\n' });
+  service.setAgentsMayRun(OWNER, 'demo', true);
+  service.setAgentEditsKeep(OWNER, 'demo', true);
+
+  const kept = scripts.update(AGENT, 'demo', 'room.py', { code: 'two\n', version: 1, keepAccess: true });
+  assert.equal(kept.agentsMayRunKept.script.name, 'room.py');
+  assert.equal(kept.agentsMayRunKept.script.version, 2);
+  assert.equal(kept.agentsMayRunOff, undefined);
+  assert.equal(service.read('demo').agentsMayRun, true);
+  assert.equal(raised.length, 0);
+
+  // Without the caller's keepAccess (no edit grant held), it goes off and the owner gets a card.
+  const off = scripts.update(AGENT, 'demo', 'room.py', { code: 'three\n', version: 2 });
+  assert.deepEqual(off.agentsMayRunOff.pipelines.map((entry) => entry.key), ['demo']);
+  assert.equal(service.read('demo').agentsMayRun, false);
+  assert.equal(raised.length, 1);
+  assert.equal(raised[0].system, 'pipeline_access');
+  assert.deepEqual(raised[0].options, ['Turn on again', 'Show diff']);
+  assert.match(raised[0].question, /script room\.py \(rev 3\) of pipeline demo/);
+  assert.match(raised[0].detail, /-two\n\+three/);
+  assert.equal(raised[0].ref.scriptName, 'room.py');
+  assert.equal(raised[0].ref.scriptRev, 3);
+
+  // A rename of a used script writes the pipeline too: the old card goes, one new card stays.
+  service.setAgentsMayRun(OWNER, 'demo', true);
+  assert.deepEqual(withdrawn, ['ask_1']);
+  service.setAgentEditsKeep(OWNER, 'demo', false);
+  scripts.rename(AGENT, 'demo', 'room.py', { name: 'hall.py', version: 3, pipelineVersion: service.read('demo').version });
+  assert.equal(service.read('demo').agentsMayRun, false);
+  assert.equal(raised.length - withdrawn.length, 1, JSON.stringify({ raised: raised.length, withdrawn }));
+  assert.equal(service.read('demo').agentsMayRunCard, true);
 });
 
 test('restore by name: a deleted script wins over a live one of that name in another case, and the name is taken', () => {

@@ -382,9 +382,13 @@ export const FAILURE_SKIP_EXEMPT_CODES = Object.freeze([
   // A placeholder with no value: the pipeline text is at fault, the run holds.
   'placeholder',
   'executor_placeholder',
+  // An executor model or effort read from untrusted text: refused, the pipeline text is at fault, the run holds.
+  'executor_untrusted',
   // A bug, or a relay that cannot run the segment type: never swallowed.
   'handler_error',
   'no_handler',
+  // The relay could not read the run, so it does not know which values are untrusted.
+  'run_unreadable',
 ]);
 
 /** Failures a step with failure.skip ends as skipped for, once its retries are spent. */

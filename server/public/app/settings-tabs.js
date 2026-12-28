@@ -8,7 +8,7 @@ const SETTINGS_PROVIDER_TAB_STORAGE_KEY = 'copilot_settings_provider_tab';
 // General leads: `SETTINGS_TABS[0]` is the tab a first-time visitor lands on.
 // A remembered tab or a deep link to General still lands there after its
 // Appearance block got a tab of its own.
-export const SETTINGS_TABS = ['general', 'appearance', 'providers', 'tools', 'relays', 'security', 'browser-link', 'previews', 'shares', 'notifications', 'bots'];
+export const SETTINGS_TABS = ['general', 'appearance', 'providers', 'tools', 'mcp-servers', 'relays', 'security', 'browser-link', 'previews', 'shares', 'notifications', 'bots'];
 // The provider sub-tabs. The strip shows them A to Z by label
 // (sortProviderTabStrip), hidden ones in their place. A first-time visitor
 // lands on Copilot's while it is on, else on the first provider that is on.

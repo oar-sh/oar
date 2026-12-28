@@ -81,7 +81,9 @@ export const RELAY_EVENT_PROJECT_LEVEL_TYPES = Object.freeze([RELAY_EVENT_PROJEC
 // moved to another milestone: `from` and `to` are the milestones' keys, the
 // milestone fields name the one it went to. A relay older than slice_moved
 // reads it as a warning on that slice (its line's last case).
-export const PROJECT_CHANGED_KINDS = Object.freeze(['slice_state', 'slice_moved', 'milestone_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
+// `release_closed` is a release group closed as a release: releaseGroupId,
+// releaseKey and releaseVersion name it (an older relay reads a warning).
+export const PROJECT_CHANGED_KINDS = Object.freeze(['slice_state', 'slice_moved', 'milestone_closed', 'release_closed', 'paused', 'resumed', 'deleted', 'moved', 'warning']);
 // The kinds after which the subscription has ended.
 export const PROJECT_CHANGED_LAST_KINDS = Object.freeze(['deleted', 'moved']);
 // Who made the change, as a class: the owner, an agent of the project's home
@@ -836,6 +838,10 @@ function projectChangedLine(prefix, detail) {
   else if (change === 'slice_moved') {
     what = `${named('slice', detail.sliceKey, detail.sliceId)} moved from ${named('milestone', detail.from, '')} to ${named('milestone', detail.milestoneKey || detail.to, detail.milestoneId)}`;
   } else if (change === 'milestone_closed') what = `${named('milestone', detail.milestoneKey, detail.milestoneId)} closed`;
+  else if (change === 'release_closed') {
+    const version = oneLine(plain(detail.releaseVersion), 40);
+    what = `${named('release group', detail.releaseKey, detail.releaseGroupId)} released${version ? ` as ${quote(version, 40)}` : ''}`;
+  }
   else if (change === 'paused' || change === 'resumed') what = `${change} (${state(detail.from)} → ${state(detail.to)})`;
   else if (change === 'deleted') what = 'deleted';
   else if (change === 'moved') what = `moved to relay ${id(detail.toRelayId) || 'unknown'}`;

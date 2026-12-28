@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { commandWords, isPlanReadOnlyCommand, planWordsAllowed, shellWords } from './codex-plan-commands.mjs';
+import { GIT_REQUIRED, PLAN_GIT_FORMS_INSTRUCTION, commandWords, isPlanReadOnlyCommand, planCommandRefusal, planWordsAllowed, shellWords } from './codex-plan-commands.mjs';
 
 // Every form Codex may send a line in: bare, and under its bash wrapper in
 // single and double quotes (where the line allows each).
@@ -62,10 +62,10 @@ const VALUED_CLUSTERS = [
   ['egrep', 'egrep -er x .', 'egrep -re x .'],
   ['fgrep', 'fgrep -fi p f', 'fgrep -if p f'],
   ['rg', 'rg -gi x y', 'rg -ig x y'],
-  ['git log', 'git log -np 3', 'git log -pn 3'],
-  ['git diff', 'git diff -Uw 3', 'git diff -wU 3'],
-  ['git show', 'git show -np 3', 'git show -pn 3'],
-  ['git blame', 'git blame -Ls 1,5 f', 'git blame -sL 1,5 f'],
+  ['git log', 'git log --no-ext-diff --no-textconv -np 3', 'git log --no-ext-diff --no-textconv -pn 3'],
+  ['git diff', 'git diff --no-ext-diff --no-textconv -Uw 3', 'git diff --no-ext-diff --no-textconv -wU 3'],
+  ['git show', 'git show --no-ext-diff --no-textconv -np 3', 'git show --no-ext-diff --no-textconv -pn 3'],
+  ['git blame', 'git blame --no-textconv -Ls 1,5 f', 'git blame --no-textconv -sL 1,5 f'],
   ['git grep', 'git grep -An 3 x', 'git grep -nA 3 x'],
 ];
 
@@ -88,12 +88,41 @@ test('plain reads pass: listed flags, clusters of listed letters, quoted operand
     'ls', 'ls -la src', 'ls -1A', 'cat README.md', "cat 'a b'", 'head -n 20 a.txt', 'head -5 f', 'tail -n 5 f', 'wc -l a b', 'pwd',
     'rg -n foo src', "rg -n --glob '*.md' foo", 'rg --files', 'grep -rn foo .', 'grep -rn -e foo .', 'grep -A 3 x f', "find . -name '*.js' -type f",
     'find src -maxdepth 2 -name x -print', 'find . -mtime -1', 'sed -n 1,40p a.txt', "sed -n '/start/p' f", 'sed -n 1p -- -f',
-    'git status', 'git status --porcelain=v2', 'git log --oneline -5', 'git log -n 3', 'git diff HEAD~1', 'git diff --stat', 'git show --stat HEAD',
-    'git grep -n foo', 'git blame -L 1,5 f', 'git rev-parse --short HEAD', 'tree -L 2', 'tree -d -L 2 -P x .', 'du -sh .', 'stat f', 'echo hi', "printf '%s' x",
+    'git status', 'git status --porcelain=v2', 'git log --no-ext-diff --no-textconv --oneline -5', 'git log --no-textconv --no-ext-diff -n 3',
+    'git diff --no-ext-diff --no-textconv HEAD~1', 'git diff --no-ext-diff --no-textconv --stat', 'git show --no-ext-diff --no-textconv --stat HEAD',
+    'git grep -n foo', 'git blame --no-textconv -L 1,5 f', 'git rev-parse --short HEAD', 'tree -L 2', 'tree -d -L 2 -P x .', 'du -sh .', 'stat f', 'echo hi', "printf '%s' x",
     'cat /etc/hostname', 'cat ../x',
   ]) {
     assert.ok(accepted(inner).length >= 2, inner);
   }
+});
+
+test('git diff, log and show need --no-ext-diff and --no-textconv, git blame --no-textconv; the reason names the form', () => {
+  for (const sub of ['diff', 'log', 'show']) {
+    for (const words of [[], ['--no-ext-diff'], ['--no-textconv'], ['--', '--no-ext-diff', '--no-textconv']]) {
+      const inner = ['git', sub, ...words].join(' ');
+      assert.deepEqual(accepted(inner), [], inner);
+      assert.match(planCommandRefusal(read(inner, inner)), new RegExp(`^plan mode: write git ${sub} --no-ext-diff --no-textconv`), inner);
+    }
+    assert.ok(accepted(`git ${sub} --no-ext-diff --no-textconv`).length >= 2, sub);
+    assert.ok(accepted(`git ${sub} --no-textconv --no-ext-diff HEAD`).length >= 2, sub);
+  }
+  assert.deepEqual(accepted('git blame f'), []);
+  assert.match(planCommandRefusal(read('git blame f', 'git blame f')), /^plan mode: write git blame --no-textconv/);
+  assert.ok(accepted('git blame --no-textconv f').length >= 2);
+  assert.deepEqual(GIT_REQUIRED, { diff: ['--no-ext-diff', '--no-textconv'], log: ['--no-ext-diff', '--no-textconv'], show: ['--no-ext-diff', '--no-textconv'], blame: ['--no-textconv'] });
+  // Codex is told the forms up front (the thread's developer instructions), and they pass.
+  assert.equal(PLAN_GIT_FORMS_INSTRUCTION, 'In plan mode OAR runs git only in these forms: git diff/log/show --no-ext-diff --no-textconv, git blame --no-textconv; any other form of these commands is declined.');
+  for (const inner of ['git diff --no-ext-diff --no-textconv', 'git log --no-ext-diff --no-textconv', 'git show --no-ext-diff --no-textconv', 'git blame --no-textconv f']) {
+    assert.ok(accepted(inner).length >= 2, inner);
+  }
+  // Options before the subcommand stay refused.
+  for (const inner of ['git -c core.fsmonitor=x status', 'git -c diff.external=x diff --no-ext-diff --no-textconv', 'git --no-pager log --no-ext-diff --no-textconv']) {
+    assert.deepEqual(accepted(inner), [], inner);
+  }
+  // Other refusals keep their reason.
+  assert.equal(planCommandRefusal(read('touch x', 'touch x')), 'plan mode: read-only commands only');
+  assert.equal(planCommandRefusal(read('ls', 'ls')), '');
 });
 
 test('shell words: quote removal over the whole word, and no word at all for shell syntax', () => {

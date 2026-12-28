@@ -12,6 +12,7 @@ import {
   checkPortValue,
   checkSchemaDef,
   patternProblem,
+  placeholderSyntaxWarnings,
   portTypeText,
   portTypesMatch,
   readSegmentInput,
@@ -385,7 +386,7 @@ test('placeholders: every {{ inputs.<port> }} must be an input the segment maps'
   const unmapped = (edit) => check(edit).filter((problem) => problem.code === 'placeholder_unmapped');
   // Mapped ports, upstream outputs and run fields pass.
   assert.deepEqual(check((m) => {
-    m.segments.design.prompt = 'Draw {{ inputs.id }} from {{ inputs.refs.0 }} for {{ run.marker }}.';
+    m.segments.design.prompt = 'Draw {{ inputs.id }} from {{ inputs.refs.0 }} for {{ run.marker }} on {{ run.relay }}.';
     m.segments.review.prompt = 'Look at {{ inputs.board }} and {{ design.facts }}.';
   }), []);
   // The same rule for agent, check and maintainer_gate prompts: each name told once, all of them.
@@ -407,6 +408,68 @@ test('placeholders: every {{ inputs.<port> }} must be an input the segment maps'
   ]);
   only((m) => { m.segments.mesh.command = ['make', '{{ inputs.id }}']; }, 'placeholder_unmapped', /segment mesh, command: \{\{ inputs\.id \}\}/, ['segments', 'mesh', 'command']);
   assert.deepEqual(check((m) => { m.segments.mesh.inputs.id = 'inputs.id'; m.segments.mesh.command = ['make', '{{ inputs.id }}']; }), []);
+  // An executor's model and effort: per segment that runs in a session (not a script's), a mapped one passes.
+  only((m) => { m.segments.review.executor = { model: '{{ inputs.model }}' }; }, 'placeholder_unmapped', /segment review, executor\.model: \{\{ inputs\.model \}\}/, ['segments', 'review', 'executor', 'model']);
+  assert.deepEqual(unmapped((m) => { m.executor = { effort: '{{ inputs.effort }}' }; }).map((problem) => [problem.message.split(',')[0], problem.path.join('.')]), [
+    ['segment design', 'executor.effort'],
+    ['segment review', 'executor.effort'],
+  ]);
+  assert.deepEqual(check((m) => { m.segments.review.inputs.model = 'inputs.id'; m.segments.review.executor = { model: '{{ inputs.model }}', effort: '{{ run.relay }}' }; }), []);
+  // An image step runs in a session too: its model is read as well.
+  const image = (m) => { m.segments.pic = { type: 'image', prompt: 'Draw it.', outputs: [{ name: 'p', type: 'image' }], executor: { provider: 'openai', model: '{{ inputs.model }}' } }; };
+  assert.deepEqual(unmapped(image).map((problem) => [problem.message.split(':')[0], problem.path.join('.')]), [['segment pic, executor.model', 'segments.pic.executor.model']]);
+});
+
+test('placeholders: a bad default is placeholder_syntax, another filter a warning; a default does not excuse an unmapped input; a secret takes none', () => {
+  const warned = (edit) => {
+    const model = base();
+    edit(model);
+    return placeholderSyntaxWarnings(model);
+  };
+  // A good default on a mapped input passes.
+  assert.deepEqual(check((m) => { m.segments.review.prompt = 'Look at {{ inputs.board | default: "no board" }}.'; }), []);
+  // Another filter, an unquoted or misspelt default: no problem (a run leaves it as text), a warning.
+  for (const bad of ['{{ inputs.board | defaults: "x" }}', '{{ inputs.board | default: x }}', '{{ inputs.board | upper }}']) {
+    const edit = (m) => { m.segments.review.prompt = `Look at ${bad}.`; };
+    assert.deepEqual(check(edit), [], bad);
+    assert.deepEqual(warned(edit).map((warning) => [warning.code, warning.path.join('.')]), [['placeholder_syntax', 'segments.review.prompt']], bad);
+  }
+  assert.match(warned((m) => { m.segments.review.prompt = 'Look at {{ inputs.board | defaults: "x" }}.'; })[0].message,
+    /^segment review, prompt: \{\{ inputs\.board \| defaults: "x" \}\} is not a placeholder: the only filter is \| default: "<text>"/);
+  assert.deepEqual(warned((m) => { m.segments.review.prompt = 'Look at {{ inputs.board | default: "no board" }}.'; }), []);
+  // A default over the limit blocks: a run would fail on it.
+  only((m) => { m.segments.review.prompt = `{{ inputs.board | default: "${'y'.repeat(201)}" }}`; }, 'placeholder_syntax', /segment review, prompt: .*longer than 200 characters/);
+  // Unmapped with a default: still unmapped.
+  only((m) => { m.segments.review.prompt = 'Diff {{ inputs.base | default: "main" }}.'; }, 'placeholder_unmapped', /segment review, prompt: \{\{ inputs\.base \}\} names no input/);
+  // The executor cwd and a script command are scanned too.
+  assert.deepEqual(warned((m) => { m.segments.design.executor = { cwd: 'work/{{ inputs.id | default: x }}' }; }).map((warning) => warning.path), [['segments', 'design', 'executor', 'cwd']]);
+  assert.deepEqual(check((m) => { m.segments.mesh.inputs.id = 'inputs.id'; m.segments.mesh.command = ['make', '{{ inputs.id | default: "all" }}']; }), []);
+  // A secret with a default, in an http segment's header.
+  const secret = check((m) => { m.segments.fetch = { type: 'http', url: 'https://example.com/a', headers: { Authorization: 'Bearer {{ secret.API_KEY | default: "anon" }}' } }; })
+    .filter((problem) => problem.code === 'placeholder_syntax');
+  assert.deepEqual(secret.map((problem) => problem.message), ['segment fetch, headers: {{ secret.API_KEY }}: a secret takes no default']);
+});
+
+test('placeholders: a name no run fills (bare, an unknown root, an unknown run field) is the warning placeholder_name; a default does not hide it', () => {
+  const warned = (edit) => {
+    const model = base();
+    edit(model);
+    return placeholderSyntaxWarnings(model).filter((warning) => warning.code === 'placeholder_name');
+  };
+  for (const name of ['typo.port | default: "x"', 'typo.port', 'typo', 'typo | default: "x"', 'inputs', 'secret', 'run', 'run.seq | default: "x"', 'run.id.x', 'design']) {
+    const found = warned((m) => { m.segments.review.prompt = `Look at {{ ${name} }}.`; });
+    assert.deepEqual(found.map((warning) => warning.path.join('.')), ['segments.review.prompt'], name);
+    assert.match(found[0].message, /^segment review, prompt: \{\{ \S+ \}\} names no input, segment port or run field \(run\.id, run\.marker, run\.relay\), so no run fills it$/, name);
+    // A warning: the save is not refused for it.
+    assert.deepEqual(check((m) => { m.segments.review.prompt = `Look at {{ ${name} }}.`; }).filter((problem) => problem.code === 'placeholder_name'), [], name);
+  }
+  // Known roots: a mapped input, a segment's port (as written; the port is not checked here), a run field, a secret.
+  for (const name of ['inputs.board', 'design.drawboard', 'design.nope | default: "x"', 'run.id', 'run.marker', 'run.relay | default: "here"', 'secret.API_KEY']) {
+    assert.deepEqual(warned((m) => { m.segments.review.prompt = `Look at {{ ${name} }}.`; }), [], name);
+  }
+  // Every placeholder field: an executor cwd, a script command.
+  assert.deepEqual(warned((m) => { m.segments.design.executor = { cwd: 'work/{{ typo.id | default: "x" }}' }; }).map((warning) => warning.path), [['segments', 'design', 'executor', 'cwd']]);
+  assert.deepEqual(warned((m) => { m.segments.mesh.command = ['make', '{{ item }}']; }).map((warning) => warning.path), [['segments', 'mesh', 'command']]);
 });
 
 test('wiring: types must match where the input names one; no conversion', () => {

@@ -491,8 +491,8 @@ export function createClaudeSessionRunner({
   getBackgroundCommandLimitMs = () => null,
   // The session's tool selection (claude-session-tools.mjs; null: every tool
   // on). The CLI takes it at spawn only: a changed map respawns an idle CLI
-  // with resume before the turn (adaptProcess).
-  getSessionTools = () => null,
+  // with resume before the turn (adaptProcess). The MCP gateway too ({ url, token, servers } or null).
+  getSessionTools = () => null, getMcpGateway = () => null,
   // The per-conversation thinking state ({enabled, display}); read per turn
   // like the window, so a settings change reaches a running process on its
   // next delivery.
@@ -3634,7 +3634,7 @@ export function createClaudeSessionRunner({
       effort,
       autoCompactWindow,
       attribution,
-      sessionTools, // the selection this CLI was built with (adaptProcess compares it)
+      sessionTools, mcpGateway: getMcpGateway() || null, // the selection and gateway this CLI was built with (adaptProcess compares them)
       // Seeded from what the process is SPAWNED with, so the adapt diff is
       // against reality rather than against a delivered setting the CLI may
       // never have honored.
@@ -3827,7 +3827,7 @@ export function createClaudeSessionRunner({
       thinkingDisplay,
       attribution,
       backgroundCommandLimitMs,
-      sessionTools,
+      sessionTools, mcpGateway: processRef.mcpGateway, getLiveSessionTools: getSessionTools,
       abortController,
       canUseTool,
       pathToClaudeCodeExecutable,
@@ -4014,7 +4014,7 @@ export function createClaudeSessionRunner({
     // A changed compaction window or tool selection (spawn-only) releases the idle process (claude-delivery-respawn.mjs).
     const respawnReason = takeSettingsRespawn(delivery, proc, {
       autoCompactWindow: normalizeAutoCompactWindow(getAutoCompactWindow()),
-      getSessionTools,
+      getSessionTools, getMcpGateway,
       canRelease: canReleaseForRespawn,
     });
     if (respawnReason) return releaseForRespawn(respawnReason);
@@ -4548,7 +4548,7 @@ export function createClaudeSessionRunner({
     // Settle notices still kept for the relay: the keepalive stays busy.
     keptTaskSettleCount: () => keptTaskSettles.size(),
     shutdown,
-    // Test seams / observability.
+    // Test seams / observability (the worker reads the process for the MCP reconnect).
     _getProcess: () => proc,
   };
 }

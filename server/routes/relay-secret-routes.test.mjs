@@ -19,6 +19,7 @@ import { createBrowserSessionService, createSignInCodes } from '../services/brow
 import { migrateBrowserSessions } from '../migrations/0041-browser-sessions.mjs';
 import { migrateRelaySecrets } from '../migrations/0064-relay-secrets.mjs';
 import { migrateRelaySecretDescription } from '../migrations/0077-relay-secret-description.mjs';
+import { migrateRelaySecretMakers } from '../migrations/0087-relay-secret-makers.mjs';
 import { createLocalRequestCheck } from '../services/request-boundary.mjs';
 import { createRelaySecretService } from '../services/relay-secret-service.mjs';
 import { PEER_KEY_PREFIX } from '../../shared/relay-credentials.mjs';
@@ -49,6 +50,7 @@ async function boot(t, { migrated = true, secrets: given = null, noStore = false
   if (migrated) {
     migrateRelaySecrets(db);
     migrateRelaySecretDescription(db);
+    migrateRelaySecretMakers(db);
   }
   const secrets = given || createRelaySecretService({ db });
   const peerKey = `${PEER_KEY_PREFIX}${crypto.randomBytes(32).toString('base64url')}`;
@@ -149,6 +151,34 @@ test('a description: set with the value, changed and cleared alone without the v
   const agent = await fx.call('PUT', 'BOT_TOKEN', { token: fx.agentToken('conv-1'), body: { description: 'agent' } });
   assert.equal(agent.status, 403);
   assert.equal((await fx.call('GET')).body.secrets[0].description, null);
+});
+
+test('who made a secret and the "agents may replace" tick: listed; the tick set by the person alone, with a value or without', async (t) => {
+  const fx = await boot(t);
+  const value = `fake-${crypto.randomUUID()}`;
+  const made = await fx.call('PUT', 'DEMO_TOKEN', { body: { value } });
+  assert.deepEqual([made.status, made.body.secret.madeBy, made.body.secret.agentsMayReplace], [201, { kind: 'owner' }, false]);
+  const ticked = await fx.call('PUT', 'DEMO_TOKEN', { body: { agentsMayReplace: true } });
+  assert.deepEqual([ticked.status, ticked.body.created, ticked.body.secret.agentsMayReplace], [200, false, true]);
+  assert.equal(fx.db.prepare('SELECT value FROM relay_secrets WHERE name = ?').get('DEMO_TOKEN').value, value);
+  const listed = await fx.call('GET');
+  assert.deepEqual(listed.body.secrets.map((row) => [row.name, row.madeBy, row.agentsMayReplace]), [['DEMO_TOKEN', { kind: 'owner' }, true]]);
+  const both = await fx.call('PUT', 'DEMO_TOKEN', { body: { value, agentsMayReplace: false } });
+  assert.deepEqual([both.status, both.body.secret.agentsMayReplace], [200, false]);
+  const bad = await fx.call('PUT', 'DEMO_TOKEN', { body: { agentsMayReplace: 'yes' } });
+  assert.deepEqual([bad.status, bad.body.code, bad.body.details], [400, 'SECRET_INVALID', { field: 'agentsMayReplace' }]);
+  const notSet = await fx.call('PUT', 'NOT_SET', { body: { agentsMayReplace: true } });
+  assert.deepEqual([notSet.status, notSet.body.code], [404, 'SECRET_NOT_FOUND']);
+  // The tick alone keeps who made an agent-made secret; the owner's replace of its value takes it over.
+  fx.db.prepare('UPDATE relay_secrets SET created_by_json = ? WHERE name = ?').run(JSON.stringify({ conversationId: 'conv-1', title: 'Demo session', relay: 'this' }), 'DEMO_TOKEN');
+  const tickOnly = await fx.call('PUT', 'DEMO_TOKEN', { body: { agentsMayReplace: false } });
+  assert.deepEqual(tickOnly.body.secret.madeBy, { kind: 'agent', conversationId: 'conv-1', title: 'Demo session', relay: 'this' });
+  const kept = await fx.call('PUT', 'DEMO_TOKEN', { body: { value } });
+  assert.deepEqual(kept.body.secret.madeBy, { kind: 'owner' });
+  const agent = await fx.call('PUT', 'DEMO_TOKEN', { token: fx.agentToken('conv-1'), body: { agentsMayReplace: true } });
+  assert.equal(agent.status, 403);
+  assert.equal((await fx.call('GET')).body.secrets[0].agentsMayReplace, false);
+  for (const answer of [made, ticked, listed, both, bad, notSet, kept, agent]) assert.equal(answer.text.includes(value), false);
 });
 
 test('refusals carry the store\'s code and status and change nothing', async (t) => {

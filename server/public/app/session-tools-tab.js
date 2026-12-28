@@ -46,7 +46,7 @@ export function renderSessionToolsPanel(conversationId) {
   // The defaults are read once; the dots show when they are in.
   const toolsDefault = toolsDefaultForProvider(provider);
   if (!toolsDefault) void loadToolsDefaults();
-  return renderSessionToolsTabHtml({ conversationId: id, provider, tools: conversationTools(id), toolsDefault });
+  return renderSessionToolsTabHtml({ conversationId: id, provider, tools: conversationTools(id), toolsDefault, mcp: conversation?.mcp || null });
 }
 
 function storeTools(conversationId, tools) {
@@ -64,7 +64,12 @@ async function write(conversationId, tools, control) {
   if (control) control.disabled = true;
   try {
     const answer = await deps.writePreferences(conversationId, { clientId: CLIENT_ID, tools });
-    if (answer?.tools) storeTools(conversationId, answer.tools);
+    if (answer?.tools) {
+      // The MCP rows' "on" follows the answer's map until the next read brings fresh rows.
+      const mcp = conversations[conversationId]?.mcp;
+      if (Array.isArray(mcp)) conversations[conversationId] = { ...conversations[conversationId], mcp: mcp.map((row) => ({ ...row, on: answer.tools[`mcp.${row.name}`] === true })) };
+      storeTools(conversationId, answer.tools);
+    }
     else try { deps.onToolsChanged(conversationId); } catch {}
   } finally {
     if (control?.isConnected) control.disabled = false;

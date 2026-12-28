@@ -53,6 +53,8 @@ export function bootstrapExecutorFields(ctx) {
     ...(ctx?.autoCompactWindow > 0 ? { autoCompactWindow: ctx.autoCompactWindow } : {}),
     ...(ctx?.pipelineRef && !ctx.relay?.local ? { pipeline_ref: ctx.pipelineRef } : {}),
     ...(ctx?.toolsPolicy && ctx.relay?.local ? { toolsPolicy: ctx.toolsPolicy } : {}),
+    // A step's MCP servers ([]: none, every server off for its session).
+    ...(Array.isArray(ctx?.stepMcp) && ctx.relay?.local ? { stepMcp: ctx.stepMcp } : {}),
   };
 }
 

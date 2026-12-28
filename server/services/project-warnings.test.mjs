@@ -665,7 +665,7 @@ test('reopened: the history read by its order, not its times; an import that set
 const verifiedAt = (at, extra = {}) => ({ state: 'verified', verified: { at: iso(at) }, ...extra });
 const dependencyOf = (result) => result.all.filter((w) => w.kind === 'verified_before_dependency').map((w) => [w.sliceKey, w.text]);
 
-test('verified_before_dependency: a verified slice whose dependency, by id or by key, is not verified; a dropped one counts, a missing one and a verified chain do not', () => {
+test('verified_before_dependency: a verified slice whose dependency, by id or by key, is not verified; a dropped one, a missing one and a verified chain do not', () => {
   const slices = [
     { state: 'implemented' },
     { state: 'dropped' },
@@ -684,7 +684,6 @@ test('verified_before_dependency: a verified slice whose dependency, by id or by
   assert.deepEqual(dependencyOf(result), [
     ['s4', 'Verified while slices it depends on are not: s1 (implemented).'],
     ['s5', 'Verified while slices it depends on are not: s1 (implemented).'],
-    ['s6', 'Verified while slices it depends on are not: s2 (dropped).'],
     ['s12', 'Verified while slices it depends on are not: s9 (planned), s10 (ready), s11 (in progress).'],
   ]);
   const one = result.all.find((w) => w.sliceKey === 's4');
@@ -695,10 +694,13 @@ test('verified_before_dependency: a verified slice whose dependency, by id or by
 
   // The dependency verified: gone, by id and by key alike.
   const done = slices.map((slice, i) => (i === 0 ? verifiedAt(T0) : slice));
-  assert.deepEqual(dependencyOf(warningsOf({ view: view({ slices: done }), now: T0 })).map(([key]) => key), ['s6', 's12']);
+  assert.deepEqual(dependencyOf(warningsOf({ view: view({ slices: done }), now: T0 })).map(([key]) => key), ['s12']);
   // The edge removed: gone.
   const cut = slices.map((slice, i) => (i === 3 || i === 4 ? { ...slice, dependsOn: [] } : slice));
-  assert.deepEqual(dependencyOf(warningsOf({ view: view({ slices: cut }), now: T0 })).map(([key]) => key), ['s6', 's12']);
+  assert.deepEqual(dependencyOf(warningsOf({ view: view({ slices: cut }), now: T0 })).map(([key]) => key), ['s12']);
+  // A dropped dependency next to a planned one: only the planned one is named.
+  const mixed = slices.map((slice, i) => (i === 5 ? { ...slice, dependsOn: ['slc_2', 's9'] } : slice));
+  assert.deepEqual(dependencyOf(warningsOf({ view: view({ slices: mixed }), now: T0 })).filter(([key]) => key === 's6'), [['s6', 'Verified while slices it depends on are not: s9 (planned).']]);
 });
 
 test('verified_before_dependency: across milestones, parked ones on either side; a done project keeps it, a paused one not; the slice taken back has unverified_dependency instead', () => {
@@ -744,7 +746,7 @@ test('verified_before_dependency on the relay: raised by the verify, told once, 
   }
   const verified = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it' });
   assert.equal(verified.state, 'verified', 'taken, never refused');
-  assert.match(verified.note, /^Verified, but slices it depends on are not verified: lexer \(implemented\)\. The project shows the warning verified_before_dependency on this slice until they are verified or the dependency is removed\./);
+  assert.match(verified.note, /^Verified, but slices it depends on are not verified: lexer \(implemented\)\. The project shows the warning verified_before_dependency on this slice until they are verified or dropped, or the dependency is removed\./);
   ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'printer', { state: 'verified', checkNote: 'ran it' });
   assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), [
     ['parser', 'Verified while slices it depends on are not: lexer (implemented).'],
@@ -778,13 +780,34 @@ test('verified_before_dependency on the relay: raised by the verify, told once, 
   ctx.service.editSlice(owner, 'walnut', 'parser', { dependsOn: [] });
   assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)).map(([key]) => key), ['printer']);
 
-  // The dependency dropped: it stays, and says so.
+  // The dependency dropped: gone, it will never be verified.
   ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'dropped', note: 'not needed' });
-  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), [['printer', 'Verified while slices it depends on are not: lexer (dropped).']]);
+  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), []);
+  // Taken back to planned: back again.
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'planned', note: 'needed after all' });
+  assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), [['printer', 'Verified while slices it depends on are not: lexer (planned).']]);
 
   // The verified slice itself taken back: gone.
   ctx.service.setSliceState(owner, 'walnut', 'printer', { state: 'implemented', note: 'check again' });
   assert.deepEqual(dependencyOf(w.evaluate(ctx.projectId)), []);
+});
+
+test('the note of a verify names no dropped dependency: none when every open one is dropped, only the planned one next to it', () => {
+  const ctx = relay();
+  for (const key of ['lexer', 'tokens', 'parser', 'printer']) ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key, title: key });
+  ctx.service.editSlice(owner, 'walnut', 'parser', { dependsOn: ['lexer'] });
+  ctx.service.editSlice(owner, 'walnut', 'printer', { dependsOn: ['lexer', 'tokens'] });
+  ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'dropped', note: 'not needed' });
+  for (const key of ['parser', 'printer']) {
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'in_progress' });
+    ctx.service.setSliceState(agent('conv-maker'), 'walnut', key, { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
+  }
+  const parser = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it' });
+  assert.equal(parser.state, 'verified');
+  assert.equal(parser.note, undefined);
+  const printer = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'printer', { state: 'verified', checkNote: 'ran it' });
+  assert.match(printer.note, /^Verified, but slices it depends on are not verified: tokens \(planned\)\./);
+  assert.deepEqual(dependencyOf(ctx.parts.warnings().evaluate(ctx.projectId)), [['printer', 'Verified while slices it depends on are not: tokens (planned).']]);
 });
 
 test('the note of a verify before its dependencies: on the state step and at the top of the answer; none when they are verified, none while the owner decides', () => {
@@ -861,7 +884,7 @@ test('no note at the top for a recheck or an unchanged verify', () => {
   for (const done of steps) assert.equal(writeAnswer('home', 'update_slice', { state: {} }, done).note, undefined);
 });
 
-test('the note of a verify names a dropped dependency', () => {
+test('the note of a verify does not name a dropped dependency', () => {
   const ctx = relay();
   for (const key of ['lexer', 'parser']) ctx.service.addSlice(owner, 'walnut', { milestone: 'm1', key, title: key, ...(key === 'lexer' ? {} : { dependsOn: ['lexer'] }) });
   ctx.service.setSliceState(owner, 'walnut', 'lexer', { state: 'dropped', note: 'not needed' });
@@ -869,7 +892,7 @@ test('the note of a verify names a dropped dependency', () => {
   ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'parser', { state: 'implemented', commit: 'c'.repeat(40), branch: 'feat/x' });
   const verified = ctx.service.setSliceState(agent('conv-checker'), 'walnut', 'parser', { state: 'verified', checkNote: 'ran it' });
   assert.equal(verified.state, 'verified');
-  assert.match(verified.note, /^Verified, but slices it depends on are not verified: lexer \(dropped\)\./);
+  assert.equal(verified.note, undefined);
 });
 
 test('no "Verified, but" note on a move to another state, its dependencies open', () => {

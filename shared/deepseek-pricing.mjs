@@ -18,7 +18,10 @@
 // api-docs.deepseek.com/guides/search (USD) and its zh-cn page (CNY), read
 // 2026-10-24: $0.75 / ¥5 per 1,000 successful requests for each of Search
 // and Fetch, charged from 2026-11-01 00:00 Beijing time (2026-10-31 16:00
-// UTC), no peak or off-peak. Requests before that are counted but cost 0.
+// UTC), no peak or off-peak. DeepSeek stopped billing the searches the model
+// triggers on 2026-11-18 (`chargedUntil`, 12:00 Beijing time; checked
+// 2026-12-26, the table's `date`). Requests
+// outside that window are counted but cost 0.
 // Claude Code's WebFetch is not a Fetch request: it reads the page on the
 // relay host and sends the text to the model (plain tokens), and DeepSeek's
 // API refuses the server-side fetch tool (422, checked 2026-10-25). The Fetch
@@ -31,8 +34,10 @@ export const DEEPSEEK_PRICING_SOURCE = Object.freeze({
 
 export const DEEPSEEK_SEARCH_PRICING = Object.freeze({
   url: 'https://api-docs.deepseek.com/guides/search',
-  date: '2026-10-24',
+  date: '2026-12-26',
   chargedFrom: '2026-10-31T16:00:00.000Z',
+  // Free again from here on.
+  chargedUntil: '2026-11-18T04:00:00.000Z',
   // Per 1,000 successful requests, the same for a search and a fetch.
   perThousand: Object.freeze({ USD: 0.75, CNY: 5 }),
 });
@@ -132,7 +137,7 @@ export function estimateCost({ model, at, hitTokens = 0, missTokens = 0, outputT
 
 /**
  * What the web searches and fetches of one turn cost at the time `at`, in
- * `currency`: 0 before DeepSeek started charging for them, null for an
+ * `currency`: 0 outside the time DeepSeek charged for them, null for an
  * unreadable time or an unknown currency. Flat per request, peak or not.
  */
 export function estimateSearchCost({ at, searchRequests = 0, fetchRequests = 0, currency = 'USD' } = {}) {
@@ -140,7 +145,9 @@ export function estimateSearchCost({ at, searchRequests = 0, fetchRequests = 0, 
   const unit = String(currency ?? '').trim().toUpperCase();
   const price = DEEPSEEK_SEARCH_PRICING.perThousand[unit];
   if (!date || price === undefined) return null;
-  if (date.getTime() < Date.parse(DEEPSEEK_SEARCH_PRICING.chargedFrom)) return 0;
+  const time = date.getTime();
+  if (time < Date.parse(DEEPSEEK_SEARCH_PRICING.chargedFrom)) return 0;
+  if (time >= Date.parse(DEEPSEEK_SEARCH_PRICING.chargedUntil)) return 0;
   const cost = (tokenCount(searchRequests) + tokenCount(fetchRequests)) * price / 1000;
   return Math.round(cost * 1e10) / 1e10;
 }

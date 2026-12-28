@@ -36,6 +36,7 @@ import path from 'node:path';
 
 import { createCodexNormalizer } from './codex-normalizer.mjs';
 import { codexTurnSettings, createCodexApprovalPolicy } from './codex-approvals.mjs';
+import { PLAN_GIT_FORMS_INSTRUCTION } from './codex-plan-commands.mjs';
 import { CODEX_TURN_CODES, classifyCodexFailure, codexTerminalError } from './codex-errors.mjs';
 import { buildCodexContextUsage } from './codex-usage.mjs';
 import { CodexHostError } from './app-server-client.mjs';
@@ -88,8 +89,24 @@ export const CODEX_MODE_INSTRUCTIONS = Object.freeze({
   autopilot: 'Keep moving unless user input is truly blocking; avoid unnecessary questions.',
 });
 
-export const CODEX_RESUME_FAILED_NOTE = 'System note: the Codex engine could not resume its thread; the agent starts without its earlier context.';
-export const CODEX_STOPPED_NOTE = 'The Codex engine stopped';
+// The engine's own notes, by provider: "Codex" alone is the ChatGPT plan's
+// (codex-plan); an openai-codex chat names the OpenAI API's Codex engine.
+export const CODEX_RESUME_FAILED_NOTE = 'System note: the OpenAI API Codex engine could not resume its thread; the agent starts without its earlier context.';
+export const CODEX_PLAN_RESUME_FAILED_NOTE = 'System note: Codex could not resume its thread; the agent starts without its earlier context.';
+export const CODEX_STOPPED_NOTE = 'The OpenAI API Codex engine stopped';
+export const CODEX_PLAN_STOPPED_NOTE = 'Codex stopped';
+const CODEX_RETRYING_LEAD = 'The OpenAI API Codex engine is retrying';
+const CODEX_PLAN_RETRYING_LEAD = 'Codex is retrying';
+
+/** The engine notes of a chat on `provider` (codex-plan or openai-codex). */
+export function codexEngineNotes(provider) {
+  const plan = provider === CODEX_PLAN_PROVIDER_ID;
+  return {
+    resumeFailed: plan ? CODEX_PLAN_RESUME_FAILED_NOTE : CODEX_RESUME_FAILED_NOTE,
+    stopped: plan ? CODEX_PLAN_STOPPED_NOTE : CODEX_STOPPED_NOTE,
+    retrying: plan ? CODEX_PLAN_RETRYING_LEAD : CODEX_RETRYING_LEAD,
+  };
+}
 // Once per key on this relay, after OpenAI refused the key a reasoning summary.
 export const CODEX_SUMMARY_REFUSED_NOTE = 'Thoughts need a verified OpenAI organization. OAR asks this key for no reasoning summaries from now on. After verifying, create a new API key; the old key keeps the refusal.';
 export const CODEX_SUMMARY_REFUSED_GUIDANCE = 'Send the message again: OAR asks for no reasoning summary from now on.';
@@ -253,6 +270,7 @@ export function createCodexTurnRunner({
   dbg = () => {},
 } = {}) {
   const finishedTurns = finishedTurnsOption || createFinishedTurnStore({ api, dbg });
+  const engineNotes = codexEngineNotes(provider);
   const turnStarts = turnStartReporter || createTurnStartReporter({ api, dbg });
   const seenUnknown = new Set();
   const tokenRunId = randomUUID();
@@ -270,6 +288,8 @@ export function createCodexTurnRunner({
       ...context,
       tools: getSessionTools() || context.tools,
       platform,
+      // The git filter check's folder when a request names none (codex-plan-git-probe.mjs).
+      cwd,
       sandboxAvailable: getSandboxState()?.available ?? null,
       settledTurnIds,
     }),
@@ -362,7 +382,7 @@ export function createCodexTurnRunner({
     if (method === 'error') {
       const info = params?.error || {};
       if (params?.willRetry) {
-        queue(state, [{ channel: 'activity', payload: { text: `The Codex engine is retrying: ${String(info.message || 'the request failed').slice(0, 200)}` } }]);
+        queue(state, [{ channel: 'activity', payload: { text: `${engineNotes.retrying}: ${String(info.message || 'the request failed').slice(0, 200)}` } }]);
       } else {
         state.lastError = { message: String(info.message || ''), codexErrorInfo: info.codexErrorInfo ?? null };
       }
@@ -413,7 +433,7 @@ export function createCodexTurnRunner({
   // -------------------------------------------------------------- start --
 
   function threadSettings(message) {
-    return codexTurnSettings({ mode: relayModeOf(message), tools: getSessionTools() || null, toolsPolicy });
+    return codexTurnSettings({ mode: relayModeOf(message), tools: getSessionTools() || null, toolsPolicy, platform, sandboxAvailable: getSandboxState()?.available ?? null });
   }
 
   function requestedModel(message) {
@@ -454,6 +474,10 @@ export function createCodexTurnRunner({
       approvalPolicy: settings.approvalPolicy,
       sandbox: settings.sandbox,
       approvalsReviewer: 'user',
+      // The thread outlives a mode switch, so the plan line rides on every
+      // thread (Codex's own plan-mode prompt stays: collaborationMode's
+      // developer_instructions is null in plan).
+      developerInstructions: PLAN_GIT_FORMS_INSTRUCTION,
       config,
     };
     const resumeId = String(message?.openaiCodexNativeSessionId || message?.nativeSessionId || nativeSessionId || threadId || '').trim();
@@ -464,7 +488,7 @@ export function createCodexTurnRunner({
       } catch (error) {
         dbg('thread resume failed', error?.message || String(error));
         if (!server || server.exited) throw error;
-        await postActivity(message, CODEX_RESUME_FAILED_NOTE);
+        await postActivity(message, engineNotes.resumeFailed);
       }
     }
     if (!started) started = await server.request('thread/start', common);
@@ -623,6 +647,13 @@ export function createCodexTurnRunner({
     }
   }
 
+  // One booking per turn: a worker stopped mid-turn books from dispose and
+  // from settle, and both wait for the same post.
+  function bookTurn(state, model) {
+    state.booking ||= publishTokens(state, model);
+    return state.booking;
+  }
+
   async function publishContext(state, model) {
     const built = buildCodexContextUsage({ fill: state.fill, model });
     if (!built) return;
@@ -635,6 +666,8 @@ export function createCodexTurnRunner({
     await state.dispatchChain;
     if (disposing) {
       dbg('worker stopping mid-turn; the rows are left to the relay', message.id);
+      // The calls made so far are booked all the same.
+      await bookTurn(state, model);
       return;
     }
     for (const action of state.normalizer.finish()) await dispatch(state, action);
@@ -643,7 +676,7 @@ export function createCodexTurnRunner({
     const summaryRefused = !state.cancelled && Boolean(state.lastError) && isReasoningSummaryRefusal({ message: state.lastError.message });
     if (summaryRefused) summaryGate.refuse();
     if (summaryGate.takeNote()) await postActivity(message, CODEX_SUMMARY_REFUSED_NOTE);
-    void publishTokens(state, model);
+    void bookTurn(state, model);
     void publishContext(state, model);
     const text = state.normalizer.text();
     const steers = state.steers.map((entry) => ({ id: String(entry.message.id), attemptId: entry.message.attemptId || null }));
@@ -655,7 +688,7 @@ export function createCodexTurnRunner({
     const failed = state.exited || state.status === 'failed' || (state.status !== 'completed' && state.lastError);
     if (failed) {
       const exitText = state.exited
-        ? `${CODEX_STOPPED_NOTE} (${state.exited.signal ? `signal ${state.exited.signal}` : `exit ${state.exited.code ?? '?'}`})`
+        ? `${engineNotes.stopped} (${state.exited.signal ? `signal ${state.exited.signal}` : `exit ${state.exited.code ?? '?'}`})`
         : '';
       const classified = state.exited && !state.lastError
         ? { code: CODEX_TURN_CODES.stopped, message: exitText }
@@ -714,6 +747,7 @@ export function createCodexTurnRunner({
       cancelled: false,
       ending: false,
       settled: false,
+      booking: null,
       early: [],
       killTimer: null,
       ceilingTimer: null,
@@ -746,7 +780,9 @@ export function createCodexTurnRunner({
       // Known once Codex is up (the worker runs the self-test before it).
       if (context.mode === 'plan' && !planSandboxNoted) {
         const sandbox = getSandboxState();
-        const reason = platform === 'win32' ? 'Codex has no sandbox on Windows' : sandbox?.available === false ? `Codex's sandbox is not available here (${sandbox.reason || 'its self-test failed'})` : '';
+        const reason = platform === 'win32' ? 'Codex has no sandbox on Windows'
+          : sandbox?.available === false ? `Codex's sandbox is not available here (${sandbox.reason || 'its self-test failed'})`
+            : sandbox?.available !== true ? 'Codex\'s sandbox self-test has not passed' : '';
         if (reason) {
           planSandboxNoted = true;
           await postActivity(message, `Plan mode: ${reason}, so every command is declined.`);
@@ -927,8 +963,14 @@ export function createCodexTurnRunner({
     },
     dispose: async () => {
       disposing = true;
+      const active = turn;
       finishedTurns.stop();
       await stopServer('dispose');
+      // The worker exits after this: what the stopped turn already spent is
+      // booked first. That covers a graceful exit (SIGTERM, SIGINT, dispose,
+      // the relay's stop message); only the relay's force stop after its grace
+      // period (Stop-Process -Force, SIGKILL, tmux kill-session) cuts it off.
+      if (active) await bookTurn(active, requestedModel(active.message) || threadModel || null);
     },
   };
 }

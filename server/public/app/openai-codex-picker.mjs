@@ -71,7 +71,7 @@ export function codexPlanNotReadyText(settings) {
   if (!isPayload(settings) || settings.ready === true) return '';
   if (settings.code === PLAN_SIGNED_OUT || settings.signedIn !== true) return 'Sign in to Codex in Settings → Providers';
   if (settings.code === PLAN_DISABLED || settings.enabled !== true) return 'Switch Codex on in Settings → Providers';
-  return 'Install Codex in Settings → Providers';
+  return 'Install Codex in Settings → Providers → Codex';
 }
 
 /** New Chat's option for Codex, or null while it is not listed; `ready` steers the preselection. */

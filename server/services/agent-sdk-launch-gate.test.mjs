@@ -117,6 +117,23 @@ test('a failed openai client or Codex engine install points to the OpenAI API ta
   assert.throws(() => gate.check('sess-x', 'openai-codex'), /Codex engine could not be installed: .*\(Settings → Providers → OpenAI API\)$/);
 });
 
+test('a codex-plan chat names the same Codex install "Codex" and points to the Codex tab', async () => {
+  const { store, notes, gate } = harness();
+  store.statuses.codex = { state: 'missing', label: 'Codex engine' };
+  assert.deepEqual(gate.check('sess-p', 'codex-plan'), { sdk: 'codex', deferred: AGENT_SDK_INSTALLING });
+  assert.deepEqual(gate.check('sess-k', 'openai-codex'), { sdk: 'codex', deferred: AGENT_SDK_INSTALLING });
+  assert.deepEqual(notes.map((n) => [n.sid, n.label]), [['sess-p', 'Codex'], ['sess-k', 'Codex engine']]);
+  store.installs[0].finish('error', { error: 'No connection to the npm registry.' });
+  await flush();
+  assert.throws(() => gate.check('sess-p', 'codex-plan'), (error) => {
+    assert.equal(error.message, 'Codex could not be installed: No connection to the npm registry. (Settings → Providers → Codex)');
+    return true;
+  });
+  assert.throws(() => gate.check('sess-k', 'openai-codex'), /^Error: Codex engine could not be installed: .*\(Settings → Providers → OpenAI API\)$/);
+  store.statuses.codex = { state: 'unsupported', label: 'Codex engine' };
+  assert.throws(() => gate.check('sess-p', 'codex-plan'), /^Error: Codex is not available on this platform \(Settings → Providers → Codex\)$/);
+});
+
 // The supervisor and the queue's prime with the gate inside the launch, as
 // server-runtime wires them.
 function wiredRelay() {

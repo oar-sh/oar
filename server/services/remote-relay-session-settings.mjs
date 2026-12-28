@@ -12,6 +12,7 @@
 
 import { REMOTE_RELAY_SESSION_SETTINGS } from '../../shared/remote-relay-contract.mjs';
 import { TOOL_ABOVE_DEFAULT_CODE, TOOLS_INVALID_CODE, toolsSetByEntry } from '../../shared/session-tools.mjs';
+import { MCP_AGENT_CODES, mcpPeerRefusal, mcpServersOn, withoutMcpKeys } from '../../shared/mcp-wiring.mjs';
 import { clipLine, isPlainObject, toText } from './remote-relay-info.mjs';
 import { DispatchFailure, isRemoteRelayError } from './remote-relay-replies.mjs';
 
@@ -50,10 +51,24 @@ function toolsMap(value) {
  * `toolsSetBy`, the agent's session that set it last.
  */
 export function sessionToolsField(row) {
-  const tools = toolsMap(row?.tools);
-  if (!tools || !Object.values(tools).includes(false)) return {};
+  const all = toolsMap(row?.tools);
+  // MCP servers: list_sessions names the ones on; read_session (row.mcp, the
+  // target's rows) every server the session could use. They never count for
+  // "a key is off".
+  const mcp = Array.isArray(row?.mcp) && row.mcp.length
+    ? row.mcp.filter(isPlainObject).slice(0, 50).map((entry) => ({
+      name: toText(entry.name),
+      on: entry.on === true,
+      available: entry.available === true,
+      ...(toText(entry.reason) ? { reason: toText(entry.reason) } : {}),
+      ...(Array.isArray(entry.tools) ? { tools: entry.tools.map(toText).filter(Boolean).slice(0, 64) } : {}),
+    }))
+    : (all ? mcpServersOn(all) : []);
+  const mcpField = mcp.length ? { mcp } : {};
+  const tools = all ? withoutMcpKeys(all) : null;
   const setBy = isPlainObject(row?.toolsSetBy) ? toolsSetByEntry(row.toolsSetBy) : null;
-  return { tools, ...(setBy ? { toolsSetBy: setBy } : {}) };
+  if (!tools || !Object.values(tools).includes(false)) return { ...mcpField, ...(mcp.length && setBy ? { mcpSetBy: setBy } : {}) };
+  return { tools, ...(setBy ? { toolsSetBy: setBy } : {}), ...mcpField };
 }
 
 /** create_session's answer: the map the target resolved, and the keys its provider cannot switch. */
@@ -83,6 +98,13 @@ export function toolsRefusalFailure(error) {
     });
   }
   if (code === TOOLS_INVALID_CODE) return new DispatchFailure(400, code, toText(body.error) || 'tools is not a tool selection. No session was created.');
+  if (Object.values(MCP_AGENT_CODES).includes(code)) {
+    const status = code === MCP_AGENT_CODES.unknown ? 400 : code === MCP_AGENT_CODES.disabled ? 403 : 409;
+    return new DispatchFailure(status, code, toText(body.error) || 'An MCP server was refused. No session was created.', {
+      ...(Array.isArray(body.servers) ? { servers: body.servers.map(toText).filter(Boolean).slice(0, 20) } : {}),
+      ...(Array.isArray(body.wired) ? { wired: body.wired.map(toText).filter(Boolean).slice(0, 20) } : {}),
+    });
+  }
   return null;
 }
 
@@ -102,6 +124,9 @@ export async function settleTargetTools({ local, action, args, relay, readStatus
   } catch {
     return { warning: '' };
   }
+  // An older OAR there has no MCP servers: its `mcp.*` keys are refused here.
+  const mcpRefusal = args.tools === 'default' ? null : mcpPeerRefusal(args.tools, status);
+  if (mcpRefusal) throw new DispatchFailure(mcpRefusal.status, mcpRefusal.code, `${mcpRefusal.message}. Nothing was sent.`, { servers: mcpRefusal.servers });
   if (Array.isArray(status?.toolKeys)) return { warning: '' };
   delete args.tools;
   const warning = `Relay "${relay.name}" runs an older OAR; tools were not set${action === 'create_session' ? ': the session has that relay\'s own tools' : ''}.`;

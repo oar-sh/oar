@@ -51,7 +51,9 @@ import {
 } from './claude-background-command-limit-options.mjs';
 import { DEFAULT_TASK_STALL_MINUTES } from './task-console-render.mjs';
 import { setTaskStallThreshold } from './background-tasks-view.mjs';
-import { refreshIdleWorkerStopSetting, syncIdleWorkerStopSlider } from './idle-worker-stop-settings-ui.mjs';
+import {
+  refreshIdleWorkerStopSetting, refreshWorkerStopGraceSetting, syncIdleWorkerStopSlider, syncWorkerStopGraceSlider,
+} from './idle-worker-stop-settings-ui.mjs';
 import { refreshRelayRestartMaxWaitSetting } from './relay-restart-ui.js';
 import { syncFontScaleSelect } from './font-scaling.js';
 import { syncInstalledAppUiState, syncPwaAppNameInput } from './pwa-install.js';
@@ -114,9 +116,11 @@ import { refreshUpdateSection } from './update-ui.js';
 import { refreshRemoteRelaysSection } from './remote-relays-settings.js';
 import { hideSigninQr, refreshSecuritySection } from './security-settings.js';
 import { refreshSecretsSection } from './secrets-settings.js';
+import './mcp-servers-settings.js';
 import { refreshPipelineFolderSection } from './pipeline-folder-settings.js';
 import { refreshCliDirectSendSection } from './cli-direct-send-settings.js';
 import { refreshProjectPlacementSection } from './project-placement-settings.js';
+import { refreshPipelineAgentsSection } from './pipeline-agent-settings.js';
 import { clearPairingCode, refreshBrowserLinkSection } from './browser-link-settings.js';
 import { clearBotStartCodes, refreshBotsSection } from './bots-settings.js';
 import { refreshAgentSessionsSection } from './agent-sessions-settings-ui.js';
@@ -2065,11 +2069,14 @@ export function openSettingsModal(tab, providerTab) {
   void refreshTaskStallMinutesSetting();
   syncIdleWorkerStopSlider();
   void refreshIdleWorkerStopSetting();
+  syncWorkerStopGraceSlider();
+  void refreshWorkerStopGraceSetting();
   syncRestartResumeToggle();
   void refreshRestartResumeSetting();
   syncSubagentRecordRetentionSelect();
   void refreshSubagentRecordRetentionSetting();
   void refreshProjectPlacementSection();
+  void refreshPipelineAgentsSection();
   void refreshModelRefreshSettings();
   void refreshRelayRestartMaxWaitSetting();
   void refreshPushSettingsSection();

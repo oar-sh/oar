@@ -36,6 +36,9 @@
 //   POST /api/inbox/project-same-name/dismiss
 //                                          Dismiss the card of same-name projects
 //                                          on paired relays (project-same-name-scan.mjs)
+//   POST /api/inbox/mcp-agent-changes/dismiss
+//                                          Dismiss notices of agent changes to MCP
+//                                          servers (mcp-agent-change-card.mjs)
 //
 // An ask of this relay is answered through the question routes
 // (ask-user-routes.mjs), like a card.
@@ -92,6 +95,8 @@ import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { randomUUID } from 'node:crypto';
 import { OWNER_VERIFY_KIND } from '../services/project-owner-card.mjs';
 import { COMMIT_PENDING_KIND } from '../services/project-commit-pending-card.mjs';
+import { createPipelineOrgCard } from '../services/pipeline-org-agents.mjs';
+import { createMcpAgentChangeCard } from '../services/mcp-agent-change-card.mjs';
 
 // Whether a paired relay's cards can be answered over the pairing (this
 // relay's Inbox answering there, a paired relay's person answering here): the
@@ -355,6 +360,8 @@ export function registerRelayAskRoutes(app, deps) {
     // This relay's projects (project-tool.mjs createProjectParts): the
     // verifications waiting on its person.
     projects = null,
+    // The pipeline parts: agents' tags and groups waiting on its person (pipeline-org-agents.mjs).
+    pipelines = null,
     // The card routes' own answers (ask-user-routes.mjs answerQuestion,
     // relay-board-routes.mjs actOnBoard): a paired relay's person answers a
     // question or a plan card here through them.
@@ -378,6 +385,9 @@ export function registerRelayAskRoutes(app, deps) {
     relayName: () => remoteRelayRegistry?.selfName?.() || '',
   });
   const repoCard = projects?.repoCard?.({ sessionOf: (id) => sessionOf(id) }) || null;
+  const pipelineCard = pipelines ? createPipelineOrgCard({ parts: pipelines, sessionOf: (id) => sessionOf(id) }) : null;
+  // The notices of agent changes to MCP servers (migration 0086): this relay's Inbox only.
+  const mcpChangeCard = db?.prepare ? createMcpAgentChangeCard({ db, sessionOf: (id) => sessionOf(id) }) : null;
   // Projects paired relays move here, until this relay's person answers.
   const moveOffers = () => {
     try {
@@ -576,6 +586,8 @@ export function registerRelayAskRoutes(app, deps) {
     if (importCard && !forRemote) items.push(...importCard.items());
     if (ruleCard && !forRemote) items.push(...ruleCard.items());
     if (repoCard && !forRemote) items.push(...repoCard.items());
+    if (pipelineCard && !forRemote) items.push(...pipelineCard.items());
+    if (mcpChangeCard) items.push(...mcpChangeCard.items({ forRemote }));
     if (projects && !forRemote) items.push(...moveOffers());
     // A move offer answered from a paired relay: its project and where it
     // comes from, as the card here shows them.
@@ -910,6 +922,22 @@ export function registerRelayAskRoutes(app, deps) {
     } catch (error) {
       res.status(500).json({ error: 'The card was not dismissed; see the server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
       console.warn(`[projects] same-name dismiss failed: ${error?.code || error?.name || 'error'}`);
+    }
+  });
+
+  // POST /api/inbox/mcp-agent-changes/dismiss — `{ ids: [...] }` or `{ all:
+  // true }`: the notices of agent changes to MCP servers go; by this relay's
+  // person only.
+  app.post('/api/inbox/mcp-agent-changes/dismiss', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    if (!mcpChangeCard?.available()) return res.status(503).json({ error: 'MCP servers are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    try {
+      const out = mcpChangeCard.dismiss(asObject(req.body));
+      if (!out.ok) return res.status(400).json({ error: 'Send { ids: [...] } or { all: true }.', code: REMOTE_RELAY_ERROR_CODES.invalidInput });
+      res.json({ ok: true, dismissed: out.dismissed });
+    } catch (error) {
+      res.status(500).json({ error: 'The notice was not dismissed; see the server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
+      console.warn(`[mcp-agents] dismiss failed: ${error?.code || error?.name || 'error'}`);
     }
   });
 

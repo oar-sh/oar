@@ -41,13 +41,23 @@
 //   POST   /api/pipelines/:pipelineId/agents-may-run
 //                                            the owner's "Agents may run and
 //                                            control" ({ on: true | false })
+//   POST   /api/pipelines/:pipelineId/agent-edits-keep
+//                                            the owner's "Agent edits keep
+//                                            agents may run" ({ on: true | false })
+//   POST   /api/pipelines/:pipelineId/pause the owner's pause switch ({ on: true |
+//                                            false }; no revision; off is refused
+//                                            while the file pauses)
+//   POST   /api/pipeline-organizer/...       pins, tags, Quick switches, sort
+//                                            (pipeline-organizer-routes.mjs)
 //   .../:pipelineId/scripts...               its own scripts and their
 //                                            revisions (pipeline-stored-script-routes.mjs)
 //   GET    /api/pipelines/script-programs    what each script program finds
 //                                            here (pipeline-stored-script-routes.mjs)
 //
 // With `engine`, the run viewer's read-only routes too (pipeline-run-routes.mjs),
-// and the list's rows carry their run facts (`runs`).
+// and the list's rows carry their run facts (`runs`). Without `?deleted=1`
+// the list also carries the organizer's facts: `organizer` (Quick switches,
+// sort, tag counts) and per row `org` and `attention`.
 //
 // The person writes as { kind: 'person' }. A write's answer is the service's;
 // a refusal is { ok: false, error, code, details } with the service's status
@@ -58,21 +68,25 @@ import { Buffer } from 'node:buffer';
 
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_MODES } from '../../shared/remote-relay-contract.mjs';
 import { outputWarnings } from '../../shared/pipeline-calls.mjs';
+import { untrustedWarnings } from '../../shared/pipeline-untrusted.mjs';
 import { parsePipelineText, pipelineModelDifference, validatePipelineText, writePipelineText } from '../../shared/pipeline-format.mjs';
 import {
   EXECUTOR_KINDS,
   IMPLICIT_OUTPUTS,
+  executorMcpModelWarnings,
   PIPELINE_PROPERTY_SCOPES,
   ROUTING_SEGMENT_TYPES,
   SEGMENT_TYPES,
   SEGMENT_TYPE_PROPERTIES,
 } from '../../shared/pipeline-properties.mjs';
-import { FILE_PORT_TYPES, MODEL3D_EXTENSIONS, PORT_CONSTRAINTS, PORT_TYPES } from '../../shared/pipeline-ports.mjs';
+import { FILE_PORT_TYPES, MODEL3D_EXTENSIONS, PORT_CONSTRAINTS, PORT_TYPES, placeholderSyntaxWarnings } from '../../shared/pipeline-ports.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import { PIPELINE_ERRORS, PIPELINE_LIMITS, PipelineError, normalizePipelineText } from '../services/pipeline-service.mjs';
 import { registerPipelineRunRoutes, withRunFacts } from './pipeline-run-routes.mjs';
 import { registerPipelineStoredScriptRoutes, registerScriptProgramsRoute } from './pipeline-stored-script-routes.mjs';
+import { registerPipelineOrganizerRoutes } from './pipeline-organizer-routes.mjs';
+import { attentionOf } from '../services/pipeline-organizer.mjs';
 
 export const PIPELINES_CHANGED_EVENT = 'pipelines_changed';
 export const PIPELINE_ROUTE_PATHS = Object.freeze({
@@ -88,6 +102,8 @@ export const PIPELINE_ROUTE_PATHS = Object.freeze({
   mirrorOverwrite: '/api/pipelines/:pipelineId/mirror/overwrite',
   controls: '/api/pipelines/:pipelineId/controls',
   agentsMayRun: '/api/pipelines/:pipelineId/agents-may-run',
+  agentEditsKeep: '/api/pipelines/:pipelineId/agent-edits-keep',
+  pause: '/api/pipelines/:pipelineId/pause',
 });
 
 const OWNER = Object.freeze({ kind: 'person' });
@@ -146,7 +162,7 @@ export function checkPipelineDraft(body, context = null) {
   }
   const result = validatePipelineText(text, context);
   // What a save answers as warnings; they do not make it unusable.
-  const warnings = result.ok ? outputWarnings(result.model).map((warning) => ({ line: result.lineOf(warning.path), ...warning })) : [];
+  const warnings = result.ok ? [...outputWarnings(result.model), ...untrustedWarnings(result.model), ...placeholderSyntaxWarnings(result.model), ...executorMcpModelWarnings(result.model, context?.mcpServer ?? null)].map((warning) => ({ line: result.lineOf(warning.path), ...warning })) : [];
   return {
     ok: true,
     text,
@@ -218,10 +234,17 @@ export function registerPipelineRoutes(app, {
     };
   }
 
-  app.get(PIPELINE_ROUTE_PATHS.list, auth, handle('list', (req) => ({
-    ok: true,
-    pipelines: withRunFacts(service().list({ deleted: String(req.query?.deleted || '') === '1' }), engine, logger),
-  })));
+  app.get(PIPELINE_ROUTE_PATHS.list, auth, handle('list', (req) => {
+    const deleted = String(req.query?.deleted || '') === '1';
+    const listed = withRunFacts(service().list({ deleted }), engine, logger);
+    if (deleted) return { ok: true, pipelines: listed };
+    const organizer = service().organizerOverview?.() ?? null;
+    return {
+      ok: true,
+      pipelines: listed.map((pipeline) => ({ ...pipeline, attention: attentionOf(pipeline) })),
+      ...(organizer ? { organizer } : {}),
+    };
+  }));
 
   app.post(PIPELINE_ROUTE_PATHS.list, auth, handle('create', (req) => {
     const body = bodyOf(req);
@@ -240,7 +263,7 @@ export function registerPipelineRoutes(app, {
   app.get(PIPELINE_ROUTE_PATHS.schema, auth, handle('schema', () => ({ ok: true, ...pipelineSchema() })));
   app.post(PIPELINE_ROUTE_PATHS.check, auth, handle('check', (req) => {
     const ref = toText(bodyOf(req).pipeline);
-    return checkPipelineDraft(req.body, ref ? service().scriptContext(ref) : null);
+    return checkPipelineDraft(req.body, ref ? service().scriptContext(ref) : (service().draftContext?.() ?? null));
   }));
   registerScriptProgramsRoute(app, { auth, handle });
 
@@ -306,6 +329,10 @@ export function registerPipelineRoutes(app, {
 
   // The owner lets agents run and control the pipeline without a grant, or not: { on: true | false }.
   app.post(PIPELINE_ROUTE_PATHS.agentsMayRun, auth, handle('agents may run', (req) => service().setAgentsMayRun(OWNER, req.params.pipelineId, bodyOf(req).on)));
+  app.post(PIPELINE_ROUTE_PATHS.agentEditsKeep, auth, handle('agent edits keep', (req) => service().setAgentEditsKeep(OWNER, req.params.pipelineId, bodyOf(req).on)));
+  // The owner's pause switch: { on: true | false }. No revision; the file's run.paused stays as it is.
+  app.post(PIPELINE_ROUTE_PATHS.pause, auth, handle('pause', (req) => service().setOwnerPause(OWNER, req.params.pipelineId, bodyOf(req).on)));
+  registerPipelineOrganizerRoutes(app, { auth, service, handle });
 
   registerPipelineStoredScriptRoutes(app, { auth, scripts: () => service().scripts, handle });
 

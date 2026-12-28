@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   GEMINI_PLAN_QUOTA_CHECK_ACTION,
+  GEMINI_PLAN_QUOTA_CHECK_HINT,
   GEMINI_PLAN_QUOTA_CHECK_TITLE,
   GEMINI_PLAN_QUOTA_NOTE,
   buildGeminiPlanCard,
@@ -24,9 +25,11 @@ test('on, nothing checked: no meter, the not-reported note, and the Check quota 
   assert.deepEqual(noteIds(card), ['gemini-plan-quota-not-reported']);
   assert.equal(card.notes[0].text, GEMINI_PLAN_QUOTA_NOTE);
   assert.match(GEMINI_PLAN_QUOTA_NOTE, /not reported over ACP; Plus has a weekly limit/);
-  assert.deepEqual(card.actions, [{ id: GEMINI_PLAN_QUOTA_CHECK_ACTION, label: 'Check quota now', title: GEMINI_PLAN_QUOTA_CHECK_TITLE, busy: false, tone: 'neutral' }]);
+  assert.deepEqual(card.actions, [{ id: GEMINI_PLAN_QUOTA_CHECK_ACTION, label: 'Check quota now', title: GEMINI_PLAN_QUOTA_CHECK_TITLE, hint: GEMINI_PLAN_QUOTA_CHECK_HINT, busy: false, tone: 'neutral' }]);
   assert.equal(card.limitsReported, undefined);
   assert.match(card.actions[0].title, /sends Google telemetry/);
+  // Visible beside the button: a tooltip never shows on a phone.
+  assert.equal(GEMINI_PLAN_QUOTA_CHECK_HINT, 'Runs agy usage once; that call sends Google telemetry.');
   assert.equal(card.capturedAt, null);
 });
 
@@ -71,6 +74,39 @@ test('a failed check is the quota error row, with its time and the reason', () =
   const remote = usageCard(card);
   assert.equal(remote.notes.filter((text) => /agy usage ended with code 1/.test(text)).length, 1);
   assert.ok(remote.notes.includes('Why: agy usage ended with code 1'));
+});
+
+test('a refusal before agy started names its own code in the reason; the check\'s own codes are not repeated', () => {
+  const at = '2031-01-01T10:00:00.000Z';
+  const why = (quota) => buildGeminiPlanCard({ enabled: true, quota: { ok: false, checkedAt: at, ...quota } }).notes.find((note) => note.id === 'gemini-plan-quota-error-reason').text;
+  assert.equal(why({ code: 'gemini-plan.agy_hash', message: 'agy is not a listed build' }), 'Why: agy is not a listed build (gemini-plan.agy_hash)');
+  assert.equal(why({ code: 'gemini-plan.cpu_unsupported', message: 'agy does not run on this processor' }), 'Why: agy does not run on this processor (gemini-plan.cpu_unsupported)');
+  assert.equal(why({ code: 'gemini-plan.quota_check_timeout', message: 'agy usage did not answer in time' }), 'Why: agy usage did not answer in time');
+  assert.equal(why({ code: 'not a code" <b>', message: 'x' }), 'Why: x');
+});
+
+test('agy 1.5.28+: a count-based bucket (no fraction) shows the count left and counts as a known quota', () => {
+  const card = buildGeminiPlanCard({
+    enabled: true,
+    now: Date.parse('2031-01-01T11:00:00Z'),
+    quota: {
+      ok: true,
+      checkedAt: '2031-01-01T10:00:00.000Z',
+      buckets: [
+        { id: 'gemini-weekly', name: 'Weekly', remainingFraction: 0.42, remainingAmount: null, resetAt: '2031-01-08T00:00:00.000Z' },
+        { id: 'sample-requests', name: 'Sample requests', remainingFraction: null, remainingAmount: 1200, resetAt: '2031-01-02T00:00:00.000Z' },
+        { id: 'none', name: 'No data', remainingFraction: null, remainingAmount: null, resetAt: null },
+      ],
+    },
+  });
+  const value = (id) => card.notes.find((note) => note.id === `gemini-plan-quota-${id}`).value;
+  assert.deepEqual([value('gemini-weekly'), value('sample-requests'), value('none')], ['42 % left', '1,200 left', 'unknown']);
+  assert.equal(card.notes.find((note) => note.id === 'gemini-plan-quota-sample-requests').text, 'Sample requests: 1,200 left, resets 2031-01-02 00:00 UTC (agy usage at 2031-01-01 10:00 UTC).');
+  // A count alone is a known quota: no not-reported note, a reported limit.
+  const countOnly = buildGeminiPlanCard({ enabled: true, quota: { ok: true, checkedAt: '2031-01-01T10:00:00.000Z', buckets: [{ id: 'r', name: 'R', remainingFraction: null, remainingAmount: 0, resetAt: null }] } });
+  assert.ok(!noteIds(countOnly).includes('gemini-plan-quota-not-reported'));
+  assert.equal(countOnly.limitsReported, true);
+  assert.equal(countOnly.notes.find((note) => note.id === 'gemini-plan-quota-r').value, '0 left');
 });
 
 const WEEKLY = (fraction, resetAt = '2031-01-08T00:00:00.000Z') => ({

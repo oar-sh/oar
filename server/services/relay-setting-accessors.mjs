@@ -1,8 +1,8 @@
 'use strict';
 
-// Five of the relay's own settings in app_settings, read and written for
+// Six of the relay's own settings in app_settings, read and written for
 // their Settings routes (routes/settings-routes.mjs) and the services that
-// follow them (the fifth, idle_worker_stop_hours, is at the end):
+// follow them (idle_worker_stop_hours and worker_stop_grace_ms are at the end):
 //
 //   - background_task_timeout_minutes: when a background task is stopped;
 //   - the task stall minutes: when the panel marks a background task quiet;
@@ -37,6 +37,11 @@ import {
   IDLE_WORKER_STOP_SETTING_KEY,
   parseIdleWorkerStopHoursUpdate,
   readIdleWorkerStopHoursSetting,
+} from '../public/app/idle-worker-stop-setting.mjs';
+import {
+  WORKER_STOP_GRACE_SETTING_KEY,
+  parseWorkerStopGraceUpdate,
+  readWorkerStopGraceSetting,
 } from '../public/app/idle-worker-stop-setting.mjs';
 
 export const BACKGROUND_TASK_TIMEOUT_SETTING_KEY = 'background_task_timeout_minutes';
@@ -107,6 +112,20 @@ export function createRelaySettingAccessors({ readSetting, getStmts, nowIso = ()
     return { ok: true, hours: parsed.hours };
   }
 
+  // "Grace period when the relay stops a worker" (ms, 3000 by default).
+  function getWorkerStopGraceMs() {
+    return readWorkerStopGraceSetting(readSetting(WORKER_STOP_GRACE_SETTING_KEY));
+  }
+
+  function setWorkerStopGraceMs(value) {
+    const write = upsert();
+    if (!write) return { ok: false, error: 'Worker stop settings are unavailable' };
+    const parsed = parseWorkerStopGraceUpdate(value);
+    if (!parsed.ok) return parsed;
+    write(WORKER_STOP_GRACE_SETTING_KEY, String(parsed.ms), nowIso());
+    return { ok: true, ms: parsed.ms };
+  }
+
   // Where a new milestone or slice goes: { milestones, slices }, each bottom or top.
   function getProjectPlacement() {
     return readProjectPlacement(readSetting(PROJECT_PLACEMENT_SETTING_KEY));
@@ -132,5 +151,7 @@ export function createRelaySettingAccessors({ readSetting, getStmts, nowIso = ()
     setProjectPlacement,
     getIdleStopHours,
     setIdleStopHours,
+    getWorkerStopGraceMs,
+    setWorkerStopGraceMs,
   };
 }

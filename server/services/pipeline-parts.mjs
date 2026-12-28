@@ -47,6 +47,13 @@ import { registerPipelineScriptRoutes } from '../routes/pipeline-script-routes.m
 import { registerPipelineRoutes } from '../routes/pipeline-routes.mjs';
 import { registerPipelineRootRoutes } from '../routes/pipeline-root-routes.mjs';
 import { registerRelaySecretRoutes } from '../routes/relay-secret-routes.mjs';
+import { registerMcpServerRoutes } from '../routes/mcp-server-routes.mjs';
+import { createMcpServerRegistry } from './mcp-server-registry.mjs';
+import { createMcpGateway } from './mcp-gateway/gateway.mjs';
+import { createMcpSessionDelivery } from './mcp-gateway/session-delivery.mjs';
+import { createMcpAgentAccess } from './mcp-agent-access.mjs';
+import { createMcpAgentChanges } from './mcp-agent-changes.mjs';
+import { createMcpAgentTool } from './mcp-agent-tool.mjs';
 import { createPipelineCalls } from './pipeline-calls.mjs';
 import { createPipelineEngine } from './pipeline-engine.mjs';
 import { createPipelineEventBus } from './pipeline-events.mjs';
@@ -70,7 +77,7 @@ import { confineCwd } from './pipeline-script-runner.mjs';
 import { createPickHandler } from './pipeline-pick.mjs';
 import { createMaintainerCases } from './pipeline-maintainer-cases.mjs';
 import { createPipelineScripts } from './pipeline-scripts.mjs';
-import { createPipelineService } from './pipeline-service.mjs';
+import { createPipelineService, PIPELINE_ACCESS_CARD_SYSTEM } from './pipeline-service.mjs';
 import { localInputs, registerSegmentHandlers } from './pipeline-segments.mjs';
 import { createPipelineTriggers } from './pipeline-triggers.mjs';
 import { createRelaySecretService } from './relay-secret-service.mjs';
@@ -101,12 +108,14 @@ export function stepInputPorts(ctx) {
 /**
  * The routes on `parts`: the Pipelines view (pipeline-routes.mjs, its run
  * viewer's on the engine), Settings → Secrets (relay-secret-routes.mjs),
+ * Settings → MCP servers (mcp-server-routes.mjs, they name its secrets),
  * Settings → Pipeline folder (pipeline-root-routes.mjs, on `pipelineRoot`,
  * else the parts' own setting) and a run's files (pipeline-file-routes.mjs).
  */
 export function registerPipelinePartRoutes(app, { auth, parts, pipelineRoot = null, remoteRelayInbound = null, logger = console }) {
   registerPipelineRoutes(app, { auth, service: () => parts.service(), engine: () => parts.engine(), dataDir: () => parts.dataDir(), remoteRelayInbound, logger });
   registerRelaySecretRoutes(app, { auth, secrets: () => parts.secrets(), remoteRelayInbound, logger });
+  registerMcpServerRoutes(app, { auth, registry: () => parts.mcpServers?.() ?? null, gateway: () => parts.mcpGateway?.() ?? null, testGateway: () => parts.mcpTestGateway?.() ?? null, agentAccess: () => parts.mcpAgentAccess?.() ?? null, remoteRelayInbound, logger });
   registerPipelineRootRoutes(app, { auth, setting: () => pipelineRoot || parts.pipelineRoot?.() || null, remoteRelayInbound, logger });
   registerPipelineFileRoutes(app, { auth, files: () => parts.files(), remoteRelayInbound, logger });
 }
@@ -168,6 +177,13 @@ export function createPipelineParts({
   runWaiterTimers = null,
   // The storage hold (storage-hold.mjs): while it holds, the engine starts and times out no step.
   isHeld = () => false,
+  // token => { conversationId } | null: the owner secret store's verifyGatewayToken. Without it there is no MCP gateway.
+  verifyGatewayToken = null,
+  // conversationId => oarg1_ token: the owner secret store's mintGatewayToken (a worker's delivery carries it).
+  mintGatewayToken = null,
+  // The agy/Grok bridge's oarg2_ tokens: the owner secret store's mintBridgeToken and verifyBridgeToken.
+  mintBridgeToken = null,
+  verifyBridgeToken = null,
   logger = console,
 } = {}) {
   let built = null;
@@ -183,6 +199,45 @@ export function createPipelineParts({
   // The relay's secret store (Settings → Secrets; http segments resolve from it).
   let secretService = null;
   const secrets = () => (db ? (secretService ??= createRelaySecretService({ db })) : null);
+  // Settings → MCP servers (mcp-server-registry.mjs): the servers name the store's secrets.
+  // Each add, edit and delete there starts or stops the gateway (syncMcpGateway).
+  let mcpServerRegistry = null;
+  const syncedRegistry = (registry) => {
+    const then = (method) => (...args) => { const out = registry[method](...args); syncMcpGateway(); return out; };
+    return { ...registry, create: then('create'), update: then('update'), remove: then('remove') };
+  };
+  const mcpServers = () => (db ? (mcpServerRegistry ??= syncedRegistry(createMcpServerRegistry({ db }))) : null);
+  // The OAR MCP gateway (mcp-gateway/gateway.mjs): the sessions' way to those servers. It
+  // runs only while a server is enabled: before that no listener, no port file, no sweeper.
+  let gateway = null;
+  // Set by close() (the relay stops): no gateway starts after it.
+  let gatewayDisposed = false;
+  let gatewaySync = Promise.resolve(0);
+  const mcpGateway = () => gateway;
+  const newMcpGateway = () => (db && dataDir && typeof verifyGatewayToken === 'function'
+    ? createMcpGateway({ db, dataDir, verifyToken: verifyGatewayToken, mintBridgeToken, verifyBridgeToken, logger })
+    : null);
+  // The owner's switches for agents, their notices and relay_tool's MCP family (mcp-agent-tool.mjs).
+  let mcpAgentAccess = null;
+  let mcpAgentChanges = null;
+  const mcpAccess = () => (db ? (mcpAgentAccess ??= createMcpAgentAccess({ db })) : null);
+  const mcpChanges = () => (db ? (mcpAgentChanges ??= createMcpAgentChanges({ db })) : null);
+  const anyMcpServerOn = () => { try { return !!mcpServers()?.list().some((server) => server.enabled); } catch { return false; } };
+  /** Starts the gateway with the first enabled server, stops it with the last; resolves the port (0 when off). */
+  function syncMcpGateway() {
+    const step = async () => {
+      if (!gatewayDisposed && anyMcpServerOn() && (gateway ??= newMcpGateway())) {
+        const port = await gateway.start();
+        if (port) return port;
+      }
+      const closing = gateway;
+      gateway = null;
+      await closing?.close();
+      return 0;
+    };
+    gatewaySync = gatewaySync.then(step, step);
+    return gatewaySync;
+  }
   // Settings → Pipeline folder (pipeline-root.mjs), or null without a config; read at each step start.
   const rootSetting = config ? createPipelineRootSetting({ config, configPath, env, workspaceRoot: () => pipelineRootOf(workspaceRoot()).workspace }) : null;
   const pipelineRoot = () => (rootSetting ? rootSetting.resolve() : workspaceRoot());
@@ -260,8 +315,12 @@ export function createPipelineParts({
       // Read at each mirror write or read: the pipeline root as it is then.
       mirrorRoot: () => (rootSetting ? rootSetting.resolve() : mirrorRoot()),
       // The paired relays a file names (offline:, relay conditions, remote calls).
+      // The MCP servers executor.mcp names (its pipelines flag), checked at each save and read.
+      mcpServers,
       relayCheck: createRelayNameCheck({ selfName: () => relays?.selfName?.() || '', registry: relays, facts: (relay, key) => remoteCallFacts?.(relay, key) ?? null }),
       maintainer: currentMaintainer(),
+      // The owner's card when an agent's save turns "Agents may run" off.
+      cards,
       logger,
       onChange: (change) => {
         // The owner's "Agents may run and control" changes no run and no trigger: the browsers hear it.
@@ -395,7 +454,7 @@ export function createPipelineParts({
       ticketFiles: (ask) => [...scripts.ticketFiles(ask), ...remoteCalls.calleeFiles(ask)],
       logger,
     });
-    const executors = createPipelineExecutors({ db, engine, selfRelayId: () => self, selfName: () => relays?.selfName?.() || '', calls: pipelineCalls, stmts, emit, wake, liveConversationId, workspaceRoot: () => pipelineRoot(), logger });
+    const executors = createPipelineExecutors({ db, engine, selfRelayId: () => self, selfName: () => relays?.selfName?.() || '', calls: pipelineCalls, stmts, emit, wake, liveConversationId, workspaceRoot: () => pipelineRoot(), mcpServers, mcpHealthOf: (name) => gateway?.health(name)?.state ?? null, logger });
     executors.register();
     // The maintainer's cases on failure and route-loop holds (S16.4).
     const cases = createMaintainerCases({
@@ -412,6 +471,8 @@ export function createPipelineParts({
     registerSegmentHandlers(engine, {
       relayStates,
       secrets,
+      // {{ run.relay }}: this relay's name, read when each step starts (a rename shows in later steps).
+      runRelay: () => relays?.selfName?.() || '',
       selfRelayId: () => self,
       executors: () => executors,
       // A refused file stops the step with the refusal's code.
@@ -543,6 +604,11 @@ export function createPipelineParts({
   }
 
   function close() {
+    // The relay stops: the gateway's stdio children end with it (core.close() kills them at once).
+    gatewayDisposed = true;
+    const closing = gateway;
+    gateway = null;
+    try { void closing?.close().catch(() => {}); } catch {}
     built?.remoteCalls?.close();
     built?.laterCancels?.close();
     built?.scripts.close();
@@ -552,7 +618,7 @@ export function createPipelineParts({
     built?.files.close();
   }
 
-  return {
+  const parts = {
     service: () => current().service,
     engine: () => current().engine,
     bus: () => current().bus,
@@ -590,6 +656,26 @@ export function createPipelineParts({
     },
     /** The relay secret service (names only leave it), or null without a database. */
     secrets,
+    /** The MCP server registry, or null without a database. */
+    mcpServers,
+    /** The running MCP gateway, or null while no server is enabled (or without a database, a data folder or the token check). */
+    mcpGateway,
+    /** The running gateway's health state for server `name` ('down', 'ok', ...), or null while none runs. */
+    mcpHealthOf: (name) => gateway?.health(name)?.state ?? null,
+    /** A conversation that is archived, deleted or purged: the running gateway ends its upstream sessions; nothing while none runs. */
+    dropMcpConversation: (id) => { gateway?.dropConversation(id); },
+    /** A gateway that does not listen, for one Test while none runs (its caller closes it), or null. */
+    mcpTestGateway: newMcpGateway,
+    /** Boot and each registry change: the gateway runs while a server is enabled (resolves its port; 0 when off). */
+    startMcpGateway: syncMcpGateway,
+    /** A worker delivery's `mcpGateway` for a session ({ url, token, servers } or null; session-delivery.mjs). */
+    mcpDeliveryFor: typeof mintGatewayToken === 'function'
+      ? createMcpSessionDelivery({ gateway: mcpGateway, registry: mcpServers, mintToken: mintGatewayToken })
+      : () => null,
+    /** The owner's switches "Agents may manage MCP servers" and "… add local servers" (mcp-agent-access.mjs), or null. */
+    mcpAgentAccess: mcpAccess,
+    /** The Inbox notices of agent changes to MCP servers (mcp-agent-changes.mjs), or null. */
+    mcpAgentChanges: mcpChanges,
     /** Settings → Pipeline folder (pipeline-root.mjs), or null when the parts got no config. */
     pipelineRoot: () => rootSetting,
     /**
@@ -648,11 +734,13 @@ export function createPipelineParts({
     /** relay-ask-service onSystemAnswer for a `pipeline_hold`, `pipeline_gate` or `pipeline_stall` card; a `pipeline_maintainer` card is the maintainer's. */
     cardAnswered: (ask) => {
       if (ask?.system === PIPELINE_MAINTAINER_SYSTEM) return db ? currentMaintainer().answerCard(ask) : false;
+      if (ask?.system === PIPELINE_ACCESS_CARD_SYSTEM) return db ? current().service.accessCardAnswered(ask) : false;
       return built ? built.engine.answerCard(ask) : false;
     },
     /** relay-ask-service onSystemClosed: a pipeline card cancelled with its session. */
     cardClosed: (ask) => {
       if (ask?.system === PIPELINE_MAINTAINER_SYSTEM) return db ? currentMaintainer().cardClosed(ask) : false;
+      if (ask?.system === PIPELINE_ACCESS_CARD_SYSTEM) return db ? current().service.accessCardClosed(ask) : false;
       return built ? built.engine.cardCancelled(ask) : false;
     },
     /** The pipelines' maintainers: Allow, rights, cases (pipeline-maintainer.mjs). */
@@ -669,4 +757,10 @@ export function createPipelineParts({
     /** Relay shutdown (server-runtime's dispose list): the scripts this relay runs end with it. */
     dispose: close,
   };
+  /** relay_tool's MCP family for this relay's own agents (the dispatcher's delegate). */
+  parts.mcpAgentTool = createMcpAgentTool({
+    db, registry: mcpServers, access: mcpAccess, changes: mcpChanges, gateway: mcpGateway, testGateway: newMcpGateway,
+    hasConversation: (id) => parts.hasConversation(id), selfName: () => relays?.selfName?.() || '', secrets, logger,
+  });
+  return parts;
 }

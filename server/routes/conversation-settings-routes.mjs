@@ -46,7 +46,8 @@ import { PLAN_ONLY_REFUSAL, planOnlyRefusesMode } from '../../shared/plan-only.m
 import { applyAgentTools, readSessionTools, readToolsSetBy, toolKeysAboveDefault, toolKeysIgnored, toolKeysOff, validateToolsInput } from '../../shared/session-tools.mjs';
 import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 import { reservedConversationId } from '../services/project-slice-rules.mjs';
-import { mergeConversationTools, readConversationTools, readConversationToolsSetBy, toolsAboveDefaultRefusal, toolsDefaultFor, toolsSetByOrigin, writeConversationTools } from '../services/session-tools-service.mjs';
+import { mcpAgentToolsRefusal, mcpOwnerToolsRefusal, mergeConversationTools, readConversationTools, readConversationToolsSetBy, toolsAboveDefaultRefusal, toolsDefaultFor, toolsSetByOrigin, wiredSessionTools, writeConversationTools } from '../services/session-tools-service.mjs';
+import { mcpServersOn } from '../../shared/mcp-wiring.mjs';
 import {
   bootstrapGroupRefusal,
   copilotImageModelRefusal,
@@ -347,7 +348,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     // it what the defaults give now. The route checked who may and what.
     const toolsProvider = stmts.getRuntimeSessionByConversation?.get?.(conversationId)?.provider_type || 'github';
     const toolsDefault = toolsDefaultFor(db, toolsProvider);
-    if (mentions('tools') && body.tools === 'default') writeConversationTools(db, conversationId, toolsDefault);
+    if (mentions('tools') && body.tools === 'default') writeConversationTools(db, conversationId, wiredSessionTools(toolsDefault, toolsProvider));
     else if (mentions('tools')) mergeConversationTools(db, conversationId, body.tools, toolsSetBy);
     const payload = {
       conversationId,
@@ -431,6 +432,10 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         const checked = validateToolsInput(req.body.tools);
         if (!checked.ok) return res.status(400).json({ error: checked.error });
         req.body.tools = checked.tools;
+        // An MCP server is switched on only where it can serve this session.
+        const runtime = stmts.getRuntimeSessionByConversation?.get?.(conversationId) || null;
+        const mcpRefusal = mcpOwnerToolsRefusal(db, checked.tools, { providerType: runtime?.provider_type });
+        if (mcpRefusal) return res.status(mcpRefusal.status).json(mcpRefusal.body);
       }
       if (!stmts.conversationsHaveToolsJson) {
         return res.status(503).json({ error: 'This setting is unavailable until the relay restarts (its storage is missing).' });
@@ -773,12 +778,17 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         return fail(503, 'tools is unavailable until the relay restarts (its storage is missing). Nothing was changed.', { code: SESSION_SETTINGS_INVALID });
       }
       const toolsDefault = toolsDefaultFor(db, provider);
+      const mcpRefusal = wanted.tools === 'default' ? null : mcpAgentToolsRefusal(db, wanted.tools, { providerType: provider, outcome: 'Nothing was changed.' });
+      if (mcpRefusal) return { ok: false, ...mcpRefusal };
       const above = toolKeysAboveDefault(wanted.tools, toolsDefault);
       if (above.length) return { ok: false, ...toolsAboveDefaultRefusal(above, toolsDefault, provider, 'Nothing was changed.') };
-      const next = applyAgentTools(conversation.tools_json, wanted.tools, toolsDefault);
+      const next = applyAgentTools(conversation.tools_json, wanted.tools, wanted.tools === 'default' ? wiredSessionTools(toolsDefault, provider) : toolsDefault);
       if (JSON.stringify(readSessionTools(next)) !== JSON.stringify(readSessionTools(conversation.tools_json))) {
         plan.preferences.tools = next;
         change('tools');
+        if (mcpServersOn(next).some((name) => !mcpServersOn(readSessionTools(conversation.tools_json)).includes(name))) {
+          plan.notes.push('An MCP server switched on is on from the next turn.');
+        }
       }
       const ignored = wanted.tools === 'default' ? [] : toolKeysIgnored(provider, wanted.tools);
       if (ignored.length) {

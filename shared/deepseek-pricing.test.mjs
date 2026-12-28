@@ -111,7 +111,7 @@ test('an unknown model, currency or time has no estimate', () => {
 test('the table names its source and date', () => {
   assert.equal(DEEPSEEK_PRICING_SOURCE.date, '2026-10-19');
   assert.match(DEEPSEEK_PRICING_SOURCE.url, /^https:\/\/api-docs\.deepseek\.com\//);
-  assert.equal(DEEPSEEK_SEARCH_PRICING.date, '2026-10-24');
+  assert.equal(DEEPSEEK_SEARCH_PRICING.date, '2026-12-26');
   assert.match(DEEPSEEK_SEARCH_PRICING.url, /^https:\/\/api-docs\.deepseek\.com\//);
 });
 
@@ -135,4 +135,16 @@ test('searches and fetches are flat per request, in both currencies, from 2026-1
   assert.equal(estimateSearchCost({ at: 'later', searchRequests: 1 }), null);
   assert.equal(estimateSearchCost({ searchRequests: 1 }), null);
   assert.equal(estimateSearchCost({ at: from, searchRequests: 1, currency: 'EUR' }), null);
+});
+
+test('searches and fetches are free again from 2026-11-18 04:00 UTC, and still counted by the caller', () => {
+  // 12:00 Beijing time on 2026-11-18.
+  const until = '2026-11-18T04:00:00.000Z';
+  assert.equal(DEEPSEEK_SEARCH_PRICING.chargedUntil, until);
+  assert.equal(estimateSearchCost({ at: '2026-11-18T03:59:59.999Z', searchRequests: 1000 }), 0.75);
+  assert.equal(estimateSearchCost({ at: '2026-11-18T03:59:59.999Z', searchRequests: 1000, currency: 'CNY' }), 5);
+  assert.equal(estimateSearchCost({ at: until, searchRequests: 1000, fetchRequests: 1000 }), 0);
+  assert.equal(estimateSearchCost({ at: '2026-12-01T02:00:00Z', searchRequests: 1000, currency: 'CNY' }), 0);
+  // An unknown currency still has no estimate after the window.
+  assert.equal(estimateSearchCost({ at: until, searchRequests: 1, currency: 'EUR' }), null);
 });

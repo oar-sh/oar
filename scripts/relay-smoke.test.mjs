@@ -39,6 +39,14 @@ describe('a refused run writes nothing', () => {
     assert.deepEqual(fs.readdirSync(root), []);
   }));
 
+  it('refuses a --scratch too deep for the tmux socket before it is made', { skip: process.platform === 'win32' }, () => withFolder((root) => {
+    const scratch = path.join(root, 'd'.repeat(90), 'scratch');
+    const { code, stderr } = run(['--static-only', '--scratch', scratch]);
+    assert.equal(code, 2, stderr);
+    assert.match(stderr, /too deep for the relay's tmux socket/);
+    assert.deepEqual(fs.readdirSync(root), []);
+  }));
+
   it('refuses an unknown flag, a bad --key-file, an unknown --only kind and a --claude-config-dir in a live folder before the scratch is made', () => withFolder((root) => {
     const scratch = path.join(root, 'scratch');
     const live = path.join(root, 'live');

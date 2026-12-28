@@ -21,7 +21,7 @@ import { resolveBuildId } from '../../shared/build-id.mjs';
 import { installWorkerLogFile } from '../../shared/worker-runtime/worker-log-file.mjs';
 import { createControlPoller } from '../../shared/control-poller.mjs';
 import { installWorkerCrashGuard } from '../../shared/worker-crash-guard.mjs';
-import { resolveDeliveredSessionTools, sessionToolsFromEnv } from '../claude-worker/claude-session-tools.mjs';
+import { resolveDeliveredMcpGateway, resolveDeliveredSessionTools, sessionToolsFromEnv } from '../claude-worker/claude-session-tools.mjs';
 import { GEMINI_PLAN_ROUTES, createGeminiPlanTurnRunner } from './gemini-plan-turn-runner.mjs';
 import { createGeminiPlanToolHooks, prepareGeminiPlanWorkerEnv } from './gemini-plan-tool-hooks.mjs';
 import { buildGeminiPlanSteeringState } from './gemini-plan-steering.mjs';
@@ -89,10 +89,14 @@ async function main() {
   let heartbeat = null;
   let sessionTools = sessionToolsFromEnv(process.env);
   let thinking = null;
+  // The MCP servers it has on, through the relay's gateway (delivered; a
+  // changed set changes the ACP entries, which restarts agy before the turn).
+  let mcpGateway = null;
   const toolHooks = createGeminiPlanToolHooks({
     conversationId: sdkSessionId,
     env: launchEnv,
     getSessionTools: () => sessionTools,
+    getMcpGateway: () => mcpGateway,
     toolsPolicy,
     dbg,
   });
@@ -150,6 +154,7 @@ async function main() {
       if (Number.isFinite(ceiling) && ceiling >= 0) turnRunner.setTurnCeilingMs(ceiling);
       sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
       thinking = resolveDeliveredThinking(thinking, pending?.settings);
+      mcpGateway = resolveDeliveredMcpGateway(mcpGateway, pending?.settings);
       try {
         return await turnRunner.handlePendingPayload(pending);
       } catch (error) {
@@ -160,6 +165,9 @@ async function main() {
     onControl: async (control) => {
       dbg('unknown worker control ignored', String(control?.type || '').trim() || '(none)');
     },
+    // The relay asks this worker to stop before it ends it by force: the
+    // shutdown SIGTERM runs, dispose hooks and all.
+    onStopRequested: (reason) => shutdown(reason),
   });
   keepalive = createWorkerKeepalive({ heartbeat, link: wsLink, busyMs: HEARTBEAT_MS });
 

@@ -54,7 +54,8 @@ export const DEEPSEEK_HOLIDAY_NOTE = 'On Chinese public holidays DeepSeek charge
 // DeepSeek server tool (a server-side fetch tool is refused with a 422), and
 // count_tokens requests are free (a session start makes some; a logging
 // proxy and the DeepSeek dashboard agreed with the estimate, 2026-10-25).
-export const DEEPSEEK_SEARCH_NOTE = `Web searches run on DeepSeek's servers and are counted at $${DEEPSEEK_SEARCH_PRICING.perThousand.USD} / ¥${DEEPSEEK_SEARCH_PRICING.perThousand.CNY} per 1,000 from ${DEEPSEEK_SEARCH_PRICING.chargedFrom.replace('T', ' ').slice(0, 16)} UTC; WebFetch reads the page on the relay host and costs only tokens. DeepSeek does not bill count_tokens requests (Claude Code sends some at each session start).`;
+const utcMinute = (iso) => `${iso.replace('T', ' ').slice(0, 16)} UTC`;
+export const DEEPSEEK_SEARCH_NOTE = `Web searches run on DeepSeek's servers and are counted at $${DEEPSEEK_SEARCH_PRICING.perThousand.USD} / ¥${DEEPSEEK_SEARCH_PRICING.perThousand.CNY} per 1,000 from ${utcMinute(DEEPSEEK_SEARCH_PRICING.chargedFrom)} until ${utcMinute(DEEPSEEK_SEARCH_PRICING.chargedUntil)}; DeepSeek has not billed them since. WebFetch reads the page on the relay host and costs only tokens. DeepSeek does not bill count_tokens requests (Claude Code sends some at each session start).`;
 
 // A turn time this far ahead of the relay's clock is the worker's clock
 // being off, not a turn: the relay's own time stands in.

@@ -70,6 +70,7 @@ import {
   normalizeProjectKey,
 } from './project-service.mjs';
 import { outboxFailure } from './project-outbox.mjs';
+import { RELEASE_GROUP_ID_PREFIX, RELEASE_STATES } from './project-release-groups.mjs';
 import { PROJECT_MOVE_OFFER_LIMITS, createProjectMoveOffers, moveNote } from './project-move-offer.mjs';
 import { isRemoteRelayError, shortId } from './remote-relay-replies.mjs';
 
@@ -138,6 +139,7 @@ const ID_RE = Object.freeze({
   project: idRe(PROJECT_ID_PREFIX),
   milestone: idRe(MILESTONE_ID_PREFIX),
   slice: idRe(SLICE_ID_PREFIX),
+  release: idRe(RELEASE_GROUP_ID_PREFIX),
   verification: idRe(VERIFICATION_ID_PREFIX),
 });
 // Codes only an OAR handler (the project peer path, its peer auth) answers.
@@ -163,6 +165,9 @@ const COLUMNS = Object.freeze({
   writeResult: ['write_id', 'outcome_json', 'at'],
   verification: ['id', 'project_id', 'slice_id', 'slice_version', 'evidence_json', 'requested_by_json', 'state',
     'created_at', 'decided_at', 'decided_by_json'],
+  releaseGroup: ['id', 'project_id', 'position', 'key', 'title', 'goal', 'state', 'version', 'release_json',
+    'created_by_json', 'created_at', 'updated_at'],
+  releaseMember: ['project_id', 'group_id', 'kind', 'item_id', 'added_by_json', 'added_at'],
 });
 // Columns the tables hold NOT NULL that may be empty: a null there is
 // refused before the import's transaction, never left to SQLite.
@@ -170,10 +175,11 @@ const NOT_NULL = Object.freeze({
   project: ['goal', 'pause_note', 'rules_md', 'stale_days'],
   milestone: ['position', 'key', 'title', 'goal'],
   slice: ['position', 'key', 'title', 'owner_verifies', 'depends_on_json', 'notes_md', 'spec_ref', 'commit_check', 'implementers_json'],
+  releaseGroup: ['position', 'key', 'title'],
 });
 const JSON_COLUMNS = new Set(['repo_json', 'created_by_json', 'closed_by_json', 'depends_on_json', 'implemented_json',
   'verified_json', 'claimed_json', 'implementers_json', 'merged_json', 'stub_json', 'added_by_json', 'actor_json', 'before_json', 'after_json',
-  'outcome_json', 'evidence_json', 'requested_by_json', 'decided_by_json']);
+  'outcome_json', 'evidence_json', 'requested_by_json', 'decided_by_json', 'release_json']);
 
 function text(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -278,6 +284,8 @@ export function exportOf(rows, selfRelayId) {
     history: rows.history.map((row) => ({ ...pick(row, COLUMNS.history), write_id: asPeer(row.write_id) })),
     writeResults: rows.writeResults.map((row) => ({ ...pick(row, COLUMNS.writeResult), write_id: asPeer(row.write_id) })),
     verifications: rows.verifications.map((row) => pick(row, COLUMNS.verification)),
+    releaseGroups: (rows.releaseGroups || []).map((row) => pick(row, COLUMNS.releaseGroup)),
+    releaseMembers: (rows.releaseMembers || []).map((row) => pick(row, COLUMNS.releaseMember)),
   };
 }
 
@@ -381,7 +389,29 @@ export function checkExport(exported) {
     if (!sliceIds.has(row.slice_id)) throw invalidExport(`verification ${row.id} names a slice the export lacks`, { table: 'verification' });
   }
   uniqueIds(verifications, 'verification');
-  return { project, milestones, slices, links, groups, history, writeResults, verifications };
+  // Release groups (0.9.50): an export from an older relay has none.
+  const releaseGroups = listOf(exported.releaseGroups ?? [], 'releaseGroups').map((row) => ofProject(checkRow(row, COLUMNS.releaseGroup, 'releaseGroup', ['id', 'project_id', 'key', 'state', 'version', 'created_at', 'updated_at']), 'releaseGroup'));
+  for (const row of releaseGroups) {
+    if (!ID_RE.release.test(row.id) || !RELEASE_STATES.includes(row.state)) throw invalidExport(`release group ${row.id} is not one`, { table: 'releaseGroup' });
+  }
+  const releaseIds = uniqueIds(releaseGroups, 'releaseGroup');
+  const releaseKeys = new Set();
+  for (const row of releaseGroups) {
+    const lower = String(row.key).toLowerCase();
+    if (releaseKeys.has(lower)) throw invalidExport(`release key ${row.key} is there twice`, { table: 'releaseGroup' });
+    releaseKeys.add(lower);
+  }
+  const members = new Set();
+  const releaseMembers = listOf(exported.releaseMembers ?? [], 'releaseMembers').map((row) => ofProject(checkRow(row, COLUMNS.releaseMember, 'releaseMember', ['project_id', 'kind', 'item_id', 'added_at']), 'releaseMember'));
+  for (const row of releaseMembers) {
+    const items = row.kind === 'milestone' ? milestoneIds : row.kind === 'slice' ? sliceIds : null;
+    if (!items || !items.has(row.item_id)) throw invalidExport('a release member names an item the export lacks', { table: 'releaseMember' });
+    if (row.group_id !== null && !releaseIds.has(row.group_id)) throw invalidExport('a release member names a group the export lacks', { table: 'releaseMember' });
+    const id = `${row.kind}:${row.item_id}`;
+    if (members.has(id)) throw invalidExport('a release member is there twice', { table: 'releaseMember' });
+    members.add(id);
+  }
+  return { project, milestones, slices, links, groups, history, writeResults, verifications, releaseGroups, releaseMembers };
 }
 
 /**

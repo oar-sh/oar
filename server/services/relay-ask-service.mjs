@@ -64,7 +64,10 @@ const PIPELINE_GATE_SYSTEM = 'pipeline_gate';
 const PIPELINE_MAINTAINER_SYSTEM = 'pipeline_maintainer';
 // A stalled step's card (pipeline-engine.mjs PIPELINE_STALL_SYSTEM): the run's to answer; it does not hold the run.
 const PIPELINE_STALL_SYSTEM = 'pipeline_stall';
-const PIPELINE_SYSTEMS = new Set([PIPELINE_SYSTEM, PIPELINE_GATE_SYSTEM, PIPELINE_MAINTAINER_SYSTEM, PIPELINE_STALL_SYSTEM]);
+// An agent's save turned a pipeline's "Agents may run" off (pipeline-service.mjs
+// PIPELINE_ACCESS_CARD_SYSTEM): the pipeline's to answer; `ref` names its rev.
+const PIPELINE_ACCESS_SYSTEM = 'pipeline_access';
+const PIPELINE_SYSTEMS = new Set([PIPELINE_SYSTEM, PIPELINE_GATE_SYSTEM, PIPELINE_MAINTAINER_SYSTEM, PIPELINE_STALL_SYSTEM, PIPELINE_ACCESS_SYSTEM]);
 const SYSTEMS = new Set([LOOP_GUARD_SYSTEM, ...PIPELINE_SYSTEMS]);
 
 function toText(value) {
@@ -108,12 +111,27 @@ export function normalizeRelayAskCreator(raw) {
   return creator.relayId ? creator : null;
 }
 
-/** 'loop_guard', 'pipeline_hold', 'pipeline_gate', 'pipeline_maintainer' or 'pipeline_stall' for the relay's own card (no asker, the system marker), else null. */
+/** 'loop_guard', 'pipeline_hold', 'pipeline_gate', 'pipeline_maintainer', 'pipeline_stall' or 'pipeline_access' for the relay's own card (no asker, the system marker), else null. */
 function systemOf(row) {
   if (!row || toText(row.created_by)) return null;
   const raw = parseJson(row.creator_json, null);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || toText(raw.relayId)) return null;
   return SYSTEMS.has(raw.system) ? raw.system : null;
+}
+
+/** The pipeline a 'pipeline_access' card is about: { id, key, rev, scriptId?, scriptName?, scriptRev? }, else null. */
+function accessRefOf(row) {
+  const raw = parseJson(row?.creator_json, null);
+  if (!raw || typeof raw !== 'object' || raw.system !== PIPELINE_ACCESS_SYSTEM || !toText(raw.pipelineId)) return null;
+  const ref = raw.ref && typeof raw.ref === 'object' && !Array.isArray(raw.ref) ? raw.ref : {};
+  const rev = Number(ref.rev);
+  const scriptRev = Number(ref.scriptRev);
+  return {
+    id: toText(raw.pipelineId),
+    key: toText(ref.key) || null,
+    rev: Number.isInteger(rev) && rev > 0 ? rev : null,
+    ...(toText(ref.scriptId) ? { scriptId: toText(ref.scriptId), scriptName: toText(ref.scriptName) || null, scriptRev: Number.isInteger(scriptRev) && scriptRev > 0 ? scriptRev : null } : {}),
+  };
 }
 
 export function createRelayAskService({
@@ -305,11 +323,14 @@ export function createRelayAskService({
     const options = parseJson(row.options_json, []);
     const closed = toText(row.status) !== 'pending';
     const system = mirror ? null : systemOf(row);
+    const pipeline = system === PIPELINE_ACCESS_SYSTEM ? accessRefOf(row) : null;
     return {
       id: mirror ? toText(row.remote_id) : row.id,
       kind: RELAY_ASK_KIND,
       // The relay's own card, not an agent's question.
       ...(system ? { system } : {}),
+      // The pipeline (and rev) a switch-off card is about: the Inbox's Show diff opens it.
+      ...(pipeline ? { pipeline } : {}),
       ...(mirror ? { relayId: row.relay_id } : {}),
       session: {
         id: row.conversation_id,
@@ -458,13 +479,15 @@ export function createRelayAskService({
    * (system 'pipeline_gate' for an owner_gate step's card,
    * 'pipeline_maintainer' for the Allow of a pipeline's maintainer, with
    * `pipelineId` and no run, 'pipeline_stall' for a stalled step's card,
-   * else 'pipeline_hold'). Answers go to
+   * 'pipeline_access' for an agent save's switch-off of "Agents may run",
+   * with `pipelineId` and `ref` { key, rev, scriptId?, scriptName?,
+   * scriptRev? }, else 'pipeline_hold'). Answers go to
    * onSystemAnswer. Returns the ask id.
    * No `conversationId`: a run no session started (Run…, a schedule, a
    * webhook): the card belongs to no session ('' in conversation_id) and
    * shows in the Inbox only.
    */
-  function createPipelineCard({ conversationId, runId = null, stepId = null, pipelineId = null, system = PIPELINE_SYSTEM, question, options = [], detail = '', recommendation = '' } = {}) {
+  function createPipelineCard({ conversationId, runId = null, stepId = null, pipelineId = null, system = PIPELINE_SYSTEM, question, options = [], detail = '', recommendation = '', ref = null } = {}) {
     requireAvailable();
     const inboxOnly = !toText(conversationId);
     const session = inboxOnly ? { id: '' } : conversation(conversationId);
@@ -482,6 +505,7 @@ export function createRelayAskService({
         ...(clip(pipelineId, 200) ? { pipelineId: clip(pipelineId, 200) } : {}),
         // The option a pipeline maintainer recommends (one of the card's options).
         ...(checked.value.options.includes(toText(recommendation)) ? { recommendation: toText(recommendation) } : {}),
+        ...(system === PIPELINE_ACCESS_SYSTEM && ref && typeof ref === 'object' && !Array.isArray(ref) ? { ref: refOf(ref) } : {}),
       }),
       checked.value.question, checked.value.options.length ? JSON.stringify(checked.value.options) : null, null,
       checked.value.detail || null, checked.value.urgency, at, at,
@@ -496,6 +520,19 @@ export function createRelayAskService({
     }
     try { void notifyAsk({ id, conversationId: session.id || null, prompt: checked.value.question, choices: checked.value.options, urgency: checked.value.urgency }); } catch {}
     return id;
+  }
+
+  /** A switch-off card's `ref`, kept small: the key, the revs and the script's id and name. */
+  function refOf(ref) {
+    const out = {};
+    if (clip(ref.key, 200)) out.key = clip(ref.key, 200);
+    if (Number.isInteger(ref.rev) && ref.rev > 0) out.rev = ref.rev;
+    if (clip(ref.scriptId, 200)) {
+      out.scriptId = clip(ref.scriptId, 200);
+      if (clip(ref.scriptName, 200)) out.scriptName = clip(ref.scriptName, 200);
+      if (Number.isInteger(ref.scriptRev) && ref.scriptRev > 0) out.scriptRev = ref.scriptRev;
+    }
+    return out;
   }
 
   /** The run no longer holds: the relay takes its pipeline card back. */

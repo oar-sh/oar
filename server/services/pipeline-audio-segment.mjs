@@ -175,6 +175,7 @@ export function createAudioHandler({
   runDir,
   files = null,
   steps = () => [],
+  runRelay = () => '',
   WebSocket: Socket = globalThis.WebSocket,
   timeoutMs = AUDIO_REQUEST_TIMEOUT_SECONDS * 1000,
   now = () => Date.now(),
@@ -199,7 +200,7 @@ export function createAudioHandler({
   }
 
   function promptOf(ctx) {
-    const scope = placeholderScope(ctx, { upstream: upstreamOutputs(steps(ctx) || [], ctx.step) });
+    const scope = placeholderScope(ctx, { upstream: upstreamOutputs(steps(ctx) || [], ctx.step), relay: runRelay() });
     const filled = fillPlaceholders({ prompt: String(ctx.segment?.prompt || ''), instructions: String(ctx.segment?.instructions || '') }, scope);
     return { prompt: text(filled.value.prompt), instructions: text(filled.value.instructions), problems: filled.problems };
   }

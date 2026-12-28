@@ -421,6 +421,36 @@ test('fan-out: max_parallel items at a time, lower index first; the join collect
   assert.deepEqual(compact.items, [{ fanout: 'split', segment: 'sheet', items: 4, states: { succeeded: 4 } }]);
 });
 
+test('fan-out: the compact view gives a failed item its clipped error beside the counts; the full view is unchanged', async () => {
+  const h = setup([FAN]);
+  const run = await start(h, 'fan', { refs: ['r0', 'r1'] });
+  await h.finish('sheet', 'split#1', { out: 'o1' });
+  // failure.retries 1: the second failure holds the item.
+  await h.failNow('sheet', 'split#0');
+  await h.failNow('sheet', 'split#0');
+  const compact = h.engine.readRun(run, { view: 'compact' });
+  assert.deepEqual(compact.items, [{
+    fanout: 'split', segment: 'sheet', items: 2, states: { failed: 1, succeeded: 1 },
+    failed: [{ itemKey: 'split#0', error: { code: 'boom', message: 'it broke' } }],
+  }]);
+  const full = h.engine.readRun(run);
+  assert.equal(full.items, undefined);
+  assert.deepEqual(full.steps.filter((step) => step.itemKey).map((step) => `${step.itemKey}#${step.attempt}:${step.state}`), ['split#0#1:failed', 'split#1#1:succeeded', 'split#0#2:failed']);
+  assert.deepEqual(full.steps.find((step) => step.itemKey === 'split#0' && step.attempt === 2).error, { code: 'boom', message: 'it broke' });
+
+  // A long message is clipped at COMPACT_ERROR_CHARS (300) in compact, whole in full.
+  const g = setup([FAN]);
+  const long = await start(g, 'fan', { refs: ['r0', 'r1'] });
+  await g.finish('sheet', 'split#0', { out: 'o0' });
+  await g.failNow('sheet', 'split#1');
+  g.ctxAt('sheet', 'split#1').fail({ code: 'boom', message: 'z'.repeat(400) });
+  await g.engine.idle();
+  assert.deepEqual(g.engine.readRun(long, { view: 'compact' }).items[0].failed, [
+    { itemKey: 'split#1', error: { code: 'boom', message: `${'z'.repeat(300)}… [clipped, 400 chars]` } },
+  ]);
+  assert.equal(g.step(long, 'sheet', 'split#1').error.message, 'z'.repeat(400));
+});
+
 test('fan-out: an empty list runs no item and the join gives empty lists; more than max_items fails the fanout', async () => {
   const h = setup([FAN]);
   const run = await start(h, 'fan', { refs: [] });

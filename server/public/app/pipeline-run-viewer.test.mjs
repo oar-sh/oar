@@ -356,6 +356,14 @@ test('the file hook: FILES-IMAGES draws file refs, everything else stays JSON', 
   assert.equal(renderValues(doc, 'Outputs', values).querySelector('.file-ref'), null);
 });
 
+test('untrusted ports say so: a tag beside the port name in a step\'s inputs and outputs, none on the others', () => {
+  const tagged = (root) => [...root.querySelectorAll('dt')].filter((dt) => dt.querySelector('.pipeline-untrusted-tag')).map((dt) => dt.firstChild.textContent);
+  assert.deepEqual(tagged(renderValues(doc, 'Outputs', { page: 'x', n: 1 }, { marked: ['page'] })), ['page']);
+  assert.deepEqual(tagged(renderValues(doc, 'Outputs', { page: 'x', n: 1 })), []);
+  const detail = renderStepDetail(doc, { step: step('read', 1, 'succeeded', { inputs: { page: 'x', n: 1 }, outputs: { sum: 's' }, untrusted: { inputs: ['page'], outputs: ['sum'] } }), log: { exists: false } });
+  assert.deepEqual(tagged(detail), ['page', 'sum']);
+});
+
 test('an open run: wide puts the canvas beside the steps, narrow has no canvas; a picked step replaces the list', () => {
   const canvas = doc.createElement('div');
   canvas.className = 'pipeline-canvas';

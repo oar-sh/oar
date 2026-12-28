@@ -369,6 +369,37 @@ test('Edit (a slice\'s menu): title, notes, spec and planned/ready; only what ch
   assert.equal(document.activeElement, sliceMenu('slc_t1'));
 });
 
+test('Edit shows the slice\'s dependencies as keys; a change sends the whole list as keys, [] when emptied; untouched sends none', async () => {
+  const deps = slice('slc_t1', 't1', 'ready', { dependsOn: ['slc_d1', 'slc_t2'], version: 4 });
+  await load([{ ...BEDS(), slices: [deps, slice('slc_t2', 't2', 'verified')] }, DONE()]);
+  await openSliceMenu('slc_t1');
+  await choose('Edit…');
+  let dialog = formDialog('slice');
+  assert.equal(field(dialog, 'dependsOn').value, 'd1, t2');
+  field(dialog, 'title').value = 'Renamed';
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/slices/slc_t1', { title: 'Renamed', version: 4 }]], 'untouched: no dependsOn');
+
+  requests.length = 0;
+  await openSliceMenu('slc_t1');
+  await choose('Edit…');
+  dialog = formDialog('slice');
+  field(dialog, 'dependsOn').value = ' t2,  d2 t2 ';
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/slices/slc_t1', { dependsOn: ['t2', 'd2'], version: 4 }]]);
+
+  requests.length = 0;
+  await openSliceMenu('slc_t1');
+  await choose('Edit…');
+  dialog = formDialog('slice');
+  field(dialog, 'dependsOn').value = '  ';
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/slices/slc_t1', { dependsOn: [], version: 4 }]]);
+});
+
 test('Edit of a slice in progress: no state to choose', async () => {
   await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'in_progress')] }]);
   await openSliceMenu('slc_t1');

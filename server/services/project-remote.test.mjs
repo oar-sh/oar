@@ -1001,6 +1001,74 @@ test('an older home drops slices.move next to another change: the other change i
   assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m1);
 });
 
+test('update_slice milestone on a paired home moves the slice there; an older home that drops it answers slices.move was not applied', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  const ids = withMilestones(w);
+  const moved = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', milestone: 'm2' });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(moved.body.done.map((step) => step.step), ['move_slice']);
+  assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m2);
+  assert.deepEqual(w.oak.rightCards, []);
+
+  // An older home's contract knows no update_slice milestone or after: it drops them unseen.
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_slice && record.body?.args) {
+      delete record.body.args.milestone;
+      delete record.body.args.after;
+    }
+  });
+  // Alone: the home refuses the call as empty, and the caller says the move was not applied.
+  const alone = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', milestone: 'm1', after: 's1' });
+  assert.equal(alone.status, 409, JSON.stringify(alone.body));
+  assert.equal(alone.body.code, CODES.unsupported);
+  assert.match(alone.body.error, /^the home relay is older: slices\.move was not applied on "tin-test"\. The other changes in details\.done were made there\.$/);
+  assert.deepEqual(alone.body.details.done, []);
+  assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m2);
+  // Next to a claim: the claim is made and listed, the move is not.
+  const claimed = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress', milestone: 'm1' });
+  assert.equal(claimed.status, 409, JSON.stringify(claimed.body));
+  assert.equal(claimed.body.code, CODES.unsupported);
+  assert.match(claimed.body.error, /^the home relay is older: slices\.move was not applied/);
+  assert.equal(claimed.body.details.done.some((step) => step.step === 'move_slice'), false);
+  assert.equal(w.tin.slice(w.quince.id, 's2').state, 'in_progress', 'the claim in the same call is made');
+  assert.equal(w.tin.slice(w.quince.id, 's2').milestone_id, ids.m2);
+});
+
+test('update_slice depends_on on a paired home sets and clears it there, a cycle is refused there; an older home that drops it answers depends_on was not applied', async () => {
+  const w = world({ levels: { oak: { slices: 'always' } } });
+  w.oak.unlock('c-b', 'tin');
+  const deps = (key) => JSON.parse(w.tin.slice(w.quince.id, key).depends_on_json || '[]');
+  const s1 = w.tin.slice(w.quince.id, 's1').id;
+  const set = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', depends_on: ['s1'] });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.deepEqual(set.body.done.map((step) => step.step), ['depends_on']);
+  assert.deepEqual(deps('s2'), [s1]);
+  const cycle = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', depends_on: ['s2'] });
+  assert.equal(cycle.body.code, 'PROJECT_DEPENDENCY', JSON.stringify(cycle.body));
+  assert.deepEqual(deps('s1'), []);
+  const cleared = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', depends_on: [] });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+  assert.deepEqual(deps('s2'), []);
+  assert.deepEqual(w.oak.rightCards, []);
+
+  // An older home's contract knows no update_slice depends_on: it drops it unseen.
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_slice && record.body?.args) delete record.body.args.depends_on;
+  });
+  const alone = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', depends_on: ['s1'] });
+  assert.equal(alone.status, 409, JSON.stringify(alone.body));
+  assert.equal(alone.body.code, CODES.unsupported);
+  assert.match(alone.body.error, /^the home relay is older: depends_on was not applied on "tin-test"\./);
+  assert.deepEqual(alone.body.details.done, []);
+  const claimed = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress', depends_on: ['s1'] });
+  assert.equal(claimed.status, 409, JSON.stringify(claimed.body));
+  assert.match(claimed.body.error, /^the home relay is older: depends_on was not applied/);
+  assert.deepEqual(claimed.body.details.done.map((step) => step.step), ['state']);
+  assert.equal(w.tin.slice(w.quince.id, 's2').state, 'in_progress');
+  assert.deepEqual(deps('s2'), []);
+});
+
 test('read_project view compact on a paired home: the home answers it; an older home answers in full and this relay compacts it', async () => {
   const w = world();
   w.oak.unlock('c-b', 'tin');

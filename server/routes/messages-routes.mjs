@@ -32,7 +32,7 @@ import {
   STEER_SETTLE_FAILED_STABLE_CODE,
 } from '../../shared/steer-settle-failure.mjs';
 import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
-import { stopSessionWorkerProcesses } from '../services/session-worker-stop-service.mjs';
+import { currentWorkerStopGraceMs, stopSessionWorkerProcesses } from '../services/session-worker-stop-service.mjs';
 import { sanitizeSubagentRunId } from '../../shared/subagent-run-id.mjs';
 import { DEFAULT_TASK_STALL_MINUTES } from '../../shared/task-output-text.mjs';
 import { readBefore, readTail, shapeSnapshot, taskOutputSource } from '../services/task-output-service.mjs';
@@ -637,7 +637,17 @@ export function registerMessagesRoutes(app, deps) {
     if (!sdkSessionId) return res.status(400).json({ error: 'Missing session worker id' });
 
     const currentWorker = sessionWorkerRegistry?.getWorker?.(sdkSessionId) || null;
-    sessionWorkerSupervisor?.markKilled?.(sdkSessionId);
+    // The block holds through the worker's stop grace period too, so no
+    // replacement starts while the asked worker is still ending.
+    const stopOverrides = sessionWorkerStopOverrides || {};
+    let stopGraceMs = 0;
+    try {
+      const value = typeof stopOverrides.stopGraceMs === 'function' ? stopOverrides.stopGraceMs() : stopOverrides.stopGraceMs;
+      stopGraceMs = value === undefined ? currentWorkerStopGraceMs() : Math.max(0, Number(value) || 0);
+    } catch {
+      stopGraceMs = 0;
+    }
+    sessionWorkerSupervisor?.markKilled?.(sdkSessionId, { extraMs: stopGraceMs });
     try {
       // Wait for an in-flight spawn to settle before enumerating processes:
       // a fire-and-forget cancellation let the spawn's child appear right
@@ -656,7 +666,8 @@ export function registerMessagesRoutes(app, deps) {
       processInspector: sessionWorkerProcessInspector,
       isPidAliveImpl: isWorkerPidAlive,
       killTmuxSessionImpl: killTmuxSession,
-      ...(sessionWorkerStopOverrides || {}),
+      ...stopOverrides,
+      stopGraceMs,
     });
     const allPids = stopped.pids || [];
     const remainingPids = stopped.remainingPids || [];

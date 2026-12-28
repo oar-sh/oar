@@ -74,14 +74,16 @@ export function usageLimitPauseText(pause, nowMs = Date.now()) {
       : '⏸ Gemini plan limit reached? — resume once it has reset';
   }
   const label = String(pause.label || 'usage limit');
+  // Codex on the ChatGPT plan pauses like Claude, under its own name.
+  const who = pause.provider === 'codex-plan' ? 'Codex' : 'Claude';
   if (pause.auto) {
-    return `⏸ Paused at the Claude ${label} — carries on at ${formatUsageLimitTime(pause.resumeAt, nowMs)}`;
+    return `⏸ Paused at the ${who} ${label} — carries on at ${formatUsageLimitTime(pause.resumeAt, nowMs)}`;
   }
   if (isFuture(pause.resetsAt, nowMs)) {
-    return `⏸ Paused at the Claude ${label} — resets ${formatUsageLimitTime(pause.resetsAt, nowMs)}`;
+    return `⏸ Paused at the ${who} ${label} — resets ${formatUsageLimitTime(pause.resetsAt, nowMs)}`;
   }
-  if (!pause.resetsAt) return `⏸ Paused at the Claude ${label}`;
-  return `⏸ Paused at the Claude ${label} — the limit has reset`;
+  if (!pause.resetsAt) return `⏸ Paused at the ${who} ${label}`;
+  return `⏸ Paused at the ${who} ${label} — the limit has reset`;
 }
 
 /** The account's line: a warning before the limit, the reset at the limit. */

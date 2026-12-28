@@ -23,6 +23,7 @@ import {
   mayLeavePipelinesView,
   openPipelineFromAddress,
   startPipelines,
+  toggleQuickSwitchesMenu,
   togglePipelinesView,
 } from './pipelines-ui.js';
 import { closeTranscriptView, sessionHistoryConversation } from './session-history-ui.js';
@@ -97,15 +98,16 @@ export function startProjectsView() {
  * leaves the other views first), and Back on a pipeline's editor.
  */
 export function startPipelinesView() {
-  window.togglePipelinesView = ({ focus = '', run = '' } = {}) => {
+  window.togglePipelinesView = ({ focus = '', run = '', rev = null, script = '', scriptRev = null } = {}) => {
     // Asked before anything changes: a cancelled prompt leaves every view as it was.
     if (isPipelinesViewActive() && !mayLeavePipelinesView()) return null;
     leaveViews('inbox', 'media', 'projects');
     if (isStatusViewActive()) leaveViews('status');
-    return togglePipelinesView({ returnTo: sessionHistoryConversation(), focus, run });
+    return togglePipelinesView({ returnTo: sessionHistoryConversation(), focus, run, rev, script, scriptRev });
   };
   // A session's pipeline pill (pipeline-active-pill.mjs): that pipeline's
   // run, and nothing under the pill (a list row would open its session).
+  window.toggleQuickSwitches = toggleQuickSwitchesMenu;
   window.openPipelineFromPill = (event, node) => openPipelineFromPill(event, node, { open: window.togglePipelinesView });
   window.closePipelineEditorView = closePipelineEditor;
   startPipelines();

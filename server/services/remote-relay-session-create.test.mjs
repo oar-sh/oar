@@ -24,6 +24,13 @@ test('bootstrapExecutorFields: the tools policy only for this relay', () => {
   assert.deepEqual(bootstrapExecutorFields({ toolsPolicy: '', relay: { local: true } }), {});
 });
 
+test('bootstrapExecutorFields: a step\'s MCP servers only for this relay, an empty list too', () => {
+  assert.deepEqual(bootstrapExecutorFields({ stepMcp: ['docs', { server: 'wiki', tools: ['search'] }], relay: { local: true } }), { stepMcp: ['docs', { server: 'wiki', tools: ['search'] }] });
+  assert.deepEqual(bootstrapExecutorFields({ stepMcp: [], relay: { local: true } }), { stepMcp: [] }, 'none turns the default-on servers off');
+  assert.deepEqual(bootstrapExecutorFields({ stepMcp: ['docs'], relay: { name: 'peer-b' } }), {}, 'never asked of a paired relay');
+  assert.deepEqual(bootstrapExecutorFields({ stepMcp: 'docs', relay: { local: true } }), {});
+});
+
 test('peerPipelineRef: kept for a request with a pairing\'s key whose pairing here is "full"; null otherwise', () => {
   const entries = { 'entry-full': { permission: 'full' }, 'entry-prompt': { permission: 'prompt' }, 'entry-read': { permission: 'read' } };
   const inbound = { getRelay: (id) => entries[id] || null };

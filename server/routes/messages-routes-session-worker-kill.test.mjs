@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { registerMessagesRoutes } from './messages-routes.mjs';
+import { createSessionWorkerRegistry } from '../services/session-worker-registry-service.mjs';
+import { createSessionWorkerSupervisor } from '../services/session-worker-supervisor-service.mjs';
 
 const SESSION_ID = '2353a9eb-8245-4b9d-8bf7-b5763796ca94';
 
@@ -263,4 +265,51 @@ test('a kill with an unreadable process list answers 409 with the reason and kil
   assert.equal(result.status, 409);
   assert.match(String(result.body?.error || ''), /process-list-unreadable: windows-process-snapshot-unreadable/);
   assert.deepEqual(stopCalls, []);
+});
+
+test('the kill block holds through the stop grace period, not 3 s alone', async () => {
+  // A 3 s block lapsed while the asked worker still had seconds of its grace
+  // left, and a delivery check in that gap started a replacement.
+  let clock = 50_000;
+  const supervisor = createSessionWorkerSupervisor({
+    registry: createSessionWorkerRegistry(),
+    now: () => clock,
+    killBlockGraceMs: 3_000,
+    spawnWorker: async () => ({ workerId: 'never', pid: null }),
+  });
+  const killedAt = clock;
+  const blockedDuringStop = [];
+  const deps = makeDeps({
+    spies: { droppedContinuations: [] },
+    processInspector: {
+      findWindowsProcessTreeForSessionAsync: () => [],
+      findWindowsProcessesForSessionAsync: () => [],
+      findProcessesForSessionAsync: () => [{ processId: 4242 }],
+      stopWindowsPidsAsync: () => [],
+    },
+    stopOverrides: {
+      platform: 'linux',
+      killImpl: () => {},
+      // The asked worker ends 7 s into its 8 s grace period.
+      isPidAliveImpl: () => clock - killedAt < 7_000,
+      readProcessIdentityImpl: async (pid) => ({ pid, startTime: 'w-1', commandLine: null }),
+      requestStopImpl: () => true,
+      stopGraceMs: 8_000,
+      killTmuxSessionImpl: () => {},
+      nowMs: () => clock,
+      sleepImpl: async () => {
+        clock += 1_000;
+        blockedDuringStop.push([clock - killedAt, supervisor.isKillBlocked(SESSION_ID)]);
+      },
+    },
+  });
+  deps.sessionWorkerSupervisor = supervisor;
+  const handler = killHandler(deps);
+
+  const { status, body } = await invokeKill(handler);
+
+  assert.equal(status, 200);
+  assert.equal(body.ok, true);
+  assert.ok(blockedDuringStop.some(([elapsed]) => elapsed > 3_000), 'the stop ran past the 3 s block');
+  assert.deepEqual(blockedDuringStop.filter(([, blocked]) => !blocked), [], 'blocked all through the grace');
 });

@@ -29,6 +29,7 @@
  */
 
 import { idleWorkerStopMs } from '../public/app/idle-worker-stop-setting.mjs';
+import { stopSessionWorkersTogether } from './session-worker-stop-service.mjs';
 import { workerReleaseHold } from './worker-replacement.mjs';
 
 const LOG_TAG = '[idle-stop]';
@@ -180,6 +181,9 @@ export function createIdleWorkerStopService({  // () → the setting's hours (0:
   // Never for a stop by hand, an archive or a crash: those are not this path.
   onStopped = () => {},
   isShuttingDown = () => false,
+  // (candidates, stopOne) → results: runs the sweep's stops together on one
+  // grace deadline (session-worker-stop-service.mjs).
+  stopTogether = (items, stopOne) => stopSessionWorkersTogether(items, stopOne),
   now = () => Date.now(),
   setTimeoutImpl = setTimeout,
   clearTimeoutImpl = clearTimeout,
@@ -224,7 +228,7 @@ export function createIdleWorkerStopService({  // () → the setting's hours (0:
     return exemptionFor(conversationId) || null;
   }
 
-  async function stopOne(candidate, idleForMs) {
+  async function stopOne(candidate, idleForMs, stopOptions = {}) {
     const sid = candidate.sdkSessionId;
     const pid = candidate.pid;
     return runExclusive(sid, async () => {
@@ -239,7 +243,7 @@ export function createIdleWorkerStopService({  // () → the setting's hours (0:
       const raised = fence && !fence.isHeld(sid, pid);
       if (raised) fence.hold(sid, pid);
       try {
-        const result = await stopWorker(sid);
+        const result = await stopWorker(sid, stopOptions);
         if (!result?.ok) {
           warn(`could not stop ${sid}: ${result?.error || 'unknown'}`);
           return false;
@@ -277,7 +281,7 @@ export function createIdleWorkerStopService({  // () → the setting's hours (0:
       warn(`cannot list workers: ${errorText(error, 'unknown')}`);
       return stopped;
     }
-    // One at a time: a stop reads the process list and can take seconds.
+    const free = [];
     for (const candidate of candidates) {
       if (isShuttingDown()) break;
       let hold;
@@ -286,13 +290,20 @@ export function createIdleWorkerStopService({  // () → the setting's hours (0:
       } catch {
         continue;
       }
-      if (hold) continue;
+      if (!hold) free.push(candidate);
+    }
+    // Together: each worker is asked to stop and given the grace period to
+    // end on its own, and those periods share one deadline
+    // (stopSessionWorkersTogether), so a sweep of N waits it once.
+    const results = await stopTogether(free, async (candidate, stopOptions) => {
       try {
-        if (await stopOne(candidate, idleForMs)) stopped.push(candidate.sdkSessionId);
+        return await stopOne(candidate, idleForMs, stopOptions);
       } catch (error) {
         warn(`stop of ${candidate.sdkSessionId} failed: ${errorText(error, 'unknown')}`);
+        return false;
       }
-    }
+    });
+    free.forEach((candidate, index) => { if (results[index] === true) stopped.push(candidate.sdkSessionId); });
     return stopped;
   }
 

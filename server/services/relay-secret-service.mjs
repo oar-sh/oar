@@ -9,9 +9,20 @@
 //
 // Values are kept as they are in the relay's database, as the saved provider
 // keys are.
+//
+// Who made a secret (migration 0087): the owner (created_by_json NULL, every
+// secret set in Settings) or an agent session through relay_tool set_secret
+// ({ actor }). An agent replaces only a secret an agent made, or one the
+// owner lets agents replace (agents_may_replace), and deletes only one an
+// agent made (SECRET_OWNER_MADE otherwise). Any agent session may replace or
+// delete any agent-made secret, not only its own. The owner's replace takes
+// the secret over (it is the owner's from then on); an agent's replace never
+// changes who made it.
 
 import { RELAY_SECRETS_TABLE } from '../migrations/0064-relay-secrets.mjs';
 import { hasRelaySecretDescription } from '../migrations/0077-relay-secret-description.mjs';
+import { hasRelaySecretMakers } from '../migrations/0087-relay-secret-makers.mjs';
+import { mcpServersUsingSecret } from './mcp-server-secret-refs.mjs';
 
 export const SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const SECRET_LIMITS = Object.freeze({ valueMax: 8192, count: 200, descriptionMax: 200 });
@@ -20,8 +31,26 @@ export const SECRET_ERRORS = Object.freeze({
   invalid: 'SECRET_INVALID',
   notFound: 'SECRET_NOT_FOUND',
   limit: 'SECRET_LIMIT',
+  inUse: 'SECRET_IN_USE',
   unavailable: 'SECRET_STORE_UNAVAILABLE',
+  ownerMade: 'SECRET_OWNER_MADE',
+  fileRefused: 'SECRET_FILE_REFUSED',
 });
+
+/** Who made a secret, as answers name it: { kind: 'owner' } or { kind: 'agent', conversationId, title, relay }. */
+export function secretMadeBy(createdByJson) {
+  if (typeof createdByJson !== 'string' || !createdByJson) return { kind: 'owner' };
+  let actor = null;
+  try { actor = JSON.parse(createdByJson); } catch {}
+  const field = (value) => (typeof value === 'string' && value ? value : null);
+  return { kind: 'agent', conversationId: field(actor?.conversationId), title: field(actor?.title), relay: field(actor?.relay) };
+}
+
+/** A set_secret actor as stored: the session, its title and its relay. */
+function actorJson(actor) {
+  const field = (value) => (typeof value === 'string' && value ? value : null);
+  return JSON.stringify({ conversationId: field(actor?.conversationId), title: field(actor?.title), relay: field(actor?.relay) });
+}
 
 export class SecretError extends Error {
   constructor(code, message, status, details = null) {
@@ -145,8 +174,9 @@ export function redactSecretValues(value, pairs) {
  * @param {object} options
  * @param {object} options.db      better-sqlite3 database (migration 0064; 0077 for descriptions)
  * @param {Function} [options.now]
+ * @param {Function} [options.usedBy]  name => the MCP servers that name it (a delete is refused while any does)
  */
-export function createRelaySecretService({ db, now = () => new Date() } = {}) {
+export function createRelaySecretService({ db, now = () => new Date(), usedBy = (name) => mcpServersUsingSecret(db, name) } = {}) {
   let sql = null;
   const iso = () => now().toISOString();
 
@@ -156,7 +186,8 @@ export function createRelaySecretService({ db, now = () => new Date() } = {}) {
       // Without migration 0077 every secret reads no description and a
       // description write is refused; the rest of the store runs.
       const described = hasRelaySecretDescription(db);
-      const columns = `name, ${described ? 'description' : 'NULL AS description'}, created_at, updated_at, last_used_at`;
+      const makers = hasRelaySecretMakers(db);
+      const columns = `name, ${described ? 'description' : 'NULL AS description'}, created_at, updated_at, last_used_at, ${makers ? 'created_by_json, agents_may_replace' : 'NULL AS created_by_json, 0 AS agents_may_replace'}`;
       sql = {
         list: db.prepare(`SELECT ${columns} FROM ${RELAY_SECRETS_TABLE} ORDER BY name`),
         count: db.prepare(`SELECT COUNT(*) AS n FROM ${RELAY_SECRETS_TABLE}`),
@@ -167,6 +198,8 @@ export function createRelaySecretService({ db, now = () => new Date() } = {}) {
         remove: db.prepare(`DELETE FROM ${RELAY_SECRETS_TABLE} WHERE name = ?`),
         used: db.prepare(`UPDATE ${RELAY_SECRETS_TABLE} SET last_used_at = ? WHERE name = ?`),
         describe: described ? db.prepare(`UPDATE ${RELAY_SECRETS_TABLE} SET description = ? WHERE name = ?`) : null,
+        maker: makers ? db.prepare(`UPDATE ${RELAY_SECRETS_TABLE} SET created_by_json = ? WHERE name = ?`) : null,
+        mayReplace: makers ? db.prepare(`UPDATE ${RELAY_SECRETS_TABLE} SET agents_may_replace = ? WHERE name = ?`) : null,
       };
     } catch {
       throw new SecretError(SECRET_ERRORS.unavailable, 'The secret store is not available on this relay (migration 0064 did not run).', 503);
@@ -180,7 +213,18 @@ export function createRelaySecretService({ db, now = () => new Date() } = {}) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastUsedAt: row.last_used_at || null,
+    madeBy: secretMadeBy(row.created_by_json),
+    agentsMayReplace: row.agents_may_replace === 1,
   });
+
+  function makersStatement(sqlNow) {
+    if (!sqlNow.maker) {
+      throw new SecretError(SECRET_ERRORS.unavailable, 'Agent-set secrets are not available on this relay (migration 0087 did not run).', 503);
+    }
+    return sqlNow;
+  }
+
+  const ownerMade = (name) => new SecretError(SECRET_ERRORS.ownerMade, `${name} was set by this relay's owner: an agent may not change or delete it unless the owner ticks "agents may replace" in Settings → Secrets. Nothing was changed.`, 403);
 
   function describeStatement(sqlNow) {
     if (!sqlNow.describe) {
@@ -204,9 +248,12 @@ export function createRelaySecretService({ db, now = () => new Date() } = {}) {
     /**
      * Sets or replaces a value: { created, secret } (the secret without its
      * value). `options.description` left out keeps the description; null or
-     * '' clears it.
+     * '' clears it. `options.actor` is the agent session that sets it
+     * (relay_tool set_secret); without one it is the owner. An agent creates
+     * a secret it then made, and replaces only one an agent made or the
+     * owner lets agents replace (SECRET_OWNER_MADE).
      */
-    set(name, value, { description } = {}) {
+    set(name, value, { description, actor = null } = {}) {
       checkName(name);
       if (typeof value !== 'string' || !value.length || value.length > SECRET_LIMITS.valueMax) {
         throw new SecretError(SECRET_ERRORS.invalid, `A secret value is 1 to ${SECRET_LIMITS.valueMax} characters.`, 400, { field: 'value' });
@@ -215,16 +262,23 @@ export function createRelaySecretService({ db, now = () => new Date() } = {}) {
       const changeDescription = description !== undefined;
       const text = changeDescription ? normalizeSecretDescription(description) : null;
       if (changeDescription) describeStatement(sqlNow);
+      if (actor) makersStatement(sqlNow);
       const at = iso();
       let created = false;
       db.transaction(() => {
-        if (sqlNow.one.get(name)) {
+        const row = sqlNow.one.get(name);
+        if (row) {
+          if (actor && !row.created_by_json && row.agents_may_replace !== 1) throw ownerMade(name);
           sqlNow.update.run(value, at, name);
+          // The owner's replace takes an agent's secret over; an agent's
+          // replace never changes who made it (only ever toward the owner).
+          if (!actor && row.created_by_json && sqlNow.maker) sqlNow.maker.run(null, name);
         } else {
           if (sqlNow.count.get().n >= SECRET_LIMITS.count) {
             throw new SecretError(SECRET_ERRORS.limit, `A relay keeps at most ${SECRET_LIMITS.count} secrets.`, 409);
           }
           sqlNow.insert.run(name, value, at, at);
+          if (actor) sqlNow.maker.run(actorJson(actor), name);
           created = true;
         }
         if (changeDescription) sqlNow.describe.run(text, name);
@@ -246,8 +300,42 @@ export function createRelaySecretService({ db, now = () => new Date() } = {}) {
       return view(sqlNow.one.get(name));
     },
 
-    remove(name) {
+    /** Lets agents replace (true) or not (false) a secret: the owner's tick in Settings → Secrets. */
+    setAgentsMayReplace(name, allowed) {
       checkName(name);
+      if (typeof allowed !== 'boolean') {
+        throw new SecretError(SECRET_ERRORS.invalid, 'agentsMayReplace is true or false.', 400, { field: 'agentsMayReplace' });
+      }
+      const sqlNow = makersStatement(statements());
+      if (!sqlNow.mayReplace.run(allowed ? 1 : 0, name).changes) {
+        throw new SecretError(SECRET_ERRORS.notFound, `No secret ${name} is set on this relay.`, 404);
+      }
+      return view(sqlNow.one.get(name));
+    },
+
+    /** One secret's names and times (never its value), or null. */
+    get(name) {
+      if (!isSecretName(name)) return null;
+      const row = statements().one.get(name);
+      return row ? view(row) : null;
+    },
+
+    /**
+     * Deletes a secret. With `options.actor` (an agent) only one an agent
+     * made (SECRET_OWNER_MADE); a secret an MCP server names stays
+     * (SECRET_IN_USE) either way.
+     */
+    remove(name, { actor = null } = {}) {
+      checkName(name);
+      if (actor) {
+        const row = makersStatement(statements()).one.get(name);
+        if (!row) throw new SecretError(SECRET_ERRORS.notFound, `No secret ${name} is set on this relay.`, 404);
+        if (!row.created_by_json) throw ownerMade(name);
+      }
+      const servers = usedBy(name);
+      if (servers.length) {
+        throw new SecretError(SECRET_ERRORS.inUse, `${name} is used by the MCP server${servers.length === 1 ? '' : 's'} ${servers.join(', ')}: change ${servers.length === 1 ? 'it' : 'them'} first.`, 409, { servers });
+      }
       if (!statements().remove.run(name).changes) throw new SecretError(SECRET_ERRORS.notFound, `No secret ${name} is set on this relay.`, 404);
       return true;
     },

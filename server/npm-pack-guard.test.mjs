@@ -401,7 +401,18 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 // Still 1165 with the Codex usage card (CODEX-S4): +1 server/services/plan-usage-codex-plan.mjs,
 // −1 by moving the spend-cap seam (codex-spend-cap.mjs) into server/openai-codex-worker/codex-usage.mjs.
 // 1175 since the 0.9.49 final cut: measured 1165 entries on the merged tree, +10.
-const MAX_ENTRIES = 1175;
+// 1195 since 2026-12-27 (0.9.50 MCP, the servers branch r9 on work/main c8d2bfe0):
+// the registry, the gateway (server/services/mcp-gateway/), the secret refs,
+// the session toggle and the Claude wiring, measured 1180 entries,
+// 18,447,832 bytes; +15 for the rest of 0.9.50. DS-SEARCH-PRICE's migration
+// (server/migrations/0083-deepseek-free-searches.mjs, +1) is one of those 15.
+// 1219 since int/0951 batch 2+3 (graceful stop, the pipeline engine and
+// placeholders, the Codex plan sandbox, the organizer agents, MS6 step MCP
+// with the stdio slice and tool pinning, agents managing MCP servers):
+// measured 1219 entries, +26 new files on 82e131d8.
+// 1221 since the int/0951 final batch (MS8 legacy SSE, release groups on
+// the Projects page): measured 1221 entries, +2 new files on 7c715a39.
+const MAX_ENTRIES = 1221;
 // 6.25 MiB until 2026-10-07; the pinned messages and the fullscreen file
 // viewer (seven small modules) took the unpacked size to 6.27 MiB. 6.5 MiB
 // until 2026-10-11; the sub-agent records, the event subscriptions and
@@ -453,7 +464,28 @@ const MAX_ENTRIES = 1175;
 // shipped bytes on the merged tree (the cut CHANGELOG.md, 139,738 bytes), +10.
 // 18,343,177 bytes since the 0.9.49 changelog fix: measured 18,277,641 shipped
 // bytes (the cut CHANGELOG.md, 140,776 bytes), + 64 KiB.
-const MAX_UNPACKED_BYTES = 18_343_177;
+// 18,612,000 bytes since 2026-12-27 (0.9.50 MCP, with the entry ceiling 1195):
+// measured 18,447,832 shipped bytes on the servers branch r9 (work/main c8d2bfe0
+// plus MCP), + about 160 KiB for the rest of 0.9.50; still under 18 MiB.
+// 18,627,000 bytes at the 0.9.50 final cut: 18,625,002 shipped bytes (the
+// bridge renewal +1,509 in server/mcp/oar-mcp-bridge.mjs, the 0.9.50 entry
+// +11,953 in the cut CHANGELOG.md, now 152,729 bytes), + 1,998.
+// 18,717,000 bytes since int/0951 batch 1 (proj-move, the pipeline engine split
+// with the untrusted marks, AGY-SCRUB-WHOLE-PART, the pipeline organizer):
+// measured 18,715,750 shipped bytes and 1193 entries (+90,774 and +8 on
+// 49dbdcad), + 1,250.
+// 19,107,000 bytes since int/0951 batch 2+3 (the same lanes as the entries):
+// measured 19,106,230 shipped bytes (+390,015 on 82e131d8), + 770.
+// 19,163,800 bytes since the int/0951 final batch (MS8 legacy SSE, lane B's
+// owner gate, PROJ-DEPS, release groups on the Projects page, E3 exec-marks,
+// read_run fan-out errors, the 0.9.51 changelog cut): measured 19,162,866
+// shipped bytes (+56,636 on 7c715a39), + 934.
+// 19,173,600 bytes since the release close gate and the switch-off card's
+// snapshots, agent saves, clip notice and callee hold
+// (project-release-groups.mjs, project-service.mjs, pipeline-service.mjs and
+// the 0.9.51 changelog lines): measured 19,172,674 shipped bytes (+9,623 on
+// c82054b9), + 926.
+const MAX_UNPACKED_BYTES = 19_173_600;
 
 const FORBIDDEN = [
   { name: 'config file', pattern: /(^|\/)config\.json$/ },

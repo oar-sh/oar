@@ -111,6 +111,7 @@ export function imageOutputs(ports, refs) {
  * @param {Function} [deps.ownPresets]        () => this relay's own image presets
  * @param {Function} [deps.resolveSessionStateRoot] () => the session-state root, as the conversation read route
  *                                            gets it: the reply's stored images carry only their relative path
+ * @param {Function} [deps.runRelay]          () => the run's own relay name ({{ run.relay }})
  * @param {Function} [deps.now]               () => ms
  */
 export function createImageHandler({
@@ -123,6 +124,7 @@ export function createImageHandler({
   files = null,
   steps = () => [],
   ownPresets = () => [],
+  runRelay = () => '',
   now = () => Date.now(),
   logger = console,
 } = {}) {
@@ -143,7 +145,7 @@ export function createImageHandler({
   }
 
   function promptOf(ctx) {
-    const scope = placeholderScope(ctx, { upstream: upstreamOutputs(steps(ctx) || [], ctx.step) });
+    const scope = placeholderScope(ctx, { upstream: upstreamOutputs(steps(ctx) || [], ctx.step), relay: runRelay() });
     const filled = fillPlaceholders(String(ctx.segment?.prompt || ''), scope);
     const parts = [filled.value.trim()];
     const lines = [];
@@ -184,7 +186,15 @@ export function createImageHandler({
       return false;
     }
     const image = imageOptionsOf(ctx.segment);
-    const exec = resolveExecutor(ctx.model, ctx.step.segment);
+    // Priced at the model the step runs with (a placeholder filled), and one the
+    // send would refuse is refused here, before any limit card.
+    let exec;
+    try {
+      exec = executors().filledExecutor?.(ctx) || resolveExecutor(ctx.model, ctx.step.segment);
+    } catch (error) {
+      ctx.fail({ code: error?.code || 'executor_placeholder', message: clip(error?.message || error) });
+      return false;
+    }
     const { count, estimateUsd } = imageEstimate({ model: text(exec.model), image, inputImages: attached.paths.length, ownPresets: ownPresets() || [] });
     const held = imageHold.reserve(ctx, { images: count, estimateUsd });
     if (held?.failed) {

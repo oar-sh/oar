@@ -23,13 +23,14 @@ import { createCoalescedRefresh, formatInboxAge } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import { closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
-  claimHolderText, closeBlockText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
+  claimHolderText, closeBlockText, dependencyKeysOf, dependencyKeysText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
   MILESTONE_FILTER_POPOVER_ID, pageSearch, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
-  releaseDialogNode, releaseNote, reopenDialogNode, dismissWarningDialogNode, searchHidesSlice, setFoldAllButton, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSlicesUnfolded,
+  releaseDialogNode, releaseNote, reopenDialogNode, keyList, releaseCloseDialogNode, releaseGroupDialogNode, releaseMembersDialogNode, releaseMenuItems, releaseNotesDialogNode, sliceReleaseGroupDialogNode, dismissWarningDialogNode, searchHidesSlice, setFoldAllButton, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSlicesUnfolded,
   writeSliceUnfolded,
 } from './project-page-view.mjs';
 import { projectThereUrl } from './projects-view.mjs';
 import { bindProjectPageDrag, milestoneDropOrder, sliceDropOrder } from './project-page-drag.mjs';
+import { milestoneListOf, singlesFoldId, withListOrder } from './project-page-releases.mjs';
 import { closeSettingsDialog, openSettingsDialog, pageSettings, refreshSettingsDialog, settingsAct, settingsDialogIn } from './project-settings-ui.js';
 import { projectImportAnswerRefusal, projectImportAnswerRequest } from './project-import-view.mjs';
 
@@ -200,8 +201,9 @@ export function renderProjectPageInto(host) {
     host.replaceChildren(next);
   }
   refreshSettingsDialog(page);
-  for (const fold of host.querySelectorAll('.project-milestone-fold[data-milestone-id]')) {
-    const id = fold.dataset.milestoneId;
+  // The milestones', the release groups' and their Single slices' folds.
+  for (const fold of host.querySelectorAll('details[data-fold-id]')) {
+    const id = fold.dataset.foldId;
     if (searching) fold.open = searchFolds?.toggled.get(id) ?? true;
     else if (folds.has(id)) fold.open = folds.get(id);
   }
@@ -226,7 +228,7 @@ export function renderProjectPageInto(host) {
 
 // The milestones opened or closed on screen, by id.
 function shownFolds(host) {
-  return new Map([...host.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')].map((fold) => [fold.dataset.milestoneId, fold.open]));
+  return new Map([...host.querySelectorAll('.project-page details[data-fold-id]')].map((fold) => [fold.dataset.foldId, fold.open]));
 }
 
 // The nodes beside the page in `host` that a repaint keeps.
@@ -315,7 +317,7 @@ export function remoteOpOf(method, rest) {
 
 // The ⋮ menus' entries and the owner op each needs.
 const MILESTONE_MENU_OPS = Object.freeze({ rename: 'milestone.change', reopen: 'milestone.reopen', park: 'milestone.park', unpark: 'milestone.unpark', 'add-slice': 'slice.add' });
-const SLICE_MENU_OPS = Object.freeze({ edit: 'slice.change', reopen: 'slice.reopen', move: 'slice.move', release: 'slice.change', drop: 'slice.change', restore: 'slice.change' });
+const SLICE_MENU_OPS = Object.freeze({ edit: 'slice.change', reopen: 'slice.reopen', move: 'slice.move', release: 'slice.change', drop: 'slice.change', restore: 'slice.change', 'release-group': 'release.members' });
 
 // The ops the home allows this relay; none while it is offline. Null: this relay's own page.
 function allowedOps() {
@@ -475,7 +477,8 @@ async function load() {
     if (newest) writeLastSeen(storage(), relayId, storeId, newest);
     // The milestones and slices kept that are gone from the project go too.
     if (Array.isArray(answer.milestones)) {
-      pruneMilestoneFolds(storage(), relayId, storeId, answer.milestones.map((milestone) => milestone?.id));
+      const groupIds = (Array.isArray(answer.releaseGroups) ? answer.releaseGroups : []).map((group) => String(group?.id || '')).filter(Boolean);
+      pruneMilestoneFolds(storage(), relayId, storeId, [...answer.milestones.map((milestone) => milestone?.id), ...groupIds, ...groupIds.map(singlesFoldId)]);
       pruneSliceStateFilters(storage(), relayId, storeId, answer.milestones.map((milestone) => milestone?.id));
       pruneUnfoldedSlices(storage(), relayId, storeId, answer.milestones.flatMap((milestone) => (Array.isArray(milestone?.slices) ? milestone.slices : []).map((slice) => slice?.id)));
     }
@@ -751,12 +754,17 @@ export function openSliceReopen(sliceId) {
   const find = () => (rawSlice(id)?.state === 'verified' ? sliceMenuOf(id) : null);
   if (projectId && id && !find()) revealProjectPageSlice(id);
   const opener = projectId && id ? find() : null;
-  if (!opener) return false;
-  const milestoneId = opener.closest('.project-milestone-fold[data-milestone-id]')?.dataset.milestoneId || '';
-  if (milestoneId) {
-    showMoved(id, milestoneId);
-    paint();
+  if (!opener) {
+    // No Reopen (no longer verified): the row is still shown, for the scroll,
+    // its folds opened in place (no repaint: the row scrolled to stays).
+    if (projectId && id && rawSlice(id)) showFoldsAround(id);
+    return false;
   }
+  const milestoneId = opener.closest('.project-milestone-fold[data-milestone-id]')?.dataset.milestoneId || '';
+  if (milestoneId) showMoved(id, milestoneId);
+  // A single slice of a group is in no milestone fold: its group's are opened.
+  showFoldsAround(id);
+  paint();
   openReopen(find() || opener);
   return true;
 }
@@ -1048,12 +1056,46 @@ function showMoved(sliceId, milestoneId) {
   writeMilestoneFold(storage(), relayIdOf(page), storeIdOf(page), milestoneId, true);
   writeSliceUnfolded(storage(), relayIdOf(page), storeIdOf(page), sliceId, true);
   for (const fold of document.querySelectorAll('.project-page .project-milestone-fold[data-milestone-id]')) {
-    if (fold.dataset.milestoneId === milestoneId) fold.open = true;
+    if (fold.dataset.milestoneId !== milestoneId) continue;
+    fold.open = true;
+    // And the release group it is in, kept open too.
+    openFoldsOver(fold);
   }
+  unfoldHeads(sliceId);
+}
+
+// The slice unfolded on screen, its body shown: paint keeps what a head
+// shows over what this browser keeps.
+function unfoldHeads(sliceId) {
   for (const head of document.querySelectorAll('.project-page button.project-slice-head[data-slice-fold]')) {
     if (head.dataset.sliceFold !== sliceId) continue;
     head.setAttribute('aria-expanded', 'true');
+    const body = head.closest('.project-slice')?.querySelector(':scope > .project-slice-body');
+    if (body) body.hidden = false;
     syncFoldAll(head.closest('.project-milestone'));
+  }
+}
+
+// Every fold the slice's row is drawn in (its milestone, its release group,
+// that group's Single slices) open, in this browser and on screen; the
+// slice unfolded. After a move (`movedTo`, the target milestone) only a row
+// drawn there or under a group's Single slices: one still in another
+// milestone is where it was, not where it went.
+function showFoldsAround(sliceId, movedTo = '') {
+  writeSliceUnfolded(storage(), relayIdOf(page), storeIdOf(page), sliceId, true);
+  for (const row of document.querySelectorAll('.project-page li.project-slice[data-slice-id]')) {
+    if (row.dataset.sliceId !== sliceId) continue;
+    const home = row.closest('.project-milestone-fold[data-milestone-id]')?.dataset.milestoneId;
+    if (movedTo && home && home !== movedTo) continue;
+    openFoldsOver(row);
+  }
+  unfoldHeads(sliceId);
+}
+
+function openFoldsOver(node) {
+  for (let outer = node.parentElement?.closest('details[data-fold-id]'); outer; outer = outer.parentElement?.closest('details[data-fold-id]')) {
+    outer.open = true;
+    writeMilestoneFold(storage(), relayIdOf(page), storeIdOf(page), outer.dataset.foldId, true);
   }
 }
 
@@ -1104,6 +1146,8 @@ function openMove(opener) {
       }
       // Drawn as it is now before the dialog closes, so focus lands on the new page.
       await reload();
+      // Drawn where it went now: a single slice of a group opens that group's folds.
+      if (moved) showFoldsAround(data.sliceId || '', target.id);
       closeMove();
       if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The project changed meanwhile.', 6000);
     } finally {
@@ -1122,7 +1166,7 @@ function openMove(opener) {
 // (or, for a menu step, is said) and changes nothing.
 const OWNER_STALE_CODES = new Set([
   'PROJECT_CONFLICT', 'PROJECT_MILESTONE_NOT_FOUND', 'PROJECT_SLICE_NOT_FOUND', 'PROJECT_LINK_NOT_FOUND',
-  'PROJECT_MILESTONE_CLOSED', 'PROJECT_MILESTONE_PARKED', 'PROJECT_MILESTONE_NOT_DONE', 'PROJECT_ARCHIVED', 'PROJECT_NOT_FOUND', ...MOVE_CODES,
+  'PROJECT_MILESTONE_CLOSED', 'PROJECT_MILESTONE_PARKED', 'PROJECT_MILESTONE_NOT_DONE', 'PROJECT_ARCHIVED', 'PROJECT_NOT_FOUND', 'PROJECT_RELEASE_NOT_FOUND', ...MOVE_CODES,
 ]);
 
 const versionOf = (value) => (value === undefined || value === null || value === '' || !Number.isSafeInteger(Number(value)) ? null : Number(value));
@@ -1251,6 +1295,185 @@ function openMenuUnder(opener, entries, run, { label, focus }) {
   watch.observe(document.body, { childList: true });
 }
 
+// ─── The owner's release groups ──────────────────────────────────────────────
+// The home's alone (a paired relay's page shows them, offers no change).
+// Each change goes with the group's version as shown (Add: the project's).
+
+function rawReleases() {
+  return Array.isArray(page?.releaseGroups) ? page.releaseGroups : [];
+}
+
+function rawRelease(releaseId) {
+  return rawReleases().find((group) => String(group?.id || '') === releaseId) || null;
+}
+
+function releaseMenuOf(releaseId) {
+  return [...document.querySelectorAll('.project-page [data-page-action="release-menu"]')].find((node) => node.dataset.releaseId === releaseId) || null;
+}
+
+const releasePath = (releaseId, rest = '') => `/releases/${encodeURIComponent(releaseId)}${rest}`;
+
+// The keys the page knows, by kind: key → id.
+function pageKeys() {
+  const milestones = new Map();
+  const slices = new Map();
+  for (const milestone of Array.isArray(page?.milestones) ? page.milestones : []) {
+    milestones.set(String(milestone?.key || ''), String(milestone?.id || ''));
+    for (const slice of Array.isArray(milestone?.slices) ? milestone.slices : []) slices.set(String(slice?.key || ''), String(slice?.id || ''));
+  }
+  return { milestones, slices };
+}
+
+// What a refused close says: the relay's message (it lists the open slices),
+// else the open slices the answer names.
+function releaseCloseRefusalText(result) {
+  const said = readableServerError(result.refusal);
+  if (said) return said;
+  const open = Array.isArray(result.details?.open) ? result.details.open.map((slice) => String(slice?.key || slice?.id || '')).filter(Boolean) : [];
+  return open.length ? `Not closed: not merged or dropped yet: ${open.join(', ')}.` : 'That did not go through. Try again.';
+}
+
+// Add release group (no id) or Change one: what changed goes.
+function openReleaseGroupDialog(opener, releaseId = '') {
+  const group = releaseId ? rawRelease(releaseId) : null;
+  if (releaseId && !group) return;
+  openForm(releaseGroupDialogNode(document, { group }), {
+    send: async (values, say) => {
+      const key = values.key === undefined ? undefined : String(values.key).trim();
+      const title = String(values.title || '').trim();
+      const goal = String(values.goal || '').trim();
+      if (key !== undefined && !KEY_RULE.test(key)) return void say('The key is letters, digits, ., - and _.', 'key');
+      if (!group) return pageCall(projectId, '/releases', { method: 'POST', body: { key, title, goal, version: versionOf(page?.project?.version) } });
+      const changes = {};
+      if (key !== undefined && key !== String(group.key || '')) changes.key = key;
+      if (title !== String(group.title || '')) changes.title = title;
+      if (goal !== String(group.goal || '').trim()) changes.goal = goal;
+      if (!Object.keys(changes).length) return null;
+      return pageCall(projectId, releasePath(releaseId), { method: 'PATCH', body: { ...changes, version: versionOf(group.version) } });
+    },
+    focus: () => focusBack(() => (releaseId ? releaseMenuOf(releaseId) : document.querySelector('.project-page [data-page-action="add-release"]')), opener),
+  });
+}
+
+// Milestones and slices…: the keys typed against the group's members now;
+// what is new is added, what is gone removed, in one request.
+function openReleaseMembers(opener, releaseId) {
+  const group = rawRelease(releaseId);
+  if (!group) return;
+  const known = pageKeys();
+  const keyOf = (map, id) => [...map].find(([, value]) => value === id)?.[0] || id;
+  const before = {
+    milestones: (Array.isArray(group.milestones) ? group.milestones : []).map((id) => keyOf(known.milestones, String(id))),
+    slices: (Array.isArray(group.slices) ? group.slices : []).map((id) => keyOf(known.slices, String(id))),
+  };
+  openForm(releaseMembersDialogNode(document, { group: { ...group, milestoneKeys: before.milestones, sliceKeys: before.slices } }), {
+    send: async (values, say) => {
+      const add = {};
+      const remove = {};
+      for (const kind of ['milestones', 'slices']) {
+        const typed = keyList(values[kind]);
+        const unknown = typed.keys.filter((key) => !known[kind].has(key));
+        if (unknown.length) return void say(`No ${kind === 'milestones' ? 'milestone' : 'slice'} ${unknown.join(', ')} in this project.`, kind);
+        const added = typed.keys.filter((key) => !before[kind].includes(key));
+        const removed = before[kind].filter((key) => !typed.keys.includes(key));
+        if (added.length) add[kind] = added;
+        if (removed.length) remove[kind] = removed;
+      }
+      if (!Object.keys(add).length && !Object.keys(remove).length) return null;
+      const body = { ...(Object.keys(add).length ? { add } : {}), ...(Object.keys(remove).length ? { remove } : {}), version: versionOf(group.version) };
+      return pageCall(projectId, releasePath(releaseId, '/members'), { method: 'POST', body });
+    },
+    focus: () => focusBack(() => releaseMenuOf(releaseId), opener),
+  });
+}
+
+// Close as release…: a refusal (slices still open) stays in the dialog with the relay's words.
+function openReleaseClose(opener, releaseId) {
+  const group = rawRelease(releaseId);
+  if (!group) return;
+  const openKeys = (Array.isArray(group.open) ? group.open : []).map((slice) => String(slice?.key || slice?.id || '')).filter(Boolean);
+  openForm(releaseCloseDialogNode(document, { group: { ...group, openKeys } }), {
+    send: async (values, say) => {
+      const releaseVersion = String(values.releaseVersion || '').trim();
+      const commit = String(values.commit || '').trim();
+      const tag = String(values.tag || '').trim();
+      const notes = String(values.notes || '');
+      if (!releaseVersion) return void say('Give the release version.', 'releaseVersion');
+      if (!commit) return void say('Name the commit it ships.', 'commit');
+      const body = { releaseVersion, commit, ...(tag ? { tag } : {}), notes, version: versionOf(group.version) };
+      const result = await pageCall(projectId, releasePath(releaseId, '/close'), { method: 'POST', body });
+      if (!result.ok && result.code === 'PROJECT_RELEASE_NOT_DONE') return void say(releaseCloseRefusalText(result));
+      return result;
+    },
+    done: () => showTransientRelayNotice(`Released ${String(group.key || 'the group')}.`, 6000),
+    focus: () => focusBack(() => releaseMenuOf(releaseId), opener),
+  });
+}
+
+function openReleaseNotes(opener, releaseId) {
+  const group = rawRelease(releaseId);
+  if (!group) return;
+  openForm(releaseNotesDialogNode(document, { group }), {
+    send: async (values) => {
+      const notes = String(values.notes || '');
+      if (notes.trim() === String(group.release?.notes || '').trim()) return null;
+      return pageCall(projectId, releasePath(releaseId, '/notes'), { method: 'PATCH', body: { notes, version: versionOf(group.version) } });
+    },
+    focus: () => focusBack(() => releaseMenuOf(releaseId), opener),
+  });
+}
+
+// Reopen and Delete: no dialog (Delete asks first); what happened is said.
+async function releaseStep(releaseId, step, opener) {
+  const group = rawRelease(releaseId);
+  if (!group) return;
+  const key = String(group.key || '');
+  if (step === 'delete' && !window.confirm(`Delete the release group ${key}? Its milestones and slices stay.`)) return;
+  const result = step === 'delete'
+    ? await pageCall(projectId, releasePath(releaseId), { method: 'DELETE', body: { version: versionOf(group.version) } })
+    : await pageCall(projectId, releasePath(releaseId, '/reopen'), { method: 'POST', body: { version: versionOf(group.version) } });
+  if (result.ok) showTransientRelayNotice(step === 'delete' ? `Release group ${key} deleted.` : `Release ${key} reopened.`, 6000);
+  else showTransientRelayNotice(readableServerError(result.refusal) || 'That did not go through. Try again.', 8000);
+  if (result.ok || OWNER_STALE_CODES.has(result.code)) await reload();
+  focusBack(() => releaseMenuOf(releaseId) || document.querySelector('.project-page [data-page-action="add-release"]'), opener);
+}
+
+function openReleaseMenu(opener) {
+  const releaseId = opener.dataset.releaseId || '';
+  const group = rawRelease(releaseId);
+  if (!group) return;
+  const run = (id) => {
+    if (id === 'change') return openReleaseGroupDialog(opener, releaseId);
+    if (id === 'fill') return openReleaseMembers(opener, releaseId);
+    if (id === 'close') return openReleaseClose(opener, releaseId);
+    if (id === 'notes') return openReleaseNotes(opener, releaseId);
+    return releaseStep(releaseId, id, opener);
+  };
+  openMenuUnder(opener, releaseMenuItems(group), run, {
+    label: `Release group ${group.key || ''}`.trim(),
+    focus: () => focusBack(() => releaseMenuOf(releaseId), opener),
+  });
+}
+
+// A slice's Release group…: into the chosen group (it leaves the one it was
+// in), or out of the one it counts in (None).
+function openSliceReleaseGroup(opener, sliceId) {
+  const slice = rawSlice(sliceId);
+  if (!slice) return;
+  const current = String(slice.releaseGroupId || '');
+  openForm(sliceReleaseGroupDialogNode(document, { slice, groups: rawReleases(), current }), {
+    send: async (values) => {
+      const chosen = String(values.releaseGroupId || '');
+      if (chosen === current) return null;
+      const target = chosen ? rawRelease(chosen) : rawRelease(current);
+      if (!target) return null;
+      const body = chosen ? { add: { slices: [sliceId] } } : { remove: { slices: [sliceId] } };
+      return pageCall(projectId, releasePath(String(target.id), '/members'), { method: 'POST', body: { ...body, version: versionOf(target.version) } });
+    },
+    focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
+  });
+}
+
 // ─── The owner's slices ──────────────────────────────────────────────────────
 
 function rawSlice(sliceId) {
@@ -1266,12 +1489,14 @@ function openSliceMenu(opener) {
   const sliceId = opener.dataset.sliceId || '';
   const slice = rawSlice(sliceId);
   if (!slice) return;
-  const entries = remoteMenu(sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0, claimed: !!claimHolderText(slice.claimed) }), SLICE_MENU_OPS);
+  const releaseGroup = rawReleases().some((group) => group?.state === 'open' || String(group?.id || '') === String(slice.releaseGroupId || ''));
+  const entries = remoteMenu(sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0, claimed: !!claimHolderText(slice.claimed), releaseGroup }), SLICE_MENU_OPS);
   const run = (id) => {
     // Reopen and Move open from the ⋮ (it carries what they read) as drawn now.
     const from = sliceMenuOf(sliceId) || opener;
     if (id === 'reopen') return openReopen(from);
     if (id === 'move') return openMove(from);
+    if (id === 'release-group') return openSliceReleaseGroup(from, sliceId);
     if (id === 'edit') return openSliceDialog(from, { sliceId });
     if (id === 'release') return openReleaseDialog(from, sliceId);
     if (id === 'drop') return openDropDialog(from, sliceId);
@@ -1306,7 +1531,8 @@ function openSliceDialog(opener, { sliceId = '', milestoneId = '' } = {}) {
   const slice = sliceId ? rawSlice(sliceId) : null;
   const milestone = milestoneId ? rawMilestone(milestoneId) : null;
   if (sliceId ? !slice : !milestone) return;
-  const dialog = sliceDialogNode(document, { slice, milestone });
+  const dependsOn = slice ? dependencyKeysText(slice, page) : '';
+  const dialog = sliceDialogNode(document, { slice, milestone, dependsOn });
   let added = '';
   openForm(dialog, {
     send: async (values, say) => {
@@ -1324,6 +1550,12 @@ function openSliceDialog(opener, { sliceId = '', milestoneId = '' } = {}) {
       if (notes !== String(slice.notes || '')) changes.notes = notes;
       const specRef = String(values.specRef ?? '').trim();
       if (values.specRef !== undefined && specRef !== String(slice.specRef || '')) changes.specRef = specRef;
+      // The whole list, as keys: the project's relay refuses other projects'
+      // slices, the slice itself and a cycle.
+      if (values.dependsOn !== undefined) {
+        const keys = dependencyKeysOf(values.dependsOn);
+        if (keys.join(', ') !== dependsOn) changes.dependsOn = keys;
+      }
       if (values.state && values.state !== slice.state) changes.state = values.state;
       if (!Object.keys(changes).length) return null;
       return changeSlice(sliceId, { ...changes, version: versionOf(slice.version) });
@@ -1611,6 +1843,10 @@ async function act(target, { back }) {
   if (action === 'remove-link') return openRemoveLink(target);
   if (action === 'warning-dismiss') return openDismissWarning(target);
   if (action === 'add-milestone') return openMilestoneDialog(target);
+  // Release groups are the home's alone: a paired relay's page offers none.
+  if (homeRelayId && (action === 'add-release' || action === 'release-menu')) return null;
+  if (action === 'add-release') return openReleaseGroupDialog(target);
+  if (action === 'release-menu') return menuShutBy(target) ? null : openReleaseMenu(target);
   if (action === 'page-filter') return filterPopover ? closePageFilter({ focus: true }) : openPageFilter(target);
   if (action === 'milestone-filter') {
     const same = milestoneFilter?.milestoneId === data.milestoneId;
@@ -1678,15 +1914,17 @@ function foldAllSlices(button) {
   syncFoldAll(wrap);
 }
 
-// A milestone's head opens or closes it (the browser does), and this browser keeps the choice.
-function noteMilestoneFold(head) {
+// A milestone's, a release group's or its Single slices' head opens or
+// closes it (the browser does), and this browser keeps the choice.
+function noteFold(head) {
   const fold = head.parentElement;
-  if (!fold?.matches('details.project-milestone-fold[data-milestone-id]')) return;
-  writeMilestoneFold(storage(), relayIdOf(page), storeIdOf(page), fold.dataset.milestoneId, !fold.open);
+  if (!fold?.matches('details[data-fold-id]')) return;
+  const id = fold.dataset.foldId;
+  writeMilestoneFold(storage(), relayIdOf(page), storeIdOf(page), id, !fold.open);
   // During a search: kept through its repaints, and once it is cleared.
   if (searchFolds) {
-    searchFolds.toggled.set(fold.dataset.milestoneId, !fold.open);
-    searchFolds.before.set(fold.dataset.milestoneId, !fold.open);
+    searchFolds.toggled.set(id, !fold.open);
+    searchFolds.before.set(id, !fold.open);
   }
 }
 
@@ -1732,10 +1970,14 @@ function dropRow(drop) {
     paint();
     return sendOrder(`/milestones/${encodeURIComponent(idOf(milestone))}/slices/order`,{ version: versionOf(milestone.version), order }, 'The milestone changed meanwhile.');
   }
+  // A milestone moves among its own list's: its release group's, or the ones in no group.
   const shown = new Set(drop.shown || []);
+  const all = page.milestones.map(idOf);
+  const inList = milestoneListOf(page.milestones, page.releaseGroups, drop.id);
   const fixed = page.milestones.filter((milestone) => milestone?.state === 'closed' && !shown.has(idOf(milestone))).map(idOf);
-  const order = milestoneDropOrder(page.milestones.map(idOf), fixed, drop.id, drop.target, drop.edge);
-  if (!order) return null;
+  const listOrder = milestoneDropOrder(inList, fixed, drop.id, drop.target, drop.edge);
+  if (!listOrder) return null;
+  const order = withListOrder(all, inList, listOrder);
   const byId = new Map(page.milestones.map((milestone) => [idOf(milestone), milestone]));
   page = { ...page, milestones: order.map((milestoneId) => byId.get(milestoneId)) };
   paint();
@@ -1762,10 +2004,10 @@ export function bindProjectPageHost(host, { back = () => {} } = {}) {
       foldAllSlices(foldAll);
       return;
     }
-    const milestone = event.target instanceof Element ? event.target.closest('summary.project-milestone-head') : null;
-    if (milestone && milestone.closest('.project-page')) {
+    const head = event.target instanceof Element ? event.target.closest('summary.project-milestone-head, summary.project-release-head, summary.project-release-singles-head') : null;
+    if (head && head.closest('.project-page')) {
       // Before the browser's own toggle, which follows the click.
-      noteMilestoneFold(milestone);
+      noteFold(head);
       return;
     }
     const target = event.target instanceof Element ? event.target.closest('[data-page-action], [data-inbox-action="verify"], [data-inbox-action="reject"], [data-inbox-action="open"]') : null;

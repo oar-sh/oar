@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
 
 import { REMOTE_OWNER_WRITE_OPS, REMOTE_RELAY_ERROR_CODES as CODES, REMOTE_RELAY_PROJECT_PEER_PATHS as PEER } from '../../shared/remote-relay-contract.mjs';
 import { createConversationGroupRepository } from '../repositories/conversation-group-repository.mjs';
@@ -9,6 +10,7 @@ import { PROJECT_OWNER_PAGE_TIMEOUT_MS, PROJECT_OWNER_SLOW_OP_TIMEOUT_MS, PROJEC
 import { PROJECT_ERRORS as E } from '../services/project-service.mjs';
 import { IDS, owner, quiet, timedOut, world } from '../services/project-move-test-harness.mjs';
 import { withPrincipal } from '../services/relay-principal-test-harness.mjs';
+import { renderProjectPage } from '../public/app/project-page-view.mjs';
 import { registerProjectRoutes } from './project-routes.mjs';
 
 // A paired relay's project page through this relay's routes, with two real
@@ -144,6 +146,102 @@ test('the page\'s groups: tin names its own, oak names its own, neither the othe
   assert.equal('name' in byGroup.grp_orchard, false, 'a group gone from tin: no name');
   const told = w.sent(PEER.owner_page).at(-1);
   assert.equal(JSON.stringify(told).includes('Oak pruners'), false, 'oak never sends its group\'s name');
+});
+
+test('the page\'s release groups: tin\'s group (a milestone and a single slice) reaches oak\'s page, its slices with their releaseGroupId', async () => {
+  const fx = boot();
+  const tin = fx.w.tin.service();
+  tin.addMilestone(owner, 'quince', { key: 'm2', title: 'Fencing' });
+  tin.addSlice(owner, 'quince', { milestone: 'm2', key: 't1', title: 'Posts' });
+  const { releaseGroupId: id } = tin.addReleaseGroup(owner, 'quince', { key: '1.2.0', title: 'Fence release' });
+  tin.setReleaseMembers(owner, 'quince', id, { add: { milestones: ['m2'], slices: ['s2'] } });
+  const page = await fx.call('GET', READ, { params: { relayId: IDS.tin, projectId: 'quince' } });
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  assert.deepEqual(page.body.releaseGroups.map((g) => [g.id, g.key, g.title, g.state, g.milestones, g.slices]), [[id, '1.2.0', 'Fence release', 'open', [fx.milestone('m2').id], [fx.slice('s2').id]]]);
+  const slices = page.body.milestones.flatMap((m) => m.slices);
+  assert.deepEqual(slices.map((s) => [s.key, s.releaseGroupId ?? null]), [['s1', null], ['s2', id], ['t1', id]]);
+});
+
+test('the page\'s release groups and closed milestones: a third relay\'s session is named nowhere; tin\'s and oak\'s sessions show as before', async () => {
+  const fx = boot();
+  const tin = fx.w.tin.service();
+  const agent = (relayId, name, tag) => ({ kind: 'agent', relayId, relayName: name, conversationId: `c-${tag}-root`, calledAs: `c-${tag}-called`, rights: ['slices', 'milestones'] });
+  const actors = { home: agent(IDS.tin, 'tin-test', 'home'), viewer: agent(IDS.oak, 'oak-test', 'viewer'), third: agent(IDS.elm, 'elm-test', 'third') };
+  for (const [who, actor] of Object.entries(actors)) {
+    // A released group and a closed milestone (its one slice dropped), each by that relay's agent.
+    tin.addMilestone(owner, 'quince', { key: `m-${who}`, title: `Closed by ${who}` });
+    tin.addSlice(owner, 'quince', { milestone: `m-${who}`, key: `d-${who}`, title: 'Dropped' });
+    tin.setSliceState(owner, 'quince', fx.slice(`d-${who}`).id, { state: 'dropped', note: 'not needed' });
+    tin.closeMilestone(actor, 'quince', `m-${who}`);
+    const { releaseGroupId } = tin.addReleaseGroup(actor, 'quince', { key: `0.1.0-${who}`, title: `By ${who}` });
+    tin.setReleaseMembers(actor, 'quince', releaseGroupId, { add: { slices: [`d-${who}`] } });
+    tin.closeRelease(actor, 'quince', releaseGroupId, { commit: 'd'.repeat(40) });
+  }
+  const page = await fx.call('GET', READ, { params: { relayId: IDS.tin, projectId: 'quince' } });
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  const text = JSON.stringify(page.body);
+  assert.equal(text.includes('c-third-'), false, 'no session of elm anywhere on oak\'s page');
+  const group = (who) => page.body.releaseGroups.find((g) => g.key === `0.1.0-${who}`);
+  const closedBy = (who) => page.body.milestones.find((m) => m.key === `m-${who}`).closedBy;
+  assert.deepEqual(page.body.releaseGroups.map((g) => [g.key, g.state]), [['0.1.0-home', 'released'], ['0.1.0-viewer', 'released'], ['0.1.0-third', 'released']]);
+  for (const record of [group('third').createdBy, group('third').release.by, closedBy('third')]) {
+    assert.deepEqual([record.relayId, record.conversationId, record.calledAs], [IDS.elm, null, null]);
+  }
+  for (const who of ['home', 'viewer']) {
+    for (const record of [group(who).createdBy, group(who).release.by, closedBy(who)]) {
+      assert.deepEqual([record.relayId, record.conversationId, record.calledAs], [actors[who].relayId, `c-${who}-root`, `c-${who}-called`], who);
+    }
+  }
+});
+
+test('oak\'s page of tin\'s project, drawn nested: each group with its milestones and Single slices, the rest below, read-only; a third relay\'s claim and release are named nowhere', async () => {
+  const fx = boot();
+  const tin = fx.w.tin.service();
+  const third = { kind: 'agent', relayId: IDS.elm, relayName: 'elm-test', conversationId: 'c-third-root', calledAs: 'c-third-called', rights: ['slices', 'milestones'] };
+  for (const [key, title] of [['m2', 'Fencing'], ['m3', 'Gates'], ['m4', 'Old shed']]) tin.addMilestone(owner, 'quince', { key, title });
+  tin.addSlice(owner, 'quince', { milestone: 'm2', key: 't1', title: 'Posts' });
+  tin.addSlice(owner, 'quince', { milestone: 'm2', key: 't2', title: 'Wire' });
+  tin.addSlice(owner, 'quince', { milestone: 'm4', key: 'd1', title: 'Dropped' });
+  tin.setSliceState(owner, 'quince', fx.slice('t2').id, { state: 'ready' });
+  tin.setSliceState(third, 'quince', fx.slice('t2').id, { state: 'in_progress' });
+  tin.setSliceState(owner, 'quince', fx.slice('d1').id, { state: 'dropped', note: 'not needed' });
+  const { releaseGroupId: open } = tin.addReleaseGroup(owner, 'quince', { key: '1.2.0', title: 'Fence release' });
+  const { releaseGroupId: late } = tin.addReleaseGroup(owner, 'quince', { key: '1.3.0', title: 'Wire release' });
+  const { releaseGroupId: shipped } = tin.addReleaseGroup(third, 'quince', { key: '1.1.0', title: 'Shed release' });
+  tin.setReleaseMembers(owner, 'quince', open, { add: { milestones: ['m2', 'm3'] } });
+  tin.setReleaseMembers(owner, 'quince', late, { add: { slices: ['t2'] } });
+  tin.setReleaseMembers(third, 'quince', shipped, { add: { milestones: ['m4'] } });
+  tin.closeRelease(third, 'quince', shipped, { commit: 'd'.repeat(40) });
+  const page = await fx.call('GET', READ, { params: { relayId: IDS.tin, projectId: 'quince' } });
+  assert.equal(page.status, 200, JSON.stringify(page.body));
+  const { document } = new JSDOM('<!doctype html><body></body>').window;
+  const root = renderProjectPage(document, page.body, { allowed: new Set(page.body.remoteAllowed?.ops || []), now: Date.now(), homeLink: { name: 'tin-test', url: 'https://tin.example.com' } });
+  const groups = [...root.querySelectorAll('.project-release-list > .project-release')];
+  const byId = Object.fromEntries(groups.map((row) => [row.dataset.releaseId, row]));
+  assert.deepEqual(Object.keys(byId).sort(), [open, late, shipped].sort());
+  const keysIn = (row) => [...row.querySelectorAll('.project-release-milestones .project-milestone-fold')].map((fold) => fold.dataset.milestoneId);
+  assert.deepEqual(keysIn(byId[open]), [fx.milestone('m2').id, fx.milestone('m3').id]);
+  assert.equal(byId[open].querySelector('.project-release-fold').open, true, 'an open group unfolded');
+  assert.equal(byId[shipped].querySelector('.project-release-fold').open, false, 'a released group folded');
+  assert.deepEqual(keysIn(byId[shipped]), [fx.milestone('m4').id]);
+  // t2: under 1.3.0's Single slices, greyed in Fencing with "→ 1.3.0".
+  assert.deepEqual([...byId[late].querySelectorAll('.project-release-singles li.project-slice[data-slice-id]')].map((row) => row.dataset.sliceId), [fx.slice('t2').id]);
+  const ghost = byId[open].querySelector(`[data-elsewhere-slice-id="${fx.slice('t2').id}"]`);
+  assert.equal(ghost.querySelector('.project-slice-release').textContent, '→ 1.3.0');
+  assert.equal(root.querySelectorAll(`li.project-slice[data-slice-id="${fx.slice('t2').id}"]`).length, 1, 'shown once as active');
+  // The milestone in no group below its heading.
+  assert.equal(root.querySelector('.project-ungrouped-title').textContent, 'Milestones in no release group');
+  const below = [...root.querySelectorAll('[data-block="milestones"] > .project-milestone-fold, [data-block="milestones"] > .project-milestone > .project-milestone-fold')].map((fold) => fold.dataset.milestoneId);
+  assert.deepEqual(below, [fx.milestone('m1').id]);
+  // The groups read-only (no owner op of a paired relay keeps them): no group's ⋮, no Add release group.
+  assert.equal(root.querySelector('[data-page-action="release-menu"], [data-page-action="add-release"]'), null);
+  // The third relay's sessions: neither in the page nor in what is drawn.
+  assert.equal(JSON.stringify(page.body).includes('c-third-'), false);
+  assert.equal(root.outerHTML.includes('c-third-'), false);
+  const t2 = page.body.milestones.flatMap((m) => m.slices).find((s) => s.key === 't2');
+  assert.deepEqual([t2.claimed.relayId, t2.claimed.conversationId], [IDS.elm, null]);
+  const record = page.body.releaseGroups.find((g) => g.id === shipped).release.by;
+  assert.deepEqual([record.relayId, record.conversationId, record.calledAs], [IDS.elm, null, null]);
 });
 
 test('online, but the answers are lost: one change on tin, both sends under one write id, the outcome unknown', async () => {

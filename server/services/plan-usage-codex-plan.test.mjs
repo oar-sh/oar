@@ -14,6 +14,7 @@ import {
   CODEX_PLAN_SHARED_NOTE,
   CODEX_PLAN_USAGE_URL,
   buildCodexPlanCard,
+  codexPlanLimitReset,
   codexPreferredLimit,
   codexWindowLabel,
   createCodexPlanUsage,
@@ -623,4 +624,18 @@ test('refreshIfDue tries at most once a minute while the reading stays old', asy
   clock += 31_000;
   await usage.refreshIfDue({ enabled: true });
   assert.equal(reads, 2, 'a minute on it tries again');
+});
+
+test('codexPlanLimitReset names the used-up window with a reset ahead, the latest when several are', () => {
+  const nowMs = Date.parse('2026-10-02T10:00:00.000Z');
+  const at = (iso) => Date.parse(iso) / 1000;
+  const reading = (primary, secondary) => mergeCodexPlanRateLimits(null, { rateLimits: { limitId: 'codex', primary, secondary } });
+  const fiveHour = { usedPercent: 100, windowDurationMins: 300, resetsAt: at('2026-10-02T12:00:00.000Z') };
+  const weekly = { usedPercent: 40, windowDurationMins: 10080, resetsAt: at('2026-10-06T10:00:00.000Z') };
+  assert.deepEqual(codexPlanLimitReset(reading(fiveHour, weekly), nowMs), { resetAt: '2026-10-02T12:00:00.000Z', label: '5-hour limit' });
+  assert.deepEqual(codexPlanLimitReset(reading(fiveHour, { ...weekly, usedPercent: 100 }), nowMs), { resetAt: '2026-10-06T10:00:00.000Z', label: 'Weekly limit' });
+  // Nothing used up, a reset already past, no reading: none.
+  assert.equal(codexPlanLimitReset(reading({ ...fiveHour, usedPercent: 99 }, weekly), nowMs), null);
+  assert.equal(codexPlanLimitReset(reading({ ...fiveHour, resetsAt: at('2026-10-02T09:00:00.000Z') }, weekly), nowMs), null);
+  assert.equal(codexPlanLimitReset(null, nowMs), null);
 });

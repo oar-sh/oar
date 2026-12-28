@@ -85,8 +85,15 @@ test('no answer in time is unknown, and the process is ended', async () => {
   const spawnImpl = (...args) => { child = s.spawnImpl(...args); return child; };
   const result = await probeAgyStatus(s.launch, { cwd: s.cwd, spawnImpl, timeoutMs: 300 });
   assert.equal(result.state, 'unknown');
-  await new Promise((r) => setTimeout(r, 200));
-  assert.ok(child.killed || child.exitCode !== null);
+  // On Windows the client ends the tree with taskkill, so child.killed stays
+  // false and the exit lands a little later: wait for it (bounded).
+  if (!child.killed && child.exitCode === null && child.signalCode === null) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 5000);
+      child.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+  }
+  assert.ok(child.killed || child.exitCode !== null || child.signalCode !== null);
 });
 
 test('a spawn failure maps to a stable code', async () => {

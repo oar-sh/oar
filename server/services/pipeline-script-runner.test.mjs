@@ -183,13 +183,14 @@ test('a script runs as an argv list without a shell, in its cwd, with the OAR_ v
       oar: env.filter((name) => name.startsWith('OAR_')).sort(),
       leaked: env.filter((name) => /TOKEN|API_KEY|COPILOT/i.test(name)),
       runDir: process.env.OAR_RUN_DIR,
+      relay: process.env.OAR_RELAY,
     }));
     console.log('hello from the script');
   `);
   const args = ['a b', '$(echo pwned)', '`id`', '&&', 'echo', 'x', '|', '>', 'out.txt', '%PATH%', '$HOME', '"quoted"', "it's", ''];
   const envSource = { ...process.env, OAR_AGENT_TOKEN: 'fake-agent-token', ANTHROPIC_API_KEY: 'fake-key', COPILOT_WEB_RELAY_CONFIG: 'x' };
   const outputs = [];
-  const { started, result } = await run(p, { command: [NODE, file, ...args], inputs: { id: 'one' }, envSource, onOutput: (n) => outputs.push(n) });
+  const { started, result } = await run(p, { command: [NODE, file, ...args], inputs: { id: 'one' }, runRelay: 'relay Ä 2', envSource, onOutput: (n) => outputs.push(n) });
   assert.equal(started.ok, true);
   assert.equal(started.cwd, p.work);
   assert.equal(typeof started.pid, 'number');
@@ -197,7 +198,8 @@ test('a script runs as an argv list without a shell, in its cwd, with the OAR_ v
   assert.deepEqual(result.outputs.args, args, 'every entry arrives as written: no shell split, expanded or redirected');
   assert.equal(fs.realpathSync(result.outputs.cwd), p.work);
   assert.deepEqual(result.outputs.inputs, { id: 'one' });
-  assert.deepEqual(result.outputs.oar, ['OAR_RUN_DIR', 'OAR_RUN_ID', 'OAR_STEP_ID', 'OAR_STEP_INPUTS', 'OAR_STEP_OUTPUTS']);
+  assert.deepEqual(result.outputs.oar, ['OAR_RELAY', 'OAR_RUN_DIR', 'OAR_RUN_ID', 'OAR_STEP_ID', 'OAR_STEP_INPUTS', 'OAR_STEP_OUTPUTS']);
+  assert.equal(result.outputs.relay, 'relay Ä 2', 'the run\'s relay name, as it is');
   assert.deepEqual(result.outputs.leaked, []);
   assert.equal(result.outputs.runDir, path.join(p.data, 'pipelines', 'runs', 'run_1'));
   assert.equal(fs.existsSync(path.join(p.work, 'out.txt')), false, 'no redirection happened');

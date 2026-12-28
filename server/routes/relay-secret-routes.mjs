@@ -10,7 +10,10 @@
 //                                        201 new, 200 replaced; { description }
 //                                        alone changes (null or '' clears) the
 //                                        description of a set secret (404 when
-//                                        not set), its value untouched
+//                                        not set), its value untouched;
+//                                        { agentsMayReplace } (true or false,
+//                                        with or without the rest) lets this
+//                                        relay's agents replace it or not
 //   DELETE /api/settings/secrets/:name   delete (404 when not set)
 
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
@@ -66,10 +69,18 @@ export function registerRelaySecretRoutes(app, { auth, secrets, remoteRelayInbou
     const body = isPlainObject(req.body) ? req.body : {};
     const name = String(req.params.name || '');
     const hasDescription = Object.hasOwn(body, 'description');
-    if (body.value === undefined && hasDescription) {
-      return { body: { ok: true, created: false, secret: store().describe(name, body.description) } };
+    const hasReplace = Object.hasOwn(body, 'agentsMayReplace');
+    if (hasReplace && typeof body.agentsMayReplace !== 'boolean') {
+      throw new SecretError(SECRET_ERRORS.invalid, 'agentsMayReplace is true or false.', 400, { field: 'agentsMayReplace' });
     }
-    const { created, secret } = store().set(name, body.value, hasDescription ? { description: body.description } : {});
+    const service = store();
+    if (body.value === undefined && (hasDescription || hasReplace)) {
+      let secret = hasDescription ? service.describe(name, body.description) : null;
+      if (hasReplace) secret = service.setAgentsMayReplace(name, body.agentsMayReplace);
+      return { body: { ok: true, created: false, secret } };
+    }
+    let { created, secret } = service.set(name, body.value, hasDescription ? { description: body.description } : {});
+    if (hasReplace) secret = service.setAgentsMayReplace(name, body.agentsMayReplace);
     return { status: created ? 201 : 200, body: { ok: true, created, secret } };
   }));
 

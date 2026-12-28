@@ -66,7 +66,7 @@ test('a CNY balance: the balance with its parts, and the spend in yuan', () => {
   assert.equal(estimate.text.endsWith(DEEPSEEK_SEARCH_NOTE), true);
   assert.equal(
     DEEPSEEK_SEARCH_NOTE,
-    'Web searches run on DeepSeek\'s servers and are counted at $0.75 / ¥5 per 1,000 from 2026-10-31 16:00 UTC; WebFetch reads the page on the relay host and costs only tokens. DeepSeek does not bill count_tokens requests (Claude Code sends some at each session start).',
+    'Web searches run on DeepSeek\'s servers and are counted at $0.75 / ¥5 per 1,000 from 2026-10-31 16:00 UTC until 2026-11-18 04:00 UTC; DeepSeek has not billed them since. WebFetch reads the page on the relay host and costs only tokens. DeepSeek does not bill count_tokens requests (Claude Code sends some at each session start).',
   );
   // The peak hours travel as data too, for the browser's own time zone.
   assert.deepEqual(estimate.hours, { utcRanges: [[1, 4], [6, 10]], utcText: '01:00–04:00 and 06:00–10:00 UTC' });

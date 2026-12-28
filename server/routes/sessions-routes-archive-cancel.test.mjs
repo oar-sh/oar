@@ -1118,3 +1118,25 @@ test('archive and delete tell projectClaims the session is gone; a throw there l
   assert.equal(deletedAnyway.body.ok, true);
   assert.deepEqual(after, [[conv, undefined], [gone, { deleted: true }]], 'the schedules still end with both (after the claims on delete)');
 });
+
+// The MCP gateway's upstream sessions end with an archive and a delete
+// (dropConversation); a throw there ends neither.
+test('archive and delete drop the session from the MCP gateway; a throw there leaves both standing', async () => {
+  const dropped = [];
+  const fx = setup({ overrides: { dropMcpConversation: (id) => { dropped.push(id); } } });
+  const archivedConv = await fx.bootstrap();
+  assert.equal((await fx.archive(archivedConv)).status, 200);
+  const deletedConv = await fx.bootstrap({ title: 'Scratch' });
+  assert.equal((await fx.call('DELETE /api/conversation/:id', { params: { id: deletedConv } })).status, 200);
+  assert.deepEqual(dropped, [archivedConv, deletedConv]);
+
+  const throwing = setup({ overrides: { dropMcpConversation: () => { throw new Error('gateway gone'); } } });
+  const conv = await throwing.bootstrap();
+  const archived = await throwing.archive(conv);
+  assert.equal(archived.status, 200, JSON.stringify(archived.body));
+  assert.equal(throwing.db.prepare(`SELECT archived FROM conversations WHERE id = ?`).get(conv).archived, 1);
+  const gone = await throwing.bootstrap({ title: 'Scratch' });
+  const deleted = await throwing.call('DELETE /api/conversation/:id', { params: { id: gone } });
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+  assert.equal(deleted.body.ok, true);
+});

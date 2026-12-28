@@ -3577,7 +3577,7 @@ export function createRemoteRelayDispatcher({
     // The projects, the pipelines and the linked browsers: their own gates
     // and cards, no hop limit (never throws); in flight like every action, so
     // a card holds the turn.
-    for (const delegate of [projectTool, pipelineTool, browserTool].filter((tool) => tool.handles(validation.action, validation.args))) {
+    for (const delegate of [projectTool, pipelineTool, browserTool, pipelines?.mcpAgentTool].filter((tool) => tool?.handles(validation.action, validation.args))) {
       adjustInflight(callerConversationId, 1);
       try {
         return await delegate.run({ conversationId: callerConversationId, action: validation.action, args: validation.args, req, signal, waitNote });

@@ -280,6 +280,36 @@ function pausedResult() {
   };
 }
 
+// A sign-in exchange that answered 200, followed by a status read that
+// answers 401: the browser did not keep the session cookie (blocked
+// cookies, or a preview or proxy link, which drops it by design). Not a
+// wrong token, so it gets its own code and message.
+export const SESSION_NOT_KEPT = 'SESSION_NOT_KEPT';
+export const SESSION_NOT_KEPT_MESSAGE = 'Signed in, but this browser did not keep the session. Cookies may be blocked, '
+  + 'or this page was opened through a preview or proxy link: open the relay\'s own address.';
+
+/** What the sign-in form shows for a failed sign-in or session check. */
+export function resolveAuthErrorMessage(result = null) {
+  if (result?.code === SESSION_NOT_KEPT) return SESSION_NOT_KEPT_MESSAGE;
+  if (result?.status === 401) return 'Invalid token';
+  if (result?.status === 429) {
+    const seconds = Number(result?.payload?.retryAfterSeconds);
+    return Number.isFinite(seconds) && seconds > 0
+      ? `Too many failed sign-in attempts. Try again in ${Math.ceil(seconds)} seconds.`
+      : 'Too many failed sign-in attempts. Try again in a minute.';
+  }
+  if (result?.status === 403) return 'Access denied';
+  if (result?.status > 0) return `Authentication failed (${result.status})`;
+  return String(result?.error || 'Could not reach the relay').trim() || 'Could not reach the relay';
+}
+
+// The status read right after a 200 exchange: a 401 there is SESSION_NOT_KEPT.
+async function requestStatusAfterSignIn() {
+  const result = await requestStatus();
+  if (result.status !== 401) return result;
+  return { ...result, ok: false, code: SESSION_NOT_KEPT, error: SESSION_NOT_KEPT_MESSAGE };
+}
+
 function networkErrorResult(error) {
   return {
     ok: false,
@@ -449,7 +479,7 @@ export async function verifyExistingSession(tokenCandidate = '') {
     }
     const signIn = await exchangeSignIn(normalizedToken);
     if (!signIn.ok) return signIn;
-    const tokenResult = await requestStatus();
+    const tokenResult = await requestStatusAfterSignIn();
     if (tokenResult?.ok) {
       return {
         ...tokenResult,
@@ -483,7 +513,7 @@ export async function verifyToken(token) {
   try {
     const signIn = await exchangeSignIn(token);
     if (!signIn.ok) return signIn;
-    return await requestStatus();
+    return await requestStatusAfterSignIn();
   } catch (error) {
     noteFetchFailure('/api/auth/session', error);
     return networkErrorResult(error);

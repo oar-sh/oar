@@ -27,6 +27,7 @@ import { SUBAGENT_TASK_TYPES, isTerminalSubagentRunStatus, normalizeSubagentRunS
 import { createSubagentTimelinePublisher } from '../services/subagent-viewer-rooms.mjs';
 import { normalizeClaudeBilling } from '../services/claude-billing-switch-service.mjs';
 import { quotaResetOf } from '../gemini-plan/agy-usage-check.mjs';
+import { CODEX_PLAN_PROVIDER_ID, codexPlanLimitReset } from '../services/plan-usage-codex-plan.mjs';
 import {
   CLAUDE_API_CAP_STOP_SOURCE,
   OPAQUE_RESPONSE_RECOVERY_POLL_MS,
@@ -939,6 +940,8 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
         partialText: req.body?.partialText,
         // Gemini (Google AI plan): the reset the owner's last "Check quota now" showed.
         quotaReset: quotaResetOf(deps.geminiPlanSettingsService?.lastQuota?.()),
+        // Codex (ChatGPT plan): the used-up window of the stored Check Usage reading.
+        codexPlanLimitReset: codexPlanLimitReset(deps.planUsageService?.readSnapshot?.(CODEX_PLAN_PROVIDER_ID)?.payload || null),
       }) || null)
       : null;
     if (usageLimitPause) {

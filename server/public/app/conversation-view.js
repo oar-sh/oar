@@ -50,6 +50,7 @@ import {
   hasPendingUserMessageForConversation,
   isMessagesNearBottom,
   transcriptViewHoldsPlace,
+  TRANSCRIPT_VIEW_ROOTS,
 } from './store.js';
 import { getPendingQuestionCountsByConversation } from './ask-user-view.js';
 import { sendMessage as sendMessageApi, cancelConversationTurn, cancelQueuedConversationTurn, cancelSubagentRun, compactConversation as compactConversationApi, scheduleContextUsageRefresh, loadConversation as loadConversationApi, loadSharedConversation, updateConversationDraft as updateConversationDraftApi, updateMessageShareVisibility, launchSessionWorker } from './api-client.js';
@@ -4226,8 +4227,7 @@ export function renderMessages(msgs, scroll = true, meta = {}) {
   lastRenderMessagesArgs = { msgs, meta };
   const ordered = sortConversationMessages(msgs || []);
   const snapshotKey = buildMessageSnapshotKey(ordered, meta);
-  const statusViewMounted = !!el.querySelector('.status-view');
-  if (snapshotKey && snapshotKey === lastRenderedMessageSnapshotKey && !statusViewMounted) {
+  if (snapshotKey && snapshotKey === lastRenderedMessageSnapshotKey && !el.querySelector(TRANSCRIPT_VIEW_ROOTS)) {
     renderRelayQuestions();
     renderRelayBoards();
     deferredMessageRender = null;

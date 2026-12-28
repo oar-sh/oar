@@ -30,7 +30,7 @@ const PROJECT_FIELDS = [
   'createdAt', 'updatedAt', 'archived', 'archivedAt', 'moving', 'version', 'moveStuck',
 ];
 // A record of a session (an actor, a claim, an implementer) names it by these.
-const SESSION_FIELDS = ['conversationId', 'title', 'sessionTitle'];
+const SESSION_FIELDS = ['conversationId', 'calledAs', 'title', 'sessionTitle'];
 // How deep a record is walked for sessions of a third relay.
 const DEPTH_MAX = 6;
 
@@ -227,6 +227,7 @@ export function cleanOwnerPage(page, { home, viewerRelayId, relayNameOf = () => 
     progress: source.progress || null,
     currentMilestoneId: source.currentMilestoneId || null,
     milestones,
+    releaseGroups: list(source.releaseGroups).map((group) => withoutThirdSessions(group)),
     warnings: list(source.warnings).map(warningOf),
     links,
     groups,

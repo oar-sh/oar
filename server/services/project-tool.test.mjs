@@ -992,6 +992,172 @@ test('a slices.move whose target was parked since the read is refused when it wr
   assert.deepEqual(keysOf(ctx, 'm1'), ['s1', 's2', 's3']);
 });
 
+// ─── update_slice milestone ──────────────────────────────────────────────────
+
+test('update_slice milestone moves the slice as slices.move does: same step, same id, after placed, version guarded', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm2', key: 'p1', title: 'Gravel' });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm2', key: 'p2', title: 'Edging' });
+  const { id, version } = ctx.slice('s2');
+  const answer = await ctx.run('update_slice', { project: 'garden', slice: 's2', milestone: 'm2', after: 'p1', version });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(answer.body.done.map((step) => step.step), ['move_slice']);
+  assert.deepEqual(keysOf(ctx, 'm2'), ['p1', 's2', 'p2']);
+  assert.deepEqual(keysOf(ctx, 'm1'), ['s1']);
+  assert.equal(ctx.slice('s2').id, id);
+  assert.equal(ctx.slice('s2').version, version + 1);
+  assert.deepEqual(ctx.rightCards, []);
+  // With a state in the same call: the version guards the first step only.
+  const both = await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'in_progress', milestone: 'm2', version: ctx.slice('s1').version });
+  assert.equal(both.status, 200, JSON.stringify(both.body));
+  assert.deepEqual(both.body.done.map((step) => step.step), ['state', 'move_slice']);
+  assert.deepEqual(keysOf(ctx, 'm2'), ['p1', 's2', 'p2', 's1']);
+});
+
+test('update_slice milestone rights: slices always; into a parked milestone from an open one milestones too; refused, nothing moves', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' }, rightAnswer: { approved: false } });
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  ctx.service.addMilestone(owner, 'garden', { key: 'later', title: 'Some day' });
+  ctx.service.parkMilestone(owner, 'garden', 'later');
+  const view = ctx.service.readProject('garden');
+  const rightsOf = (args) => planProjectWrite('update_slice', { project: view.project.id, slice: 's1', ...args }, view).steps
+    .filter((step) => step.step === 'move_slice').map((step) => stepRights(step).join('+'));
+  assert.deepEqual(rightsOf({ milestone: 'm2' }), ['slices'], 'open → open');
+  assert.deepEqual(rightsOf({ milestone: 'LATER' }), ['slices+milestones'], 'open → parked, key in any case');
+  const needed = neededRights(planProjectWrite('update_slice', { project: view.project.id, slice: 's1', milestone: 'later' }, view));
+  assert.deepEqual(needed.map((entry) => entry.right), ['slices', 'milestones']);
+  const before = ctx.history();
+  const answer = await ctx.run('update_slice', { project: 'garden', slice: 's1', milestone: 'later' });
+  assert.equal(answer.status, 403, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, E.rightRequired);
+  assert.deepEqual(ctx.rightCards, ['milestones']);
+  assert.deepEqual(keysOf(ctx, 'm1'), ['s1', 's2']);
+  assert.equal(ctx.history(), before);
+  // Without the slices right at all: a card for it, and nothing moves.
+  const bare = setup({ rightAnswer: { approved: false } });
+  bare.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  const refused = await bare.run('update_slice', { project: 'garden', slice: 's1', milestone: 'm2' });
+  assert.equal(refused.status, 403, JSON.stringify(refused.body));
+  assert.deepEqual(bare.rightCards, ['slices']);
+  assert.deepEqual(keysOf(bare, 'm1'), ['s1', 's2']);
+});
+
+test('update_slice milestone into a parked milestone with both rights moves it', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always', milestones: 'always' } });
+  ctx.service.addMilestone(owner, 'garden', { key: 'later', title: 'Some day' });
+  ctx.service.parkMilestone(owner, 'garden', 'later');
+  const answer = await ctx.run('update_slice', { project: 'garden', slice: 's1', milestone: 'later' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(keysOf(ctx, 'later'), ['s1']);
+  assert.deepEqual(ctx.rightCards, []);
+});
+
+test('update_slice milestone: a stale version is PROJECT_CONFLICT, a closed milestone on either side is refused', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
+  const stale = ctx.slice('s1').version;
+  ctx.service.editSlice(owner, 'garden', 's1', { notes: 'Changed since the read' });
+  const conflict = await ctx.run('update_slice', { project: 'garden', slice: 's1', milestone: 'm2', version: stale });
+  assert.equal(conflict.status, 409, JSON.stringify(conflict.body));
+  assert.equal(conflict.body.code, E.conflict);
+  assert.deepEqual(keysOf(ctx, 'm1'), ['s1', 's2']);
+  // m3 holds one dropped slice and is closed by the owner.
+  ctx.service.addMilestone(owner, 'garden', { key: 'm3', title: 'Hedge' });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm3', key: 'h1', title: 'Privet' });
+  ctx.service.setSliceState(owner, 'garden', 'h1', { state: 'dropped', note: 'Not this year' });
+  ctx.service.closeMilestone(owner, 'garden', 'm3');
+  const into = await ctx.run('update_slice', { project: 'garden', slice: 's1', milestone: 'm3' });
+  assert.equal(into.body.code, E.milestoneClosed, JSON.stringify(into.body));
+  const out = await ctx.run('update_slice', { project: 'garden', slice: 'h1', milestone: 'm2' });
+  assert.equal(out.body.code, E.milestoneClosed, JSON.stringify(out.body));
+  assert.deepEqual(keysOf(ctx, 'm3'), ['h1']);
+  assert.deepEqual(keysOf(ctx, 'm1'), ['s1', 's2']);
+});
+
+// ─── update_slice depends_on ─────────────────────────────────────────────────
+
+const depsOf = (ctx, key) => JSON.parse(ctx.slice(key).depends_on_json || '[]');
+
+test('update_slice depends_on sets the list by key or id, replaces it, [] clears it; null changes nothing; version guarded', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm1', key: 's3', title: 'Water' });
+  const [s1, s3] = [ctx.slice('s1').id, ctx.slice('s3').id];
+  const { version } = ctx.slice('s2');
+  const set = await ctx.run('update_slice', { project: 'garden', slice: 's2', depends_on: ['s1', s3, 'S1'], version });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.deepEqual(set.body.done.map((step) => step.step), ['depends_on']);
+  assert.deepEqual(depsOf(ctx, 's2'), [s1, s3]);
+  assert.equal(ctx.slice('s2').version, version + 1);
+  assert.deepEqual(ctx.rightCards, []);
+  const replaced = await ctx.run('update_slice', { project: 'garden', slice: 's2', depends_on: ['s3'] });
+  assert.equal(replaced.status, 200, JSON.stringify(replaced.body));
+  assert.deepEqual(depsOf(ctx, 's2'), [s3]);
+  assert.deepEqual(ctx.service.readProject('garden').milestones[0].slices.find((row) => row.key === 's2').dependsOn, [s3]);
+  const cleared = await ctx.run('update_slice', { project: 'garden', slice: 's2', depends_on: [] });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+  assert.deepEqual(depsOf(ctx, 's2'), []);
+  // null is not "clear": with nothing else it is a call with nothing to do.
+  ctx.service.editSlice(owner, 'garden', 's2', { dependsOn: ['s1'] });
+  const none = await ctx.run('update_slice', { project: 'garden', slice: 's2', depends_on: null });
+  assert.equal(none.status, 400, JSON.stringify(none.body));
+  assert.match(none.body.error, /needs something to do/);
+  assert.deepEqual(depsOf(ctx, 's2'), [s1]);
+  const stale = await ctx.run('update_slice', { project: 'garden', slice: 's2', depends_on: [], version });
+  assert.equal(stale.body.code, E.conflict, JSON.stringify(stale.body));
+  assert.deepEqual(depsOf(ctx, 's2'), [s1]);
+  const wrong = await ctx.run('update_slice', { project: 'garden', slice: 's2', depends_on: 's1' });
+  assert.equal(wrong.status, 400, JSON.stringify(wrong.body));
+  assert.match(wrong.body.error, /depends_on must be a list/);
+});
+
+test('update_slice depends_on refuses another project\'s slice, an unknown one, itself and a cycle; nothing changes', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.createProject(owner, { key: 'orchard', name: 'Orchard' });
+  ctx.service.addMilestone(owner, 'orchard', { key: 'o', title: 'Trees' });
+  ctx.service.addSlice(owner, 'orchard', { milestone: 'o', key: 'o1', title: 'Apple' });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm1', key: 's3', title: 'Water' });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm1', key: 's4', title: 'Mulch' });
+  // s2 → s1, s3 → s2: s1 → s2 is a direct cycle, s1 → s3 a longer one.
+  ctx.service.editSlice(owner, 'garden', 's2', { dependsOn: ['s1'] });
+  ctx.service.editSlice(owner, 'garden', 's3', { dependsOn: ['s2'] });
+  const before = ctx.history();
+  const refused = async (key, dependsOn, code, pattern) => {
+    const answer = await ctx.run('update_slice', { project: 'garden', slice: key, depends_on: dependsOn });
+    assert.equal(answer.body.code, code, `${key} → ${dependsOn}: ${JSON.stringify(answer.body)}`);
+    if (pattern) assert.match(answer.body.error, pattern);
+  };
+  await refused('s4', [ctx.slice('o1').id], E.sliceNotFound);
+  await refused('s4', ['o1'], E.sliceNotFound);
+  await refused('s4', ['s1', 'nope'], E.sliceNotFound);
+  await refused('s4', ['slc_unknown000'], E.sliceNotFound);
+  await refused('s4', ['s4'], E.dependency, /itself/);
+  await refused('s1', ['s2'], E.dependency, /cycle/);
+  await refused('s1', ['s4', 's3'], E.dependency, /cycle/);
+  assert.equal(ctx.history(), before);
+  assert.deepEqual([depsOf(ctx, 's1'), depsOf(ctx, 's4')], [[], []]);
+  assert.deepEqual(depsOf(ctx, 'o1'), []);
+});
+
+test('update_slice depends_on needs the slices right: refused, nothing changes; given once, it is written', async () => {
+  const bare = setup({ rightAnswer: { approved: false } });
+  const before = bare.history();
+  const refused = await bare.run('update_slice', { project: 'garden', slice: 's2', depends_on: ['s1'] });
+  assert.equal(refused.status, 403, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, E.rightRequired);
+  assert.deepEqual(bare.rightCards, ['slices']);
+  assert.deepEqual(depsOf(bare, 's2'), []);
+  assert.equal(bare.history(), before);
+  const view = bare.service.readProject('garden');
+  const plan = planProjectWrite('update_slice', { project: view.project.id, slice: 's2', depends_on: [] }, view);
+  assert.deepEqual(neededRights(plan).map((entry) => entry.right), ['slices'], 'clearing needs it too');
+  const once = setup();
+  const answer = await once.run('update_slice', { project: 'garden', slice: 's2', depends_on: ['s1'] });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual(once.rightCards, ['slices']);
+  assert.deepEqual(depsOf(once, 's2'), [once.slice('s1').id]);
+});
+
 test('an agent cannot change levels, grants, pause, rules, home, repo, archive or delete through the tool; a repo is only proposed', async () => {
   const ctx = setup({ rightLevels: { slices: 'always' } });
   const answer = await ctx.run('update_project', {
@@ -1235,7 +1401,7 @@ test('a verified commit whose check answers ok is marked merged by itself, and t
   assert.ok(ctx.db.prepare("SELECT COUNT(*) AS n FROM project_outbox WHERE kind = 'recheck'").get().n > 0, 'the verify is watched');
   const mark = JSON.parse(ctx.slice('s2').merged_json);
   assert.deepEqual(mark, {
-    commit: COMMIT, branch: 'main', at: mark.at, by: { kind: 'relay', relayId: SELF },
+    commit: COMMIT, implemented: mark.implemented, branch: 'main', at: mark.at, by: { kind: 'relay', relayId: SELF },
     check: { result: 'ok', ref: 'refs/remotes/origin/main', checkedAt: CHECKED_AT, relayId: SELF },
   });
   const compact = await ctx.run('read_project', { project: 'garden', view: 'compact' });

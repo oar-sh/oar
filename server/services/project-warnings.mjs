@@ -31,10 +31,10 @@
 // - unverified_dependency: an in_progress slice with a dependency, in any
 //   milestone, that is neither verified nor dropped (a missing one is fine).
 // - verified_before_dependency: a verified slice with a dependency, in any
-//   milestone, that is not verified; a dropped one counts, a missing one does
-//   not. Since the later of the slice's verification and the last move of
-//   one of those dependencies off verified. Gone once they are verified or
-//   the edge is removed.
+//   milestone, that is neither verified nor dropped (a dropped one will never
+//   be verified; a missing one is fine). Since the later of the slice's
+//   verification and the last move of one of those dependencies off verified.
+//   Gone once they are verified or dropped, or the edge is removed.
 // - working_while_paused: this relay's sessions of a paused project, made
 //   before the pause, that run a turn started after it which is not an
 //   automated relay event or schedule. Paired relays' sessions are not seen.
@@ -139,13 +139,13 @@ export function reopenedText(state) {
 /**
  * A slice's dependencies that are not verified, in its order: [{ id, key,
  * state }]. `find(ref)` answers the slice a dependency names (id or key), or
- * null: a missing one is left out. A dropped one counts only with `dropped`.
+ * null: a missing one is left out, and so is a dropped one.
  */
-export function openDependencies(dependsOn, find, { dropped = false } = {}) {
+export function openDependencies(dependsOn, find) {
   const open = [];
   for (const dep of Array.isArray(dependsOn) ? dependsOn : []) {
     const found = find(dep);
-    if (!found || found.state === 'verified' || (found.state === 'dropped' && !dropped)) continue;
+    if (!found || found.state === 'verified' || found.state === 'dropped') continue;
     if (!open.some((item) => item.id === found.id)) open.push({ id: found.id, key: found.key, state: found.state });
   }
   return open;
@@ -161,7 +161,7 @@ export function verifiedBeforeDependencyText(open) {
 /** The note an update_slice verified answers with when dependencies are open. */
 export function verifiedBeforeDependencyNote(open) {
   return `Verified, but slices it depends on are not verified: ${dependencyList(open)}. `
-    + 'The project shows the warning verified_before_dependency on this slice until they are verified or the dependency is removed. '
+    + 'The project shows the warning verified_before_dependency on this slice until they are verified or dropped, or the dependency is removed. '
     + 'If the check relied on them, ask the owner to reopen this slice.';
 }
 
@@ -277,7 +277,7 @@ export function warningsOf({ view, pending = [], activity = {}, now = Date.now()
       }
     }
     if (slice.state === 'verified') {
-      const open = openDependencies(slice.dependsOn, find, { dropped: true });
+      const open = openDependencies(slice.dependsOn, find);
       if (open.length) {
         const from = latest(ms(slice.verified?.at), ...open.map((dep) => activity.leftVerifiedBySlice?.get(dep.id) ?? null)) ?? now;
         add(slice, { kind: 'verified_before_dependency', since: iso(from), text: verifiedBeforeDependencyText(open) });

@@ -460,7 +460,7 @@ test('a worker stopping mid-turn leaves the row to the relay, not failed', async
 });
 
 // Lingering: frames agy sends outside a turn become a continuation row.
-function lingerSetup(t, { gapMs, quietMs }) {
+function lingerSetup(t, { gapMs, quietMs, ...options }) {
   const registrations = [];
   const registerContinuationImpl = async ({ body }) => {
     registrations.push(body);
@@ -472,6 +472,7 @@ function lingerSetup(t, { gapMs, quietMs }) {
     spawnImpl: fakeAgySpawn({ scenarios: 'linger', log, extraEnv: { FAKE_AGY_LINGER_GAP_MS: String(gapMs) } }),
     lingerQuietMs: quietMs,
     registerContinuationImpl,
+    ...options,
   });
   return { ...s, registrations };
 }
@@ -498,17 +499,63 @@ test('lingering: a frame after the quiet window opens a new continuation turn', 
   assert.equal(s.responseOf({ id: 'cont-2' }).text, 'Tests pass.');
 });
 
+// The runner's quiet-window timer, held until the test lets it run: the
+// continuation stays open however slow a loaded host is. Other timers run.
+function heldQuietTimer(quietMs) {
+  const held = new Set();
+  return {
+    setTimeoutImpl: (fn, ms, ...rest) => {
+      if (ms !== quietMs) return setTimeout(fn, ms, ...rest);
+      const handle = { fn, unref() {} };
+      held.add(handle);
+      return handle;
+    },
+    clearTimeoutImpl: (handle) => { if (!held.delete(handle)) clearTimeout(handle); },
+    release: () => { for (const handle of [...held]) { held.delete(handle); handle.fn(); } },
+  };
+}
+
 test('lingering: a delivery while agy runs on its own is handed back, then runs as its own turn', async (t) => {
-  const s = lingerSetup(t, { gapMs: 120, quietMs: 300 });
+  const quiet = heldQuietTimer(300);
+  const s = lingerSetup(t, { gapMs: 120, quietMs: 300, setTimeoutImpl: quiet.setTimeoutImpl, clearTimeoutImpl: quiet.clearTimeoutImpl });
   await s.runner.handlePendingPayload({ message: message('Start it') });
   await waitFor(() => s.runner.isTurnActive(), { label: 'continuation open' });
   assert.equal(s.runner.canSteer(), false);
   const late = message('Next question');
   assert.equal(await s.runner.handlePendingPayload({ message: late }), false);
   assert.deepEqual(s.api.posts('/api/requeue').map((body) => body.messageId), [late.id]);
+  // Both of agy's frames are in before its quiet window ends.
+  await waitFor(() => s.lines.filter((line) => line.startsWith('agy frame outside a turn')).length === 2, { label: 'both frames' });
+  quiet.release();
   await waitFor(() => s.responseOf({ id: 'cont-1' }), { label: 'continuation reply' });
   assert.equal(await s.runner.handlePendingPayload({ message: late }), true);
   assert.equal(s.responseOf(late).text, 'Hello from the fake agent.');
+});
+
+test('session state outside a turn (the command list after session/new) opens no continuation; a turn frame does', async (t) => {
+  let idle = null;
+  const createAgentImpl = (options) => { idle = options.onIdleUpdate; return createGeminiPlanAgent(options); };
+  const registrations = [];
+  const registerContinuationImpl = async ({ body }) => {
+    registrations.push(body);
+    return { outcome: 'registered', response: { messageId: `cont-${registrations.length}`, attemptId: null } };
+  };
+  const s = { ...setup(t, { createAgentImpl, registerContinuationImpl, lingerQuietMs: 50 }), registrations };
+  await s.runner.handlePendingPayload({ message: message('Say hello') });
+  idle({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact' }] });
+  idle({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' });
+  assert.equal(s.registrations.length, 0);
+  assert.equal(s.runner.isTurnActive(), false);
+  // The next delivery runs at once, on the same agy.
+  const next = message('Again');
+  assert.equal(await s.runner.handlePendingPayload({ message: next }), true);
+  assert.equal(s.responseOf(next).text, 'Hello from the fake agent.');
+  assert.equal(s.calls.length, 1);
+  // A frame of a turn agy runs by itself still opens one.
+  idle({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working on my own.' } });
+  assert.equal(s.registrations.length, 1);
+  await waitFor(() => s.responseOf({ id: 'cont-1' }), { label: 'continuation reply' });
+  assert.equal(s.responseOf({ id: 'cont-1' }).text, 'Working on my own.');
 });
 
 test('a turn on a model that needs telemetry is refused with its code: first start and mid-session', async (t) => {

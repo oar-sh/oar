@@ -244,6 +244,8 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       progress: view.progress,
       currentMilestoneId: view.currentMilestone?.id || null,
       milestones,
+      // The release groups (project-release-groups.mjs); each slice in one carries its releaseGroupId.
+      releaseGroups: Array.isArray(view.releaseGroups) ? view.releaseGroups : [],
       // The project's warnings (project-warnings.mjs); each slice with any carries its own.
       warnings: view.warnings,
       links: view.links,

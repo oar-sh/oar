@@ -61,6 +61,7 @@ import { CONTROL_KEY_PATTERN, CONTROL_LIMITS, CONTROL_TYPES, SWITCH_VALUES } fro
 import { checkLocalSegments, PICK_OUTPUTS, RESOURCES_OUTPUTS, SCRIPT_NAME_MAX, SCRIPT_PROGRAMS } from './pipeline-local-segments.mjs';
 import { PLACEHOLDER_SECRET_NAME, secretPlaceholderNames } from './pipeline-placeholders.mjs';
 import { OFFLINE_VALUES, relayRuleProblems } from './pipeline-relay-rules.mjs';
+import { executorMcpProblems, executorMcpWarnings, mcpRegistryFindings } from './pipeline-mcp.mjs';
 
 export const SEGMENT_TYPES = Object.freeze(['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'maintainer_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
 export const PROPERTY_KINDS = Object.freeze([
@@ -156,8 +157,9 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       kind: { kind: 'choice', values: EXECUTOR_KINDS },
       relay: { kind: 'text', minLength: 1 },
       provider: { kind: 'text', minLength: 1 },
-      model: { kind: 'text', minLength: 1 },
-      effort: { kind: 'text', minLength: 1 },
+      // Filled per step as the cwd is (pipeline-executors.mjs placeExecutor); never from untrusted text.
+      model: { kind: 'text', minLength: 1, placeholders: true },
+      effort: { kind: 'text', minLength: 1, placeholders: true },
       mode: { kind: 'text', minLength: 1 },
       tools: { kind: 'choice', values: EXECUTOR_TOOLS },
       cwd: { kind: 'text', minLength: 1, placeholders: true },
@@ -169,6 +171,8 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       session: { kind: 'text', minLength: 1 },
       // A reused session above this many context tokens is retired before its next step.
       rotate_after_tokens: { kind: 'number', integer: true, minimum: 10000 },
+      // The MCP servers its sessions may use (shared/pipeline-mcp.mjs); the shape is checked as mcp_invalid.
+      mcp: { kind: 'any' },
     },
   },
   // The executor properties (no inheritance from the pipeline's executor; default
@@ -682,7 +686,7 @@ export function checkPipelineProperties(model, context = null) {
 
   checkScope(PIPELINE_PROPERTY_SCOPES.pipeline.properties, model, { path: [], rel: [], where: '', skip: MODEL_ONLY.pipeline });
   checkTriggerEntries(model.triggers, add);
-  checkExecutorRules(model, add);
+  checkExecutorRules(model, add, context);
   checkMaintainerRules(model, add);
   checkLocalSegments(model, add, context);
   out.push(...relayRuleProblems(model));
@@ -743,7 +747,7 @@ export function checkPipelineProperties(model, context = null) {
 export const NOT_BUILT_PROPERTIES = freeze({});
 
 const EXECUTOR_DEFAULTS = Object.freeze({ kind: 'temporary', scope: 'step', relay: 'this', tools: true });
-const EXECUTOR_RULE_KEYS = Object.freeze(['kind', 'relay', 'provider', 'tools', 'scope', 'rotate_after_tokens']);
+const EXECUTOR_RULE_KEYS = Object.freeze(['kind', 'relay', 'provider', 'tools', 'scope', 'rotate_after_tokens', 'mcp']);
 const isLocalRelay = (value) => ['this', 'self'].includes(String(value ?? '').trim().replace(/^@/, '').toLowerCase() || 'this');
 
 /** The executor a step of this segment runs with (null: the pipeline default), as server/services/pipeline-executors.mjs resolves it. */
@@ -776,12 +780,54 @@ export function executorRuleProblems(exec) {
       out.push({ code: 'rotate_not_applicable', key: 'rotate_after_tokens', message: 'executor.rotate_after_tokens is not built for a peer executor' });
     }
   }
+  out.push(...executorMcpProblems(exec));
   return out;
+}
+
+// The executors whose `mcp` the registry checks are judged on: the
+// pipeline default, and each segment whose own executor sets `mcp`.
+function mcpExecutors(model) {
+  const out = [];
+  if (isMap(model?.executor) && model.executor.mcp !== undefined) out.push({ where: '', base: [], exec: effectiveExecutor(model) });
+  for (const [key, segment] of Object.entries(isMap(model?.segments) ? model.segments : {})) {
+    if (!isMap(segment) || !isMap(segment.executor) || segment.executor.mcp === undefined) continue;
+    out.push({ where: `segment ${key}`, base: ['segments', key], exec: effectiveExecutor(model, key) });
+  }
+  return out;
+}
+
+const withWhere = (where, base, finding) => ({
+  code: finding.code,
+  message: where ? `${where}: ${finding.message}` : finding.message,
+  path: [...base, 'executor', 'mcp'],
+});
+
+/**
+ * The problems of a model the MCP registry decides ([{ code, message, path }]):
+ * a named server whose pipelines flag is off. `lookup(name)`: the
+ * registry's view of a server, or null; none answers [].
+ */
+export function executorMcpRegistryProblems(model, lookup) {
+  if (typeof lookup !== 'function' || !isMap(model)) return [];
+  return mcpExecutors(model).flatMap(({ where, base, exec }) => mcpRegistryFindings(exec, lookup).problems.map((finding) => withWhere(where, base, finding)));
+}
+
+/**
+ * The editor's MCP warnings of a model ([{ code, message, path }]; they
+ * block nothing): a server not in the registry (with `lookup`), and an item
+ * without a tools: list in a tools false or decision step.
+ */
+export function executorMcpModelWarnings(model, lookup = null) {
+  if (!isMap(model)) return [];
+  return mcpExecutors(model).flatMap(({ where, base, exec }) => [
+    ...mcpRegistryFindings(exec, lookup).warnings,
+    ...executorMcpWarnings(exec),
+  ].map((finding) => withWhere(where, base, finding)));
 }
 
 // Across an executor's keys: the pipeline default, and each segment
 // whose own executor sets a key these rules read, on its merged settings.
-function checkExecutorRules(model, add) {
+function checkExecutorRules(model, add, context = null) {
   const report = (where, base, layer, exec) => {
     for (const problem of executorRuleProblems(exec)) {
       const own = isMap(layer) && layer[problem.key] !== undefined;
@@ -793,6 +839,8 @@ function checkExecutorRules(model, add) {
     if (!isMap(segment) || !isMap(segment.executor) || !EXECUTOR_RULE_KEYS.some((name) => segment.executor[name] !== undefined)) continue;
     report(`segment ${key}`, ['segments', key], segment.executor, effectiveExecutor(model, key));
   }
+  // The registry's: only with a reader of it (the pipeline service passes one).
+  for (const problem of executorMcpRegistryProblems(model, context?.mcpServer)) add(problem.code, '', problem.message, problem.path);
 }
 
 const MAINTAINER_DEFAULTS = Object.freeze({ kind: 'spawned', relay: 'this', tools: true });

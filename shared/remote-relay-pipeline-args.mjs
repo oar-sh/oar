@@ -19,9 +19,12 @@ export const REMOTE_RELAY_PIPELINE_CASE_OUTCOMES = Object.freeze(['fixed', 'give
 const ITEM_CONTROLS = Object.freeze(['retry_item', 'drop_item']);
 // step_result's status.
 export const REMOTE_RELAY_STEP_RESULT_STATUSES = Object.freeze(['ok', 'failed']);
-// The writes that refuse an argument naming the owner's "Agents may run and control" (no agent sets it).
+// The writes that refuse an argument naming the owner's "Agents may run and
+// control" or "Agent edits keep agents may run" (no agent sets either).
 const OWNER_SETTING_ACTIONS = Object.freeze(['update_pipeline', 'control_run']);
-const OWNER_SETTING_ARGUMENT = /^agents_?may_?run/i;
+const OWNER_SETTING_ARGUMENT = /^(agents_?may_?run|agent_?edits_?keep)/i;
+// What organize_pipelines never reaches: the owner's pins, Quick switches, pause switch, sort and agent switches.
+const OWNER_ORGANIZER_ARGUMENT = /^(pin|quick|pause|sort|agents?_)/i;
 
 // The pipeline actions' own properties of relay_tool's input schema, in the
 // contract's order (REMOTE_RELAY_TOOL_INPUT_SCHEMA spreads them).
@@ -60,6 +63,9 @@ export const REMOTE_RELAY_PIPELINE_TOOL_PROPERTIES = Object.freeze({
       description: 'control_run close_case: fixed (say what you did in note) or give_up (note: why; the owner gets the hold\'s card with it).',
     },
     recommendation: { type: 'string', description: 'control_run close_case with give_up: the option of the hold\'s card you recommend to the owner, as the case prompt lists them.' },
+    tags: { type: 'object', description: 'organize_pipelines: new tags, keyed by pipeline key or id, each the pipeline\'s whole new list (e.g. {"demo-sync": ["nightly"]}; [] removes them all).' },
+    create_group: { type: 'string', description: 'organize_pipelines: make a group (at the top) with this name.' },
+    rename_group: { type: 'string', description: 'organize_pipelines: the group (id or name) to rename to name; only a group an agent made.' },
 });
 
 function toText(value) {
@@ -116,9 +122,9 @@ function pipelineFlag(input, key) {
  */
 export function validatePipelineArgs(action, input, args, { invalid, views, runsPageMax, waitMax }) {
   if (action === 'list_pipelines') return { ok: true, action, args };
-  // A pipeline's "Agents may run and control" is the owner's alone, set on the pipeline's page.
+  // A pipeline's "Agents may run and control" and "Agent edits keep agents may run" are the owner's alone, set on the pipeline's page.
   if (OWNER_SETTING_ACTIONS.includes(action) && Object.keys(isPlainObject(input) ? input : {}).some((key) => OWNER_SETTING_ARGUMENT.test(key))) {
-    return invalid(`${action} cannot set whether agents may run a pipeline: that is the owner's setting alone, on the pipeline's page. Nothing was changed.`);
+    return invalid(`${action} cannot set whether agents may run a pipeline, or whether agent edits keep that: that is the owner's setting alone, on the pipeline's page. Nothing was changed.`);
   }
   const take = (key, check) => {
     const result = check(input, key);
@@ -277,6 +283,8 @@ export function validatePipelineArgs(action, input, args, { invalid, views, runs
     return done();
   }
 
+  if (action === 'organize_pipelines') return validateOrganize(input, args, { invalid, take, takeAll, done });
+
   // step_result
   error = takeAll([['run', pipelineText], ['step', pipelineText], ['status', pipelineText]])
     || take('note', (source, key) => pipelineText(source, key, PIPELINE_NOTE_MAX))
@@ -320,5 +328,30 @@ function validateScriptWrite(input, args, { invalid, take, takeAll, done }) {
   const kinds = [args.text !== undefined && 'text', args.name !== undefined && 'name', args.revert !== undefined && 'revert', args.delete && 'delete'].filter(Boolean);
   if (kinds.length > 1) return invalid(`update_pipeline with script does one thing per call, not ${kinds.join(' and ')}. Nothing was changed.`);
   if (!kinds.length) return invalid('update_pipeline with script needs something to do: text (its whole code), name, revert, delete, or create. Nothing was changed.');
+  return done();
+}
+
+/**
+ * organize_pipelines: tags ({ pipeline: [tags] }), pipeline with group (a
+ * move; group "none": out of its group), create_group, rename_group with name.
+ * The relay checks the tags, the groups and the owner's switch.
+ */
+function validateOrganize(input, args, { invalid, take, takeAll, done }) {
+  const owners = Object.entries(isPlainObject(input) ? input : {}).filter(([key, value]) => OWNER_ORGANIZER_ARGUMENT.test(key) && ![undefined, null, '', false].includes(value)).map(([key]) => key);
+  if (owners.length) return invalid(`organize_pipelines sets tags and groups only; ${owners.join(', ')} stays the owner's, in the Pipelines view. Nothing was changed.`);
+  const error = takeAll([['pipeline', pipelineText], ['group', pipelineText], ['create_group', pipelineText], ['rename_group', pipelineText], ['name', pipelineText]]);
+  if (error) return invalid(error);
+  const tags = input?.tags;
+  if (tags !== undefined && tags !== null) {
+    if (!isPlainObject(tags) || !Object.values(tags).every((list) => Array.isArray(list) && list.every((tag) => typeof tag === 'string'))) {
+      return invalid('tags must be a JSON object of lists of strings: { "<pipeline key or id>": ["tag", ...] }. Nothing was changed.');
+    }
+    if (Object.keys(tags).length) args.tags = tags;
+  }
+  if (!args.pipeline !== !args.group) return invalid('organize_pipelines moves a pipeline with both pipeline and group (a group id or name, or "none"). Nothing was changed.');
+  if (!args.rename_group !== !args.name) return invalid('organize_pipelines renames a group with both rename_group (the group) and name (its new name). Nothing was changed.');
+  if (!args.tags && !args.pipeline && !args.create_group && !args.rename_group) {
+    return invalid('organize_pipelines needs something to do: tags, pipeline with group, create_group, or rename_group with name');
+  }
   return done();
 }

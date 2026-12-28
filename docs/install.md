@@ -170,7 +170,7 @@ Claude, Claude API and DeepSeek chats run on the Claude Agent SDK, Cursor chats 
 
 **When the relay downloads an SDK.** Always in the background:
 
-- when you set its provider up: a Claude login, or Claude, Claude API, DeepSeek or Cursor switched on or given a key in **⚙️ Settings → Providers**, or an OpenAI API switch turned on (the Codex engine's switch installs Codex, the Claude Code engine's the SDKs its chats need; saving the key alone downloads nothing);
+- when you set its provider up: a Claude login, or Claude, Claude API, DeepSeek or Cursor switched on or given a key in **⚙️ Settings → Providers**, or an OpenAI API switch turned on (the Codex engine's switch installs Codex, the Claude Code engine's the SDKs its chats need; saving the key alone downloads nothing), or **Install** on the Codex row of **⚙️ Settings → Providers → Codex** for Codex on the ChatGPT plan (the same install);
 - at the first chat of a provider whose SDK is missing. The chat opens at once and shows *⏳ Installing the Claude Agent SDK on the relay host, once for this version* (or the Cursor SDK); your message waits in the queue and is delivered when the install ends. If the install fails, the chat shows the cause and the message stays queued until a **Retry** in Settings, or the automatic retry, installs the SDK, which delivers it;
 - when the relay starts, for each provider in use (switched on, logged in, or with a conversation that is not archived). After an update these are the new release's versions, so the first Claude or Cursor chat after an update may wait for this one-time download. The relay is up meanwhile; the start never waits for it.
 

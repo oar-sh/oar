@@ -26,7 +26,7 @@
 // the script step writes and runs them.
 
 import { evaluateCondition, parseCondition } from './pipeline-conditions.mjs';
-import { lookupPlaceholder } from './pipeline-placeholders.mjs';
+import { lookupPlaceholder, placeholderDefault, placeholderPattern } from './pipeline-placeholders.mjs';
 
 export const RESOURCES_SEGMENT_TYPE = 'resources';
 export const PICK_SEGMENT_TYPE = 'pick';
@@ -157,7 +157,11 @@ export function scriptUses(model) {
   return out;
 }
 
-const withoutPlaceholders = (value) => value.replace(/\{\{[\s\S]*?\}\}/g, '');
+// The text cmd may get as written: a placeholder's value is checked when it is
+// filled (script_args_cmd at run), but its default is the author's text, here.
+const withoutPlaceholders = (value) => value
+  .replace(placeholderPattern(), (whole, name, raw) => placeholderDefault(name, raw).fallback ?? '')
+  .replace(/\{\{[\s\S]*?\}\}/g, '');
 
 /**
  * The save problems of a script segment's `script`, `args` and `program`,

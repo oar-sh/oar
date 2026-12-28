@@ -191,6 +191,7 @@ export const PROJECT_SQL = Object.freeze({
       @decided_at, @decided_by_json)`,
   milestoneIdTaken: `SELECT 1 AS found FROM project_milestones WHERE id = ?`,
   sliceIdTaken: `SELECT 1 AS found FROM project_slices WHERE id = ?`,
+  releaseGroupIdTaken: `SELECT 1 AS found FROM project_release_groups WHERE id = ?`,
   insertRedirect: `INSERT OR REPLACE INTO project_redirects (id, key, home_relay_id, moved_at) VALUES (?, ?, ?, ?)`,
   deleteRedirect: `DELETE FROM project_redirects WHERE id = ?`,
   deleteTombstone: `DELETE FROM project_tombstones WHERE id = ?`,
@@ -203,6 +204,28 @@ export const PROJECT_SQL = Object.freeze({
   deleteProjectSlices: `DELETE FROM project_slices WHERE project_id = ?`,
   deleteProjectMilestones: `DELETE FROM project_milestones WHERE project_id = ?`,
   deleteProject: `DELETE FROM projects WHERE id = ?`,
+
+  // Release groups (migration 0084).
+  releaseGroupsOf: `SELECT * FROM project_release_groups WHERE project_id = ? ORDER BY position, created_at, id`,
+  releaseGroupById: `SELECT * FROM project_release_groups WHERE id = ? AND project_id = ?`,
+  releaseGroupByKey: `SELECT * FROM project_release_groups WHERE project_id = ? AND key = ? COLLATE NOCASE`,
+  insertReleaseGroup: `
+    INSERT INTO project_release_groups (id, project_id, position, key, title, goal, state, version, release_json,
+      created_by_json, created_at, updated_at)
+    VALUES (@id, @project_id, @position, @key, @title, @goal, @state, @version, @release_json,
+      @created_by_json, @created_at, @updated_at)`,
+  setReleaseGroupPosition: `UPDATE project_release_groups SET position = ? WHERE id = ?`,
+  deleteReleaseGroup: `DELETE FROM project_release_groups WHERE id = ? AND project_id = ?`,
+  releaseMembersOf: `SELECT * FROM project_release_members WHERE project_id = ? ORDER BY added_at, kind, item_id`,
+  putReleaseMember: `
+    INSERT INTO project_release_members (project_id, group_id, kind, item_id, added_by_json, added_at)
+    VALUES (@project_id, @group_id, @kind, @item_id, @added_by_json, @added_at)
+    ON CONFLICT(project_id, kind, item_id) DO UPDATE SET group_id = excluded.group_id,
+      added_by_json = excluded.added_by_json, added_at = excluded.added_at`,
+  deleteReleaseMember: `DELETE FROM project_release_members WHERE project_id = ? AND kind = ? AND item_id = ?`,
+  deleteReleaseMembersOfGroup: `DELETE FROM project_release_members WHERE project_id = ? AND group_id = ?`,
+  deleteProjectReleaseMembers: `DELETE FROM project_release_members WHERE project_id = ?`,
+  deleteProjectReleaseGroups: `DELETE FROM project_release_groups WHERE project_id = ?`,
 });
 
 // The columns a write may set, per table. The history table is not here.
@@ -214,6 +237,7 @@ export const UPDATABLE_COLUMNS = Object.freeze({
   project_slices: Object.freeze(['milestone_id', 'key', 'title', 'state', 'owner_verifies', 'depends_on_json',
     'notes_md', 'spec_ref', 'implemented_json', 'verified_json', 'commit_check', 'commit_checked_at',
     'claimed_json', 'implementers_json', 'merged_json', 'stub_json', 'target_branch', 'version', 'updated_at']),
+  project_release_groups: Object.freeze(['key', 'title', 'goal', 'state', 'version', 'release_json', 'updated_at']),
 });
 
 export function createProjectRepository(db) {
@@ -243,7 +267,16 @@ export function createProjectRepository(db) {
     }
     return found.run({ ...fields, __id: id }).changes;
   };
-
+  // Checked until found: a database where 0084 failed gets the tables on a
+  // later boot, and tests build databases with some migrations only.
+  let releaseTables = false;
+  const hasReleaseTables = () => {
+    if (!releaseTables) {
+      releaseTables = db.prepare(`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table'
+        AND name IN ('project_release_groups', 'project_release_members')`).get().n === 2;
+    }
+    return releaseTables;
+  };
   return {
     projectById: (id) => stmt('projectById').get(id) || null,
     projectByKey: (key) => stmt('projectByKey').get(key) || null,
@@ -334,13 +367,34 @@ export function createProjectRepository(db) {
     importVerification: (row) => stmt('importVerification').run(row),
     milestoneIdTaken: (id) => !!stmt('milestoneIdTaken').get(id),
     sliceIdTaken: (id) => !!stmt('sliceIdTaken').get(id),
+    releaseGroupIdTaken: (id) => hasReleaseTables() && !!stmt('releaseGroupIdTaken').get(id),
     /** The project lives on `homeRelayId` now; a later move replaces the row. */
     insertRedirect: (id, key, homeRelayId, movedAt) => stmt('insertRedirect').run(id, key, homeRelayId, movedAt),
     deleteRedirect: (id) => stmt('deleteRedirect').run(id).changes,
     deleteTombstone: (id) => stmt('deleteTombstone').run(id).changes,
 
+    /** Whether migration 0084 has run; without it a project has no release groups. */
+    hasReleaseTables,
+    releaseGroupsOf: (projectId) => (hasReleaseTables() ? stmt('releaseGroupsOf').all(projectId) : []),
+    releaseGroupById: (projectId, id) => (hasReleaseTables() ? stmt('releaseGroupById').get(id, projectId) || null : null),
+    releaseGroupByKey: (projectId, key) => (hasReleaseTables() ? stmt('releaseGroupByKey').get(projectId, key) || null : null),
+    insertReleaseGroup: (row) => stmt('insertReleaseGroup').run({ goal: null, state: 'open', version: 1, release_json: null,
+      created_by_json: null, ...row }),
+    updateReleaseGroup: (id, fields) => updateRow('project_release_groups', id, fields),
+    setReleaseGroupPosition: (id, position) => stmt('setReleaseGroupPosition').run(position, id),
+    deleteReleaseGroup: (projectId, id) => stmt('deleteReleaseGroup').run(id, projectId).changes,
+    releaseMembersOf: (projectId) => (hasReleaseTables() ? stmt('releaseMembersOf').all(projectId) : []),
+    /** One row per item: a put moves the item out of the group it was in. */
+    putReleaseMember: (row) => stmt('putReleaseMember').run({ added_by_json: null, ...row }).changes,
+    deleteReleaseMember: (projectId, kind, itemId) => stmt('deleteReleaseMember').run(projectId, kind, itemId).changes,
+    deleteReleaseMembersOfGroup: (projectId, groupId) => stmt('deleteReleaseMembersOfGroup').run(projectId, groupId).changes,
+
     /** Every row of the project, its history included; the caller runs it in its transaction. */
     deleteProjectRows: (projectId) => {
+      if (hasReleaseTables()) {
+        stmt('deleteProjectReleaseMembers').run(projectId);
+        stmt('deleteProjectReleaseGroups').run(projectId);
+      }
       for (const name of ['deleteProjectVerifications', 'deleteProjectWriteResults', 'deleteProjectHistory',
         'deleteProjectGroups', 'deleteProjectLinks', 'deleteProjectSlices', 'deleteProjectMilestones']) {
         stmt(name).run(projectId);

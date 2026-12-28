@@ -18,9 +18,15 @@
  *     bypassed; canUseTool refuses everything but step_result as well;
  *   - no hooks of the relay's either, and a CLI environment without the
  *     agent token or the step token: the CLI holds no relay credential.
+ *
+ * A step that names MCP servers (executor `mcp`, plan §3.6) also gets
+ * those servers' gateway entries, the session's gateway token in each
+ * entry's header (never in the env), and their tools: each tool of its
+ * allow-list, or every tool of the server when it has none. Nothing else.
  */
 
 import { loadAgentSdk } from '../agent-sdk-loader.mjs';
+import { CLAUDE_OWN_MCP_SERVERS, claudeGatewayMcpServers, mcpToolServer } from './claude-mcp-servers.mjs';
 import { AGENT_TOKEN_ENV, STEP_TOKEN_ENV, TOOLS_POLICY_ENV } from '../../shared/relay-credentials.mjs';
 import { REMOTE_RELAY_STEP_RESULT_STATUSES } from '../../shared/remote-relay-pipeline-args.mjs';
 import {
@@ -103,6 +109,47 @@ export async function decisionCanUseTool(toolName, input) {
   return { behavior: 'deny', message: 'This session may call step_result and nothing else.' };
 }
 
+/**
+ * The step's gateway servers as delivered ({ url, token, servers: [{ name,
+ * timeoutMs, tools? }] }): a map name -> allow-list (null: every tool of it).
+ * OAR's own server names are never a gateway server's.
+ */
+export function stepGatewayServers(mcpGateway) {
+  const out = new Map();
+  for (const server of Array.isArray(mcpGateway?.servers) ? mcpGateway.servers : []) {
+    const name = typeof server?.name === 'string' ? server.name : '';
+    if (!name || CLAUDE_OWN_MCP_SERVERS.includes(name) || name.includes('__')) continue;
+    const tools = Array.isArray(server.tools) ? server.tools.filter((tool) => typeof tool === 'string' && tool) : [];
+    out.set(name, tools.length ? [...new Set(tools)].sort() : null);
+  }
+  return out;
+}
+
+/** allowedTools for those servers: `mcp__<server>__<tool>` per listed tool, `mcp__<server>__*` for a server without a list. */
+export function stepGatewayAllowedTools(servers) {
+  const out = [];
+  for (const [name, tools] of servers) {
+    if (tools) for (const tool of tools) out.push('mcp__' + name + '__' + tool);
+    else out.push('mcp__' + name + '__*');
+  }
+  return out;
+}
+
+/** canUseTool: step_result, and exactly the step's servers' tools (within their allow-lists). */
+export function stepCanUseTool(servers) {
+  return async function canUseStepTool(toolName, input) {
+    if (toolName === STEP_RESULT_TOOL) return { behavior: 'allow', updatedInput: input };
+    const name = String(toolName || '');
+    const server = mcpToolServer(name);
+    if (server && servers.has(server)) {
+      const tool = name.slice(('mcp__' + server + '__').length);
+      const tools = servers.get(server);
+      if (tool && (!tools || tools.includes(tool))) return { behavior: 'allow', updatedInput: input };
+    }
+    return { behavior: 'deny', message: 'This session may call step_result and the tools of the MCP servers its step names, nothing else.' };
+  };
+}
+
 /** The CLI's environment: no relay credential, no policy variables. */
 export function decisionSpawnEnv(env) {
   const next = { ...(env || process.env) };
@@ -114,25 +161,32 @@ export function decisionSpawnEnv(env) {
 
 /**
  * A session's options with the policy over them. `stepMcpServer` null: the
- * worker has no step token, and the session gets no tool at all.
+ * worker has no step token, and the session gets no tool at all (no MCP
+ * server either). `mcpGateway`: the delivery's gateway, whose servers are
+ * the ones the step names (the relay turned every other off at the bootstrap).
  */
-export function decisionSessionOptions(options, { stepMcpServer = null } = {}) {
+export function decisionSessionOptions(options, { stepMcpServer = null, mcpGateway = null } = {}) {
   const next = { ...options };
   delete next.hooks;
   delete next.allowDangerouslySkipPermissions;
+  delete next.mcpServersDelivery;
   const settings = next.settings && typeof next.settings === 'object' ? next.settings : {};
+  const servers = stepMcpServer ? stepGatewayServers(mcpGateway) : new Map();
+  const gatewayEntries = servers.size
+    ? claudeGatewayMcpServers({ url: mcpGateway.url, token: mcpGateway.token, servers: mcpGateway.servers.filter((server) => servers.has(server?.name)) })
+    : {};
   return {
     ...next,
     // The flag layer outranks every settings file: no allow rule, and no default mode (bypass) of anyone's.
     settings: { ...settings, permissions: { defaultMode: 'dontAsk' } },
     tools: [],
     disallowedTools: [...CLAUDE_BUILTIN_TOOLS],
-    allowedTools: stepMcpServer ? [STEP_RESULT_TOOL] : [],
-    mcpServers: stepMcpServer ? { [STEP_MCP_SERVER_NAME]: stepMcpServer } : {},
+    allowedTools: stepMcpServer ? [STEP_RESULT_TOOL, ...stepGatewayAllowedTools(servers)] : [],
+    mcpServers: stepMcpServer ? { ...gatewayEntries, [STEP_MCP_SERVER_NAME]: stepMcpServer } : {},
     strictMcpConfig: true,
     settingSources: [],
     permissionMode: 'dontAsk',
-    canUseTool: decisionCanUseTool,
+    canUseTool: servers.size ? stepCanUseTool(servers) : decisionCanUseTool,
     env: decisionSpawnEnv(options?.env),
   };
 }

@@ -6,9 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { CODEX_MCP_TOOL_TIMEOUT_SEC, CODEX_TERMINATE_METHOD, CODEX_WORKER_ENV, buildCodexThreadConfig, createCodexWorkerControl, codexOarToolsOn, takeCodexWorkerEnv } from './codex-session-worker.mjs';
-import { CODEX_TAP_TOKEN_CONFIG_KEY } from '../openai-codex/codex-config.mjs';
+import { CODEX_MCP_TOOL_TIMEOUT_SEC, CODEX_TERMINATE_METHOD, CODEX_WORKER_ENV, buildCodexThreadConfig, createCodexWorkerControl, codexOarToolsOn, codexSubagentsOn, takeCodexWorkerEnv } from './codex-session-worker.mjs';
+import { CODEX_TAP_TOKEN_CONFIG_KEY, buildCodexConfig } from '../openai-codex/codex-config.mjs';
 import { isMainModule } from '../../shared/worker-runtime/is-main-module.mjs';
+import { SESSION_TOOLS_ENV, applyAgentTools, defaultTools, readSessionTools, toolKeysIgnored } from '../../shared/session-tools.mjs';
+import { resolveDeliveredSessionTools, sessionToolsFromEnv } from '../claude-worker/claude-session-tools.mjs';
 import { isMainModule as bridgeIsMainModule } from '../model-bridge/bridge-session-worker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -32,6 +34,47 @@ test('the worker takes the key, the step token and the policy out of its environ
   assert.deepEqual({ ...settings, apiKey: undefined }, { apiKey: undefined, model: 'gpt-6.2-sol', baseUrl: 'https://openai.example.com/v1', dataDir: '/data', toolsPolicy: 'decision', plan: false });
   assert.deepEqual(env, { COPILOT_WEB_RELAY_DATA_DIR: '/data', PATH: '/usr/bin' });
   assert.equal(takeCodexWorkerEnv({ OAR_TOOLS_POLICY: 'anything' }).toolsPolicy, '');
+});
+
+test('builtin.web off for a Codex session reaches the worker: web search disabled; a map without the key keeps it live', () => {
+  const asked = { 'builtin.web': false };
+  assert.deepEqual(toolKeysIgnored('openai-codex', asked), [], 'Codex switches web search: an agent\'s write is not ignored');
+  const stored = JSON.stringify(applyAgentTools('{}', asked, defaultTools()));
+  // The relay hands the worker the session's full map in its environment.
+  const atStart = sessionToolsFromEnv({ [SESSION_TOOLS_ENV]: JSON.stringify(readSessionTools(stored)) });
+  assert.equal(buildCodexThreadConfig({ tapToken: TOKEN, tools: atStart }).web_search, 'disabled');
+  // A change on a later turn comes with the delivery.
+  const later = resolveDeliveredSessionTools(readSessionTools(''), { sessionTools: stored });
+  assert.equal(buildCodexThreadConfig({ tapToken: TOKEN, tools: later }).web_search, 'disabled');
+  // A session from before (no builtin.web in its map) keeps web search on.
+  const before = sessionToolsFromEnv({ [SESSION_TOOLS_ENV]: JSON.stringify(readSessionTools('{"builtin.shell":false}')) });
+  assert.equal(buildCodexThreadConfig({ tapToken: TOKEN, tools: before }).web_search, 'live');
+});
+
+test('builtin.subagents off for a Codex session reaches the worker: sub-agents off on the key and the plan; on by default', () => {
+  const asked = { 'builtin.subagents': false };
+  for (const provider of ['openai-codex', 'codex-plan']) assert.deepEqual(toolKeysIgnored(provider, asked), [], provider + ' switches sub-agents: an agent\'s write is not ignored');
+  assert.equal(defaultTools()['builtin.subagents'], true, 'the default stays on');
+  const stored = JSON.stringify(applyAgentTools('{}', asked, defaultTools()));
+  // The relay hands the worker the session's full map in its environment.
+  const atStart = sessionToolsFromEnv({ [SESSION_TOOLS_ENV]: JSON.stringify(readSessionTools(stored)) });
+  assert.equal(codexSubagentsOn(atStart), false);
+  assert.deepEqual(buildCodexConfig({ tapPort: 1, subagents: codexSubagentsOn(atStart) }).agents, { enabled: false });
+  assert.equal(buildCodexThreadConfig({ tapToken: '', tools: atStart, mode: 'plan' })['agents.enabled'], false);
+  // A change on a later turn comes with the delivery.
+  const later = resolveDeliveredSessionTools(readSessionTools(''), { sessionTools: stored });
+  assert.equal(codexSubagentsOn(later), false);
+  assert.equal(buildCodexThreadConfig({ tapToken: '', tools: later, mode: 'plan' })['agents.enabled'], false);
+  // A session from before (no builtin.subagents in its map) and one without a map keep sub-agents on.
+  const before = sessionToolsFromEnv({ [SESSION_TOOLS_ENV]: JSON.stringify(readSessionTools('{"builtin.shell":false}')) });
+  assert.equal(codexSubagentsOn(before), true);
+  assert.equal(codexSubagentsOn(null), true);
+  assert.deepEqual(buildCodexConfig({ tapPort: 1, subagents: codexSubagentsOn(before) }).agents, { enabled: true });
+  assert.equal(buildCodexThreadConfig({ tapToken: '', tools: before, mode: 'plan' })['agents.enabled'], true);
+  // Key mode carries it in the thread config as well, so a change gives a new config (the runner restarts Codex).
+  assert.equal(buildCodexThreadConfig({ tapToken: TOKEN, tools: atStart })['agents.enabled'], false);
+  assert.equal(buildCodexThreadConfig({ tapToken: TOKEN, tools: before })['agents.enabled'], true);
+  assert.notDeepEqual(buildCodexThreadConfig({ tapToken: TOKEN, tools: atStart }), buildCodexThreadConfig({ tapToken: TOKEN, tools: before }));
 });
 
 test('the thread config: the tap token, OAR\'s MCP server with the tools that are on and the data dir, web search per builtin.web', () => {

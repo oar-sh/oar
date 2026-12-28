@@ -82,6 +82,17 @@ import { migrateBotLinkMode } from './migrations/0078-bot-link-mode.mjs';
 import { migrateSliceTarget } from './migrations/0079-project-slice-target.mjs';
 import { migrateConversationKeepAwake } from './migrations/0080-conversation-keep-awake.mjs';
 import { migratePipelineMaintainer } from './migrations/0081-pipeline-maintainer.mjs';
+import { migrateMcpServers } from './migrations/0082-mcp-servers.mjs';
+import { migrateDeepSeekFreeSearches } from './migrations/0083-deepseek-free-searches.mjs';
+import { migrateReleaseGroups } from './migrations/0084-project-release-groups.mjs';
+import { migratePipelineAgentEdits } from './migrations/0085-pipeline-agent-edits-keep.mjs';
+import { migrateMcpAgentChanges } from './migrations/0086-mcp-agent-changes.mjs';
+import { migrateRelaySecretMakers } from './migrations/0087-relay-secret-makers.mjs';
+import { migratePipelineOrganizer } from './migrations/0088-pipeline-organizer.mjs';
+import { migratePipelineOrgGroups } from './migrations/0089-pipeline-org-groups.mjs';
+import { migratePipelineOrgAgentChanges } from './migrations/0090-pipeline-org-agent-changes.mjs';
+import { STEP_SESSIONS_MCP_OFF_VERSION, migrateStepSessionsMcpOff, needsStepSessionsMcpOff } from './migrations/0091-step-sessions-mcp-off.mjs';
+import { migrateMcpServerOwnerGate } from './migrations/0092-mcp-server-owner-gate.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -93,7 +104,7 @@ const DEFAULT_RELAY_MODE = 'agent';
 // stamps it into the database header (PRAGMA user_version), so an older OAR
 // can tell that a newer one has written the database. 0 is a database no
 // stamping OAR has opened yet.
-export const SCHEMA_VERSION = 81;
+export const SCHEMA_VERSION = 92;
 
 export function readSchemaVersion(db) {
   return Number(db.pragma('user_version', { simple: true })) || 0;
@@ -1493,6 +1504,88 @@ try {
   console.warn(`[pipelines] migration 0081 failed; retrying on next boot: ${error?.message || error}`);
 }
 
+// Settings → MCP servers and the sessions' MCP allow-lists. Without it the
+// registry answers 503 and a secret delete checks no server; the rest runs.
+try {
+  migrateMcpServers(db);
+} catch (error) {
+  console.warn(`[mcp-servers] migration 0082 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// DeepSeek web searches cost nothing from 2026-11-19 on: the booked search
+// cost of those days goes, handled like 0026.
+try {
+  migrateDeepSeekFreeSearches(db);
+} catch (error) {
+  console.warn(`[deepseek-usage] migration 0083 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Release groups of a project. Without them the project page shows no
+// Releases section and next_slice ranks as before; the rest runs.
+try {
+  migrateReleaseGroups(db);
+} catch (error) {
+  console.warn(`[projects] migration 0084 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// A pipeline's "Agent edits keep agents may run" setting and the open card of
+// an agent edit that turned its switch off. Without it every agent edit turns
+// the switch off and raises no card; the rest runs.
+try {
+  migratePipelineAgentEdits(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0085 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The Inbox notices of agent changes to MCP servers. Without it agents
+// cannot manage servers (MCP_UNAVAILABLE); the rest runs.
+try {
+  migrateMcpAgentChanges(db);
+} catch (error) {
+  console.warn(`[mcp] migration 0086 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Who made a relay secret and whether agents may replace one the owner made.
+// Without it agents cannot set secrets (SECRET_STORE_UNAVAILABLE); the owner's
+// store runs as before.
+try {
+  migrateRelaySecretMakers(db);
+} catch (error) {
+  console.warn(`[secrets] migration 0087 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// The pipeline organizer (pins, tags, Quick switches) and the owner's pause
+// switch. Without it the organizer answers PIPELINE_ORG_UNAVAILABLE, the
+// overview shows the plain list and no switch pauses; pipelines keep working.
+try {
+  migratePipelineOrganizer(db);
+} catch (error) {
+  console.warn(`[pipelines] pipeline organizer migration failed (0088); retrying on next boot: ${error?.message || error}`);
+}
+
+// The owner's pipeline groups. Without them the overview lists ungrouped.
+try {
+  migratePipelineOrgGroups(db);
+} catch (error) {
+  console.warn(`[pipelines] pipeline organizer migration failed (0089); retrying on next boot: ${error?.message || error}`);
+}
+
+// Agents' organizer changes for the owner's Inbox. Without it agents cannot organize.
+try {
+  migratePipelineOrgAgentChanges(db);
+} catch (error) {
+  console.warn(`[pipelines] pipeline organizer migration failed (0090); retrying on next boot: ${error?.message || error}`);
+}
+
+// An MCP server an agent placed waits for the owner while it names their
+// secret. Without it agents cannot change MCP servers (MCP_REGISTRY_UNAVAILABLE);
+// the owner's servers run as before.
+try {
+  migrateMcpServerOwnerGate(db);
+} catch (error) {
+  console.warn(`[mcp] migration 0092 failed; retrying on next boot: ${error?.message || error}`);
+}
+
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);
 if (!conversationColumns.includes('archived')) {
   db.exec(`ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`);
@@ -1733,7 +1826,23 @@ try {
   console.warn(`[models] migration 0056 failed; retrying on next boot: ${error?.message || error}`);
 }
 
+// Pipeline step sessions made before executor `mcp` get no MCP server they
+// were not given, once: only for a database stamped below 91 (the stamp is
+// written just below), so a later step session keeps the servers it names.
+// A failure keeps the stamp below 91, so the next boot tries it again.
+let stampVersion = SCHEMA_VERSION;
+const stampedBefore = readSchemaVersion(db);
+if (needsStepSessionsMcpOff(stampedBefore)) {
+  try {
+    const stepSessions = migrateStepSessionsMcpOff(db);
+    if (stepSessions.applied) console.log(`[pipelines] migration 0091: MCP servers off in ${stepSessions.sessions} step session(s) made before executor mcp`);
+  } catch (error) {
+    stampVersion = Math.min(SCHEMA_VERSION, STEP_SESSIONS_MCP_OFF_VERSION - 1);
+    console.warn(`[pipelines] migration 0091 failed; retrying on next boot: ${error?.message || error}`);
+  }
+}
+
 // Last: stamped once every step above has been attempted. A step that only
 // logs its failure (0056) is tried again on the next boot, stamp or not.
-db.pragma(`user_version = ${SCHEMA_VERSION}`);
+db.pragma(`user_version = ${stampVersion}`);
 }

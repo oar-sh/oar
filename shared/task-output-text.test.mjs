@@ -779,3 +779,19 @@ test('a ChatGPT refresh token (rt_) is scrubbed with or without digits; rt_ insi
   assert.equal(scrubTaskOutput('token rt_Abc0EfGhIjKlMnOpQrSt'), 'token rt_[redacted]');
   assert.equal(scrubTaskOutput('relay_restart_max_wait_minutes'), 'relay_restart_max_wait_minutes');
 });
+
+test('scrubTaskOutput: an MCP gateway token (oarg1_, with its expiry part) loses its value', () => {
+  const b64 = fake('Zm9vYmFyYmF6cXV4', 'MTIzNDU2Nzg5MGFi', 'Y2RlZmdoaWo');
+  const gateway = fake('oar', 'g1_', 'Y29udi0x', '.', 'tbk4f1', '.', b64);
+  assert.match(gateway, RELAY_CREDENTIAL_PATTERN_FOR_TEST);
+  assert.equal(scrubTaskOutput(`Authorization: Bearer ${gateway}`).includes('tbk4f1'), false);
+  assert.equal(scrubTaskOutput(`x ${gateway} y`), 'x oarg1_[redacted] y');
+  assert.equal(scrubTaskOutput(`token ${gateway}, refused`), 'token oarg1_[redacted], refused');
+});
+
+test('scrubTaskOutput: an MCP bridge token (oarg2_, with its server part) loses its value', () => {
+  const b64 = fake('Zm9vYmFyYmF6cXV4', 'MTIzNDU2Nzg5MGFi', 'Y2RlZmdoaWo');
+  const bridge = fake('oar', 'g2_', 'Y29udi0x', '.', 'docs', '.', 'tbk4f1', '.', b64);
+  assert.match(bridge, RELAY_CREDENTIAL_PATTERN_FOR_TEST);
+  assert.equal(scrubTaskOutput(`x ${bridge} y`), 'x oarg2_[redacted] y');
+});

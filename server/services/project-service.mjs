@@ -40,6 +40,7 @@ import { createProjectRepository } from '../repositories/project-repository.mjs'
 import { createOwnerWrites } from './project-owner-writes.mjs';
 import { createSystemGroupDetach, historyWho } from './project-group-system.mjs';
 import { createWarningDismiss } from './project-warning-dismiss.mjs';
+import { RELEASE_PROJECT_ERRORS, createReleaseGroups, mergedMarkCurrent, mergedMarkEvidence } from './project-release-groups.mjs';
 import {
   COMMIT_CHECK_LIMIT,
   COMMIT_CHECK_PENDING_REASONS,
@@ -142,6 +143,7 @@ export const PROJECT_ERRORS = Object.freeze({
   importOnly: 'PROJECT_IMPORT_ONLY',
   importFull: 'PROJECT_IMPORT_FULL',
   proposalsFull: 'PROJECT_PROPOSALS_FULL',
+  ...RELEASE_PROJECT_ERRORS,
 });
 
 // Refusals that say where a project is or that it is busy, not what the
@@ -1008,6 +1010,8 @@ export function createProjectService({
   });
   const { detachGroupBySystem } = createSystemGroupDetach({ repo, transact, noteChange, iso, json });
   const { dismissWarning } = createWarningDismiss({ db, write, findSlice, needPerson, invalid: (message, field) => new ProjectError(PROJECT_ERRORS.invalid, message, { field }), conflict: (message, details) => new ProjectError(PROJECT_ERRORS.conflict, message, details) });
+  const releases = createReleaseGroups({ repo, write, fail, errors: PROJECT_ERRORS, needRight, needPerson, rights: PROJECT_RIGHTS, findMilestone, findSlice, newId, // migration 0084
+    checkVersion, limited, normalizeItemKey, normalizeCommit, isValidBranchName, placeAfter, progressOf, clipValue, json, limits: PROJECT_LIMITS });
 
   // -- positions --------------------------------------------------------------
 
@@ -1092,6 +1096,7 @@ export function createProjectService({
     const parked = parkedIdsOf(milestones);
     const limit = Math.max(0, Math.min(HISTORY_PAGE_MAX, Number(historyLimit) || 0));
     const history = limit ? repo.historyLatest(row.id, limit).reverse().map(historyView) : [];
+    const release = releases.releaseRead(row.id, milestones, slices, { parked });
     return {
       project: { ...projectView(row), ...movingNote(row), repoProposal: repoProposalView(repoProposalsOf(repo.repoHistoryOfProject(row.id)).pending) },
       progress: draft ? null : progressOf(slices.filter((slice) => !parked.has(slice.milestone_id))),
@@ -1101,8 +1106,9 @@ export function createProjectService({
         .map((m) => ({
           ...milestoneView(m),
           progress: draft ? null : progressOf(byMilestone.get(m.id)),
-          slices: byMilestone.get(m.id).map((slice) => ({ ...sliceView(slice), awaitingOwner: awaiting.has(slice.id) })),
+          slices: byMilestone.get(m.id).map((slice) => ({ ...sliceView(slice), awaitingOwner: awaiting.has(slice.id), releaseGroupId: release.effective.get(slice.id) || null })),
         })),
+      releaseGroups: release.groups,
       links: repo.linksOf(row.id).map(linkView),
       groups: repo.groupsOf(row.id).map(groupView),
       history,
@@ -1175,13 +1181,15 @@ export function createProjectService({
   /**
    * The first `ready` slice in order whose dependencies are all verified,
    * and what blocks the ready ones before it; slices of a parked milestone
-   * are passed by. A draft project gives none.
+   * are passed by; the open release groups' slices come first (their group
+   * is `releaseGroup`). A draft project gives none.
    */
   function nextSlice(ref) {
     const row = locateProject(ref);
     if (row.state === 'draft') return { projectId: row.id, draft: true, slice: null, blocked: [] };
-    const slices = repo.slicesOfProject(row.id);
-    const byId = new Map(slices.map((slice) => [slice.id, slice]));
+    const all = repo.slicesOfProject(row.id);
+    const { slices, groupOf } = releases.nextSliceOrder(row.id, all);
+    const byId = new Map(all.map((slice) => [slice.id, slice]));
     const parked = parkedIdsOf(repo.milestonesOf(row.id));
     const blocked = [];
     for (const slice of slices) {
@@ -1193,10 +1201,10 @@ export function createProjectService({
         else if (dep.state === 'dropped') blockers.push({ id: dep.id, key: dep.key, state: dep.state, reason: 'dropped', text: `depends on dropped slice ${dep.key}` });
         else if (dep.state !== 'verified') blockers.push({ id: dep.id, key: dep.key, state: dep.state, reason: 'not_verified' });
       }
-      if (!blockers.length) return { projectId: row.id, slice: sliceView(slice), blocked };
+      if (!blockers.length) return { projectId: row.id, slice: sliceView(slice), blocked, releaseGroup: groupOf(slice) };
       blocked.push({ slice: { id: slice.id, key: slice.key, title: slice.title }, blockers });
     }
-    return { projectId: row.id, slice: null, blocked };
+    return { projectId: row.id, slice: null, blocked, releaseGroup: null };
   }
 
   // -- project writes ---------------------------------------------------------
@@ -1421,6 +1429,7 @@ export function createProjectService({
         history: repo.historyOfProject(projectId),
         writeResults: repo.writeResultsOfProject(projectId),
         verifications: repo.verificationsOfProject(projectId),
+        ...releases.moveRows(projectId),
       };
     },
     /** The person marks the project moving: writes answer PROJECT_MOVING from here on, reads answer. */
@@ -1465,7 +1474,7 @@ export function createProjectService({
       const slice = rows.slices.find((row) => repository.sliceIdTaken(row.id));
       if (slice) return { field: 'slice', id: slice.id };
       const verification = rows.verifications.find((row) => repository.verificationExists(row.id));
-      return verification ? { field: 'verification', id: verification.id } : null;
+      return verification ? { field: 'verification', id: verification.id } : releases.moveClash(rows, repository);
     },
     /** Rows another relay sent (checked by the caller) land here; a redirect or tombstone of the id goes. */
     insert(rows, { moveId, fromRelayId }) {
@@ -1480,6 +1489,7 @@ export function createProjectService({
       for (const row of rows.history) repo.insertHistory(row);
       for (const row of rows.writeResults) repo.insertWriteResult(project.id, row.write_id, row.outcome_json, row.at);
       for (const row of rows.verifications) repo.importVerification(row);
+      releases.moveInsert(rows);
       moved(rows.verifications.some((row) => row.state === 'pending'));
       const seq = moveHistory(project.id, iso(), 'project.move_in', { moveId, fromRelayId }, fromRelayId);
       noteChange({ projectId: project.id, historySeq: seq });
@@ -2007,8 +2017,8 @@ export function createProjectService({
   function autoMerged(slice, check, repoValue, at) {
     if (check?.result !== 'ok' || !repoValue || !checkOnSliceBranch(check, repoValue, slice)) return undefined;
     const current = parseJson(slice.merged_json);
-    if (current?.check?.result === 'ok' && current.commit === check.commit) return undefined;
-    return json({ commit: check.commit, branch: text(sliceCheckRepo(repoValue, slice).branch) || null, at, by: { kind: 'relay', relayId: self }, check: mergedCheck(check) });
+    if (current?.check?.result === 'ok' && current.commit === check.commit && mergedMarkCurrent(current, slice)) return undefined;
+    return json({ commit: check.commit, implemented: mergedMarkEvidence(slice), branch: text(sliceCheckRepo(repoValue, slice).branch) || null, at, by: { kind: 'relay', relayId: self }, check: mergedCheck(check) });
   }
 
   /**
@@ -2047,11 +2057,11 @@ export function createProjectService({
         }
       }
       const current = parseJson(slice.merged_json);
-      if (current && current.commit === commit && current.check?.result === 'ok') {
+      if (current && current.commit === commit && current.check?.result === 'ok' && mergedMarkCurrent(current, slice)) {
         return { sliceId: slice.id, state: slice.state, version: slice.version, unchanged: true, merged: current };
       }
       const merged = {
-        commit,
+        commit, implemented: mergedMarkEvidence(slice),
         branch: text(sliceCheckRepo(repoValue, slice).branch) || null,
         at: ctx.at,
         by: { ...ctx.record },
@@ -2317,7 +2327,7 @@ export function createProjectService({
       // Verified before its dependencies: answered with a note, never refused
       // (the warning verified_before_dependency, project-warnings.mjs).
       const byId = new Map(repo.slicesOfProject(project.id).map((row) => [row.id, row]));
-      const open = openDependencies(parseJson(slice.depends_on_json, []), (id) => byId.get(id) || null, { dropped: true });
+      const open = openDependencies(parseJson(slice.depends_on_json, []), (id) => byId.get(id) || null);
       // Joined with a note the answer has, never over it.
       return open.length ? { ...answer, note: [answer.note, verifiedBeforeDependencyNote(open)].filter(Boolean).join(' ') } : answer;
     });
@@ -2962,6 +2972,7 @@ export function createProjectService({
     decideVerification,
     applyCommitRecheck,
     dismissWarning, // the owner's, of a commit-check warning (project-warning-dismiss.mjs)
+    ...releases.serviceOps, // release groups and the release step (project-release-groups.mjs)
     // links and groups
     addLink,
     removeLink,

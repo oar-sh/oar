@@ -593,7 +593,7 @@ test('behind express.json, a route sees the redacted body; a key saved later app
 test('the relay builds the redaction at its start, notes each DeepSeek and Claude API save, and mounts it after the JSON body parser and before every route', () => {
   const runtimePath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'server-runtime.mjs');
   const source = fs.readFileSync(runtimePath, 'utf8').replace(/\r\n/g, '\n');
-  const built = source.indexOf('const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue, readOtherKeys: () => readEnvProviderKeys(process.env) });');
+  const built = source.indexOf('const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue, readOtherKeys: () => [...readEnvProviderKeys(process.env), ...readMcpSecretValues(db)] });');
   assert.notEqual(built, -1);
   assert.ok(source.indexOf('\nconst stmts = {') < built);
   // The Claude API settings service is built in the runtime after the

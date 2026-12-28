@@ -216,6 +216,23 @@ export function codexPreferredLimit(payload) {
   return limits[PREFERRED_LIMIT_ID] || limits[DEFAULT_LIMIT_KEY] || Object.values(limits)[0] || null;
 }
 
+/**
+ * The limit a codex-plan turn was refused at, as the stored reading tells it:
+ * the window of the card's limit that is used up (100 %) with a reset still
+ * ahead, the latest reset when several are. `{ resetAt (ISO), label }`, or
+ * null when the reading names none (usage-limit-pause-service pauses on it).
+ */
+export function codexPlanLimitReset(payload, nowMs = Date.now()) {
+  let best = null;
+  for (const window of Object.values(codexPreferredLimit(payload)?.windows || {})) {
+    const resetsAt = resetOrNull(window?.resetsAt);
+    if (resetsAt === null || resetsAt * 1000 <= nowMs) continue;
+    if (!(finiteOrNull(window.usedPercent) >= 100)) continue;
+    if (!best || resetsAt > best.resetsAt) best = { resetsAt, windowDurationMins: window.windowDurationMins };
+  }
+  return best ? { resetAt: new Date(best.resetsAt * 1000).toISOString(), label: codexWindowLabel(best.windowDurationMins) } : null;
+}
+
 // A window past its reset starts empty: 0 % used until Codex names the next reset.
 function windowMeters(limit, nowMs) {
   const windows = Object.values(limit?.windows || {})

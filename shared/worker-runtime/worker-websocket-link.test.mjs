@@ -1245,3 +1245,52 @@ test("a delivery of a row whose result the worker holds posts the result and sta
   assert.deepEqual(deliveries, ["m-new"]);
   link.stop();
 });
+
+test("the relay's stop_worker control runs the worker's stop hook once, not the control handler", async () => {
+  FakeWebSocket.instances = [];
+  const stops = [];
+  const controls = [];
+  const link = createWorkerWebSocketLink({
+    serverUrl: "http://localhost:3333",
+    token: "tok",
+    getSessionReady: () => true,
+    getSessionId: () => "sdk-stop",
+    onControl: (control) => { controls.push(control); },
+    onStopRequested: (reason) => { stops.push(reason); },
+    WebSocketImpl: FakeWebSocket,
+    jitterMs: 0,
+  });
+  link.start();
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  socket.receive({ type: "worker.control", control: { type: "stop_background_task", taskId: "t1" } });
+  socket.receive({ type: "worker.control", control: { type: "stop_worker" } });
+  socket.receive({ type: "worker.control", control: { type: "stop_worker" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(stops, ["relay-stop"]);
+  assert.deepEqual(controls, [{ type: "stop_background_task", taskId: "t1" }]);
+  link.stop();
+});
+
+test("a stop hook that throws or rejects does not break the link", async () => {
+  FakeWebSocket.instances = [];
+  for (const onStopRequested of [() => { throw new Error("sync"); }, async () => { throw new Error("async"); }]) {
+    const logged = [];
+    const link = createWorkerWebSocketLink({
+      serverUrl: "http://localhost:3333",
+      token: "tok",
+      dbg: (...args) => logged.push(args.join(" ")),
+      getSessionId: () => "sdk-stop",
+      onStopRequested,
+      WebSocketImpl: FakeWebSocket,
+      jitterMs: 0,
+    });
+    link.start();
+    const socket = FakeWebSocket.instances.at(-1);
+    socket.open();
+    socket.receive({ type: "worker.control", control: { type: "stop_worker" } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(logged.some((line) => /stop handler failed/.test(line)), logged.join("\n"));
+    link.stop();
+  }
+});

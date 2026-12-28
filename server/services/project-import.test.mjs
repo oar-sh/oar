@@ -458,6 +458,12 @@ const REFUSED_CALLS = {
   read_run: { run: 'run_fixture1' },
   control_run: { run: 'run_fixture1', control: 'send_back', segment: 'draft' },
   step_result: { run: 'run_fixture1', step: 'stp_fixture1', outputs: { summary: 'Done' } },
+  organize_pipelines: { pipeline: 'nightly', group: 'none' },
+  list_mcp_servers: {},
+  update_mcp_server: { server: 'docs', config: { enabled: false } },
+  test_mcp_server: { server: 'docs' },
+  accept_mcp_tools: { server: 'docs', tools_hash: 'a'.repeat(64) },
+  set_secret: { name: 'API_KEY', value: 'fake-value' },
 };
 
 // Every service a refused call could reach records each use.
@@ -504,6 +510,24 @@ test('an import session: every relay_tool action but its draft, the project read
   assert.deepEqual(ctx.counts(), before, 'no row written');
   assert.deepEqual(ctx.rightCards, []);
 });
+
+test('an import session: its allow list is its draft, the project reads and list_relays, nothing more', () => {
+  assert.deepEqual([...IMPORT_RELAY_ACTIONS].sort(), ['list_projects', 'list_relays', 'next_slice', 'read_project', 'update_project', 'update_slice']);
+});
+
+for (const action of ['organize_pipelines', 'accept_mcp_tools', 'list_mcp_servers', 'set_secret', 'test_mcp_server', 'update_mcp_server']) {
+  test(`an import session: ${action} is refused with the import code, and nothing is done`, async () => {
+    const ctx = gated();
+    const before = ctx.counts();
+    const answer = await ctx.run(action, REFUSED_CALLS[action]);
+    assert.equal(answer.status, 403, JSON.stringify(answer.body));
+    assert.equal(answer.body.code, E.importOnly);
+    assert.equal(answer.body.error, `an import session uses relay_tool for its draft project only: ${action} is refused. Nothing was done.`);
+    assert.deepEqual(ctx.touched, []);
+    assert.deepEqual(ctx.counts(), before);
+    assert.deepEqual(ctx.rightCards, []);
+  });
+}
 
 test('an import session: list_relays, the project reads and its draft writes go through on this relay, however it is named', async () => {
   const ctx = gated();

@@ -20,9 +20,9 @@
 import {
   OAR_TOOL_KEYS,
   SESSION_TOOLS_ENV,
-  SESSION_TOOL_KEYS,
   builtinToolNamesOff,
   readSessionTools,
+  sameToolsMap,
 } from '../../shared/session-tools.mjs';
 
 /** The worker's map at launch; unset reads as every tool on. */
@@ -39,11 +39,21 @@ export function resolveDeliveredSessionTools(current, settings) {
   return readSessionTools(settings.sessionTools ?? '');
 }
 
-/** Whether two maps give the CLI the same tools (null = every tool on). */
+/**
+ * The session's MCP gateway after a delivery ({ url, token, servers } or
+ * null, server/services/mcp-gateway/session-delivery.mjs): absent (an older
+ * relay) keeps the last known one; anything that is not that shape is none.
+ */
+export function resolveDeliveredMcpGateway(current, settings) {
+  if (!settings || typeof settings !== 'object' || !Object.hasOwn(settings, 'mcpGateway')) return current;
+  const value = settings.mcpGateway;
+  if (!value || typeof value !== 'object' || typeof value.url !== 'string' || typeof value.token !== 'string' || !Array.isArray(value.servers)) return null;
+  return { url: value.url, token: value.token, servers: value.servers.filter((server) => server && typeof server.name === 'string') };
+}
+
+/** Whether two maps give the CLI the same tools, its MCP servers included (null = every tool on). */
 export function sameSessionTools(a, b) {
-  const left = readSessionTools(a ?? '');
-  const right = readSessionTools(b ?? '');
-  return SESSION_TOOL_KEYS.every((key) => left[key] === right[key]);
+  return sameToolsMap(a, b);
 }
 
 /**

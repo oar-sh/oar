@@ -831,6 +831,67 @@ test('checkExport takes only rows it knows, linked to each other, and drops colu
   assert.equal(checkExport(empty).project.goal, '');
 });
 
+test('release groups move with the project: groups, members and a released group\'s record, the same ids', async () => {
+  const w = world();
+  const tin = w.tin.service();
+  tin.addMilestone(owner, 'quince', { key: 'm2', title: 'Pruning' });
+  tin.addReleaseGroup(owner, 'quince', { key: '1.0', title: 'First harvest' });
+  tin.setReleaseMembers(owner, 'quince', '1.0', { add: { milestones: ['m1'] } });
+  tin.setReleaseMembers(owner, 'quince', '1.0', { remove: { slices: ['s2'] } });
+  tin.addReleaseGroup(owner, 'quince', { key: '0.9' });
+  tin.closeRelease(owner, 'quince', '0.9', { releaseVersion: '0.9.0', commit: 'b'.repeat(40), tag: 'v0.9.0' });
+  const seen = tin.readProject('quince');
+  const exported = exportOf(tin.moves.rowsOf(w.quince.id), IDS.tin);
+  assert.equal(exported.releaseGroups.length, 2);
+  assert.deepEqual(exported.releaseMembers.map((row) => [row.kind, row.group_id === null]), [['milestone', false], ['slice', true]]);
+  const answer = await w.move();
+  assert.equal(answer.state, 'moved', JSON.stringify(answer));
+  assertMoved(w);
+  for (const table of ['project_release_groups', 'project_release_members']) assert.equal(w.tin.count(table, w.quince.id), 0, `${table} on tin`);
+  const there = w.elm.service().readProject('quince');
+  const shape = (view) => view.releaseGroups.map((g) => [g.id, g.key, g.title, g.state, g.version, g.milestones, g.keptOut, g.effective, g.release?.releaseVersion ?? null, g.release?.tag ?? null]);
+  assert.deepEqual(shape(there), shape(seen));
+  const slices = (view) => view.milestones.flatMap((m) => m.slices).map((s) => [s.key, s.releaseGroupId]);
+  assert.deepEqual(slices(there), slices(seen));
+  assert.equal(slices(there).find(([key]) => key === 's1')[1], seen.releaseGroups.find((g) => g.key === '1.0').id);
+  // elm takes writes on them: one group per slice still holds.
+  const elm = w.elm.service();
+  elm.addReleaseGroup(owner, 'quince', { key: '1.1' });
+  elm.setReleaseMembers(owner, 'quince', '1.1', { add: { slices: ['s1'] } });
+  assert.equal(elm.readProject('quince').milestones[0].slices.find((s) => s.key === 's1').releaseGroupId, elm.readProject('quince').releaseGroups.find((g) => g.key === '1.1').id);
+});
+
+test('checkExport: an export without release groups (an older relay) is taken; broken release rows are refused', () => {
+  const w = world();
+  const tin = w.tin.service();
+  tin.addReleaseGroup(owner, 'quince', { key: '1.0' });
+  tin.setReleaseMembers(owner, 'quince', '1.0', { add: { milestones: ['m1'] } });
+  const good = () => structuredClone(exportOf(tin.moves.rowsOf(w.quince.id), IDS.tin));
+  const older = good();
+  delete older.releaseGroups;
+  delete older.releaseMembers;
+  const taken = checkExport(older);
+  assert.deepEqual([taken.releaseGroups, taken.releaseMembers], [[], []]);
+  assert.equal(checkExport(good()).releaseGroups.length, 1);
+  const refused = (change, what) => {
+    const bad = good();
+    change(bad);
+    assert.throws(() => checkExport(bad), (error) => error.code === MOVE.refused && error.details.reason === 'invalid_export', what);
+  };
+  refused((x) => { x.releaseGroups = {}; }, 'groups not a list');
+  refused((x) => { x.releaseGroups[0].id = 'grp_x'; }, 'group id');
+  refused((x) => { x.releaseGroups[0].state = 'shipped'; }, 'group state');
+  refused((x) => { x.releaseGroups[0].project_id = 'prj_other'; }, 'group of another project');
+  refused((x) => { x.releaseGroups[0].title = null; }, 'group title');
+  refused((x) => { x.releaseGroups[0].release_json = '{nope'; }, 'release json');
+  refused((x) => { x.releaseGroups.push({ ...structuredClone(x.releaseGroups[0]), id: 'rel_other1' }); }, 'a key twice');
+  refused((x) => { x.releaseGroups.push(structuredClone(x.releaseGroups[0])); }, 'a group twice');
+  refused((x) => { x.releaseMembers[0].group_id = 'rel_elsewhere'; }, 'member names a missing group');
+  refused((x) => { x.releaseMembers[0].item_id = 'mst_elsewhere'; }, 'member names a missing milestone');
+  refused((x) => { x.releaseMembers[0].kind = 'project'; }, 'member kind');
+  refused((x) => { x.releaseMembers.push(structuredClone(x.releaseMembers[0])); }, 'a member twice');
+});
+
 test('a parked milestone moves parked: elm counts it nowhere either, and unparks it', async () => {
   const w = world();
   const tin = w.tin.service();

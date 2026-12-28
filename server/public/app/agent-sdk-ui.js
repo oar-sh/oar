@@ -61,8 +61,11 @@ function normalizeState(raw) {
   return STATES.includes(value) ? value : 'missing';
 }
 
-function labelOf(id, status) {
-  return String(status?.label || '').trim() || DEFAULT_LABELS[id] || id;
+// A mount may name the SDK in its tab's words (`data-agent-sdk-label`): the
+// Codex tab's row says "Codex" for the install OpenAI API's row calls the
+// Codex engine.
+function labelOf(id, status, mount = null) {
+  return String(mount?.dataset?.agentSdkLabel || '').trim() || String(status?.label || '').trim() || DEFAULT_LABELS[id] || id;
 }
 
 /** The Windows helper only where it can exist; the SDK rows always. */
@@ -173,7 +176,7 @@ function mountSkeleton(mount, id) {
   )).join('');
   mount.innerHTML = `
     <div class="settings-row" style="margin-bottom: 0;">
-      <span class="cli-install-label" data-part="label">${escHtml(DEFAULT_LABELS[id])}</span>
+      <span class="cli-install-label" data-part="label">${escHtml(labelOf(id, null, mount))}</span>
       <div class="settings-help settings-provider-status" data-part="status" style="flex: 1 1 auto;">Checking…</div>
       <div class="settings-inline-actions">${buttons}</div>
     </div>
@@ -198,7 +201,7 @@ function renderMount(mount, { expandFailure = false } = {}) {
   if (!shown) return;
 
   const label = part(mount, 'label');
-  if (label) label.textContent = labelOf(id, status);
+  if (label) label.textContent = labelOf(id, status, mount);
 
   const statusLine = part(mount, 'status');
   if (statusLine) {

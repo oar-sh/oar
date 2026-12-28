@@ -132,6 +132,8 @@ export function projectChangeOf(row) {
     }
     case 'milestone.close':
       return { change: 'milestone_closed', milestoneId: text(row.milestone_id) };
+    case 'release.close':
+      return text(after.releaseGroupId) ? { change: 'release_closed', releaseGroupId: text(after.releaseGroupId), releaseKey: text(after.key), releaseVersion: text(after.releaseVersion) } : null;
     case 'project.update':
       if (to === 'paused' && from && from !== 'paused') return { change: 'paused', from, to };
       if (from === 'paused' && to && to !== 'paused') return { change: 'resumed', from, to };
@@ -183,6 +185,7 @@ export function createProjectChangedFeed({ db, selfRelayId = () => '', record, l
           ...(projectKey ? { projectKey } : {}),
           ...(change.milestoneId ? { milestoneId: change.milestoneId, milestoneKey: milestoneKey(change.milestoneId) } : {}),
           ...(change.sliceId ? { sliceId: change.sliceId, sliceKey: q.slice.get(project, change.sliceId)?.key || '' } : {}),
+          ...(change.releaseGroupId ? { releaseGroupId: change.releaseGroupId, releaseKey: change.releaseKey, releaseVersion: change.releaseVersion } : {}),
           change: change.change,
           ...(change.from ? { from: change.from, to: change.to } : {}),
           actor: actorClass(actor, selfRelayId()),

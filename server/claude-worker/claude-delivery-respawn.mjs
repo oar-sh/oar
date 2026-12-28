@@ -7,7 +7,21 @@
  */
 
 import { formatAutoCompactWindowLabel } from '../../shared/auto-compact-window.mjs';
+import { gatewayTokenFresh } from '../../shared/relay-credentials.mjs';
 import { sameSessionTools } from './claude-session-tools.mjs';
+
+/**
+ * Whether the CLI's gateway entries (`b`, spawned with) still serve a new
+ * delivery's (`a`; null: none): the same address and servers, and its token
+ * not near its expiry. A new token alone (each delivery mints one) is no
+ * respawn; a token that could expire within a turn is.
+ */
+export function sameMcpGateway(a, b, { now = Date.now() } = {}) {
+  const key = (value) => (value?.servers?.length
+    ? JSON.stringify([value.url, value.servers.map((server) => [server.name, server.timeoutMs ?? null, server.tools ?? null]).sort()])
+    : '');
+  return key(a) === key(b) && (!key(b) || gatewayTokenFresh(b.token, { now }));
+}
 
 /**
  * This delivery's own record: a window or tools respawn taken for it (one at
@@ -44,7 +58,7 @@ export function createDeliveryRespawn({ message, publisher }) {
  * window or tool selection than now ('' when none): it records the respawn
  * on `delivery`. `canRelease` is asked only when a setting differs.
  */
-export function takeSettingsRespawn(delivery, proc, { autoCompactWindow, getSessionTools, canRelease }) {
+export function takeSettingsRespawn(delivery, proc, { autoCompactWindow, getSessionTools, getMcpGateway = () => null, canRelease }) {
   // The window is spawn-only: a running CLI ignores a flag-layer
   // autoCompactWindow in either direction (probe 2026-10-03). A changed
   // window is applied by releasing the process the way an idle release does
@@ -61,7 +75,9 @@ export function takeSettingsRespawn(delivery, proc, { autoCompactWindow, getSess
   // disallowedTools): a changed map releases the idle process and this
   // delivery resumes the session on a fresh one. Busy, the turn runs with
   // the old tools and the next turn-opening delivery tries again.
-  if (!sameSessionTools(getSessionTools() || null, proc.sessionTools) && !delivery.windowRespawn && !delivery.toolsRespawn && canRelease()) {
+  // The MCP gateway's entries are spawn-only too (claude-mcp-servers.mjs).
+  const toolsChanged = !sameSessionTools(getSessionTools() || null, proc.sessionTools) || !sameMcpGateway(getMcpGateway() || null, proc.mcpGateway || null);
+  if (toolsChanged && !delivery.windowRespawn && !delivery.toolsRespawn && canRelease()) {
     delivery.toolsRespawn = { resume: String(proc.nativeSessionId || '').trim() };
     return 'session-tools';
   }
