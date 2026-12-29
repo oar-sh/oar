@@ -25,6 +25,8 @@ function clean(value) {
 const BILLING_WORDS = Object.freeze({
   claude: Object.freeze({ text: 'Code', title: 'Billing: Claude subscription' }),
   'claude-api': Object.freeze({ text: 'API', title: 'Billing: API key' }),
+  'codex-plan': Object.freeze({ text: 'Plan', title: 'Billing: ChatGPT plan' }),
+  'openai-codex': Object.freeze({ text: 'API', title: 'Billing: API key' }),
 });
 
 /**

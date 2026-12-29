@@ -41,6 +41,7 @@ import {
   toSeverity,
   toTrimmedString,
 } from './plan-usage-contract.mjs';
+import { tokenTwin } from './plan-usage-tokens.mjs';
 
 export const CLAUDE_PROVIDER_ID = 'claude';
 export const CLAUDE_LABEL = 'Claude';
@@ -470,6 +471,14 @@ function extraUsageAmount(value, decimalPlaces) {
   return numeric / (10 ** places);
 }
 
+// The four token kinds of a model's session usage together, for the Cost /
+// Tokens switch; null when it reported none (the figure stays in money).
+function sessionModelTokens(entry) {
+  const counts = [entry?.inputTokens, entry?.outputTokens, entry?.cacheReadTokens, entry?.cacheWriteTokens]
+    .map(toFiniteNumber).filter((value) => value !== null && value >= 0);
+  return counts.length ? counts.reduce((sum, value) => sum + value, 0) : null;
+}
+
 /**
  * The detail sections for one session's totals (`session` as
  * `normalizeClaudePlanUsage` / `claudePlanUsageFromResult` store it). The
@@ -487,7 +496,15 @@ export function buildClaudeSessionSections(session, {
   const sections = [];
   const rows = [];
   const cost = formatUsd(session.totalCostUsd);
-  if (cost) rows.push({ label: costLabel, value: cost, hint: costHint });
+  const modelTokens = (Array.isArray(session.modelUsage) ? session.modelUsage : []).map(sessionModelTokens).filter((value) => value !== null);
+  if (cost) {
+    rows.push({
+      label: costLabel,
+      value: cost,
+      hint: costHint,
+      tokens: modelTokens.length ? tokenTwin(modelTokens.reduce((sum, value) => sum + value, 0), 'All models of the session, the four token kinds together') : null,
+    });
+  }
   const apiDuration = formatDuration(session.totalApiDurationMs);
   if (apiDuration) rows.push({ label: 'API time', value: apiDuration });
   const wallDuration = formatDuration(session.totalDurationMs);
@@ -506,6 +523,7 @@ export function buildClaudeSessionSections(session, {
       formatTokens(entry.cacheReadTokens) ? `cache r ${formatTokens(entry.cacheReadTokens)}` : null,
       formatTokens(entry.cacheWriteTokens) ? `cache w ${formatTokens(entry.cacheWriteTokens)}` : null,
     ].filter(Boolean).join(' · ') || null,
+    tokens: tokenTwin(sessionModelTokens(entry)),
   }));
   const modelSection = buildDetailSection({ id: `${idPrefix}-models`, label: modelsLabel, rows: modelRows });
   if (modelSection) sections.push(modelSection);
@@ -623,6 +641,7 @@ export function buildClaudePlanCard({
       id: 'claude-extra-usage',
       label: 'Extra usage credits',
       unit: extra.currency && extra.currency.toUpperCase() !== 'USD' ? 'credits' : 'usd',
+      money: true,
       used: extraUsageAmount(extra.usedCredits, extra.decimalPlaces),
       allowance: extraUsageAmount(extra.monthlyLimit, extra.decimalPlaces),
       utilization: extra.utilization,
@@ -645,7 +664,7 @@ export function buildClaudePlanCard({
     details.push(buildDetailSection({
       id: 'claude-credits',
       label: 'Credits',
-      rows: [{ label: 'Prepaid credits', value: formatClaudeMoney(prepaid.amount, prepaid.currency), hint: 'Balance of the organisation' }],
+      rows: [{ label: 'Prepaid credits', value: formatClaudeMoney(prepaid.amount, prepaid.currency), hint: 'Balance of the organisation', money: true }],
     }));
   }
   details.push(...buildClaudeSessionSections(usage?.session));

@@ -51,7 +51,7 @@ async function callRoute(handlers, req = {}) {
   return response;
 }
 
-function setup({ inbound = true, storageHold = null } = {}) {
+function setup({ inbound = true, storageHold = null, projects = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const at = '2026-03-02T10:00:00.000Z';
@@ -67,6 +67,7 @@ function setup({ inbound = true, storageHold = null } = {}) {
     relayEventService: service,
     remoteRelayInbound: { listRelays: () => [A_ENTRY], inboundEnabled: () => settings.inbound },
     storageHold,
+    projects,
   });
   const route = (key) => app.routes.get(key);
   const fromRelay = (body, headers = {}) => asPeer({ body, headers: { 'x-oar-remote-origin': A_ID, 'x-oar-remote-hops': '1', ...headers } }, A_ENTRY);
@@ -202,4 +203,56 @@ test('the event fetch answers the storage hold; while held only that, with no wr
   });
   assert.deepEqual(db.prepare(`SELECT last_pull_at FROM relay_event_subscriptions`).all(), touched, 'no write while held');
   assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM relay_events`).get().n, 1, 'the fetched event is not acked (an ack deletes it)');
+});
+
+// The live activity of a paired relay's project sessions rides on the fetch.
+function liveTaker() {
+  const taken = [];
+  return {
+    taken,
+    projects: { live: () => ({ takeFrom: (req, list) => { taken.push({ relay: req.relayPrincipal?.relayId || null, list }); return { accepted: list.length, refused: [] }; } }) },
+  };
+}
+
+test('the event fetch takes a paired relay\'s project activity and answers what became of it; without the field the answer has none', async () => {
+  const { taken, projects } = liveTaker();
+  const { route, fromRelay } = setup({ projects });
+  const entries = [{ sessionId: 'conv-fixture-far', state: 'working' }];
+  const withIt = await callRoute(route('POST /api/relay-events/remote/pull'), fromRelay({ after: 0, subscriptions: [], projectActivity: entries }));
+  assert.equal(withIt.statusCode, 200, JSON.stringify(withIt.body));
+  assert.deepEqual(withIt.body.projectActivity, { accepted: 1, refused: [] });
+  assert.deepEqual(withIt.body.events, []);
+  assert.equal(taken.length, 1);
+  assert.deepEqual(taken[0].list, entries);
+  const plain = await callRoute(route('POST /api/relay-events/remote/pull'), fromRelay({ after: 0, subscriptions: [] }));
+  assert.equal('projectActivity' in plain.body, false);
+  const notAList = await callRoute(route('POST /api/relay-events/remote/pull'), fromRelay({ after: 0, subscriptions: [], projectActivity: { sessionId: 'conv-fixture-far' } }));
+  assert.equal('projectActivity' in notAList.body, false);
+  assert.equal(taken.length, 1);
+});
+
+test('project activity is taken only from another relay\'s request, and only while the inbound switch is on', async () => {
+  const { taken, projects } = liveTaker();
+  const { settings, route, fromRelay, fromOlderRelay } = setup({ projects });
+  const body = { after: 0, subscriptions: [], projectActivity: [{ sessionId: 'conv-fixture-far', state: 'working' }] };
+  const browser = await callRoute(route('POST /api/relay-events/remote/pull'), { body });
+  assert.equal(browser.statusCode, 403);
+  const own = await callRoute(route('POST /api/relay-events/remote/pull'), markRemoteRelayLoopbackRequest(asAgent({ body, headers: { 'x-oar-remote-origin': A_ID } }, LOCAL_WATCHER)));
+  assert.equal(own.statusCode, 403);
+  const older = await callRoute(route('POST /api/relay-events/remote/pull'), fromOlderRelay(body));
+  assert.equal(older.statusCode, 403);
+  settings.inbound = false;
+  const closed = await callRoute(route('POST /api/relay-events/remote/pull'), fromRelay(body));
+  assert.equal(closed.statusCode, 403);
+  assert.equal(taken.length, 0);
+});
+
+test('on storage hold the activity is still taken: it is kept in memory', async () => {
+  const { taken, projects } = liveTaker();
+  const { route, fromRelay } = setup({ projects, storageHold: { state: () => ({ held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', freeBytes: 0 }) } });
+  const held = await callRoute(route('POST /api/relay-events/remote/pull'), fromRelay({ after: 0, subscriptions: [], projectActivity: [{ sessionId: 'conv-fixture-far', state: 'idle' }] }));
+  assert.equal(held.statusCode, 200);
+  assert.equal(held.body.storageHold.held, true);
+  assert.deepEqual(held.body.projectActivity, { accepted: 1, refused: [] });
+  assert.equal(taken.length, 1);
 });

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { mintAgentKey } from '../../shared/relay-credentials.mjs';
 import { createBridgeHandoff } from '../services/mcp-gateway/bridge-handoff.mjs';
 import { argOf, bridgeEndpoint, buildMcpBridgeLaunch, createBridgeCredential, createMcpBridge, gatewayBridgeLaunches, writeGatewayBridgeHandoffs } from './oar-mcp-bridge.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 const BRIDGE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'oar-mcp-bridge.mjs');
 const T0 = Date.parse('2031-03-01T00:00:00Z');
@@ -195,7 +196,7 @@ test('the process claims its code, sends only the token it got, and a relay-secr
       res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { tools: [] } }));
     });
   });
-  await new Promise((resolve) => gateway.listen(0, '127.0.0.1', resolve));
+  await listenOnFetchablePort(gateway, '127.0.0.1');
   t.after(() => gateway.close());
   const { port } = gateway.address();
   const child = spawn(process.execPath, [BRIDGE, '--server', 'docs', '--url', `http://127.0.0.1:${port}`, '--handoff', file], {

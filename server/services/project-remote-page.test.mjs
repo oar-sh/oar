@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { REMOTE_RELAY_ERROR_CODES as CODES, REMOTE_RELAY_PROJECT_PEER_PATHS as PATHS } from '../../shared/remote-relay-contract.mjs';
+import { schemaDatabase } from './schema-template-test-harness.mjs';
 import { RemoteRelayError } from './remote-relay-client.mjs';
 import { PROJECTS_WITH_OWNER_PAGE } from './project-remote.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
@@ -44,7 +45,7 @@ function answered(status, body = null, code = `REMOTE_HTTP_${status}`) {
   return new RemoteRelayError(code, body?.error || `HTTP ${status}`, { status, remoteBody: body, remoteError: body?.error || null });
 }
 
-function boot({ entries = [LAB, FAR], answers = [], identity = null } = {}) {
+function boot({ entries = [LAB, FAR], answers = [], identity = null, db = null } = {}) {
   const calls = [];
   const queue = [...answers];
   const client = {
@@ -61,6 +62,7 @@ function boot({ entries = [LAB, FAR], answers = [], identity = null } = {}) {
   };
   const parts = {
     selfRelayId: () => SELF,
+    database: () => db,
     filings: () => ({
       ofProject: (args) => {
         calls.push({ filings: args });
@@ -110,6 +112,25 @@ test('the page: the home\'s answer, this relay\'s own part fresh in place of the
   );
   assert.deepEqual(rest.map((item) => item.relayId || item.id), ['self', 'instance-far'], 'the home\'s copy of this relay\'s part is left out');
   assert.ok(!JSON.stringify(body).includes('c-stale'));
+});
+
+test('the page lists this relay\'s usage booked under a link toward the home it has not checked, next to the home\'s warnings; none once the link is checked', async () => {
+  const db = schemaDatabase();
+  db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at, project_ref_json) VALUES ('c-mine', 'm', ?, ?, ?)`)
+    .run(AT, AT, JSON.stringify({ homeRelayId: HOME, projectId: 'prj_walnut', sliceId: 'slc_typo', setAt: AT, unverified: true }));
+  db.prepare(`INSERT INTO project_usage_turns (turn_id, run_id, model, home_relay_id, project_id, slice_id, at, day, filed_at) VALUES ('turn-1', 'run-1', 'model-a', ?, 'prj_walnut', 'slc_typo', ?, '2026-12-01', ?)`).run(HOME, AT, AT);
+  const kept = { kind: 'stale_in_progress', sliceId: 'slc_soil', sliceKey: 's1', since: AT, text: 'In progress, no activity for 3 days.' };
+  const answer = { ok: true, relay: 'lab-relay', projectId: 'prj_walnut', page: { ...PAGE, warnings: [kept] } };
+  const fx = boot({ answers: [answer, answer], db });
+  const first = await fx.page.read(HOME, 'walnut');
+  assert.deepEqual(first.body.warnings, [kept, {
+    kind: 'usage_unattributed',
+    since: AT,
+    text: 'Usage on this relay is booked under a project link that is not checked or not known: project prj_walnut, slice slc_typo: 1 turn (PROJECT_LINK_UNCHECKED).',
+  }]);
+  db.prepare(`UPDATE conversations SET project_ref_json = ? WHERE id = 'c-mine'`).run(JSON.stringify({ homeRelayId: HOME, projectId: 'prj_walnut', sliceId: 'slc_typo', setAt: AT }));
+  const second = await fx.page.read(HOME, 'walnut');
+  assert.deepEqual(second.body.warnings, [kept]);
 });
 
 test('older history: historyBefore is a change number; the answer is the history alone', async () => {

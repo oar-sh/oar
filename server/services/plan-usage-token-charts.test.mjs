@@ -43,6 +43,7 @@ test('per provider: money on the tabs whose turns carry a cost, tokens on Copilo
     ['openai', 'usd', 'openai-daily-spend-30d', 'Daily spend, last 30 days', 'openai-spend-shares-30d', 'Where the money goes, last 30 days'],
     ['claude', 'usd', 'claude-daily-spend-30d', 'Daily use at API prices, last 30 days', 'claude-spend-shares-30d', 'Where it would go at API prices, last 30 days'],
     ['claude-cloud', 'usd', 'claude-cloud-daily-spend-30d', 'Daily use at API prices, last 30 days', 'claude-cloud-spend-shares-30d', 'Where it would go at API prices, last 30 days'],
+    ['gemini-plan', 'usd', 'gemini-plan-daily-spend-30d', 'Daily use at API prices (estimate, unconfirmed), last 30 days', 'gemini-plan-spend-shares-30d', 'Where it would go at API prices (estimate, unconfirmed), last 30 days'],
     ['github', 'tokens', 'github-daily-tokens-30d', 'Daily tokens, last 30 days', 'github-token-shares-30d', 'Where the tokens go, last 30 days'],
     ['cursor', 'tokens', 'cursor-daily-tokens-30d', 'Daily tokens, last 30 days', 'cursor-token-shares-30d', 'Where the tokens go, last 30 days'],
   ];
@@ -178,6 +179,38 @@ test('cost: NULL counts 0 and the unpriced tokens are named; a cost tab without 
   assert.ok(fallback['grok-token-shares-7d']);
 });
 
+test('Gemini plan: the estimate at API prices with its note; each model without a price named with its tokens', () => {
+  const charts = byId(buildTokenCharts(groupOf('gemini-plan', [
+    row('2026-11-14', 'gemini-4-neon-high', { input: 1000, output: 200, cost: 0.006 }),
+    row('2026-11-15', 'gemini-4-neon-high', { input: 2000, output: 100, cost: 0.0075 }),
+    row('2026-11-15', 'gemini-9-ultra-high', { input: 1200, output: 34, unknown: 1234 }),
+  ]), { today: TODAY }));
+  const daily = charts['gemini-plan-daily-spend-7d'];
+  assert.deepEqual([daily.unit, daily.label], ['usd', 'Daily use at API prices (estimate, unconfirmed), last 7 days']);
+  assert.equal(daily.note, "OAR's estimate, unconfirmed, of each turn at Gemini API prices; the plan is billed flat, this is not charged."
+    + ' Counting since Nov 14. 1.2k tokens without a price are not in the chart. Without a price: gemini-9-ultra-high (1.2k tokens).');
+  assert.deepEqual(daily.items.at(-1).values, { 'model:gemini-4-neon-high': 0.0075 });
+  const split = charts['gemini-plan-spend-shares-7d'];
+  assert.equal(split.label, 'Where it would go at API prices (estimate, unconfirmed), last 7 days');
+  assert.equal(split.note, '1 model without a cost is not in the chart. Without a price: gemini-9-ultra-high (1.2k tokens).');
+  // The token twin is the Claude tabs' own, the unpriced model in it too.
+  assert.deepEqual(daily.tokens.series.map((entry) => entry.key), ['model:gemini-4-neon-high', 'model:gemini-9-ultra-high']);
+  assert.equal(daily.tokens.note, 'Input, output, cache reads and cache writes together. Counting since Nov 14.');
+  // A day before the estimates began has no cost and is not named.
+  const early = byId(buildTokenCharts(groupOf('gemini-plan', [
+    row('2026-11-14', 'gemini-4-neon-high', { input: 500 }),
+    row('2026-11-15', 'gemini-4-neon-high', { input: 1000, cost: 0.003 }),
+  ]), { today: TODAY }));
+  assert.equal(early['gemini-plan-spend-shares-7d'].note, null);
+  assert.doesNotMatch(early['gemini-plan-daily-spend-7d'].note, /Without a price/);
+  // Only unpriced models in the 90 days: tokens, each model named.
+  const none = byId(buildTokenCharts(groupOf('gemini-plan', [row('2026-11-15', 'gemini-9-ultra-high', { input: 80, output: 20, unknown: 100 })]), { today: TODAY }));
+  const tokens = none['gemini-plan-daily-tokens-7d'];
+  assert.equal(tokens.unit, 'tokens');
+  assert.equal(tokens.note, 'Gemini (Google AI plan) turns here have no estimate at API prices; tokens are what they ran. Counting since Nov 15. Without a price: gemini-9-ultra-high (100 tokens).');
+  assert.equal(none['gemini-plan-token-shares-7d'].note, 'Without a price: gemini-9-ultra-high (100 tokens).');
+});
+
 test('the tokens split: one line by model, all four kinds of tokens; copied days say their input holds cache writes', () => {
   const charts = byId(buildTokenCharts(groupOf('cursor', [
     row('2026-11-15', 'composer-2', { input: 10, output: 2, cacheRead: 30 }),
@@ -224,4 +257,157 @@ test('"Counting since" only when the first day is inside that window', () => {
   // The first day on the window's first day: the window is full.
   const full = byId(buildTokenCharts(groupOf('grok', [row('2026-11-12', 'm', { cost: 1 })], { since: '2026-11-09' }), { today: TODAY }));
   assert.doesNotMatch(full['grok-daily-spend-7d'].note, /Counting since/);
+});
+
+// Two models over two days of the 7 days, one day before them, and a model
+// that ran tokens without a cost. Tokens per row: input + output + cache
+// write + cache read.
+const TWIN_ROWS = [
+  row('2026-11-14', 'big', { input: 100, output: 20, cacheWrite: 30, cacheRead: 400, cost: 2 }),
+  row('2026-11-14', 'small', { input: 10, output: 2, cacheWrite: 3, cacheRead: 40, cost: 0.5 }),
+  row('2026-11-15', 'big', { input: 1000, output: 200, cacheWrite: 300, cacheRead: 4000, cost: 3 }),
+  row('2026-11-15', 'free', { input: 7, output: 1, cacheRead: 2, cost: null }),
+  row('2026-10-20', 'small', { input: 50, output: 5, cost: 1 }),
+];
+
+test('token twin: every kind of money tab carries one per money chart, the four kinds summed by model over the same days', () => {
+  const cases = [
+    // A subscription at API prices, an API key, the model-bridge tabs, Codex.
+    ['claude', 'Daily use at API prices'],
+    ['claude-cloud', 'Daily use at API prices'],
+    ['gemini-plan', 'Daily use at API prices (estimate, unconfirmed)'],
+    ['claude-api', 'Daily spend'],
+    ['grok', 'Daily spend'],
+    ['openai-api', 'Daily spend'],
+    ['gemini', 'Daily spend'],
+    ['openai-codex', 'Daily spend'],
+  ];
+  for (const [provider, moneyName] of cases) {
+    const charts = buildTokenCharts(groupOf(provider, TWIN_ROWS), { today: TODAY });
+    assert.equal(charts.length, 6, provider);
+    for (const chart of charts) {
+      // The money chart is in money, its twin in tokens: same kind, same window.
+      assert.equal(chart.unit, 'usd', chart.id);
+      assert.ok(chart.tokens, chart.id);
+      assert.deepEqual([chart.tokens.kind, chart.tokens.unit, chart.tokens.windowDays], [chart.kind, 'tokens', chart.windowDays], chart.id);
+      // The same buckets: every day of the money chart, in its order.
+      assert.deepEqual(chart.tokens.items.map((item) => [item.key, item.label]), chart.items.map((item) => [item.key, item.label]), chart.id);
+      // The money series first and in their order, then the model without a cost.
+      assert.deepEqual(chart.series.map((entry) => entry.key), ['model:big', 'model:small'], chart.id);
+      assert.deepEqual(chart.tokens.series, [...chart.series, { key: 'model:free', label: 'free' }], chart.id);
+      assert.equal('tokensNote' in chart, false, chart.id);
+      assert.equal('tokens' in chart.tokens || 'tokensNote' in chart.tokens, false, chart.id);
+    }
+    const byChart = byId(charts);
+    const daily = byChart[`${provider}-daily-spend-7d`];
+    assert.equal(daily.label, `${moneyName}, last 7 days`, provider);
+    assert.deepEqual([daily.tokens.id, daily.tokens.label], [`${provider}-daily-tokens-7d`, 'Daily tokens, last 7 days'], provider);
+    assert.deepEqual(daily.tokens.items.slice(-2), [
+      { key: '2026-11-14', label: 'Nov 14', values: { 'model:big': 550, 'model:small': 55, 'model:free': 0 } },
+      { key: '2026-11-15', label: 'Nov 15', values: { 'model:big': 5500, 'model:small': 0, 'model:free': 10 } },
+    ], provider);
+    assert.equal(daily.tokens.note, 'Input, output, cache reads and cache writes together.', provider);
+    const split = byChart[`${provider}-spend-shares-7d`];
+    assert.deepEqual(split.tokens, {
+      id: `${provider}-token-shares-7d`,
+      label: 'Where the tokens go, last 7 days',
+      kind: 'share',
+      unit: 'tokens',
+      series: [{ key: 'model:big', label: 'big' }, { key: 'model:small', label: 'small' }, { key: 'model:free', label: 'free' }],
+      items: [{ key: 'last-7d', label: 'Last 7 days', values: { 'model:big': 6050, 'model:small': 55, 'model:free': 10 } }],
+      note: null,
+      summary: null,
+      windowDays: 7,
+    }, provider);
+    // The longer window holds the earlier day too; split and daily agree.
+    assert.equal(chartTotal(byChart[`${provider}-daily-spend-30d`].tokens), 6170, provider);
+    assert.equal(chartTotal(byChart[`${provider}-spend-shares-30d`].tokens), 6170, provider);
+    assert.equal(chartTotal(byChart[`${provider}-daily-spend-90d`].tokens), 6170, provider);
+  }
+});
+
+test('token twin: the money charts themselves are what they were without it', () => {
+  const charts = buildTokenCharts(groupOf('claude-api', TWIN_ROWS), { today: TODAY });
+  const { tokens: dailyTwin, ...daily } = charts[0];
+  assert.ok(dailyTwin);
+  assert.deepEqual(daily, {
+    id: 'claude-api-daily-spend-7d',
+    label: 'Daily spend, last 7 days',
+    kind: 'columns',
+    unit: 'usd',
+    series: [{ key: 'model:big', label: 'big' }, { key: 'model:small', label: 'small' }],
+    items: [
+      ...['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13'].map((day) => ({ key: day, label: `Nov ${Number(day.slice(-2))}`, values: { 'model:big': 0, 'model:small': 0 } })),
+      { key: '2026-11-14', label: 'Nov 14', values: { 'model:big': 2, 'model:small': 0.5 } },
+      { key: '2026-11-15', label: 'Nov 15', values: { 'model:big': 3, 'model:small': 0 } },
+    ],
+    note: "Claude Code's estimate of the turns on this key. 10 tokens without a price are not in the chart.",
+    summary: null,
+    windowDays: 7,
+  });
+  const { tokens: splitTwin, ...split } = charts[1];
+  assert.ok(splitTwin);
+  assert.deepEqual(split, {
+    id: 'claude-api-spend-shares-7d',
+    label: 'Where the money goes, last 7 days',
+    kind: 'share',
+    unit: 'usd',
+    series: [{ key: 'model:big', label: 'big' }, { key: 'model:small', label: 'small' }],
+    items: [{ key: 'last-7d', label: 'Last 7 days', values: { 'model:big': 5, 'model:small': 0.5 } }],
+    note: '1 model without a cost is not in the chart.',
+    summary: null,
+    windowDays: 7,
+  });
+  assert.equal(chartTotal(charts[4]), 6.5);
+});
+
+test('token twin: its notes say since when and name the copied days; an own key names itself', () => {
+  const charts = byId(buildTokenCharts(groupOf('claude-api', [
+    row('2026-10-20', 'sonnet', { input: 500, output: 10, cost: 1, backfill: true }),
+    row('2026-11-15', 'sonnet', { input: 5, output: 1, cacheWrite: 4, cost: 0.1 }),
+  ]), { today: TODAY }));
+  assert.equal(charts['claude-api-daily-spend-7d'].tokens.note, 'Input, output, cache reads and cache writes together.');
+  assert.equal(charts['claude-api-daily-spend-30d'].tokens.note, 'Input, output, cache reads and cache writes together. Counting since Oct 20.');
+  assert.equal(charts['claude-api-spend-shares-7d'].tokens.note, null);
+  assert.equal(charts['claude-api-spend-shares-30d'].tokens.note, 'On the days copied from before the upgrade, input includes cache writes.');
+  const own = byId(buildTokenCharts(groupOf('grok', [row('2026-11-15', 'm', { input: 7, output: 1, cost: 0.2 })], { billing: 'byok-openai' }), { today: TODAY }));
+  assert.deepEqual(
+    [own['grok-daily-spend-byok-openai-7d'].tokens.id, own['grok-daily-spend-byok-openai-7d'].tokens.label],
+    ['grok-daily-tokens-byok-openai-7d', 'Daily tokens, last 7 days — own OpenAI key'],
+  );
+  assert.deepEqual(
+    [own['grok-spend-shares-byok-openai-7d'].tokens.id, own['grok-spend-shares-byok-openai-7d'].tokens.label],
+    ['grok-token-shares-byok-openai-7d', 'Where the tokens go, last 7 days — own OpenAI key'],
+  );
+});
+
+test('token twin: none on a tab whose charts are tokens, none for a window without tokens; the image tab says its figures stay in money', () => {
+  // Tokens already: Copilot, Cursor, and a cost tab whose turns carried no cost.
+  for (const group of [
+    groupOf('github', TWIN_ROWS),
+    groupOf('cursor', TWIN_ROWS),
+    groupOf('grok', [row('2026-11-15', 'grok-5', { input: 10, output: 2 })]),
+  ]) {
+    const charts = buildTokenCharts(group, { today: TODAY });
+    assert.ok(charts.length, group.provider);
+    for (const chart of charts) {
+      assert.equal(chart.unit, 'tokens', chart.id);
+      assert.equal('tokens' in chart || 'tokensNote' in chart, false, chart.id);
+    }
+  }
+  // A cost without tokens in the 7 days: the money chart stands alone there.
+  const partly = byId(buildTokenCharts(groupOf('grok', [
+    row('2026-11-15', 'm', { cost: 1 }),
+    row('2026-10-20', 'm', { input: 30, output: 3, cost: 2 }),
+  ]), { today: TODAY }));
+  assert.equal('tokens' in partly['grok-daily-spend-7d'], false);
+  assert.equal('tokens' in partly['grok-spend-shares-7d'], false);
+  assert.equal(chartTotal(partly['grok-daily-spend-30d'].tokens), 33);
+  // OpenAI images: a price per image and no tokens.
+  const images = buildTokenCharts(groupOf('openai', [row('2026-11-15', 'gpt-image-2', { cost: 0.04 })], { billing: 'image' }), { today: TODAY });
+  assert.equal(images.length, 6);
+  for (const chart of images) {
+    assert.equal('tokens' in chart, false, chart.id);
+    assert.equal(chart.tokensNote, 'Image calls are priced per image and have no token count: these figures stay in money.', chart.id);
+  }
 });

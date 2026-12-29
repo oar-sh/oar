@@ -243,3 +243,17 @@ test('/api/status carries storageHold: null while the relay takes writes, the ho
   hold = { held: true, since: '2026-12-17T21:04:00.000Z', cause: 'sqlite-full', where: 'run INSERT INTO messages', freeBytes: 0, volume: '/home/dev/.oar/data' };
   assert.deepEqual((await callRoute(app.routes.get('GET /api/status'))).body.storageHold, hold);
 });
+
+test('/api/status carries maintenanceHold: null while the relay is not held, the hold\'s public state while it is', async () => {
+  let hold = null;
+  const { app } = registerStatusRoutes({
+    overrides: {
+      runtimeState: { maintenanceHold: () => hold },
+      stmts: { countRuntimeSessions: { get: () => ({ cnt: 0 }) } },
+      sessionWorkerSupervisor: { snapshot: () => ({ workers: [] }) },
+    },
+  });
+  assert.equal((await callRoute(app.routes.get('GET /api/status'))).body.maintenanceHold, null);
+  hold = { since: '2026-03-02T22:00:00.000Z', phase: 'waiting', until: '2026-03-02T23:00:00.000Z', by: { pipeline: 'night-maintenance', run: 4 } };
+  assert.deepEqual((await callRoute(app.routes.get('GET /api/status'))).body.maintenanceHold, hold);
+});

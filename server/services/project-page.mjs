@@ -19,6 +19,7 @@ import { CLAIM_RELEASE_NOTES } from './project-claim-release.mjs';
 import { HISTORY_PAGE } from './project-service.mjs';
 import { cleanActivity } from './project-activity.mjs';
 import { proposedByText } from './project-repo-card.mjs';
+import { peerKey } from './project-usage.mjs';
 
 // Values a history row's before and after keep; any other field is named only.
 const HISTORY_VALUES = new Set(['state', 'key', 'kind', 'milestoneId', 'commitCheck', 'decision']);
@@ -156,6 +157,23 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     };
   }
 
+  // A contributor as the page names it: a session here by its title, one
+  // elsewhere by its relay's name.
+  function contributorOf(who, self) {
+    const relayId = text(who?.relayId) || self;
+    const local = relayId === self;
+    const session = local ? sessionOf(text(who?.conversationId)) : null;
+    return {
+      relayId,
+      conversationId: text(who?.conversationId),
+      role: text(who?.role),
+      local: local && !!session,
+      ...(local ? { here: true } : {}),
+      title: session ? text(session.title) || null : null,
+      relayName: local ? '' : text(relayNameOf(relayId)),
+    };
+  }
+
   function withSliceKeys(activity, keys) {
     const key = (row) => keys.get(text(row.sliceId)) || '';
     return {
@@ -199,12 +217,14 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       ? 'draft'
       : (view.project.archived ? 'archived' : (view.project.moving ? 'moving' : null));
     const keys = new Map();
-    const milestones = view.milestones.map((milestone) => ({
+    for (const milestone of view.milestones) for (const slice of milestone.slices) keys.set(slice.id, slice.key);
+    const sliced = (from) => from.milestones.map((milestone) => ({
       ...milestone,
-      slices: milestone.slices.map((slice) => {
-        keys.set(slice.id, slice.key);
-        return { ...slice, claimed: claimedOf(slice.claimed, self) };
-      }),
+      slices: milestone.slices.map((slice) => ({
+        ...slice,
+        claimed: claimedOf(slice.claimed, self),
+        ...(Array.isArray(slice.contributors) ? { contributors: slice.contributors.map((who) => contributorOf(who, self)) } : {}),
+      })),
     }));
     const verifications = readOnlyReason
       ? []
@@ -227,12 +247,34 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     } catch {
       localUsage = null;
     }
+    // Each slice's contributors, with the paired relays' sessions as they answered last.
+    let worked = view;
+    try {
+      worked = parts.contributors?.()?.attach(view, { peers: gathered.map((relay) => ({ relayId: relay.relayId, sessions: relay.usage?.sessions })) }) || view;
+    } catch {
+      worked = view;
+    }
+    // The sessions at work now, on any relay (project-live-activity.mjs).
+    try {
+      worked = parts.live?.()?.attach(worked) || worked;
+    } catch {}
+    const milestones = sliced(worked);
     const shareOf = (part) => (counter && part ? counter.partTotals(part) : null);
     // Each relay's share as totals; its rows go into the project's sums only.
     const paired = gathered.map(({ usage: part, ...relay }) => ({ ...relay, ...withSliceKeys(relay, keys), usage: shareOf(part) }));
+    // The last usage of relays that are no longer paired: it still counts.
+    let unpairedUsage = [];
+    try {
+      const listed = new Set(gathered.map((relay) => peerKey(relay)));
+      unpairedUsage = (counter?.keptPeers(projectId) || []).filter((entry) => !listed.has(entry.relayId));
+    } catch {
+      unpairedUsage = [];
+    }
     let usage = null;
     try {
-      usage = counter && localUsage ? counter.summary(view, [localUsage, ...gathered.map((relay) => relay.usage)]) : null;
+      usage = counter && localUsage
+        ? counter.summary(view, [localUsage, ...gathered.map((relay) => relay.usage), ...unpairedUsage.map((entry) => entry.usage)])
+        : null;
     } catch {
       usage = null;
     }
@@ -254,6 +296,8 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       verifications,
       activity: [{ id: 'self', self: true, reachable: true, ...local, usage: shareOf(localUsage) }, ...paired],
       usage,
+      // Each unpaired relay's share of it: its id, its last answer's time and totals.
+      unpairedUsage: unpairedUsage.map((entry) => ({ relayId: entry.relayId, asOf: entry.at, unpaired: true, usage: shareOf(entry.usage) })),
       history: pageHistory(service, projectId, self),
       moveStuck: view.project?.moveStuck || null,
       // The settings: this relay is the home; the open move; the Verify

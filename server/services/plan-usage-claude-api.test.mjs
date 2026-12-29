@@ -352,3 +352,42 @@ test('the stop-note ledger: one note per chat per episode, ended per chat or for
   ledger.clearAll();
   assert.equal(ledger.has('b', 'CLAUDE_API_NOT_CONFIGURED'), false);
 });
+
+test('Tokens mode: today, this month and each model carry their tokens beside the money; the cap stays money', () => {
+  const app = setup({ settings: { monthlyCapUsd: 10 } });
+  app.apiTurn('2026-10-20T10:00:00.000Z', SONNET, 40000, 2000, 0.5);
+  app.apiTurn('2026-10-20T10:05:00.000Z', HAIKU, 500, 300, 0.001);
+  app.apiTurn('2026-10-25T10:00:00.000Z', SONNET, 1000, 200, 0.02);
+  const card = app.planUsage.buildCard();
+  // Cost mode's figures are what they were.
+  assert.equal(noteOf(card, 'claude-api-spend-today').value, '$0.02');
+  assert.equal(noteOf(card, 'claude-api-spend-month').value, '$0.52');
+  // Cache hits, cache misses and output together.
+  assert.deepEqual(noteOf(card, 'claude-api-spend-today').tokens, { value: '1.2k tokens' });
+  assert.equal(noteOf(card, 'claude-api-spend-month').hint, 'since Oct 1');
+  assert.deepEqual(noteOf(card, 'claude-api-spend-month').tokens, { value: '44k tokens', hint: 'since Oct 1' });
+  const byModel = card.details.find((section) => section.id === 'claude-api-spend-by-model');
+  assert.deepEqual(byModel.rows.map((row) => [row.label, row.value, row.hint, row.tokens]), [
+    ['Claude Sonnet 5.5', '$0.52', 'today $0.02', { value: '43.2k tokens', hint: 'today 1.2k tokens' }],
+    ['Claude Haiku 4.5', '$0.0010', 'nothing today', { value: '800 tokens', hint: 'nothing today' }],
+  ]);
+  for (const figure of [...card.notes, ...byModel.rows]) assert.equal(Boolean(figure.tokens) && figure.money === true, false, figure.label);
+  assert.equal(meterOf(card, 'claude-api-monthly-cap').money, true);
+
+  // Tokens without a known price are tokens all the same: the twin counts them, without the caveat.
+  const unpriced = setup();
+  unpriced.apiTurn('2026-10-25T10:00:00.000Z', 'claude-new-model', 400, 40, 0, { costUnknown: true });
+  const today = noteOf(unpriced.planUsage.buildCard(), 'claude-api-spend-today');
+  assert.equal(today.value, 'no price known');
+  assert.deepEqual(today.tokens, { value: '440 tokens', hint: '440 tokens without a known price included' });
+});
+
+test('Tokens mode: today\'s hint says the unpriced tokens are in its total; Cost mode keeps "not in this figure"', () => {
+  const app = setup();
+  app.apiTurn('2026-10-25T09:00:00.000Z', SONNET, 1000, 200, 0.02);
+  app.apiTurn('2026-10-25T10:00:00.000Z', 'claude-new-model', 400, 40, 0, { costUnknown: true });
+  const today = noteOf(app.planUsage.buildCard(), 'claude-api-spend-today');
+  assert.equal(today.hint, '440 tokens had no known price and are not in this figure');
+  assert.equal(today.text, 'Estimated spend today: $0.02 (estimate incomplete) (440 tokens had no known price and are not in this figure)');
+  assert.deepEqual(today.tokens, { value: '1.6k tokens', hint: '440 tokens without a known price included' });
+});

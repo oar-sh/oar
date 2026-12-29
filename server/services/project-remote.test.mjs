@@ -16,6 +16,7 @@ import { RULES_UNREAD_BLOCK } from './project-rules.mjs';
 import { PEER_HANDLER_PERMISSION, createProjectPeer, peerActionPermission } from './project-peer.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { PROJECTS_CAPABILITY, PROJECTS_WITH_SLICE_TARGET, PROJECTS_WITH_VERSIONS } from './project-remote.mjs';
+import { USAGE_LINK_UNCHECKED, USAGE_WARNING_KIND, uncheckedUsageLinks } from './project-usage-links.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { peerPrincipal } from './relay-principal-test-harness.mjs';
 import { RemoteRelayError, remoteRelayHttpError } from './remote-relay-client.mjs';
@@ -1423,26 +1424,37 @@ test('a home that does not answer: PROJECT_HOME_OFFLINE (503) with its name and 
   assert.equal(w.tin.history(), before);
 });
 
-test('a write whose answer is lost on both tries: PROJECT_HOME_OFFLINE, outcome unknown with its write id, nothing queued; the claim is noted', async () => {
+test('a write whose answer is lost on both tries: an update_slice is queued under its write id with an unknown outcome; the claim is noted; an update_project behind it is refused until the queue is out', async () => {
   const w = world();
   w.oak.unlock('c-b', 'tin');
   w.after.push((record) => {
-    if (record.path === PEER_PATHS.update_slice) throw new RemoteRelayError(CODES.offline, 'the answer was lost');
+    if (record.path === PEER_PATHS.update_slice || record.path === PEER_PATHS.update_project) throw new RemoteRelayError(CODES.offline, 'the answer was lost');
   });
   const answer = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's2', state: 'in_progress' });
-  assert.equal(answer.status, 503, JSON.stringify(answer.body));
-  assert.equal(answer.body.code, CODES.projectHomeOffline);
-  assert.equal(answer.body.relayCode, CODES.offline);
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
   const writes = w.sent({ path: PEER_PATHS.update_slice });
   assert.equal(writes.length, 2, 'once, and once more under the same id');
   assert.equal(writes[0].body.writeId, writes[1].body.writeId);
-  assert.equal(answer.body.details.outcome, 'unknown');
-  assert.equal(answer.body.details.writeId, writes[0].body.writeId);
-  assert.equal(answer.body.details.homeRelayId, IDS.tin);
-  assert.match(answer.body.error, /did not answer after the write was sent \(not seen yet\): its outcome is unknown/);
+  const { note, ...rest } = answer.body;
+  assert.deepEqual(rest, {
+    ok: true,
+    relay: 'tin-test',
+    status: 'queued',
+    applied: null,
+    outcome: 'unknown',
+    writeId: writes[0].body.writeId,
+    queued: { projectId: w.quince.id, sliceId: w.tin.slice(w.quince.id, 's2').id, sliceKey: 's2', state: 'in_progress' },
+  });
+  assert.match(note, /did not answer after this update was sent: it may already be applied there/);
   assert.equal(w.tin.slice(w.quince.id, 's2').state, 'in_progress', 'the home took it');
-  assert.equal(queuedWrites(w), 0);
+  assert.equal(queuedWrites(w), 1);
   assert.deepEqual(claimRows(w), [[IDS.tin, 'c-b', 'claimed']]);
+
+  const project = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', goal: 'More fruit' });
+  assert.equal(project.status, 503, JSON.stringify(project.body));
+  assert.equal(project.body.code, CODES.offline);
+  assert.equal(project.body.status, undefined, 'not queued');
+  assert.equal(queuedWrites(w), 1);
 });
 
 test('a claim the home answered is noted for its session\'s end; another session\'s claim of it is refused and not noted, nor is another move', async () => {
@@ -1771,6 +1783,88 @@ test('a ref stored unchecked is checked by an answer of its home that covers its
     assert.deepEqual([after.homeRelayId, after.projectId, after.sliceId ?? null], [IDS.tin, w.quince.id, sliceId], label);
     assert.equal(after.unverified === true, !checked, label);
   }
+});
+
+// A turn booked on oak under the ids of a session's link.
+function bookTurn(w, turnId, { projectId, sliceId = null }) {
+  w.oak.db.prepare(`INSERT INTO project_usage_turns (turn_id, run_id, model, home_relay_id, project_id, slice_id, at, day, input_tokens, filed_at)
+    VALUES (?, 'run-1', 'model-a', ?, ?, ?, '2026-12-01T09:00:00.000Z', '2026-12-01', 10, '2026-12-01T09:00:00.000Z')`).run(turnId, IDS.tin, projectId, sliceId);
+}
+const usageWarnings = (answer) => (Array.isArray(answer.body.warnings) ? answer.body.warnings : []).filter((warning) => warning.kind === USAGE_WARNING_KIND);
+
+test('usage_unattributed here: turns booked under an unchecked link with a wrong id warn in read_project; a good link is checked by the read and warns of nothing', async () => {
+  const GONE = 'slc_gone_from_quince';
+  const w = world();
+  const setAt = '2026-12-01T08:00:00.000Z';
+  w.oak.setRef('c-b', { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: GONE, setAt, unverified: true });
+  // No turn booked yet: nothing is lost, nothing is said.
+  assert.deepEqual(usageWarnings(await w.oak.run('read_project', { project: 'quince' })), []);
+  bookTurn(w, 'turn-1', { projectId: w.quince.id, sliceId: GONE });
+  bookTurn(w, 'turn-2', { projectId: w.quince.id, sliceId: GONE });
+  const read = await w.oak.run('read_project', { project: 'quince' });
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.deepEqual(usageWarnings(read), [{
+    kind: USAGE_WARNING_KIND,
+    since: setAt,
+    text: `Usage on this relay is booked under a project link that is not checked or not known: project ${w.quince.id}, slice ${GONE}: 2 turns (${USAGE_LINK_UNCHECKED}).`,
+  }]);
+  // The compact view counts it by kind.
+  const compact = await w.oak.run('read_project', { project: 'quince', view: 'compact' });
+  assert.equal(compact.body.warnings.kinds[USAGE_WARNING_KIND], 1, JSON.stringify(compact.body.warnings));
+  assert.equal(compact.body.warnings.count, Object.values(compact.body.warnings.kinds).reduce((sum, n) => sum + n, 0));
+  // A wrong project id: the home is never asked for it, so the read of any project there says it.
+  w.oak.setRef('c-other', { homeRelayId: IDS.tin, projectId: 'prj_typo', setAt, unverified: true });
+  bookTurn(w, 'turn-3', { projectId: 'prj_typo' });
+  const both = usageWarnings(await w.oak.run('read_project', { project: 'quince' }));
+  assert.equal(both.length, 1);
+  // Listed by project id (quince's is made at random).
+  const named = [[w.quince.id, `project ${w.quince.id}, slice ${GONE}: 2 turns (${USAGE_LINK_UNCHECKED})`], ['prj_typo', `project prj_typo: 1 turn (${USAGE_LINK_UNCHECKED})`]]
+    .sort(([one], [two]) => (one < two ? -1 : 1)).map(([, part]) => part);
+  assert.equal(both[0].text, `Usage on this relay is booked under project links that are not checked or not known: ${named.join('; ')}.`);
+  // Ids, counts and codes only.
+  assert.ok(!JSON.stringify(both).includes(PROJECT_NAME));
+  assert.ok(!JSON.stringify(both).includes('c-b'));
+
+  // A good link stored unchecked, with turns: the read checks it, and warns of nothing.
+  const good = world();
+  good.oak.setRef('c-b', { homeRelayId: IDS.tin, projectId: good.quince.id, sliceId: good.s1.id, setAt, unverified: true });
+  bookTurn(good, 'turn-1', { projectId: good.quince.id, sliceId: good.s1.id });
+  assert.equal(uncheckedUsageLinks(good.oak.db, { homeRelayId: IDS.tin }).length, 1, 'unchecked until the home answers');
+  assert.deepEqual(usageWarnings(await good.oak.run('read_project', { project: 'quince' })), []);
+  assert.equal(good.oak.ref('c-b').unverified, undefined);
+  assert.deepEqual(uncheckedUsageLinks(good.oak.db, { homeRelayId: IDS.tin }), []);
+});
+
+test('usage_unattributed here leaves out a link a new session inherited while the home has not answered for it: it settles by itself, and the same link without the mark is counted', async () => {
+  const w = world();
+  ownQuince(w);
+  const setAt = '2026-12-01T08:00:00.000Z';
+  w.oak.setRef('c-other', { homeRelayId: IDS.tin, projectId: 'prj_typo', setAt, unverified: true, inherited: true });
+  bookTurn(w, 'turn-1', { projectId: 'prj_typo' });
+  assert.deepEqual(uncheckedUsageLinks(w.oak.db, { homeRelayId: IDS.tin }), []);
+  const waiting = await w.oak.run('read_project', { project: 'quince' });
+  assert.equal(waiting.status, 200, JSON.stringify(waiting.body));
+  assert.deepEqual(usageWarnings(waiting), []);
+  assert.equal(w.oak.ref('c-other').inherited, true);
+  // The same link of that session set by hand is counted.
+  w.oak.setRef('c-other', { homeRelayId: IDS.tin, projectId: 'prj_typo', setAt, unverified: true });
+  const read = await w.oak.run('read_project', { project: 'quince' });
+  assert.equal(usageWarnings(read).length, 1, JSON.stringify(read.body));
+});
+
+test('usage_unattributed here clears when the link is corrected, and names only the home the link is toward', async () => {
+  const w = world();
+  w.oak.unlock('c-b', 'elm');
+  w.oak.setRef('c-b', { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: 'slc_gone_from_quince', unverified: true });
+  bookTurn(w, 'turn-1', { projectId: w.quince.id, sliceId: 'slc_gone_from_quince' });
+  assert.equal(usageWarnings(await w.oak.run('read_project', { project: 'quince' })).length, 1);
+  // Another home's project read from here: the link is not toward it.
+  const larch = await w.oak.run('read_project', { relay: 'elm-test', project: 'larch' });
+  assert.equal(larch.status, 200, JSON.stringify(larch.body));
+  assert.deepEqual(usageWarnings(larch), []);
+  // Corrected: the session's link names a slice the project has.
+  w.oak.setRef('c-b', { homeRelayId: IDS.tin, projectId: w.quince.id, sliceId: w.s1.id });
+  assert.deepEqual(usageWarnings(await w.oak.run('read_project', { project: 'quince' })), []);
 });
 
 test('after a move, the refs follow checked when next_slice on the new home names their slice', async () => {

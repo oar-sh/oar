@@ -30,6 +30,7 @@ import { geminiPlanLaunchSettings } from '../gemini-plan/gemini-plan-provider.mj
 import { GEMINI_PLAN_PROVIDER_ID } from '../../shared/gemini-plan.mjs';
 import { applyCodexPlanLaunch, applyCodexPlanProviderEnvironment, applyOpenAICodexLaunch, applyOpenAICodexProviderEnvironment } from '../openai-codex/codex-worker-launch.mjs';
 import { CODEX_PLAN_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID } from '../../shared/openai-codex.mjs';
+import { codexBillingResumeThread } from './codex-billing-switch-service.mjs';
 import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyOpenAIProviderEnvironment } from './session-worker-launch-service.mjs';
 
 /**
@@ -200,6 +201,7 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
       readSetting: deps.readAppSettingValue || (() => ''),
       model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
       dataDir,
+      billingResume: codexBillingResumeThread(stmts, runtimeSession),
     });
   }
   // A Codex (ChatGPT plan) conversation: the same worker in plan mode, on
@@ -210,6 +212,7 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
       readSetting: deps.readAppSettingValue || (() => ''),
       model: String(runtimeSession?.provider_model || runtimeSession?.model || '').trim(),
       dataDir,
+      billingResume: codexBillingResumeThread(stmts, runtimeSession),
     });
   }
   if (providerType === 'grok') {

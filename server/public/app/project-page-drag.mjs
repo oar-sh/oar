@@ -1,5 +1,5 @@
 // Drag and drop on a project's page: slices within their milestone, and
-// milestones by their heads. The pure part says where a row lands; the
+// milestones and release groups by their heads. The pure part says where a row lands; the
 // pointer part follows conversation-list-drag.mjs (a mouse drag starts after a
 // few pixels, a finger lifts a row with a long press and drags it once it
 // moves). The page holds its repaints while a row is lifted or dragged
@@ -9,7 +9,9 @@
 // milestone head's `summary[data-milestone-drag]`, "on", also while a filter
 // shows part of the list: a dropped row lands next to the row it was dropped
 // at and the rows left out keep their order. Nothing is marked on a
-// read-only page or in a closed milestone.
+// read-only page or in a closed milestone. A release group's head is
+// `summary[data-release-drag]` (project-release-order.mjs marks it): its row
+// `li.project-release[data-release-id]` moves among its list's.
 //
 // The Projects list uses the same code for its rows (kind "project"): a row
 // `li.project-row[data-project-id]` of `ul.projects-list[data-project-drag]`
@@ -24,12 +26,21 @@ const MOUSE_DRAG_THRESHOLD_PX = 4;
 const CLICK_GUARD_MS = 400;
 // The parts of a head that are controls of their own.
 const NOT_A_HANDLE = 'a, input, textarea, select, .project-head-tools, .project-slice-tools, [data-page-action], .project-row-menu, .projects-open-there';
-const PAGE_KINDS = Object.freeze(['slice', 'milestone']);
+const PAGE_KINDS = Object.freeze(['slice', 'milestone', 'release']);
 // What a long press lifts, per kind.
 const LONG_PRESS_SELECTORS = Object.freeze({
   slice: '.project-slice-head',
   milestone: 'summary.project-milestone-head[data-milestone-drag]',
+  release: 'summary.project-release-head[data-release-drag]',
   project: 'ul.projects-list[data-project-drag] > li.project-row[data-project-id]',
+});
+// A row found again after a repaint, per kind: its selector, its id's data
+// name and its head inside it (none: the row is its own handle).
+const ROWS_NOW = Object.freeze({
+  slice: ['li.project-slice[data-slice-id]', 'sliceId', '.project-slice-head'],
+  project: ['li.project-row[data-project-id]', 'projectId', ''],
+  milestone: ['.project-milestone-fold[data-milestone-id]', 'milestoneId', 'summary.project-milestone-head'],
+  release: ['li.project-release[data-release-id]', 'releaseId', 'summary.project-release-head'],
 });
 const DROP_CLASSES = ['project-drop-before', 'project-drop-after'];
 
@@ -84,7 +95,7 @@ export function dropOrderKeepingPlaces(allIds, fixedIds, dragged, target, edge) 
 /**
  * What a press on `target` would drag: `{ kind: 'slice', id, row, list,
  * milestoneId, state }`, `{ kind: 'milestone', id, row, head, state }` (state
- * "on") or `{ kind: 'project', id, row, list, relayId, state }`
+ * "on"), `{ kind: 'release', id, row, list, head, state }` (state "on") or `{ kind: 'project', id, row, list, relayId, state }`
  * (state "on" or "sorted"), or null for no handle (a button, link or the
  * tools strip, a closed milestone, a read-only page).
  */
@@ -111,6 +122,13 @@ export function dragHandleOf(host, target) {
     return { kind: 'project', id: projectRow.dataset.projectId, row: projectRow, list, relayId: list.dataset.relayId || '', state };
   }
   if (control) return null;
+  const releaseHead = node.closest('summary.project-release-head[data-release-drag]');
+  if (releaseHead) {
+    const row = releaseHead.closest('li.project-release[data-release-id]');
+    const list = row?.parentElement;
+    if (!row || !list?.matches?.('ul.project-release-list') || !host.contains(list)) return null;
+    return { kind: 'release', id: row.dataset.releaseId, row, list, head: releaseHead, state: releaseHead.dataset.releaseDrag };
+  }
   const head = node.closest('summary.project-milestone-head[data-milestone-drag]');
   if (!head || !host.contains(head)) return null;
   const fold = head.closest('.project-milestone-fold[data-milestone-id]');
@@ -125,7 +143,7 @@ export function dragHandleOf(host, target) {
  * target, edge, milestoneId, shown })` gets a drop that lands (before the
  * hold is let go; `shown`: the ids of the rows on screen); `onRefused(kind)` the
  * first press or drag on a filtered (or sorted) list. `kinds`: what this
- * binding drags (default the page's slices and milestones; the Projects list
+ * binding drags (default the page's slices, milestones and release groups; the Projects list
  * passes ['project']). Returns `{ cancel, isActive }`.
  */
 export function bindProjectPageDrag(host, {
@@ -154,11 +172,12 @@ export function bindProjectPageDrag(host, {
   };
 
   // The rows a drop may go between: the slices of the same list, the
-  // projects of the same section, or the milestones shown in the same list
-  // (one release group's, or the ones in no group).
+  // projects of the same section, the release groups, or the milestones
+  // shown in the same list (one release group's, or the ones in no group).
   const rowsOf = (drag) => {
     if (drag.kind === 'slice') return [...drag.list.querySelectorAll(':scope > li.project-slice[data-slice-id]')];
     if (drag.kind === 'project') return [...drag.list.querySelectorAll(':scope > li.project-row[data-project-id]')];
+    if (drag.kind === 'release') return [...drag.list.querySelectorAll(':scope > li.project-release[data-release-id]')];
     return [...host.querySelectorAll('.project-milestone-fold[data-milestone-id]')]
       .map((fold) => (fold.parentElement?.matches?.('.project-milestone') ? fold.parentElement : fold))
       .filter((row) => row.parentElement === drag.row.parentElement);
@@ -166,6 +185,7 @@ export function bindProjectPageDrag(host, {
   const idOf = (drag, row) => {
     if (drag.kind === 'slice') return row.dataset.sliceId;
     if (drag.kind === 'project') return row.dataset.projectId;
+    if (drag.kind === 'release') return row.dataset.releaseId;
     return row.dataset.milestoneId || row.querySelector('.project-milestone-fold')?.dataset.milestoneId || '';
   };
 
@@ -216,11 +236,12 @@ export function bindProjectPageDrag(host, {
 
   function makeGhost(row, rect) {
     const ghost = row.cloneNode(true);
-    for (const node of [ghost, ...ghost.querySelectorAll('[id], [data-slice-id], [data-milestone-id], [data-project-id]')]) {
+    for (const node of [ghost, ...ghost.querySelectorAll('[id], [data-slice-id], [data-milestone-id], [data-project-id], [data-release-id]')]) {
       node.removeAttribute('id');
       delete node.dataset.sliceId;
       delete node.dataset.milestoneId;
       delete node.dataset.projectId;
+      delete node.dataset.releaseId;
     }
     ghost.removeAttribute('tabindex');
     for (const node of ghost.querySelectorAll('button:not(.project-slice-head), .project-head-tools')) node.remove();
@@ -324,15 +345,10 @@ export function bindProjectPageDrag(host, {
   // drags as the same kind counts.
   const handleNow = (drag) => {
     if (drag.row.isConnected) return drag;
-    const rows = drag.kind === 'slice'
-      ? host.querySelectorAll('li.project-slice[data-slice-id]')
-      : drag.kind === 'project'
-        ? host.querySelectorAll('li.project-row[data-project-id]')
-        : host.querySelectorAll('.project-milestone-fold[data-milestone-id]');
-    for (const row of rows) {
-      const rowId = drag.kind === 'slice' ? row.dataset.sliceId : drag.kind === 'project' ? row.dataset.projectId : row.dataset.milestoneId;
-      if (rowId !== drag.id) continue;
-      const head = drag.kind === 'project' ? row : row.querySelector(drag.kind === 'slice' ? '.project-slice-head' : 'summary.project-milestone-head');
+    const [rowSelector, idName, headSelector] = ROWS_NOW[drag.kind];
+    for (const row of host.querySelectorAll(rowSelector)) {
+      if (row.dataset[idName] !== drag.id) continue;
+      const head = headSelector ? row.querySelector(headSelector) : row;
       const now = head ? handleOf(head) : null;
       if (now && now.kind === drag.kind && now.id === drag.id && now.state) return now;
     }

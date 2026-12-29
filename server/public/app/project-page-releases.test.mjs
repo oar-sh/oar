@@ -120,7 +120,7 @@ test('the page: Releases holds each group as a fold (head: key, title, state, pr
   assert.deepEqual(below, ['mil_o']);
   assert.equal(block.querySelectorAll('.project-milestone-fold').length, 4);
   assert.equal(block.querySelector('.project-releases').compareDocumentPosition(title) & 4, 4, 'Releases first');
-  assert.ok(block.querySelector('.project-releases > [data-page-action="add-release"]'));
+  assert.ok(block.querySelector('.project-releases > .project-releases-head > [data-page-action="add-release"]'));
 });
 
 test('the page: a slice of another group is greyed in its milestone with "→ key", inert (no slice id, fold or menu); shown once as a row', () => {

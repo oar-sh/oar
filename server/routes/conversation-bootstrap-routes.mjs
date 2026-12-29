@@ -38,6 +38,7 @@ import { createImportStart, importStartRefusal, readImportRequest, relayToolOffe
 import { queueIntoConversation } from '../repositories/queue-insert.mjs';
 import { createPipelineSessionRepository } from '../repositories/pipeline-session-repository.mjs';
 import { peerPipelineRef } from '../services/remote-relay-session-create.mjs';
+import { peerEntryOf, stepLinkAtBootstrap } from '../services/pipeline-step-link.mjs';
 import { bootstrapToolsPolicy, writeToolsPolicy } from '../services/conversation-tools-policy.mjs';
 import { bootstrapStepMcp, withStepMcpKeys, writeStepMcpAllowLists } from '../services/step-mcp-bootstrap.mjs';
 import { newSessionTools, requestedSessionTools, toolsSetByOrigin, writeConversationTools } from '../services/session-tools-service.mjs';
@@ -858,15 +859,26 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // cannot take it is refused before anything is created. A paired
     // relay's project comes settled from this relay's own relay_tool, or
     // from that relay itself for a project it keeps.
-    const settledProject = projectRefs?.available?.() ? settledProjectRef(req.body, settledRefTrust(req)) : null;
+    // A paired relay's pipeline step this session works for (its executor;
+    // pipeline-executors.mjs): its step_result goes back to that pairing.
+    const pipelineRef = peerPipelineRef(remoteRequest, req.body, remoteRelayInbound);
+    // The link a step's bootstrap sends is the one of its run, from the relay
+    // that runs it, or nothing is created; a pairing that shares no projects
+    // here gets its session without one (pipeline-step-link.mjs).
+    const stepLink = stepLinkAtBootstrap({
+      body: req.body,
+      peer: remoteRequest?.peer === true,
+      callerRelayId: settledRefTrust(req),
+      entry: peerEntryOf(remoteRequest, remoteRelayInbound),
+      pipelineRef,
+    });
+    if (stepLink.refusal) return res.status(stepLink.refusal.status).json(stepLink.refusal.body);
+    const settledProject = projectRefs?.available?.() && !(stepLink.step && !stepLink.take) ? settledProjectRef(req.body, settledRefTrust(req)) : null;
     const requestedProject = settledProject ? { ref: settledProject } : requestedProjectRef(projectRefs, req.body, 'No conversation was created.');
     if (requestedProject.refusal) return res.status(requestedProject.refusal.status).json(requestedProject.refusal.body);
     // A paused project holds an agent's new session until the owner allows it.
     const pausedHold = pausedBootstrapRefusal(req, remoteRequest, requestedProject.ref, { settled: !!settledProject });
     if (pausedHold) return res.status(pausedHold.status).json(pausedHold.body);
-    // A paired relay's pipeline step this session works for (its executor;
-    // pipeline-executors.mjs): its step_result goes back to that pairing.
-    const pipelineRef = peerPipelineRef(remoteRequest, req.body, remoteRelayInbound);
     // step_result alone, asked by this relay's pipelines for a provider that enforces it.
     const toolsPolicy = bootstrapToolsPolicy(req, req.body, bootstrapProviderType);
     if (toolsPolicy.refusal) return res.status(toolsPolicy.refusal.status).json(toolsPolicy.refusal.body);

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { deepseekPeakSchedule } from '../../../shared/deepseek-pricing.mjs';
 import {
+  claudeAccountFromAuthStatus,
+  withClaudeAccount,
   formatLocalHourRanges,
   formatAmount,
   formatResetCountdown,
@@ -497,6 +500,73 @@ test('a note\'s hours of the day are shown in the reader\'s time zone, the UTC w
   assert.equal(formatLocalHourRanges([[1, 4]], { timeZone: 'Not/AZone' }), null);
 });
 
+test('a card with a peak schedule gets the bar with its marker and wait at the given clock, above its spend figure', () => {
+  const clock = '2026-10-21T07:45:00.000Z';
+  const peak = { period: 'peak', schedule: deepseekPeakSchedule(Date.parse(clock) - 2 * 86_400_000, Date.parse(clock) + 9 * 86_400_000) };
+  const card = { peak, notes: [{ id: 'hours', text: 'Peak is 01:00–04:00 and 06:00–10:00 UTC.', link: null, hours: { utcRanges: [[1, 4], [6, 10]], utcText: '01:00–04:00 and 06:00–10:00 UTC' } }] };
+  // Wednesday 07:45 UTC, read in UTC: 7.75 of 24 hours, 2 h 15 min before the window's end.
+  const html = renderPlanUsageHtml(report(card), { now: new Date(clock), timeZone: 'UTC' });
+  assert.match(html, /<span class="plan-usage-peak-now" data-peak-marker style="left:32\.292%"><\/span>/);
+  assert.match(html, /<span class="plan-usage-peak-subtitle" data-peak-subtitle>2h 15m until off-peak<\/span>/);
+  assert.match(html, /role="img" aria-label="Peak prices now, 2h 15m until off-peak\. Peak hours today in your time zone: 01:00–04:00 and 06:00–10:00\."/);
+  // No figure on this card: the bar is under the meters, and the note comes after it.
+  assert.match(html, /<\/div>\s*<div class="plan-usage-peak" data-deepseek-peak-bar /);
+  assert.match(html, /<\/div><\/div>\s*<div class="plan-usage-detail-note plan-usage-note" data-note-id="hours"/);
+  assert.equal(html.match(/data-deepseek-peak-bar/g).length, 1);
+
+  // With figures, the bar is between the balance and the spend, each side a
+  // list of its own; the tables and the sentences follow.
+  const figures = {
+    ...card,
+    notes: [
+      { id: 'deepseek-balance-usd', text: 'Balance (USD): $5.00', label: 'Balance (USD)', value: '$5.00' },
+      { id: 'deepseek-top-up', text: 'Add money to the account.' },
+      { id: 'deepseek-spend', text: 'Estimated spend on this relay: $1.00', label: 'Estimated spend on this relay', value: '$1.00' },
+      ...card.notes,
+    ],
+    details: [{ id: 'by-model', label: 'By model', rows: [{ label: 'A', value: '$1.00' }] }],
+  };
+  const ordered = renderPlanUsageHtml(report(figures), { now: new Date(clock), timeZone: 'UTC' });
+  assert.match(ordered, /<dl class="plan-usage-facts"><div class="plan-usage-fact" data-note-id="deepseek-balance-usd"[^>]*>(?:(?!<\/dl>).)*<\/dl><div class="plan-usage-peak" data-deepseek-peak-bar /s);
+  assert.match(ordered, /<span>Your local day<\/span><\/div><\/div><dl class="plan-usage-facts"><div class="plan-usage-fact" data-note-id="deepseek-spend"/);
+  assert.deepEqual(
+    [...ordered.matchAll(/data-note-id="([^"]+)"|data-(deepseek-peak-bar) |data-section-id="([^"]+)"/g)].map((found) => found[1] || found[2] || found[3]),
+    ['deepseek-balance-usd', 'deepseek-peak-bar', 'deepseek-spend', 'by-model', 'deepseek-top-up', 'hours'],
+  );
+  // Without a schedule the figures are one list, as on every other card.
+  const plain = renderPlanUsageHtml(report({ ...figures, peak: null }), { now: new Date(clock), timeZone: 'UTC' });
+  assert.equal(plain.match(/<dl class="plan-usage-facts">/g).length, 1);
+  assert.match(plain, /data-note-id="deepseek-balance-usd"(?:(?!<\/dl>).)*data-note-id="deepseek-spend"/s);
+  // The note's own text is as before.
+  assert.match(html, /data-note-id="hours" title="Peak is 01:00–04:00 and 06:00–10:00 UTC\.">Peak is 01:00–04:00 and 06:00–10:00 in your time zone\.<\/div>/);
+
+  // The same card at another clock and zone: New York on Saturday evening,
+  // off-peak, counting to Monday 01:00 UTC.
+  const weekend = renderPlanUsageHtml(report(card), { now: new Date('2026-10-24T22:00:00.000Z'), timeZone: 'America/New_York' });
+  assert.match(weekend, /data-peak-period="off-peak"/);
+  assert.match(weekend, /data-peak-marker style="left:75%"/);
+  assert.match(weekend, /data-peak-subtitle>1d 3h until peak</);
+  assert.match(weekend, /aria-label="Off-peak prices now, 1d 3h until peak\. No peak hours today in your time zone\."/);
+
+  // No schedule, or one that does not reach the reader's day: the card as it was.
+  for (const other of [{ ...card, peak: null }, { ...card, peak: { period: 'peak' } }]) {
+    assert.doesNotMatch(renderPlanUsageHtml(report(other), { now: new Date(clock), timeZone: 'UTC' }), /plan-usage-peak/);
+  }
+  assert.doesNotMatch(renderPlanUsageHtml(report(card), { now: new Date('2027-01-06T07:45:00.000Z'), timeZone: 'UTC' }), /plan-usage-peak/);
+});
+
+test('the Claude account joins its card only: logged out is said, a failed status read says nothing', () => {
+  assert.equal(claudeAccountFromAuthStatus(null), null);
+  assert.equal(claudeAccountFromAuthStatus({ status: 'down' }), null);
+  assert.deepEqual(claudeAccountFromAuthStatus({ status: { loggedIn: false, email: 'user@example.com' } }), { loggedIn: false });
+  assert.deepEqual(claudeAccountFromAuthStatus({ status: { loggedIn: true, email: 'user@example.com', subscriptionType: 'max' } }), { loggedIn: true, email: 'user@example.com', plan: 'max' });
+  const usage = { providers: [{ provider: 'claude', label: 'Claude' }, { provider: 'cursor', label: 'Cursor' }, null] };
+  assert.equal(withClaudeAccount(usage, null), usage);
+  const joined = withClaudeAccount(usage, { loggedIn: false });
+  assert.deepEqual(joined.providers, [{ provider: 'claude', label: 'Claude', account: { loggedIn: false } }, { provider: 'cursor', label: 'Cursor' }, null]);
+  assert.equal('account' in usage.providers[0], false);
+});
+
 test('a card without notes renders none', () => {
   assert.doesNotMatch(renderPlanUsageHtml(report(), { now: NOW }), /plan-usage-note/);
 });
@@ -690,7 +760,7 @@ test('a note with a label and a value is a row of figures; on a card with figure
   const fact = { id: 'spend', text: 'Estimated spend: $3.00 since 2026-08-01', label: 'Estimated spend', value: '$3.00', hint: 'since 2026-08-01', link: null, hours: null };
   const sentence = { id: 'about', text: 'How the estimate is made.', link: null, hours: null };
   const html = renderPlanUsageHtml(report({ meters: [], notes: [fact, sentence], details: [section] }), { now: NOW });
-  assert.match(html, /<dl class="plan-usage-facts"><div class="plan-usage-fact" data-note-id="spend" title="Estimated spend: \$3\.00 since 2026-08-01"><dt>Estimated spend<span class="plan-usage-fact-hint">since 2026-08-01<\/span><\/dt><dd>\$3\.00<\/dd><\/div><\/dl>/);
+  assert.match(html, /<dl class="plan-usage-facts"><div class="plan-usage-fact" data-note-id="spend" title="Estimated spend: \$3\.00 since 2026-08-01"><dt>Estimated spend<span class="plan-usage-fact-hint">since 2026-08-01<\/span><\/dt><dd>\$3\.00<span class="plan-usage-flag plan-usage-money-mark" data-figure-unit="tokens" hidden title="[^"]+">money<\/span><\/dd><\/div><\/dl>/);
   assert.match(html, /data-section-id="by-model" open>/);
   // The value breaks between its parts only.
   assert.match(html, /<span class="plan-usage-detail-part">cache hit 1\.0M<\/span> · <span class="plan-usage-detail-part">cache miss 2\.0k<\/span> · <span class="plan-usage-detail-part">output 30<\/span>/);
@@ -896,6 +966,162 @@ test('the picker and its charts are escaped', () => {
   assert.doesNotMatch(html, /<b>|<y>/);
 });
 
+// A money chart with its token twin, as the server sends them.
+const twinChart = (windowDays, extra = {}) => windowChart(windowDays, {
+  tokens: {
+    id: `grok-daily-tokens-${windowDays}d`,
+    label: `Daily tokens, last ${windowDays} days`,
+    kind: 'columns',
+    unit: 'tokens',
+    windowDays,
+    series: [{ key: 'model:grok-5', label: 'grok-5' }, { key: 'model:grok-mini', label: 'grok-mini' }],
+    items: [{ key: '2026-08-08', label: 'Aug 8', values: { 'model:grok-5': windowDays * 1000, 'model:grok-mini': 500 } }],
+    note: 'Input, output, cache reads and cache writes together.',
+    summary: null,
+  },
+  ...extra,
+});
+const figureTags = (html) => [...html.matchAll(/<figure class="plan-usage-chart [^"]*" data-chart-id="([^"]+)" role="group" aria-label="[^"]*"([^>]*)>/g)].map((match) => [match[1], match[2]]);
+const unitRadios = (html, panel) => [...html.matchAll(new RegExp(`<label><input type="radio" name="plan-usage-chart-unit-${panel}" value="(\\w+)"( checked)?><span>(\\w+)</span></label>`, 'g'))].map((match) => [match[1], Boolean(match[2]), match[3]]);
+
+test('the Cost / Tokens switch: beside the picker on a card with money charts, Cost mode shows the money charts and hides their twins', () => {
+  const charts = [twinChart(7), twinChart(30), twinChart(90)];
+  const html = renderPlanUsageHtml(multiReport(
+    { provider: 'grok', label: 'Grok', charts },
+    { provider: 'cursor', label: 'Cursor', charts: [windowChart(30, { id: 'cursor-daily-tokens-30d', unit: 'tokens' })] },
+  ), { now: NOW, activeProvider: 'grok', chartWindow: 30, chartUnit: 'cost' });
+  const grok = panelHtml(html, 'grok');
+  assert.match(grok, /<div class="plan-usage-charts" data-chart-window="30" data-chart-unit="cost">\s*<div class="plan-usage-chart-controls">\s*<fieldset class="plan-usage-chart-unit">\s*<legend class="plan-usage-chart-window-legend">Charts show<\/legend>/);
+  assert.deepEqual(unitRadios(grok, 'grok'), [['cost', true, 'Cost'], ['tokens', false, 'Tokens']]);
+  // The window picker follows the switch, inside the same row.
+  assert.match(grok, /<\/fieldset>\s*<fieldset class="plan-usage-chart-window">[\s\S]*?<\/fieldset>\s*<\/div>\s*<figure/);
+  assert.deepEqual(figureTags(grok), [
+    ['grok-daily-spend-7d', ' data-window="7" data-unit="cost" hidden'],
+    ['grok-daily-tokens-7d', ' data-window="7" data-unit="tokens" hidden'],
+    ['grok-daily-spend-30d', ' data-window="30" data-unit="cost"'],
+    ['grok-daily-tokens-30d', ' data-window="30" data-unit="tokens" hidden'],
+    ['grok-daily-spend-90d', ' data-window="90" data-unit="cost" hidden'],
+    ['grok-daily-tokens-90d', ' data-window="90" data-unit="tokens" hidden'],
+  ]);
+  assert.doesNotMatch(grok, /plan-usage-chart-unit-note/);
+  // A tab whose charts are tokens already gets no switch, and its markup is as before.
+  const cursor = panelHtml(html, 'cursor');
+  assert.doesNotMatch(cursor, /plan-usage-chart-unit|plan-usage-chart-controls|data-unit|data-chart-unit/);
+  assert.match(cursor, /<div class="plan-usage-charts" data-chart-window="30">\s*<fieldset class="plan-usage-chart-window">/);
+  assert.deepEqual(figureTags(cursor), [['cursor-daily-tokens-30d', ' data-window="30"']]);
+});
+
+test('Tokens mode shows every money chart\'s twin in tokens, in the picked window', () => {
+  const charts = [twinChart(7), twinChart(30), twinChart(90)];
+  const html = renderPlanUsageHtml(multiReport({ provider: 'grok', label: 'Grok', charts }), { now: NOW, chartWindow: 30, chartUnit: 'tokens' });
+  assert.match(html, /<div class="plan-usage-charts" data-chart-window="30" data-chart-unit="tokens">/);
+  assert.deepEqual(unitRadios(html, 'grok'), [['cost', false, 'Cost'], ['tokens', true, 'Tokens']]);
+  assert.deepEqual(figureTags(html), [
+    ['grok-daily-spend-7d', ' data-window="7" data-unit="cost" hidden'],
+    ['grok-daily-tokens-7d', ' data-window="7" data-unit="tokens" hidden'],
+    ['grok-daily-spend-30d', ' data-window="30" data-unit="cost" hidden'],
+    ['grok-daily-tokens-30d', ' data-window="30" data-unit="tokens"'],
+    ['grok-daily-spend-90d', ' data-window="90" data-unit="cost" hidden'],
+    ['grok-daily-tokens-90d', ' data-window="90" data-unit="tokens" hidden'],
+  ]);
+  // The twin is a chart like any other: its label, its figures in tokens, its note, its table.
+  const twin = html.slice(html.indexOf('data-chart-id="grok-daily-tokens-30d"'), html.indexOf('data-chart-id="grok-daily-spend-90d"'));
+  assert.match(twin, /<span class="plan-usage-chart-label">Daily tokens, last 30 days<\/span>/);
+  assert.match(twin, /aria-label="Aug 8: 30\.5k tokens \(grok-5 30k tokens \(98%\), grok-mini 500 tokens \(2%\)\)"/);
+  assert.match(twin, /<span>Peak 30\.5k tokens · Aug 8<\/span><span>Total 30\.5k tokens<\/span>/);
+  assert.match(twin, /<div class="plan-usage-meter-note">Input, output, cache reads and cache writes together\.<\/div>/);
+  assert.match(twin, /<td class="plan-usage-detail-value">500 tokens<\/td>/);
+  assert.doesNotMatch(twin, /\$/);
+  // The stored choice when none is given (none in Node: Cost); a bad one too.
+  for (const options of [{}, { chartUnit: 'usd' }]) {
+    assert.match(renderPlanUsageHtml(multiReport({ provider: 'grok', label: 'Grok', charts }), { now: NOW, chartWindow: 30, ...options }), /data-chart-unit="cost">/);
+  }
+});
+
+test('Cost mode is the page as it was: without the switch and the hidden twins, the same markup as from charts without twins', () => {
+  const allTime = { id: 'deepseek-spend-shares', label: 'Where the money goes', kind: 'bars', unit: 'cny', summary: 'Cache saved about ¥1.96', note: 'All time.', series: [{ key: 'hit', label: 'Cache hit' }, { key: 'miss', label: 'Cache miss' }], items: [{ key: 'flash', label: 'Flash', values: { hit: 0.04, miss: 0.15 } }] };
+  const allTimeTwin = { ...allTime, id: 'deepseek-token-shares', label: 'Where the tokens go', unit: 'tokens', summary: null, items: [{ key: 'flash', label: 'Flash', values: { hit: 2_000_000, miss: 150_000 } }] };
+  const share = { id: 'grok-spend-shares-30d', label: 'Where the money goes, last 30 days', kind: 'share', unit: 'usd', windowDays: 30, series: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }], items: [{ key: 'last-30d', label: 'Last 30 days', values: { a: 3, b: 1 } }] };
+  const shareTwin = { ...share, id: 'grok-token-shares-30d', label: 'Where the tokens go, last 30 days', unit: 'tokens', items: [{ key: 'last-30d', label: 'Last 30 days', values: { a: 900, b: 100 } }] };
+  const card = {
+    provider: 'deepseek',
+    label: 'DeepSeek',
+    meters: [meter({ id: 'deepseek-balance-cny', label: 'Balance (CNY)', unit: 'cny', used: 2.5, allowance: 50, remaining: 47.5, utilization: 5 })],
+    notes: [{ id: 'deepseek-spend', label: 'Spend, estimated', value: '¥0.35 since 2026-10-20' }, { id: 'deepseek-prices', text: 'Prices are per million tokens.' }],
+    details: [{ id: 'deepseek-spend-by-model', label: 'Spend by model, estimated', rows: [{ label: 'DeepSeek Flash', value: '¥0.35', hint: '12 turns' }], note: null }],
+  };
+  const money = [windowChart(7), windowChart(30), share, allTime];
+  const twinned = [twinChart(7), twinChart(30), { ...share, tokens: shareTwin }, { ...allTime, tokens: allTimeTwin }];
+  const render = (charts, options = {}) => renderPlanUsageHtml(multiReport({ ...card, charts }), { now: NOW, chartWindow: 30, ...options });
+  const before = render(money);
+  const costMode = render(twinned, { chartUnit: 'cost' });
+  // Take out what the switch adds: its row (keeping the picker inside it),
+  // the hidden twins, and the marks on the block and on the money charts.
+  const stripped = costMode
+    .replace(/<figure class="plan-usage-chart [^"]*" data-chart-id="[^"]*" role="group" aria-label="[^"]*"(?: data-window="\d+")? data-unit="tokens" hidden>[\s\S]*?<\/figure>/g, '')
+    .replace(/<div class="plan-usage-chart-controls">\s*<fieldset class="plan-usage-chart-unit">[\s\S]*?<\/fieldset>([\s\S]*?<\/fieldset>)\s*<\/div>/, '$1')
+    .replace(' data-chart-unit="cost"', '')
+    .replaceAll(' data-unit="cost"', '');
+  assert.doesNotMatch(stripped, /data-unit|chart-unit|chart-controls|-tokens-|token-shares/);
+  const squeeze = (text) => text.replace(/\s+/g, ' ').replace(/> </g, '><');
+  assert.equal(squeeze(stripped), squeeze(before));
+  // Every twin was hidden, every money chart shown as before.
+  assert.deepEqual(figureTags(costMode).filter(([, attrs]) => attrs.includes('data-unit="tokens"')).map(([id, attrs]) => [id, attrs.endsWith(' hidden')]), [
+    ['grok-daily-tokens-7d', true], ['grok-daily-tokens-30d', true], ['grok-token-shares-30d', true], ['deepseek-token-shares', true],
+  ]);
+  // This card has no token figure outside its charts: there Tokens mode only
+  // shows the "money" marks, and the card is otherwise the same.
+  const tokensMode = render(twinned, { chartUnit: 'tokens' });
+  const outside = (html) => html.replace(/<div class="plan-usage-charts"[\s\S]*Nothing to chart in the last 90 days\.<\/div>\s*<\/div>/, '<charts>');
+  assert.match(outside(tokensMode), /<charts>/);
+  assert.equal(outside(tokensMode), outside(costMode).replaceAll(' data-figure-unit="tokens" hidden', ' data-figure-unit="tokens"'));
+  assert.equal((outside(tokensMode).match(/plan-usage-money-mark/g) || []).length, 3, 'the balance meter, the spend and the model row');
+  assert.doesNotMatch(outside(tokensMode), /data-figure-unit="cost"/);
+  for (const text of ['Balance (CNY)', '¥0.35 since 2026-10-20', 'Spend by model, estimated', 'Prices are per million tokens.']) {
+    assert.ok(outside(tokensMode).includes(text), text);
+  }
+  // An all-time pair swaps too, and the money summary goes with the money chart.
+  assert.deepEqual(figureTags(tokensMode).filter(([id]) => id.startsWith('deepseek-')), [
+    ['deepseek-spend-shares', ' data-unit="cost" hidden'],
+    ['deepseek-token-shares', ' data-unit="tokens"'],
+  ]);
+  assert.match(tokensMode, /class="plan-usage-chart-row-value">2\.1M tokens</);
+});
+
+test('the switch without windows, a chart without a twin, and the image tab\'s note', () => {
+  // Only an all-time pair: the switch alone, no window picker and no empty lines.
+  const allTime = { id: 'deepseek-spend-shares', label: 'Where the money goes', kind: 'bars', unit: 'usd', series: [{ key: 'miss', label: 'Cache miss' }], items: [{ key: 'flash', label: 'Flash', values: { miss: 1 } }] };
+  const pair = { ...allTime, tokens: { ...allTime, id: 'deepseek-token-shares', label: 'Where the tokens go', unit: 'tokens' } };
+  const alone = renderPlanUsageHtml(multiReport({ provider: 'deepseek', label: 'DeepSeek', charts: [pair] }), { now: NOW, chartUnit: 'tokens' });
+  assert.deepEqual(unitRadios(alone, 'deepseek'), [['cost', false, 'Cost'], ['tokens', true, 'Tokens']]);
+  assert.doesNotMatch(alone, /plan-usage-chart-window"|Nothing to chart/);
+  assert.deepEqual(figureTags(alone), [['deepseek-spend-shares', ' data-unit="cost" hidden'], ['deepseek-token-shares', ' data-unit="tokens"']]);
+  // A money chart without a twin beside one with: it stays in both modes.
+  const mixed = renderPlanUsageHtml(multiReport({ provider: 'grok', label: 'Grok', charts: [windowChart(7), twinChart(30)] }), { now: NOW, chartWindow: 7, chartUnit: 'tokens' });
+  assert.deepEqual(figureTags(mixed), [
+    ['grok-daily-spend-7d', ' data-window="7"'],
+    ['grok-daily-spend-30d', ' data-window="30" data-unit="cost" hidden'],
+    ['grok-daily-tokens-30d', ' data-window="30" data-unit="tokens" hidden'],
+  ]);
+  // OpenAI images: money with no tokens. The switch is there, the charts stay, and Tokens mode says why.
+  const note = 'Image calls are priced per image and have no token count: these figures stay in money.';
+  const images = [7, 30].map((days) => windowChart(days, { id: `openai-daily-spend-image-${days}d`, tokensNote: note }));
+  const inTokens = renderPlanUsageHtml(multiReport({ provider: 'openai', label: 'OpenAI', charts: images }), { now: NOW, chartWindow: 30, chartUnit: 'tokens' });
+  assert.deepEqual(unitRadios(inTokens, 'openai'), [['cost', false, 'Cost'], ['tokens', true, 'Tokens']]);
+  assert.equal(inTokens.split('plan-usage-chart-unit-note').length, 2);
+  assert.match(inTokens, /<\/div>\s*<div class="plan-usage-chart-unit-note plan-usage-meter-note" data-unit="tokens">Image calls are priced per image and have no token count: these figures stay in money\.<\/div>\s*<figure/);
+  assert.deepEqual(figureTags(inTokens), [['openai-daily-spend-image-7d', ' data-window="7" hidden'], ['openai-daily-spend-image-30d', ' data-window="30"']]);
+  assert.match(inTokens, /Total \$3\.00/);
+  const inCost = renderPlanUsageHtml(multiReport({ provider: 'openai', label: 'OpenAI', charts: images }), { now: NOW, chartWindow: 30, chartUnit: 'cost' });
+  assert.match(inCost, /<div class="plan-usage-chart-unit-note plan-usage-meter-note" data-unit="tokens" hidden>/);
+  assert.deepEqual(figureTags(inCost), figureTags(inTokens));
+  // The switch and the note are escaped.
+  const odd = renderPlanUsageHtml(multiReport({ provider: 'x"<y>', label: 'X', charts: [windowChart(30, { tokensNote: 'stay <b>money</b>' })] }), { now: NOW, chartWindow: 30, chartUnit: 'tokens' });
+  assert.match(odd, /name="plan-usage-chart-unit-x&quot;&lt;y&gt;"/);
+  assert.match(odd, /data-unit="tokens">stay &lt;b&gt;money&lt;\/b&gt;<\/div>/);
+  assert.doesNotMatch(odd, /<b>|<y>/);
+});
+
 test('a column in the first or last fifth opens its tooltip towards the middle, at 7, 30 and 90 days', () => {
   const edgesOf = (count) => {
     const items = Array.from({ length: count }, (_, index) => ({ key: `d${index}`, label: `D${index}`, values: { a: index % 2 } }));
@@ -963,17 +1189,168 @@ test('a card action with a hint shows it as a visible line beside the button (es
   assert.doesNotMatch(hostile, /<img/);
 });
 
-test('bootstrap mergeUsageReports: a card the answer read live gets a read time; one only served unread keeps none', async () => {
-  const { readFileSync } = await import('node:fs');
-  const { normalizeUsageProvider } = await import('./plan-usage-view.mjs');
-  const source = readFileSync(new URL('./bootstrap.js', import.meta.url), 'utf8');
-  const body = source.match(/\nfunction mergeUsageReports\(kept, answer\) \{\n[\s\S]*?\n\}\n/)?.[0];
-  assert.ok(body, 'bootstrap.js defines mergeUsageReports');
-  const mergeUsageReports = new Function('normalizeUsageProvider', body + '\nreturn mergeUsageReports;')(normalizeUsageProvider);
+test('mergeUsageReports: a card the answer read live gets a read time; one only served unread keeps none', async () => {
+  const { mergeUsageReports } = await import('./plan-usage-cache.mjs');
   const kept = { providers: [], fetchedAt: {} };
   const merged = mergeUsageReports(kept, { live: ['codex-plan'], providers: [{ provider: 'codex-plan' }, { provider: 'grok' }], fetchedAt: {} });
   assert.ok(Number.isFinite(Date.parse(merged.fetchedAt['codex-plan'])), 'a live card without a stamp is stamped now');
-  assert.equal(merged.fetchedAt.grok, null, 'an unread card gets no read time');
+  assert.equal(merged.fetchedAt.grok ?? null, null, 'an unread card gets no read time');
   const served = mergeUsageReports(kept, { live: ['codex-plan'], providers: [{ provider: 'codex-plan' }], fetchedAt: { 'codex-plan': '2026-06-01T12:00:00.000Z' } });
   assert.equal(served.fetchedAt['codex-plan'], '2026-06-01T12:00:00.000Z', 'the relay\'s own stamp wins');
+});
+
+// ─── The Cost / Tokens switch outside the charts ────────────────────────────
+
+// A card with every kind of figure: a money meter and a quota meter, facts
+// with a token twin (one with a hint of its own), money facts, a fact and a
+// row that are no money, rows with a twin, a money row.
+const FIGURES_CARD = () => ({
+  provider: 'sample',
+  label: 'Sample',
+  status: 'ok',
+  planName: null,
+  message: null,
+  source: 'live',
+  capturedAt: NOW.toISOString(),
+  stale: false,
+  meters: [
+    meter({ id: 'cap', label: 'Monthly cap', unit: 'usd', estimated: true, used: 3.5, allowance: 10, remaining: 6.5, utilization: 35, resetAt: null, money: true }),
+    meter({ id: 'quota', label: 'Weekly limit', unit: 'percent', used: 20, allowance: 100, remaining: 80, utilization: 20, resetAt: null }),
+  ],
+  notes: [
+    { id: 'today', text: 'Estimated spend today: $0.25', label: 'Estimated today', value: '$0.25', hint: null, link: null, hours: null, tokens: { value: '4.2k tokens' } },
+    { id: 'month', text: 'Estimated spend: $3.50 since 2026-08-01', label: 'Estimated this month', value: '$3.50', hint: 'since 2026-08-01', link: null, hours: null, tokens: { value: '546.4k tokens', hint: 'all four token kinds' } },
+    { id: 'balance', text: 'Balance: ¥110.00', label: 'Balance', value: '¥110.00', hint: 'topped up ¥100.00', link: null, hours: null, money: true },
+    { id: 'credits', text: 'Credits: 5.00 EUR', label: 'Credits', value: '5.00 EUR', hint: null, link: null, hours: null, money: true },
+    { id: 'check', text: 'Last check: fine', label: 'Last check', value: 'fine', hint: null, link: null, hours: null },
+    { id: 'about', text: 'How the estimate is made.', link: null, hours: null },
+  ],
+  details: [{
+    id: 'by-model',
+    label: 'Spend by model',
+    open: true,
+    note: null,
+    rows: [
+      { label: 'Model A', value: '$3.00', hint: '12 turns', tokens: { value: 'cache hit 2.0M · cache miss 150.0k · output 40.0k' } },
+      { label: 'Model B', value: '$0.50', hint: null, tokens: { value: '9k tokens', hint: 'nothing today' } },
+      { label: 'Search', value: '$0.12', hint: '40 searches', money: true },
+      { label: 'Turns', value: '13', hint: null },
+    ],
+  }],
+  links: [],
+});
+/** The same card as a relay from before the switch reached the figures sent it, and as the page kept it. */
+const withoutFigureFields = (card) => JSON.parse(JSON.stringify(card, (key, value) => (key === 'money' || (key === 'tokens' && typeof value?.value === 'string') ? undefined : value)));
+const renderFigures = (card, chartUnit) => renderPlanUsageHtml({ version: 2, generatedAt: NOW.toISOString(), providers: [card] }, { now: NOW, chartUnit });
+const squeezeHtml = (text) => text.replace(/\s+/g, ' ').replace(/> </g, '><').trim();
+const PARTS = '(?:[^<]|<span class="plan-usage-detail-part">[^<]*<\\/span>)*';
+/** A rendered card without what the switch adds outside the charts: the "money" marks, the token twins, the wrapping of the money, the switch of a card without charts. */
+const withoutFigureUnits = (html) => squeezeHtml(html)
+  .replace(/<span class="plan-usage-flag plan-usage-money-mark" data-figure-unit="tokens"(?: hidden)? title="An amount of money; there is no token count for it">money<\/span>/g, '')
+  .replace(new RegExp(`<span(?: class="[^"]*")? data-figure-unit="tokens"(?: hidden)?>${PARTS}<\\/span>`, 'g'), '')
+  .replace(new RegExp(`<span data-figure-unit="cost"(?: hidden)?>(${PARTS})<\\/span>`, 'g'), '$1')
+  .replace(/<span class="([^"]*)" data-figure-unit="cost"(?: hidden)?>/g, '<span class="$1">')
+  .replace(/<div class="plan-usage-charts" data-chart-window="\d+" data-chart-unit="\w+"><div class="plan-usage-chart-controls"><fieldset class="plan-usage-chart-unit">.*?<\/fieldset><\/div><\/div>/, '');
+/** What a reader sees: the markup without everything hidden, as text. */
+const shownText = (html) => squeezeHtml(html)
+  .replace(new RegExp(`<span(?: class="[^"]*")? data-figure-unit="\\w+" hidden(?: title="[^"]*")?>${PARTS}<\\/span>`, 'g'), '')
+  .replace(/<[^>]+>/g, '|').replace(/\|+/g, '|');
+// The card as the page drew it before the switch reached the figures.
+const FIGURES_CARD_BEFORE = '<div class="plan-usage"><div class="plan-usage-tab-strip" role="tablist" aria-label="Usage providers"><button type="button" class="plan-usage-tab active" role="tab" id="plan-usage-tab-sample" aria-controls="plan-usage-panel-sample" aria-selected="true" tabindex="0" data-usage-tab="sample">Sample</button></div><section class="plan-usage-card plan-usage-card-sample" data-provider="sample" data-usage-panel="sample" data-status="ok" role="tabpanel" id="plan-usage-panel-sample" aria-labelledby="plan-usage-tab-sample" tabindex="0"><header class="plan-usage-card-head"><span class="plan-usage-card-titles"><span class="plan-usage-card-title">Sample</span></span><span class="plan-usage-badges"><span class="plan-usage-badge">Live</span></span></header><div class="plan-usage-meter plan-usage-meter-primary" data-meter-id="cap"><div class="plan-usage-meter-head"><span class="plan-usage-meter-label">Monthly cap<span class="plan-usage-flag">estimated</span></span><span class="plan-usage-meter-pct">35%</span></div><div class="plan-usage-bar" role="img" aria-label="Monthly cap: 35% used"><span class="plan-usage-bar-fill" style="width:35%;background:#3fb950"></span></div><div class="plan-usage-meter-meta">$3.50 of $10.00 used · $6.50 left</div></div><div class="plan-usage-meter plan-usage-meter-primary" data-meter-id="quota"><div class="plan-usage-meter-head"><span class="plan-usage-meter-label">Weekly limit</span><span class="plan-usage-meter-pct">20%</span></div><div class="plan-usage-bar" role="img" aria-label="Weekly limit: 20% used"><span class="plan-usage-bar-fill" style="width:20%;background:#3fb950"></span></div><div class="plan-usage-meter-meta">20% of 100% used · 80% left</div></div><dl class="plan-usage-facts"><div class="plan-usage-fact" data-note-id="today" title="Estimated spend today: $0.25"><dt>Estimated today</dt><dd>$0.25</dd></div><div class="plan-usage-fact" data-note-id="month" title="Estimated spend: $3.50 since 2026-08-01"><dt>Estimated this month<span class="plan-usage-fact-hint">since 2026-08-01</span></dt><dd>$3.50</dd></div><div class="plan-usage-fact" data-note-id="balance" title="Balance: ¥110.00"><dt>Balance<span class="plan-usage-fact-hint">topped up ¥100.00</span></dt><dd>¥110.00</dd></div><div class="plan-usage-fact" data-note-id="credits" title="Credits: 5.00 EUR"><dt>Credits</dt><dd>5.00 EUR</dd></div><div class="plan-usage-fact" data-note-id="check" title="Last check: fine"><dt>Last check</dt><dd>fine</dd></div></dl><details class="plan-usage-details" data-section-id="by-model" open><summary>Spend by model</summary><table class="plan-usage-detail-table"><tbody><tr><td class="plan-usage-detail-label">Model A<span class="plan-usage-detail-hint">12 turns</span></td><td class="plan-usage-detail-value"><span class="plan-usage-detail-part">$3.00</span></td></tr><tr><td class="plan-usage-detail-label">Model B</td><td class="plan-usage-detail-value"><span class="plan-usage-detail-part">$0.50</span></td></tr><tr><td class="plan-usage-detail-label">Search<span class="plan-usage-detail-hint">40 searches</span></td><td class="plan-usage-detail-value"><span class="plan-usage-detail-part">$0.12</span></td></tr><tr><td class="plan-usage-detail-label">Turns</td><td class="plan-usage-detail-value"><span class="plan-usage-detail-part">13</span></td></tr></tbody></table></details><div class="plan-usage-detail-note plan-usage-note" data-note-id="about">How the estimate is made.</div><div class="plan-usage-card-foot"><span class="plan-usage-captured">Updated 2026-08-08 12:00 UTC</span></div></section></div>';
+
+test('Cost mode shows the figures as before: without the hidden twins, the marks and the switch it is the markup from before, byte for byte', () => {
+  const cost = renderFigures(FIGURES_CARD(), 'cost');
+  assert.equal(withoutFigureUnits(cost), FIGURES_CARD_BEFORE);
+  // Everything of Tokens mode is in the markup and hidden; nothing of Cost mode is.
+  const units = [...cost.matchAll(/data-figure-unit="(\w+)"( hidden)?/g)].map((match) => [match[1], Boolean(match[2])]);
+  assert.equal(units.filter(([unit]) => unit === 'cost').length, 5, 'four figures and one hint in both units');
+  assert.equal(units.filter(([unit]) => unit === 'tokens').length, 5 + 1 + 4, 'their twins, a hint of Tokens mode alone, four marks');
+  for (const [unit, hidden] of units) assert.equal(hidden, unit === 'tokens', unit);
+  // So a reader sees the same text as before, and the switch.
+  assert.equal(shownText(cost), shownText(FIGURES_CARD_BEFORE).replace('|Spend by model|', '|Charts show|Cost|Tokens|Spend by model|'));
+  // The switch is Cost's, on a card without a chart too.
+  assert.deepEqual(unitRadios(cost, 'sample'), [['cost', true, 'Cost'], ['tokens', false, 'Tokens']]);
+  // The stored mode is used when none is given (none stored: Cost).
+  assert.equal(renderFigures(FIGURES_CARD()), cost);
+});
+
+test('Tokens mode: a figure with a twin shows its tokens, an amount without one stays money with the mark, the rest is untouched', () => {
+  const html = squeezeHtml(renderFigures(FIGURES_CARD(), 'tokens'));
+  const mark = '<span class="plan-usage-flag plan-usage-money-mark" data-figure-unit="tokens" title="An amount of money; there is no token count for it">money</span>';
+  // Facts: the twin shown, the money hidden; a twin's own hint swaps with the figure's.
+  assert.ok(html.includes('<dt>Estimated today</dt><dd><span data-figure-unit="cost" hidden>$0.25</span><span data-figure-unit="tokens">4.2k tokens</span></dd>'));
+  assert.ok(html.includes('<dt>Estimated this month<span class="plan-usage-fact-hint" data-figure-unit="cost" hidden>since 2026-08-01</span><span class="plan-usage-fact-hint" data-figure-unit="tokens">all four token kinds</span></dt><dd><span data-figure-unit="cost" hidden>$3.50</span><span data-figure-unit="tokens">546.4k tokens</span></dd>'));
+  // Money without a twin: as it was, with the mark; by the relay's word where the text does not say it.
+  assert.ok(html.includes(`<dd>¥110.00${mark}</dd>`));
+  assert.ok(html.includes(`<dd>5.00 EUR${mark}</dd>`));
+  assert.ok(html.includes(`<span class="plan-usage-meter-label">Monthly cap<span class="plan-usage-flag">estimated</span>${mark}</span>`));
+  assert.ok(html.includes(`<td class="plan-usage-detail-value"><span class="plan-usage-detail-part">$0.12</span>${mark}</td>`));
+  // No money: no mark, no twin.
+  assert.ok(html.includes('<span class="plan-usage-meter-label">Weekly limit</span>'));
+  assert.ok(html.includes('<dt>Last check</dt><dd>fine</dd>'));
+  assert.ok(html.includes('<td class="plan-usage-detail-label">Turns</td><td class="plan-usage-detail-value"><span class="plan-usage-detail-part">13</span></td>'));
+  assert.equal((html.match(/plan-usage-money-mark/g) || []).length, 4);
+  // Rows: a twin split by kind breaks between its parts like any value; a hint Tokens mode alone has.
+  assert.ok(html.includes('<td class="plan-usage-detail-label">Model A<span class="plan-usage-detail-hint">12 turns</span></td><td class="plan-usage-detail-value"><span data-figure-unit="cost" hidden><span class="plan-usage-detail-part">$3.00</span></span><span data-figure-unit="tokens"><span class="plan-usage-detail-part">cache hit 2.0M</span> · <span class="plan-usage-detail-part">cache miss 150.0k</span> · <span class="plan-usage-detail-part">output 40.0k</span></span></td>'));
+  assert.ok(html.includes('<td class="plan-usage-detail-label">Model B<span class="plan-usage-detail-hint" data-figure-unit="tokens">nothing today</span></td>'));
+  assert.deepEqual(unitRadios(html, 'sample'), [['cost', false, 'Cost'], ['tokens', true, 'Tokens']]);
+  // What a reader sees: tokens where there are tokens, money with the mark elsewhere.
+  const text = shownText(html);
+  for (const shown of ['|Estimated today|4.2k tokens|', '|Estimated this month|all four token kinds|546.4k tokens|', '|Balance|topped up ¥100.00|¥110.00|money|', '|Credits|5.00 EUR|money|', '|Model A|12 turns|cache hit 2.0M| · |cache miss 150.0k| · |output 40.0k|', '|Model B|nothing today|9k tokens|', '|Search|40 searches|$0.12|money|', '$3.50 of $10.00 used']) {
+    assert.ok(text.includes(shown), shown);
+  }
+  for (const gone of ['$0.25', '|$3.50|', '$3.00', '$0.50', 'since 2026-08-01']) assert.equal(text.includes(gone), false, gone);
+  // Apart from what the switch shows and hides, the two modes are one markup.
+  const flip = (markup) => markup.replace(/ data-figure-unit="(\w+)"(?: hidden)?/g, ' data-figure-unit="$1"').replace(/ checked/g, '').replace(/data-chart-unit="\w+"/, 'data-chart-unit');
+  assert.equal(flip(html), flip(squeezeHtml(renderFigures(FIGURES_CARD(), 'cost'))));
+});
+
+test('a card kept from before the figures had the two fields: Cost mode as before, Tokens mode money with the mark, never an empty or zero token figure', () => {
+  const kept = withoutFigureFields(FIGURES_CARD());
+  assert.doesNotMatch(JSON.stringify(kept), /"tokens":|"money":/);
+  // Cost mode: the markup from before but for the hidden marks.
+  const cost = renderFigures(kept, 'cost');
+  assert.equal(withoutFigureUnits(cost), FIGURES_CARD_BEFORE);
+  assert.equal(shownText(cost), shownText(FIGURES_CARD_BEFORE));
+  assert.doesNotMatch(cost, /data-figure-unit="tokens"(?! hidden)|data-figure-unit="cost"|plan-usage-chart-unit/);
+  // Tokens mode: no token figure and no switch (there is nothing to flip);
+  // every figure that reads as money keeps its money and is marked.
+  const tokens = squeezeHtml(renderFigures(kept, 'tokens'));
+  assert.equal(withoutFigureUnits(tokens), FIGURES_CARD_BEFORE);
+  assert.doesNotMatch(tokens, /data-figure-unit="cost"|plan-usage-chart-unit|\d\S* tokens\b|<dd><\/dd>|<td class="plan-usage-detail-value"><\/td>/);
+  const text = shownText(tokens);
+  for (const shown of ['|Estimated today|$0.25|money|', '|Estimated this month|since 2026-08-01|$3.50|money|', '|Balance|topped up ¥100.00|¥110.00|money|', '|Model A|12 turns|$3.00|money|', '|Model B|$0.50|money|', '|Search|40 searches|$0.12|money|', '|Monthly cap|estimated|money|', '|Last check|fine|', '|Turns|13|']) {
+    assert.ok(text.includes(shown), shown);
+  }
+  // An amount the page cannot tell is money (no sign, and the relay's word is missing) is left as it is.
+  assert.ok(text.includes('|Credits|5.00 EUR|Last check|'));
+  assert.equal((tokens.match(/plan-usage-money-mark/g) || []).length, 7);
+
+  // A twin that is no twin (kept half, or of another shape) is not drawn: money with the mark.
+  for (const broken of [{}, { value: '' }, { value: '   ' }, { hint: 'only a hint' }, 'many', 12]) {
+    const card = { ...kept, notes: [{ id: 'today', text: 'Today: $0.25', label: 'Today', value: '$0.25', tokens: broken }], details: [] };
+    const html = squeezeHtml(renderFigures(card, 'tokens'));
+    assert.ok(html.includes('<dt>Today</dt><dd>$0.25<span class="plan-usage-flag plan-usage-money-mark" data-figure-unit="tokens" title="An amount of money; there is no token count for it">money</span></dd>'), JSON.stringify(broken));
+  }
+});
+
+test('the image tab in Tokens mode: its meter and its figures stay dollars, marked', async () => {
+  const { buildOpenAIImagePlanCard } = await import('../../services/plan-usage-openai-image.mjs');
+  const state = {
+    day: '2026-08-08', capUsd: 5, spentUsd: 4, reservedUsd: 0.1, estimatedUsd: 0.2, unknownPriceUsd: 0,
+    monthUsd: 7.8, ratio: 0.82, warning: true, reached: false, allowedToday: false, allowedAt: null,
+  };
+  const card = buildOpenAIImagePlanCard({ state, configured: true });
+  const render = (chartUnit) => squeezeHtml(renderPlanUsageHtml({ version: 2, generatedAt: NOW.toISOString(), providers: [card] }, { now: NOW, activeProvider: 'openai-image', chartUnit }));
+  const tokens = render('tokens');
+  const marks = (html) => [...html.matchAll(/plan-usage-money-mark" data-figure-unit="tokens"( hidden)?/g)].map((match) => Boolean(match[1]));
+  // The meter of today against the cap, this month, the daily cap, in progress and estimated.
+  assert.deepEqual(marks(tokens), [false, false, false, false, false]);
+  assert.ok(shownText(tokens).includes('|This month|USD 7.80|money|Daily cap|USD 5.00|money|In progress|tries running now, counted toward the cap|USD 0.10|money|'));
+  assert.match(tokens, /data-testid="openai-image-usage-meter"><div class="plan-usage-meter-head"><span class="plan-usage-meter-label">Today(?:<span class="plan-usage-flag[^>]*>[^<]*<\/span>)*<span class="plan-usage-flag plan-usage-money-mark" data-figure-unit="tokens" title="[^"]+">money<\/span><\/span>/);
+  assert.match(tokens, /USD 4\.10 of 5\.00 · resets at midnight/);
+  assert.doesNotMatch(tokens, /data-figure-unit="cost"/);
+  const cost = render('cost');
+  assert.deepEqual(marks(cost), [true, true, true, true, true]);
+  assert.equal(withoutFigureUnits(cost), withoutFigureUnits(tokens));
 });

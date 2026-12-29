@@ -384,6 +384,7 @@ keyset K1 uploadPathForSha
 keyset K1 uploadReadDirs
 keyset K1 uploadsDir
 keyset K1 usageLimitPauseService
+keyset K1 usageRelayId
 keyset K1 uuidv4
 keyset K1 windowsAutostartService
 keyset K1 windowsBootAutostartService
@@ -417,6 +418,7 @@ keyset K5 pipelineFileCopy
 keyset K5 registry
 keyset K5 remoteRelayInbound
 keyset K6 auth
+keyset K6 projects
 keyset K6 relayEventService
 keyset K6 remoteRelayInbound
 keyset K6 storageHold
@@ -501,6 +503,8 @@ route USE / [anonymous]
 route USE / [workerPostRedaction]
 route USE / [refuseNewWorkSignedIn]
 route POST /api/relay/storage-hold/check
+route POST /api/relay/maintenance-hold/release
+route POST /api/relay/maintenance-hold/reboot
 route USE / [anonymous]
 route GET /socket.io/socket.io.js
 route GET /manifest.webmanifest
@@ -1010,7 +1014,7 @@ timer after-start setInterval 86400000ms unref x1
 timer after-start setInterval computed unref x10
 timer after-start setTimeout 30000ms unref x1
 timer after-start setTimeout 60000ms unref x1
-timer after-start setTimeout computed unref x12
+timer after-start setTimeout computed unref x13
 listener after-start process SIGINT x1
 listener after-start process SIGTERM x1
 listener after-start process exit x1
@@ -1027,7 +1031,7 @@ listener after-start server request x1
 listener after-start server upgrade x6
 timer at-exit setInterval 60000ms unref x1
 timer at-exit setInterval computed unref x1
-timer at-exit setTimeout computed unref x3
+timer at-exit setTimeout computed unref x4
 listener at-exit process SIGINT x1
 listener at-exit process SIGTERM x1
 listener at-exit process exit x1

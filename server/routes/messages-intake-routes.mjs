@@ -52,6 +52,7 @@ import {
   deepseekReasoningEffortFor,
 } from '../../shared/deepseek-models.mjs';
 import { normalizeClaudeBilling } from '../services/claude-billing-switch-service.mjs';
+import { codexBillingSendRefusal, ensureCodexBillingSwitch, handleCodexBillingSwitch, isCodexBillingChat } from '../services/codex-billing-switch-wiring.mjs';
 import { copilotEnabledFromStmts, copilotOffCreateRefusal } from '../services/copilot-settings-service.mjs';
 import { modelRequiredRefusal } from './sessions-helpers.mjs';
 import { compactRefusalBody } from '../services/conversation-compaction-service.mjs';
@@ -302,6 +303,9 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     openAICodexProvider = null,
   } = deps;
   const isCopilotEnabled = () => copilotEnabledFromStmts(stmts, { detectCli: detectCopilotCli });
+  // A Codex chat's switch between the ChatGPT plan and the API key (codex-billing-switch-wiring.mjs).
+  const codexBillingSwitch = () => { try { return ensureCodexBillingSwitch(deps); } catch { return null; } };
+  codexBillingSwitch();
   const {
     uploadReadDirs,
     imageInputDenyPaths,
@@ -566,6 +570,9 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     // whose rules (loop guard, ask-mode card, model check) are not repeated
     // here. Refused before anything is stored, switched or unarchived.
     if (!admitDirectSend(req, res, { stmts, conversationId, rules: directSendRules(), relayToolOff: (r) => relayToolGate(r, 'relay_tool')?.status === 403 })) return;
+    // No row is queued while the chat moves between the ChatGPT plan and the API key.
+    const billingSwitching = shouldCreateConversation ? null : codexBillingSendRefusal(stmts, conversationId);
+    if (billingSwitching) return res.status(409).json(billingSwitching);
     // A host script's direct prompt (the cli token, with the switch on) is
     // queued as the session stands: not into an archived one, and with no
     // model, effort, mode, provider, billing or image change.
@@ -2135,13 +2142,18 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
   // transaction: a send that is refused leaves the billing as it was, and a
   // refused switch sends nothing. Applies from the next turn; a running one
   // finishes on its billing.
+  // A chat on the Codex worker moves between the ChatGPT plan and the API key
+  // here too (`to`: "codex-plan" | "openai-codex"), by the owner only and
+  // with no `message`: handleCodexBillingSwitch.
   app.post('/api/conversation/:id/billing', auth, async (req, res) => {
-    if (!claudeBillingSwitchService) {
+    const codexChat = isCodexBillingChat(stmts, req.params?.id);
+    if (!claudeBillingSwitchService && !codexChat) {
       return res.status(501).json({ ok: false, error: 'The billing switch is unavailable', code: 'CLAUDE_BILLING_UNAVAILABLE' });
     }
     const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params?.id, kind: 'billing' });
     if (!admitted) return;
     const conversationId = admitted.id;
+    if (codexChat) return handleCodexBillingSwitch(req, res, { service: codexBillingSwitch(), conversationId });
     const to = normalizeClaudeBilling(req.body?.to ?? req.body?.provider);
     const byValue = String(req.body?.by || '').trim().toLowerCase();
     const by = ['user', 'agent', 'usage-limit'].includes(byValue) ? byValue : 'user';

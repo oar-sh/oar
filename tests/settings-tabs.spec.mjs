@@ -160,9 +160,9 @@ const LEGACY_SETTINGS_IDS = [
 
 const TABS = ["general", "appearance", "providers", "tools", "mcp-servers", "relays", "security", "browser-link", "previews", "shares", "notifications", "bots"];
 // The provider sub-tabs, as the app lists them (SETTINGS_PROVIDER_TABS in
-// settings-tabs.js), so a new provider's tab needs no edit here. Copilot
-// leads, matching the DOM order in index.html: it is the default provider,
-// so its panel is the one a first-time visitor lands on.
+// settings-tabs.js), so a new provider's tab needs no edit here. The strip
+// shows them A to Z by label; a first-time visitor lands on Copilot's panel
+// while Copilot is on, else on the first provider that is on.
 const PROVIDER_TABS = appProviderTabs();
 
 function appProviderTabs() {
@@ -266,19 +266,31 @@ test.describe("tabbed settings modal", () => {
 
     await page.locator("#settings-tab-providers").click();
     await expectActiveTab(page, "providers");
-    // Every listed tab shows; the Codex (ChatGPT plan) tab is in the DOM but
-    // stays hidden, with its panel, until its sign-in works.
+    // Every listed tab shows. The Codex (ChatGPT plan) tab is hidden in the
+    // markup and shows once the relay has answered with its Codex settings,
+    // signed in or not.
+    await expect(page.locator("#settings-provider-tab-codex")).toBeVisible();
+    await expect(page.locator("#settings-provider-tab-codex")).not.toHaveAttribute("hidden");
     await expect(page.locator("#settings-modal [data-settings-provider-tab]").filter({ visible: true })).toHaveCount(
       PROVIDER_TABS.length,
     );
-    expect(
-      await page.locator("#settings-modal [data-settings-provider-tab]").evaluateAll((tabs) =>
-        tabs.map((tab) => tab.dataset.settingsProviderTab).sort(),
-      ),
-    ).toEqual([...PROVIDER_TABS, "codex"].sort());
-    await expect(page.locator("#settings-provider-tab-codex")).toBeHidden();
-    await expect(page.locator("#settings-provider-tab-codex")).toHaveAttribute("hidden", "");
-    await expect(providerPanel(page, "codex")).toBeHidden();
+    const shownTabs = await page
+      .locator("#settings-modal [data-settings-provider-tab]")
+      .evaluateAll((tabs) => tabs.map((tab) => tab.dataset.settingsProviderTab));
+    // The strip offers exactly the listed tabs, each once, A to Z by label.
+    expect(shownTabs).toEqual([
+      "claude",
+      "claude-api",
+      "claude-cloud",
+      "codex",
+      "copilot",
+      "cursor",
+      "deepseek",
+      "gemini",
+      "grok",
+      "openai",
+    ]);
+    expect([...shownTabs].sort()).toEqual([...PROVIDER_TABS].sort());
 
     for (const providerTab of PROVIDER_TABS) {
       await page.locator(`#settings-provider-tab-${providerTab}`).click();

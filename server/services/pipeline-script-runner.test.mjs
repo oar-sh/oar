@@ -8,7 +8,11 @@ import { createHash } from 'node:crypto';
 
 import {
   ENV_ALLOWED,
+  SCRIPT_ERROR_MESSAGE_MAX,
   SCRIPT_RESULT_MAX_BYTES,
+  STDERR_TAIL_LABEL,
+  STDERR_TAIL_MAX_CHARS,
+  STDERR_TAIL_MAX_LINES,
   checkCommand,
   confineCwd,
   createProcessProbe,
@@ -18,6 +22,7 @@ import {
   scriptPaths,
   startScript,
   statStartTicks,
+  stderrTail,
   validScriptId,
 } from './pipeline-script-runner.mjs';
 import { checkPortValue } from '../../shared/pipeline-ports.mjs';
@@ -276,6 +281,96 @@ test('exit codes and results: non-zero, no result, bad JSON, not an object, too 
   // A BOM before the JSON is fine.
   const bom = await run(p, { command: [NODE, '-e', "require('node:fs').writeFileSync(process.env.OAR_STEP_OUTPUTS, '\\ufeff{\"x\":1}')"] });
   assert.deepEqual(bom.result, { ok: true, outputs: { x: 1 } });
+});
+
+// A script that writes `err` to stderr and `out` to stdout, then exits with 3.
+const WRITE_AND_FAIL = ({ err = '', out = '' } = {}) => `process.stdout.write(${JSON.stringify(out)}); process.stderr.write(${JSON.stringify(err)}, () => process.exit(3));`;
+
+test('a failed script: the end of its stderr follows the message, its stdout never; the log keeps both', async (t) => {
+  const p = place(t);
+  const { started, result } = await run(p, { command: [NODE, '-e', WRITE_AND_FAIL({ out: 'stdout says hello\n', err: 'Traceback\nValueError: no input.csv\n' })] });
+  assert.equal(result.code, 'script_exit');
+  assert.equal(result.message, `the script exited with code 3${STDERR_TAIL_LABEL}Traceback\nValueError: no input.csv`);
+  assert.doesNotMatch(result.message, /stdout says hello/);
+  const log = fs.readFileSync(started.paths.log, 'utf8');
+  assert.match(log, /stdout says hello\n/);
+  assert.match(log, /Traceback\nValueError: no input\.csv\n/);
+
+  const quiet = await run(p, { command: [NODE, '-e', WRITE_AND_FAIL({ out: 'only stdout\n' })] });
+  assert.equal(quiet.result.message, 'the script exited with code 3', 'no stderr: the message as before');
+  const blank = await run(p, { command: [NODE, '-e', WRITE_AND_FAIL({ err: '\n  \n\t\n' })] });
+  assert.equal(blank.result.message, 'the script exited with code 3', 'blank stderr: the message as before');
+});
+
+test('a failed script: its stderr tail keeps the last 20 lines and at most 2000 characters', async (t) => {
+  const p = place(t);
+  const many = Array.from({ length: 50 }, (_, index) => `line ${index + 1}`).join('\n');
+  const lines = await run(p, { command: [NODE, '-e', WRITE_AND_FAIL({ err: `${many}\n` })] });
+  const tail = lines.result.message.split(STDERR_TAIL_LABEL)[1];
+  assert.equal(tail.split('\n').length, STDERR_TAIL_MAX_LINES);
+  assert.equal(tail.split('\n')[0], 'line 31');
+  assert.ok(tail.endsWith('line 50'));
+
+  const long = await run(p, { command: [NODE, '-e', `${'process.stderr.write("x".repeat(9000));'} ${WRITE_AND_FAIL({ err: 'the end' })}`] });
+  const longTail = long.result.message.split(STDERR_TAIL_LABEL)[1];
+  assert.ok(long.result.message.length <= SCRIPT_ERROR_MESSAGE_MAX, `${long.result.message.length}`);
+  assert.ok(longTail.length <= STDERR_TAIL_MAX_CHARS);
+  assert.ok(longTail.endsWith('xxthe end'));
+
+  const tailOf = stderrTail();
+  for (let index = 0; index < 500; index += 1) tailOf.add(Buffer.from(`${'y'.repeat(199)}\n`));
+  assert.equal(tailOf.text().length, STDERR_TAIL_MAX_CHARS, 'a stream of long lines: the character cap');
+});
+
+test('a failed script: secrets in its stderr come out redacted, control characters out, newline and tab kept', async (t) => {
+  const p = place(t);
+  const given = 'fake-secret-value-0001';
+  const listed = await run(p, {
+    command: [NODE, '-e', WRITE_AND_FAIL({ err: `auth failed for key ${given}\n\x1b[31mred\x1b[0m\x07 a\tb\r\n` })],
+    secrets: [given],
+  });
+  assert.equal(listed.result.message, `the script exited with code 3${STDERR_TAIL_LABEL}auth failed for key [redacted]\nred a\tb`);
+  assert.match(fs.readFileSync(listed.started.paths.log, 'utf8'), new RegExp(given), 'the log stays whole');
+
+  const read = await run(p, { command: [NODE, '-e', WRITE_AND_FAIL({ err: `key ${given}` })], secrets: () => [given] });
+  assert.equal(read.result.message, `the script exited with code 3${STDERR_TAIL_LABEL}key [redacted]`);
+  // A secret cut by a control character, an escape code or a carriage return is still
+  // found: what is taken out never joins it back together after the redaction.
+  // A bare ESC before a letter of the secret (an escape code would take that letter), a
+  // C1 CSI, colour and cursor codes, an OSC link.
+  const cutters = ['\x07', '\x00', '\x1b', '\x1b[31m', '\x1b[2K', '\x1b]8;;https://example.com\x07', '\r', '\x85', '\x9b', '\x7f', '\x07\x1b\x00'];
+  // Any 8 characters of the secret in a row (the redactor's shortest part) is a leak.
+  const leaked = (text) => Array.from({ length: given.length - 7 }, (_, at) => given.slice(at, at + 8)).filter((part) => text.includes(part));
+  const split = await run(p, {
+    command: [NODE, '-e', WRITE_AND_FAIL({ err: cutters.map((cut) => `k=${given.slice(0, 9)}${cut}${given.slice(9)}`).join('\n') })],
+    secrets: [given],
+  });
+  const splitTail = split.result.message.split(STDERR_TAIL_LABEL)[1];
+  assert.deepEqual(leaked(splitTail), [], splitTail);
+  assert.equal(splitTail.split('\n').length, cutters.length);
+  assert.ok(splitTail.split('\n').every((line) => line.startsWith('k=') && line.includes('[redacted]')), splitTail);
+  assert.doesNotMatch(splitTail, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/, 'no control character is left');
+  for (const at of [1, 5, 9, 15, given.length - 1]) {
+    for (const cut of cutters) {
+      const tailOf = stderrTail();
+      tailOf.add(Buffer.from(`${given.slice(0, at)}${cut}${given.slice(at)}\n`));
+      const shown = tailOf.text([given]);
+      assert.deepEqual(leaked(shown), [], `${JSON.stringify(cut)} at ${at}: ${JSON.stringify(shown)}`);
+      assert.match(shown, /\[redacted\]/, `${JSON.stringify(cut)} at ${at}: ${JSON.stringify(shown)}`);
+    }
+  }
+
+  const unreadable = await run(p, { command: [NODE, '-e', WRITE_AND_FAIL({ err: `key ${given}` })], secrets: () => { throw new Error('no settings'); } });
+  assert.equal(unreadable.result.message, 'the script exited with code 3', 'secrets that cannot be read: no tail');
+});
+
+test('a timed-out script: the end of its stderr follows the timeout message', async (t) => {
+  const p = place(t);
+  const body = 'process.stderr.write("waiting for the lock\\n"); setInterval(() => {}, 1000);';
+  const started = await startScript({ dataDir: p.data, workspaceRoot: p.root, runId: 'run_1', stepId: 'stp_w', cwd: 'work', command: [NODE, '-e', body], timeoutMs: 1500 });
+  const result = await started.done;
+  assert.equal(result.code, 'timeout');
+  assert.match(result.message, /processes were ended; its stderr ended with:\nwaiting for the lock$/);
 });
 
 test('result files: paths in the cwd or the run directory become refs; paths out of them fail the attempt', async (t) => {

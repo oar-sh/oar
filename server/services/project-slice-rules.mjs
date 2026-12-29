@@ -37,6 +37,15 @@ export function sliceTransitionRule(from, to) {
   return SLICE_TRANSITIONS.find((row) => row.to === to && row.from.includes(from)) || null;
 }
 
+// A move the person alone makes (who: person: reopening a verified slice),
+// and the words an agent's is refused with (PROJECT_OWNER_ONLY). The service
+// refuses it so, and so does a paired relay before such a move would wait.
+export const OWNER_ONLY_MOVE_TEXT = 'only the owner reopens a verified slice';
+
+export function ownerOnlyMove(from, to) {
+  return from !== to && sliceTransitionRule(from, to)?.who === 'person';
+}
+
 // The creator this relay's pipeline engine names in the origin of a session
 // it makes (pipeline-executors.mjs): no conversation, so the line of such a
 // session ends there, as a person's own session's does (project-verifier.mjs).

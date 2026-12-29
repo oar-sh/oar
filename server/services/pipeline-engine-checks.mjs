@@ -4,6 +4,7 @@
 // run's inputs, this relay's own look at a file, a step's relay and whether
 // a pipeline runs serially. pipeline-engine.mjs re-exports them all.
 
+import { callInputValue, RUN_FIELDS } from '../../shared/pipeline-calls.mjs';
 import { checkPortValue, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -81,11 +82,14 @@ export function checkRunInputs(model, given, { measure = null } = {}) {
   const inputs = isMap(given) ? given : {};
   const names = new Set(ports.map((port) => port.name));
   for (const key of Object.keys(inputs)) {
-    if (!names.has(key)) problems.push({ code: 'input_unknown', message: `input ${key}: the pipeline has no such input` });
+    if (names.has(key)) continue;
+    const hint = RUN_FIELDS.includes(key) ? `; pass it as the top-level ${key} of run_pipeline, not inside inputs` : '';
+    problems.push({ code: 'input_unknown', message: `input ${key}: the pipeline has no such input${hint}` });
   }
   const schemas = isMap(model?.schemas) ? model.schemas : {};
   for (const port of ports) {
-    const value = inputs[port.name] !== undefined ? inputs[port.name] : port.default;
+    // A number into text goes on as its decimal text, "true"/"false" into a boolean as the boolean.
+    const value = callInputValue(port, inputs[port.name] !== undefined ? inputs[port.name] : port.default);
     if (value === undefined) {
       if (port.required !== false) problems.push({ code: 'input_missing', message: `input ${port.name} is required` });
       continue;

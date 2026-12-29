@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 
+import { listenOnFetchablePort } from '../../../tests/helpers/fetchable-port.mjs';
 import { startFakeMcpServer } from '../../../tests/fake-mcp-server.mjs';
 import { MCP_PROTOCOL_VERSIONS, MCP_REFUSALS_PER_ANSWER, createUpstreamHttpSession, quoteServerText, sseMessages } from './upstream-http.mjs';
 
@@ -16,6 +18,14 @@ async function failsWith(promise, kind) {
     assert.ok(!String(error.message).includes('fake-token-0001'));
     return true;
   });
+}
+
+/** A port fetch calls where nothing listens: drawn, then closed again. */
+async function closedPort() {
+  const server = net.createServer();
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
+  await new Promise((resolve) => server.close(resolve));
+  return port;
 }
 
 test('initialize is lazy, offers the newest version and sends initialized; JSON answers', async (t) => {
@@ -84,7 +94,8 @@ test('a slow server times out; a big body stops at the read cap; a closed port i
   await assert.rejects(slow.request('tools/call', { name: 'echo', arguments: {} }), (error) => error.kind === 'timeout' && /timed out after/.test(error.message));
   fake.config.slowMs = 0;
   await failsWith(session(fake).request('tools/call', { name: 'big', arguments: {} }), 'too_large');
-  await failsWith(createUpstreamHttpSession({ url: 'http://127.0.0.1:9/mcp', headers: () => ({ authorization: AUTH }), timeoutMs: 1000, readCap: 1024 }).request('tools/list'), 'down');
+  const closed = createUpstreamHttpSession({ url: `http://127.0.0.1:${await closedPort()}/mcp`, headers: () => ({ authorization: AUTH }), timeoutMs: 1000, readCap: 1024 });
+  await assert.rejects(closed.request('tools/list'), (error) => error.kind === 'down' && /could not reach the server \(ECONNREFUSED\)/.test(error.message));
 });
 
 test('no request follows a redirect: calls, the refusal of a server request and the session DELETE', async (t) => {

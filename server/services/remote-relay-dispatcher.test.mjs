@@ -358,6 +358,8 @@ function createFakeRemote() {
         changed,
         ...(changed.includes('cwd') ? { relaunched: true } : {}),
         ...(groupCreated ? { groupCreated } : {}),
+        // `filedTurns`: the earlier turns a relay files under a link it sets.
+        ...(projectPlan && remote.filedTurns !== undefined ? { filedTurns: remote.filedTurns } : {}),
       };
     },
     callsTo(method, path) {
@@ -3608,7 +3610,7 @@ test('list_relays puts this relay first, marked self, with the limits that apply
   const { run, local, remote } = setupLocal();
   const result = await run('list_relays');
   assert.equal(result.status, 200);
-  assert.deepEqual(result.body.relays[0], { name: 'win-test', self: true, online: true, version: '0.9.4', permission: 'full', unlocked: true, storageHold: null });
+  assert.deepEqual(result.body.relays[0], { name: 'win-test', self: true, online: true, version: '0.9.4', permission: 'full', unlocked: true, storageHold: null, maintenanceHold: null });
   assert.deepEqual(result.body.relays.slice(1).map((relay) => [relay.name, relay.unlocked]), [['linux-test', false], ['spare-test', false]]);
   assert.deepEqual(result.body.limits, { maxWaitSeconds: 600, maxActiveSessions: 4 });
   assert.match(result.body.summary, /3 relays, 1 unlocked/);
@@ -4555,6 +4557,56 @@ test('usage reports each provider plan and the usage-limit state, with nothing p
   }
 });
 
+test('usage: the DeepSeek entry says peak or off-peak, the next switch, the wait and today\'s windows, in fields and in the summary', async () => {
+  const { run, remote } = setup();
+  const peak = {
+    at: '2026-10-21T07:45:00.000Z',
+    period: 'peak',
+    nextSwitchAt: '2026-10-21T10:00:00.000Z',
+    untilMinutes: 135,
+    until: '2h 15m',
+    utcDay: '2026-10-21',
+    peakWindowsUtc: [
+      { from: '2026-10-21T01:00:00.000Z', to: '2026-10-21T04:00:00.000Z' },
+      { from: '2026-10-21T06:00:00.000Z', to: '2026-10-21T10:00:00.000Z' },
+      { from: 'soon', to: '2026-10-21T10:00:00.000Z' },
+    ],
+    text: 'DeepSeek is at peak prices now; off-peak starts 2026-10-21T10:00:00.000Z (in 2h 15m). Peak windows today (2026-10-21, UTC): 01:00–04:00 and 06:00–10:00.',
+    // The browser's part: not for the agent.
+    schedule: { from: '2026-10-19T07:45:00.000Z', to: '2026-10-30T07:45:00.000Z', peakAtStart: true, switches: ['2026-10-19T10:00:00.000Z'] },
+    extra: 'never passed on',
+  };
+  withUsageRoutes(remote, {
+    usage: {
+      providers: [
+        { provider: 'deepseek', label: 'DeepSeek', status: 'ok', source: 'live', capturedAt: '2026-10-21T07:44:00.000Z', meters: [], peak },
+        // A period that is neither: no entry.
+        { provider: 'grok', label: 'Grok', status: 'ok', meters: [], peak: { period: 'maybe', text: 'x' } },
+      ],
+    },
+  });
+  const result = await run('usage', { relay: 'spare-test' });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  const [deepseek, grok] = result.body.providers;
+  assert.deepEqual(deepseek.peak, {
+    period: 'peak',
+    nextSwitchAt: '2026-10-21T10:00:00.000Z',
+    untilMinutes: 135,
+    until: '2h 15m',
+    utcDay: '2026-10-21',
+    peakWindowsUtc: [
+      { from: '2026-10-21T01:00:00.000Z', to: '2026-10-21T04:00:00.000Z' },
+      { from: '2026-10-21T06:00:00.000Z', to: '2026-10-21T10:00:00.000Z' },
+    ],
+    text: 'DeepSeek is at peak prices now; off-peak starts 2026-10-21T10:00:00.000Z (in 2h 15m). Peak windows today (2026-10-21, UTC): 01:00–04:00 and 06:00–10:00.',
+  });
+  assert.equal('peak' in grok, false);
+  assert.equal(result.body.summary, 'usage → spare-test: deepseek, grok reported; DeepSeek is at peak prices now; off-peak starts 2026-10-21T10:00:00.000Z (in 2h 15m). Peak windows today (2026-10-21, UTC): 01:00–04:00 and 06:00–10:00.');
+  const text = JSON.stringify(result.body);
+  assert.equal(text.includes('schedule'), false);
+  assert.equal(text.includes('never passed on'), false);
+});
+
 test('usage: a tab\'s Tokens sections reach the agent whole, own-key group included, worst-case values unclipped', async () => {
   const { run, remote } = setup();
   const worst = formatTokenSplit({ inputTokens: 999_900_000_000, outputTokens: 999_900_000_000, cacheWriteTokens: 999_900_000_000, cacheReadTokens: 999_900_000_000 });
@@ -5373,6 +5425,181 @@ test('create_session with a project on a paired relay is checked there and shown
   assert.equal(older.remote.callsTo('POST', '/api/conversation/bootstrap').length, 1);
 });
 
+// ─── A new session inherits its creator's project ───────────────────────────
+
+// The calling conversation c-1 linked to `ref` (stored as update_session leaves it).
+function linkCaller(db, ref) {
+  db.prepare('UPDATE conversations SET project_ref_json = ? WHERE id = ?').run(JSON.stringify({ setAt: '2026-09-20T09:00:00.000Z', ...ref }), 'c-1');
+}
+const lastBootstrap = (target) => target.callsTo('POST', '/api/conversation/bootstrap').at(-1).body;
+
+test('create_session here without project or slice gives the new session its creator\'s; "none" and another project override', async () => {
+  const { db, service } = projectDb();
+  const owner = { kind: 'person' };
+  service.createProject(owner, { key: 'beta', name: 'Beta' });
+  const alpha = service.resolveSessionRef('alpha', 's1');
+  const beta = service.resolveSessionRef('beta', null);
+  linkCaller(db, { homeRelayId: 'relay-self-id', ...alpha });
+  const { run, local } = setupLocal({ db, localApproved: ['c-1'] });
+  local.identity.relayId = 'relay-self-id';
+  local.projectRefs = (project, slice) => service.resolveSessionRef(project, slice);
+
+  const inherited = await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
+  assert.equal(inherited.status, 200, JSON.stringify(inherited.body));
+  assert.deepEqual([lastBootstrap(local).project, lastBootstrap(local).slice], [alpha.projectId, alpha.sliceId]);
+  assert.equal('settledProjectRef' in lastBootstrap(local), false, 'a project of this relay is checked by its route, as a named one');
+  assert.deepEqual(inherited.body.project, { relay: 'win-test', projectId: alpha.projectId, sliceId: alpha.sliceId });
+  assert.equal('note' in inherited.body, false);
+
+  const none = await run('create_session', { relay: 'this', text: PROMPT, project: 'none', wait_seconds: 0 });
+  assert.equal(none.status, 200, JSON.stringify(none.body));
+  assert.equal('project' in lastBootstrap(local), false);
+  assert.equal('slice' in lastBootstrap(local), false);
+  assert.equal('project' in none.body, false);
+
+  const other = await run('create_session', { relay: 'this', text: PROMPT, project: 'beta', wait_seconds: 0 });
+  assert.equal(other.status, 200, JSON.stringify(other.body));
+  assert.equal(lastBootstrap(local).project, 'beta');
+  assert.equal('slice' in lastBootstrap(local), false, 'the creator\'s slice does not follow another project');
+  assert.deepEqual(other.body.project, { relay: 'win-test', projectId: beta.projectId, sliceId: null });
+
+  // A creator on a project without a slice passes on the project alone.
+  linkCaller(db, { homeRelayId: 'relay-self-id', projectId: beta.projectId, sliceId: null });
+  await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
+  assert.equal(lastBootstrap(local).project, beta.projectId);
+  assert.equal('slice' in lastBootstrap(local), false);
+});
+
+test('a creator\'s project that cannot take a session is not inherited: the session is created without one and the answer says so', async () => {
+  const { db, service } = projectDb();
+  const { run, local, approvals } = setupLocal({ db, localApproved: ['c-1'] });
+  local.projectRefs = (project, slice) => service.resolveSessionRef(project, slice);
+  // Archived since the creator was linked; and one that is gone.
+  const delta = service.readProject('delta').project.id;
+  for (const [projectId, code] of [[delta, PROJECT_ERRORS.archived], ['prj_gone0001', PROJECT_ERRORS.notFound]]) {
+    linkCaller(db, { homeRelayId: 'relay-self-id', projectId, sliceId: null });
+    const made = await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    assert.equal('project' in lastBootstrap(local), false);
+    assert.equal('settledProjectRef' in lastBootstrap(local), false);
+    assert.equal('project' in made.body, false);
+    assert.equal(made.body.note, `The new session has no project: the calling session's project was not passed on (${code}).`);
+    // Toward a paired relay too: nothing of it is sent.
+    const far = setup({ db });
+    const sent = await far.run('create_session', { relay: 'linux-test', text: PROMPT, wait_seconds: 0 });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal('project' in lastBootstrap(far.remote), false);
+    assert.equal('settledProjectRef' in lastBootstrap(far.remote), false);
+    assert.match(sent.body.note, new RegExp(`was not passed on \\(${code}\\)`));
+  }
+  assert.equal(approvals.length, 0);
+});
+
+test('create_session here by a session on a paired relay\'s project copies its stored link, unchecked mark included', async () => {
+  const { db } = projectDb();
+  const { run, local, remote } = setupLocal({ db, localApproved: ['c-1'] });
+  local.projectRefs = keyedProjectRefs;
+  for (const extra of [{}, { unverified: true }]) {
+    linkCaller(db, { homeRelayId: LINUX.relayId, projectId: 'prj_far0001', sliceId: 'slc_far0001', ...extra });
+    const made = await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const body = lastBootstrap(local);
+    // Unchecked and marked inherited, whatever the creator's own mark: its home has not answered for the new session.
+    assert.deepEqual(body.settledProjectRef, { homeRelayId: LINUX.relayId, projectId: 'prj_far0001', sliceId: 'slc_far0001', unverified: true, inherited: true }, JSON.stringify(extra));
+    assert.deepEqual([body.project, body.slice], ['prj_far0001', 'slc_far0001']);
+  }
+  assert.equal(remote.calls.length, 0, 'nothing leaves this relay');
+});
+
+test('create_session does not wait for the settle of an inherited link: it answers while the project\'s relay is still asked', async () => {
+  const { db } = projectDb();
+  const { run, local, remote } = setupLocal({ db, localApproved: ['c-1'] });
+  local.projectRefs = keyedProjectRefs;
+  linkCaller(db, { homeRelayId: LINUX.relayId, projectId: 'prj_far0001', sliceId: 'slc_far0001' });
+  // The bootstrap stores the link on the new session, as the route does.
+  const bootstrap = local.request;
+  local.request = async (relay, method, path, options = {}) => {
+    const out = await bootstrap(relay, method, path, options);
+    if (method === 'POST' && path === '/api/conversation/bootstrap') {
+      db.prepare("INSERT INTO conversations (id, title, created_at, updated_at, project_ref_json) VALUES (?, 'Helper', ?, ?, ?)")
+        .run(out.conversationId, '2026-09-20T09:00:00.000Z', '2026-09-20T09:00:00.000Z', JSON.stringify({ setAt: '2026-09-20T09:00:00.000Z', ...options.body.settledProjectRef }));
+    }
+    return out;
+  };
+  // The project's relay never answers.
+  const ask = remote.request;
+  remote.request = (relay, method, path, options = {}) => {
+    if (method === 'GET' && path === '/api/relay/identity') {
+      remote.calls.push({ relay: relay.name, method, path, body: options.body, query: {}, hops: options.hops });
+      return new Promise(() => {});
+    }
+    return ask(relay, method, path, options);
+  };
+  const made = await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(local.callsTo('POST', '/api/message').length, 1, 'the first prompt is posted at once');
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => { setImmediate(resolve); });
+  // The settle runs: the project's relay was asked, and the link is still as stored.
+  assert.equal(remote.callsTo('GET', '/api/relay/identity').length, 1);
+  const stored = JSON.parse(db.prepare('SELECT project_ref_json AS ref FROM conversations WHERE id = ?').get(made.body.session).ref);
+  assert.deepEqual([stored.unverified, stored.inherited], [true, true]);
+});
+
+test('create_session on a paired relay inherits across the pairing: this relay\'s project as a ref checked here, the target\'s own by id', async () => {
+  const { db, service } = projectDb();
+  const alpha = service.resolveSessionRef('alpha', 's1');
+  linkCaller(db, { homeRelayId: 'relay-self-id', ...alpha });
+  const { run, remote, local } = setup({ db });
+  remote.projectRefs = (project, slice) => ({ projectId: project, sliceId: slice });
+
+  // A project kept here: checked here, sent as the settled ref with its ids.
+  const mine = await run('create_session', { relay: 'linux-test', text: PROMPT, wait_seconds: 0 });
+  assert.equal(mine.status, 200, JSON.stringify(mine.body));
+  const sent = lastBootstrap(remote);
+  assert.deepEqual({ ...sent.settledProjectRef, setAt: undefined }, { homeRelayId: 'relay-self-id', projectId: alpha.projectId, sliceId: alpha.sliceId, setAt: undefined });
+  assert.equal(sent.settledProjectRef.unverified, undefined);
+  assert.deepEqual([sent.project, sent.slice], [alpha.projectId, alpha.sliceId]);
+  assert.equal(local.calls.length, 0);
+
+  // A project the target keeps itself: its ids alone; that relay checks its own.
+  linkCaller(db, { homeRelayId: LINUX.relayId, projectId: 'prj_far0001', sliceId: 'slc_far0001' });
+  const theirs = await run('create_session', { relay: 'linux-test', text: PROMPT, wait_seconds: 0 });
+  assert.equal(theirs.status, 200, JSON.stringify(theirs.body));
+  assert.deepEqual([lastBootstrap(remote).project, lastBootstrap(remote).slice], ['prj_far0001', 'slc_far0001']);
+  assert.equal('settledProjectRef' in lastBootstrap(remote), false);
+  assert.deepEqual(theirs.body.project, { relay: 'linux-test', projectId: 'prj_far0001', sliceId: 'slc_far0001' });
+
+  // "none" and another project override it across the pairing too.
+  const none = await run('create_session', { relay: 'linux-test', text: PROMPT, project: 'none', wait_seconds: 0 });
+  assert.equal(none.status, 200, JSON.stringify(none.body));
+  assert.equal('project' in lastBootstrap(remote), false);
+  assert.equal('settledProjectRef' in lastBootstrap(remote), false);
+  const other = await run('create_session', { relay: 'linux-test', text: PROMPT, project: 'prj_else0001', wait_seconds: 0 });
+  assert.equal(lastBootstrap(remote).project, 'prj_else0001');
+  assert.equal('slice' in lastBootstrap(remote), false);
+  assert.equal(other.body.project.projectId, 'prj_else0001');
+});
+
+test('a creator\'s project kept on a third relay is never sent to the relay the session is created on', async () => {
+  const { db } = projectDb();
+  // c-1 works on a project of spare-test; the new session goes to linux-test, which does not keep it.
+  for (const extra of [{}, { unverified: true }]) {
+    linkCaller(db, { homeRelayId: SPARE.relayId, projectId: 'prj_third001', sliceId: 'slc_third001', ...extra });
+    const { run, remote } = setup({ db });
+    remote.projectRefs = keyedProjectRefs;
+    const made = await run('create_session', { relay: 'linux-test', text: PROMPT, wait_seconds: 0 });
+    assert.equal(made.status, 200, JSON.stringify(made.body));
+    const body = lastBootstrap(remote);
+    assert.equal('project' in body, false);
+    assert.equal('slice' in body, false);
+    assert.equal('settledProjectRef' in body, false);
+    assert.equal(JSON.stringify(body).includes('prj_third001'), false);
+    assert.equal(remote.conversations.get(made.body.session).projectRef, null);
+    assert.equal('project' in made.body, false);
+    assert.match(made.body.note, /has no project: the calling session's project was not passed on \(it is kept on a third relay/);
+  }
+});
+
 // The paused-project hold as this relay's bootstrap route answers its own relay_tool.
 const pausedHoldOf = (service) => (body) => pausedBootstrapRefusal(
   markRemoteRelayLoopbackRequest({ headers: {}, body }),
@@ -5513,6 +5740,18 @@ test('update_session sets and clears a session\'s project on the target; an olde
   assert.deepEqual(cleared.body.changed, ['project', 'slice']);
   assert.equal(cleared.body.settings.project, null);
   assert.equal(remote.conversations.get('conv-1').projectRef, null);
+
+  assert.equal('filedTurns' in set.body, false, 'a target that files none names no count');
+  assert.equal('filedTurns' in cleared.body, false);
+
+  // The earlier turns the target filed under the link are named, as it counted them.
+  remote.filedTurns = 4;
+  const late = await run('update_session', { relay: 'linux-test', session: 'conv-1', project: 'alpha' });
+  assert.equal(late.body.filedTurns, 4);
+  remote.filedTurns = 'many';
+  const odd = await run('update_session', { relay: 'linux-test', session: 'conv-1', project: 'beta' });
+  assert.equal(odd.status, 200, JSON.stringify(odd.body));
+  assert.equal('filedTurns' in odd.body, false, 'only a count is passed on');
 
   // A relay that predates projects: refused there, nothing changed.
   const older = setup();

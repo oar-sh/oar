@@ -767,3 +767,33 @@ test('a codex-plan chat refused as signed out: the Codex settings code, and the 
     }
   }
 });
+
+test('resumeThread (a billing switch\'s check): thread/resume with the id before any turn, never a new thread; the first turn then runs on it', async () => {
+  const { api, fake, runner } = setup({});
+  assert.equal(await runner.resumeThread('thr-switched-1'), 'thr-switched-1');
+  assert.deepEqual(requests(fake, 'thread/resume').map((params) => params.threadId), ['thr-switched-1']);
+  assert.equal(requests(fake, 'thread/resume')[0].cwd, CWD);
+  assert.equal(requests(fake, 'thread/start').length, 0);
+  assert.equal(requests(fake, 'turn/start').length, 0, 'the check runs no turn');
+  assert.equal(api.posts(OPENAI_CODEX_ROUTES.nativeSession).length, 0, 'the check stores nothing by itself');
+  const done = runner.handlePendingPayload({ message: message('m1', { openaiCodexNativeSessionId: 'thr-switched-1' }) });
+  await turnStarted(fake);
+  assert.equal(requests(fake, 'thread/start').length, 0, 'no new thread after the check');
+  assert.equal(requests(fake, 'turn/start')[0].threadId, 'thr-switched-1');
+  fake.completeTurn({ text: 'on the other billing', thread: 'thr-switched-1' });
+  await done;
+  assert.equal(runner.threadId, 'thr-switched-1');
+  assert.equal(responses(api).at(-1).terminalError, undefined);
+});
+
+test('resumeThread: a refused resume throws and starts no thread; another thread\'s id is handed back as it is', async () => {
+  const refused = setup({ handlers: { 'thread/resume': () => { throw new Error('no rollout found'); } } });
+  await assert.rejects(() => refused.runner.resumeThread('thr-switched-2'), /no rollout found/);
+  assert.equal(requests(refused.fake, 'thread/start').length, 0);
+  assert.equal(requests(refused.fake, 'turn/start').length, 0);
+  assert.equal(refused.api.posts('/api/activity').length, 0, 'no note in the chat: the relay puts the billing back');
+  const other = setup({ handlers: { 'thread/resume': () => ({ thread: { id: 'thr-another' } }) } });
+  assert.equal(await other.runner.resumeThread('thr-switched-3'), 'thr-another');
+  const empty = setup({ handlers: { 'thread/resume': () => ({ thread: {} }) } });
+  await assert.rejects(() => empty.runner.resumeThread('thr-switched-4'), (error) => error.code === 'openai-codex.thread');
+});

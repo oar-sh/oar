@@ -10,6 +10,7 @@ import {
   OPENAI_CODEX_WORKER_DESCRIPTORS,
   OPENAI_CODEX_WORKER_ENV_VARS,
   OPENAI_CODEX_WORKER_SECRET_ENV_VARS,
+  applyCodexPlanProviderEnvironment,
   applyOpenAICodexLaunch,
   applyOpenAICodexProviderEnvironment,
   openAICodexLaunchSettings,
@@ -35,7 +36,7 @@ test('descriptor: one kind, its script by override, package root or server folde
   // The names the worker reads are the ones the launch sets.
   assert.deepEqual(OPENAI_CODEX_WORKER_SECRET_ENV_VARS, [MODEL_BRIDGE_API_KEY_ENV]);
   assert.equal(CODEX_WORKER_ENV.apiKey, MODEL_BRIDGE_API_KEY_ENV);
-  assert.deepEqual(OPENAI_CODEX_WORKER_ENV_VARS, ['OPENAI_CODEX_RELAY_MODEL', 'OPENAI_CODEX_BASE_URL', 'OPENAI_CODEX_MODE']);
+  assert.deepEqual(OPENAI_CODEX_WORKER_ENV_VARS, ['OPENAI_CODEX_RELAY_MODEL', 'OPENAI_CODEX_BASE_URL', 'OPENAI_CODEX_MODE', 'OPENAI_CODEX_BILLING_RESUME']);
 });
 
 test('applier: sets kind, key, model, base URL and data dir; drops the host OPENAI_* and CODEX_*', () => {
@@ -105,4 +106,23 @@ test('the shared key is a Codex worker\'s own secret: carried in its secret file
   const claude = { COPILOT_WEB_RELAY_WORKER_KIND: 'claude', [MODEL_BRIDGE_API_KEY_ENV]: KEY };
   assert.equal(workerSecretEnvVarsFor(claude).includes(MODEL_BRIDGE_API_KEY_ENV), false);
   assert.equal(MODEL_BRIDGE_API_KEY_ENV in withoutForeignWorkerSecrets(claude), false);
+});
+
+test('a billing switch\'s launch names the thread to resume, in either mode; no other launch does, and a stale one is cleared', () => {
+  const thread = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0003';
+  const key = applyOpenAICodexProviderEnvironment({}, { enabled: true, apiKey: KEY, dataDir: DATA, billingResume: ` ${thread} ` });
+  assert.equal(key.OPENAI_CODEX_BILLING_RESUME, thread);
+  assert.equal(takeCodexWorkerEnv({ ...key }).billingResume, thread);
+  const plan = applyCodexPlanProviderEnvironment({ [MODEL_BRIDGE_API_KEY_ENV]: KEY }, { enabled: true, dataDir: DATA, billingResume: thread });
+  assert.equal(plan.OPENAI_CODEX_BILLING_RESUME, thread);
+  assert.equal(Object.hasOwn(plan, MODEL_BRIDGE_API_KEY_ENV), false, 'a plan launch drops a key it is handed');
+  assert.equal(Object.values(plan).includes(KEY), false);
+  assert.equal(takeCodexWorkerEnv({ ...plan }).billingResume, thread);
+  // Without a switch: neither mode carries the variable, and one left in the environment goes.
+  const stale = { OPENAI_CODEX_BILLING_RESUME: 'stale-thread' };
+  assert.equal(Object.hasOwn(applyOpenAICodexProviderEnvironment(stale, { enabled: true, apiKey: KEY, dataDir: DATA }), 'OPENAI_CODEX_BILLING_RESUME'), false);
+  assert.equal(Object.hasOwn(applyCodexPlanProviderEnvironment(stale, { enabled: true, dataDir: DATA }), 'OPENAI_CODEX_BILLING_RESUME'), false);
+  assert.equal(Object.hasOwn(applyOpenAICodexProviderEnvironment(stale), 'OPENAI_CODEX_BILLING_RESUME'), false);
+  assert.equal(Object.hasOwn(applyCodexPlanProviderEnvironment(stale), 'OPENAI_CODEX_BILLING_RESUME'), false);
+  assert.equal(applyOpenAICodexLaunch({}, { readSetting: settings({ openai_api_key: KEY, openai_api_enabled: 'true' }), dataDir: DATA, billingResume: thread }).OPENAI_CODEX_BILLING_RESUME, thread);
 });

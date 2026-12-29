@@ -8,6 +8,7 @@ import { createPipelineEventBus } from './pipeline-events.mjs';
 import { createPipelineEngine } from './pipeline-engine.mjs';
 import { gatherJoin, itemProgress, progressText } from './pipeline-fanout.mjs';
 import { createPipelineResources, pipelineResourceHooks } from './pipeline-resources.mjs';
+import { COMPACT_FAILED_ITEMS } from './pipeline-run-view.mjs';
 
 // Engine tests of fan-out and join with fake handlers. The
 // owner gate is a fake that holds (ctx.hold); SEGMENTS builds the real one.
@@ -449,6 +450,69 @@ test('fan-out: the compact view gives a failed item its clipped error beside the
     { itemKey: 'split#1', error: { code: 'boom', message: `${'z'.repeat(300)}… [clipped, 400 chars]` } },
   ]);
   assert.equal(g.step(long, 'sheet', 'split#1').error.message, 'z'.repeat(400));
+});
+
+// A wide fan-out whose body fails and holds (WIDE_HOLD) or skips after failure (WIDE_SKIP).
+const wideFan = (key, failure) => header(key,
+  'run: { max_steps: 16 }',
+  'inputs:',
+  '  - { name: refs, type: list, items: { type: text } }',
+  'segments:',
+  '  split: { type: fanout, inputs: { items: inputs.refs }, max_parallel: 16, max_items: 30 }',
+  `  sheet: { type: agent, inputs: { ref: split.item }, outputs: [{ name: out, type: text }], failure: ${failure} }`,
+  '  collect: { type: join, fanout: split, inputs: { outs: sheet.out } }',
+);
+const WIDE_HOLD = wideFan('wide-hold', '{ retries: 0, then: stop }');
+const WIDE_SKIP = wideFan('wide-skip', '{ retries: 0, skip: true }');
+const refsOf = (count) => Array.from({ length: count }, (_, index) => `r${index}`);
+const boomOf = (index) => ({ itemKey: `split#${index}`, error: { code: 'boom', message: 'it broke' } });
+
+test('fan-out: the compact view lists at most COMPACT_FAILED_ITEMS failed items, then "+N more"; the full view lists all', async () => {
+  assert.equal(COMPACT_FAILED_ITEMS, 20);
+  const h = setup([WIDE_HOLD]);
+  const run = await start(h, 'wide-hold', { refs: refsOf(25) });
+  // A failure hold stops new starts, so at most max_parallel items fail
+  // through the engine: the 25 items run, then their rows are made failed.
+  for (let index = 0; index < 25; index += 1) {
+    h.ctxAt('sheet', `split#${index}`).complete({ out: `o${index}` });
+    await h.engine.idle();
+  }
+  h.db.prepare(`UPDATE pipeline_steps SET state = 'failed', outputs_json = NULL, error_json = ? WHERE run_id = ? AND segment = 'sheet'`)
+    .run(JSON.stringify({ code: 'boom', message: 'it broke' }), run);
+  const [entry] = h.engine.readRun(run, { view: 'compact' }).items;
+  assert.deepEqual(entry.states, { failed: 25 });
+  assert.deepEqual(entry.failed, [...refsOf(20).map((_, index) => boomOf(index)), '+5 more']);
+  const full = h.engine.readRun(run).steps.filter((step) => step.itemKey);
+  assert.equal(full.length, 25);
+  assert.deepEqual(full.map((step) => step.error), refsOf(25).map(() => ({ code: 'boom', message: 'it broke' })));
+  assert.equal(h.engine.readRun(run).items, undefined);
+
+  // Three failed items: all listed, no count.
+  const g = setup([WIDE_HOLD]);
+  const few = await start(g, 'wide-hold', { refs: refsOf(3) });
+  for (let index = 0; index < 3; index += 1) await g.failNow('sheet', `split#${index}`);
+  assert.deepEqual(g.engine.readRun(few, { view: 'compact' }).items[0].failed, [boomOf(0), boomOf(1), boomOf(2)]);
+});
+
+test('fan-out: the compact view gives an item failure.skip ended as skipped its code and clipped message (skipped)', async () => {
+  const h = setup([WIDE_SKIP]);
+  const run = await start(h, 'wide-skip', { refs: refsOf(3) });
+  await h.finish('sheet', 'split#0', { out: 'o0' });
+  await h.failNow('sheet', 'split#1');
+  h.ctxAt('sheet', 'split#2').fail({ code: 'boom', message: 'z'.repeat(400) });
+  await h.engine.idle();
+  const [entry] = h.engine.readRun(run, { view: 'compact' }).items;
+  assert.deepEqual(entry, {
+    fanout: 'split', segment: 'sheet', items: 3, states: { succeeded: 1, skipped: 2 },
+    skipped: [boomOf(1), { itemKey: 'split#2', error: { code: 'boom', message: `${'z'.repeat(300)}… [clipped, 400 chars]` } }],
+  });
+  assert.equal(h.step(run, 'sheet', 'split#2').error.message, 'z'.repeat(400));
+
+  // More than COMPACT_FAILED_ITEMS skipped items: the first ones, then "+N more".
+  const g = setup([WIDE_SKIP]);
+  const wide = await start(g, 'wide-skip', { refs: refsOf(22) });
+  for (let index = 0; index < 22; index += 1) await g.failNow('sheet', `split#${index}`);
+  assert.deepEqual(g.engine.readRun(wide, { view: 'compact' }).items[0].skipped, [...refsOf(20).map((_, index) => boomOf(index)), '+2 more']);
 });
 
 test('fan-out: an empty list runs no item and the join gives empty lists; more than max_items fails the fanout', async () => {

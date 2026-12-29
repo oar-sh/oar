@@ -643,12 +643,15 @@ for (const profile of PROFILES) {
 
       // The dollar bucket of the fake usage body, as a meter with its expiry.
       const credit = card.locator('[data-meter-id="claude-cloud-credit-iguana_necktie"]');
-      await expect(credit.locator(".plan-usage-meter-label")).toHaveText("Cloud sessions credit");
+      // The label as it reads on screen: in Cost mode its "money" mark (for
+      // Tokens mode) is in the markup but hidden.
+      await expect(credit.locator(".plan-usage-meter-label")).toHaveText("Cloud sessions credit", { useInnerText: true });
+      await expect(credit.locator(".plan-usage-money-mark")).toBeHidden();
       await expect(credit.locator(".plan-usage-meter-pct")).toHaveText("15%");
       await expect(credit.locator(".plan-usage-meter-meta")).toContainText("$7.50 of $50.00 used · $42.50 left");
       await expect(credit.locator(".plan-usage-meter-meta")).toContainText("expires 2031-06-01");
       // And what this relay's cloud conversations have cost.
-      await expect(card.locator('[data-meter-id="claude-cloud-spend"] .plan-usage-meter-label')).toHaveText("Cloud spend (OAR sessions)");
+      await expect(card.locator('[data-meter-id="claude-cloud-spend"] .plan-usage-meter-label')).toHaveText("Cloud spend (OAR sessions)", { useInnerText: true });
 
       const usageReads = fake.requestsTo("GET", "/api/oauth/usage");
       expect(usageReads.length).toBeGreaterThan(0);

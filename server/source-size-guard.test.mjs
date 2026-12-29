@@ -82,7 +82,11 @@ const CEILINGS = new Map([
   // the Gemini (Google AI plan), Gemini API and OpenAI API refreshes.
   // -1: the 🧠 modal's thinking control follows the provider registry.
   // -12: the sign-in form's error text (resolveAuthErrorMessage) moved to api-client.js.
-  ['server/public/app/bootstrap.js', 6342],
+  // -23: the Claude account's join onto its usage card moved to plan-usage-view.mjs
+  // (-27); the DeepSeek peak bar's minute tick, started and stopped with the usage modal (+4).
+  // -79: the usage modal's kept report, its merge and the freshness rule moved to
+  // plan-usage-cache.mjs.
+  ['server/public/app/bootstrap.js', 6240],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
   ['server/public/app/conversation-view.js', 5262],
   // -9: the BYOK session options and the switch's rebuild decision moved to
@@ -134,7 +138,10 @@ const CEILINGS = new Map([
   // moved to remote-relay-session-settings.mjs (-25).
   // -35: a stale worker's recycle hold on the session reads (+7); the
   // worker field moved to remote-relay-session-workers.mjs (-42).
-  ['server/services/remote-relay-dispatcher.mjs', 3615],
+  // -2: an inherited project link's settle with its paired home starts once
+  // the session exists (+2; the logic is in session-project-inherit.mjs);
+  // the plan-only warning's words moved to remote-relay-session-create.mjs (-4).
+  ['server/services/remote-relay-dispatcher.mjs', 3613],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.

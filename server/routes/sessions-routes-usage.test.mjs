@@ -56,7 +56,7 @@ async function getUsage(app, query = {}) {
   return res;
 }
 
-function setup({ cloudEnabled = true, claudeAccountUsageService, cloudRows = [], fetchUsageSummary, fetchCopilotBillingUsage, grokEnabled = false, fetchGrokBillingUsage, deepseekEnabled = false, deepseekBalanceService, deepseekUsageImportService, withTokens = false, copilotEnabled = null, geminiPlanSettingsService = null, getModelBridgeSettings = null, codexPlanAccount = null, codexPlanEnabled = false, openAICodexProvider = null } = {}) {
+function setup({ cloudEnabled = true, claudeAccountUsageService, cloudRows = [], fetchUsageSummary, fetchCopilotBillingUsage, grokEnabled = false, fetchGrokBillingUsage, deepseekEnabled = false, deepseekBalanceService, deepseekUsageImportService, withTokens = false, copilotEnabled = null, geminiPlanSettingsService = null, getModelBridgeSettings = null, codexPlanAccount = null, codexPlanEnabled = false, openAICodexProvider = null, extraDeps = {} } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   if (copilotEnabled !== null) db.prepare(`INSERT INTO app_settings (key, value, updated_at) VALUES ('copilot_enabled', ?, ?)`).run(copilotEnabled, NOW);
@@ -95,6 +95,7 @@ function setup({ cloudEnabled = true, claudeAccountUsageService, cloudRows = [],
     ...(getModelBridgeSettings ? { getModelBridgeSettings } : {}),
     ...(codexPlanAccount ? { codexPlanAccount } : {}),
     ...(openAICodexProvider ? { openAICodexProvider } : { isCodexPlanEnabled: () => codexPlanEnabled }),
+    ...extraDeps,
   });
   return { app, planUsageService, tokenUsageService, db };
 }
@@ -299,6 +300,25 @@ test('with DeepSeek on, its card carries the balance and the relay\'s spend, rea
   assert.equal(card.notes.find((note) => note.id === 'deepseek-balance-usd').text, 'Balance (USD): $7.25 (topped up $7.00, granted $0.25)');
   // Friday 09:00 UTC is peak: 1M misses and 1M output of flash cost $1.50.
   assert.match(card.notes.find((note) => note.id === 'deepseek-spend').text, /\$1\.50 since 2026-10-02/);
+  // Peak or off-peak at the report's time: Friday 10:01 UTC is after the
+  // week's last window, so the next switch is Monday's first.
+  const { schedule, ...peak } = card.peak;
+  assert.deepEqual(peak, {
+    at: '2026-10-02T10:01:00.000Z',
+    period: 'off-peak',
+    nextSwitchAt: '2026-10-05T01:00:00.000Z',
+    untilMinutes: 3779,
+    until: '2d 14h 59m',
+    utcDay: '2026-10-02',
+    peakWindowsUtc: [
+      { from: '2026-10-02T01:00:00.000Z', to: '2026-10-02T04:00:00.000Z' },
+      { from: '2026-10-02T06:00:00.000Z', to: '2026-10-02T10:00:00.000Z' },
+    ],
+    text: 'DeepSeek is at off-peak prices now; peak starts 2026-10-05T01:00:00.000Z (in 2d 14h 59m). Peak windows today (2026-10-02, UTC): 01:00–04:00 and 06:00–10:00.',
+  });
+  assert.deepEqual(Object.keys(schedule), ['from', 'to', 'peakAtStart', 'switches']);
+  assert.deepEqual([schedule.from, schedule.to, schedule.peakAtStart], ['2026-09-30T10:01:00.000Z', '2026-10-11T10:01:00.000Z', false]);
+  assert.equal(schedule.switches.find((at) => at > NOW), '2026-10-05T01:00:00.000Z');
 
   // Another tab: the balance is the earlier answer, not read again.
   await getUsage(app, { providers: 'github' });
@@ -315,6 +335,7 @@ test('a throwing balance service does not fail the modal; DeepSeek off has no ca
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.providers.at(-1).provider, 'deepseek');
   assert.equal(res.body.providers.at(-1).status, 'unavailable');
+  assert.equal(res.body.providers.at(-1).peak.period, 'off-peak');
 
   let reads = 0;
   const off = setup({ cloudEnabled: false, deepseekBalanceService: { getBalance: async () => { reads += 1; return DEEPSEEK_BALANCE; } } });
@@ -545,8 +566,48 @@ test('the Codex card: off with nothing stored there is none; on, the first open 
   const other = await getUsage(app, { providers: 'claude' });
   assert.equal(reads, 1);
   assert.equal(other.body.providers.find((entry) => entry.provider === 'codex-plan').meters[0].used, 42);
-  // Not read in this answer, so not stamped: the Codex tab's next open reads.
-  assert.equal(other.body.fetchedAt['codex-plan'], null);
+  // Not read in this answer: stamped with the stored reading's time, not now.
+  assert.equal(other.body.fetchedAt['codex-plan'], res.body.fetchedAt['codex-plan']);
+  assert.equal(other.body.fetchedAt['codex-plan'], other.body.providers.find((entry) => entry.provider === 'codex-plan').capturedAt);
+});
+
+test('a Codex card without limits has no read time: a failed first check, and a forgotten reading', async () => {
+  const codexPlanAccount = { status: async () => ({ state: 'signed_in' }), readRateLimits: async () => { throw new Error('timeout'); } };
+  const { app, planUsageService } = setup({ cloudEnabled: false, codexPlanAccount, codexPlanEnabled: true });
+  const failed = await getUsage(app, { providers: 'codex-plan' });
+  assert.equal(failed.body.providers.find((entry) => entry.provider === 'codex-plan').meters.length, 0);
+  assert.equal(failed.body.fetchedAt['codex-plan'], null);
+  // What a sign-out leaves: the row saved now, with no reading in it.
+  planUsageService.saveSnapshot('codex-plan', { version: 1, limits: {}, readAt: null, readSource: null, lastCheck: null, accountPlanType: null, accountKey: null }, { source: 'live' });
+  const forgotten = await getUsage(app, { cached: '1' });
+  assert.equal(forgotten.body.providers.find((entry) => entry.provider === 'codex-plan').meters.length, 0);
+  assert.equal(forgotten.body.fetchedAt['codex-plan'], null);
+});
+
+test('without an account answer the Claude card carries its stored snapshot\'s time, the Claude Cloud card no read time', async () => {
+  const { app, planUsageService } = setup({ claudeAccountUsageService: { getAccountUsage: async () => null, peekAccountUsage: () => null } });
+  planUsageService.saveSnapshot('claude', { subscriptionType: 'max', windows: [] }, { source: 'worker', capturedAt: '2026-10-02T09:40:00.000Z' });
+  planUsageService.saveSnapshot('claude-cloud', { session: { totalCostUsd: 0.2, modelUsage: [] } }, { source: 'worker', capturedAt: '2026-10-02T09:45:00.000Z' });
+  for (const query of [{ providers: 'claude' }, { cached: '1' }]) {
+    const res = await getUsage(app, query);
+    const claude = res.body.providers.find((entry) => entry.provider === 'claude');
+    assert.equal(claude.capturedAt, '2026-10-02T09:40:00.000Z', 'claude card time');
+    assert.equal(res.body.fetchedAt.claude, '2026-10-02T09:40:00.000Z', 'claude read time');
+    // The cloud snapshot holds no credit: a fresh one must not keep the
+    // account from being read when the Claude Cloud tab is shown.
+    const cloud = res.body.providers.find((entry) => entry.provider === 'claude-cloud');
+    assert.equal(cloud.capturedAt, '2026-10-02T09:45:00.000Z', 'claude-cloud card time');
+    assert.equal(cloud.status, 'partial');
+    assert.equal(res.body.fetchedAt['claude-cloud'], null, 'claude-cloud read time');
+  }
+});
+
+test('with an account answer the Claude Cloud card carries the account read time', async () => {
+  const account = { usage: { five_hour: { utilization: 10, resets_at: '2026-10-02T12:00:00.000Z' } }, fetchedAt: '2026-10-02T09:50:00.000Z' };
+  const { app, planUsageService } = setup({ claudeAccountUsageService: { getAccountUsage: async () => account, peekAccountUsage: () => account } });
+  planUsageService.saveSnapshot('claude-cloud', { session: { totalCostUsd: 0.2, modelUsage: [] } }, { source: 'worker', capturedAt: '2026-10-02T09:45:00.000Z' });
+  const res = await getUsage(app, { cached: '1' });
+  assert.equal(res.body.fetchedAt['claude-cloud'], '2026-10-02T09:50:00.000Z');
 });
 
 test('Check now on the Codex card reads once; signed out, the card is hidden', async () => {
@@ -750,4 +811,102 @@ test('after a check names the account, a worker update through the route carries
   readOk = true;
   await check({ body: {}, params: {}, query: {}, headers: {} }, res());
   assert.equal(planUsageService.readSnapshot('codex-plan').payload.accountKey, stamped, 'the same key a whole read stores');
+});
+
+// ---------------------------------------------------------------------------
+// ?cached=1: what the relay holds, no provider read
+
+/** A relay with every provider on and a spy on each provider reader. */
+function setupWithReaderSpies() {
+  const reads = { copilotQuota: 0, copilotBilling: 0, grokBilling: 0, cursorDashboard: 0, deepseekBalance: 0, claudeAccount: 0, codexLimits: 0 };
+  let peeks = 0;
+  const { app } = setup({
+    grokEnabled: true,
+    deepseekEnabled: true,
+    codexPlanEnabled: true,
+    fetchUsageSummary: (callback) => { reads.copilotQuota += 1; callback(null, COPILOT_SUMMARY); },
+    fetchCopilotBillingUsage: async () => { reads.copilotBilling += 1; return { items: [], timePeriod: null, scope: 'dev-example', error: null }; },
+    fetchGrokBillingUsage: async () => { reads.grokBilling += 1; return null; },
+    claudeAccountUsageService: {
+      getAccountUsage: async () => { reads.claudeAccount += 1; return ACCOUNT; },
+      peekAccountUsage: () => { peeks += 1; return reads.claudeAccount > 0 ? ACCOUNT : null; },
+    },
+    deepseekBalanceService: { getBalance: async () => { reads.deepseekBalance += 1; return DEEPSEEK_BALANCE; } },
+    codexPlanAccount: { status: async () => ({ state: 'signed_in' }), readRateLimits: async () => { reads.codexLimits += 1; return codexLimits(42); } },
+    extraDeps: {
+      getCursorProviderSettings: () => ({ configured: true, enabled: true, model: 'composer-2', models: ['composer-2'] }),
+      fetchCursorDashboardUsage: async () => { reads.cursorDashboard += 1; return null; },
+      usageRelayId: () => 'relay-a',
+    },
+  });
+  return { app, reads, peeks: () => peeks };
+}
+
+const NO_READS = { copilotQuota: 0, copilotBilling: 0, grokBilling: 0, cursorDashboard: 0, deepseekBalance: 0, claudeAccount: 0, codexLimits: 0 };
+
+test('cached=1 with an empty relay cache reads no provider: the cards come back "not read yet"', async () => {
+  const { app, reads, peeks } = setupWithReaderSpies();
+  const res = await getUsage(app, { cached: '1' });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(reads, NO_READS);
+  assert.deepEqual(res.body.live, []);
+  assert.equal(res.body.relayId, 'relay-a');
+  // The cards there are, each without a read time.
+  const ids = res.body.providers.map((card) => card.provider);
+  for (const id of ['github', 'claude', 'cursor', 'grok', 'deepseek', 'codex-plan']) {
+    assert.ok(ids.includes(id), `${id} card`);
+    assert.equal(res.body.fetchedAt[id], null, `${id} read time`);
+  }
+  const github = res.body.providers.find((card) => card.provider === 'github');
+  assert.equal(github.status, 'error');
+  assert.equal(github.message, 'Not read yet.');
+  // The Claude account came from the service's own kept answer (a peek, not a read).
+  assert.equal(peeks(), 1);
+  // Asked again: still nothing read, and nothing was put into the cache by the first call.
+  const again = await getUsage(app, { cached: '1' });
+  assert.deepEqual(reads, NO_READS);
+  assert.equal(again.body.fetchedAt.github, null);
+});
+
+test('cached=1 with a filled relay cache reads no provider and answers the kept cards with their read times', async () => {
+  const { app, reads } = setupWithReaderSpies();
+  // Fill the relay's cache: every provider read live once.
+  const filled = await getUsage(app);
+  assert.equal(filled.statusCode, 200);
+  assert.deepEqual(reads, { copilotQuota: 1, copilotBilling: 1, grokBilling: 1, cursorDashboard: 1, deepseekBalance: 1, claudeAccount: 1, codexLimits: 1 });
+  const before = { ...reads };
+
+  const res = await getUsage(app, { cached: '1' });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(reads, before);
+  assert.deepEqual(res.body.live, []);
+  // The kept readings, at the times they were read.
+  for (const id of ['github', 'cursor', 'grok']) assert.equal(res.body.fetchedAt[id], filled.body.fetchedAt[id], `${id} read time`);
+  assert.equal(typeof res.body.fetchedAt.github, 'string');
+  assert.equal(res.body.fetchedAt.claude, ACCOUNT.fetchedAt);
+  assert.equal(res.body.fetchedAt.deepseek, DEEPSEEK_BALANCE.fetchedAt);
+  const github = res.body.providers.find((card) => card.provider === 'github');
+  assert.equal(github.status, filled.body.providers.find((card) => card.provider === 'github').status);
+  assert.equal(github.status, 'ok');
+  assert.equal(res.body.providers.find((card) => card.provider === 'codex-plan').meters[0].used, 42);
+});
+
+test('providers=X with cached=1 reads X alone, also on a relay that has read nothing yet', async () => {
+  const { app, reads } = setupWithReaderSpies();
+  const res = await getUsage(app, { providers: 'deepseek', cached: '1' });
+  assert.deepEqual(reads, { ...NO_READS, deepseekBalance: 1 });
+  assert.deepEqual(res.body.live, ['deepseek']);
+  assert.equal(res.body.fetchedAt.deepseek, DEEPSEEK_BALANCE.fetchedAt);
+  assert.equal(res.body.fetchedAt.github, null);
+  // Without the flag the same call fills the cards the relay has no answer for (as before).
+  const { app: plain, reads: plainReads } = setupWithReaderSpies();
+  await getUsage(plain, { providers: 'deepseek' });
+  assert.deepEqual(plainReads, { ...NO_READS, copilotQuota: 1, copilotBilling: 1, grokBilling: 1, cursorDashboard: 1, deepseekBalance: 1 });
+});
+
+test('the answer names its relay: the id, or an empty one on a relay that has none', async () => {
+  const { app } = setup({});
+  assert.equal((await getUsage(app, { cached: '1' })).body.relayId, '');
+  const broken = setup({ extraDeps: { usageRelayId: () => { throw new Error('no registry'); } } });
+  assert.equal((await getUsage(broken.app, { cached: '1' })).body.relayId, '');
 });

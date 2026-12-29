@@ -521,12 +521,21 @@ test('routing: big and scattered canvases, no searched line through a card', () 
 });
 
 test('routing time: generated pipelines route within budget, every line searched and clear of the cards', () => {
-  // The targets are ~16 ms at 30 segments and ~50 ms at 60 (scripts/bench-pipeline-routing.mjs);
-  // the limits here leave room for a slow, busy test machine.
-  for (const row of benchRouting([30, 60], { moves: 3 })) {
+  // The targets are ~16 ms at 30 segments and ~50 ms at 60 (scripts/bench-pipeline-routing.mjs).
+  // Milliseconds say as much about the machine as about the router, so the budget is in two
+  // measures that do not: the search steps of a move (the same on every machine: 78,656 and
+  // 311,456 here, the limit about 1.3 times that), and a move's time over the time of a fixed
+  // loop run right before and after it (about 0.3 and 1.4; the limit, 0.15 per segment, is a
+  // wide net for a router whose every step got slow). The router's own time cap is off
+  // (budgetMs: Infinity), so only its step budget can send a line the cheap way, and a
+  // move that gave up early (fewer steps than its search needs) shows as a cheap line.
+  const stepLimit = { 30: 100000, 60: 400000 };
+  for (const row of benchRouting([30, 60], { moves: 3, calibrated: true, budget: { budgetMs: Infinity } })) {
     assert.equal(row.cheap, 0, `${row.segments} segments: every line searched`);
+    assert.equal(row.moveCheap, 0, `${row.segments} segments: every line of every move searched`);
     assert.equal(row.throughCards, 0, `${row.segments} segments: no line through a card`);
-    assert.ok(row.moveMedian < row.segments * 4, `${row.segments} segments: a move routes in ${row.moveMedian.toFixed(1)} ms`);
+    assert.ok(row.moveSteps < stepLimit[row.segments], `${row.segments} segments: a move routes in ${row.moveSteps} search steps`);
+    assert.ok(row.moveRatio < row.segments * 0.15, `${row.segments} segments: a move routes in ${row.moveRatio.toFixed(2)} calibration loops (${row.moveMedian.toFixed(1)} ms)`);
   }
 });
 

@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 
 import { registerMessagesRoutes } from './messages-routes.mjs';
 import {
+  RELAY_MAINTENANCE_HOLD_REASON,
   RELAY_SHUTDOWN_QUEUED_REASON,
+  isRelayMaintenanceHeld,
   isRelayShutdownQueued,
+  relayShutdownGateReply,
   queuedShutdownCanProceed,
 } from '../services/relay-shutdown-gate.mjs';
 
@@ -124,4 +127,32 @@ test('the gate reads the runtime flag or the shutdown state', () => {
   // With the flag the shutdown state (which counts the queue) is never read.
   const flagged = { relayShutdownQueued: false, get relayShutdown() { throw new Error('read the state'); } };
   assert.equal(isRelayShutdownQueued(flagged), false);
+});
+
+test('a maintenance hold stops the pending route from handing out rows, and its end lets them go again', async () => {
+  const calls = [];
+  let hold = { since: '2030-01-01T02:00:00.000Z', phase: 'waiting', until: '2030-01-01T03:01:00.000Z', by: { pipeline: 'night-maintenance', run: 7 } };
+  const runtimeState = { relayPaused: false, relayShutdownQueued: false, relayShutdown: { status: 'idle' }, maintenanceHold: () => hold };
+  const handler = pendingHandler(makeDeps({ runtimeState, calls }));
+  const { status, body } = await invokePending(handler);
+  assert.equal(status, 200);
+  assert.equal(body.message, null);
+  assert.equal(body.paused, true);
+  assert.equal(body.reason, RELAY_MAINTENANCE_HOLD_REASON);
+  assert.deepEqual(calls, [], 'no dequeue is attempted while the relay is held: the rows stay queued');
+
+  hold = null;
+  const after = await invokePending(handler);
+  assert.notEqual(after.body?.reason, RELAY_MAINTENANCE_HOLD_REASON);
+  assert.equal(calls[0], 'queueCounts', 'the route reaches the dequeue again');
+});
+
+test('the gate reads the maintenance hold of the moment', () => {
+  assert.equal(isRelayMaintenanceHeld({ maintenanceHold: () => ({ phase: 'idle' }) }), true);
+  assert.equal(isRelayMaintenanceHeld({ maintenanceHold: () => null }), false);
+  assert.equal(isRelayMaintenanceHeld({}), false);
+  assert.equal(isRelayMaintenanceHeld(null), false);
+  assert.equal(isRelayShutdownQueued({ relayShutdownQueued: false, maintenanceHold: () => ({ phase: 'waiting' }) }), true);
+  assert.deepEqual(relayShutdownGateReply({ maintenanceHold: () => ({ phase: 'waiting' }) }), { message: null, paused: true, reason: RELAY_MAINTENANCE_HOLD_REASON });
+  assert.equal(relayShutdownGateReply({ relayShutdownQueued: true, maintenanceHold: () => null }).reason, RELAY_SHUTDOWN_QUEUED_REASON);
 });

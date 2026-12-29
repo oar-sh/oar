@@ -18,6 +18,8 @@ import { registerConversationGroupRoutes } from './conversation-group-routes.mjs
 import { createAgentRightsService } from '../services/agent-rights-service.mjs';
 import { createProjectService, PROJECT_ERRORS } from '../services/project-service.mjs';
 import { PROJECT_REF_UNAVAILABLE } from '../services/session-project-ref.mjs';
+import { createTokenUsageService } from '../services/token-usage-service.mjs';
+import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 
 // A session's project slice through the routes: bootstrap, PATCH …/settings
 // (update_session), the list and the detail, against the REAL schema. Relay
@@ -366,6 +368,51 @@ test('a bootstrap keeps who started it; a lineage only from this relay\'s own ag
   assert.equal(unbound.lineage, undefined);
 });
 
+// ─── A session linked to a milestone ─────────────────────────────────────────
+
+test('a bootstrap and update_session take a milestone with its project: stored, answered, shown; never beside a slice', async () => {
+  const fx = setup();
+  const ids = withProjects(fx.db);
+  const m1 = createProjectService({ db: fx.db, selfRelayId: SELF_ID }).readProject('alpha').milestones[0].id;
+  const body = { title: 'Milestone lead', relayMode: 'agent', model: 'gpt-5.4-mini' };
+  const created = await fx.call('POST /api/conversation/bootstrap', { body: { ...body, project: 'alpha', milestone: 'm1' } });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const ref = { homeRelayId: SELF_ID, projectId: ids.alpha, sliceId: null, milestoneId: m1 };
+  assert.deepEqual(created.body.projectRef, ref);
+  assert.equal(storedRef(fx, created.body.conversationId).milestoneId, m1);
+  const detail = await fx.call('GET /api/conversation/:id', { params: { id: created.body.conversationId }, query: {} });
+  assert.deepEqual(detail.body.projectRef, ref);
+
+  const before = fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n;
+  for (const [extra, pattern] of [
+    [{ project: 'alpha', slice: 's1', milestone: 'm1' }, /a slice or to a milestone, not both/],
+    [{ milestone: 'm1' }, /a milestone needs its project/],
+    [{ project: 'alpha', milestone: 'm9' }, /no such milestone in this project/],
+    [{ project: 'beta', milestone: m1 }, /no such milestone in this project/],
+  ]) {
+    const refused = await fx.call('POST /api/conversation/bootstrap', { body: { ...body, ...extra } });
+    assert.equal(refused.body.ok, false, JSON.stringify(extra));
+    assert.match(refused.body.error, pattern);
+  }
+  assert.equal(fx.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n, before, 'a refusal creates nothing');
+
+  const { child } = await fx.agentMade();
+  const set = await fx.asLocalAgent(child, { settings: { project: 'alpha', milestone: 'm1' } });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.deepEqual(set.body.changed, ['project', 'milestone']);
+  assert.deepEqual(set.body.settings.project, ref);
+  const toSlice = await fx.asLocalAgent(child, { settings: { slice: 's1' } });
+  assert.deepEqual(toSlice.body.changed, ['slice', 'milestone']);
+  assert.deepEqual(storedRef(fx, child).milestoneId, undefined);
+  const back = await fx.asLocalAgent(child, { settings: { milestone: m1 } });
+  assert.deepEqual(back.body.changed, ['slice', 'milestone']);
+  assert.deepEqual([storedRef(fx, child).sliceId, storedRef(fx, child).milestoneId], [null, m1]);
+  const both = await fx.asLocalAgent(child, { settings: { slice: 's1', milestone: 'm1' } });
+  assert.equal(both.status, 400);
+  assert.match(both.body.error, /milestone and slice cannot both be set/);
+  assert.equal(storedRef(fx, child).milestoneId, m1, 'nothing changed');
+});
+
 // ─── PATCH …/settings (update_session) ───────────────────────────────────────
 
 test('update_session sets a project and slice, a slice alone, and project null clears them', async () => {
@@ -400,6 +447,46 @@ test('update_session sets a project and slice, a slice alone, and project null c
   const none = await fx.asLocalAgent(child, { settings: { project: null } });
   assert.equal(none.status, 200);
   assert.deepEqual(none.body.changed, []);
+});
+
+test('update_session that sets a project or slice files the session\'s earlier turns under it once and answers how many', async () => {
+  const fx = setup();
+  const ids = withProjects(fx.db);
+  const { child } = await fx.agentMade();
+  const tokens = createTokenUsageService({ db: fx.db, now: () => fx.clock.now, timeZone: 'UTC', logger: { log() {}, warn() {} } });
+  const turn = (turnId, inputTokens) => {
+    const parsed = normalizeTurnTokenUsageReport({ conversationId: child, turnId, runId: 'run-1', models: [{ model: 'composer-2', inputTokens }] });
+    assert.equal(parsed.ok, true, parsed.error);
+    tokens.recordTurn({ conversationId: child, provider: 'cursor', billing: '', report: parsed.report });
+  };
+  const filed = () => fx.db.prepare('SELECT turn_id, project_id, slice_id, input_tokens FROM project_usage_turns ORDER BY turn_id').all().map((row) => Object.values(row));
+  turn('turn-1', 100);
+  turn('turn-2', 40);
+  assert.deepEqual(filed(), []);
+
+  const set = await fx.asLocalAgent(child, { settings: { project: 'alpha', slice: 's1' } });
+  assert.equal(set.status, 200, JSON.stringify(set.body));
+  assert.equal(set.body.filedTurns, 2);
+  assert.deepEqual(filed(), [['turn-1', ids.alpha, ids.s1, 100], ['turn-2', ids.alpha, ids.s1, 40]]);
+
+  // A turn of the session under s1, then the slice moves: only what is not filed yet goes under s2.
+  turn('turn-3', 7);
+  fx.db.prepare('DELETE FROM project_usage_turns WHERE turn_id = ?').run('turn-2');
+  const moved = await fx.asLocalAgent(child, { settings: { slice: 's2' } });
+  assert.deepEqual(moved.body.changed, ['slice']);
+  assert.equal(moved.body.filedTurns, 1);
+  assert.deepEqual(filed(), [['turn-1', ids.alpha, ids.s1, 100], ['turn-2', ids.alpha, ids.s2, 40], ['turn-3', ids.alpha, ids.s1, 7]]);
+
+  // Nothing set, a link cleared, another setting: no count, nothing filed.
+  const same = await fx.asLocalAgent(child, { settings: { project: 'alpha' } });
+  assert.equal('filedTurns' in same.body, false);
+  const cleared = await fx.asLocalAgent(child, { settings: { project: null } });
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+  assert.equal('filedTurns' in cleared.body, false);
+  turn('turn-4', 3);
+  const again = await fx.asLocalAgent(child, { settings: { project: 'alpha' } });
+  assert.equal(again.body.filedTurns, 1);
+  assert.equal(filed().length, 4);
 });
 
 test('update_session with a project that cannot take the session changes nothing, not even the other settings', async () => {

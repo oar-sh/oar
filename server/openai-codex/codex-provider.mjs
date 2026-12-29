@@ -13,6 +13,7 @@ import { openAIBridgeChatsEnabled, OPENAI_BRIDGE_CHATS_SETTING } from '../../sha
 import { describeCodexInstall, describeOpenAICodexState, OPENAI_CODEX_DISABLED_CODE } from './codex-settings-state.mjs';
 import { CODEX_PLAN_CODES, createCodexAccount, inCodexPlanWords } from './codex-account.mjs';
 import { CODEX_PLAN_SETTINGS_PATH, codexPlanSignedInOnDisk, codexPlanSwitchOn } from './codex-worker-launch.mjs';
+import { copyCodexRollout } from './codex-rollout-copy.mjs';
 
 export const OPENAI_CODEX_SETTINGS_PATH = 'Settings → Providers → OpenAI API';
 const OPENAI_CODEX_ENABLED_SETTING = MODEL_BRIDGE_PROVIDERS[OPENAI_API_PROVIDER_TYPE].settings.codexEnabled;
@@ -311,6 +312,11 @@ export function createOpenAICodexProvider({ readAppSettingValue, writeAppSetting
     },
     /** codex-plan ("Codex", the ChatGPT plan): createCodexPlanProvider's. */
     plan,
+    /**
+     * A billing switch's copy of one chat's thread from the one mode's Codex
+     * home to the other's (codex-rollout-copy.mjs): `{ conversationId, threadId, from, to }`.
+     */
+    copyThreadRollout: (args) => copyCodexRollout({ ...args, dataDir }),
     /** Relay shutdown: the account host's timers, a waiting sign-in and its Codex. */
     dispose: () => { void account?.stop?.()?.catch?.(() => {}); },
     /** Whether new openai-api chats may start. */

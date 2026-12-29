@@ -26,8 +26,10 @@
  *
  * Writes go through the project service's own calls, each with a write id
  * per step and edge, so the engine's at-least-once end hooks are no-ops the
- * second time. A step without a session of this relay (script, HTTP, image,
- * branch, a gate, a step on a paired relay), and the milestone and slices
+ * second time. A step's session writes as itself, on this relay or on a
+ * paired one (its relay and session id there), with the step it runs for
+ * kept as context (run, step, segment). A step without a session (script,
+ * HTTP, image, branch, a gate), and the milestone and slices
  * themselves, are written as the run: an in-process agent whose
  * conversation id has a space in it, so no session row, agent token or peer
  * can ever be it (runActorId).
@@ -51,15 +53,15 @@ import { PIPELINE_CARD_SYSTEM, PIPELINE_GATE_SYSTEM, stepRelayId } from './pipel
 import { fanoutState } from './pipeline-fanout.mjs';
 import { skippedAfterFailure, skippedByPolicy } from './pipeline-relay-offline.mjs';
 import { pipelineGraph } from './pipeline-graph.mjs';
+import { linkKey } from './pipeline-link-key.mjs';
+
+export { linkKey };
 
 export const PROJECT_LINK_PER_RUN = 'per_run';
-// The project's key length (project-service PROJECT_LIMITS.key).
-const KEY_MAX = 40;
 const NOTE_CLIP = 600;
 // Segment types whose step claims its slice once its session is known
 // (onStepSession); the others claim as the run when they start.
 const SESSION_TYPES = new Set(['agent', 'check']);
-const ID_PREFIXES = ['prj_', 'mst_', 'slc_'];
 // Parsed revisions kept at once (the oldest goes first).
 export const PROJECT_LINK_MODEL_CACHE = 64;
 
@@ -73,15 +75,6 @@ const clip = (value, max = NOTE_CLIP) => {
 /** The run's own writer id: a space in it, so no conversation row or token is ever this. */
 export function runActorId(runId) {
   return `pipeline run ${text(runId)}`;
-}
-
-/** A project key from parts, cut to KEY_MAX with a short hash of the whole when longer. */
-export function linkKey(...parts) {
-  let key = parts.map((part) => String(part)).join('-').replace(/[^A-Za-z0-9._-]/g, '-');
-  if (ID_PREFIXES.some((prefix) => key.toLowerCase().startsWith(prefix))) key = `p-${key}`;
-  if (key.length <= KEY_MAX) return key;
-  const hash = createHash('sha256').update(key).digest('hex').slice(0, 6);
-  return `${key.slice(0, KEY_MAX - hash.length - 1)}-${hash}`;
 }
 
 /** The model's project link: { key, milestone } (milestone per_run by default), or null. */
@@ -180,15 +173,36 @@ export function createPipelineProjectLink({
     };
   }
 
-  /** The step's session as a writer, when it is a session of this relay; else null. */
+  /**
+   * The step's session as a writer, or null when the step has none. A step
+   * on a paired relay is its session there (that relay's id and the id its
+   * bootstrap answered), with the step it runs for as the context. A
+   * session this relay's pipelines made has the session alone as its line;
+   * a permanent executor's session there has a line this relay cannot know,
+   * so it verifies nothing.
+   */
   function sessionActor(step) {
     const named = text(step.conversationId);
     if (!named) return null;
+    const there = stepRelayId(step.relay, selfRelayId());
+    if (there) {
+      const known = text(step.executor?.kind) !== 'permanent';
+      return {
+        kind: 'agent',
+        relayId: there,
+        conversationId: named,
+        calledAs: named,
+        relayName: '',
+        rights: [],
+        lineage: known ? [{ relayId: there, conversationId: named }] : null,
+        lineageUnknown: !known,
+        run: stepContext(step),
+      };
+    }
     // A step can still name a session that was compacted since: its claim belongs to the live one.
     let conversationId = named;
     try { conversationId = text(liveConversationId(named)) || named; } catch {}
     const self = selfRelayId();
-    if (stepRelayId(step.relay, self)) return null;
     let context = null;
     try { context = parts()?.verifier?.()?.verifierContext?.(conversationId) || null; } catch { context = null; }
     return {
@@ -200,7 +214,31 @@ export function createPipelineProjectLink({
       rights: [],
       lineage: context ? context.lineage : null,
       lineageUnknown: context ? !!context.lineageUnknown : true,
+      run: stepContext(step),
     };
+  }
+
+  /** The step a session writes for: what its history entries keep of the run. */
+  function stepContext(step) {
+    return { runId: text(step.runId), stepId: text(step.id), segment: text(step.segment) };
+  }
+
+  /**
+   * The link a step's session is created with: the run's project and the
+   * slice of the step's segment, of this relay, built from the run's own
+   * plan alone. Null when the run is not mirrored or the segment has no slice.
+   */
+  function sessionRefOf(step, run) {
+    try {
+      const plan = planOf(run);
+      const key = plan ? sliceOf(plan, step) : null;
+      const sliceId = key ? text(sliceState(plan, key)?.id) : '';
+      const homeRelayId = selfRelayId();
+      return sliceId && homeRelayId ? { homeRelayId, projectId: plan.projectId, sliceId } : null;
+    } catch (error) {
+      warn(`run ${run?.id}: the step's project link was not read (${error?.message || error})`);
+      return null;
+    }
   }
 
   /** The owner who answered a gate step's card on this relay's own UI, or null when not known. */
@@ -683,5 +721,5 @@ export function createPipelineProjectLink({
   /** What the link keeps in memory (tests): runs with a plan, parsed revisions, runs warned about. */
   const sizes = () => ({ plans: plans.size, models: models.size, warned: warned.size });
 
-  return { register, onStepStarted, onStepSession, onStepEnded, onRunEnded, planOf, sizes };
+  return { register, onStepStarted, onStepSession, onStepEnded, onRunEnded, planOf, sessionRefOf, sizes };
 }

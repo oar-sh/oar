@@ -22,6 +22,9 @@ import { buildVerificationItem, formatInboxAge, inboxSessionUrl } from './inbox-
 import { formatPausedUntil, openThereUrl, progressView, projectStateText } from './projects-view.mjs';
 import { projectImportState, projectImportStateNote } from './project-import-view.mjs';
 import { RELEASES_CSS, releaseNesting, singlesFoldId } from './project-page-releases.mjs';
+import { markReleaseDrag } from './project-release-order.mjs';
+import { CONTRIBUTORS_CSS, contributorModel, contributorsNode, isVerifying, shownContributors } from './project-page-contributors.mjs';
+import { ACTIVE_MARK, DONE_MARK, LIVE_CSS, RUNNING_MARK, VERIFYING_MARK, activitySlot, agentsActiveNode, liveModel, liveNode, liveWhere } from './project-page-live.mjs';
 
 export const PROJECT_PAGE_BLOCKS = Object.freeze(['milestones', 'waiting', 'running', 'usage', 'changes']);
 export const LAST_SEEN_PREFIX = 'oar.projectPage.seen.';
@@ -503,19 +506,7 @@ export function claimHolderText(claimed) {
   return ownerModel(claimed)?.text || '';
 }
 
-// Being verified: implemented, not waiting on the owner's Verify, and a
-// working session carries it that neither implemented nor claimed it (a
-// checker). Conversation ids are unique across relays. A session's ref names
-// one slice, so a checker of two slices spins only the one its ref names.
-function isVerifying(slice, workingSessions) {
-  if (slice?.state !== 'implemented' || slice?.awaitingOwner === true) return false;
-  const id = toText(slice?.id);
-  const key = toText(slice?.key);
-  const makers = new Set([...list(slice?.implementers).map((who) => toText(obj(who).conversationId)), toText(obj(slice?.claimed).conversationId)].filter(Boolean));
-  return workingSessions.some((session) => ((id && session.sliceId === id) || (key && session.sliceKey === key)) && !makers.has(session.id));
-}
-
-function sliceModel(slice, { links, readOnly, working, workingSessions = [], can = () => !readOnly, projectBranch = '', releaseKeys = new Map() }) {
+function sliceModel(slice, { links, readOnly, working, workingSessions = [], roots = new Map(), can = () => !readOnly, projectBranch = '', releaseKeys = new Map(), where = undefined }) {
   const targetBranch = toText(slice?.targetBranch);
   const verified = obj(slice?.verified);
   const isVerified = slice?.state === 'verified';
@@ -529,8 +520,11 @@ function sliceModel(slice, { links, readOnly, working, workingSessions = [], can
     stateText: SLICE_STATE_TEXT[slice?.state] || 'Unknown',
     // In progress, and a session that carries it works now (on any relay).
     active: slice?.state === 'in_progress' && (working.has(`id:${toText(slice?.id)}`) || working.has(`key:${toText(slice?.key)}`)),
-    verifying: isVerifying(slice, workingSessions),
+    verifying: isVerifying(slice, workingSessions, roots),
     owner: ownerModel(slice?.claimed),
+    // Hidden when it only repeats the owner session (shownContributors).
+    contributors: shownContributors(slice, roots).map(contributorModel),
+    live: liveModel(slice?.activity, where),
     awaitingOwner: slice?.awaitingOwner === true,
     merged: mergedModel(slice?.merged),
     // The release group it counts in (its own, else its milestone's): its key on a chip.
@@ -656,6 +650,8 @@ function activityModel(relays, { now, selfNow = now, homeUrl = '' }) {
         title: toText(session?.title) || 'Untitled session',
         sliceId: toText(session?.sliceId),
         sliceKey: toText(session?.sliceKey),
+        // The root of its compaction chain, where it is not the session itself.
+        rootId: toText(session?.rootId) || id,
         working,
         stateText: working ? `${stale ? 'was working' : 'working'}${waitingOn ? `: waiting on ${waitingOn}` : ''}` : 'idle',
         lastText: age ? `last activity ${age === 'just now' ? 'just now' : `${age} ago`}` : '',
@@ -697,6 +693,7 @@ const USAGE_COLUMNS = Object.freeze([
   { id: 'cost', title: 'Cost', cost: true },
 ]);
 export const USAGE_GROK_NOTE = 'Grok costs count as an estimate: a run on an API key can\'t be told apart from one on the subscription.';
+export const USAGE_GEMINI_PLAN_NOTE = 'Gemini plan costs count as an estimate, unconfirmed: OAR prices each turn at Gemini API prices; the plan is billed flat.';
 
 function countOf(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : 0;
@@ -830,7 +827,10 @@ function usageModel(data, { titles, now, formatTime }) {
       { id: 'slices', title: 'By slice', head: 'Slice', rows: slices },
       { id: 'weeks', title: 'By week', head: 'Week', rows: turns ? weeks : [] },
     ].filter((table) => table.rows.length),
-    notes: usage.grokEstimate === true ? [USAGE_GROK_NOTE] : [],
+    notes: [
+      ...(usage.grokEstimate === true ? [USAGE_GROK_NOTE] : []),
+      ...(usage.geminiPlanEstimate === true ? [USAGE_GEMINI_PLAN_NOTE] : []),
+    ],
     relays: usageRelayLines(data.activity, columns, { now, formatTime }),
   };
 }
@@ -1248,6 +1248,8 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
   const activity = activityModel(data.activity, { now, selfNow, homeUrl: home.self === false ? toText(home.url) : '' });
   // The slices a working session carries now, by id and by key.
   const workingSessions = activity.sessions.filter((session) => session.working);
+  const roots = new Map(activity.sessions.map((session) => [session.id, session.rootId]));
+  const where = liveWhere(data.activity, home);
   const working = new Set(workingSessions
     .flatMap((session) => [session.sliceId && `id:${session.sliceId}`, session.sliceKey && `key:${session.sliceKey}`]).filter(Boolean));
   const filter = finishedFilter(data.milestones, { mode: filterMode, shownAnyway });
@@ -1258,7 +1260,7 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
     const slices = list(milestone?.slices).map((slice) => {
       keys.slices.set(toText(slice?.id), toText(slice?.key));
       titles.slices.set(toText(slice?.id), toText(slice?.title));
-      return sliceModel(slice, { links, readOnly, working, workingSessions, can, projectBranch: toText(obj(project.repo).branch), releaseKeys: keys.releases });
+      return sliceModel(slice, { links, readOnly, working, workingSessions, roots, can, projectBranch: toText(obj(project.repo).branch), releaseKeys: keys.releases, where });
     });
     const kept = slices.filter((slice) => slice.state !== 'dropped');
     const state = toText(milestone?.state);
@@ -1285,6 +1287,7 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
       open: !!current && toText(milestone?.id) === current,
       // A spinner while one of its slices is active or being verified; else a check once it is done.
       running: slices.some((slice) => slice.active || slice.verifying),
+      live: liveModel(milestone?.activity, where), agentsActive: milestone?.agentsActive,
       done: milestone?.state === 'closed' || (kept.length > 0 && kept.every((slice) => slice.state === 'verified')),
       // Left out of the page by the funnel's choice, or by its search.
       hidden: filter.hidden.has(toText(milestone?.id)) || searchHidden,
@@ -1445,22 +1448,7 @@ function block(doc, id, title) {
   return node;
 }
 
-const ACTIVE_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Active now' });
-const RUNNING_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Work running' });
-export const VERIFYING_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Being verified' });
-const DONE_MARK = Object.freeze({ className: 'project-activity-done', label: 'Done', text: '✓' });
-
-// The slot keeps its width with a mark in it or none: nothing moves when one comes or goes.
-function activitySlot(doc, mark) {
-  const slot = el(doc, 'span', 'project-activity-slot');
-  if (!mark) return slot;
-  const node = el(doc, 'span', mark.className, mark.text);
-  node.setAttribute('role', 'img');
-  node.setAttribute('aria-label', mark.label);
-  node.title = mark.label;
-  slot.append(node);
-  return slot;
-}
+export { VERIFYING_MARK };
 
 // An id part made of any text, one to one: every character but a letter or
 // a digit is written as "_<hex>_", so a "-" only ever joins two parts.
@@ -1475,7 +1463,7 @@ export function sliceBodyId(projectId, sliceId) {
 
 // Whether the row has anything beyond its head and owner line to fold away.
 function hasFold(slice) {
-  return !!(slice.targetBranch || slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || list(slice.dismissed).length || slice.note || slice.links.length);
+  return !!(slice.targetBranch || slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || list(slice.dismissed).length || slice.note || slice.links.length || list(slice.contributors).length);
 }
 
 const DROPPABLE = new Set(['planned', 'ready', 'in_progress', 'implemented']);
@@ -1557,6 +1545,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
     head.append(mark);
   }
   row.append(head);
+  if (list(slice.live).length) row.append(liveNode(doc, slice.live));
   // The ⋮ in a strip of its own down the row's right edge, outside the head:
   // a tap beside it folds nothing.
   if (slice.menu) row.append(toolsStrip(doc, 'project-slice-tools', [sliceMenuButton(doc, slice, projectId)]));
@@ -1612,6 +1601,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
     body.append(dismissed);
   }
   if (slice.note) body.append(el(doc, 'p', 'project-slice-note', slice.note));
+  if (list(slice.contributors).length) body.append(contributorsNode(doc, slice.contributors, { el, actionButton }));
   if (slice.links.length) body.append(linksNode(doc, slice.links, { removable: slice.menu ? slice.id : '', projectId }));
   row.append(body);
   return row;
@@ -1927,11 +1917,13 @@ export function releaseMembersDialogNode(doc, { group }) {
  * Close as release: the release version (the key until changed), the commit
  * it ships (required), a tag, and the notes (the draft, editable). Slices
  * still open are named in the lead: the relay refuses the close for them.
+ * The notes' "## <version>" first line follows the version while it is
+ * still the line the dialog wrote; once the owner edits it, it stays.
  */
 export function releaseCloseDialogNode(doc, { group }) {
   const g = obj(group);
   const open = list(g.openKeys);
-  return formDialogNode(doc, {
+  const dialog = formDialogNode(doc, {
     id: 'release-close',
     title: `Close ${toText(g.key) || 'the release group'} as a release`,
     lead: open.length
@@ -1945,6 +1937,16 @@ export function releaseCloseDialogNode(doc, { group }) {
       { name: 'notes', label: 'Release notes', kind: 'textarea', rows: 8, value: toText(g.notesDraft), maxLength: FORM_LIMITS.notes },
     ],
   });
+  const version = dialog.querySelector('[name="releaseVersion"]');
+  const notes = dialog.querySelector('[name="notes"]');
+  let heading = `## ${toText(g.key)}`;
+  version.addEventListener('input', () => {
+    const end = notes.value.indexOf('\n');
+    if ((end < 0 ? notes.value : notes.value.slice(0, end)) !== heading) return;
+    heading = `## ${version.value.trim()}`;
+    notes.value = heading + (end < 0 ? '' : notes.value.slice(end));
+  });
+  return dialog;
 }
 
 /** A released group's notes, to edit. */
@@ -2152,7 +2154,7 @@ function toolsStrip(doc, className, buttons) {
   return strip;
 }
 
-export const ADD_RELEASE_LABEL = 'Add release group';
+export const ADD_RELEASE_LABEL = '+ add Release';
 
 // A release group's ⋮: what its menu reads is the page's own (by its id).
 function releaseMenuButton(doc, group) {
@@ -2165,7 +2167,7 @@ function releaseMenuButton(doc, group) {
 
 /**
  * The release groups above the milestones: shown while there are any, or
- * while the owner may add one (then Add release group alone). Each group is
+ * while the owner may add one ("+ add Release" in the section's head). Each group is
  * a fold (an open one unfolded, a released one folded; this browser keeps
  * the choice) holding its record, its milestones and its Single slices.
  */
@@ -2173,17 +2175,16 @@ function releasesNode(doc, model, options) {
   const { releases, nest } = model.blocks.milestones;
   if (!releases.groups.length && !releases.add) return null;
   const node = el(doc, 'div', 'project-releases');
-  if (nest) {
-    node.append(el(doc, 'h4', 'project-releases-title', 'Releases'));
-    const rows = el(doc, 'ul', 'project-release-list');
-    for (const item of nest.groups) rows.append(releaseGroupNode(doc, model, item, options));
-    node.append(rows);
-  }
+  const head = node.appendChild(el(doc, 'div', 'project-releases-head'));
+  head.append(el(doc, 'h4', 'project-releases-title', 'Releases'));
   if (releases.add) {
-    const add = actionButton(doc, 'project-release-add', `+ ${ADD_RELEASE_LABEL}…`, { pageAction: 'add-release' });
+    const add = actionButton(doc, 'project-release-add', ADD_RELEASE_LABEL, { pageAction: 'add-release' });
     add.setAttribute('aria-haspopup', 'dialog');
-    node.append(add);
+    add.title = 'Add a release group';
+    head.append(add);
   }
+  const rows = nest ? node.appendChild(el(doc, 'ul', 'project-release-list')) : null;
+  for (const item of nest?.groups || []) rows.append(releaseGroupNode(doc, model, item, options));
   return node;
 }
 
@@ -2194,6 +2195,7 @@ function releaseGroupNode(doc, model, { group, milestones, singles, open }, opti
   fold.dataset.foldId = group.id;
   fold.open = open;
   const head = el(doc, 'summary', 'project-release-head');
+  markReleaseDrag(head, group, model.blocks.milestones.releases.groups);
   head.append(el(doc, 'span', 'project-release-key', group.key));
   if (group.title) head.append(el(doc, 'span', 'project-release-title', group.title));
   head.append(el(doc, 'span', 'project-release-state', group.stateText));
@@ -2282,11 +2284,13 @@ function milestoneNode(doc, model, milestone, { unfolded, milestoneFilterOpen = 
   summary.append(el(doc, 'span', 'project-milestone-title', milestone.title));
   if (milestone.closed) summary.append(el(doc, 'span', 'project-milestone-closed', 'closed'));
   if (milestone.parked) summary.append(el(doc, 'span', 'project-milestone-closed', 'parked'));
+  summary.append(...[agentsActiveNode(doc, milestone.agentsActive)].filter(Boolean));
   // Its own bar, in the summary: seen folded and unfolded.
   if (milestone.progress) {
     summary.append(progressNode(doc, milestone.progress, { tag: 'span', className: 'project-milestone-progress', name: `${milestone.title}: progress` }));
   }
   fold.append(summary);
+  if (list(milestone.live).length) fold.append(liveNode(doc, milestone.live, { className: 'is-milestone' }));
   if (milestone.slices.length) {
     const slices = el(doc, 'ol', 'project-slices');
     slices.dataset.milestoneId = milestone.id;
@@ -2863,6 +2867,8 @@ export const PROJECT_PAGE_CSS = `
   .project-slice-warnings { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--warn); font-size: var(--fs-meta-sm); }
   .project-slice-dismissed { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-sm); }
   .project-page-warning-dismiss, .project-page-warning-undismiss { font: inherit; color: var(--text); background: none; border: 1px solid var(--border); border-radius: calc(4px * var(--ui-scale)); padding: 0 calc(6px * var(--ui-scale)); cursor: pointer; }
+  ${CONTRIBUTORS_CSS}
+  ${LIVE_CSS}
   .project-slice-note { margin: 0; white-space: pre-wrap; font-size: var(--fs-meta-sm); }
   .project-page-session-row.is-working .project-page-session-state { color: var(--accent); font-weight: 600; }
   .project-page-session-row.is-stale { opacity: 0.6; }

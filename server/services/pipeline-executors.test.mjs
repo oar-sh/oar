@@ -32,6 +32,9 @@ import {
   stepRelay,
 } from './pipeline-executors.mjs';
 import { createAgentHandlers } from './pipeline-segments.mjs';
+import { PROJECTS_WITH_STEP_LINKS } from './pipeline-step-link.mjs';
+import { createProjectService } from './project-service.mjs';
+import { readProjectRef } from './session-project-ref.mjs';
 
 const OWNER = { kind: 'person' };
 const QUIET = { warn() {}, log() {} };
@@ -150,7 +153,7 @@ function realPorts(db, { sessionsOff, usage, created, loopback, clock, groups })
   return dispatcher.pipelineCalls;
 }
 
-function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0, sessionsOff = false, excludeOthers = false, real = false, usage = null, defaultProvider = 'claude', peerPermission = 'full', peerStores = (asked) => asked || null, workspaceRoot = '', groups = null, images = null, agents = false, mcpServers = () => null, mcpHealthOf = () => null } = {}) {
+function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0, sessionsOff = false, excludeOthers = false, real = false, usage = null, defaultProvider = 'claude', peerPermission = 'full', peerStores = (asked) => asked || null, workspaceRoot = '', groups = null, images = null, agents = false, mcpServers = () => null, mcpHealthOf = () => null, stepLink = null, inboundEnabled = () => true, peerLevel = 0, peerHold = false } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   let clock = Date.parse('2026-12-18T08:00:00.000Z');
@@ -218,7 +221,7 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
     return undefined;
   }
   // A paired relay (relay-b, "peer-b"): its sessions, the sends and waits that reach it, its archive.
-  const peer = { id: 'rr_b', name: 'peer-b', relayId: 'relay-b', permission: peerPermission };
+  const peer = { id: 'rr_b', name: 'peer-b', relayId: 'relay-b', permission: peerPermission, projectsLevel: peerLevel, ...(peerHold ? { identityHold: true } : {}) };
   const far = { sessions: new Map(), sent: [], waits: [], archived: [], reads: [], turn: new Map() };
   const farMissing = () => new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.notFound, 'not found', { status: 404 });
   const fakePorts = {
@@ -314,6 +317,8 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
     workspaceRoot: () => workspaceRoot,
     mcpServers,
     mcpHealthOf,
+    ...(stepLink ? { stepLink } : {}),
+    ...(inboundEnabled ? { inboundEnabled } : {}),
   });
   executors.register();
   // agents: the real agent handler (pipeline-segments.mjs), its events still recorded.
@@ -2235,4 +2240,78 @@ test('real dispatcher: an unknown filled model fails the step with the dispatche
   assert.equal(literal.state, 'failed', 'the provider is sent as written');
   assert.match(literal.error.message, /\{\{ inputs\.model \}\}/);
   assert.equal(provider.created.length, 0);
+});
+
+// ─── A step session's project link ──────────────────────────────────────────
+
+// The run's link as the project mirror gives it: the project, and the slice of the step's segment.
+const LINKED = (step) => ({ homeRelayId: 'relay-a', projectId: 'prj_alpha', sliceId: `slc_${step.segment}` });
+
+test('a step on this relay: its session is created with the run\'s project and its segment\'s slice', async () => {
+  const seen = [];
+  const h = setup(ONE('{ provider: claude, model: opus }'), { stepLink: (step, run) => { seen.push([step.segment, run.id]); return LINKED(step); } });
+  const runId = await h.trigger('one');
+  assert.equal(h.step(runId, 'a').state, 'running');
+  assert.deepEqual(h.created[0].ctx.projectRef, { homeRelayId: 'relay-a', projectId: 'prj_alpha', sliceId: 'slc_a' });
+  assert.equal('pipelineRef' in h.created[0].ctx, false, 'a session here keeps its step in its own row');
+  assert.deepEqual(seen, [['a', runId]]);
+  // A run that mirrors no project gives no link, and one that cannot be read does not fail the step.
+  for (const stepLink of [() => null, () => { throw new Error('no plan'); }]) {
+    const plain = setup(ONE('{ provider: claude, model: opus }'), { stepLink });
+    assert.equal(plain.step(await plain.trigger('one'), 'a').state, 'running');
+    assert.equal(plain.created[0].ctx.projectRef, null);
+  }
+});
+
+test('a step on a paired relay: the link goes along, and the step\'s ref names its project and slice', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { stepLink: LINKED, peerLevel: PROJECTS_WITH_STEP_LINKS });
+  const runId = await h.trigger('one');
+  const step = h.step(runId, 'a');
+  assert.equal(step.state, 'running');
+  const { ctx } = h.created[0];
+  assert.deepEqual(ctx.projectRef, { homeRelayId: 'relay-a', projectId: 'prj_alpha', sliceId: 'slc_a' });
+  assert.deepEqual([ctx.pipelineRef.runId, ctx.pipelineRef.stepId, ctx.pipelineRef.segment, ctx.pipelineRef.projectId, ctx.pipelineRef.sliceId], [runId, step.id, 'a', 'prj_alpha', 'slc_a']);
+});
+
+test('a paired relay that shares no projects, or is too old for a step link, is sent none; the step still runs', async () => {
+  const cases = [
+    ['a relay too old', { peerLevel: PROJECTS_WITH_STEP_LINKS - 1 }],
+    ['a relay that never said its level', {}],
+    ['this relay takes no calls from other relays', { peerLevel: PROJECTS_WITH_STEP_LINKS, inboundEnabled: () => false }],
+    ['a switch that cannot be read', { peerLevel: PROJECTS_WITH_STEP_LINKS, inboundEnabled: () => { throw new Error('no settings'); } }],
+    ['a pairing on hold', { peerLevel: PROJECTS_WITH_STEP_LINKS, peerHold: true }],
+  ];
+  for (const [what, options] of cases) {
+    const asked = [];
+    const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { stepLink: (step) => { asked.push(step.segment); return LINKED(step); }, ...options });
+    const runId = await h.trigger('one');
+    assert.equal(h.step(runId, 'a').state, 'running', what);
+    assert.equal(h.far.sent.length, 1, `${what}: the prompt went out`);
+    const { ctx } = h.created[0];
+    assert.equal(ctx.projectRef, null, what);
+    assert.deepEqual([ctx.pipelineRef.projectId, ctx.pipelineRef.sliceId], [undefined, undefined], what);
+    assert.deepEqual(asked, [], `${what}: the link is not even built`);
+  }
+});
+
+test('a session a later step runs in again follows to that step\'s slice; a permanent executor\'s session is never linked', async () => {
+  const h = setup(CHAIN('{ provider: claude, model: opus, scope: run }'), { stepLink: (step) => ({ homeRelayId: 'relay-a', projectId: h.ids.project, sliceId: h.ids[step.segment] }) });
+  const projects = createProjectService({ db: h.db, selfRelayId: 'relay-a', logger: QUIET });
+  projects.createProject(OWNER, { key: 'alpha', name: 'Alpha' });
+  projects.addMilestone(OWNER, 'alpha', { key: 'm1', title: 'First' });
+  for (const key of ['a', 'b']) projects.addSlice(OWNER, 'alpha', { milestone: 'm1', key, title: key });
+  const view = projects.readProject('alpha', { historyLimit: 0 });
+  h.ids = { project: view.project.id, ...Object.fromEntries(view.milestones[0].slices.map((slice) => [slice.key, slice.id])) };
+  const linkOf = (id) => readProjectRef(h.convRow(id).project_ref_json);
+  const runId = await h.trigger('chain');
+  const conv = h.step(runId, 'a').conversationId;
+  assert.equal(h.created[0].ctx.projectRef.sliceId, h.ids.a, 'made for a');
+  await h.result(runId, 'a', { x: '1' });
+  assert.equal(h.step(runId, 'b').conversationId, conv, 'b runs in a\'s session');
+  assert.deepEqual([linkOf(conv).homeRelayId, linkOf(conv).projectId, linkOf(conv).sliceId], ['relay-a', h.ids.project, h.ids.b]);
+
+  const perm = setup(ONE('{ kind: permanent, session: conv-perm }'), { stepLink: LINKED });
+  perm.db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv-perm', 'Mine', 'x', 'x')`).run();
+  assert.equal(perm.step(await perm.trigger('one'), 'a').state, 'running');
+  assert.equal(perm.convRow('conv-perm').project_ref_json, null);
 });

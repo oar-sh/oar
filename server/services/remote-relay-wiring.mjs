@@ -57,6 +57,7 @@ export function createRemoteRelayWiring(deps) {
     getConversation: (id) => deps.stmts.getConv.get(id),
     requestApproval: (request) => remoteRelayCallerContext.requestApproval(request),
     storageHold: () => deps.storageHold?.state?.() || null,
+    maintenanceHold: () => deps.storageHold?.maintenance?.state?.() || null,
     logger: console,
   });
   const relayEventLinkService = createRelayEventLinkService({

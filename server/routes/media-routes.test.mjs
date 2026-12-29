@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import express from 'express';
 
@@ -29,8 +30,18 @@ function isoAt(minute) {
   return new Date(Date.UTC(2026, 9, 1, 10, minute)).toISOString();
 }
 
+// The routes leave files under /dev out on purpose, so a temp root there (TMPDIR=/dev/shm)
+// gives way to the checkout's ignored test-results folder.
+function tempRoot() {
+  const root = fs.realpathSync(os.tmpdir());
+  if (hostPlatform === 'win32' || !/^\/dev(?:\/|$)/.test(root)) return root;
+  const local = fileURLToPath(new URL('../../test-results/', import.meta.url));
+  fs.mkdirSync(local, { recursive: true });
+  return local;
+}
+
 async function startRelay(t, { authorized = true, isProtectedFile, auth = null, mount = null, spies = null } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'media-routes-')));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(tempRoot(), 'media-routes-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, 'uploads'));
   const file = (name, bytes = PNG) => {

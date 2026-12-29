@@ -325,11 +325,15 @@ function formatBrowserPrompt(browser, where) {
 /**
  * The create_session card's line for a paused project (`{ key, pausedUntil }`,
  * cleaned by pausedFacts): its key and date only, never its name, goal or
- * pause note.
+ * pause note. With `link` (a session's id) the session exists already and
+ * inherited its link to the project (project-link-gate.mjs).
  */
 function formatPausedProjectLine(pausedProject) {
   const key = excerpt(pausedProject.key).slice(0, PAUSED_KEY_MAX);
   const until = /^\d{4}-\d{2}-\d{2}/.test(toText(pausedProject.pausedUntil)) ? ` until ${toText(pausedProject.pausedUntil).slice(0, 10)}` : '';
+  if (toText(pausedProject.link)) {
+    return `The project ${key ? `"${key}" ` : ''}is paused${until}. Session ${shortId(pausedProject.link)} exists already and waits for your answer with its link to the project: Allow keeps the link; Deny drops it, and the session goes on without a project.`;
+  }
   return `The project ${key ? `"${key}" ` : ''}is paused${until}. Allow starts this one session anyway; Deny refuses it.`;
 }
 
@@ -364,7 +368,9 @@ export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, call
     const provider = requested || (REMOTE_RELAY_PROVIDERS.includes(callerProvider) ? callerProvider : 'github');
     lines.push(`This agent wants to start sessions on this relay (${provider}, ${describeLocalSessionTarget(args)}). Sessions it starts use this relay's accounts.`);
   } else {
-    lines.push(`Allow the agent to ${verb} on ${where}${target}?`);
+    lines.push(action === 'create_session' && toText(pausedProject?.link)
+      ? 'Allow the link of the agent\'s new session to a paused project?'
+      : `Allow the agent to ${verb} on ${where}${target}?`);
   }
   if (action === 'create_session' && pausedProject && typeof pausedProject === 'object') lines.push(formatPausedProjectLine(pausedProject));
   if (action === 'send' || action === 'create_session') {
@@ -695,7 +701,9 @@ export function createRemoteRelayCallerContext({
     if (granting) {
       rationale = 'A grant belongs to the session it is given to and ends with it (a compaction keeps it). Other sessions need their own.';
     } else if (pausedProject && action === 'create_session') {
-      rationale = 'A paused project takes no new agent session without your Allow, in any relay mode. Allow covers this one session only.';
+      rationale = toText(pausedProject.link)
+        ? 'A paused project takes no new agent session without your Allow, in any relay mode. Until you answer, that session\'s project calls wait. Allow covers this one session only.'
+        : 'A paused project takes no new agent session without your Allow, in any relay mode. Allow covers this one session only.';
     } else if (browsing) {
       rationale = 'The agent sees and acts only in the tabs you share with the OAR browser extension, in the mode you gave each. '
         + `${APPROVAL_ALLOW_SESSION} covers this conversation's later browser calls ${local ? 'on this relay' : `through relay "${excerpt(relay?.name)}"`}.`;

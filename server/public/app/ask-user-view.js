@@ -10,6 +10,7 @@ import {
 import { loadRelayQuestions as loadRelayQuestionsApi, answerRelayQuestion, answerRelayQuestionStructured } from './api-client.js';
 import { enqueueOutboxRequest, registerOutboxSync } from './sync-outbox.mjs';
 import { renderLinkedPlainText } from './router.js';
+import { fillLinkSlots, linkSlotsHtml } from './linkify.mjs';
 import { schemaFieldsFromQuestion } from './question-schema-view.mjs';
 import { composeMultiSelectAnswer, isMultiSelectQuestion, offersMultiSelectToggle } from './question-multi-select.mjs';
 import { isChatInteractionHeld } from './selection-guard.mjs';
@@ -285,7 +286,9 @@ export function renderRelayQuestions() {
 
     const modeTag = question.mode ? ` <span class="msg-mode">${escHtml(question.mode)}</span>` : '';
     const contextText = String(question?.context?.rationale || '').trim();
-    const contextHtml = contextText ? `<div class="relay-question-context">${renderLinkedPlainText(contextText)}</div>` : '';
+    // The card's http(s) URLs: a slot each in the HTML, the link put in after it (linkify.mjs).
+    const cardLinks = [];
+    const contextHtml = contextText ? `<div class="relay-question-context">${linkSlotsHtml(contextText, renderLinkedPlainText, cardLinks)}</div>` : '';
     // The card's own title ("Agent sessions", "Remote relay", a Claude
     // question's header), above the question.
     const headerText = String(question?.context?.header || '').trim();
@@ -295,7 +298,7 @@ export function renderRelayQuestions() {
 
     let interactiveHtml = '';
     if (structuredQuestion) {
-      interactiveHtml = renderMultiFieldForm(question);
+      interactiveHtml = renderMultiFieldForm(question, cardLinks);
     } else {
       const choices = Array.isArray(question.choices) ? question.choices : [];
       // A multi-select card (the provider said several may be picked) offers
@@ -353,12 +356,13 @@ export function renderRelayQuestions() {
       <div class="relay-question-card${question.status === 'timed_out' ? ' relay-question-timed-out' : ''}">
         <div class="relay-question-head">${questionCardHeadLabel(conversations[question.conversationId])}${modeTag} · ${fmtDate(question.createdAt)}</div>
         ${headerHtml}
-        <div class="relay-question-body">${renderLinkedPlainText(question.prompt || '')}</div>
+        <div class="relay-question-body">${linkSlotsHtml(question.prompt || '', renderLinkedPlainText, cardLinks)}</div>
         ${contextHtml}
         ${answeredHtml}
         ${interactiveHtml}
         <div class="relay-question-status">${statusText}</div>
       </div>`;
+    fillLinkSlots(wrapper, cardLinks, document);
 
     el.appendChild(wrapper);
   }
@@ -380,7 +384,7 @@ function fieldDomId(questionId, index) {
   return `relay-field-${questionId}-${index}`;
 }
 
-function renderMultiFieldForm(question) {
+function renderMultiFieldForm(question, cardLinks) {
   const fields = schemaFieldsFromQuestion(question);
   if (!fields.length) return '';
   const disabled = question.status !== 'pending';
@@ -400,7 +404,7 @@ function renderMultiFieldForm(question) {
       : (field.hasDefault ? field.default : undefined);
     const requiredMark = field.required ? ' <span class="relay-field-required">*</span>' : '';
     const descHtml = field.description
-      ? `<div class="relay-field-desc">${escHtml(field.description)}</div>`
+      ? `<div class="relay-field-desc">${linkSlotsHtml(field.description, escHtml, cardLinks)}</div>`
       : '';
     const control = renderFieldControl(field, id, current, disabled);
     return `<div class="relay-field" data-field-name="${escHtml(field.name)}" data-field-type="${escHtml(field.type)}" data-field-id="${id}">

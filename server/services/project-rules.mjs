@@ -259,7 +259,8 @@ export function createProjectRules({
       // An import session's prompt is its whole instruction.
       if (!row || importerRef(row.ref)) return '';
       const ref = readProjectRef(row.ref);
-      if (!ref) return '';
+      // An inherited link its home has not answered for reads nothing of the project yet.
+      if (!ref || ref.inherited) return '';
       const self = String((typeof selfRelayId === 'function' ? selfRelayId() : selfRelayId) || '');
       const record = rulesRecordOf(row.ref);
       const same = record?.projectId === ref.projectId;

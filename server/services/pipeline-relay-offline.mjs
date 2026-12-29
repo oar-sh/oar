@@ -40,6 +40,8 @@
 
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_LOCAL_ALIAS } from '../../shared/remote-relay-contract.mjs';
 import { GATEWAY_STATUSES } from './remote-relay-registry-service.mjs';
+import { RELAY_HOLD_REFUSED_CODE, RELAY_REBOOT_FAILED_CODE } from './pipeline-relay-hold-segment.mjs';
+import { MAINTENANCE_HOLD_CODES } from './relay-maintenance-hold.mjs';
 
 export const RELAY_OFFLINE_CODE = 'relay_offline';
 export const RELAY_OFFLINE_LIMITS = Object.freeze({
@@ -371,6 +373,15 @@ export const FAILURE_SKIP_EXEMPT_CODES = Object.freeze([
   'cancelled_by_control',
   'child_cancelled',
   CHILD_STOPPED_CODE,
+  // A finally step a stop or cancel cut short (cutFinally): the owner or the maintainer ended the run; a skip would let later steps run.
+  'stopped_by_control',
+  // A relay hold that was refused or a reboot that failed: a deliberate stop or a host problem, never swallowed.
+  RELAY_HOLD_REFUSED_CODE,
+  RELAY_REBOOT_FAILED_CODE,
+  MAINTENANCE_HOLD_CODES.none,
+  MAINTENANCE_HOLD_CODES.notIdle,
+  MAINTENANCE_HOLD_CODES.unsupported,
+  MAINTENANCE_HOLD_CODES.failed,
   // Stopped at a card when the stop itself did not go through.
   'executor_window',
   'image_limit',

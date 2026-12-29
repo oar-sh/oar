@@ -46,7 +46,7 @@ import { relayRead } from './pipeline-relay-offline.mjs';
 import { createImageHandler } from './pipeline-image-segment.mjs';
 import { createAudioHandler } from './pipeline-audio-segment.mjs';
 import { redactSecretValues } from './relay-secret-service.mjs';
-import { GATE_NOTE_ROOM, clipNoted } from './pipeline-card-text.mjs';
+import { CARD_LIMITS, GATE_NOTE_ROOM, clipNoted } from './pipeline-card-text.mjs';
 
 // Kept here too: the gate's card and its tests read them from this module.
 export { GATE_NOTE_ROOM, clipNoted };
@@ -64,7 +64,7 @@ export const SEGMENT_STEP_ERRORS = Object.freeze({
   runUnreadable: 'run_unreadable',
 });
 
-export const SEGMENT_LIMITS = Object.freeze({ question: 300, detail: 2000, note: 2000, inputText: 2000, findings: 50 });
+export const SEGMENT_LIMITS = Object.freeze({ detail: 2000, note: 2000, inputText: 2000, findings: 50 });
 
 const FILE_TYPES = new Set(['file', 'image', 'model3d', 'audio', 'video', 'folder']);
 
@@ -157,7 +157,9 @@ function shareOut(pieces, budget) {
 }
 
 /**
- * The gate's card: { question, options, detail }; the detail is plain text:
+ * The gate's card: { question, options, detail }; the question is the section's
+ * first line filled as the section is, cut at CARD_LIMITS.question after
+ * filling; the detail is plain text:
  * the gate's section with its placeholders filled (`upstream`: the outputs of
  * the run's earlier steps; one with no value stays as written), then a line
  * per input (a line per file; an image's line is shown inline) and the note
@@ -169,8 +171,11 @@ export function gateCard(ctx, { note = '', upstream = {}, relay = '' } = {}) {
   const segment = ctx.segment || {};
   const firstLine = String(segment.prompt || '').split('\n').map((line) => line.trim()).find(Boolean) || '';
   const head = `Pipeline ${ctx.pipeline?.key || ctx.run?.pipelineKey || ''}, run ${ctx.run?.seq ?? ''}: ${ctx.step?.segment || ''}`;
-  const question = clip(firstLine ? `${head} — ${firstLine}` : head, SEGMENT_LIMITS.question);
-  const section = firstLine ? fillPlaceholders(String(segment.prompt), placeholderScope(ctx, { upstream, relay })).value.trim() : '';
+  // The question's line and the section are filled alike; the question is cut after filling.
+  const fill = (value) => fillPlaceholders(value, placeholderScope(ctx, { upstream, relay })).value;
+  const asked = firstLine ? fill(firstLine).replace(/\s*\n\s*/g, ' ').trim() : '';
+  const question = clipNoted(asked ? `${head} — ${asked}` : head, CARD_LIMITS.question);
+  const section = firstLine ? fill(String(segment.prompt)).trim() : '';
   // Parts in order: { label, value, weight } for a text, { lines } for files.
   const parts = Object.entries(isMap(ctx.inputs) ? ctx.inputs : {}).map(([port, value]) => {
     if (isFileRef(value)) return { lines: [fileLine(port, value, ctx.run?.id)] };
@@ -466,11 +471,17 @@ export function buildStepPrompt(ctx, { inputs = ctx.inputs, upstream = {}, marke
   for (const entry of feedback) {
     let findings = Array.isArray(entry.findings) ? entry.findings : (text(entry.findings) ? [entry.findings] : []);
     // A failure without findings (a step that reported failed with a note, a
-    // refused booking) still says why: its message is the feedback.
-    if (!findings.length && text(entry.error?.message)) findings = [`the step failed: ${text(entry.error.message)}`];
+    // refused booking, a script with the end of its stderr) still says why:
+    // its message is the feedback, as long as the step error keeps it, its
+    // further lines indented under it.
+    if (!findings.length && text(entry.error?.message)) {
+      findings = [`the step failed: ${clip(text(entry.error.message), SEGMENT_LIMITS.note).replace(/\n/g, '\n  ')}`];
+    } else {
+      findings = findings.slice(0, SEGMENT_LIMITS.findings).map((finding) => clip(finding, 500));
+    }
     if (!findings.length) continue;
     feedbackLines.push(`From ${entry.segment || 'a later step'}${entry.attempt ? ` (attempt ${entry.attempt})` : ''}:`);
-    for (const finding of findings.slice(0, SEGMENT_LIMITS.findings)) feedbackLines.push(`- ${clip(finding, 500)}`);
+    for (const finding of findings) feedbackLines.push(`- ${finding}`);
   }
   if (feedbackLines.length) parts.push(`This step runs again. Address this feedback:\n${feedbackLines.join('\n')}`);
   const ports = segmentOutputPorts(segment);

@@ -2,12 +2,16 @@
 
 // The tracker outbox: project updates this relay's sessions made for a
 // project on a paired relay (its home) while the home did not answer,
-// delivered there in order once it does (migration 0046). Agent writes no
-// longer wait here (they fail with PROJECT_HOME_OFFLINE, project-remote.mjs):
-// the rows an older OAR queued are delivered once each, in order, and no new
-// ones are added.
+// delivered there in order once it does (migration 0046). Only an
+// update_slice waits here (`mayQueueSlice`): a state change, its evidence
+// (commit, branch, check note) and an appended note. One that needs an agent
+// right as this relay sees the slice (the home's answer now, else the last
+// read) does not wait, and a queued one carries no right: the home is asked
+// for none when it lands and refuses what needs one by then. Every other
+// write fails with PROJECT_HOME_OFFLINE (project-remote.mjs).
 //
-// project-remote.mjs replays a row (`setReplayer`); this module keeps the rows, one queue per (home, project)
+// project-remote.mjs decides what is queued and replays a row
+// (`setReplayer`); this module keeps the rows, one queue per (home, project)
 // in `seq` order, and runs them. A pass runs every passMs while rows wait
 // (or a move is open), and soon after a kick (any call that reached that
 // home). One pass takes the homes side by side and each home's queues one
@@ -24,8 +28,10 @@
 // this relay's open project moves (`setMover`, project-move.mjs) runs last.
 //
 // Also the last read of each project on a paired relay, in memory only (a
-// restart forgets it): what a queued update may name by key, and the repo an
-// agent's `verified` is checked against while the home is away.
+// restart forgets it): what a queued update may name by key, the repo an
+// agent's `verified` is checked against while the home is away, and each
+// slice's state and implementer (ids, commit and branch), which say whether
+// an update needs a right.
 
 import {
   REMOTE_RELAY_ERROR_CODES,
@@ -110,6 +116,51 @@ export function isSlowDown(error) {
 /** Why a new update is not sent while older queued ones still wait. */
 export function olderUpdatesText(relayName) {
   return `Relay "${relayName}" has not taken this relay's older queued updates for this project yet, and a new update does not overtake them. Nothing was sent or changed; try again once read_project shows no pending updates.`;
+}
+
+// What an update_slice that waits may carry: the slice, a state with its
+// reason and evidence, an appended note, and the version it was read at.
+const QUEUE_FIELDS = new Set(['relay', 'project', 'slice', 'state', 'note', 'commit', 'branch', 'check_note', 'append_note', 'version']);
+// A move to dropped needs an agent right, and one to planned may (from
+// dropped): never queued. What else needs a right depends on the slice as
+// it is (project-remote.mjs judges that on what it sees of the slice).
+const RIGHTS_STATES = new Set(['dropped', 'planned']);
+
+/**
+ * Whether a write may wait in the queue while its home is away: an
+ * update_slice with a state change (its evidence with it) or an appended
+ * note, and no field or target state that always needs an agent right or an
+ * owner's decision. The caller still judges it on the slice it knows.
+ */
+export function mayQueueSlice(action, args) {
+  if (action !== 'update_slice' || !isPlainObject(args)) return false;
+  if (Object.keys(args).some((name) => args[name] !== undefined && !QUEUE_FIELDS.has(name))) return false;
+  const state = text(args.state);
+  if (state ? RIGHTS_STATES.has(state) : args.append_note === undefined) return false;
+  return true;
+}
+
+/** What a queued update_slice holds, for its answer: ids, keys, the state and its evidence; a note only as a flag. */
+export function queuedSummary({ projectId, sliceId = null, sliceKey = null, args = {} } = {}) {
+  return {
+    projectId: text(projectId),
+    ...(text(sliceId) ? { sliceId: text(sliceId) } : {}),
+    ...(text(sliceKey) ? { sliceKey: text(sliceKey) } : {}),
+    ...(text(args.state) ? { state: text(args.state) } : {}),
+    ...(text(args.commit) ? { commit: text(args.commit) } : {}),
+    ...(text(args.branch) ? { branch: text(args.branch) } : {}),
+    ...(args.check_note !== undefined ? { checkNote: true } : {}),
+    ...(args.append_note !== undefined ? { appendNote: true } : {}),
+  };
+}
+
+/** The two queued answers' words: not left yet, or maybe applied already. */
+export function queuedNote(relayName, { unsure = false } = {}) {
+  const relay = `Relay "${relayName}"`;
+  if (unsure) {
+    return `${relay} did not answer after this update was sent: it may already be applied there. It stays queued under the same write id and is sent again in order when that relay answers; it is applied once. Do not assume either outcome until then.`;
+  }
+  return `${relay} did not answer; this update is queued and will be delivered in order when it does. It has NOT been applied yet: do not assume the slice changed. read_project from this relay lists it as pending until then; a refusal there is told to this session.`;
 }
 
 // The reason a told outcome gives, by code: fixed words, never the home's
@@ -258,7 +309,15 @@ export function createProjectOutbox({
     if (!text(home) || !PROJECT_ID_RE.test(text(project?.id))) return;
     const slices = (Array.isArray(view.milestones) ? view.milestones : [])
       .flatMap((milestone) => (Array.isArray(milestone?.slices) ? milestone.slices : []))
-      .map((slice) => ({ id: text(slice?.id), key: text(slice?.key) }))
+      .map((slice) => ({
+        id: text(slice?.id),
+        key: text(slice?.key),
+        targetBranch: text(slice?.targetBranch) || null,
+        state: text(slice?.state),
+        implemented: isPlainObject(slice?.implemented)
+          ? { commit: text(slice.implemented.commit), branch: text(slice.implemented.branch), relayId: text(slice.implemented.relayId), conversationId: text(slice.implemented.conversationId) }
+          : null,
+      }))
       .filter((slice) => slice.id && slice.key);
     const key = `${home}\n${project.id}`;
     memory.delete(key);
@@ -286,10 +345,13 @@ export function createProjectOutbox({
       projectId = ownHere.projectId;
     }
     const slice = text(args?.slice);
-    if (SLICE_ID_RE.test(slice)) return { projectId, sliceId: slice, sliceKey: recall(home, projectId)?.slices.find((entry) => entry.id === slice)?.key || null };
+    if (SLICE_ID_RE.test(slice)) {
+      const known = recall(home, projectId)?.slices.find((entry) => entry.id === slice) || null;
+      return { projectId, sliceId: slice, sliceKey: known?.key || null, targetBranch: known?.targetBranch || null };
+    }
     if (!ownHere || ownHere.projectId !== projectId) return null;
     const found = recall(home, projectId)?.slices.find((entry) => entry.key === slice) || null;
-    return found ? { projectId, sliceId: found.id, sliceKey: found.key } : null;
+    return found ? { projectId, sliceId: found.id, sliceKey: found.key, targetBranch: found.targetBranch || null } : null;
   }
 
   /** The repo a `verified` is checked against while the home is away: { repo } (null: none), or null when not known. */
@@ -298,13 +360,23 @@ export function createProjectOutbox({
     return kept ? { repo: kept.repo } : null;
   }
 
+  /**
+   * The slice `sliceId` as the last read of its project showed it, as a view
+   * of that one slice ({ project, milestones }: ids, keys, the state and its
+   * implementer), or null when not known.
+   */
+  function knownView(home, projectId, sliceId) {
+    const kept = recall(home, projectId);
+    const slice = kept?.slices.find((entry) => entry.id === text(sliceId)) || null;
+    if (!slice?.state) return null;
+    return { project: { id: text(projectId), key: kept.key, repo: kept.repo }, milestones: [{ slices: [{ ...slice }] }] };
+  }
+
   // ─── The rows ──────────────────────────────────────────────────────────────
 
   /**
    * A queued update: `body` is { args, commitCheck, rights, sliceId,
    * sliceKey }, as it goes out again. Throws when the table is missing.
-   * Nothing in the relay queues an update now: this is the shape of the
-   * rows an older OAR left, which go out once.
    */
   function enqueue({ home, projectId, writeId, action, body, maybeSent = false, conversationId, lineageRoot = null }) {
     stmts().insert.run(home, projectId, writeId, action, JSON.stringify(body), maybeSent ? 1 : 0, conversationId, lineageRoot, new Date(now()).toISOString());
@@ -809,6 +881,7 @@ export function createProjectOutbox({
     remember,
     resolveIds,
     knownRepo,
+    knownView,
     enqueue,
     waiting: (home, projectId) => waiting(home, projectId).length,
     pending,

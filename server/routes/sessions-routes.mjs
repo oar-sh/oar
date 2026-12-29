@@ -1265,6 +1265,8 @@ export function registerSessionsRoutes(app, deps) {
       relayPaused: runtimeState.relayPaused,
       // null, or the storage hold's state (services/storage-hold.mjs).
       storageHold: typeof runtimeState.storageHold === 'function' ? (runtimeState.storageHold() || null) : null,
+      // null, or the maintenance hold a pipeline's gate holds (services/relay-maintenance-hold.mjs).
+      maintenanceHold: typeof runtimeState.maintenanceHold === 'function' ? (runtimeState.maintenanceHold() || null) : null,
       pendingCount,
       processingCount,
       parkedCount,

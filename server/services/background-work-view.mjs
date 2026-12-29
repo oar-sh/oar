@@ -199,6 +199,47 @@ export function createBackgroundWorkView({
   }
 
   /**
+   * The same work task by task, for a reader that decides per task (the
+   * maintenance hold's idle wait): `{ conversationId, title, taskId, kind,
+   * type, description, startedAt }`, `kind` 'subagent' or 'task'.
+   */
+  function backgroundTasks() {
+    const seen = new Set();
+    const list = [];
+    const add = (conversationId, task) => {
+      const conversation = toText(conversationId);
+      const taskId = toText(task.taskId);
+      if (!conversation || seen.has(`${conversation}\n${taskId}`)) return;
+      if (taskId) seen.add(`${conversation}\n${taskId}`);
+      list.push({ conversationId: conversation, title: titleOf(conversation), ...task, taskId });
+    };
+    for (const [key, entry] of store.sets) {
+      const tasks = Array.isArray(entry?.tasks) ? entry.tasks : [];
+      if (!tasks.length || !workerAlive(key)) continue;
+      const conversationId = conversationOf(workerOf(key), mapped(conversationIdOf, key) || key);
+      for (const task of tasks) {
+        add(conversationId, { taskId: task?.taskId, kind: 'task', type: toText(task?.taskType), description: toText(task?.description || task?.taskType) || 'task', startedAt: task?.startedAt || null });
+      }
+    }
+    const tracker = getTracker();
+    if (tracker) {
+      const candidates = new Set();
+      try { for (const id of tracker.knownConversationIds?.() || []) candidates.add(toText(id)); } catch {}
+      try { for (const row of listRunningRuns?.all() || []) candidates.add(toText(row.conversation_id)); } catch {}
+      for (const conversationId of candidates) {
+        if (!conversationId || !workerAlive(conversationId)) continue;
+        let view = null;
+        try { view = tracker.describe(conversationId); } catch {}
+        for (const task of view?.tasks || []) {
+          if (task.status !== 'running' || task.inTurn) continue;
+          add(conversationId, { taskId: task.id, kind: task.kind === 'subagent' ? 'subagent' : 'task', type: toText(task.type), description: toText(task.description || task.type) || 'task', startedAt: task.startedAt || null });
+        }
+      }
+    }
+    return list;
+  }
+
+  /**
    * The blocker of a runtime that only just started: workers that outlived
    * the one before it may not have reported their background work yet, so
    * "nothing runs" is not known. Null once the window is over. Its text
@@ -227,6 +268,7 @@ export function createBackgroundWorkView({
     runListed,
     panelTasks,
     backgroundBlockers,
+    backgroundTasks,
     bootBlocker,
     blockers,
   };

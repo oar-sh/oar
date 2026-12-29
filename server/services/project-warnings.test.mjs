@@ -8,6 +8,8 @@ import { RELAY_EVENT_LEAD } from '../../shared/relay-events.mjs';
 import { buildRelayScheduleMessageText } from '../../shared/relay-schedules.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { readAction, writeAnswer } from './project-peer.mjs';
+import { PROJECT_ERRORS as E } from './project-service.mjs';
+import { USAGE_WARNING_KIND } from './project-usage-links.mjs';
 import { REMOTE_RELAY_TOOL_DESCRIPTION } from '../../shared/remote-relay-contract.mjs';
 import {
   COMMIT_PENDING_AFTER_MS,
@@ -527,6 +529,56 @@ test('the sweep: first after two minutes, then every ten, on a timer it stops', 
   ctx.parts.stop();
 });
 
+test('the sweep asks the paired relays once per project, before it evaluates: a slice a paired session works on is not told stale, one nobody works on is, with no second asking', async () => {
+  const { createProjectWarnings } = await import('./project-warnings.mjs');
+  const sweeper = (answer) => {
+    const ctx = relay();
+    addSlices(ctx, ['parser']);
+    const sliceId = ctx.service.readProject('walnut', { historyLimit: 0 }).milestones[0].slices[0].id;
+    const calls = [];
+    const evaluatedAfter = [];
+    const w = createProjectWarnings({
+      parts: ctx.parts,
+      gather: () => ({ gather: async (projectId, options) => { calls.push([projectId, options]); return answer(ctx, sliceId); } }),
+      record: (detail) => { ctx.events.push(detail); evaluatedAfter.push(calls.length); return 1; },
+      now: () => ctx.clock.now,
+      logger: quiet,
+    });
+    ctx.clock.now = T0 + 3 * DAY;
+    return { ctx, w, calls, evaluatedAfter };
+  };
+  const working = (ctx, sliceId) => [{ relayId: 'relay-b', seenAt: iso(ctx.clock.now), sessions: [{ id: 'conv-far', sliceId, working: true, lastActivityAt: iso(T0) }] }];
+
+  // Local data alone would raise stale_in_progress; a paired relay's session is in a turn on the slice.
+  const busy = sweeper(working);
+  await busy.w.sweepOnce();
+  assert.deepEqual(busy.calls, [[busy.ctx.projectId, { ask: true }]]);
+  assert.deepEqual(warningEvents(busy.ctx), []);
+  // The next sweep asks once more; the session is gone by then, and the warning is told after that asking.
+  let gone = false;
+  const later = sweeper((ctx, sliceId) => (gone ? [{ relayId: 'relay-b', seenAt: iso(ctx.clock.now), sessions: [] }] : working(ctx, sliceId)));
+  await later.w.sweepOnce();
+  gone = true;
+  await later.w.sweepOnce();
+  assert.deepEqual(later.calls.map(([, options]) => options), [{ ask: true }, { ask: true }]);
+  assert.deepEqual(warningEvents(later.ctx).map((event) => event.warning), ['stale_in_progress']);
+  assert.deepEqual(later.evaluatedAfter, [2]);
+
+  // Nobody works on it anywhere: one asking, then told.
+  const idle = sweeper(() => []);
+  await idle.w.sweepOnce();
+  assert.deepEqual(idle.calls, [[idle.ctx.projectId, { ask: true }]]);
+  assert.deepEqual(warningEvents(idle.ctx).map((event) => event.warning), ['stale_in_progress']);
+  assert.deepEqual(idle.evaluatedAfter, [1]);
+  // Nothing stale at all: still exactly one asking a sweep (the background pull), nothing told.
+  const fresh = sweeper(() => []);
+  fresh.ctx.clock.now = T0 + 1000;
+  await fresh.w.sweepOnce();
+  assert.deepEqual(fresh.calls, [[fresh.ctx.projectId, { ask: true }]]);
+  assert.deepEqual(warningEvents(fresh.ctx), []);
+  for (const each of [busy, later, idle, fresh]) each.ctx.parts.stop();
+});
+
 test('the told set is bounded: at most 200 projects of 200 keys and 256 KiB, the least recently evaluated dropped first', () => {
   const ctx = relay();
   addSlices(ctx, ['parser']);
@@ -902,6 +954,60 @@ test('no "Verified, but" note on a move to another state, its dependencies open'
     const moved = ctx.service.setSliceState(agent('conv-maker'), 'walnut', 'parser', { state, ...(state === 'implemented' ? { commit: 'c'.repeat(40), branch: 'feat/x' } : {}) });
     assert.equal(moved.state, state);
     assert.equal(moved.note, undefined, state);
+  }
+});
+
+// ─── usage_unattributed ──────────────────────────────────────────────────────
+
+const usageOf = (result) => result.all.filter((w) => w.kind === USAGE_WARNING_KIND);
+
+test('usage_unattributed on the home: after its pull a paired relay\'s link to a slice or a project it does not know warns once for the project; a good link warns of nothing; gone when the relay answers without it', () => {
+  const ctx = relay();
+  addSlices(ctx, ['parser'], 'planned');
+  ctx.service.createProject(owner, { key: 'hazel', name: 'Hazel' });
+  const hazelId = ctx.service.readProject('hazel', { historyLimit: 0 }).project.id;
+  const parserId = ctx.service.readProject('walnut', { historyLimit: 0 }).milestones[0].slices[0].id;
+  const w = ctx.parts.warnings();
+  const seenAt = iso(T0);
+  const since = iso(T0 - DAY);
+  assert.deepEqual(usageOf(w.evaluate(ctx.projectId)), []);
+  // A good link, stored unchecked on the paired relay: the home knows the project and the slice.
+  w.notePaired(ctx.projectId, [{ relayId: 'relay-b', seenAt, sessions: [], usageLinks: [
+    { projectId: ctx.projectId, sliceId: parserId, sessions: 1, turns: 4, since },
+    { projectId: ctx.projectId, sessions: 1, turns: 1, since },
+    { projectId: hazelId, sessions: 1, turns: 2, since },
+  ] }]);
+  assert.deepEqual(usageOf(w.evaluate(ctx.projectId)), []);
+  // A slice the project does not have, and a project this relay does not keep.
+  w.notePaired(ctx.projectId, [{ relayId: 'relay-b', seenAt, sessions: [], usageLinks: [
+    { projectId: ctx.projectId, sliceId: 'slc_typo', sessions: 1, turns: 3, since },
+    { projectId: 'prj_typo', sessions: 2, turns: 1, since: iso(T0 - 2 * DAY) },
+    { projectId: ctx.projectId, sliceId: parserId, sessions: 1, turns: 4, since },
+  ] }]);
+  const result = w.evaluate(ctx.projectId);
+  assert.deepEqual(usageOf(result), [{
+    kind: USAGE_WARNING_KIND,
+    since: iso(T0 - 2 * DAY),
+    text: `Usage on paired relays is booked under project links that are not checked or not known: project ${ctx.projectId}, slice slc_typo: 3 turns on relay relay-b (${E.sliceNotFound}); project prj_typo: 1 turn on relay relay-b (${E.notFound}).`,
+  }]);
+  assert.deepEqual(result.project, usageOf(result), 'a warning of the project, on no slice');
+  // The read lists it; the relay tells it once.
+  const read = readAction(ctx.service, 'read_project', { project: 'walnut' }, { warnings: w });
+  assert.deepEqual(read.warnings.map((warning) => warning.kind), [USAGE_WARNING_KIND]);
+  assert.equal(warningEvents(ctx).filter((event) => JSON.stringify(event).includes(USAGE_WARNING_KIND)).length, 1);
+  w.evaluate(ctx.projectId);
+  assert.equal(warningEvents(ctx).filter((event) => JSON.stringify(event).includes(USAGE_WARNING_KIND)).length, 1);
+  // The link is checked or corrected there: the next answer lists it no more.
+  w.notePaired(ctx.projectId, [{ relayId: 'relay-b', seenAt, sessions: [] }]);
+  assert.deepEqual(usageOf(w.evaluate(ctx.projectId)), []);
+  assert.deepEqual(readAction(ctx.service, 'read_project', { project: 'walnut' }, { warnings: w }).warnings, []);
+});
+
+test('usage_unattributed: none for a draft, an archived or a moving project; a paused and a done project keep it', () => {
+  const activity = { usageLinks: [{ projectId: 'prj_1', sliceId: 'slc_typo', turns: 2, sessions: 1, code: E.sliceNotFound, relayId: 'relay-b' }] };
+  for (const [options, shown] of [[{ state: 'active' }, true], [{ state: 'paused' }, true], [{ state: 'done' }, true], [{ state: 'draft' }, false], [{ archived: true }, false], [{ moving: true }, false]]) {
+    const result = warningsOf({ view: view(options), now: T0, activity });
+    assert.equal(result.all.some((w) => w.kind === USAGE_WARNING_KIND), shown, JSON.stringify(options));
   }
 });
 

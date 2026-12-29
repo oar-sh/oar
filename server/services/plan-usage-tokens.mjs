@@ -86,13 +86,25 @@ export function formatTokenSplit(totals) {
   return TOKEN_SHOWN_FIELDS.map((field) => `${FIELD_SHORT[field]} ${formatTokenCount(totals?.[field])}`).join(' · ');
 }
 
-function totalTokens(totals) {
+/** The four token kinds of `totals` together; null when none was reported. */
+export function totalTokens(totals) {
   let sum = null;
   for (const field of TOKEN_SHOWN_FIELDS) {
     const value = totals?.[field];
     if (value !== null && value !== undefined) sum = (sum ?? 0) + value;
   }
   return sum;
+}
+
+/**
+ * A money figure's token twin for the Cost / Tokens switch (buildCardNote's
+ * and buildDetailSection's `tokens`): `{ value: "1.2M tokens" }`, with
+ * `hint` when the hint changes too. Null for an unknown count: the figure
+ * then stays in money, and no count is made up.
+ */
+export function tokenTwin(count, hint = null) {
+  if (count === null || count === undefined || !Number.isFinite(Number(count)) || Number(count) < 0) return null;
+  return { value: `${formatTokenCount(count)} tokens`, ...(hint ? { hint } : {}) };
 }
 
 /** "45% of input from the cache", or null when there is nothing to say. */
@@ -255,7 +267,10 @@ export function appendTokenSections(cards, readPeriods, { modelLabelFor = null, 
       }
       const groups = periods?.groups || [];
       if (!groups.length) continue;
-      const tag = (item) => (source.label && item?.label ? { ...item, label: `${item.label} — ${source.label}` } : item);
+      // A money chart's token twin (`tokens`) is named after the path too.
+      const tag = (item) => (source.label && item?.label
+        ? { ...item, label: `${item.label} — ${source.label}`, ...(item.tokens ? { tokens: tag(item.tokens) } : {}) }
+        : item);
       const modelLabel = typeof modelLabelFor === 'function' ? modelLabelFor(card.provider) : null;
       const sections = groups.flatMap((group) => buildTokenSections(group, { modelLabel })).map(tag);
       if (sections.length) card.details = [...(Array.isArray(card.details) ? card.details : []), ...sections];

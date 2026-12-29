@@ -108,7 +108,11 @@ test('HTML in an agent\'s detail, question, options and recommendation is shown 
   assert.equal(card.querySelector('.inbox-item-detail-text').textContent, '<img src=x onerror="alert(1)">\n<script>alert(2)</script>\n[link](https://evil.example)');
   assert.equal(card.querySelector('.inbox-item-recommendation').textContent, 'Recommended: <a href="https://evil.example">trust me</a>');
   assert.equal(card.querySelectorAll('img, script, b, i').length, 0, 'nothing of it became markup');
-  assert.equal(card.querySelectorAll('a').length, 0, 'no link from agent text');
+  // The http(s) addresses in it are links (linkify.mjs); the markup around them is not.
+  assert.deepEqual([...card.querySelectorAll('a')].map((link) => [link.textContent, link.getAttribute('href'), link.getAttributeNames().sort().join(' ')]), [
+    ['https://evil.example', 'https://evil.example/', 'class href rel target'],
+    ['https://evil.example', 'https://evil.example/', 'class href rel target'],
+  ]);
   assert.deepEqual([...card.querySelectorAll('.inbox-choice')].map((node) => node.textContent), ['<i>Yes</i>', 'No']);
   assert.equal(card.querySelector('details').open, false, 'the detail is folded');
 });

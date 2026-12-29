@@ -310,7 +310,7 @@ export function createPipelineScripts({
   runScript = startScript,
   readLogRange = readRange,
   readLogTail = readTail,
-  // The provider keys (saved and from the environment) a log tail must not show.
+  // The provider keys (saved and from the environment) a log tail, and a failed script's stderr tail, must not show.
   logSecrets = () => [],
   processProbe = createProcessProbe(),
   holdoverFs = undefined,
@@ -458,6 +458,8 @@ export function createPipelineScripts({
       relay: REMOTE_RELAY_LOCAL_ALIAS,
       runRelay: plan.runRelay,
       envSource,
+      // Not in a failure's stderr tail either.
+      secrets: logSecrets,
       onOutput: () => {
         const at = now();
         if (at - touchedAt < limits.touchEveryMs) return;
@@ -984,6 +986,7 @@ export function createPipelineScripts({
         asRelay: text(selfName()),
         runRelay: ticket.runRelay,
         envSource,
+        secrets: logSecrets,
         onOutput: (bytes) => { ticket.logBytes += Number(bytes) || 0; },
         // Its restart record (pid, no start time yet) before the runner awaits the job assign:
         // a relay that dies then holds the pid over at boot instead of running a second copy.

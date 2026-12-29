@@ -244,6 +244,25 @@ test('a paired relay tells a session only when its chain carries a ref to that p
   assert.ok(last.detail.ownerNote.length <= 200);
 });
 
+test('a session whose inherited link the caller has not answered for is answered as one with no link, and is told nothing; once the link is checked it is told', async () => {
+  const r = pairedRelay();
+  const link = { homeRelayId: HOME, projectId: 'prj_walnut', sliceId: 'slc_soil', setAt: AT };
+  r.session('c-helper', { ref: { ...link, unverified: true, inherited: true } });
+  r.session('c-none', { ref: null });
+  const pending = await r.call({ ...ARGS, conversationId: 'c-helper' });
+  const none = await r.call({ ...ARGS, conversationId: 'c-none' });
+  assert.deepEqual([pending.status, pending.body], [none.status, none.body]);
+  assert.deepEqual([pending.body.told, pending.body.reason], [false, SKIPPED.noRef]);
+  assert.deepEqual(r.recorded, []);
+  // A compacted session whose successor holds the pending link: the same.
+  r.session('c-old', { ref: null, into: 'c-helper' });
+  assert.deepEqual((await r.call({ ...ARGS, conversationId: 'c-old' })).body, none.body);
+  assert.deepEqual(r.recorded, []);
+  r.db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = ? WHERE id = ?`).run(JSON.stringify(link), 'c-helper');
+  assert.equal((await r.call({ ...ARGS, conversationId: 'c-helper' })).body.told, true);
+  assert.equal(r.recorded.length, 1);
+});
+
 test('a pairing sends at most REOPEN_NOTICE_RATE_MAX notices an hour; past it the rest are skipped', async () => {
   let at = Date.parse(AT);
   const r = pairedRelay({ now: () => at });

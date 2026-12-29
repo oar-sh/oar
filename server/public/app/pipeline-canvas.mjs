@@ -76,6 +76,8 @@ export const SEGMENT_LOOK = Object.freeze({
   wait_control: { icon: 'M4 2h8 M4 14h8 M5 2c0 4 6 4 6 6s-6 2-6 6 M11 2c0 4-6 4-6 6s6 2 6 6', dark: '#a5b4c4', light: '#57606a' },
   resources: { icon: 'M3.5 13V8.5 M8 13V3 M12.5 13V6 M1.5 13.8h13', dark: '#c4a484', light: '#7a5230' },
   pick: { icon: `${CIRCLE} M8 5a3 3 0 1 0 0 6a3 3 0 1 0 0-6 M8 7.6v.8`, dark: '#ff9f6b', light: '#a8430b' },
+  relay_hold: { icon: 'M5.5 3v10 M10.5 3v10 M2 14.2h12', dark: '#d2a8ff', light: '#6639ba' },
+  relay_reboot: { icon: 'M8 1.8v5.4 M4.6 4a5.6 5.6 0 1 0 6.8 0', dark: '#ff7b72', light: '#cf222e' },
 });
 
 /** An unknown type: a plain square in the muted colour. */

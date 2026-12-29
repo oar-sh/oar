@@ -29,6 +29,12 @@ const HOME_NOW = Date.now() + 2 * 3_600_000;
 const iso = (ms) => new Date(ms).toISOString();
 const ALL_BUT = (...left) => ['slice.check_again', 'slice.reopen', 'slice.move', 'slice.change', 'slice.add', 'slices.order', 'milestones.order', 'milestone.add', 'milestone.change', 'milestone.reopen', 'milestone.park', 'milestone.unpark', 'link.remove', 'verification.answer', 'rule_proposal.answer'].filter((op) => !left.includes(op));
 let allowedOps = ALL_BUT('slice.move', 'milestone.add');
+// The home's release groups, for the tests that draw some.
+let releaseGroups = [];
+const releaseGroup = (id, key, version) => ({
+  id, key, title: '', goal: '', state: 'open', position: 0, version, milestones: [], slices: [], keptOut: [], effective: [],
+  progress: null, merged: { merged: 0, pending: 0, dropped: 0, total: 0 }, open: [], release: null, notesDraft: '',
+});
 
 function pageBody() {
   return {
@@ -46,6 +52,7 @@ function pageBody() {
       ] },
       { id: 'mil_2', key: 'm2', title: 'Reeds', state: 'open', version: 1, progress: { verified: 0, total: 0, dropped: 0, label: 'no slices' }, slices: [] },
     ],
+    ...(releaseGroups.length ? { releaseGroups } : {}),
     links: [],
     groups: [],
     verifications: [{ id: 'ver_1', status: 'pending', projectId: 'prj_pond', projectKey: 'pond', sliceId: 'slc_s1', sliceKey: 's1', sliceTitle: 'Dig', version: 3, evidence: { note: 'done' }, session: { id: 'c-reed', title: 'Reed' }, createdAt: iso(HOME_NOW - 60_000) }],
@@ -258,6 +265,52 @@ test('a project that moved here opens this relay\'s own page', async () => {
   assert.deepEqual(pageReads(), [`/api/projects/remote/${HOME}/prj_pond`, '/api/projects/prj_pond']);
   assert.equal(ui.openProjectPageRelayId(), '');
   assert.equal(pageNode().querySelector('.project-page-name')?.textContent, 'Pond');
+});
+
+// No home lists a release op for a paired relay today; the page holds even if one did.
+test('release groups stay the home\'s, also when it lists their op: the ⋮ opens no menu (no Move up, no Move down) and a head dropped moves nothing', async () => {
+  const frames = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  releaseGroups = [releaseGroup('rel_a', '1.4.0', 3), releaseGroup('rel_b', '1.5.0', 1), releaseGroup('rel_c', '1.6.0', 7)];
+  try {
+    await openPond();
+    allowedOps = [...ALL_BUT(), 'release.change'];
+    click('[data-page-action="refresh"]');
+    await wait(10);
+    const shown = () => [...host.querySelectorAll('ul.project-release-list > li.project-release[data-release-id]')].map((row) => row.dataset.releaseId);
+    assert.deepEqual(shown(), ['rel_a', 'rel_b', 'rel_c']);
+    assert.ok(host.querySelector('[data-page-action="release-menu"][data-release-id="rel_b"]'), 'the ⋮ is drawn for the op');
+    assert.deepEqual(menuLabels('[data-page-action="release-menu"][data-release-id="rel_b"]'), [], 'no menu, so no Move up or Move down');
+    // The rows get boxes (JSDOM lays nothing out): one group every 60 px from 100.
+    const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top });
+    host.getBoundingClientRect = () => box(0, 0, 600, 4000);
+    const rows = [...host.querySelectorAll('ul.project-release-list > li.project-release[data-release-id]')];
+    rows.forEach((row, index) => { row.getBoundingClientRect = () => box(0, 100 + index * 60, 600, 50); });
+    rows[0].parentElement.getBoundingClientRect = () => box(0, 100, 600, rows.length * 60);
+    const pointer = (target, type, x, y) => target.dispatchEvent(new window.PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y,
+    }));
+    // The last group held over the top half of the first.
+    const head = host.querySelector('li.project-release[data-release-id="rel_c"] summary.project-release-head');
+    assert.equal(head.dataset.releaseDrag, 'on', 'the head drags for the op');
+    const said = toast();
+    clear();
+    pointer(head, 'pointerdown', 40, 230);
+    pointer(head, 'pointermove', 40, 240);
+    pointer(document, 'pointermove', 40, 105);
+    assert.ok(rows[0].classList.contains('project-drop-before'), 'the drop is a real one');
+    pointer(document, 'pointerup', 40, 105);
+    assert.deepEqual(shown(), ['rel_a', 'rel_b', 'rel_c'], 'not shown moved');
+    await wait(30);
+    assert.deepEqual(requests, [], 'nothing sent, nothing read');
+    assert.equal(toast(), said, 'nothing said');
+    assert.deepEqual(shown(), ['rel_a', 'rel_b', 'rel_c']);
+  } finally {
+    releaseGroups = [];
+    [window.requestAnimationFrame, window.cancelAnimationFrame] = frames;
+    delete host.getBoundingClientRect;
+  }
 });
 
 test('every 30 s while visible the page reads again; hidden, or closed, it does not', async () => {

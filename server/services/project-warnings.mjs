@@ -1,7 +1,7 @@
 'use strict';
 
 // Project warnings: computed when read, from what the project's relay holds,
-// never stored as state (no migration). Nine kinds:
+// never stored as state (no migration). Ten kinds:
 //
 // - stale_in_progress: an in_progress slice with no activity for the
 //   project's stale days. Activity: the slice's state changes, the claimer's
@@ -40,6 +40,12 @@
 //   automated relay event or schedule. Paired relays' sessions are not seen.
 // - reopened: the owner reopened the verified slice and it is not verified or
 //   dropped since. Shown, not told.
+// - usage_unattributed: a paired relay's last answer lists usage booked
+//   under a project link it stored unchecked, whose slice this project does
+//   not have, or whose project this relay does not keep
+//   (project-usage-links.mjs). One for the project, naming ids, turn counts
+//   and codes. Gone once that relay's link is checked or corrected and it
+//   answers again. In every state but the ones that have none.
 //
 // The owner may dismiss (or mark confirmed) a commit_check, commit_pending or
 // commit_drift warning with a note (project-warning-dismiss.mjs): it is left
@@ -48,7 +54,8 @@
 // another kind raises it again.
 //
 // None for a draft, an archived or a moving project; a paused project only
-// has working_while_paused, a done project only commit_check, commit_pending,
+// has working_while_paused and usage_unattributed, a done project only
+// usage_unattributed, commit_check, commit_pending,
 // commit_drift, verified_before_dependency and reopened; a slice of a parked
 // milestone is never stale; a dropped slice none.
 //
@@ -65,11 +72,12 @@
 import { RELAY_EVENT_LEAD } from '../../shared/relay-events.mjs';
 import { RELAY_SCHEDULE_LEAD_PATTERN } from '../../shared/relay-schedules.mjs';
 import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
+import { USAGE_WARNING_KIND, unknownUsageLinks, usageWarning } from './project-usage-links.mjs';
 import { DISMISSABLE_WARNING_KINDS, WARNING_DISMISS_ACTIONS, dismissalsFrom, isWarningDismissed, sliceWarningCommit } from './project-warning-dismiss.mjs';
 
 export const WARNING_KINDS = Object.freeze([
   'stale_in_progress', 'stale_implemented', 'commit_check', 'commit_pending', 'commit_drift', 'unverified_dependency', 'working_while_paused',
-  'reopened', 'verified_before_dependency',
+  'reopened', 'verified_before_dependency', USAGE_WARNING_KIND,
 ]);
 export const WARNINGS_HOLD_DOWN_MS = 60 * 60 * 1000;
 export const WARNINGS_EVENTS_MAX = 5;
@@ -137,6 +145,15 @@ export function reopenedText(state) {
 }
 
 /**
+ * Whether a dependency in this state no longer holds a slice back: verified,
+ * or dropped (a dropped one will never be verified). openDependencies and
+ * next_slice both go by it.
+ */
+export function dependencySatisfied(state) {
+  return state === 'verified' || state === 'dropped';
+}
+
+/**
  * A slice's dependencies that are not verified, in its order: [{ id, key,
  * state }]. `find(ref)` answers the slice a dependency names (id or key), or
  * null: a missing one is left out, and so is a dropped one.
@@ -145,7 +162,7 @@ export function openDependencies(dependsOn, find) {
   const open = [];
   for (const dep of Array.isArray(dependsOn) ? dependsOn : []) {
     const found = find(dep);
-    if (!found || found.state === 'verified' || found.state === 'dropped') continue;
+    if (!found || dependencySatisfied(found.state)) continue;
     if (!open.some((item) => item.id === found.id)) open.push({ id: found.id, key: found.key, state: found.state });
   }
   return open;
@@ -294,6 +311,11 @@ export function warningsOf({ view, pending = [], activity = {}, now = Date.now()
     out.project.push(warning);
     out.all.unshift(warning);
   }
+  const usage = usageWarning(activity.usageLinks, { now, sliceKey: (link) => byId.get(link.sliceId)?.key || '', where: 'on paired relays' });
+  if (usage) {
+    out.project.push(usage);
+    out.all.push(usage);
+  }
   out.count = out.all.length;
   return out;
 }
@@ -322,7 +344,7 @@ export function createProjectWarnings({
   let sql = null;
   // projectId → { seq, at, result }.
   const cache = new Map();
-  // projectId → { lastBySlice: Map, byConversation: Map } from the paired relays.
+  // projectId → { lastBySlice: Map, byConversation: Map, usageLinks: [{ relayId, links }] } from the paired relays.
   const paired = new Map();
   // projectId → its commit_pending keys as the Inbox was last told.
   const inboxKeys = new Map();
@@ -468,16 +490,33 @@ export function createProjectWarnings({
     }
     const leftVerifiedBySlice = new Map(q.leftVerified.all(projectId).map((row) => [row.slice_id, ms(row.at) ?? at]));
     const dismissals = dismissalsFrom(q.dismissals.all(projectId));
-    return { lastBySlice, runningSlices, pausedAt, resumedAt, confirmedAt, workingWhilePaused, reopenedBySlice, leftVerifiedBySlice, dismissals };
+    // A project this relay keeps is known; any other answers with its refusal's code.
+    const codes = new Map();
+    const projectCode = (id) => {
+      if (!codes.has(id)) {
+        let code = null;
+        try {
+          parts.service().readProject(id, { historyLimit: 0 });
+        } catch (error) {
+          code = text(error?.code) || 'PROJECT_NOT_FOUND';
+        }
+        codes.set(id, code);
+      }
+      return codes.get(id);
+    };
+    const usageLinks = (remote?.usageLinks || []).flatMap((entry) => unknownUsageLinks(entry.links, { view, relayId: entry.relayId, projectCode }));
+    return { lastBySlice, runningSlices, pausedAt, resumedAt, confirmedAt, workingWhilePaused, reopenedBySlice, leftVerifiedBySlice, dismissals, usageLinks };
   }
 
   /** The paired relays' answers about a project (gather's), kept for the evaluation. */
   function notePaired(projectId, relays) {
     const lastBySlice = new Map();
     const byConversation = new Map();
+    const usageLinks = [];
     for (const relay of Array.isArray(relays) ? relays : []) {
       const seen = ms(relay?.seenAt);
       if (seen == null) continue;
+      if (Array.isArray(relay.usageLinks) && relay.usageLinks.length) usageLinks.push({ relayId: text(relay.relayId) || text(relay.id), links: relay.usageLinks });
       for (const session of Array.isArray(relay.sessions) ? relay.sessions : []) {
         // A turn keeps the session active up to the answer; a session that
         // works only on a background task (it names it in waitingOn; one
@@ -490,7 +529,10 @@ export function createProjectWarnings({
         byConversation.set(text(session.id), latest(byConversation.get(text(session.id)) ?? null, value));
       }
     }
-    paired.set(projectId, { lastBySlice, byConversation });
+    // The usage links are read at once: a cached result would hide a change.
+    const before = JSON.stringify(paired.get(projectId)?.usageLinks || []);
+    paired.set(projectId, { lastBySlice, byConversation, usageLinks });
+    if (before !== JSON.stringify(usageLinks)) cache.delete(text(projectId));
     while (paired.size > WARNINGS_TOLD_PROJECTS_MAX) paired.delete(paired.keys().next().value);
   }
 
@@ -725,15 +767,11 @@ export function createProjectWarnings({
     for (const row of rows) {
       if (fromTimer && stopped) break;
       if (row.state === 'draft' || row.archived || row.moving) continue;
-      await askPaired(row.id, false);
-      const known = new Set((cache.get(row.id)?.result.all || []).map(warningKey));
-      let staleNew = false;
-      try {
-        staleNew = compute(row.id, { fresh: true }).result.all.some((w) => w.kind === 'stale_in_progress' && !known.has(warningKey(w))
-          && !loadTold().get(row.id)?.has(warningKey(w)));
-      } catch {}
-      // Local data alone would raise it: the paired relays are asked once first.
-      if (staleNew) await askPaired(row.id, true);
+      // The background pull: each paired relay is asked for its sessions and
+      // its usage once a sweep, past the checks and at the pace of the page's
+      // asking (project-activity.mjs), so the totals stay fresh unopened and
+      // a warning local data alone would raise is checked against them first.
+      await askPaired(row.id, true);
       evaluate(row.id);
     }
   }

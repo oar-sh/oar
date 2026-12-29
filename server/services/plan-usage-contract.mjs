@@ -153,6 +153,8 @@ export function toSeverity(value) {
  * @param {boolean} [spec.estimated]  derived/manual rather than provider-authoritative
  * @param {string} [spec.severity]    the provider's own word for how close the limit is
  * @param {'expiry'} [spec.resetKind] `resetAt` is when the allowance ends for good, not when it refills
+ * @param {boolean} [spec.money]      an amount of money in a unit that does not say so (a currency
+ *   without a unit of its own); a meter in `usd` or `cny` is money without it
  * @returns {object|null} null when the meter carries no usable signal at all
  */
 export function buildMeter({
@@ -170,6 +172,7 @@ export function buildMeter({
   emphasis = 'primary',
   severity = null,
   resetKind = null,
+  money = false,
 } = {}) {
   const meterId = toTrimmedString(id);
   const meterLabel = toTrimmedString(label);
@@ -198,7 +201,36 @@ export function buildMeter({
     resetKind: resetKind === 'expiry' ? 'expiry' : null,
     severity: toSeverity(severity),
     note: toTrimmedString(note),
+    ...(money === true || MONEY_UNITS.includes(unit) ? { money: true } : {}),
   };
+}
+
+// The units of a meter that are money.
+const MONEY_UNITS = Object.freeze(['usd', 'cny']);
+
+/** Whether a figure's text is an amount of money: "$1.23", "¥0.0042", "USD 1.23". */
+export function looksLikeMoney(value) {
+  return /[$¥]\s?\d|\b(?:USD|CNY)\s?\d/.test(String(value ?? ''));
+}
+
+/**
+ * What a figure (a fact note, a detail row) says for the card's Cost / Tokens
+ * switch, beside its `value` (which stays the money, for Cost mode and for a
+ * page that knows neither field):
+ * - `tokens`: `{ value, hint? }`, the same figure in tokens, shown in Tokens
+ *   mode in place of the value (and, with a `hint`, of the hint);
+ * - `money: true`: an amount of money with no token figure, which stays as it
+ *   is in Tokens mode with a "money" mark. Set by the caller, or here for a
+ *   value that reads as money and has no `tokens`.
+ * A figure that is neither has neither field.
+ */
+function figureUnitFields(value, { tokens = null, money = false } = {}) {
+  const tokenValue = toTrimmedString(tokens?.value);
+  if (tokenValue) {
+    const tokenHint = toTrimmedString(tokens?.hint);
+    return { tokens: { value: tokenValue, ...(tokenHint ? { hint: tokenHint } : {}) } };
+  }
+  return money === true || looksLikeMoney(value) ? { money: true } : {};
 }
 
 /**
@@ -238,7 +270,7 @@ export function formatUtcHourRanges(ranges) {
  * for any reader; the note then also carries the ranges as data, with the
  * exact UTC wording, so the browser can show them in its own time zone.
  */
-export function buildCardNote({ id, text, link = null, hours = null, label = null, value = null, hint = null } = {}) {
+export function buildCardNote({ id, text, link = null, hours = null, label = null, value = null, hint = null, tokens = null, money = false } = {}) {
   const noteId = toTrimmedString(id);
   const noteText = toTrimmedString(text);
   if (!noteId || !noteText) return null;
@@ -256,7 +288,7 @@ export function buildCardNote({ id, text, link = null, hours = null, label = nul
     text: noteText,
     link: linkLabel && url && /^https:\/\//i.test(url) ? { label: linkLabel, url } : null,
     hours: utcRanges && noteText.includes(utcText) ? { utcRanges, utcText } : null,
-    ...(factLabel && factValue ? { label: factLabel, value: factValue, hint: toTrimmedString(hint) } : {}),
+    ...(factLabel && factValue ? { label: factLabel, value: factValue, hint: toTrimmedString(hint), ...figureUnitFields(factValue, { tokens, money }) } : {}),
   };
 }
 
@@ -274,7 +306,7 @@ export function buildDetailSection({ id, label, rows = [], note = null, open = f
       const rowValue = row?.value === 0 ? '0' : toTrimmedString(row?.value);
       if (!rowLabel || rowValue === null) return null;
       const rowTitle = toTrimmedString(row?.title);
-      return { label: rowLabel, value: rowValue, hint: toTrimmedString(row?.hint), ...(rowTitle ? { title: rowTitle } : {}) };
+      return { label: rowLabel, value: rowValue, hint: toTrimmedString(row?.hint), ...(rowTitle ? { title: rowTitle } : {}), ...figureUnitFields(rowValue, row) };
     })
     .filter(Boolean);
   if (!normalizedRows.length) return null;
@@ -306,8 +338,13 @@ export const CHART_WINDOW_DAYS = Object.freeze([7, 30, 90]);
  * `windowDays`: the days the chart covers when it is one of a card's 7, 30
  * and 90 days charts (the browser shows the window picked); anything else is
  * dropped, and a chart without it is always shown.
+ * `tokens`: a money chart's token twin, a chart spec of its own (`id`,
+ * `label`, `series`, `items`, `note`) built with this chart's kind and
+ * window in the unit `tokens`; the browser's Cost / Tokens switch shows one
+ * of the two. `tokensNote`: for a money chart without one, the sentence
+ * shown in Tokens mode. Both are absent from a chart that has neither.
  */
-export function buildChart({ id, label, kind = 'columns', unit = 'credits', series = [], items = [], note = null, summary = null, windowDays = null } = {}) {
+export function buildChart({ id, label, kind = 'columns', unit = 'credits', series = [], items = [], note = null, summary = null, windowDays = null, tokens = null, tokensNote = null } = {}) {
   const chartId = toTrimmedString(id);
   const chartLabel = toTrimmedString(label);
   if (!chartId || !chartLabel || !CHART_KINDS.includes(kind)) return null;
@@ -330,6 +367,11 @@ export function buildChart({ id, label, kind = 'columns', unit = 'credits', seri
     })
     .filter(Boolean);
   if (!normalizedItems.length) return null;
+  // A money chart's token twin: the same kind and window, in tokens.
+  const twin = tokens && typeof tokens === 'object'
+    ? buildChart({ ...tokens, kind, unit: 'tokens', windowDays, tokens: null, tokensNote: null })
+    : null;
+  const twinNote = toTrimmedString(tokensNote);
   return {
     id: chartId,
     label: chartLabel,
@@ -340,6 +382,8 @@ export function buildChart({ id, label, kind = 'columns', unit = 'credits', seri
     note: toTrimmedString(note),
     summary: toTrimmedString(summary),
     ...(CHART_WINDOW_DAYS.includes(windowDays) ? { windowDays } : {}),
+    ...(twin ? { tokens: twin } : {}),
+    ...(!twin && twinNote ? { tokensNote: twinNote } : {}),
   };
 }
 

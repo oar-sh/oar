@@ -248,8 +248,8 @@ test('the report carries the spend and the cost of the conversation the modal wa
   assert.equal(cloud.meters[1].used, 0.25);
   assert.deepEqual(cloud.details.map((section) => section.id), ['claude-cloud-spend', 'claude-cloud-session']);
   assert.deepEqual(cloud.details[0].rows, [
-    { label: 'All cloud conversations', value: '$0.25', hint: '2 cloud conversations' },
-    { label: 'This conversation', value: '$0.18', hint: null },
+    { label: 'All cloud conversations', value: '$0.25', hint: '2 cloud conversations', money: true },
+    { label: 'This conversation', value: '$0.18', hint: null, money: true },
   ]);
 });
 
@@ -707,6 +707,19 @@ test('buildReport gives the DeepSeek card its balance bar, the daily and shares 
   // Misses only (4M over both sessions): the whole cost is cache misses, so the cache saved nothing.
   assert.deepEqual(first.charts[3].items, [{ key: 'deepseek-flash', label: 'DeepSeek Flash', values: { hit: 0, miss: 4, output: 0 } }]);
   assert.equal(first.charts[3].summary, null);
+  // The token twins: the same UTC days in tokens, and the counts themselves.
+  assert.deepEqual(first.charts.map((chart) => [chart.tokens.id, chart.tokens.kind, chart.tokens.unit, chart.tokens.windowDays, chart.tokens.items.length]), [
+    ['deepseek-daily-tokens-7d', 'columns', 'tokens', 7, 7],
+    ['deepseek-daily-tokens-30d', 'columns', 'tokens', 30, 30],
+    ['deepseek-daily-tokens-90d', 'columns', 'tokens', 90, 90],
+    ['deepseek-token-shares', 'bars', 'tokens', undefined, 1],
+  ]);
+  assert.deepEqual(daily.tokens.items.map((item) => item.key), daily.items.map((item) => item.key));
+  assert.deepEqual(daily.tokens.items.filter((item) => item.values['deepseek-flash'] > 0).map((item) => [item.key, item.label, item.values]), [
+    ['2026-08-07', 'Aug 7', { 'deepseek-flash': 2_000_000 }],
+    ['2026-08-08', 'Aug 8', { 'deepseek-flash': 1_000_000 }],
+  ]);
+  assert.deepEqual(first.charts[3].tokens.items, [{ key: 'deepseek-flash', label: 'DeepSeek Flash', values: { hit: 0, miss: 4_000_000, output: 0 } }]);
 
   // The balance read again, lower: spent against the reference.
   const second = service.buildReport({ copilotSummary, deepseekConfigured: true, deepseekBalance: balance(47.5), deepseekMonthlyBudget: 4 }).providers.at(-1);

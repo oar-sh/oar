@@ -12,8 +12,6 @@ import { SLASH_COMMAND_GUARD } from '../../shared/slash-command-guard.mjs';
 import { ANSWERED_ELSEWHERE_KIND, DELIVERY_ANSWERED_ELSEWHERE_TEXT } from '../../shared/steer-settle-markers.mjs';
 import {
   noopRelocate,
-  tick,
-  waitFor,
   makeApiStub,
   scriptedTurn,
   fakeTurn,
@@ -30,8 +28,87 @@ import {
   assistantText,
   baseMessage,
   makeRunner,
-  settled,
 } from './claude-session-test-harness.mjs';
+
+// ---------------------------------------------------------------------------
+// Waiting, and the fake clock
+//
+// The runner takes Date.now, setTimeout and setInterval from the globals, so a
+// test about one of its time windows runs on node:test's mock clock
+// (`useFakeClock`) and moves that clock itself. The waits below are for events
+// that need no timer of the runner; they poll on the real clock, captured here
+// so that they work inside such a test too. Their limits only end a test that
+// would otherwise hang; reaching one is a failure, never a pass.
+
+const realSetTimeout = setTimeout;
+const realSetImmediate = setImmediate;
+
+const tick = (ms = 5) => new Promise((resolve) => realSetTimeout(resolve, ms));
+
+async function waitFor(predicate, { timeoutMs = 3000, label = 'condition' } = {}) {
+  const start = performance.now();
+  for (;;) {
+    const value = predicate();
+    if (value) return value;
+    if (performance.now() - start > timeoutMs) throw new Error(`waitFor timed out: ${label}`);
+    await tick();
+  }
+}
+
+async function settled(runner) {
+  await waitFor(() => !runner._getProcess(), { label: 'process teardown' });
+}
+
+/** One turn of the event loop: everything already runnable has run. */
+const loopTurn = () => new Promise((resolve) => realSetImmediate(resolve));
+
+/**
+ * Every message emitted so far has been handled by the runner (it counts the
+ * ones it is handling). Needs a live process that has started reading.
+ */
+async function streamHandled(runner) {
+  const start = performance.now();
+  for (let idleTurns = 0; idleTurns < 2;) {
+    await loopTurn();
+    idleTurns = runner._getProcess()?.dispatching ? 0 : idleTurns + 1;
+    if (performance.now() - start > 3000) throw new Error('the emitted messages were never handled');
+  }
+}
+
+/** Every timer the runner starts from here on, and its Date.now, are the test's. */
+function useFakeClock(t) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.now() });
+}
+
+/** Move the fake clock by `ms`, letting what each step fired finish. */
+async function advance(t, ms, stepMs = 10) {
+  for (let left = ms; left > 0; left -= stepMs) {
+    t.mock.timers.tick(Math.min(stepMs, left));
+    await loopTurn();
+    await loopTurn();
+  }
+}
+
+/**
+ * Move the fake clock until `predicate` holds, for something a timer of the
+ * runner brings about. `maxMs` is fake time and only a failure limit.
+ */
+async function advanceUntil(t, predicate, { label = 'condition', maxMs = 60_000, stepMs = 10 } = {}) {
+  for (let elapsed = 0; ; elapsed += stepMs) {
+    const value = predicate();
+    if (value) return value;
+    if (elapsed >= maxMs) throw new Error(`advanceUntil ran out of fake time: ${label}`);
+    await advance(t, stepMs, stepMs);
+  }
+}
+
+async function advanceUntilSettled(t, promise, label) {
+  let done = false;
+  const mark = () => { done = true; };
+  promise.then(mark, mark);
+  await advanceUntil(t, () => done, { label });
+  return promise;
+}
 
 // ---------------------------------------------------------------------------
 // Ported per-turn contract tests
@@ -847,7 +924,8 @@ test('a background-task continuation with no user-replay (real SDK shape) still 
   await settled(runner);
 });
 
-test('a settled task keeps the process alive for its continuation even when the notification is silent', async () => {
+test('a settled task keeps the process alive for its continuation even when the notification is silent', async (t) => {
+  useFakeClock(t);
   const stub = makeApiStub();
   const turn = scriptedTurn();
   // A short idle window with a fast lifecycle poll so an idle-out would fire
@@ -873,8 +951,12 @@ test('a settled task keeps the process alive for its continuation even when the 
   turn.emit(backgroundTasksMessage([]));
   turn.emit(taskNotificationMessage('bash-1', 'completed', { skipTranscript: true }));
 
-  // Wait well past idleShutdownMs; the process must still be alive.
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await waitFor(() => runner._getProcess().taskSettledAt, { label: 'the task settle is seen' });
+  await streamHandled(runner);
+
+  // Ten idle windows later, still inside the settle grace: the process must
+  // still be alive.
+  await advance(t, 400);
   assert.ok(runner._getProcess(), 'the process must survive the settle→continuation gap');
   assert.equal(turn.endInputCalls, 0, 'no idle-out endInput during the settle grace');
 
@@ -1676,7 +1758,8 @@ test('the CLI follow-up turn for a stopped steer is interrupted at its init, and
   await settled(runner);
 });
 
-test('several stopped steers: every follow-up turn the CLI opens for them is interrupted', async () => {
+test('several stopped steers: every follow-up turn the CLI opens for them is interrupted', async (t) => {
+  useFakeClock(t);
   const stub = makeApiStub();
   const turn = scriptedTurn();
   const { getAbort, controlPoller } = abortCapturingPoller();
@@ -1687,10 +1770,16 @@ test('several stopped steers: every follow-up turn the CLI opens for them is int
   const pending = await stopTurnWithSteers(runner, turn, getAbort, ['steer A', 'steer B']);
   emitFollowUpTurn(turn);
   await waitFor(() => turn.interrupts === 2, { label: 'first follow-up interrupted' });
-  await tick(20);
+  await streamHandled(runner);
+  // The second follow-up opens late in the window the first one's end gave
+  // it, long after the fold grace: the steers are still held for it.
+  await advance(t, 400);
   emitFollowUpTurn(turn);
   await waitFor(() => turn.interrupts === 3, { label: 'second follow-up interrupted' });
-  for (const promise of pending) assert.equal(await promise, true);
+  await streamHandled(runner);
+  // No follow-up is left to wait for: the fold grace runs out and they settle.
+  const results = await advanceUntilSettled(t, Promise.all(pending), 'the stopped steers settle');
+  assert.deepEqual(results, [true, true]);
 
   const responses = stub.calls.filter((call) => call.routePath === '/api/response');
   assert.deepEqual(responses.map((call) => call.body.messageId), ['q-2', 'q-3']);
@@ -1699,7 +1788,7 @@ test('several stopped steers: every follow-up turn the CLI opens for them is int
 
   // The guard is spent: a later bare init (a real continuation) runs.
   turn.emit(initMessage('native-1'));
-  await tick(20);
+  await streamHandled(runner);
   assert.equal(turn.interrupts, 3);
   turn.endInput();
   await settled(runner);
@@ -3459,11 +3548,11 @@ test('a live subagent’s chatter does not commit a provisional adoption', { tim
   turn.emit(backgroundTasksMessage([{ task_id: 'agent-2', task_type: 'local_agent', description: 'other job' }]));
   turn.emit(taskNotificationMessage('agent-1'));
   const second = runner.handlePendingPayload({ message: { ...baseMessage, id: 'q-2', text: 'quick question' } });
-  await tick(20);
+  await waitFor(() => runner._getProcess().pendingDelivered.length === 1, { label: 'the question is pushed' });
   turn.emit(compactingStatusMessage());
   turn.emit(compactBoundaryMessage({ preTokens: 614117 }));
   turn.emit(compactSummaryReplay());
-  await tick(20);
+  await waitFor(() => runner._getProcess().activeCtx?.adoptedFromCompaction, { label: 'the summary adopts the question' });
   turn.emit({
     type: 'assistant',
     parent_tool_use_id: 'tool-2',
@@ -3474,9 +3563,9 @@ test('a live subagent’s chatter does not commit a provisional adoption', { tim
     parent_tool_use_id: 'tool-2',
     event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'more chatter' } },
   });
-  await tick(20);
+  await streamHandled(runner);
   turn.emit(taskNotificationReplay());
-  await tick(20);
+  await streamHandled(runner);
   assert.equal(runner._getProcess().pendingDelivered.length, 1, 'still provisional — handed back');
   turn.emit(resultMessage('the agent finished its job', 'native-1'));
 
@@ -3576,10 +3665,11 @@ test('a self-opened turn whose first block is not text is not the compaction rep
   await settled(runner);
 });
 
-test('a row restored by the reaper can be adopted again by a later compaction', { timeout: 15_000 }, async () => {
+test('a row restored by the reaper can be adopted again by a later compaction', { timeout: 15_000 }, async (t) => {
   // The quiet clock is per-adoption. Carried over from a previous one, the
   // second adoption is reaped on the first lifecycle poll and the row is
   // failed over on a turn that was about to answer it.
+  useFakeClock(t);
   const stub = makeApiStub();
   const turn = scriptedTurn();
   const runner = makeRunner({
@@ -3594,7 +3684,9 @@ test('a row restored by the reaper can be adopted again by a later compaction', 
   turn.emit(initMessage('native-1'));
   turn.emit(compactBoundaryMessage({ preTokens: 614117 }));
   turn.emit(compactSummaryReplay());
-  await waitFor(
+  await waitFor(() => runner._getProcess()?.activeCtx?.adoptedFromCompaction, { label: 'the summary adopts the row' });
+  await advanceUntil(
+    t,
     () => runner._getProcess()?.pendingDelivered.length === 1,
     { label: 'the silent adoption is reaped back onto the queue' },
   );
@@ -3602,7 +3694,10 @@ test('a row restored by the reaper can be adopted again by a later compaction', 
   // A second compaction, and this time the turn answers.
   turn.emit(compactBoundaryMessage({ preTokens: 400000 }));
   turn.emit(compactSummaryReplay());
-  await tick(60);
+  await waitFor(() => runner._getProcess().activeCtx?.adoptedFromCompaction, { label: 'the second summary adopts it' });
+  // Half a quiet period, many lifecycle polls: a clock carried over from the
+  // first adoption would have run out on the first of them.
+  await advance(t, 100);
   assert.equal(runner._getProcess().pendingDelivered.length, 0, 'adopted again');
   assert.ok(runner._getProcess().activeCtx?.adoptedFromCompaction, 'and still provisional');
   turn.emit(assistantText('here is the answer'));
@@ -4845,7 +4940,9 @@ test('a subagent\'s own frames supply its real model and its current tool call',
   await settled(runner);
 });
 
-test('subagent frames publish only on a change to a live background task, and prose clears the tool call', async () => {
+test('subagent frames publish only on a change to a live background task, and prose clears the tool call', async (t) => {
+  // A changed task publishes after a two-second throttle, on the fake clock.
+  useFakeClock(t);
   const stub = makeApiStub();
   const turn = scriptedTurn();
   const runner = makeRunner({ stub, startImpl: () => turn });
@@ -4860,28 +4957,33 @@ test('subagent frames publish only on a change to a live background task, and pr
     parent_tool_use_id: 'toolu-foreground',
     message: { model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls' } }] },
   });
-  await new Promise((resolve) => setTimeout(resolve, 2_200));
+  await waitFor(() => runner._getProcess()?.sawInit, { label: 'the turn is live' });
+  await streamHandled(runner);
+  await advance(t, 2_200, 100);
   assert.equal(publishes(), 0, 'foreground subagent frames never publish');
 
   turn.emit(backgroundTasksMessage([{ task_id: 'agent-1', task_type: 'local_agent', description: 'bg job' }]));
   turn.emit({ type: 'system', subtype: 'task_started', task_id: 'agent-1', tool_use_id: 'toolu-bg', task_type: 'local_agent', description: 'bg job' });
   const frame = (content) => ({ type: 'assistant', parent_tool_use_id: 'toolu-bg', message: { model: 'claude-opus-5-5', content } });
   turn.emit(frame([{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'npm test' } }]));
-  const withCall = await waitFor(() => stub.calls.findLast(
+  await streamHandled(runner);
+  const withCall = await advanceUntil(t, () => stub.calls.findLast(
     (call) => call.routePath === '/api/background-tasks' && call.body.tasks?.[0]?.lastToolCall,
-  ), { label: 'tool call publish' });
+  ), { label: 'tool call publish', stepMs: 100 });
   assert.equal(withCall.body.tasks[0].lastToolCall, 'Tool (Bash): npm test');
   const settledCount = publishes();
   // An identical frame (thinking only) changes nothing and publishes nothing.
   turn.emit(frame([{ type: 'thinking', thinking: 'hm' }]));
-  await new Promise((resolve) => setTimeout(resolve, 2_200));
+  await streamHandled(runner);
+  await advance(t, 2_200, 100);
   assert.equal(publishes(), settledCount, 'an unchanged frame does not republish');
   // The subagent starts writing its answer: the stale command is cleared.
   turn.emit(frame([{ type: 'text', text: 'All tests pass.' }]));
-  const cleared = await waitFor(() => {
+  await streamHandled(runner);
+  const cleared = await advanceUntil(t, () => {
     const last = stub.calls.findLast((call) => call.routePath === '/api/background-tasks');
     return last && publishes() > settledCount && last.body.tasks?.[0]?.lastToolCall === null ? last : null;
-  }, { label: 'cleared tool call publish' });
+  }, { label: 'cleared tool call publish', stepMs: 100 });
   assert.equal(cleared.body.tasks[0].model, 'claude-opus-5-5');
   turn.emit(resultMessage('done', 'native-1'));
   assert.equal(await pending, true);
@@ -6271,7 +6373,7 @@ async function settledTaskBeforeModelSwitch({ onSetModel, settle = true }) {
 function boundedSettle(promise, label) {
   return Promise.race([
     promise,
-    new Promise((_resolve, reject) => setTimeout(() => reject(new Error(`${label} never settled`)), 5_000)),
+    new Promise((_resolve, reject) => realSetTimeout(() => reject(new Error(`${label} never settled`)), 5_000)),
   ]);
 }
 
@@ -6871,10 +6973,11 @@ test('a stranded row is held back during a compaction', async () => {
   await settled(runner);
 });
 
-test('a stranded row is held back during an API retry', async () => {
+test('a stranded row is held back during an API retry', async (t) => {
   // The gate alone is under test, so the retry is scripted without the init
   // that precedes a turn's request (which takes the row out by itself, see
   // the next test but one).
+  useFakeClock(t);
   const { stub, turn, runner, second } = await answeredOnContinuationRow();
   turn.emit({
     type: 'system',
@@ -6885,7 +6988,10 @@ test('a stranded row is held back during an API retry', async () => {
     error_status: 529,
     session_id: 'native-1',
   });
-  await tick(400);
+  await waitFor(() => runner._getProcess().lastApiRetryAt, { label: 'the retry notice is seen' });
+  await streamHandled(runner);
+  // More than two quiet periods of the stranded row.
+  await advance(t, 400);
   assert.deepEqual(responsesFor(stub, 'q-2'), [], 'the CLI is mid-request for a turn');
   assert.equal(runner._getProcess().pendingDelivered.length, 1);
 
@@ -6995,16 +7101,18 @@ test('the init of the message’s own turn takes it out of the settle while the 
   await settled(runner);
 });
 
-test('the quiet period of a stranded row never starts before the row was pushed', async () => {
+test('the quiet period of a stranded row never starts before the row was pushed', async (t) => {
   // Counted from the latest of the continuation's end, the push and the last
   // stream event. In a real run the push precedes the continuation's end; it
   // is moved here to show that the latest of the three is what counts.
+  useFakeClock(t);
   const { stub, turn, runner, second } = await answeredOnContinuationRow({ strandedSettleMs: 150 });
   const [entry] = runner._getProcess().pendingDelivered;
   entry.pushedAt = Date.now() + 250;
-  await tick(300);
+  // Two quiet periods after the continuation's end, less than one after the push.
+  await advance(t, 300);
   assert.deepEqual(responsesFor(stub, 'q-2'), [], 'not counted from the continuation’s end alone');
-  assert.equal(await boundedSettle(second, 'the stranded row'), true);
+  assert.equal(await advanceUntilSettled(t, second, 'the stranded row'), true);
   assert.deepEqual(responsesFor(stub, 'q-2').map((body) => body.text), [DELIVERY_ANSWERED_ELSEWHERE_TEXT]);
   turn.endInput();
   await settled(runner);

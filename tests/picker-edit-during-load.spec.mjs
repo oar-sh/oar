@@ -122,9 +122,9 @@ test.describe("Picks made while a chat's transcript is on its way", () => {
 
   test.afterAll(async () => {
     if (relay) {
-      for (const conversation of await listedConversations().catch(() => [])) {
-        await relayApi("DELETE", `/api/conversation/${encodeURIComponent(conversation.id)}`).catch(() => {});
-      }
+      // Each delete of a chat with an idle worker waits out its 3 s stop grace: one by one they ran past the hook's 60 s.
+      await Promise.all((await listedConversations().catch(() => [])).map((conversation) =>
+        relayApi("DELETE", `/api/conversation/${encodeURIComponent(conversation.id)}`).catch(() => {})));
       for (const record of readRecords()) {
         try { process.kill(record.pid); } catch {}
       }

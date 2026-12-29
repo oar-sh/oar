@@ -26,7 +26,13 @@ import { createRelayAskService } from "../server/services/relay-ask-service.mjs"
  *   nothing over them, and both still work; at 660 px they are a finger's size;
  * - a spinner on a slice a session works on now, there as the turn starts; on
  *   its milestone too, a check on a closed one, a bar on each; a still dot
- *   with reduced motion; the mark's slot one width, mark or none.
+ *   with reduced motion; the mark's slot one width, mark or none;
+ * - who works on it now: a chip on the slice of a session at work ("working ·
+ *   this relay · …"), which opens that session; with entries of a paired relay
+ *   (made up, put into the page's answer): a link to the session there, a
+ *   pipeline step's name, several sessions as a count that unfolds, a chip
+ *   without news, and "N agents active" in the milestone's head with the
+ *   milestone's own session under it; dark and light, desktop and phone.
  *
  * The project, a session that carries it and that session's question are
  * made in the relay's database while it is stopped (project-seed-helpers.mjs).
@@ -422,6 +428,86 @@ test.describe.serial("a project's page", () => {
           expect(still.border, "a dot, not a ring").toBe("0px");
           expect(still.background, "a filled dot").not.toMatch(/^rgba\(0, 0, 0, 0\)$|^transparent$/);
           await page.screenshot({ path: test.info().outputPath(`activity-${where.replace(" ", "-")}-${theme}-reduced-motion.png`) });
+        } finally {
+          await context.close();
+        }
+      }
+    }
+  });
+
+  test("who works on it now: a chip on a slice's row that opens the session; a paired relay's session, a pipeline step, a count for several, no news, and the milestone's agents active", async ({ browser }) => {
+    const FAR = "instance-relay-b";
+    const at = new Date().toISOString();
+    const far = (session, extra = {}) => ({ session, root: session, relayId: FAR, relay: "relay B", role: "implementer", model: "model-x", state: "working", lastActivityAt: at, ...extra });
+    for (const [where, options] of [["desktop", { viewport: DESKTOP }], ["phone", { viewport: PHONE, hasTouch: true, isMobile: true }]]) {
+      for (const theme of ["light", "dark"]) {
+        const context = await browser.newContext(options);
+        await context.addInitScript((value) => { window.localStorage.setItem("copilot_theme", value); }, theme);
+        try {
+          const page = await context.newPage();
+          let madeUp = false;
+          // The entries a paired relay would send, put into the page's answer.
+          await page.route(/\/api\/projects\/prj_[^/?]+(\?.*)?$/, async (route) => {
+            if (!madeUp || route.request().method() !== "GET") return route.continue();
+            const response = await route.fetch();
+            const body = await response.json();
+            body.activity = [...(body.activity || []), { id: "r-b", relayId: FAR, name: "relay B", url: "https://relay-b.example.test", self: false, reachable: true, sessions: [], cards: [] }];
+            for (const milestone of body.milestones || []) {
+              if (milestone.key !== "beds") continue;
+              milestone.agentsActive = 4;
+              milestone.activity = [far("far-lead", { role: "orchestrator" })];
+              for (const slice of milestone.slices || []) {
+                if (slice.key === "soil") slice.activity = [far("far-step", { role: "implement", step: "implement" })];
+                if (slice.key === "seeds") slice.activity = [far("far-one"), far("far-two", { role: "checker", state: "waiting", model: "" }), far("far-three", { role: "helper", state: "stale" })];
+              }
+            }
+            return route.fulfill({ response, json: body });
+          });
+          const projectPage = await openPage(page, options.viewport);
+          const slice = (key) => projectPage.locator(".project-slice", { has: page.locator(".project-slice-key", { hasText: new RegExp(`^${key}$`) }) });
+          const beds = projectPage.locator(".project-milestone-fold", { has: page.locator(".project-milestone-title", { hasText: /^Raised beds$/ }) });
+
+          // Soil's session works on this relay: its chip comes by itself, and no title is in it.
+          const own = slice("soil").locator("button.project-live-chip.is-working");
+          await expect(own).toHaveCount(1, { timeout: 20_000 });
+          await expect(own).toHaveText(/^working · this relay · (implementing|helping)( \(.+\))?$/);
+          await expect(own).not.toContainText("Soil");
+          await expect(beds.locator("summary .project-milestone-agents")).toHaveText(/^\d+ agents? active$/);
+
+          madeUp = true;
+          await projectPage.locator('.project-page-toolbar [data-page-action="refresh"]').click();
+          const step = slice("soil").locator("a.project-live-chip");
+          await expect(step).toHaveText("working · relay B · step implement (model-x)");
+          await expect(step).toHaveAttribute("href", /^https:\/\/relay-b\.example\.test\/.*far-step/);
+          await expect(step).toHaveAttribute("target", "_blank");
+          const count = slice("seeds").locator("summary.project-live-count");
+          await expect(count).toHaveText("3 agents: 1 working, 1 waiting on a card, 1 no news");
+          await expect(slice("seeds").locator(".project-live-item")).toHaveCount(3);
+          await expect(slice("seeds").locator(".project-live-item").first()).toBeHidden();
+          await count.click();
+          await expect(slice("seeds").locator(".project-live-item .project-live-chip")).toHaveText([
+            "working · relay B · implementing (model-x)",
+            "waiting on a card · relay B · checking",
+            "no news · relay B · helping (model-x)",
+          ]);
+          const stale = slice("seeds").locator(".project-live-chip.is-stale");
+          await expect(stale).toHaveAttribute("title", "No news from this session for over 2 minutes.");
+          expect(await stale.evaluate((node) => getComputedStyle(node).borderTopStyle)).toBe("dashed");
+          await expect(beds.locator("summary .project-milestone-agents")).toHaveText("4 agents active");
+          await expect(beds.locator(":scope > .project-live.is-milestone .project-live-chip")).toHaveText("working · relay B · orchestrating (model-x)");
+          const overflow = await page.evaluate(() => [...document.querySelectorAll(".project-page .project-live, .project-page .project-live *, .project-milestone-agents")].some((node) => node.getBoundingClientRect().right > window.innerWidth + 1));
+          expect(overflow, "no chip wider than the screen").toBe(false);
+          await beds.evaluate((node) => node.scrollIntoView({ block: "center" }));
+          await page.screenshot({ path: test.info().outputPath(`live-${where}-${theme}.png`) });
+
+          if (where === "desktop" && theme === "light") {
+            // Its own session's chip opens that session.
+            madeUp = false;
+            await projectPage.locator('.project-page-toolbar [data-page-action="refresh"]').click();
+            await expect(own).toHaveCount(1);
+            await own.click();
+            await expect(page.locator(".projects-view")).toBeHidden();
+          }
         } finally {
           await context.close();
         }

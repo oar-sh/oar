@@ -13,6 +13,7 @@ import { workspaceRootDisplayName } from '../workspace-root.mjs';
 import { sessionLaunchMutex } from '../services/session-launch-mutex-service.mjs';
 import { settledRefTrust } from '../services/project-pause-hold.mjs';
 import { createSessionProjectRefs, planProjectRefUpdate, projectRefAnswer, projectRefRefusal, settledProjectRef } from '../services/session-project-ref.mjs';
+import { EARLIER_TURN_ROWS_MAX, fileEarlierTurns } from '../services/project-usage.mjs';
 import { parseRemoteRelayOriginJson } from '../repositories/remote-relay-repository.mjs';
 import { GROUP_NAME_MAX } from '../repositories/conversation-group-repository.mjs';
 import { agentGroupCreateDecision, agentGroupRefusal, useGroupTicket } from '../services/remote-relay-group-gate.mjs';
@@ -978,6 +979,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     // What is written so far: a step that fails later answers it, so a
     // partial change is never passed off as none.
     const written = [];
+    let filedEarlier = null;
     const failAfter = (status, payload) => res.status(status).json({
       ...payload,
       ok: false,
@@ -1014,7 +1016,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         // An agent's tool selection names its session; the person's does not.
         toolsSetBy: byAgent ? toolsSetByOrigin(remoteRequest.origin) : null,
       });
-      written.push(...plan.changed.filter((key) => !['cwd', 'title', 'group', 'image', 'project', 'slice'].includes(key)));
+      written.push(...plan.changed.filter((key) => !['cwd', 'title', 'group', 'image', 'project', 'slice', 'milestone'].includes(key)));
     }
     if (plan.projectRef !== undefined) {
       try {
@@ -1023,7 +1025,9 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
         const refusal = projectRefRefusal(error, '');
         return failAfter(refusal.status, refusal.body);
       }
-      written.push(...plan.changed.filter((key) => key === 'project' || key === 'slice'));
+      written.push(...plan.changed.filter((key) => ['project', 'slice', 'milestone'].includes(key)));
+      // A link set late: the session's turns that are not filed yet go under it.
+      if (plan.projectRef) filedEarlier = fileEarlierTurns({ db, conversationId });
     }
     // Groups through the agent path: an owner's group the session leaves is
     // never removed (it stays, empty if it was the last member); a group an
@@ -1073,6 +1077,8 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
 
     const notes = [...plan.notes];
     if (cwdResult?.warning) notes.push(cwdResult.warning);
+    if (filedEarlier?.more) notes.push(`The session has more earlier turns than one link files (${EARLIER_TURN_ROWS_MAX} rows): the older ones are not counted under the project.`);
+    if (filedEarlier?.error) notes.push('The session\'s earlier turns could not be filed under the project; each is filed when it is next reported.');
     return res.json({
       ok: true,
       ...facts,
@@ -1081,6 +1087,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       ...(plan.toolsIgnored ? { toolsIgnored: plan.toolsIgnored } : {}),
       ...(cwdResult ? { relaunched: cwdResult.relaunched } : {}),
       ...(groupCreated ? { groupCreated } : {}),
+      ...(filedEarlier ? { filedTurns: filedEarlier.turns } : {}),
       ...(notes.length ? { notes } : {}),
     });
   });

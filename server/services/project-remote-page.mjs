@@ -28,6 +28,7 @@ import { outboxFailure } from './project-outbox.mjs';
 import { PROJECTS_CAPABILITY, PROJECTS_WITH_OWNER_PAGE } from './project-remote.mjs';
 import { PROJECT_ERRORS } from './project-service.mjs';
 import { cleanActivity } from './project-activity.mjs';
+import { uncheckedUsageLinks, usageWarning } from './project-usage-links.mjs';
 
 export const PROJECT_OWNER_PAGE_TIMEOUT_MS = 10_000;
 export const PROJECT_OWNER_WRITE_TIMEOUT_MS = 10_000;
@@ -287,12 +288,20 @@ export function createProjectRemotePage({
     const page = isPlainObject(body?.page) ? body.page : {};
     const activity = (Array.isArray(page.activity) ? page.activity : []).filter((item) => item?.viewer !== true);
     const { own, groupNames } = ownPart(homeRelayId, page);
+    // This relay's usage under links toward the home it has not checked yet.
+    let unchecked = null;
+    try {
+      unchecked = usageWarning(uncheckedUsageLinks(parts?.database?.(), { homeRelayId }));
+    } catch {
+      unchecked = null;
+    }
     const named = (group) => (group?.viewer === true && groupNames[text(group.groupId)] ? { ...group, name: groupNames[text(group.groupId)] } : group);
     return {
       status: 200,
       body: {
         ...page,
         ...(Array.isArray(page.groups) ? { groups: page.groups.map(named) } : {}),
+        ...(unchecked ? { warnings: [...(Array.isArray(page.warnings) ? page.warnings : []), unchecked] } : {}),
         activity: [own, ...activity],
         home: { ...(isPlainObject(page.home) ? page.home : {}), self: false, relayId: homeRelayId, url: text(entry.url) || null },
         homeRelayId,

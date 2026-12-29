@@ -158,3 +158,29 @@ test('the card shows the paused key and date as data; the Inbox summary keeps it
   assert.equal(formatRemoteRelayApprovalPrompt({ ...base, action: 'send', pausedProject: { key: 'orchard' } }).includes('paused'), false, 'create_session only');
   assert.deepEqual(formatApprovalSummary({ ...base, pausedProject: { key: 'orchard' } }), formatApprovalSummary(base));
 });
+
+// ─── The hold of a link an existing session inherited ───────────────────────
+
+test('for a session\'s inherited link the card and the refusals speak of the link: the session exists', async () => {
+  const allowed = holdWorld([{ approved: true }]);
+  const kept = await allowed.holdPaused({ ...allowed.ctx, link: 'conv-helper' }, { project: 'orchard' }, pausedError(), async () => 'kept', () => assert.fail('not otherwise'));
+  assert.equal(kept, 'kept');
+  assert.deepEqual(allowed.asked[0].pausedProject, { key: 'orchard', pausedUntil: '2026-12-20T00:00:00.000Z', link: 'conv-helper' });
+  assert.equal(allowed.asked[0].action, 'create_session');
+
+  const denied = holdWorld([{ approved: false }]);
+  const no = await failure(denied.holdPaused({ ...denied.ctx, link: 'conv-helper' }, {}, pausedError(), () => assert.fail('no retry'), () => assert.fail('not otherwise')));
+  assert.equal(no.code, PROJECT_ERRORS.paused);
+  assert.equal(no.message, 'The owner refused the session\'s link to the paused project "orchard". The session exists; its link to the project was dropped.');
+
+  const idle = holdWorld([{ approved: false, code: CODES.noTurn }]);
+  const none = await failure(idle.holdPaused({ ...idle.ctx, link: 'conv-helper' }, {}, pausedError(), () => assert.fail('no retry'), () => assert.fail('not otherwise')));
+  assert.equal(none.message, 'The project "orchard" is paused until 2026-12-20: the session\'s link to it waits for the owner\'s Allow, but the conversation has no running turn to ask on. The session exists; its link to the project was dropped.');
+  for (const error of [no, none]) assert.doesNotMatch(error.message, /No session was created/);
+
+  const base = { relay: { name: 'win-test' }, action: 'create_session', args: { project: 'orchard' }, caller: { conversationId: 'conv-lead', title: 'Release lead' } };
+  const card = formatRemoteRelayApprovalPrompt({ ...base, pausedProject: { key: 'orchard', pausedUntil: '2026-12-20T00:00:00.000Z', link: 'conv-helper' } });
+  assert.ok(card.includes('Allow the link of the agent\'s new session to a paused project?'), card);
+  assert.ok(card.includes('The project "orchard" is paused until 2026-12-20. Session conv-hel exists already and waits for your answer with its link to the project: Allow keeps the link; Deny drops it, and the session goes on without a project.'), card);
+  assert.equal(card.includes('Allow starts this one session'), false, card);
+});

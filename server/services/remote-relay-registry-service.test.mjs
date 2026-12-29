@@ -124,7 +124,7 @@ test('selfIdentity reports the injected platform and version, the protocol and t
     version: '0.9.4',
     platform: 'win32',
     publicUrl: 'https://relay-a.example.test',
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 6, browser: 1, pipelineScripts: 1 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 7, browser: 1, pipelineScripts: 1 },
     capabilities: { answerLink: true },
     storageHold: null,
   });
@@ -1151,4 +1151,15 @@ test('the storage hold: a paired relay\'s identity notes it (without the folder)
   assert.equal(held.selfIdentity().storageHold, null);
   own = { held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', where: 'exec COMMIT', freeBytes: 0, volume: '/home/dev/.oar/data' };
   assert.deepEqual(held.selfIdentity().storageHold, { held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', freeBytes: 0 });
+});
+
+test('ownMaintenanceHold gives this relay\'s maintenance hold in its public form, and the identity for paired relays does not carry it', () => {
+  let own = null;
+  const registry = createRemoteRelayRegistry({ readSetting: () => null, writeSetting: () => {}, client: {}, maintenanceHold: () => own });
+  assert.equal(registry.ownMaintenanceHold(), null);
+  own = { since: '2026-03-02T22:00:00.000Z', phase: 'idle', until: '2026-03-02T22:40:00.000Z', by: { pipeline: 'night-maintenance', run: 4 }, holdId: 'hold_made_up' };
+  assert.deepEqual(registry.ownMaintenanceHold(), { since: '2026-03-02T22:00:00.000Z', phase: 'idle', until: '2026-03-02T22:40:00.000Z', by: { pipeline: 'night-maintenance', run: 4 } });
+  assert.equal('maintenanceHold' in registry.selfIdentity(), false);
+  const broken = createRemoteRelayRegistry({ readSetting: () => null, writeSetting: () => {}, client: {}, maintenanceHold: () => { throw new Error('no'); } });
+  assert.equal(broken.ownMaintenanceHold(), null);
 });

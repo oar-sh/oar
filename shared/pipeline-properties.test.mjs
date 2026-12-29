@@ -30,7 +30,7 @@ import {
 } from './pipeline-properties.mjs';
 import { HEADER_KEYS, validatePipelineText } from './pipeline-format.mjs';
 import * as ports from './pipeline-ports.mjs';
-import { PICK_OUTPUTS, RESOURCES_OUTPUTS } from './pipeline-local-segments.mjs';
+import { PICK_OUTPUTS, RELAY_HOLD_OUTPUTS, RELAY_REBOOT_OUTPUTS, RESOURCES_OUTPUTS } from './pipeline-local-segments.mjs';
 
 const codes = (problems) => problems.map((problem) => problem.code);
 const messages = (problems) => problems.map((problem) => problem.message);
@@ -81,6 +81,8 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.deepEqual(own('wait_control'), ['control', 'wait_for']);
   assert.deepEqual(own('resources'), ['min_mem_mb', 'min_disk_mb', 'max_load', 'needs_gpu']);
   assert.deepEqual(own('pick'), ['where', 'order_by', 'prefer']);
+  assert.deepEqual(own('relay_hold'), ['deadline_minutes', 'settle_seconds', 'lease_minutes', 'watcher_hours', 'poll_seconds', 'busy_command']);
+  assert.deepEqual(own('relay_reboot'), ['dry_run']);
   assert.deepEqual(keys('control'), ['type', 'title', 'default']);
   // The engine's step timeout: whole minutes, 1 to 1440.
   assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.agent.properties.timeout_minutes }, { kind: 'number', integer: true, minimum: 1, maximum: 1440 });
@@ -101,6 +103,8 @@ test('the table holds the properties the plan names, per scope and per segment t
     wait_control: [{ name: 'value', type: 'boolean' }],
     resources: [...RESOURCES_OUTPUTS],
     pick: [...PICK_OUTPUTS],
+    relay_hold: [...RELAY_HOLD_OUTPUTS],
+    relay_reboot: [...RELAY_REBOOT_OUTPUTS],
   });
   assert.equal(ports.ROUTING_SEGMENT_TYPES, ROUTING_SEGMENT_TYPES);
   assert.equal(ports.IMPLICIT_OUTPUTS, IMPLICIT_OUTPUTS);

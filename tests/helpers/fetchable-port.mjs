@@ -8,7 +8,7 @@
  * listens again until the port is one fetch calls.
  */
 
-/** The bad ports of Node's fetch (undici), as of Node 22 and 24. */
+// Source: the Fetch standard's "bad port" list, https://fetch.spec.whatwg.org/#bad-port (as Node 22 and 24 apply it).
 export const FETCH_BAD_PORTS = new Set([
   1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
   87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
@@ -17,6 +17,11 @@ export const FETCH_BAD_PORTS = new Set([
   2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
   6679, 6697, 10080,
 ]);
+
+/** Whether fetch refuses `port` as a bad port. */
+export function isFetchBlockedPort(port) {
+  return FETCH_BAD_PORTS.has(port);
+}
 
 /**
  * Listens `server` on a free port of `host` that fetch does not refuse, and
@@ -34,7 +39,7 @@ export async function listenOnFetchablePort(server, host, { attempts = 10 } = {}
       });
     });
     const { port } = server.address();
-    if (!FETCH_BAD_PORTS.has(port)) return port;
+    if (!isFetchBlockedPort(port)) return port;
     await new Promise((resolve) => server.close(() => resolve()));
     if (attempt >= attempts) throw new Error(`no port fetch calls after ${attempts} tries (last: ${port})`);
   }

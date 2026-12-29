@@ -58,12 +58,12 @@
 
 import { conditionProblem } from './pipeline-conditions.mjs';
 import { CONTROL_KEY_PATTERN, CONTROL_LIMITS, CONTROL_TYPES, SWITCH_VALUES } from './pipeline-controls.mjs';
-import { checkLocalSegments, PICK_OUTPUTS, RESOURCES_OUTPUTS, SCRIPT_NAME_MAX, SCRIPT_PROGRAMS } from './pipeline-local-segments.mjs';
+import { checkLocalSegments, PICK_OUTPUTS, RELAY_HOLD_DEFAULTS, RELAY_HOLD_OUTPUTS, RELAY_REBOOT_OUTPUTS, RESOURCES_OUTPUTS, SCRIPT_NAME_MAX, SCRIPT_PROGRAMS } from './pipeline-local-segments.mjs';
 import { PLACEHOLDER_SECRET_NAME, secretPlaceholderNames } from './pipeline-placeholders.mjs';
 import { OFFLINE_VALUES, relayRuleProblems } from './pipeline-relay-rules.mjs';
 import { executorMcpProblems, executorMcpWarnings, mcpRegistryFindings } from './pipeline-mcp.mjs';
 
-export const SEGMENT_TYPES = Object.freeze(['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'maintainer_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
+export const SEGMENT_TYPES = Object.freeze(['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'maintainer_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick', 'relay_hold', 'relay_reboot']);
 export const PROPERTY_KINDS = Object.freeze([
   'text', 'number', 'boolean', 'choice', 'list', 'argv', 'map', 'segment', 'control', 'trigger', 'any', 'ports', 'wiring', 'schemas', 'segments',
 ]);
@@ -439,6 +439,28 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
     },
     outputs: PICK_OUTPUTS,
   },
+  // Holds this relay until it is idle, at most until the deadline; the
+  // inputs deadline, settle_seconds, lease_minutes and watcher_hours stand in
+  // for the properties when wired (shared/pipeline-local-segments.mjs).
+  relay_hold: {
+    properties: {
+      deadline_minutes: { kind: 'number', minimum: 1, maximum: 1440, default: RELAY_HOLD_DEFAULTS.deadline_minutes },
+      settle_seconds: { kind: 'number', minimum: 0, maximum: 3600, default: RELAY_HOLD_DEFAULTS.settle_seconds },
+      lease_minutes: { kind: 'number', minimum: 1, maximum: 60, default: RELAY_HOLD_DEFAULTS.lease_minutes },
+      watcher_hours: { kind: 'number', minimum: 0, default: RELAY_HOLD_DEFAULTS.watcher_hours },
+      poll_seconds: { kind: 'number', minimum: 1, maximum: 600, default: RELAY_HOLD_DEFAULTS.poll_seconds },
+      // A program on the relay that names more to wait for: it counts as busy until it says it is not.
+      busy_command: { kind: 'argv' },
+    },
+    outputs: RELAY_HOLD_OUTPUTS,
+  },
+  // Reboots this relay's host under the hold of a relay_hold gate of the same run (input hold_id).
+  relay_reboot: {
+    properties: {
+      dry_run: { kind: 'boolean', default: false },
+    },
+    outputs: RELAY_REBOOT_OUTPUTS,
+  },
 });
 
 // Keys of the model that are not header properties: the intro and each segment's prompt.
@@ -448,7 +470,7 @@ const MODEL_ONLY = Object.freeze({ pipeline: ['intro'], segment: ['prompt'] });
  * Segment types `finally:` may not name: they wait on the owner, a control
  * or other steps, or only route, so they do no cleanup of their own.
  */
-export const FINALLY_REFUSED_TYPES = Object.freeze(['owner_gate', 'maintainer_gate', 'wait_control', 'branch', 'fanout', 'join']);
+export const FINALLY_REFUSED_TYPES = Object.freeze(['owner_gate', 'maintainer_gate', 'wait_control', 'branch', 'fanout', 'join', 'relay_hold', 'relay_reboot']);
 
 /** Segment types that route a run with `on:`. */
 export const ROUTING_SEGMENT_TYPES = Object.freeze(SEGMENT_TYPES.filter((type) => Object.hasOwn(SEGMENT_TYPE_PROPERTIES[type].properties, 'on')));

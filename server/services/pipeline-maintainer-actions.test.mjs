@@ -577,6 +577,78 @@ test('stall: the maintainer\'s keep_waiting on its stall case fixes the case wit
   }
 });
 
+test('a maintainer that also holds a run grant still nudges its stall case\'s step; a run grant alone never nudges; keep_waiting stays the grant\'s for both', async () => {
+  const relay = makeRelay();
+  try {
+    const made = relay.parts.service().create({ kind: 'person' }, { maintainerAllow: true, state: 'active', text: MAINT });
+    const runId = relay.parts.engine().trigger({ pipeline: made.pipelineId, source: MANUAL, inputs: { id: 'one' } }).runId;
+    await relay.settle();
+    relay.grant(made.pipelineId, 'conv-maint', 'run');
+    relay.grant(made.pipelineId, 'conv-a', 'run');
+    await afterQuiet(relay, 31, async () => {
+      assert.equal(relay.parts.engine().checkStalls(), 2, 'a and c are quiet');
+      await relay.settle();
+      const a = relay.step(runId, 'a');
+      const c = relay.step(runId, 'c');
+      const before = relay.queued.length;
+      // A run grant alone is no maintainer: refused with the same message, nothing sent.
+      const agentNudge = await relay.call('conv-a', 'control_run', { run: runId, control: 'nudge', step: a.id, text: 'From the grant.' });
+      assert.equal(agentNudge.status, 403, JSON.stringify(agentNudge.body));
+      assert.equal(agentNudge.body.code, CODES.forbidden);
+      assert.equal(agentNudge.body.error, 'Only the pipeline\'s maintainer nudges a step. Nothing was changed.');
+      assert.equal(relay.queued.length, before);
+      // The maintainer with a run grant nudges its stall case's step as the maintainer.
+      const nudged = await relay.call('conv-maint', 'control_run', { run: runId, control: 'nudge', step: a.id, text: 'Use the cached input.' });
+      assert.equal(nudged.status, 200, JSON.stringify(nudged.body));
+      assert.equal(nudged.body.control, 'nudge');
+      assert.equal(relay.queued.length, before + 1);
+      assert.equal(relay.queued.at(-1).conversationId, 'conv-step');
+      assert.match(relay.queued.at(-1).body, /^From the maintainer of pipeline chain, about step a \(stp_[\w-]+\):\n\nUse the cached input\.$/);
+      // keep_waiting is grant-covered: the granted non-maintainer keeps c waiting and the case on c stays open;
+      // the granted maintainer keeps a waiting on its grant and its own stall case on a is fixed.
+      const otherKept = await relay.call('conv-a', 'control_run', { run: runId, control: 'keep_waiting', step: c.id });
+      assert.equal(otherKept.status, 200, JSON.stringify(otherKept.body));
+      assert.equal(relay.casesOf(runId).find((row) => row.stepId === c.id).state, 'open');
+      const kept = await relay.call('conv-maint', 'control_run', { run: runId, control: 'keep_waiting', step: a.id });
+      assert.equal(kept.status, 200, JSON.stringify(kept.body));
+      assert.deepEqual(relay.casesOf(runId).filter((row) => row.stepId === a.id).map((row) => [row.state, row.note]), [['fixed', 'the maintainer chose to keep waiting']]);
+      assert.equal(relay.step(runId, 'a').state, 'running');
+    });
+    assert.equal(relay.cards.length, 0, 'both sessions hold their grant: no card');
+  } finally {
+    relay.done();
+  }
+});
+
+test('a maintainer that also holds a run grant keeps the grant\'s caller controls and the owner-keeps refusals; its nudge keeps the maintainer\'s limits', async () => {
+  const relay = makeRelay();
+  try {
+    const { pipelineId, runId, b } = await heldRun(relay);
+    relay.grant(pipelineId, 'conv-maint', 'run');
+    // As the granted caller, without the maintainer's case checks.
+    const retried = await relay.call('conv-maint', 'control_run', { run: runId, control: 'retry_step' });
+    assert.equal(retried.status, 200, JSON.stringify(retried.body));
+    await relay.settle();
+    assert.equal(relay.step(runId, 'b').state, 'running');
+    // The grant does not widen the maintainer's nudge: with no open case on the run it is refused.
+    assert.notEqual(relay.casesOf(runId).find((row) => row.stepId === b.id).state, 'open');
+    const nudge = await relay.call('conv-maint', 'control_run', { run: runId, control: 'nudge', step: relay.step(runId, 'b').id, text: 'hi' });
+    assert.equal(nudge.status, 403, JSON.stringify(nudge.body));
+    assert.match(nudge.body.error, /only while it has an open case there: run run_[\w-]+ has none/);
+    // c is no step of a case, yet the grant cancels it (the maintainer alone is refused there).
+    const cancelled = await relay.call('conv-maint', 'control_run', { run: runId, control: 'cancel_step', step: relay.step(runId, 'c').id });
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+    // A run grant covers no save: the maintainer's save still may not change what stays the owner's.
+    const save = await relay.call('conv-maint', 'update_pipeline', { pipeline: 'chain', version: 1, text: MAINT.replace('inputs:\n', 'run: { max_steps: 9 }\ninputs:\n') });
+    assert.equal(save.status, 403, JSON.stringify(save.body));
+    assert.match(save.body.error, /may not change run:.*that stays the owner's/);
+    assert.equal(relay.parts.service().read('chain').version, 1);
+    assert.equal(relay.cards.length, 0);
+  } finally {
+    relay.done();
+  }
+});
+
 test('stall: a stalled step in a child run goes to the child pipeline\'s maintainer; the parent\'s call step never stalls', async () => {
   const relay = makeRelay();
   try {

@@ -8,6 +8,7 @@
 
 import { showTransientRelayNotice } from './store.js';
 import { applyStorageHoldFromStatus } from './storage-hold-ui.js';
+import { applyMaintenanceHoldFromStatus, maintenanceHoldRow, setMaintenanceHoldRender } from './maintenance-hold-ui.js';
 import { cancelHostSuspend } from './api-client.js';
 import {
   cancelQueuedRelayRestart,
@@ -200,6 +201,8 @@ const relayRestartHandlers = {
 export function renderPendingActionBanner() {
   if (typeof document === 'undefined') return;
   const rows = [];
+  const heldRow = maintenanceHoldRow();
+  if (heldRow) rows.push(heldRow);
   if (isHostSuspendPending()) {
     rows.push(bannerRow({
       key: 'host-suspend',
@@ -249,6 +252,7 @@ export function applyRelayShutdownState(state) {
 export function applyPendingActionsFromStatus(status) {
   if (!status || typeof status !== 'object') return;
   applyStorageHoldFromStatus(status);
+  applyMaintenanceHoldFromStatus(status);
   if ('hostSuspend' in status) hostSuspendState = status.hostSuspend || null;
   if ('relayShutdown' in status) {
     const next = status.relayShutdown ? { ...status.relayShutdown } : null;
@@ -270,6 +274,7 @@ export function initHostSuspendUi() {
     if (rerenderOnly) renderPendingActionBanner();
     else applyRelayShutdownState(state);
   });
+  setMaintenanceHoldRender(renderPendingActionBanner);
   renderPendingActionBanner();
 }
 

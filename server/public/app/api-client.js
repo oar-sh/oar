@@ -1451,16 +1451,18 @@ export async function relaunchSessionWorkerWithWorkspaceRoot(conversationId, roo
   });
 }
 
-export async function loadUsageSummary({ providers = null } = {}) {
+export async function loadUsageSummary({ providers = null, cached = false } = {}) {
   // The conversation the modal was opened from: the Claude Cloud card shows
   // that conversation's own cost next to the totals. `providers` names the
   // cards to read live (the rest come from the relay's last live answer);
-  // none means everything live.
+  // none means everything live. `cached`: the relay reads no provider that
+  // is not named, also when it holds no answer of it yet.
   const conversationId = String(currentConvId || '').trim();
   const query = new URLSearchParams();
   if (conversationId) query.set('conversationId', conversationId);
   const ids = (Array.isArray(providers) ? providers : []).map((id) => String(id || '').trim()).filter(Boolean);
   if (ids.length) query.set('providers', ids.join(','));
+  if (cached) query.set('cached', '1');
   const text = query.toString();
   return apiFetch(text ? `/api/usage?${text}` : '/api/usage');
 }

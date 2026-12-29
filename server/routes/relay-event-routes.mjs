@@ -18,6 +18,7 @@ import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { admitRemoteRelayRequest, readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { RelayEventError, cleanSubscriberRelayId } from '../services/relay-event-service.mjs';
 import { publicStorageHold } from '../services/storage-hold-signals.mjs';
+import { LIVE_ACTIVITY_FIELD } from '../services/project-live-activity.mjs';
 
 const RELAY_EVENT_ERROR_STATUS = Object.freeze({
   invalid: [400, REMOTE_RELAY_ERROR_CODES.invalidInput],
@@ -48,6 +49,8 @@ export function registerRelayEventRoutes(app, deps) {
     remoteRelayInbound = null,
     // services/storage-hold.mjs: the fetch answers its state (`storageHold`).
     storageHold = null,
+    // The project parts (project-tool.mjs): `live()` takes a paired relay's activity entries.
+    projects = null,
   } = deps;
   const holdState = () => {
     try { return publicStorageHold(storageHold?.state?.()); } catch { return null; }
@@ -142,7 +145,10 @@ export function registerRelayEventRoutes(app, deps) {
   });
 
   // POST /api/relay-events/remote/pull — a paired relay fetches its events:
-  // `{ after, subscriptions: [{ id, watcher }], ended: [ids] }`. The answer
+  // `{ after, subscriptions: [{ id, watcher }], ended: [ids] }`, and may
+  // carry the live activity of its sessions on this relay's projects
+  // (`projectActivity`, project-live-activity.mjs: kept in memory, so taken
+  // on storage hold too; the answer says what became of it). The answer
   // carries this relay's storage hold (`storageHold`: null or its state);
   // while held it carries only that, with no write here: nothing is acked,
   // the events wait for the resume.
@@ -150,15 +156,18 @@ export function registerRelayEventRoutes(app, deps) {
     const subscriber = admitPairedRelay(req, res);
     if (!subscriber) return;
     const body = asObject(req.body);
+    const live = Array.isArray(body[LIVE_ACTIVITY_FIELD]) && projects?.live?.()
+      ? { [LIVE_ACTIVITY_FIELD]: projects.live().takeFrom(req, body[LIVE_ACTIVITY_FIELD]) } : {};
     const hold = holdState();
     if (hold) {
       const after = Math.max(0, Math.trunc(Number(body.after) || 0));
-      return res.json({ ok: true, events: [], cursor: after, more: false, subscriptions: [], ended: [], dropped: {}, storageHold: hold });
+      return res.json({ ok: true, events: [], cursor: after, more: false, subscriptions: [], ended: [], dropped: {}, storageHold: hold, ...live });
     }
     try {
       res.json({
         ok: true,
         storageHold: null,
+        ...live,
         ...relayEventService.pullServed({
           subscriberRelayId: subscriber,
           after: body.after,

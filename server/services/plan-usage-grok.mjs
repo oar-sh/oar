@@ -35,6 +35,7 @@ import {
   toIsoTimestamp,
   toTrimmedString,
 } from './plan-usage-contract.mjs';
+import { tokenTwin } from './plan-usage-tokens.mjs';
 // Reuse Cursor's cycle calendar (same monthly reset-day semantics).
 import {
   DEFAULT_CURSOR_RESET_DAY,
@@ -252,6 +253,18 @@ function formatTokens(value) {
   return `${(numeric / 1_000_000).toFixed(1)}M`;
 }
 
+/**
+ * The tokens of a turn or of a model in it, for the Cost / Tokens switch: the
+ * total Grok reports, else input and output together; null when it reported
+ * neither (the figure then stays in money).
+ */
+function tokensOf(entry) {
+  const total = toFiniteNumber(entry?.totalTokens);
+  if (total !== null && total >= 0) return total;
+  const parts = [toFiniteNumber(entry?.inputTokens), toFiniteNumber(entry?.outputTokens)].filter((value) => value !== null && value >= 0);
+  return parts.length ? parts.reduce((sum, value) => sum + value, 0) : null;
+}
+
 function formatDuration(ms) {
   const value = toFiniteNumber(ms);
   if (value === null || value < 0) return null;
@@ -397,7 +410,7 @@ export function buildGrokPlanCard({
   if (usage) {
     const rows = [];
     const cost = formatUsd(usage.costUsd);
-    if (cost) rows.push({ label: 'Last turn cost (estimate)', value: cost });
+    if (cost) rows.push({ label: 'Last turn cost (estimate)', value: cost, tokens: tokenTwin(tokensOf(usage)) });
     if (usage.modelId) rows.push({ label: 'Model', value: usage.modelId });
     const tokenBits = [
       formatTokens(usage.inputTokens) ? `in ${formatTokens(usage.inputTokens)}` : null,
@@ -426,6 +439,7 @@ export function buildGrokPlanCard({
         formatTokens(entry.outputTokens) ? `out ${formatTokens(entry.outputTokens)}` : null,
         formatTokens(entry.cachedReadTokens) ? `cache r ${formatTokens(entry.cachedReadTokens)}` : null,
       ].filter(Boolean).join(' · ') || null,
+      tokens: tokenTwin(tokensOf(entry)),
     }));
     const modelSection = buildDetailSection({
       id: 'grok-models',
@@ -438,7 +452,8 @@ export function buildGrokPlanCard({
   if (totals.turnCount > 0 || totals.costUsd > 0) {
     const cycleRows = [];
     const cycleCost = formatUsd(totals.costUsd);
-    if (cycleCost) cycleRows.push({ label: 'Cycle spend (estimate)', value: cycleCost });
+    // A cycle whose turns reported no tokens has a sum of 0: no twin then.
+    if (cycleCost) cycleRows.push({ label: 'Cycle spend (estimate)', value: cycleCost, tokens: totals.totalTokens > 0 ? tokenTwin(totals.totalTokens) : null });
     if (totals.turnCount > 0) cycleRows.push({ label: 'Turns tracked', value: String(Math.round(totals.turnCount)) });
     const cycleTokens = formatTokens(totals.totalTokens);
     if (cycleTokens) cycleRows.push({ label: 'Tokens (sum)', value: cycleTokens });

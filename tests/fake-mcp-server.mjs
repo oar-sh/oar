@@ -23,6 +23,8 @@
 
 import http from 'node:http';
 
+import { listenOnFetchablePort } from './helpers/fetchable-port.mjs';
+
 export const FAKE_MCP_TOOLS = Object.freeze([
   { name: 'echo', description: 'Echoes text.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
   { name: 'whoami', description: 'Says which credential it got.', inputSchema: { type: 'object' } },
@@ -111,8 +113,7 @@ export async function startFakeMcpServer(initial = {}) {
       send(res, body?.id ?? null, { error: { code: -32601, message: 'Method not found' } });
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
   return {
     config,
     requests,

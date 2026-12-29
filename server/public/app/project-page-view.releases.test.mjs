@@ -109,7 +109,14 @@ test('the page: Releases above the milestones, each group with key, title, state
   assert.equal(shipped.querySelector('.project-release-record').textContent, 'Released 1.3.0 · commit 0123456789ab · tag v1.3.0');
   assert.equal(shipped.querySelector('.project-release-notes').textContent, '## 1.3.0\n- Shed');
   assert.equal(shipped.querySelector('.project-release-open'), null);
-  // The owner's ⋮ per group and Add release group.
+  // The owner's ⋮ per group, and "+ add Release" in the section's head beside the heading (nowhere else).
+  const adds = [...section.querySelectorAll('[data-page-action="add-release"]')];
+  assert.equal(adds.length, 1);
+  assert.equal(adds[0].textContent, '+ add Release');
+  assert.equal(adds[0].getAttribute('aria-haspopup'), 'dialog');
+  assert.equal(adds[0].parentNode, section.querySelector('.project-releases > .project-releases-head'));
+  assert.equal(adds[0].previousElementSibling, section.querySelector('.project-releases-title'));
+  assert.equal(section.lastElementChild.matches('ul.project-release-list'), true, 'nothing below the groups');
   assert.deepEqual([...section.querySelectorAll('[data-page-action="release-menu"]')].map((node) => node.dataset.releaseId), ['rel_s', 'rel_a']);
   assert.equal(section.querySelector('[data-page-action="release-menu"]').getAttribute('aria-label'), 'Release group 1.3.0: actions');
   assert.ok(section.querySelector('[data-page-action="add-release"]'));
@@ -132,10 +139,11 @@ test('the page: read-only and a paired relay\'s page show the groups without any
   }
   const none = renderProjectPage(document, page({ releaseGroups: [], readOnly: true, readOnlyReason: 'archived' }));
   assert.equal(none.querySelector('.project-releases'), null);
-  // The owner with no group yet: Add release group alone, no heading.
+  // The owner with no group yet: the section's head alone, with "+ add Release".
   const first = renderProjectPage(document, page({ releaseGroups: [] }));
-  assert.equal(first.querySelector('.project-releases-title'), null);
-  assert.ok(first.querySelector('.project-releases [data-page-action="add-release"]'));
+  assert.equal(first.querySelector('.project-releases-title').textContent, 'Releases');
+  assert.equal(first.querySelector('.project-releases > .project-releases-head > [data-page-action="add-release"]').textContent, '+ add Release');
+  assert.equal(first.querySelector('.project-release-list'), null);
   assert.equal(first.querySelector('.project-page-milestones .project-page-empty'), null, 'no empty text of its own');
 });
 
@@ -172,6 +180,25 @@ test('the close dialog: release version prefilled with the key, commit required,
   assert.equal(dialog.querySelector('.project-reopen-submit').textContent, 'Close as release');
   const ready = releaseCloseDialogNode(document, { group: { ...OPEN(), openKeys: [] } });
   assert.match(ready.querySelector('.project-reopen-lead').textContent, /Every slice is merged or dropped/);
+});
+
+test('the close dialog: the notes\' heading follows the version while untouched; an edited heading stays; the rest of the notes is the same', () => {
+  const dialog = releaseCloseDialogNode(document, { group: { ...OPEN(), openKeys: [] } });
+  const version = dialog.querySelector('[name="releaseVersion"]');
+  const notes = dialog.querySelector('[name="notes"]');
+  const rest = OPEN().notesDraft.trim().slice('## 1.4.0'.length);
+  const type = (value) => { version.value = value; version.dispatchEvent(new document.defaultView.Event('input')); };
+  type('1.4.1');
+  assert.equal(notes.value, `## 1.4.1${rest}`);
+  type(' 1.5.0 ');
+  assert.equal(notes.value, `## 1.5.0${rest}`);
+  notes.value = notes.value.replace('## 1.5.0', '## Spring 1.5');
+  type('1.6.0');
+  assert.equal(notes.value, `## Spring 1.5${rest}`);
+  const edited = releaseCloseDialogNode(document, { group: { ...OPEN(), notesDraft: '## 1.4.0 beta\n- T2' } });
+  edited.querySelector('[name="releaseVersion"]').value = '1.4.1';
+  edited.querySelector('[name="releaseVersion"]').dispatchEvent(new document.defaultView.Event('input'));
+  assert.equal(edited.querySelector('[name="notes"]').value, '## 1.4.0 beta\n- T2');
 });
 
 test('the notes and members dialogs: the release\'s notes; the members\' keys', () => {

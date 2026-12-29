@@ -12,6 +12,9 @@ import { skippedAfterFailure } from './pipeline-relay-offline.mjs';
 
 // read_run compact: a step's error message is clipped to this many characters.
 const COMPACT_ERROR_CHARS = 300;
+// read_run compact: a fanout entry lists at most this many failed (or
+// skipped-after-failure) items; a longer list ends with "+N more".
+export const COMPACT_FAILED_ITEMS = 20;
 export function createRunView(deps) {
   const {
     repo, calls, text, isMap, parseJson, loadRun, runView, stepView, currentSteps, graphOf, runRevision,
@@ -96,7 +99,9 @@ export function createRunView(deps) {
       // state (the newest attempt per item); the fanout's own step shows
       // its result ({ count }) as a result, not as ports. A step with an
       // error shows its code and a clipped message, a routed step its route.
-      // A failed item keeps its own clipped error next to the counts (failed).
+      // A failed item keeps its own clipped error next to the counts (failed),
+      // as does an item failure.skip ended as skipped (skipped); each list
+      // holds COMPACT_FAILED_ITEMS items at most and then "+N more".
       const clip = (message) => (message.length > COMPACT_ERROR_CHARS ? `${message.slice(0, COMPACT_ERROR_CHARS)}… [clipped, ${message.length} chars]` : message);
       const compactError = (error) => ({ ...(error.code ? { code: String(error.code) } : {}), ...(typeof error.message === 'string' ? { message: clip(error.message) } : {}) });
       const compact = steps.filter((step) => !step.itemKey).map(({ id, segment, itemKey, attempt, state, waitReason, superseded, conversationId, outputs, error, route, untrusted }) => ({
@@ -115,8 +120,15 @@ export function createRunView(deps) {
         const entry = folded.get(key);
         entry.items += 1;
         entry.states[row.state] = (entry.states[row.state] || 0) + 1;
-        const error = row.state === 'failed' ? parseJson(row.error_json) : null;
-        if (isMap(error)) (entry.failed ||= []).push({ itemKey: row.item_key, error: compactError(error) });
+        const error = row.state === 'failed' || row.state === 'skipped' ? parseJson(row.error_json) : null;
+        if (!isMap(error)) continue;
+        const list = row.state === 'failed' ? 'failed' : skippedAfterFailure(error) ? 'skipped' : null;
+        if (list) (entry[list] ||= []).push({ itemKey: row.item_key, error: compactError(error) });
+      }
+      const capped = (list) => (list.length > COMPACT_FAILED_ITEMS ? [...list.slice(0, COMPACT_FAILED_ITEMS), `+${list.length - COMPACT_FAILED_ITEMS} more`] : list);
+      for (const entry of folded.values()) {
+        if (entry.failed) entry.failed = capped(entry.failed);
+        if (entry.skipped) entry.skipped = capped(entry.skipped);
       }
       return { run: head(runView(run)), ...tree, steps: compact, ...(folded.size ? { items: [...folded.values()] } : {}) };
     }

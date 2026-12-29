@@ -22,6 +22,7 @@ import { normalizePeerKeyFields } from './remote-relay-peer-keys.mjs';
 import { isReservedRelayId } from './relay-principal.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
 import { publicStorageHold } from './storage-hold-signals.mjs';
+import { publicMaintenanceHold } from './relay-maintenance-hold.mjs';
 
 // The list of OTHER OAR relays this relay is paired with, and this relay's own
 // identity towards them (plan §4, §5.1, §5.2). Everything lives in
@@ -269,6 +270,7 @@ export function createRemoteRelayRegistry({
   requestApproval = null,
   // This relay's storage hold (null, or its state): the identity answers it.
   storageHold = () => null,
+  maintenanceHold = () => null,
 } = {}) {
   let cachedInstanceId = '';
   let healthTimer = null;
@@ -455,12 +457,14 @@ export function createRemoteRelayRegistry({
       // 3: a write's version is checked, another session's claim refused,
       // and a paired relay's archived session releases its claims here;
       // 4, PROJECTS_WITH_OWNER_PAGE: a paired relay's person opens a project
-      // page here and acts on it, owner_page and owner_write; 5: group_link).
+      // page here and acts on it, owner_page and owner_write; 5: group_link;
+      // 6: a slice's own target branch; 7, PROJECTS_WITH_STEP_LINKS: a
+      // pipeline step's session takes its run's project and slice link).
       // browser: a paired relay's agent may call the browsers linked here
       // (POST /api/remote-browser/call), when the owner lets that relay.
       // pipelineScripts: a paired relay's script steps run here (POST
       // /api/remote-pipeline-script/call), when the owner lets that relay.
-      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 6, browser: 1, pipelineScripts: 1 },
+      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 7, browser: 1, pipelineScripts: 1 },
       // answerLink: this relay's page takes `?answer=<id>&option=<n>` (a
       // paired relay's Inbox opens it in a popup; the person confirms here).
       capabilities: { answerLink: true },
@@ -471,6 +475,11 @@ export function createRemoteRelayRegistry({
 
   function ownStorageHold() {
     try { return storageHold() || null; } catch { return null; }
+  }
+
+  /** This relay's maintenance hold for its own list_relays entry (never part of the identity a paired relay reads). */
+  function ownMaintenanceHold() {
+    try { return publicMaintenanceHold(maintenanceHold()); } catch { return null; }
   }
 
   // The storage hold each paired relay last answered (its identity, its event
@@ -1318,6 +1327,7 @@ export function createRemoteRelayRegistry({
     publicOf,
     noteStorageHold,
     storageHoldOf,
+    ownMaintenanceHold,
     check,
     checkAll,
     startHealthLoop,

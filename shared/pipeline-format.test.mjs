@@ -299,7 +299,7 @@ test('refused with line numbers: the header\'s keys and shapes, all at once', ()
 
 test('the header keys and segment types are the plan\'s', () => {
   assert.deepEqual([...HEADER_KEYS], ['pipeline', 'title', 'version', 'executor', 'run', 'limits', 'triggers', 'inputs', 'outputs', 'segments', 'schemas', 'mirror', 'layout', 'project', 'controls', 'use', 'maintainer', 'finally']);
-  assert.deepEqual([...SEGMENT_TYPES], ['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'maintainer_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick']);
+  assert.deepEqual([...SEGMENT_TYPES], ['agent', 'script', 'image', 'audio', 'check', 'owner_gate', 'maintainer_gate', 'branch', 'http', 'fanout', 'join', 'pipeline', 'wait_control', 'resources', 'pick', 'relay_hold', 'relay_reboot']);
   const every = lines(
     '---', 'pipeline: all', 'title: t', 'version: 1', 'executor: {}', 'run: {}', 'limits: {}', 'triggers: []', 'inputs: []', 'outputs: []',
     'segments: {}', 'schemas: {}', 'mirror: pipelines/all.pipeline.md', 'layout: { a: { x: 1, y: 2 } }', 'project: { key: demo, milestone: per_run }', '---', '',

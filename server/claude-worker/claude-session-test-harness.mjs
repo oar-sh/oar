@@ -30,15 +30,57 @@ export async function waitFor(predicate, { timeoutMs = 3000, label = 'condition'
  * answers (or throws) differently per attempt. `/api/continuation-turn`
  * answers like the relay route: a fresh `messageId` plus the `attemptId` the
  * synthetic row was dequeued under.
+ *
+ * `waitForCall(match, { label, timeoutMs })` resolves with the first call
+ * `match(call)` accepts: one already received, else the one that arrives. It
+ * waits on the call itself and polls nothing, so a wait for a post the runner
+ * sends off a timer of its own does not race a short wall clock. `timeoutMs`
+ * is a safety net for a post that never comes; the error names `label`.
+ * A `match` that throws rejects its wait with that error and stops watching;
+ * the api call it was asked about answers as it would have with no waiter.
  */
 export function makeApiStub({ failRoutes = new Set(), continuationIds = [], routeResponses = {} } = {}) {
   const calls = [];
   const routeCounts = new Map();
   let continuationCounter = 0;
+  const callWatchers = new Set();
   return {
     calls,
+    waitForCall(match, { timeoutMs = 30_000, label = 'an api call' } = {}) {
+      let received;
+      try {
+        received = calls.find((call) => match(call));
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      if (received) return Promise.resolve(received);
+      return new Promise((resolve, reject) => {
+        const watcher = (call) => {
+          let matched = false;
+          try {
+            matched = match(call);
+          } catch (error) {
+            clearTimeout(timer);
+            callWatchers.delete(watcher);
+            reject(error);
+            return;
+          }
+          if (!matched) return;
+          clearTimeout(timer);
+          callWatchers.delete(watcher);
+          resolve(call);
+        };
+        const timer = setTimeout(() => {
+          callWatchers.delete(watcher);
+          reject(new Error(`waitForCall timed out after ${timeoutMs} ms: ${label}`));
+        }, timeoutMs);
+        callWatchers.add(watcher);
+      });
+    },
     api: async (method, routePath, body) => {
-      calls.push({ method, routePath, body });
+      const call = { method, routePath, body };
+      calls.push(call);
+      for (const watcher of [...callWatchers]) watcher(call);
       if (failRoutes.has(routePath)) throw new Error(`stubbed failure for ${routePath}`);
       const attempt = routeCounts.get(routePath) || 0;
       routeCounts.set(routePath, attempt + 1);

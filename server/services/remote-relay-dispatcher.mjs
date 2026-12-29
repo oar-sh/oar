@@ -97,7 +97,8 @@ import {
   formatOpenAIImageUsd,
 } from '../../shared/openai-image-spend.mjs';
 import { principalOf } from './relay-principal.mjs';
-import { SETTLED_PROJECT_REF_FIELD, createSessionProjectRefs, creatorLineageField, isProjectErrorCode, projectBootstrapFields, projectHereFailure, sentProjectArgs, projectCreateOutcome, projectRefField, projectSettingField, requestedProjectRef } from './session-project-ref.mjs';
+import { SETTLED_PROJECT_REF_FIELD, createSessionProjectRefs, creatorLineageField, isProjectErrorCode, projectBootstrapFields, projectHereFailure, sentProjectArgs, projectCreateOutcome, projectRefField, projectSettingField } from './session-project-ref.mjs';
+import { settleSessionProject } from './session-project-inherit.mjs';
 import { AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { PLAN_ONLY_ERROR_CODE, planOnlyRefusesMode } from '../../shared/plan-only.mjs';
 import { RELAY_EVENT_DEFAULT_TYPES, RELAY_EVENT_PIPELINE_LEVEL_TYPES, RELAY_EVENT_RELAY_LEVEL_TYPES, needsNoSessions } from '../../shared/relay-events.mjs';
@@ -119,7 +120,7 @@ import { createBrowserLinkTool } from './browser-link-tool.mjs';
 import { createPipelineTool } from './pipeline-tool.mjs';
 import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { importRelayRefusal } from './project-import.mjs';
-import { EFFORT_SOURCES, bootstrapExecutorFields, bootstrapOnlyAnswer, createEffortChoice } from './remote-relay-session-create.mjs';
+import { EFFORT_SOURCES, bootstrapExecutorFields, bootstrapOnlyAnswer, createEffortChoice, planOnlyWarningOf } from './remote-relay-session-create.mjs';
 import { changedText, createToolsFields, requestedSettings, sessionToolsField, settleTargetTools, toolsRefusalFailure, updateToolsFields } from './remote-relay-session-settings.mjs';
 
 // The one place a `relay_tool` tool call is decided and carried out (plan
@@ -863,7 +864,7 @@ export function createRemoteRelayDispatcher({
       imageSpend.failed ? 'The OpenAI image spend was not available there.' : '',
     ].filter(Boolean);
     return {
-      summary: `usage → ${ctx.relay.name}: ${set.join(', ') || 'no provider'} reported${usageLimit?.pauses?.length ? `, ${usageLimit.pauses.length} paused at a usage limit` : ''}${openaiImages ? `; OpenAI images ${openaiImages.text}` : ''}`,
+      summary: `usage → ${ctx.relay.name}: ${set.join(', ') || 'no provider'} reported${usageLimit?.pauses?.length ? `, ${usageLimit.pauses.length} paused at a usage limit` : ''}${openaiImages ? `; OpenAI images ${openaiImages.text}` : ''}${providers.map((card) => (card.peak?.text ? `; ${card.peak.text}` : '')).join('')}`,
       providers,
       ...(openaiImages ? { openaiImages } : {}),
       usageLimit,
@@ -1812,16 +1813,14 @@ export function createRemoteRelayDispatcher({
       throw new DispatchFailure(502, `${REMOTE_RELAY_ERROR_CODES.httpPrefix}502`,
         `Relay "${ctx.relay.name}" did not return the new session's id.`);
     }
+    // An inherited link to a paired home is settled with that home now, in the background (session-project-inherit.mjs).
+    ctx.settleInherited?.(session);
     // A relay that takes group answers the key (null outside a group); one
     // that predates it created the session and passed group over.
     const groupReported = isPlainObject(bootstrap) && Object.prototype.hasOwnProperty.call(bootstrap, 'group');
     const group = groupReported ? bootstrapGroupField(bootstrap.group) : null;
     const groupWarning = createGroupWarning(ctx, args.group, ctx.group, groupReported, group, bootstrap?.groupNote);
-    // A relay that knows planOnly echoes it; an older one created the session
-    // without the lock (in the mode asked for).
-    const planOnlyWarning = planOnly && bootstrap?.planOnly !== true
-      ? `The session was created WITHOUT the plan-only lock: ${groupWhere(ctx)} ignored planOnly (its OAR is older and does not take it). It started in ${mode || 'its default'} mode, but agents can switch it to another mode. Tell the user.`
-      : null;
+    const planOnlyWarning = planOnlyWarningOf(planOnly, bootstrap, groupWhere(ctx), mode);
     // A relay that predates projects created the session without its project.
     const project = projectCreateOutcome(args, bootstrap, { relay: ctx.relay, where: groupWhere(ctx) });
     const boundModel = toText(bootstrap?.selectedModel) || model;
@@ -2175,6 +2174,7 @@ export function createRemoteRelayDispatcher({
       settings: settingsResult(answer?.settings, ctx.relay),
       changed,
       ...updateToolsFields(answer),
+      ...(Number.isInteger(answer?.filedTurns) ? { filedTurns: answer.filedTurns } : {}),
       ...(typeof answer?.relaunched === 'boolean' ? { relaunched: answer.relaunched } : {}),
       ...(isPlainObject(answer?.groupCreated) ? { groupCreated: { id: toText(answer.groupCreated.id), name: toText(answer.groupCreated.name) || null } } : {}),
       openUrl,
@@ -2971,7 +2971,7 @@ export function createRemoteRelayDispatcher({
       unlocked: relayAccess(conversationId, relay) !== null, storageHold: registry.storageHoldOf?.(relay.id) || null, // as last answered
     }));
     // This relay itself comes first: no address, always online, never locked.
-    if (local) listed.unshift({ name: local.name, self: true, online: true, version: local.version, permission: 'full', unlocked: true, storageHold: registry.selfIdentity?.()?.storageHold || null, ...(browserLink ? { browser: browserTool.summary() } : {}) });
+    if (local) listed.unshift({ name: local.name, self: true, online: true, version: local.version, permission: 'full', unlocked: true, storageHold: registry.selfIdentity?.()?.storageHold || null, maintenanceHold: registry.ownMaintenanceHold?.() || null, ...(browserLink ? { browser: browserTool.summary() } : {}) });
     const unlocked = listed.filter((relay) => relay.unlocked).length;
     return {
       status: 200,
@@ -3279,13 +3279,11 @@ export function createRemoteRelayDispatcher({
       const problem = createSessionProblem(caller, args);
       if (problem) return finish(failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, problem, { relay: relay.name }));
     }
-    // A project on a paired relay (project_relay) is settled there before anyone is asked (project-remote.mjs).
-    const settledRef = args.project_relay ? await projectTool.settleSessionRef({ conversationId, caller, signal, args, local, req }) : {};
-    if (settledRef.failure) return finish(settledRef.failure);
-    const projectRef = settledRef.ref || null;
-    // A project of this relay is checked here before anyone is asked; a paired target checks its own.
-    const projectRefusal = local && action === 'create_session' && !projectRef ? requestedProjectRef(projectRefs, args, 'No session was created.').refusal : null;
-    if (projectRefusal) return finish(failure(projectRefusal.status, projectRefusal.body.code, projectRefusal.body.error, { relay: relay.name, ...(projectRefusal.body.details ? { details: projectRefusal.body.details } : {}) }));
+    // The session's project, named or its creator's, is settled or checked before anyone is asked (session-project-inherit.mjs).
+    const linked = await settleSessionProject({ action, args, local, relay, conversationId, caller, signal, req, projectRefs, projectTool, logger });
+    if (linked.failure) return finish(linked.failure);
+    const projectRef = linked.ref;
+    args = linked.args;
     // Images toward a paired relay that cannot take them: refused before
     // anyone is asked and before anything is created or sent. This relay
     // itself always takes them.
@@ -3466,11 +3464,11 @@ export function createRemoteRelayDispatcher({
 
       // A group the call makes: the owner's `groups` right, after every other card, so a refused one leaves no ticket.
       const groupCreateAllowed = await gateNewGroup({ relay, caller, conversationId, signal }, group?.create ? group.name : (updatePlan?.group?.action === 'create' ? updatePlan.group.name : ''), action);
-      const ctx = { relay, caller, hops, conversationId, signal, callerAuth, onPromptQueued: releaseLocalCreate, projectRef, ...(catalog ? { catalog } : {}), ...(settledModel ? { settledModel } : {}), ...(group ? { group } : {}), ...(updatePlan ? { updatePlan } : {}), ...(groupCreateAllowed ? { groupCreateAllowed } : {}) };
+      const ctx = { relay, caller, hops, conversationId, signal, callerAuth, onPromptQueued: releaseLocalCreate, projectRef, settleInherited: linked.later, ...(catalog ? { catalog } : {}), ...(settledModel ? { settledModel } : {}), ...(group ? { group } : {}), ...(updatePlan ? { updatePlan } : {}), ...(groupCreateAllowed ? { groupCreateAllowed } : {}) };
       const body = await ACTIONS[action](ctx, args);
       if (prompting) agentPrompts(conversationId).count += 1;
       const { summary, ...rest } = body;
-      const note = [rest.note, toolsSettled.warning, waitNote].map(toText).filter(Boolean).join(' ');
+      const note = [rest.note, linked.note, toolsSettled.warning, waitNote].map(toText).filter(Boolean).join(' ');
       return finish({
         status: 200,
         body: {

@@ -169,7 +169,7 @@ test.describe("DeepSeek usage card", () => {
     fake = null;
   });
 
-  test("the card shows the balance and the spend of a reported turn", async ({ page, request }) => {
+  test("the card shows the balance and the spend of a reported turn", async ({ page, request }, testInfo) => {
     const saved = await request.post(`${relay.baseUrl}/api/settings/deepseek`, {
       headers: headers(),
       data: { apiKey: TEST_KEY, baseUrl: fake.url, monthlyBudget: 20 },
@@ -311,7 +311,133 @@ test.describe("DeepSeek usage card", () => {
     await expect(shares).not.toHaveAttribute("hidden", /.*/);
     await expect(shares).not.toHaveAttribute("data-window", /.*/);
     await panel.locator(".plan-usage-chart-window label", { hasText: "30 days" }).click();
+    // The Cost / Tokens switch: each chart's token twin, the spend and the
+    // spend by model in tokens, the bars and the balance still in money, marked.
+    await expect(panel.locator('.plan-usage-chart-unit input[value="cost"]')).toBeChecked();
+    const spend = panel.locator('[data-note-id="deepseek-spend"] dd');
+    const flashRow = panel.locator('[data-section-id="deepseek-spend-by-model"] tr', { hasText: "DeepSeek Flash" }).locator(".plan-usage-detail-value");
+    const moneyMarks = panel.locator(".plan-usage-money-mark");
+    const marked = [
+      balanceBar.locator(".plan-usage-meter-label"),
+      panel.locator('[data-meter-id="deepseek-monthly-budget"] .plan-usage-meter-label'),
+      panel.locator('[data-note-id="deepseek-balance-cny"] dd'),
+    ];
+    // Cost mode: the money, and no mark anywhere.
+    await expect(spend.locator('[data-figure-unit="cost"]')).toBeVisible();
+    await expect(spend.locator('[data-figure-unit="cost"]')).toHaveText("¥10.04");
+    await expect(spend.locator('[data-figure-unit="tokens"]')).toBeHidden();
+    await expect(flashRow.locator('[data-figure-unit="cost"]')).toHaveText("¥10.04");
+    await expect(flashRow.locator('[data-figure-unit="tokens"]')).toBeHidden();
+    await expect(moneyMarks).toHaveCount(3);
+    for (const mark of await moneyMarks.all()) await expect(mark).toBeHidden();
+    // The figures as a reader sees them: the facts and the spend by model.
+    const figuresText = async () => `${(await panel.locator(".plan-usage-facts").allInnerTexts()).join("\n")}\n${await panel.locator('[data-section-id="deepseek-spend-by-model"]').innerText()}`;
+    const costText = await figuresText();
+    expect(costText).toContain("¥10.04");
+    expect(costText).not.toContain("3M tokens");
+    await panel.locator(".plan-usage-chart-unit label", { hasText: "Tokens" }).click();
+    // Cache hits, cache misses and output of both sessions together: 3,001,000.
+    await expect(spend.locator('[data-figure-unit="tokens"]')).toBeVisible();
+    await expect(spend.locator('[data-figure-unit="tokens"]')).toHaveText("3M tokens");
+    await expect(spend.locator('[data-figure-unit="cost"]')).toBeHidden();
+    await expect(panel.locator('[data-note-id="deepseek-spend"] .plan-usage-fact-hint')).toHaveText("since 2026-10-21");
+    await expect(flashRow.locator('[data-figure-unit="tokens"]')).toBeVisible();
+    await expect(flashRow.locator('[data-figure-unit="tokens"]')).toHaveText("cache hit 1.0M · cache miss 1.0M · output 1.0M");
+    await expect(flashRow.locator('[data-figure-unit="cost"]')).toBeHidden();
+    for (const figure of marked) {
+      await expect(figure.locator(".plan-usage-money-mark")).toBeVisible();
+      await expect(figure.locator(".plan-usage-money-mark")).toHaveText("money");
+    }
+    await expect(marked[2]).toHaveText("¥110.00money");
+    expect(await figuresText()).not.toContain("¥10.04");
+    await expect(daily).toBeHidden();
+    await expect(shares).toBeHidden();
+    const dailyTokens = panel.locator('[data-chart-id="deepseek-daily-tokens-30d"]');
+    await expect(dailyTokens).toBeVisible();
+    expect(await dailyTokens.locator(".plan-usage-chart-col").count()).toBe(30);
+    await expect(panel.locator('[data-chart-id="deepseek-token-shares"]')).toBeVisible();
+    await expect(balanceBar).toContainText("¥0.00 of ¥110.00 used · ¥110.00 left");
+    await expect(panel.locator('[data-meter-id="deepseek-monthly-budget"]')).toContainText("of ¥20.00 used");
+    // Tokens mode on a desktop and at 375px: nothing wider than the card.
+    const shotDir = String(process.env.OAR_E2E_SCREENSHOT_DIR || "").trim() || testInfo.outputPath();
+    const viewportBefore = page.viewportSize();
+    await page.addStyleTag({ content: "#chat-title-cwd { visibility: hidden !important; }" });
+    await page.evaluate(() => { document.documentElement.setAttribute("data-theme", "light"); });
+    for (const width of [1280, 375]) {
+      await page.setViewportSize({ width, height: width === 375 ? 812 : 900 });
+      const layout = await panel.evaluate((node) => {
+        for (const details of node.querySelectorAll("details")) details.open = true;
+        const box = node.getBoundingClientRect();
+        const shown = [...node.querySelectorAll("[data-figure-unit]")].filter((element) => element.getClientRects().length > 0);
+        return {
+          overflow: Math.max(0, node.scrollWidth - node.clientWidth),
+          outside: shown.filter((element) => element.getBoundingClientRect().left < box.left - 0.5 || element.getBoundingClientRect().right > box.right + 0.5).length,
+          costShown: shown.filter((element) => element.dataset.figureUnit === "cost").length,
+        };
+      });
+      expect(layout, `Tokens mode at ${width}px`).toEqual({ overflow: 0, outside: 0, costShown: 0 });
+      await panel.evaluate((node) => node.scrollIntoView({ block: "start" }));
+      await page.screenshot({ path: path.join(shotDir, `usage-figures-deepseek-tokens-${width}-light.png`) });
+    }
+    await page.evaluate(() => { document.documentElement.removeAttribute("data-theme"); });
+    await page.setViewportSize(viewportBefore);
+    await panel.locator(".plan-usage-chart-unit label", { hasText: "Cost" }).click();
     await expect(daily).toBeVisible();
+    await expect(dailyTokens).toBeHidden();
+    await expect(daily).toBeVisible();
+    // Back in Cost mode the card reads as it did before the switch.
+    await expect(spend.locator('[data-figure-unit="cost"]')).toBeVisible();
+    await expect(spend.locator('[data-figure-unit="tokens"]')).toBeHidden();
+    await expect(flashRow.locator('[data-figure-unit="cost"]')).toBeVisible();
+    for (const mark of await moneyMarks.all()) await expect(mark).toBeHidden();
+    expect(await figuresText()).toBe(costText);
+
+    // The card was read a moment ago and says so.
+    const age = panel.locator("[data-usage-age]");
+    await expect(age).toHaveText(/^read (just now|\d min ago)$/);
+    await expect(panel).not.toHaveAttribute("data-stale", "");
+
+    // Opened again: the kept card and its age are there before the relay
+    // answers (every answer is held back here), and DeepSeek is not read
+    // live: its card is under five minutes old.
+    const usageCalls = [];
+    await page.route(/\/api\/usage(\?.*)?$/, async (route) => {
+      usageCalls.push(new URL(route.request().url()).searchParams);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await route.continue();
+    });
+    const readsDeepSeek = () => usageCalls.some((query) => String(query.get("providers") || "").split(",").includes("deepseek"));
+    const balanceNote = panel.locator('[data-note-id="deepseek-balance-cny"]');
+    const errorPage = page.locator("#summary-modal .summary-error");
+    await page.evaluate(() => { window.closeSummaryModal(); });
+    const reopened = page.evaluate(() => window.showUsage());
+    await expect(balanceNote).toContainText("¥110.00", { timeout: 1000 });
+    await expect(age).toHaveText(/^read (just now|\d min ago)$/, { timeout: 1000 });
+    await reopened;
+    expect(usageCalls.length).toBeGreaterThan(0);
+    expect(usageCalls.every((query) => query.get("cached") === "1")).toBe(true);
+    await tab.click();
+    await expect(panel).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    expect(readsDeepSeek()).toBe(false);
+    await expect(balanceNote).toContainText("¥110.00");
+    await expect(errorPage).toHaveCount(0);
+
+    // Twice in a row: no error page.
+    await Promise.all([page.evaluate(() => window.showUsage()), page.evaluate(() => window.showUsage())]);
+    await expect(balanceNote).toContainText("¥110.00");
+    await expect(errorPage).toHaveCount(0);
+
+    // A reload keeps the cards: the balance is back before the relay answers.
+    await openApp(page, relay);
+    await page.waitForFunction(() => typeof window.showUsage === "function");
+    usageCalls.length = 0;
+    const afterReload = page.evaluate(() => window.showUsage());
+    await expect(balanceNote).toContainText("¥110.00", { timeout: 1000 });
+    await expect(age).toHaveText(/^read (just now|\d min ago)$/, { timeout: 1000 });
+    await afterReload;
+    await expect(errorPage).toHaveCount(0);
+    expect(readsDeepSeek()).toBe(false);
   });
 
   test("the charts keep their layout on a phone in portrait and landscape and on a desktop, in both themes", async ({ page, request }, testInfo) => {
@@ -789,6 +915,233 @@ test.describe("DeepSeek usage card", () => {
     await page.evaluate(() => { document.documentElement.removeAttribute("data-theme"); });
   });
 
+  test("the peak bar shows the local day with a line at the current time, and the wait follows the clock", async ({ browser, request }, testInfo) => {
+    // The key and a reported turn, as the tests above leave them (again here
+    // for a retry on a fresh relay; the same totals once more book nothing).
+    const saved = await request.post(`${relay.baseUrl}/api/settings/deepseek`, {
+      headers: headers(),
+      data: { apiKey: TEST_KEY, baseUrl: fake.url, monthlyBudget: 20 },
+    });
+    expect(saved.status()).toBe(200);
+    const reported = await request.post(`${relay.baseUrl}/api/deepseek-plan-usage`, {
+      headers: headers(),
+      data: {
+        conversationId,
+        claudeNativeSessionId: "native-1",
+        at: "2026-10-21T02:00:00.000Z",
+        totals: [{ model: "deepseek-flash", hitTokens: 1_000_000, missTokens: 1_000_000, outputTokens: 1_000_000 }],
+      },
+    });
+    expect(reported.status()).toBe(200);
+
+    // The relay says what holds at its own time, and its schedule reaches
+    // nine days ahead.
+    const usage = await (await request.get(`${relay.baseUrl}/api/usage?providers=deepseek`, { headers: headers() })).json();
+    const card = usage.providers.find((entry) => entry.provider === "deepseek");
+    expect(card.peak.period).toBe(isDeepSeekPeakTime(card.peak.at) ? "peak" : "off-peak");
+    expect(Date.parse(card.peak.nextSwitchAt)).toBeGreaterThan(Date.parse(card.peak.at));
+    expect(Date.parse(card.peak.schedule.to) - Date.parse(card.peak.at)).toBe(9 * 86_400_000);
+
+    // The browser's clock is set to fixed instants inside that schedule: the
+    // next Wednesday and the next Saturday by UTC, read in Tokyo (UTC+9, no
+    // clock changes), whose Wednesday has the windows at 10:00–13:00 and
+    // 15:00–19:00.
+    const dayAfterToday = (weekday) => {
+      const today = Date.parse(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+      const ahead = ((weekday - new Date(today).getUTCDay() + 7) % 7) || 7;
+      return new Date(today + ahead * 86_400_000).toISOString().slice(0, 10);
+    };
+    const wednesday = dayAfterToday(3);
+    const saturday = dayAfterToday(6);
+    const shotDir = String(process.env.OAR_E2E_SCREENSHOT_DIR || "").trim() || testInfo.outputPath();
+    const viewports = [
+      { name: "desktop", width: 1280, height: 900 },
+      { name: "phone", width: 375, height: 812 },
+    ];
+    const context = await browser.newContext({ timezoneId: "Asia/Tokyo", viewport: { width: viewports[0].width, height: viewports[0].height } });
+    try {
+      const page = await context.newPage();
+      // Opening the modal and picking the tab each read the card live and
+      // draw it again when the answer comes: wait until none is under way.
+      const settled = async () => {
+        await page.waitForLoadState("networkidle");
+        await expect(page.locator("#summary-modal [data-updating]")).toHaveCount(0);
+        await page.waitForLoadState("networkidle");
+      };
+      // Two seconds before 16:45 in Tokyo, inside the second window.
+      await page.clock.setFixedTime(new Date(`${wednesday}T07:44:58.000Z`));
+      await openApp(page, relay);
+      await page.waitForFunction(() => typeof window.showUsage === "function");
+      await page.evaluate(() => { window.showUsage(); });
+      await page.locator('[data-usage-tab="deepseek"]').click();
+      const panel = page.locator('[data-usage-panel="deepseek"]');
+      const bar = panel.locator("[data-deepseek-peak-bar]");
+      await expect(bar).toBeVisible();
+      await settled();
+      await expect(bar.locator("[data-peak-subtitle]")).toHaveText("2h 16m until off-peak");
+      await expect(bar).toHaveAttribute("data-peak-period", "peak");
+      await expect(bar.locator(".plan-usage-peak-track")).toHaveAttribute("aria-label", "Peak prices now, 2h 16m until off-peak. Peak hours today in your time zone: 10:00–13:00 and 15:00–19:00.");
+      // The note that names the peak hours keeps its text.
+      await expect(panel.locator('[data-note-id="deepseek-estimate"]')).toContainText("Peak is 10:00–13:00 and 15:00–19:00 in your time zone on weekdays (Monday to Friday by UTC).");
+      // The bar is between the balance and the spend, each a list of its own
+      // beside it, and above the charts: as the page draws them, top to bottom.
+      const segmentOrder = () => panel.evaluate((node) => {
+        const segments = [
+          ["balance", node.querySelector('[data-note-id="deepseek-balance-cny"]')],
+          ["peak", node.querySelector("[data-deepseek-peak-bar]")],
+          ["spend", node.querySelector('[data-note-id="deepseek-spend"]')],
+          // The chart of the window that shows (the other windows' are not drawn).
+          ["charts", [...node.querySelectorAll(".plan-usage-chart")].find((chart) => chart.getClientRects().length)],
+          ["spend by model", node.querySelector('[data-section-id="deepseek-spend-by-model"]')],
+          ["estimate", node.querySelector('[data-note-id="deepseek-estimate"]')],
+        ];
+        const bar = segments[1][1];
+        return {
+          missing: segments.filter(([, element]) => !element).map(([name]) => name),
+          byTop: segments.filter(([, element]) => element)
+            .map(([name, element]) => [name, element.getBoundingClientRect().top])
+            .sort((a, b) => a[1] - b[1])
+            .map(([name]) => name),
+          before: [...(bar?.previousElementSibling?.querySelectorAll("[data-note-id]") || [])].map((element) => element.getAttribute("data-note-id")),
+          after: [...(bar?.nextElementSibling?.querySelectorAll("[data-note-id]") || [])].map((element) => element.getAttribute("data-note-id")),
+        };
+      });
+      const newOrder = {
+        missing: [],
+        byTop: ["balance", "peak", "spend", "charts", "spend by model", "estimate"],
+        before: ["deepseek-balance-cny"],
+        after: ["deepseek-spend"],
+      };
+      // The card after a fresh read: Refresh reads DeepSeek live.
+      const liveRead = page.waitForResponse((response) => /\/api\/usage\?/.test(response.url()) && new URL(response.url()).searchParams.get("providers") === "deepseek");
+      await page.locator("#summary-modal-refresh").click();
+      await liveRead;
+      await settled();
+      expect(await segmentOrder(), "after a fresh read").toEqual(newOrder);
+      // The same card from the kept answer: opened again while every relay
+      // answer is held back.
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      let answered = 0;
+      const holdUsage = async (route) => {
+        await held;
+        answered += 1;
+        await route.continue();
+      };
+      await page.route(/\/api\/usage(\?.*)?$/, holdUsage);
+      await page.locator("#summary-modal .summary-close").click();
+      await expect(bar).toBeHidden();
+      const reopened = page.evaluate(() => window.showUsage());
+      await page.locator('[data-usage-tab="deepseek"]').click();
+      await expect(bar).toBeVisible();
+      for (const viewport of viewports) {
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        expect(await segmentOrder(), `from the kept answer, ${viewport.name}`).toEqual(newOrder);
+      }
+      expect(answered).toBe(0);
+      release();
+      await reopened;
+      await page.unroute(/\/api\/usage(\?.*)?$/, holdUsage);
+      await settled();
+      for (const viewport of [...viewports].reverse()) {
+        await page.setViewportSize({ width: viewport.width, height: viewport.height });
+        expect(await segmentOrder(), `after the relay answered, ${viewport.name}`).toEqual(newOrder);
+      }
+
+      // The minute tick: the clock passes 16:45 and the open modal follows,
+      // with no new report.
+      await page.clock.setFixedTime(new Date(`${wednesday}T07:45:00.000Z`));
+      await expect(bar.locator("[data-peak-subtitle]")).toHaveText("2h 15m until off-peak", { timeout: 15_000 });
+      // 16:45 of 24 hours, measured on the track; the segments under it are
+      // the two windows, at 10/24 and 15/24 of its width.
+      const geometry = () => bar.evaluate((node) => {
+        const track = node.querySelector(".plan-usage-peak-track").getBoundingClientRect();
+        const marker = node.querySelector("[data-peak-marker]").getBoundingClientRect();
+        const share = (x) => (x - track.left) / track.width;
+        return {
+          marker: share(marker.left + marker.width / 2),
+          peaks: [...node.querySelectorAll('[data-peak="peak"]')].map((segment) => {
+            const box = segment.getBoundingClientRect();
+            return [share(box.left), share(box.right)];
+          }),
+          sideways: node.scrollWidth - node.clientWidth,
+        };
+      });
+      const close = (value, expected) => expect(Math.abs(value - expected)).toBeLessThan(0.004);
+      const atPeak = await geometry();
+      close(atPeak.marker, 16.75 / 24);
+      expect(atPeak.peaks.length).toBe(2);
+      close(atPeak.peaks[0][0], 10 / 24);
+      close(atPeak.peaks[0][1], 13 / 24);
+      close(atPeak.peaks[1][0], 15 / 24);
+      close(atPeak.peaks[1][1], 19 / 24);
+
+      // The colours tell peak from off-peak in both themes, and the line is white in both.
+      const colours = () => bar.evaluate((node) => ({
+        peak: getComputedStyle(node.querySelector('[data-peak="peak"]')).backgroundColor,
+        offPeak: getComputedStyle(node.querySelector('[data-peak="off-peak"]')).backgroundColor,
+        marker: getComputedStyle(node.querySelector("[data-peak-marker]")).backgroundColor,
+      }));
+      const setTheme = (theme) => page.evaluate((value) => {
+        if (value === "light") document.documentElement.setAttribute("data-theme", "light");
+        else document.documentElement.removeAttribute("data-theme");
+      }, theme);
+      const dark = await colours();
+      await setTheme("light");
+      const light = await colours();
+      await setTheme("dark");
+      for (const seen of [dark, light]) {
+        expect(seen.peak).not.toBe(seen.offPeak);
+        expect(seen.peak).not.toBe("rgba(0, 0, 0, 0)");
+        expect(seen.offPeak).not.toBe("rgba(0, 0, 0, 0)");
+        expect(seen.marker).toBe("rgb(255, 255, 255)");
+      }
+      expect(light.peak).not.toBe(dark.peak);
+
+      // Each state at its clock, opened anew: during peak, off-peak after the
+      // day's last window (21:00 in Tokyo, 13 hours before Thursday 01:00
+      // UTC), and on Saturday (21:00, with Monday 01:00 UTC 37 hours away).
+      const states = [
+        { name: "peak", at: `${wednesday}T07:45:00.000Z`, period: "peak", subtitle: "2h 15m until off-peak", marker: 16.75 / 24, peaks: 2 },
+        { name: "off-peak", at: `${wednesday}T12:00:00.000Z`, period: "off-peak", subtitle: "13h until peak", marker: 21 / 24, peaks: 2 },
+        { name: "weekend", at: `${saturday}T12:00:00.000Z`, period: "off-peak", subtitle: "1d 13h until peak", marker: 21 / 24, peaks: 0 },
+      ];
+      for (const state of states) {
+        await page.clock.setFixedTime(new Date(state.at));
+        await page.evaluate(() => { window.closeSummaryModal?.(); });
+        await page.evaluate(() => { window.showUsage(); });
+        await page.locator('[data-usage-tab="deepseek"]').click();
+        await expect(bar.locator("[data-peak-subtitle]")).toHaveText(state.subtitle);
+        await expect(bar).toHaveAttribute("data-peak-period", state.period);
+        await settled();
+        await expect(bar.locator("[data-peak-subtitle]")).toHaveText(state.subtitle);
+        if (state.peaks === 0) {
+          await expect(bar.locator(".plan-usage-peak-track")).toHaveAttribute("aria-label", "Off-peak prices now, 1d 13h until peak. No peak hours today in your time zone.");
+        }
+        for (const viewport of viewports) {
+          await page.setViewportSize({ width: viewport.width, height: viewport.height });
+          const seen = await geometry();
+          close(seen.marker, state.marker);
+          expect(seen.peaks.length, `${state.name} ${viewport.name}`).toBe(state.peaks);
+          expect(seen.sideways, `${state.name} ${viewport.name}: the bar is wider than its box`).toBeLessThanOrEqual(0);
+          expect(await panel.evaluate((node) => node.scrollWidth - node.clientWidth), `${state.name} ${viewport.name}: the card is wider than its box`).toBeLessThanOrEqual(0);
+          for (const theme of ["dark", "light"]) {
+            await setTheme(theme);
+            await bar.scrollIntoViewIfNeeded();
+            await page.screenshot({ path: path.join(shotDir, `deepseek-peak-bar-${state.name}-${viewport.name}-${theme}-screen.png`) });
+            await liftHeightCaps(page, panel, viewport);
+            await panel.screenshot({ path: path.join(shotDir, `deepseek-peak-bar-${state.name}-${viewport.name}-${theme}.png`) });
+            await restoreHeightCaps(page, panel, viewport);
+          }
+          await setTheme("dark");
+        }
+        await page.setViewportSize({ width: viewports[0].width, height: viewports[0].height });
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   test("a refused balance read shows the reason and never a key", async ({ request }) => {
     // The service keeps a good answer for a minute; another key is read
     // afresh, and the fake refuses it.
@@ -1009,7 +1362,7 @@ test.describe("DeepSeek usage export import", () => {
     await page.locator('[data-usage-tab="deepseek"]').click();
     const panel = page.locator('[data-usage-panel="deepseek"]');
     await expect(panel.locator('[data-note-id="deepseek-actual"]')).toContainText("Actual figures from the DeepSeek export on the days it covers");
-    await expect(panel.locator('[data-meter-id="deepseek-monthly-budget"] .plan-usage-flag')).toHaveCount(exportInMonth ? 0 : 1);
+    await expect(panel.locator('[data-meter-id="deepseek-monthly-budget"] .plan-usage-flag:not(.plan-usage-money-mark)')).toHaveCount(exportInMonth ? 0 : 1);
     await expect(panel.locator('[data-note-id="deepseek-spend"]')).toContainText("Spend, actual and estimated");
     for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "phone", width: 390, height: 844 }]) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });

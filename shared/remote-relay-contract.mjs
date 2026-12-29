@@ -383,6 +383,8 @@ export const REMOTE_RELAY_SESSION_SETTINGS = Object.freeze([
   // checked there (`project: null` or "none" clears it).
   'project',
   'slice',
+  // A milestone of that project in place of a slice: a session that leads it.
+  'milestone',
   // Keep awake: the relay's idle stop never stops the session's worker.
   'keepAwake',
 ]);
@@ -1039,14 +1041,17 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'Projects (the tracker of this relay or of a paired one, which keeps and decides on its own projects; relay may be left out: '
   + 'the relay of your session\'s own project, else "this"; a paired relay needs a mention, except for your session\'s own project there): '
   + `list_projects lists them with their progress and warnings (a count; drafts and archived ones left out; relay "${REMOTE_RELAY_PROJECT_ALL}": this relay and the paired relays open here). read_project {project, milestone?, view?, states?, slice?} reads one: `
-  + 'its milestones and their slices in order, links, recent history, pending verifications and warnings (the project\'s, each with '
+  + 'its milestones and their slices in order, who works on them now (activity on a slice and on a milestone: per linked session its relay, role, '
+  + 'a pipeline step\'s name, model, state working, waiting or stale, and lastActivityAt; agentsActive on a milestone counts them; state only, live, '
+  + 'stale after 2 minutes without news), links, recent history, pending verifications and warnings (the project\'s, each with '
   + 'kind, sliceKey, since and text; a commit_check, commit_pending or commit_drift the owner dismissed on the slice\'s commit is left out, '
   + 'and that slice lists it in dismissedWarnings (kind, commit, mode dismissed or confirmed, note, at, by; only the owner dismisses, '
   + 'a new commit raises it again); a slice that has any lists its own): stale_in_progress, stale_implemented, commit_check, '
   + 'commit_pending (a verified slice whose commit check is still pending 2 hours after the verify; verified again with its commit, from a fetched checkout, checks it now), '
   + 'commit_drift (a verified commit no longer on the target branch; it stays verified), unverified_dependency, working_while_paused, '
   + 'reopened (the owner reopened the verified slice and it is not verified or dropped since; the sessions that implemented and verified it get a project_reopened relay event), '
-  + 'verified_before_dependency (a verified slice with a dependency that is not verified, a dropped one included; gone once they are verified or the dependency is removed; update_slice verified answers a note then, never a refusal); '
+  + 'verified_before_dependency (a verified slice with a dependency that is not verified, a dropped one included; gone once they are verified or the dependency is removed; update_slice verified answers a note then, never a refusal), '
+  + 'usage_unattributed (usage booked under a project link stored unchecked while the home was offline, or under a project or slice the home does not know: ids, turn counts and codes; gone once the link is checked by a project call that reaches the home, or corrected); '
   + 'and usage: the tokens and cost of its turns in all, per milestone, per slice and without a slice, and per week for this week '
   + 'and the last (since: the first day counted; earlier turns are not, so no week before it is listed, and the week it falls in has '
   + 'from: that day; a turn split across slices or weeks counts once in each line it touched and once in the totals, so the lines\' '
@@ -1056,7 +1061,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + '(version, state, notes, links, dependencies, claimer, warnings, its milestone) with the project\'s head, nothing else (not with view, '
   + 'states or milestone): read it before update_slice; a full answer longer than '
   + `${REMOTE_RELAY_PROJECT_LIMITS.readFullMaxChars} characters says so at its top (sizeNote). next_slice {project} names the first `
-  + 'ready slice whose dependencies are verified, and what blocks the ready ones before it. update_project {project, ...} plans one: '
+  + 'ready slice whose dependencies are verified or dropped, and what blocks the ready ones before it. update_project {project, ...} plans one: '
   + 'create:true with name (and goal) creates a project under the key project; name and goal change it; repo and branch propose its '
   + 'repository (a full URL or user@host:path, not owner/repo; credentials are removed) and branch: stored but not active until the owner '
   + 'confirms it, so commit checks keep using the confirmed one (no right needed; one proposal waits per project, the newest; '
@@ -1086,6 +1091,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'Pass version (the slice\'s, project\'s or milestone\'s as read_project showed it) with a state change, a notes replace, a move or a '
   + 'rename: if it changed since, nothing is written (PROJECT_CONFLICT with the current slice, who changed it and when); re-read and retry if still valid. '
   + 'Another session\'s in_progress slice cannot be claimed (PROJECT_CLAIMED names the holder); a claim ends when its session is archived or deleted. '
+  + 'A state change (not dropped or planned, nor one seen to need an agent right), its commit, branch and check_note, or an append_note made while a paired relay\'s project home is offline is queued and delivered in order, once, when it answers: the answer is status "queued", applied false (null with outcome "unknown" when it may have reached the home), writeId and queued {projectId, sliceId, sliceKey, state, commit, branch}, and a later refusal there comes as a project_outbox relay event. '
   + 'An import session runs in agent mode and writes to its own draft only, with no card. Of relay_tool it gets list_relays, '
   + 'list_projects, read_project, next_slice, update_project and update_slice on this relay; anything else answers 403 '
   + 'PROJECT_IMPORT_ONLY. Its states come in as claimed, verified only when this relay\'s commit check answers ok (else as '
@@ -1244,7 +1250,8 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: 'create_session / update_session: the project on the target relay the session works on, by key or id (prj_…). '
         + 'The target checks it before anything is created or changed: a project that is not there, a draft, archived or deleted is refused. '
         + 'create_session on a paused project waits for the owner\'s Allow on a card; Deny refuses (PROJECT_PAUSED). '
-        + `update_session: "${REMOTE_RELAY_NO_PROJECT}" clears it. list_sessions and read_session show it as project. `
+        + `create_session without project and slice gives the new session the calling session's project and slice; "${REMOTE_RELAY_NO_PROJECT}" creates it without a project, another project overrides it. `
+        + `update_session: "${REMOTE_RELAY_NO_PROJECT}" clears it and, when it sets a project or slice, files the session's earlier turns that are not counted yet under it (filedTurns in the answer). list_sessions and read_session show it as project (with milestoneId for a session linked to a milestone). `
         + 'read_project / update_project / update_slice / next_slice / propose_rule: a project of the relay named, by key or id (update_project with create: '
         + 'the new project\'s key, lowercase letters, digits, - and _). subscribe: the project project_changed watches, by key or id. '
         + 'ask with stub: the project on this relay the plan stub is filed into.',
@@ -1448,7 +1455,10 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     browser_link: { type: 'string', description: 'browser: which linked browser (its bl_… id), when several are connected.' },
     milestone: {
       type: 'string',
-      description: 'read_project: show only this milestone\'s slices, by key or id. update_slice: move the slice to this milestone of the '
+      description: 'create_session / update_session: the milestone of that project the session leads (an orchestrator or a lead), by key or id (mst_…), '
+        + 'in place of a slice: never both, and each takes the other\'s place. Needs project (update_session: or a session that has one); '
+        + 'with project_relay it is checked on that relay and refused while it cannot be reached. Such a session shows at the milestone on the project page and in read_project. '
+        + 'read_project: show only this milestone\'s slices, by key or id. update_slice: move the slice to this milestone of the '
         + 'same project (as slices.move does: it keeps its id, state, history, links, checks, usage and dependencies; needs the agent right '
         + 'to plan slices, and into a parked milestone from an open one the right to close, park and unpark milestones too; a closed '
         + 'milestone on either side refuses it; version guards it like a state change).',
@@ -1459,7 +1469,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       enum: [...REMOTE_RELAY_PROJECT_VIEWS],
       description: 'read_project: full (default) or compact: per milestone its key, title, state and slice counts, per slice its key, '
         + 'title, state, claimer and warning kinds; no notes, links, history or usage. For a project too big to read in full. '
-        + 'read_pipeline: compact leaves out the text and the property table. read_run with run: compact lists the steps without their outputs and log tails, a failed step with its error code and a clipped message, a routed one with its route, each failed fanout item with its item key and the same clipped error.',
+        + 'read_pipeline: compact leaves out the text and the property table. read_run with run: compact lists the steps without their outputs and log tails, a failed step with its error code and a clipped message, a routed one with its route, each failed fanout item (and each skipped after failure) with its item key and the same clipped error, at most 20 and then "+N more".',
     },
     states: {
       type: 'array',
@@ -1788,7 +1798,7 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   read_worker_log: Object.freeze(['lines']),
   wait: Object.freeze(['session', 'message_id', 'wait_seconds']),
   send: Object.freeze(['session', 'text', 'wait_seconds', 'model', 'mode', 'effort', 'if_busy', 'provider', 'images', 'image']),
-  create_session: Object.freeze(['text', 'provider', 'model', 'cwd', 'repo', 'branch', 'mode', 'effort', 'title', 'group', 'wait_seconds', 'planOnly', 'tools', 'images', 'image', 'project', 'slice', 'project_relay']),
+  create_session: Object.freeze(['text', 'provider', 'model', 'cwd', 'repo', 'branch', 'mode', 'effort', 'title', 'group', 'wait_seconds', 'planOnly', 'tools', 'images', 'image', 'project', 'slice', 'milestone', 'project_relay']),
   update_session: Object.freeze(['session', ...REMOTE_RELAY_SESSION_SETTINGS, 'project_relay']),
   answer_question: Object.freeze(['question_id', 'answer', 'choices']),
   stop: Object.freeze(['session']),
@@ -2214,15 +2224,18 @@ function readTurnImageOptions(value) {
 }
 
 /**
- * create_session / update_session's `project` and `slice`: `{ ok, values }`
+ * create_session / update_session's `project`, `slice` and `milestone`
+ * (a milestone in place of a slice, never both): `{ ok, values }`
  * with the ones named. Each is a key or an id, checked on the target relay.
- * update_session alone takes `project: null` (or "none"), which clears the
- * session's project and its slice. A slice needs a project, except on
+ * update_session takes `project: null` (or "none"), which clears the
+ * session's project and its slice; create_session takes "none" for a session
+ * without a project (`project: null` in the values), where one left out
+ * means the calling session's. A slice needs a project, except on
  * update_session (the session's own project then).
  */
 function readProjectRefArgs(input, { update }) {
   const values = {};
-  for (const key of ['project', 'slice']) {
+  for (const key of ['project', 'slice', 'milestone']) {
     if (!Object.prototype.hasOwnProperty.call(input || {}, key)) continue;
     const value = input[key];
     if (value === null && key === 'project' && update) {
@@ -2234,7 +2247,6 @@ function readProjectRefArgs(input, { update }) {
     const text = value.trim();
     if (!text) continue;
     if (key === 'project' && text.toLowerCase() === REMOTE_RELAY_NO_PROJECT) {
-      if (!update) return invalid(`project "${REMOTE_RELAY_NO_PROJECT}" clears a session's project with update_session; leave project out instead`);
       values.project = null;
       continue;
     }
@@ -2243,6 +2255,9 @@ function readProjectRefArgs(input, { update }) {
   }
   if (values.slice && values.project === null) return invalid('slice cannot be set while project clears the session\'s project');
   if (values.slice && !update && !values.project) return invalid('slice needs project: the project the slice belongs to');
+  if (values.milestone && values.slice) return invalid('milestone and slice cannot both be set: a session is linked to a slice or to a milestone');
+  if (values.milestone && values.project === null) return invalid('milestone cannot be set while project clears the session\'s project');
+  if (values.milestone && !update && !values.project) return invalid('milestone needs project: the project the milestone belongs to');
   const projectRelay = input?.project_relay;
   if (projectRelay !== undefined && projectRelay !== null && projectRelay !== '') {
     if (typeof projectRelay !== 'string') return invalid('project_relay must be text: a relay name from list_relays');

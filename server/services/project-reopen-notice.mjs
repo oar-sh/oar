@@ -22,7 +22,7 @@ import { REMOTE_RELAY_PROJECT_PEER_PATHS } from '../../shared/remote-relay-contr
 import { PROJECT_VERIFICATION_NOTE_CHARS } from '../../shared/relay-events.mjs';
 import { PROJECT_ERRORS, PROJECT_LIMITS, ProjectError } from './project-service.mjs';
 import { isMissingRemoteRoute } from './remote-relay-replies.mjs';
-import { readProjectRef } from './session-project-ref.mjs';
+import { isPendingLink, readProjectRef } from './session-project-ref.mjs';
 import { PROJECT_REF_COLUMN, hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
 
 export const PROJECT_REOPENED_ACTION = 'project_reopened';
@@ -248,7 +248,8 @@ export function createProjectReopenHandlers({ parts, now = () => Date.now() } = 
   }
 
   // Whether the session or one of its compacted successors works on that
-  // project of that relay.
+  // project of that relay. A link it inherited and that relay has not
+  // answered for is none yet: the answer is the one for no link.
   function carries(conversationId, homeRelayId, projectId) {
     const db = parts.database?.();
     if (!db || !hasProjectRefColumn(db)) return false;
@@ -259,7 +260,7 @@ export function createProjectReopenHandlers({ parts, now = () => Date.now() } = 
       seen.add(current);
       const row = rowStmt.get(current);
       const ref = readProjectRef(row?.ref);
-      if (ref && ref.homeRelayId === homeRelayId && ref.projectId === projectId) return true;
+      if (ref && !isPendingLink(ref) && ref.homeRelayId === homeRelayId && ref.projectId === projectId) return true;
       current = text(row?.compacted_into);
     }
     return false;

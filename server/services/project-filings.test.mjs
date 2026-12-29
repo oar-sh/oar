@@ -190,6 +190,43 @@ test('the attached groups\' sessions: after the ref\'d ones, once each, none arc
   assert.deepEqual(busy.sessions.map((row) => [row.id, row.working]), [['conv-parser', false], ['conv-bed', false]]);
 });
 
+test('a session whose inherited link its home has not answered for is in none of the lists: not as a session, not through a group, not by its cards, not as a group\'s name; once checked it is in each', () => {
+  const s = setup();
+  const link = { homeRelayId: PEER, projectId: 'prj_walnut', sliceId: 'slc_parser', setAt: AT };
+  const pending = { ...link, unverified: true, inherited: true };
+  const read = (extra = {}) => s.filings.ofProject({ homeRelayId: PEER, projectId: 'prj_walnut', withActivity: true, groupIds: ['grp_beds'], ...extra });
+  const lists = (out) => ({ sessions: out.sessions.map((row) => row.id), cards: out.cards.map((row) => row.conversationId) });
+  s.db.prepare(`INSERT INTO conversation_groups (id, name, parent_conversation_id, created_at, updated_at) VALUES ('grp_beds', NULL, 'conv-helper', ?, ?)`).run(AT, AT);
+  s.session('conv-plain', link, { title: 'Bench' });
+  s.session('conv-helper', pending, { title: 'Helper' });
+  s.db.prepare("UPDATE conversations SET group_id = 'grp_beds' WHERE id = 'conv-helper'").run();
+  s.ask('conv-plain');
+  s.ask('conv-helper');
+  s.question('conv-helper');
+  s.board('conv-helper');
+  // Filed here, all four.
+  assert.equal(s.db.prepare(`SELECT COUNT(*) AS n FROM ${PROJECT_FILINGS_TABLE}`).get().n, 4);
+
+  for (const extra of [{}, { sliceId: 'slc_parser' }, { withActivity: false }]) {
+    const out = read(extra);
+    assert.deepEqual([lists(out).sessions, lists(out).cards], [['conv-plain'], ['conv-plain']], JSON.stringify(extra));
+    assert.ok(!/conv-helper|Helper/.test(JSON.stringify(out)), JSON.stringify(extra));
+  }
+  assert.deepEqual(read().groupNames, { grp_beds: null });
+  // A link that is only unchecked (named by the session itself) is listed as before.
+  s.move('conv-helper', { ...link, unverified: true });
+  assert.deepEqual([...lists(read()).sessions].sort(), ['conv-helper', 'conv-plain']);
+  // Checked: the session, its three cards, and its title as the group's name.
+  s.move('conv-helper', link);
+  const out = read();
+  assert.deepEqual([...lists(out).sessions].sort(), ['conv-helper', 'conv-plain']);
+  assert.deepEqual([...lists(out).cards].sort(), ['conv-helper', 'conv-helper', 'conv-helper', 'conv-plain']);
+  assert.deepEqual(out.groupNames, { grp_beds: 'Helper' });
+  // With no link at all it is the group's session, as any member: the group is attached, not the session.
+  s.move('conv-helper', null);
+  assert.deepEqual(read().sessions.map((row) => [row.id, row.via ?? null]).sort(), [['conv-helper', 'group'], ['conv-plain', null]]);
+});
+
 test('with activity: a session with only a running background task works and names it; an ended task or none: idle', () => {
   const s = setup();
   let clock = Date.parse(AT);
@@ -221,6 +258,23 @@ test('with activity: a session with only a running background task works and nam
   const bare = createProjectFilings({ db: s.db, selfRelayId: () => SELF, tracker: () => ({ describe() { throw new Error('gone'); } }) })
     .ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true });
   assert.deepEqual(bare.sessions.filter((row) => row.working).map((row) => row.id), ['conv-jars']);
+});
+
+test('with activity: a session a compacted one became names the root of its chain; a session never compacted names none', () => {
+  const s = setup();
+  s.session('conv-first', ref());
+  s.session('conv-second', ref());
+  s.session('conv-third', ref());
+  s.session('conv-plain', ref());
+  s.db.prepare(`UPDATE conversations SET compacted_from = 'conv-first', compacted_into = 'conv-third' WHERE id = 'conv-second'`).run();
+  s.db.prepare(`UPDATE conversations SET compacted_from = 'conv-second' WHERE id = 'conv-third'`).run();
+  s.db.prepare(`UPDATE conversations SET compacted_into = 'conv-second' WHERE id = 'conv-first'`).run();
+  const read = s.filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true });
+  const byId = Object.fromEntries(read.sessions.map((row) => [row.id, row]));
+  assert.equal(byId['conv-third'].rootId, 'conv-first');
+  assert.equal('rootId' in byId['conv-plain'], false);
+  // Without the activity (a card list), no root is read.
+  assert.equal(s.filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut' }).sessions.some((row) => 'rootId' in row), false);
 });
 
 test('describesCommand: the same line, a cut or clipped copy of it, the same start scrubbed apart; another text is not', () => {

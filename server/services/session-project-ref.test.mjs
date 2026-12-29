@@ -13,6 +13,9 @@ import {
   PROJECT_REF_UNAVAILABLE,
   createSessionProjectRefs,
   creatorLineageField,
+  milestoneIn,
+  milestonePart,
+  milestoneSettled,
   planProjectRefUpdate,
   projectBootstrapFields,
   projectCreateOutcome,
@@ -362,4 +365,166 @@ test('a refusal words its error with or without a tail', () => {
   assert.deepEqual(projectRefRefusal(error, ''), { status: 404, body: { ok: false, code: E.notFound, error: 'no such project.', details: { field: 'project' } } });
   assert.match(projectRefRefusal(error).body.error, /^no such project\. No conversation was created\.$/);
   assert.equal(projectRefRefusal(new Error('boom'), '').body.error.endsWith('(its storage is missing).'), true);
+});
+
+// ─── A session linked to a milestone ─────────────────────────────────────────
+
+test('a milestone of this relay\'s project resolves to its id and is stored, read, shown and carried; never beside a slice', () => {
+  const db = database();
+  const projects = withProjects(db, RELAY_B);
+  addConversation(db, 'conv-lead');
+  const refs = createSessionProjectRefs({ db, selfRelayId: () => RELAY_B, now: () => NOW });
+  const alpha = projectIdOf(projects, 'alpha');
+  const view = projects.readProject('alpha');
+  const m1 = view.milestones[0].id;
+  assert.match(m1, /^mst_/);
+  const ref = refs.resolve('alpha', null, 'm1');
+  assert.deepEqual(ref, { homeRelayId: RELAY_B, projectId: alpha, sliceId: null, milestoneId: m1 });
+  assert.deepEqual(refs.resolve(alpha, null, m1), ref, 'by id too');
+  assert.deepEqual(milestonePart(view, 'm1'), { milestoneId: m1 });
+  assert.deepEqual(milestonePart(view, ''), {});
+  assert.equal(milestoneIn(view, m1.toUpperCase()), m1);
+  assert.throws(() => refs.resolve('alpha', null, 'm9'), code(E.milestoneNotFound));
+  assert.throws(() => milestoneIn(view, 'mst_none'), code(E.milestoneNotFound));
+  // beta has a milestone m1 of its own: alpha's id is not one of beta's.
+  assert.throws(() => milestoneIn(projects.readProject('beta'), m1), code(E.milestoneNotFound));
+
+  assert.equal(refs.writeChecked('conv-lead', ref), true);
+  assert.deepEqual(refs.read('conv-lead'), { ...ref, setAt: AT });
+  assert.deepEqual(projectRefAnswer(storedRef(db, 'conv-lead')), ref);
+  assert.deepEqual(projectRefField({ projectRef: storedRef(db, 'conv-lead') }, { relay: { relayId: RELAY_B, name: 'relay B' } }), {
+    project: { relay: 'relay B', projectId: alpha, sliceId: null, milestoneId: m1 },
+  });
+  addConversation(db, 'conv-lead-2', { from: 'conv-lead' });
+  refs.carryToCompacted('conv-lead', 'conv-lead-2');
+  assert.equal(refs.read('conv-lead-2').milestoneId, m1);
+  // A milestone that is not the project's is not stored.
+  assert.throws(() => refs.writeChecked('conv-lead', { ...ref, milestoneId: 'mst_none' }), code(E.milestoneNotFound));
+  assert.equal(refs.read('conv-lead').milestoneId, m1);
+
+  // A stored ref with a slice has no milestone, whatever it says.
+  assert.equal('milestoneId' in readProjectRef({ homeRelayId: RELAY_B, projectId: alpha, sliceId: 'slc_1', milestoneId: m1 }), false);
+  assert.equal('milestoneId' in readProjectRef({ homeRelayId: RELAY_B, projectId: alpha }), false);
+});
+
+test('requestedProjectRef: a milestone needs its project, is text, and never comes with a slice', () => {
+  const db = database();
+  const projects = withProjects(db, RELAY_B);
+  const refs = createSessionProjectRefs({ db, selfRelayId: RELAY_B });
+  const m1 = projects.readProject('alpha').milestones[0].id;
+  assert.equal(requestedProjectRef(refs, { project: 'alpha', milestone: 'm1' }).ref.milestoneId, m1);
+  const refused = (body) => requestedProjectRef(refs, body).refusal.body;
+  assert.match(refused({ milestone: 'm1' }).error, /a milestone needs its project/);
+  assert.match(refused({ project: 'alpha', milestone: 7 }).error, /milestone must be text/);
+  assert.match(refused({ project: 'alpha', slice: 's1', milestone: 'm1' }).error, /linked to a slice or to a milestone, not both/);
+  assert.equal(refused({ project: 'alpha', milestone: 'm9' }).code, E.milestoneNotFound);
+});
+
+test('create_session: the bootstrap gets the milestone only when the call names it; a target that ignored it leaves a warning', () => {
+  const linked = { homeRelayId: RELAY_B, projectId: 'p-1', sliceId: null };
+  const ignored = projectCreateOutcome({ project: 'alpha', milestone: 'm1' }, { projectRef: linked }, { where: 'relay B' });
+  assert.match(ignored.warning, /linked to project "alpha" WITHOUT its milestone "m1": relay B ignored it/);
+  assert.equal(ignored.fields.projectWarning, ignored.warning);
+  assert.equal(ignored.fields.project.projectId, 'p-1');
+  assert.equal(projectCreateOutcome({ project: 'alpha', milestone: 'm1' }, { projectRef: { ...linked, milestoneId: 'mst_1' } }).warning, null);
+  assert.deepEqual(projectBootstrapFields({ project: 'alpha', milestone: 'm1', title: 'x' }), { project: 'alpha', milestone: 'm1' });
+  assert.deepEqual(projectBootstrapFields({ project: 'alpha' }), { project: 'alpha' });
+});
+
+test('update_session: a milestone alone works on the session\'s project; slice and milestone take each other\'s place', () => {
+  const db = database();
+  const projects = withProjects(db, RELAY_B);
+  const refs = createSessionProjectRefs({ db, selfRelayId: RELAY_B });
+  const alpha = projectIdOf(projects, 'alpha');
+  const beta = projectIdOf(projects, 'beta');
+  const view = projects.readProject('alpha');
+  const m1 = view.milestones[0].id;
+  const s1 = view.milestones[0].slices.find((slice) => slice.key === 's1').id;
+  const stored = (projectId, extra = {}) => JSON.stringify({ homeRelayId: RELAY_B, projectId, sliceId: null, ...extra, setAt: AT });
+  const lead = { homeRelayId: RELAY_B, projectId: alpha, sliceId: null, milestoneId: m1 };
+
+  assert.deepEqual(planProjectRefUpdate(refs, { project: 'alpha', milestone: 'm1' }, null), { ref: lead, changed: ['project', 'milestone'] });
+  assert.deepEqual(planProjectRefUpdate(refs, { milestone: 'm1' }, stored(alpha)), { ref: lead, changed: ['milestone'] });
+  assert.deepEqual(planProjectRefUpdate(refs, { milestone: 'm1' }, stored(alpha, { sliceId: s1 })), { ref: lead, changed: ['slice', 'milestone'] });
+  assert.deepEqual(planProjectRefUpdate(refs, { slice: 's1' }, stored(alpha, { milestoneId: m1 })), { ref: { homeRelayId: RELAY_B, projectId: alpha, sliceId: s1 }, changed: ['slice', 'milestone'] });
+  // The same again, or the project named again: nothing changes, the milestone stays.
+  assert.deepEqual(planProjectRefUpdate(refs, { milestone: 'm1' }, stored(alpha, { milestoneId: m1 })), {});
+  assert.deepEqual(planProjectRefUpdate(refs, { project: 'alpha' }, stored(alpha, { milestoneId: m1 })), {});
+  assert.deepEqual(planProjectRefUpdate(refs, { milestone: null }, stored(alpha, { milestoneId: m1 })), { ref: { homeRelayId: RELAY_B, projectId: alpha, sliceId: null }, changed: ['milestone'] });
+  assert.deepEqual(planProjectRefUpdate(refs, { project: 'beta' }, stored(alpha, { milestoneId: m1 })), { ref: { homeRelayId: RELAY_B, projectId: beta, sliceId: null }, changed: ['project', 'milestone'] });
+  assert.deepEqual(planProjectRefUpdate(refs, { project: null }, stored(alpha, { milestoneId: m1 })), { ref: null, changed: ['project', 'milestone'] });
+
+  const refused = (wanted, current = null) => planProjectRefUpdate(refs, wanted, current).refusal;
+  assert.match(refused({ milestone: 'm1' }).body.error, /this session has no project: name project with the milestone\. Nothing was changed\.$/);
+  assert.equal(refused({ milestone: 'm9' }, stored(alpha)).body.code, E.milestoneNotFound);
+  assert.match(refused({ milestone: 'm1' }, JSON.stringify({ homeRelayId: RELAY_A, projectId: 'prj_far', sliceId: null })).body.error, /lives on another relay: name project and project_relay with the milestone/);
+});
+
+test('a milestone asked of a home that was not reached is a failure, never a session linked to less', () => {
+  const settled = { ref: { homeRelayId: RELAY_A, projectId: 'prj_far', sliceId: null, unverified: true } };
+  const failed = milestoneSettled({ project: 'far', milestone: 'm1' }, settled);
+  assert.equal(failed.failure.status, 502);
+  assert.match(failed.failure.body.error, /could not be reached, and a milestone is checked there/);
+  const reached = { ref: { ...settled.ref, milestoneId: 'mst_1' } };
+  assert.equal(milestoneSettled({ project: 'far', milestone: 'm1' }, reached), reached);
+  assert.equal(milestoneSettled({ project: 'far' }, settled), settled);
+  const refusal = { failure: { status: 404 } };
+  assert.equal(milestoneSettled({ project: 'far', milestone: 'm1' }, refusal), refusal);
+});
+
+test('an inherited link keeps its mark until settleInherited checks it: no call\'s answer and no move takes it off', () => {
+  const db = database();
+  addConversation(db, 'conv-new');
+  const refs = createSessionProjectRefs({ db, selfRelayId: () => RELAY_B, now: () => NOW });
+  const link = { homeRelayId: RELAY_A, projectId: 'prj_alpha01', sliceId: 'slc_one01' };
+  const pending = { ...link, unverified: true, inherited: true };
+  const stored = () => {
+    const { setAt: _setAt, ...rest } = refs.read('conv-new');
+    return rest;
+  };
+  refs.write('conv-new', pending);
+  assert.deepEqual(stored(), pending);
+  // The mark is read only on an unverified ref.
+  assert.deepEqual(readProjectRef({ ...link, inherited: true }), { ...link, setAt: null });
+  assert.deepEqual(readProjectRef({ ...pending, inherited: 'yes' }), { ...link, setAt: null, unverified: true });
+
+  assert.equal(refs.markVerified('conv-new', { homeRelayId: RELAY_A, projectId: link.projectId, sliceIds: [link.sliceId] }), false);
+  assert.deepEqual(stored(), pending);
+  assert.equal(refs.repoint({ oldHome: RELAY_A, projectId: link.projectId, newHome: 'relay-c-instance', answered: true, sliceIds: [link.sliceId] }), 1);
+  const moved = { ...link, homeRelayId: 'relay-c-instance' };
+  assert.deepEqual(stored(), { ...moved, unverified: true, inherited: true });
+
+  assert.equal(refs.settleInherited('conv-new', link, 'checked'), false, 'not the link the session carries');
+  assert.equal(refs.settleInherited('conv-new', moved, 'unchecked'), false, 'unchecked already');
+  assert.equal(refs.settleInherited('conv-new', moved, 'checked'), true);
+  assert.deepEqual(stored(), moved);
+  // 'unchecked' writes nothing, also on a link that is checked by now.
+  assert.equal(refs.settleInherited('conv-new', moved, 'unchecked'), false);
+  assert.deepEqual(stored(), moved);
+  assert.equal(refs.settleInherited('conv-new', moved, 'checked'), false, 'checked already');
+
+  // An archived session's pending link is listed with the others, and 'checked' takes its marks off.
+  addConversation(db, 'conv-old');
+  addConversation(db, 'conv-plain');
+  refs.write('conv-old', pending);
+  refs.write('conv-plain', { ...link, unverified: true });
+  db.prepare("UPDATE conversations SET archived = 1 WHERE id = 'conv-old'").run();
+  assert.deepEqual(refs.pendingInherited({ homeRelayId: RELAY_A, projectId: link.projectId }), ['conv-old']);
+  assert.deepEqual(refs.pendingInherited({ homeRelayId: 'relay-c-instance', projectId: link.projectId }), []);
+  assert.deepEqual(refs.pendingInherited({ homeRelayId: RELAY_A, projectId: 'prj_other01' }), []);
+  assert.deepEqual(refs.pendingInherited(), []);
+  assert.equal(refs.settleInherited('conv-plain', link, 'checked'), false, 'not an inherited link');
+  assert.equal(refs.settleInherited('conv-old', link, 'checked'), true);
+  const { setAt: _setAt, ...old } = refs.read('conv-old');
+  assert.deepEqual(old, link);
+  assert.equal(db.prepare("SELECT archived FROM conversations WHERE id = 'conv-old'").get().archived, 1);
+  assert.deepEqual(refs.pendingInherited({ homeRelayId: RELAY_A, projectId: link.projectId }), []);
+
+  // create_session's answer shows it unchecked, without the warning of a home that was not reached.
+  const self = { relayId: RELAY_B, name: 'relay B' };
+  const relays = [{ relayId: RELAY_A, name: 'relay A' }];
+  const made = projectCreateOutcome({ project: link.projectId }, { projectRef: pending }, { relay: self, relays });
+  assert.deepEqual(made, { fields: { project: { relay: 'relay A', projectId: link.projectId, sliceId: link.sliceId, unverified: true } }, warning: null, missing: '' });
+  const named = projectCreateOutcome({ project: link.projectId }, { projectRef: { ...link, unverified: true } }, { relay: self, relays });
+  assert.match(named.warning, /could not be reached/);
 });

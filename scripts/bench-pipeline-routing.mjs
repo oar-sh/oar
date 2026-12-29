@@ -7,7 +7,8 @@
 //   node scripts/bench-pipeline-routing.mjs [segments …]
 //
 // The generator is pipeline-routing-bench.mjs's (beside this script), which
-// the layout test runs too.
+// the layout test runs too (there with the search steps and a calibrated
+// time, which do not depend on how busy the machine is).
 
 import { benchPlacing, benchRouting } from './pipeline-routing-bench.mjs';
 

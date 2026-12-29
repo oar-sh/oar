@@ -113,6 +113,9 @@ export function pausedBootstrapRefusal(req, remoteRequest, ref, { settled = fals
  * Allow marks `ctx.pausedProjectAllowed` and answers `retry()`, once; Deny,
  * no turn to ask on, or a refusal after the Allow throw PROJECT_PAUSED. Any
  * other error answers `otherwise()`.
+ * `ctx.link` (a session's id): the hold of a link that session inherited
+ * (project-link-gate.mjs). The session exists, so the card and the refusals
+ * speak of its link to the project, not of a session to create.
  */
 export function createPauseHold({ requestApproval = async () => false } = {}) {
   return async function holdPaused(ctx, args, error, retry, otherwise) {
@@ -122,11 +125,13 @@ export function createPauseHold({ requestApproval = async () => false } = {}) {
     const details = { key: facts.key || null, pausedUntil: facts.pausedUntil };
     const { project, until } = pausedWords(facts);
     const extra = { relay: ctx.relay.name, details };
+    const link = text(ctx.link);
+    const created = link ? 'The session exists; its link to the project was dropped.' : 'No session was created.';
     // Allowed already and refused again (a target that does not take the
     // flag from this caller): no second card.
     if (ctx.pausedProjectAllowed) {
       throw new DispatchFailure(409, PROJECT_ERRORS.paused,
-        `${project.charAt(0).toUpperCase()}${project.slice(1)} is paused${until}, and the target relay did not take the owner's Allow from this relay. No session was created.`, extra);
+        `${project.charAt(0).toUpperCase()}${project.slice(1)} is paused${until}, and the target relay did not take the owner's Allow from this relay. ${created}`, extra);
     }
     const decision = await requestApproval({
       conversationId: ctx.conversationId,
@@ -135,7 +140,7 @@ export function createPauseHold({ requestApproval = async () => false } = {}) {
       action: 'create_session',
       args,
       signal: ctx.signal,
-      pausedProject: facts,
+      pausedProject: link ? { ...facts, link } : facts,
       ...(ctx.group ? { group: ctx.group } : {}),
     });
     if (decision === true || decision?.approved === true) {
@@ -144,9 +149,13 @@ export function createPauseHold({ requestApproval = async () => false } = {}) {
     }
     if (text(decision?.code) === REMOTE_RELAY_ERROR_CODES.noTurn) {
       throw new DispatchFailure(409, PROJECT_ERRORS.paused,
-        `${project.charAt(0).toUpperCase()}${project.slice(1)} is paused${until}: a new session on it needs the owner's Allow, but the conversation has no running turn to ask on. No session was created.`, extra);
+        link
+          ? `${project.charAt(0).toUpperCase()}${project.slice(1)} is paused${until}: the session's link to it waits for the owner's Allow, but the conversation has no running turn to ask on. ${created}`
+          : `${project.charAt(0).toUpperCase()}${project.slice(1)} is paused${until}: a new session on it needs the owner's Allow, but the conversation has no running turn to ask on. ${created}`, extra);
     }
     throw new DispatchFailure(409, PROJECT_ERRORS.paused,
-      `The owner did not allow a session on the paused project${facts.key ? ` "${facts.key}"` : ''}. No session was created.`, extra);
+      link
+        ? `The owner refused the session's link to the paused project${facts.key ? ` "${facts.key}"` : ''}. ${created}`
+        : `The owner did not allow a session on the paused project${facts.key ? ` "${facts.key}"` : ''}. ${created}`, extra);
   };
 }

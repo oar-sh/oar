@@ -8,6 +8,8 @@ import {
   DEEPSEEK_TOP_UP_URL,
   DEEPSEEK_USAGE_URL,
   buildDeepSeekPlanCard,
+  deepseekPeakInfo,
+  formatDeepSeekWait,
   deepseekStartingBalanceNote,
   deepseekStartingBalanceCurrency,
   deepseekStartingBalanceState,
@@ -54,7 +56,7 @@ test('a CNY balance: the balance with its parts, and the spend in yuan', () => {
     ['cache hit 0 · cache miss 1.0k · output 500', '0% of input from the cache'],
   ]);
   const estimate = card.notes.find((note) => note.id === 'deepseek-estimate');
-  assert.match(estimate.text, /DeepSeek's published prices \(2026-10-19\)/);
+  assert.match(estimate.text, /DeepSeek's published prices \(2026-12-29\)/);
   assert.match(estimate.text, /peak or off-peak by the time of each turn/);
   // The weekdays are said by UTC, since the browser shifts only the hours.
   assert.match(estimate.text, /Peak is 01:00–04:00 and 06:00–10:00 UTC on weekdays \(Monday to Friday by UTC\)\./);
@@ -176,8 +178,23 @@ test('a model without a known price is listed, not priced, and named in the tota
     balance: null,
     totals: { models: [...TOTALS.models, { model: 'deepseek-v5', hitTokens: 0, missTokens: 10, outputTokens: 10, turnCount: 2, costUsd: null, costCny: null, firstSeenAt: FETCHED_AT, lastSeenAt: FETCHED_AT }] },
   });
-  assert.deepEqual(rows(card, 'deepseek-spend-by-model').at(-1), { label: 'deepseek-v5', value: 'no price known', hint: '2 turns since 2026-10-21' });
+  assert.deepEqual(rows(card, 'deepseek-spend-by-model').at(-1), {
+    label: 'deepseek-v5', value: 'no price known', hint: '2 turns since 2026-10-21', tokens: { value: 'cache hit 0 · cache miss 10 · output 10' },
+  });
   assert.match(noteText(card, 'deepseek-spend'), /\(1 model without a known price not included\)$/);
+});
+
+test('Tokens mode: the spend hint gives its since date, or says the unpriced models are in, never "not included"', () => {
+  const unpricedModel = { model: 'deepseek-v5', hitTokens: 0, missTokens: 10, outputTokens: 10, turnCount: 2, costUsd: null, costCny: null };
+  const spendNote = (models) => buildDeepSeekPlanCard({ balance: null, totals: { models } }).notes.find((note) => note.id === 'deepseek-spend');
+  const dated = spendNote([...TOTALS.models, { ...unpricedModel, firstSeenAt: FETCHED_AT, lastSeenAt: FETCHED_AT }]);
+  assert.equal(dated.hint, 'since 2026-10-20, 1 model without a known price not included');
+  assert.equal(dated.tokens.hint, 'since 2026-10-20');
+  const undated = (entry) => ({ ...entry, firstSeenAt: null, lastSeenAt: null });
+  const noSince = spendNote([...TOTALS.models.map(undated), undated(unpricedModel)]);
+  assert.equal(noSince.text, 'Estimated spend on this relay: $0.05 (1 model without a known price not included)');
+  assert.equal(noSince.hint, '1 model without a known price not included');
+  assert.equal(noSince.tokens.hint, '1 model without a known price included');
 });
 
 test('web searches get one Search row of their own, with a fetch count only if one was booked, and their cost is in the total', () => {
@@ -202,10 +219,10 @@ test('web searches get one Search row of their own, with a fetch count only if o
     balance: null,
     totals: { models: [withRequests('deepseek-flash', { searchRequests: 1, fetchRequests: 1 })] },
   });
-  assert.deepEqual(rows(free, 'deepseek-spend-by-model').at(-1), { label: 'Search', value: '$0.00', hint: '1 search · 1 fetch' });
+  assert.deepEqual(rows(free, 'deepseek-spend-by-model').at(-1), { label: 'Search', value: '$0.00', hint: '1 search · 1 fetch', money: true });
   // Searches alone (DeepSeek has no server-side fetch): the hint names them only.
   const searchesOnly = buildDeepSeekPlanCard({ balance: null, totals: { models: [withRequests('deepseek-flash', { searchRequests: 3, fetchRequests: 0 })] } });
-  assert.deepEqual(rows(searchesOnly, 'deepseek-spend-by-model').at(-1), { label: 'Search', value: '$0.00', hint: '3 searches' });
+  assert.deepEqual(rows(searchesOnly, 'deepseek-spend-by-model').at(-1), { label: 'Search', value: '$0.00', hint: '3 searches', money: true });
   // No searches or fetches at all: no row.
   const none = buildDeepSeekPlanCard({ balance: null, totals: TOTALS });
   assert.equal(rows(none, 'deepseek-spend-by-model').some((row) => row.label === 'Search'), false);
@@ -294,8 +311,8 @@ test('the generic renderer draws the card under a DeepSeek tab, the balance on t
   assert.match(html, /class="plan-usage-message">DeepSeek reports this balance as not enough/);
   // The balance and the spend are figures: label and value in one list
   // under the bars, the whole sentence as the row's title.
-  assert.match(html, /<dl class="plan-usage-facts"><div class="plan-usage-fact" data-note-id="deepseek-balance-cny" title="Balance \(CNY\): ¥0\.50 \(topped up ¥0\.50, granted ¥0\.00\)"><dt>Balance \(CNY\)<span class="plan-usage-fact-hint">topped up ¥0\.50 · granted ¥0\.00<\/span><\/dt><dd>¥0\.50<\/dd><\/div>/);
-  assert.match(html, /data-note-id="deepseek-spend" title="Estimated spend on this relay: ¥0\.35 since 2026-10-20"><dt>Estimated spend on this relay<span class="plan-usage-fact-hint">since 2026-10-20<\/span><\/dt><dd>¥0\.35<\/dd>/);
+  assert.match(html, /<dl class="plan-usage-facts"><div class="plan-usage-fact" data-note-id="deepseek-balance-cny" title="Balance \(CNY\): ¥0\.50 \(topped up ¥0\.50, granted ¥0\.00\)"><dt>Balance \(CNY\)<span class="plan-usage-fact-hint">topped up ¥0\.50 · granted ¥0\.00<\/span><\/dt><dd>¥0\.50<span class="plan-usage-flag plan-usage-money-mark" data-figure-unit="tokens" hidden title="[^"]+">money<\/span><\/dd><\/div>/);
+  assert.match(html, /data-note-id="deepseek-spend" title="Estimated spend on this relay: ¥0\.35 since 2026-10-20"><dt>Estimated spend on this relay<span class="plan-usage-fact-hint">since 2026-10-20<\/span><\/dt><dd><span data-figure-unit="cost">¥0\.35<\/span><span data-figure-unit="tokens" hidden>2\.2M tokens<\/span><\/dd>/);
   // Every figure is on show: the tables start open.
   assert.match(html, /data-section-id="deepseek-spend-by-model" open>/);
   assert.match(html, /data-section-id="deepseek-tokens-by-model" open>/);
@@ -309,13 +326,110 @@ test('the renderer shows the peak hours in the reader\'s time zone and keeps the
   });
   const berlin = renderPlanUsageHtml({ providers: [card] }, { activeProvider: 'deepseek', now: new Date('2026-10-21T12:00:00.000Z'), timeZone: 'Europe/Berlin' });
   assert.match(berlin, /Peak is 03:00–06:00 and 08:00–12:00 in your time zone on weekdays \(Monday to Friday by UTC\)\./);
-  assert.match(berlin, /title="Estimated from DeepSeek(?:'|&#39;|&apos;)s published prices \(2026-10-19\);[^"]*01:00–04:00 and 06:00–10:00 UTC/);
+  assert.match(berlin, /title="Estimated from DeepSeek(?:'|&#39;|&apos;)s published prices \(2026-12-29\);[^"]*01:00–04:00 and 06:00–10:00 UTC/);
   assert.doesNotMatch(berlin, />Estimated from[^<]*01:00–04:00 and 06:00–10:00 UTC/);
   const beijing = renderPlanUsageHtml({ providers: [card] }, { activeProvider: 'deepseek', now: new Date('2026-10-21T12:00:00.000Z'), timeZone: 'Asia/Shanghai' });
   assert.match(beijing, /Peak is 09:00–12:00 and 14:00–18:00 in your time zone on weekdays \(Monday to Friday by UTC\)\./);
   // West of UTC the Monday peak starts on Sunday evening: the wording stays true.
   const newYork = renderPlanUsageHtml({ providers: [card] }, { activeProvider: 'deepseek', now: new Date('2026-10-21T12:00:00.000Z'), timeZone: 'America/New_York' });
   assert.match(newYork, /Peak is 21:00–00:00 and 02:00–06:00 in your time zone on weekdays \(Monday to Friday by UTC\)\./);
+});
+
+test('the card says peak or off-peak now, the next switch, the wait and today\'s windows, and brings the schedule for the bar', () => {
+  const build = (now) => buildDeepSeekPlanCard({
+    balance: { ok: true, isAvailable: true, balances: [{ currency: 'CNY', total: 50, granted: 0, toppedUp: 50 }], fetchedAt: FETCHED_AT },
+    totals: TOTALS,
+    now,
+  });
+  // Wednesday 07:45 UTC: inside the second window.
+  const { schedule, ...peak } = build('2026-10-21T07:45:00.000Z').peak;
+  assert.deepEqual(peak, {
+    at: '2026-10-21T07:45:00.000Z',
+    period: 'peak',
+    nextSwitchAt: '2026-10-21T10:00:00.000Z',
+    untilMinutes: 135,
+    until: '2h 15m',
+    utcDay: '2026-10-21',
+    peakWindowsUtc: [
+      { from: '2026-10-21T01:00:00.000Z', to: '2026-10-21T04:00:00.000Z' },
+      { from: '2026-10-21T06:00:00.000Z', to: '2026-10-21T10:00:00.000Z' },
+    ],
+    text: 'DeepSeek is at peak prices now; off-peak starts 2026-10-21T10:00:00.000Z (in 2h 15m). Peak windows today (2026-10-21, UTC): 01:00–04:00 and 06:00–10:00.',
+  });
+  // Two days back and nine ahead, as price changes: Monday 19th to Friday 30th.
+  assert.equal(schedule.from, '2026-10-19T07:45:00.000Z');
+  assert.equal(schedule.to, '2026-10-30T07:45:00.000Z');
+  assert.equal(schedule.peakAtStart, true);
+  assert.deepEqual(schedule.switches.slice(0, 5), [
+    '2026-10-19T10:00:00.000Z', '2026-10-20T01:00:00.000Z', '2026-10-20T04:00:00.000Z', '2026-10-20T06:00:00.000Z', '2026-10-20T10:00:00.000Z',
+  ]);
+  // The weekend of the 24th and 25th has no switch.
+  assert.equal(schedule.switches.some((at) => at > '2026-10-23T10:00:00.000Z' && at < '2026-10-26T01:00:00.000Z'), false);
+  assert.equal(schedule.switches.at(-1), '2026-10-30T06:00:00.000Z');
+
+  // Saturday: off-peak, no window today, Monday 01:00 UTC next.
+  const saturday = build('2026-10-24T12:00:00.000Z').peak;
+  assert.equal(saturday.period, 'off-peak');
+  assert.equal(saturday.nextSwitchAt, '2026-10-26T01:00:00.000Z');
+  assert.equal(saturday.untilMinutes, 37 * 60);
+  assert.equal(saturday.until, '1d 13h');
+  assert.deepEqual(saturday.peakWindowsUtc, []);
+  assert.equal(saturday.text, 'DeepSeek is at off-peak prices now; peak starts 2026-10-26T01:00:00.000Z (in 1d 13h). No peak window today (2026-10-24, UTC).');
+  // Friday after 10:00 UTC: the same Monday, with Friday's windows behind it.
+  const friday = build('2026-10-23T10:00:30.000Z').peak;
+  assert.deepEqual([friday.period, friday.nextSwitchAt, friday.untilMinutes, friday.until], ['off-peak', '2026-10-26T01:00:00.000Z', 63 * 60, '2d 15h']);
+  assert.equal(friday.peakWindowsUtc.length, 2);
+
+  // A card with neither balance nor spend says it too; a card that is off has none.
+  const empty = buildDeepSeekPlanCard({ balance: null, totals: null, now: '2026-10-21T07:45:00.000Z' });
+  assert.equal(empty.status, 'unavailable');
+  assert.equal(empty.peak.period, 'peak');
+  assert.equal(empty.peak.nextSwitchAt, '2026-10-21T10:00:00.000Z');
+  assert.equal(deepseekPeakInfo('not a time'), null);
+  assert.equal(formatDeepSeekWait(30_000), '1m');
+  assert.equal(formatDeepSeekWait(2 * 86_400_000 + 5 * 60_000), '2d 5m');
+});
+
+// What the DeepSeek tab shows, top to bottom: the figures, the bar, the tables and the sentences.
+const segmentOrder = (html) => [...html.matchAll(/data-note-id="([^"]+)"|data-(deepseek-peak-bar) |data-section-id="([^"]+)"/g)]
+  .map((found) => found[1] || found[2] || found[3]);
+
+test('the renderer draws the peak bar between the balance and the spend, from a kept balance as from a fresh one', () => {
+  const build = (balance) => buildDeepSeekPlanCard({
+    balance: { ok: true, isAvailable: true, balances: [{ currency: 'CNY', total: 50, granted: 0, toppedUp: 50 }], fetchedAt: FETCHED_AT, ...balance },
+    totals: TOTALS,
+    now: '2026-10-21T07:45:00.000Z',
+  });
+  const render = (card) => renderPlanUsageHtml({ providers: [card] }, { activeProvider: 'deepseek', now: new Date('2026-10-21T07:45:00.000Z'), timeZone: 'Europe/Berlin' });
+  const card = build({});
+  const kept = build({ cached: true });
+  assert.deepEqual([card.source, kept.source], ['live', 'cache']);
+  for (const drawn of [card, kept]) {
+    assert.deepEqual(segmentOrder(render(drawn)), [
+      'deepseek-balance-cny',
+      'deepseek-peak-bar',
+      'deepseek-spend',
+      'deepseek-spend-by-model',
+      'deepseek-tokens-by-model',
+      'deepseek-estimate',
+    ], drawn.source);
+    // The spend figure follows the bar directly, in a list of its own.
+    assert.match(render(drawn), /<\/dl><div class="plan-usage-peak" data-deepseek-peak-bar [^>]*>.*?<span>Your local day<\/span><\/div><\/div><dl class="plan-usage-facts"><div class="plan-usage-fact" data-note-id="deepseek-spend"/s, drawn.source);
+  }
+  // A card with a balance and no spend yet: the bar under the balance.
+  const noSpend = buildDeepSeekPlanCard({
+    balance: { ok: true, isAvailable: true, balances: [{ currency: 'CNY', total: 50, granted: 0, toppedUp: 50 }], fetchedAt: FETCHED_AT },
+    totals: null,
+    now: '2026-10-21T07:45:00.000Z',
+  });
+  assert.deepEqual(segmentOrder(render(noSpend)), ['deepseek-balance-cny', 'deepseek-peak-bar']);
+  const html = render(card);
+  // 09:45 in Berlin (UTC+2): 9.75 of 24 hours.
+  assert.match(html, /data-peak-subtitle>2h 15m until off-peak</);
+  assert.match(html, /data-peak-marker style="left:40\.625%"/);
+  assert.match(html, /aria-label="Peak prices now, 2h 15m until off-peak\. Peak hours today in your time zone: 03:00–06:00 and 08:00–12:00\."/);
+  // The existing note keeps its text.
+  assert.match(html, /Peak is 03:00–06:00 and 08:00–12:00 in your time zone on weekdays \(Monday to Friday by UTC\)\./);
 });
 
 const DAYS = {
@@ -619,7 +733,7 @@ test('the daily chart comes in 7, 30 and 90 days for the picker; "where the mone
   assert.match(html, /<input type="radio" name="plan-usage-chart-window-deepseek" value="7" checked>/);
   assert.match(html, /data-chart-id="deepseek-daily-spend-7d" role="group" aria-label="Daily spend, last 7 days" data-window="7">/);
   assert.match(html, /data-chart-id="deepseek-daily-spend-30d" role="group" aria-label="Daily spend, last 30 days" data-window="30" hidden>/);
-  assert.match(html, /data-chart-id="deepseek-spend-shares" role="group" aria-label="Where the money goes">/);
+  assert.match(html, /data-chart-id="deepseek-spend-shares" role="group" aria-label="Where the money goes" data-unit="cost">/);
 });
 
 test('where the money goes: each model\'s cost split into cache hit, miss and output from its tokens, and what the cache saved', () => {
@@ -837,4 +951,88 @@ test('the renderer shows the export\'s note', () => {
   const html = renderPlanUsageHtml({ providers: [card] }, { activeProvider: 'deepseek' });
   assert.match(html, /Actual figures from the DeepSeek export on the days it covers \(the last through 2026-10-22 00:00 UTC\+01:00\), estimated on the others/);
   assert.match(html, /12 turns since 2026-10-20 · 40 requests in the export/);
+});
+
+test('token twins: the daily chart in tokens over the same UTC days by model, and the token counts behind "where the money goes"', () => {
+  const card = buildDeepSeekPlanCard({ balance: CNY_BALANCE, totals: OVERLAY_TOTALS, days: OVERLAY_DAYS, now: OVERLAY_NOW });
+  for (const windowDays of [7, 30, 90]) {
+    const daily = card.charts.find((chart) => chart.id === `deepseek-daily-spend-${windowDays}d`);
+    const twin = daily.tokens;
+    assert.deepEqual(
+      [twin.id, twin.label, twin.kind, twin.unit, twin.windowDays, twin.summary],
+      [`deepseek-daily-tokens-${windowDays}d`, `Daily tokens, last ${windowDays} days`, 'columns', 'tokens', windowDays, null],
+    );
+    // The money chart's series (so its colours) and its UTC days.
+    assert.deepEqual(twin.series, daily.series);
+    assert.deepEqual(twin.items.map((item) => [item.key, item.label]), daily.items.map((item) => [item.key, item.label]));
+    assert.equal(twin.items.at(-1).key, '2026-10-22');
+    // Cache hits, cache misses and output together.
+    assert.deepEqual(twin.items.filter((item) => Object.values(item.values).some(Boolean)).map((item) => [item.key, item.values]), [
+      ['2026-10-20', { 'deepseek-flash': 1110, 'deepseek-v4-pro': 0 }],
+      ['2026-10-21', { 'deepseek-flash': 2220, 'deepseek-v4-pro': 110 }],
+    ]);
+    assert.equal(twin.note, 'Cache hits, cache misses and output together, by UTC day, from the turns of this relay.');
+    assert.equal('tokens' in twin || 'tokensNote' in twin, false);
+  }
+  const shares = card.charts.find((chart) => chart.id === 'deepseek-spend-shares');
+  assert.deepEqual(shares.tokens, {
+    id: 'deepseek-token-shares',
+    label: 'Where the tokens go',
+    kind: 'bars',
+    unit: 'tokens',
+    series: [{ key: 'hit', label: 'Cache hit' }, { key: 'miss', label: 'Cache miss' }, { key: 'output', label: 'Output' }],
+    items: [
+      { key: 'deepseek-flash', label: 'DeepSeek Flash', values: { hit: 3000, miss: 300, output: 30 } },
+      { key: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro', values: { hit: 0, miss: 100, output: 10 } },
+    ],
+    note: 'All time.',
+    summary: null,
+  });
+  // Searches have a cost and no tokens: a piece of the money chart only.
+  assert.deepEqual(shares.series.map((entry) => entry.key), ['hit', 'miss', 'output', 'tools']);
+  // A model without a price is in the tokens, though not in the money.
+  const mystery = buildDeepSeekPlanCard({
+    balance: CNY_BALANCE,
+    totals: { models: [...OVERLAY_TOTALS.models, { model: 'deepseek-mystery', hitTokens: 1, missTokens: 2, outputTokens: 3, turnCount: 1, costUsd: null, costCny: null }] },
+    now: OVERLAY_NOW,
+  }).charts.find((chart) => chart.id === 'deepseek-spend-shares');
+  assert.deepEqual(mystery.items.map((item) => item.key), ['deepseek-flash', 'deepseek-v4-pro']);
+  assert.deepEqual(mystery.tokens.items.at(-1), { key: 'deepseek-mystery', label: 'deepseek-mystery', values: { hit: 1, miss: 2, output: 3 } });
+  // Day rows without token counts: the money chart stands alone.
+  const bare = buildDeepSeekPlanCard({ balance: CNY_BALANCE, totals: TOTALS, days: DAYS, now: NOW });
+  assert.equal('tokens' in bare.charts.find((chart) => chart.id === 'deepseek-daily-spend-30d'), false);
+});
+
+test('token twins: the money charts and every figure outside the charts are what they were without them', () => {
+  const card = buildDeepSeekPlanCard({ balance: CNY_BALANCE, totals: OVERLAY_TOTALS, days: OVERLAY_DAYS, now: OVERLAY_NOW, monthlyBudget: 4 });
+  // The same card from day rows and totals that carry the money alone: no
+  // twins, and nothing else differs.
+  const moneyOnly = buildDeepSeekPlanCard({
+    balance: CNY_BALANCE,
+    totals: OVERLAY_TOTALS,
+    days: { ...OVERLAY_DAYS, days: OVERLAY_DAYS.days.map(({ hitTokens, missTokens, outputTokens, ...rest }) => rest) },
+    now: OVERLAY_NOW,
+    monthlyBudget: 4,
+  });
+  const withoutTwins = (charts) => charts.map(({ tokens, ...chart }) => chart);
+  assert.ok(card.charts.every((chart) => chart.tokens));
+  assert.deepEqual(withoutTwins(card.charts), withoutTwins(moneyOnly.charts));
+  assert.deepEqual({ ...card, charts: null }, { ...moneyOnly, charts: null });
+  const daily = card.charts.find((chart) => chart.id === 'deepseek-daily-spend-30d');
+  assert.deepEqual(daily.items.slice(-3).map((item) => [item.key, item.values]), [
+    ['2026-10-20', { 'deepseek-flash': 0.1, 'deepseek-v4-pro': 0 }],
+    ['2026-10-21', { 'deepseek-flash': 0.27, 'deepseek-v4-pro': 0.0042 }],
+    ['2026-10-22', { 'deepseek-flash': 0, 'deepseek-v4-pro': 0 }],
+  ]);
+});
+
+test('token twins: on the days of the DeepSeek export the tokens are the export\'s, and the note says so', () => {
+  const actuals = { through: '2026-10-22T00:00:00+01:00', rows: [actualRow('2026-10-21', 'deepseek-flash', 0.5, 40)] };
+  const card = buildDeepSeekPlanCard({ balance: CNY_BALANCE, totals: OVERLAY_TOTALS, days: OVERLAY_DAYS, now: OVERLAY_NOW, actuals });
+  const twin = card.charts.find((chart) => chart.id === 'deepseek-daily-spend-30d').tokens;
+  assert.deepEqual(twin.items.filter((item) => Object.values(item.values).some(Boolean)).map((item) => [item.key, item.values]), [
+    ['2026-10-20', { 'deepseek-flash': 1110, 'deepseek-v4-pro': 0 }],
+    ['2026-10-21', { 'deepseek-flash': 5550, 'deepseek-v4-pro': 0 }],
+  ]);
+  assert.equal(twin.note, 'Cache hits, cache misses and output together: from the DeepSeek export on the days it covers, by its days; from the turns of this relay on the others, by UTC day.');
 });

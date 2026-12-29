@@ -7,6 +7,7 @@ import { createMessageRepository } from '../repositories/message-repository.mjs'
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { RELAY_SCHEDULE_LIMITS, RELAY_SCHEDULE_MESSAGE_KIND, RELAY_SCHEDULE_SOCKET_EVENT } from '../../shared/relay-schedules.mjs';
 import { RELAY_SCHEDULE_HOLD_RECHECK_MS, RelayScheduleError, createRelayScheduleService } from './relay-schedule-service.mjs';
+import { createRelayMaintenanceHold } from './relay-maintenance-hold.mjs';
 
 const T0 = Date.parse('2026-03-02T10:00:00.000Z');
 const MIN = 60_000;
@@ -431,4 +432,20 @@ test('a firing into a session archived after its check unarchives it and says so
   assert.deepEqual(emitted.filter((entry) => entry.event === 'conversation_archived').map((entry) => entry.payload), [{ conversationId: WORKER, archived: false }]);
   assert.ok(events.indexOf('conversation_archived') < events.indexOf('user_message'), events.join(','));
   assert.equal(stmts.findPendingForWorker.get(new Date(clock.now()).toISOString(), `sdk-${WORKER}`)?.id, message.id);
+});
+
+test('held for maintenance no schedule fires; after the release what came due fires once', () => {
+  const hold = createRelayMaintenanceHold({ clock: () => T0, timers: { setTimeout: () => 1, clearTimeout() {} }, logger: { log() {}, warn() {} } });
+  const { db, service, clock } = setup({ isHeld: () => hold.isHeld() });
+  const created = service.create({ conversationId: AGENT, createdBy: AGENT, text: 'Sweep.', everyMinutes: 10 });
+  assert.equal(hold.begin({ runId: 'run_fixture_a', pipeline: 'night-maintenance', waitMs: 60 * MIN }).ok, true);
+  clock.advance(35 * MIN);
+  assert.equal(scheduledMessages(db, AGENT).length, 0, 'nothing fired while held');
+  assert.equal(service.get(created.id).nextFireAt, iso(T0 + 10 * MIN), 'still due');
+  // The owner's release; the relay then runs the schedules again (storage-hold.mjs: tickSchedules).
+  assert.equal(hold.release('owner'), true);
+  service.rearm();
+  clock.advance(0);
+  assert.equal(scheduledMessages(db, AGENT).length, 1, 'fired once, not once per missed interval');
+  assert.equal(service.get(created.id).firedCount, 1);
 });

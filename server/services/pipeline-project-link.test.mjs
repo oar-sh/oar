@@ -18,6 +18,7 @@ import {
 import { PROJECT_ERRORS, ProjectError, createProjectService } from './project-service.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { createProjectVerifier } from './project-verifier.mjs';
+import { createProjectContributors } from './project-contributors.mjs';
 
 const SELF = 'relay-a';
 const OTHER = 'relay-b';
@@ -665,19 +666,101 @@ test('the engine tells onStepSession when a step names its session, once per cha
   assert.deepEqual(told, [['a', 'conv-a', 'running'], ['a', 'conv-b', 'running']]);
 });
 
-test('a step on this relay is its session\'s whatever this relay is called: \'\', self or its id; another relay\'s is the run\'s', async () => {
+test('a step on this relay is its session\'s whatever this relay is called: \'\', self or its id', async () => {
   for (const relay of ['', 'self', SELF]) {
     const h = setup();
     await h.start();
     h.ctxOf('a').setSession({ conversationId: 'conv-a', relay });
     await h.engine.idle();
     assert.equal(h.slice('chain-1-a').claimed.conversationId, 'conv-a', `relay ${JSON.stringify(relay)}`);
+    assert.equal(h.slice('chain-1-a').claimed.relayId, SELF, `relay ${JSON.stringify(relay)}`);
   }
+});
+
+test('a step on a paired relay is written as its session there, with the run, step and segment as context', async () => {
   const h = setup();
   const run = await h.start();
-  h.ctxOf('a').setSession({ conversationId: 'conv-a', relay: OTHER });
+  const step = h.ctxOf('a').step;
+  h.ctxOf('a').setSession({ conversationId: 'conv-far', relay: OTHER });
   await h.engine.idle();
-  assert.equal(h.slice('chain-1-a').claimed.conversationId, runActorId(run.runId));
+  const claimed = h.slice('chain-1-a').claimed;
+  assert.deepEqual([claimed.relayId, claimed.conversationId, claimed.kind], [OTHER, 'conv-far', 'agent']);
+  assert.notEqual(claimed.conversationId, runActorId(run.runId));
+  const context = { runId: run.runId, stepId: step.id, segment: 'a' };
+  assert.deepEqual(claimed.run, context);
+  const written = h.db.prepare(`SELECT actor_json FROM project_history
+    WHERE json_extract(actor_json, '$.conversationId') = 'conv-far' ORDER BY seq`).all().map((row) => JSON.parse(row.actor_json));
+  assert.ok(written.length >= 1);
+  for (const actor of written) assert.deepEqual([actor.relayId, actor.run], [OTHER, context]);
+
+  // Its end is the same session's: implemented with it among the implementers.
+  await h.finish('a', { x: 'ax' });
+  const done = h.slice('chain-1-a');
+  assert.equal(done.state, 'implemented');
+  assert.deepEqual(done.implementers.map((who) => [who.relayId, who.conversationId]), [[OTHER, 'conv-far']]);
+  // A step on this relay keeps the same context.
+  await h.session('b', 'conv-b');
+  assert.deepEqual(h.slice('chain-1-b').claimed.run, { runId: run.runId, stepId: h.ctxOf('b').step.id, segment: 'b' });
+});
+
+test('sessionRefOf: the link of a step\'s session is the run\'s project and its segment\'s slice, of this relay; null where the run has none', async () => {
+  const h = setup({ texts: [CHAIN, UNLINKED] });
+  const run = await h.start();
+  const row = h.engine.readRun(run.runId).run;
+  const projectId = h.projects.readProject('alpha', { historyLimit: 0 }).project.id;
+  for (const segment of ['a', 'b', 'check']) {
+    assert.deepEqual(h.link.sessionRefOf({ runId: run.runId, segment, itemKey: '' }, row),
+      { homeRelayId: SELF, projectId, sliceId: h.slice(`chain-1-${segment}`).id }, segment);
+  }
+  assert.equal(h.link.sessionRefOf({ runId: run.runId, segment: 'nowhere', itemKey: '' }, row), null);
+  const plain = await h.start('plain', {});
+  assert.equal(h.link.sessionRefOf(h.ctxOf('a').step, h.engine.readRun(plain.runId).run), null);
+  assert.equal(h.link.sessionRefOf(null, null), null);
+});
+
+test('contributors of a run\'s slices: each step\'s session once, with its relay and its segment as the role; a paired relay\'s answer counts only for the session this relay\'s step names', async () => {
+  const h = setup();
+  const run = await h.start();
+  h.ctxOf('a').setSession({ conversationId: 'conv-far', relay: OTHER });
+  await h.engine.idle();
+  await h.finish('a', { x: 'ax' });
+  await h.session('b', 'conv-b');
+  await h.finish('b', { y: 'by' });
+  h.ctxOf('check').setSession({ conversationId: 'conv-far-check', relay: OTHER });
+  await h.engine.idle();
+  await h.finish('check', { verdict: { ok: true } });
+  assert.equal(h.engine.readRun(run.runId).run.state, 'succeeded');
+
+  const contributors = createProjectContributors({ db: h.db, selfRelayId: () => SELF, logger: QUIET });
+  const view = () => h.projects.readProject('alpha', { historyLimit: 0 });
+  const id = (segment) => h.slice(`chain-1-${segment}`).id;
+  // What relay B answers with its usage: its step sessions, and more than this relay asked for.
+  const peers = [{
+    relayId: OTHER,
+    sessions: [
+      { sliceId: id('a'), conversationId: 'conv-far' },
+      { sliceId: id('check'), conversationId: 'conv-far-check' },
+      { sliceId: id('a'), conversationId: 'conv-stranger' },
+      { sliceId: id('b'), conversationId: 'conv-far' },
+      { sliceId: id('check'), conversationId: 'conv-far' },
+    ],
+  }, { relayId: 'relay-c', sessions: [{ sliceId: id('a'), conversationId: 'conv-far' }] }];
+  const lists = contributors.ofView(view(), { peers });
+  assert.deepEqual(lists.get(id('a')), [{ relayId: OTHER, conversationId: 'conv-far', role: 'a' }]);
+  // The check verified b's slice: its session is there too, with its own segment.
+  assert.deepEqual(lists.get(id('b')), [{ relayId: SELF, conversationId: 'conv-b', role: 'b' }, { relayId: OTHER, conversationId: 'conv-far-check', role: 'check' }]);
+  assert.deepEqual(lists.get(id('check')), [{ relayId: OTHER, conversationId: 'conv-far-check', role: 'check' }]);
+  // The same without any answer: the run's own records name them.
+  assert.deepEqual(contributors.ofView(view()), lists);
+
+  // The step row alone lets the paired relay's answer count: with the slice's history gone, the
+  // session its step names is listed by its segment, the others still are not.
+  h.db.prepare(`DELETE FROM project_history WHERE json_extract(actor_json, '$.conversationId') IN ('conv-far', 'conv-far-check')`).run();
+  assert.equal(contributors.ofView(view()).has(id('a')), false);
+  const again = contributors.ofView(view(), { peers });
+  assert.deepEqual(again.get(id('a')), [{ relayId: OTHER, conversationId: 'conv-far', role: 'a' }]);
+  assert.deepEqual(again.get(id('check')), [{ relayId: OTHER, conversationId: 'conv-far-check', role: 'check' }]);
+  assert.deepEqual(again.get(id('b')), [{ relayId: SELF, conversationId: 'conv-b', role: 'b' }]);
 });
 
 test('every run end clears the link\'s entries for the run, linked or not; the parsed revisions stay bounded', async () => {

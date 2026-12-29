@@ -24,6 +24,8 @@ import { AUDIO_STEP_ERRORS } from './pipeline-audio-segment.mjs';
 import { HTTP_STEP_ERRORS } from './pipeline-http-request.mjs';
 import { REMOTE_CALL_CODES } from './pipeline-remote-calls.mjs';
 import { PIPELINE_SCRIPTS_OFF } from './pipeline-scripts.mjs';
+import { RELAY_HOLD_REFUSED_CODE, RELAY_REBOOT_FAILED_CODE } from './pipeline-relay-hold-segment.mjs';
+import { MAINTENANCE_HOLD_CODES } from './relay-maintenance-hold.mjs';
 import { PIPELINE_ERRORS } from './pipeline-service.mjs';
 import { CALL_ERRORS } from '../../shared/pipeline-calls.mjs';
 import { SCRIPT_REF_RELAY } from '../../shared/pipeline-local-segments.mjs';
@@ -46,7 +48,7 @@ const SCRIPT_CODES = ['script_exit', 'script_start', 'script_unknown', 'script_a
 // Keyed by file and the code expression (or the whole argument when it names no code).
 const DYNAMIC_SITES = {
   'pipeline-engine.mjs: error': { codes: [], why: 'ctx.fail itself: the handlers\' sites are walked here one by one' },
-  'pipeline-run-finally.mjs: error': { codes: [], why: 'cutFinally: the error its callers hand in' },
+  'pipeline-run-finally.mjs: error': { codes: ['stopped_by_control', 'cancelled_by_control'], why: 'cutFinally: stopped_by_control by default, or the stuck finally step cut by a stop or a cancel' },
   'pipeline-engine.mjs: hook === \'restore\' ? \'lost_on_restart\' : \'handler_error\'': { codes: ['lost_on_restart', 'handler_error'], why: 'a handler threw' },
   'pipeline-calls.mjs: { ...refused, retry: false }': { codes: Object.values(CALL_ERRORS), why: 'callGuard refuses with a CALL_ERRORS code' },
   'pipeline-calls.mjs: code': { codes: ['call_failed', ...TRIGGER_CODES], why: 'the child run could not start: the trigger\'s code' },
@@ -75,6 +77,9 @@ const DYNAMIC_SITES = {
   'pipeline-audio-segment.mjs: held.failed': { codes: ['audio_limits', OPENAI_AUDIO_DAILY_CAP_REACHED_CODE], why: 'the limits could not be checked, or the cap' },
   'pipeline-audio-segment.mjs: { ...error, message: scrubKey(error.message, flight.apiKey) }': { codes: Object.values(AUDIO_STEP_ERRORS), why: 'the speech request failed with an AUDIO_STEP_ERRORS code' },
   'pipeline-segments.mjs: out.code': { codes: Object.values(HTTP_STEP_ERRORS), why: 'the http request failed' },
+  'pipeline-relay-hold-segment.mjs: RELAY_HOLD_REFUSED_CODE': { codes: [RELAY_HOLD_REFUSED_CODE], why: 'a run from a paired relay may not hold this relay or reboot its host' },
+  'pipeline-relay-hold-segment.mjs: RELAY_REBOOT_FAILED_CODE': { codes: [RELAY_REBOOT_FAILED_CODE], why: 'the relay came back but the host did not reboot, or it restarted before the reboot was asked' },
+  'pipeline-relay-hold-segment.mjs: text(answer.code) || RELAY_REBOOT_FAILED_CODE': { codes: [RELAY_REBOOT_FAILED_CODE, MAINTENANCE_HOLD_CODES.none, MAINTENANCE_HOLD_CODES.notIdle, MAINTENANCE_HOLD_CODES.unsupported, MAINTENANCE_HOLD_CODES.failed], why: 'the maintenance hold refused the reboot or could not start it: its own code' },
   'pipeline-segments.mjs: error?.code || \'input_file\'': { codes: ['input_file'], why: 'an input file could not be placed' },
 };
 // Codes no fail site names: failStep's own default.
@@ -214,6 +219,7 @@ test('every code a step can fail with is in exactly one list: skipped by failure
 test('the rule: exempt codes never skip, others do; skip needs no then; the policy skip covers offline and failure', () => {
   for (const code of FAILURE_SKIP_EXEMPT_CODES) assert.equal(failureMaySkip(code), false, code);
   for (const code of FAILURE_SKIPPED_CODES) assert.equal(failureMaySkip(code), true, code);
+  assert.equal(failureMaySkip('stopped_by_control'), false, 'a finally step a stop cut short never skips');
   assert.equal(failureMaySkip('a_script_own_code'), true, 'a code in neither list (a script\'s own) skips');
   assert.equal(skipsOnFailure({ skip: true }), true);
   assert.equal(skipsOnFailure({ skip: true, then: 'a' }), false);

@@ -433,10 +433,10 @@ Reads the file; no assertion on its text was recognised.
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 26 | other | calls (slice) |  | (whole file) |  |
-| 27 | presence | source (file) | `const projectParts = createProjectParts\(\{[^\n]*\bemit: \(\.\.\.a\) …` | Remote Relays |  |
-| 33 | other | block (slice) |  | (whole file) |  |
-| 35 | other | source (file) |  | (whole file) |  |
+| 28 | other | calls (slice) |  | (whole file) |  |
+| 29 | presence | source (file) | `const projectParts = createProjectParts\(\{[^\n]*\bemit: \(\.\.\.a\) …` | Remote Relays |  |
+| 35 | other | block (slice) |  | (whole file) |  |
+| 37 | other | source (file) |  | (whole file) |  |
 
 ### server/server-runtime-provider-model-state.test.mjs
 

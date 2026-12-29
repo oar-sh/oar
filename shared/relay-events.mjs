@@ -771,6 +771,19 @@ function projectOutboxLine(event, detail) {
   const key = oneLine(detail.projectKey, 80) || byKey;
   const id = byKey ? '' : queue;
   const project = key ? `project ${quote(key, 80)}${id ? ` (${id})` : ''}` : `project ${id || 'unknown'}`;
+  // The link a new session inherited, dropped on its home's answer or waiting for the owner (project-link-gate.mjs).
+  const link = (Array.isArray(detail.rows) ? detail.rows : []).find((row) => oneLine(row?.action, 40) === 'session_link');
+  if (link) {
+    const linked = oneLine(link.sessionId, 80).replace(/[()]/g, '');
+    const where = `on relay ${quote(relayDisplayName(event), 60)}`;
+    if (oneLine(link.outcome, 20) === 'waiting') {
+      return `${RELAY_EVENT_LINE_PREFIX} ${RELAY_EVENT_PROJECT_OUTBOX_TYPE}: waiting for the owner of paused ${project} ${where}: this session inherited its link to the project, and its project calls wait until the owner answers the card. Nothing is lost; try the call again later.`;
+    }
+    if (linked && linked === oneLine(event?.session?.id, 80)) {
+      return `${RELAY_EVENT_LINE_PREFIX} ${RELAY_EVENT_PROJECT_OUTBOX_TYPE}: the link to ${project} ${where} that this session inherited was dropped (${oneLine(link.code, 60) || 'refused'}): this session goes on without a project, and its usage is not counted under it.`;
+    }
+    return `${RELAY_EVENT_LINE_PREFIX} ${RELAY_EVENT_PROJECT_OUTBOX_TYPE}: session ${oneLine(link.sessionId, 80).replace(/[()]/g, '') || 'unknown'} inherited this session's link to ${project} on relay ${quote(relayDisplayName(event), 60)}, and it was dropped (${oneLine(link.code, 60) || 'refused'}): that session goes on without a project, and its usage is not counted under it.`;
+  }
   const rows = (Array.isArray(detail.rows) ? detail.rows : []).slice(0, 20).map((row) => {
     const sliceKey = oneLine(row?.sliceKey, 80);
     const sliceId = oneLine(row?.sliceId, 80).replace(/[()]/g, '');

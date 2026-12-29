@@ -3,6 +3,210 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
+## [0.9.52] — 2026-12-29
+
+### Added
+
+- **Check Usage, Gemini plan:** the charts show what the turns would cost
+  at Gemini API prices, marked "estimate, unconfirmed" and not charged,
+  the same way the Claude subscription tabs show theirs, with Tokens mode
+  as before. A model without a price is named with its tokens, never
+  guessed. Turns since 2026-12-26 are priced once at the relay's start.
+  On a project's page the figure counts as an estimate, with a note.
+- **Projects: a slice update waits for a paired relay that is offline.**
+  An `update_slice` that changes the state (not to dropped or planned),
+  with its commit, branch and check note, or appends a note is queued when
+  the project's relay does not answer: the answer says `status: "queued"`
+  and what waits, and the update is delivered in order, once, when the
+  relay is back. One that needs an agent right on the slice as this relay
+  sees it is not queued. Every other write still fails at once with
+  `PROJECT_HOME_OFFLINE`.
+- **Projects: usage that was missed is counted later.** A turn whose
+  booking failed is counted by its next usage report, once. Setting a
+  session's project or slice (`update_session`) counts the session's
+  earlier turns that no project counts yet under it, and the answer says
+  how many (`filedTurns`). A `create_session` without `project` and
+  `slice` gives the new session the calling session's project and slice,
+  also on a paired relay; `project: "none"` or another project overrides
+  it.
+- **Projects: an inherited link is checked with the project's relay.** A
+  new session that inherits a project a paired relay keeps is created at
+  once, and that relay is asked right after: a paused project asks you on
+  the calling turn, an archived, deleted or unknown one takes the link off
+  the new session and the calling session is told, and while that relay
+  does not answer the link stays, marked unchecked. Until that relay
+  answered, the new session's project calls there wait for the answer, and
+  its turns are kept here and reach the project only once the link is
+  checked; a dropped link leaves them as usage with no project. Until
+  the link is checked,
+  the home learns only an opaque session id while it decides:
+  not the session's title, provider, model or slice, and not the session
+  that created it, and it keeps nothing under that id unless the link is
+  checked. A link set again while that relay was asked is not dropped.
+  After a drop, a session in a group attached to the project shows
+  there as a member of that group. A new session does not inherit a
+  milestone link. A waiting link is not counted in `usage_unattributed`,
+  and turns held with it no longer keep back this relay's usage snapshot.
+- **Projects: usage across relays stays current.** A paired relay sends
+  its usage of a project with each of its project calls to the project's
+  relay, and that relay asks the paired relays every 10 minutes, so the
+  totals no longer wait for the project page to be opened. `read_project`
+  gives the time of each relay's answer (`usage.paired.peers`, no relay
+  is named). The usage
+  of a relay that is no longer paired is kept and still counts, marked
+  `unpaired`. A moved project takes the relays' usage with it, and the
+  other relays follow the move when its new relay asks them, once the old
+  relay confirms it.
+- **Projects: who works where, live, across relays.** A slice on the
+  project page shows a chip for each linked session that works on it:
+  "● working · relay A · implementing (model)", "waiting on a card", or
+  "no news" once its relay was silent for 2 minutes. A tap opens the
+  session; several sessions fold into a count. A pipeline step shows its
+  step's name, and a milestone's head says "N agents active". Each relay
+  tells the project's relay when one of its linked sessions changes state,
+  over the event fetch the relays already run, so it shows within seconds.
+  Only state is sent: ids, relay, role, model name, state and a time.
+  `read_project` has the same as `activity` per slice and milestone and
+  `agentsActive` per milestone. A session can be linked to a milestone
+  in place of a slice (`milestone` with `project` on `create_session`
+  and `update_session`), for orchestrators and leads; it shows at the
+  milestone. Both relays need this version; an older one shows nothing.
+- **Projects: a warning for usage that is not attributed.**
+  `usage_unattributed` shows when turns were booked under a project link
+  stored unchecked while the project's relay was offline, or under a
+  project or slice that relay does not know. It names ids, turn counts and
+  codes, and goes once the link is checked or corrected.
+- **Projects: a slice lists its contributors.** Every session that claimed
+  the slice, booked it implemented or verified, or ran a turn on it, each
+  once with its relay and its role (implementer, checker or helper; a
+  pipeline step gives its segment, such as a gate's). The slice page shows
+  them under the unfolded slice and `read_project` lists them as
+  `contributors`; the compact view gives their count. `implementers` keeps
+  its meaning.
+- **Pipelines: step sessions carry their run's project and slice.** A step
+  session of a run with `project:` is set to the run's project and slice
+  when it is made, so its turns count in the slice's usage, also when the
+  step runs on a paired relay that shares projects with this one. A step on
+  a paired relay is written to the slice as its session there, with the
+  run, step and segment kept beside it.
+- **Projects: release groups reorder by drag.** On a project's page a
+  release group's head drags like a milestone's, with the mouse or after a
+  long press by touch; a line shows where the group lands. For the keyboard
+  the group's **⋮** has **Move up** and **Move down**. Folded groups and
+  their Single slices stay folded. The order is the one `next_slice` goes
+  by, so the first open group's slices come first. Who may change a group
+  may move it. Moves made quickly in a row are sent one after the other;
+  if a group changed elsewhere meanwhile, the page reads it again and tries
+  once more before it says so and shows the order as it stands.
+- **Projects: "+ add Release" in the head of the releases section.** The
+  control for a new release group sits beside the **Releases** heading
+  now, in place of the button below the groups; it opens the same dialog.
+- **Check Usage: Tokens mode shows tokens outside the charts too.** With
+  the switch on Tokens, the spend figures around the charts show tokens:
+  today, this month and per cycle, per model, the last turn and the
+  session, and DeepSeek's spend by model (as cache hit, cache miss and
+  output). Amounts that are money only stay as they are and get a small
+  "money" mark: caps, budgets and their meters, balances and credits, the
+  Copilot billing rows, Cursor's pools, the image spend and DeepSeek's
+  search cost. A figure the relay has no token count for stays in money
+  with the mark. Cost mode shows what it showed before.
+- **Codex chats switch between the ChatGPT plan and the API key.** A chat
+  on the Codex engine has a **Billing** field (`ChatGPT plan | API key`) in
+  the composer's **⚙** settings while both sides are ready: signed in to
+  Codex, and an OpenAI key saved with its Codex chats on. A press moves the
+  chat to the other side between turns and keeps its thread; if the chat
+  cannot continue there, it stays on the billing it had. The switch is
+  refused, with the reason, while a turn or a background command runs, for
+  an archived chat, when the other side is not ready or does not offer the
+  chat's model, and at the monthly spend cap for a move to the key. Each
+  turn is booked on the billing it ran on: plan turns have no cost, key
+  turns are priced and count against the cap. Only the owner switches, in
+  the composer. See [OpenAI API](docs/providers.md#openai-api).
+- **Pipelines: hold the relay until it is idle, then reboot the host.** Two
+  new segment types for planned host maintenance. `relay_hold` is a gate:
+  while it waits, no prompt goes to a session and no other pipeline step,
+  run or schedule starts; what runs is left to finish. It gives `idle`
+  once turns, sub-agents, background tasks, other runs' working steps and
+  open CI runs are gone for a settle time (default 2 minutes), or `idle:
+  false` with the reason at its deadline. Monitor tasks and old watcher
+  tasks do not block, each decision is in the step's log, and a
+  `busy_command` names more to wait for. `relay_reboot` takes the gate's
+  `hold_id` and reboots the host (Linux, `systemctl reboot`), with a dry
+  run. The hold ends by itself: at the deadline, some minutes after idle
+  without a reboot, when the run ends, fails or is cancelled, and when the
+  relay restarts. While held, the app shows a banner with **Release now**:
+  the owner ends the hold at once. `relay_info` and `list_relays` show
+  the hold as `maintenanceHold`. A run started by a paired relay can
+  neither hold nor reboot this relay. See
+  [Planned host maintenance](docs/host-maintenance.md).
+
+### Changed
+
+- **Pipelines:** a text input takes a number from `run_pipeline` or a
+  calling pipeline as its decimal text, a boolean input takes `"true"` and
+  `"false"`, and a `dedupe_key` inside `inputs` is refused with a pointer to
+  the top-level field.
+- **Developers:** the npm pack guard's ceilings are a fixed budget, 1300
+  entries (1240 before) and 20 MiB unpacked (19,428,100 bytes before),
+  raised only on purpose and no longer with every change that ships a
+  file; within 2 % of either, the guard's run prints a warning and passes.
+- **Project page:** a slice's Contributors list is hidden when it names only
+  the slice's owner session, and it no longer gives such a slice a fold.
+- **Pipelines:** `read_run` compact lists at most 20 failed fan-out items per
+  entry, then "+N more", and lists items `failure.skip` ended as skipped
+  under `skipped` with their code and clipped message; `full` is unchanged.
+- Docs: the 0.9.52 changes; screenshot files renamed.
+- **Check Usage, DeepSeek:** the peak bar ("Peak prices now") moved up,
+  between the balance and the spend, so it shows without scrolling.
+- **Links in question cards open in a new tab.** An `http://` or
+  `https://` address in a card's question, its recommendation or its
+  folded **Details** is a link, in the session, in 📓 Questions and in the
+  Inbox, a paired relay's cards included. Everything else in a card stays
+  plain text.
+
+### Fixed
+
+- **Check Usage, DeepSeek:** price table re-checked, date updated.
+- **Projects:** an agent's reopen of a verified slice on a paired relay's
+  project is refused at once while that relay is off or older updates wait,
+  as it is when the relay answers, instead of being queued and refused later.
+- **Pipelines:** a pipeline's maintainer that also holds a run or edit grant
+  for it can nudge its case's step again; a grant alone still never nudges.
+- **Pipelines:** a script step that exits with an error or times out names
+  why: its step error ends with the last of the script's stderr (at most 20
+  lines and 2000 characters, secrets redacted), and a send-back hands that
+  on to the step it goes to.
+- **Project page:** in Close as release, changing Release version also
+  changes the notes' "## <version>" first line, as long as that line is
+  still the one the dialog wrote; an edited heading stays as typed.
+- **Usage:** in the card's Tokens mode, the Claude API "Estimated today" hint
+  and the DeepSeek spend hint without a since date no longer say unpriced
+  tokens or models are "not included" next to a token total that counts them.
+- **Projects:** `next_slice` offers a ready slice whose dependency was
+  dropped, as the verify note already treats it; a planned or unfinished
+  dependency still holds the slice back.
+- **Developers:** `npm ci --omit=dev --ignore-scripts` in an unpacked
+  release tarball installs every package exactly at its shrinkwrap pin; it
+  failed before, because the packed `package.json` still listed the
+  devDependencies the shrinkwrap leaves out (see
+  [Exact pins from the release tarball](docs/install.md#exact-pins-from-the-release-tarball)).
+- **Pipelines:** `failure.skip` never turns a finally step that a stop cut
+  short (`stopped_by_control`), a refused relay hold (`relay_hold_refused`)
+  or a failed host reboot (`reboot_failed` and the hold's own reboot codes)
+  into a skip; the step holds as without the key.
+- **Check Usage:** the Codex and Claude cards the relay sends carry the time
+  they were read, so a newer relay reading of them replaces an older one kept
+  in the browser when the modal opens; before, the Codex card and a Claude
+  card without an account answer came without a time and the browser's older
+  copy stayed. A Claude Cloud card without an account answer carries no read
+  time (its last turn holds no credit), so its tab reads the account and
+  shows the credit, also right after a cloud turn.
+- **Pipelines:** a gate card's question has its placeholders filled, as its
+  details do, and is cut at 500 characters after filling.
+- **Settings:** the tab strip fits all its tabs on Linux too.
+- **Projects:** a slice whose implementer's session was compacted no longer
+  shows *Being verified* while that same session goes on working in it.
+
 ## [0.9.51] — 2026-12-28
 
 0.9.51 also ships the changes of 0.9.50, which was not released on its own;

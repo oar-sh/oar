@@ -799,7 +799,7 @@ test('a url link is an http or https address, the scheme in any case; other kind
   assert.doesNotThrow(() => service.addLink(agent('conv-a'), 'alpha', { kind: 'file', ref: 'docs/notes.md' }));
 });
 
-test('dependencies: no self, no cycle; a dropped dependency is named as the blocker', () => {
+test('dependencies: no self, no cycle; a dropped dependency does not block', () => {
   const { service } = seeded();
   service.addSlice(worker, 'alpha', { milestone: 'm1', key: 's2', title: 'Two', dependsOn: ['s1'] });
   assert.throws(() => service.editSlice(worker, 'alpha', 's1', { dependsOn: ['s2'] }), code(E.dependency));
@@ -809,12 +809,37 @@ test('dependencies: no self, no cycle; a dropped dependency is named as the bloc
   service.setSliceState(owner, 'alpha', 's1', { state: 'dropped', note: 'not needed' });
   service.setSliceState(worker, 'alpha', 's2', { state: 'ready' });
   const next = service.nextSlice('alpha');
-  assert.equal(next.slice, null);
-  assert.equal(next.blocked[0].slice.key, 's2');
-  assert.equal(next.blocked[0].blockers[0].reason, 'dropped');
-  assert.match(next.blocked[0].blockers[0].text, /depends on dropped slice s1/);
-  service.addSlice(worker, 'alpha', { milestone: 'm1', key: 's4', title: 'Four', state: 'ready' });
-  assert.equal(service.nextSlice('alpha').slice.key, 's4');
+  assert.equal(next.slice.key, 's2');
+  assert.deepEqual(next.blocked, []);
+});
+
+test('next_slice: a dropped dependency is satisfied, a planned or in-progress one blocks, dropped and verified together offer the slice', () => {
+  const dropped = seeded();
+  dropped.service.addSlice(worker, 'alpha', { milestone: 'm1', key: 's2', title: 'Two', dependsOn: ['s1'] });
+  dropped.service.setSliceState(owner, 'alpha', 's1', { state: 'dropped', note: 'not needed' });
+  dropped.service.setSliceState(worker, 'alpha', 's2', { state: 'ready' });
+  assert.equal(dropped.service.nextSlice('alpha').slice.key, 's2', 'a dropped dependency does not block');
+
+  const open = seeded();
+  open.service.addSlice(worker, 'alpha', { milestone: 'm1', key: 's2', title: 'Two', dependsOn: ['s1'] });
+  open.service.setSliceState(worker, 'alpha', 's2', { state: 'ready' });
+  let next = open.service.nextSlice('alpha');
+  assert.equal(next.slice, null, 'a planned dependency blocks');
+  assert.deepEqual(next.blocked[0].blockers.map((b) => [b.key, b.state, b.reason]), [['s1', 'planned', 'not_verified']]);
+  open.service.setSliceState(agent('conv-impl'), 'alpha', 's1', { state: 'in_progress' });
+  next = open.service.nextSlice('alpha');
+  assert.equal(next.slice, null, 'an in-progress dependency blocks');
+  assert.deepEqual(next.blocked[0].blockers.map((b) => [b.key, b.state, b.reason]), [['s1', 'in_progress', 'not_verified']]);
+
+  const mixed = seeded();
+  mixed.service.addSlice(owner, 'alpha', { milestone: 'm1', key: 's2', title: 'Two' });
+  mixed.service.addSlice(worker, 'alpha', { milestone: 'm1', key: 's3', title: 'Three', dependsOn: ['s1', 's2'] });
+  mixed.service.setSliceState(owner, 'alpha', 's1', { state: 'dropped', note: 'not needed' });
+  verifiedBy(mixed.service, 's2');
+  mixed.service.setSliceState(worker, 'alpha', 's3', { state: 'ready' });
+  next = mixed.service.nextSlice('alpha');
+  assert.equal(next.slice.key, 's3', 'one dropped and one verified dependency offer the slice');
+  assert.deepEqual(next.blocked, []);
 });
 
 test('pause: the person pauses with a note; leaving pause clears it', () => {

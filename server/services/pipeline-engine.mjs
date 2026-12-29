@@ -1620,7 +1620,7 @@ export function createPipelineEngine({
   }
 
   function advance(runId) {
-    if (isHeld()) return;
+    if (isHeld(runId)) return;
     let run = repo.runById(runId);
     if (!run || !['running', 'holding'].includes(run.state)) return;
     const ending = endingOf(run);

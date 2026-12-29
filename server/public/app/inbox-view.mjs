@@ -10,8 +10,10 @@
 // Those controls carry `data-inbox-view`; answers carry `data-inbox-action`.
 //
 // Every text here is written by an agent, some on other relays: it goes into
-// the page through textContent only, never as HTML or a link. Buttons carry
-// what they act on in data attributes; inbox-ui.js handles the clicks.
+// the page through textContent only, never as HTML. A question card's
+// question, recommendation and Details show their http(s) URLs as links
+// (linkify.mjs, the one place that makes them). Buttons carry what they act
+// on in data attributes; inbox-ui.js handles the clicks.
 //
 // The browser cannot import shared/ (only server/public is served): the few
 // values of shared/relay-asks.mjs this needs are kept here, and
@@ -31,6 +33,7 @@ import {
 } from './inbox-sections.mjs';
 import { inboxItemKey, normalizeInboxView } from './inbox-view-state.mjs';
 import { appendPipelineCardImages } from './pipeline-card-images.mjs';
+import { appendLinkedText } from './linkify.mjs';
 import {
   buildHeldLine,
   buildHeldList,
@@ -119,6 +122,11 @@ function el(doc, tag, className = '', text = null) {
   if (className) node.className = className;
   if (text !== null && text !== undefined) node.textContent = String(text);
   return node;
+}
+
+/** An element whose text shows its http(s) URLs as links (a question card's own texts). */
+function linkedEl(doc, tag, className, text) {
+  return appendLinkedText(doc, el(doc, tag, className), String(text ?? ''));
 }
 
 function button(doc, className, label, data = {}) {
@@ -451,16 +459,16 @@ export function buildAskCard(doc, item, { relay = null, mode = 'inbox', now = Da
   card.append(headLine(doc, item, { relay, now, label }));
   if (mode === 'inbox') card.append(sessionLine(doc, item, relay));
   else if (item.onBehalf && item.askedBy) card.append(sessionLine(doc, item, relay, { withLink: false }));
-  card.append(el(doc, 'p', 'inbox-item-question', item.question || item.prompt || ''));
+  card.append(linkedEl(doc, 'p', 'inbox-item-question', item.question || item.prompt || ''));
   const options = Array.isArray(item.options) ? item.options.map(toText).filter(Boolean) : [];
   const recommendation = toText(item.recommendation);
   const recommendedOption = options.find((option) => option === recommendation) || '';
-  if (recommendation && !recommendedOption) card.append(el(doc, 'p', 'inbox-item-recommendation', `Recommended: ${recommendation}`));
+  if (recommendation && !recommendedOption) card.append(linkedEl(doc, 'p', 'inbox-item-recommendation', `Recommended: ${recommendation}`));
   if (toText(item.detail)) {
     const details = el(doc, 'details', 'inbox-item-detail');
     details.append(el(doc, 'summary', '', 'Details'));
-    // Plain text, line breaks kept: never parsed as markup.
-    details.append(el(doc, 'pre', 'inbox-item-detail-text', item.detail));
+    // Plain text, line breaks kept: never parsed as markup; its URLs are links.
+    details.append(linkedEl(doc, 'pre', 'inbox-item-detail-text', item.detail));
     if (mode === 'panel') details.open = true;
     card.append(details);
     // A pipeline gate's images, outside the folded detail.
@@ -539,7 +547,7 @@ export function buildCardItem(doc, item, { relay = null, now = Date.now(), paire
   if (toText(item.header)) card.append(el(doc, 'div', 'inbox-item-header', item.header));
   if (summary) card.append(el(doc, 'p', 'inbox-item-question inbox-item-summary', `${toText(relay?.name) || 'that relay'} · ${summary}`));
   // Answered from here, an approval shows its card's text under the summary.
-  if ((!summary || paired) && toText(item.question)) card.append(el(doc, 'p', 'inbox-item-question', item.question));
+  if ((!summary || paired) && toText(item.question)) card.append(linkedEl(doc, 'p', 'inbox-item-question', item.question));
   else if (!summary && approval) card.append(el(doc, 'p', 'inbox-item-question', 'An Allow / Deny card on that relay.'));
   const outcome = outcomeLine(doc, item);
   if (outcome) card.append(outcome);

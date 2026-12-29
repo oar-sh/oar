@@ -375,17 +375,25 @@ test('the stand-in relay\'s wait: a slow start passes while phases keep coming, 
   assert.ok(last.pid > 0);
   await slow.kill();
 
-  // A 10 s gap under a 1 s budget for that wait: it fails within about the
-  // budget, naming the phase.
+  // A 10 s gap under a 1 s budget for that wait: it fails at its budget,
+  // naming the phase. "At its budget" is measured against a second timer of
+  // twice the budget, started in the same tick as the wait: timers of one
+  // process fire in the order they are due, however late the host runs them,
+  // so the wait's own timer ended it only if that second timer has not fired
+  // yet (and the 10 s gap, five times further off, has not ended either).
   const stuck = scratch(t);
   const stalled = startTicker(stuck, [0, 10_000]);
   await stalled.phase('p1');
-  const from = Date.now();
+  let twiceTheBudget = false;
+  const yardstick = setTimeout(() => { twiceTheBudget = true; }, 2_000);
+  t.after(() => clearTimeout(yardstick));
   await assert.rejects(stalled.phase('p2', 1_000), (error) => {
     assert.match(error.message, /waiting for phase p2: no new phase for 1 s; last phase "p1" \d+\.\d s ago; loadavg [\d./]+, freemem \d+ MB/);
     return true;
   });
-  assert.ok(Date.now() - from < 2_500, `failed after ${Date.now() - from} ms`);
+  assert.equal(twiceTheBudget, false, 'the wait failed later than its own stall budget');
+  assert.equal('p2' in stalled.timings(), false, 'the wait ended with the ticker\'s gap, not at its stall budget');
+  clearTimeout(yardstick);
   await stalled.kill();
 });
 

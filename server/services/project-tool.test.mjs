@@ -218,7 +218,7 @@ test('read_project carries the usage of the project\'s turns: no week from befor
   assert.equal(read.status, 200);
   assert.deepEqual([read.body.usage.totals.turns, read.body.usage.totals.inputTokens, read.body.usage.weeks.length], [1, 40, 1]);
   assert.deepEqual(read.body.usage.slices.map((row) => [row.key, row.turns]), [['s1', 1]]);
-  assert.deepEqual(read.body.usage.paired, { count: 0, asOf: null });
+  assert.deepEqual(read.body.usage.paired, { count: 0, asOf: null, peers: [] });
   ctx.service.addMilestone(owner, 'garden', { key: 'm2', title: 'Paths' });
   const narrowed = await ctx.run('read_project', { project: 'garden', milestone: 'm2' });
   assert.equal(narrowed.status, 200, JSON.stringify(narrowed.body));
@@ -1941,4 +1941,44 @@ test('read_project shows a slice\'s target branch in the full, slice and compact
   const compact = (await ctx.run('read_project', { project: 'garden', view: 'compact' })).body.milestones[0].slices;
   assert.equal(compact.find((slice) => slice.key === 's3').targetBranch, SIDE);
   assert.equal('targetBranch' in compact.find((slice) => slice.key === 's1'), false, 'compact names it only when set');
+});
+test('read_project shows who works now: activity per slice and per milestone, agentsActive per milestone; the slice read too, the compact view not', async () => {
+  const ctx = setup();
+  const view = ctx.service.readProject('garden');
+  const [s1] = view.milestones[0].slices;
+  const m1 = view.milestones[0];
+  const live = ctx.parts.live();
+  const entry = (sessionId, extra = {}) => ({
+    sessionId, rootId: sessionId, relayId: SELF, projectId: view.project.id, sliceId: s1.id, milestoneId: null,
+    role: 'helper', model: 'model-x', state: 'working', lastActivityAt: '2026-12-20T09:00:00.000Z', ...extra,
+  });
+  const before = await ctx.run('read_project', { project: 'garden' });
+  assert.equal('activity' in before.body.milestones[0].slices[0], false);
+  assert.equal('agentsActive' in before.body.milestones[0], false);
+
+  assert.deepEqual(live.takeOwn([
+    entry('c-impl', { role: 'implement', step: 'implement' }),
+    entry('c-1', { sliceId: null, milestoneId: m1.id, role: 'orchestrator', state: 'waiting' }),
+  ]), { accepted: 2, refused: [] });
+  const read = await ctx.run('read_project', { project: 'garden' });
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  const milestone = read.body.milestones[0];
+  assert.equal(milestone.agentsActive, 2);
+  assert.deepEqual(milestone.activity.map((item) => [item.session, item.role, item.state, item.here]), [['c-1', 'orchestrator', 'waiting', true]]);
+  const [soil, seeds] = milestone.slices;
+  assert.equal(soil.activity.length, 1);
+  assert.deepEqual(Object.keys(soil.activity[0]).sort(), ['here', 'lastActivityAt', 'model', 'relay', 'relayId', 'role', 'root', 'session', 'state', 'step']);
+  assert.deepEqual([soil.activity[0].session, soil.activity[0].step, soil.activity[0].model, soil.activity[0].state], ['c-impl', 'implement', 'model-x', 'working']);
+  assert.equal('activity' in seeds, false);
+
+  const one = await ctx.run('read_project', { project: 'garden', slice: 's1' });
+  assert.equal(one.body.slice.activity[0].session, 'c-impl');
+  const compact = await ctx.run('read_project', { project: 'garden', view: 'compact' });
+  assert.equal(JSON.stringify(compact.body).includes('c-impl'), false);
+
+  // Idle: gone from the next read.
+  live.takeOwn([entry('c-impl', { state: 'idle' }), entry('c-1', { sliceId: null, milestoneId: m1.id, state: 'idle' })]);
+  const after = await ctx.run('read_project', { project: 'garden' });
+  assert.equal('activity' in after.body.milestones[0].slices[0], false);
+  assert.equal('agentsActive' in after.body.milestones[0], false);
 });

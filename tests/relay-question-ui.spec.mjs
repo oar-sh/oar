@@ -955,10 +955,11 @@ test("shows Copilot usage from the usage modal", async ({ page, request }) => {
   const headers = { Authorization: `Bearer ${token}` };
   const stamp = Date.now();
   let conversationId = "";
-  let usageRequests = 0;
+  // The query of each request to /api/usage, in order.
+  const usageRequests = [];
 
   await page.route(/\/api\/usage(\?.*)?$/, async (route) => {
-    usageRequests += 1;
+    usageRequests.push(Object.fromEntries(new URL(route.request().url()).searchParams));
     await route.fulfill({
       status: 200,
       contentType: "application/json",
@@ -1007,7 +1008,14 @@ test("shows Copilot usage from the usage modal", async ({ page, request }) => {
     // Both copies are back from the wait.
     await expect(page.locator("#chat-menu-usage")).toContainText("Check Usage");
     await expect(page.locator("#usage-btn")).toHaveText("📊");
-    expect(usageRequests).toBe(1);
+    // The answer is the old Copilot-only one, without cards. The modal first
+    // asks the relay for the cards it holds (no provider is read for that),
+    // gets none, and then asks once more with the chat's provider read live
+    // (Copilot, whose id is "github").
+    expect(usageRequests).toEqual([
+      { conversationId, cached: "1" },
+      { conversationId, providers: "github" },
+    ]);
   } finally {
     if (conversationId) {
       await request.delete(`/api/conversation/${conversationId}`, { headers }).catch(() => {});

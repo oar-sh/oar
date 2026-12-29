@@ -281,8 +281,41 @@ the servers on in `mcp`; `read_session` lists each server the session could use,
 target relay (`project`, by key or id) and one of its slices (`slice`) for the session to work on.
 The target checks them before anything is created or changed: a project that is not there, a draft,
 an archived, moving or deleted one, or a slice of another project is refused. `update_session` with
-`project: "none"` clears it, and a compacted session keeps its project. `list_sessions` and
-`read_session` show `project: {relay, projectId, sliceId}`. A relay too old for projects creates the
+`project: "none"` clears it, and a compacted session keeps its project. A `create_session` that
+names no project and no slice gives the new session the calling session's project and slice, here
+and on a paired relay; `project: "none"` creates it without one, and another project overrides it.
+The inherited link takes the checks a named one takes. A project the target relay does not share
+(one kept on a third relay), or one that cannot take a session, is not passed on, and the answer's
+note says so. A link to a project a paired relay keeps is checked with that relay once the session
+exists, and the create does not wait for it: a paused project asks the owner on the calling turn
+(Deny, or no turn to ask on, drops the link), an archived, deleted or unknown one drops the link
+from the new session and the calling session is told, and while that relay does not answer the
+link stays, marked unchecked. Until that relay answered, the new session's project calls there,
+reads too, wait for the answer first, and its turns are kept on this relay and not sent to the
+project: a call through a dropped link is refused with the code, one that waits on the owner's card
+answers that the link waits (the session gets one line saying so), and one to a relay that does not
+answer fails as for an offline relay, after which the next call asks again. That relay is also asked
+again, with no card, when the session runs a turn and when that relay reads this relay's usage of
+the project. Once the link is checked, all turns the session ran meanwhile are counted under the
+project; a dropped link leaves them as this relay's usage with no project (the turns' own usage
+rows are kept, and only what was filed under that project is taken back). A new session does not
+inherit a milestone link, only the project and the slice. Until the link is checked,
+the home learns only an opaque session id while it decides:
+the question names the project, this relay and the session's id, and nothing else of the session
+(not its title, provider or model, not its slice, not the session that created it), and that relay
+keeps nothing under that id unless the link is checked. The session's name, its cards and its turns
+reach that relay only then. After a drop they do not reach it through the project; a session that
+sits in a group attached to the project then shows there as an ordinary member of that group. On
+this relay, `list_sessions` and `read_session` (also for a paired relay that may read sessions
+here) show the waiting link as the session's `project` with `unverified` and `inherited`, and no
+project after a drop; the `session_link` line of a drop, or of a call that waits on the owner's
+card, is in the told session's own conversation. A link that waits so is not counted in the
+`usage_unattributed` warning: it is asked again by itself. An `update_session` that
+sets a project or slice also counts the session's earlier turns that are not counted under any
+project yet under the new link (the newest 2000 rows) and
+answers how many (`filedTurns`); a turn already counted elsewhere stays there. `list_sessions` and
+`read_session` show `project: {relay, projectId, sliceId}`, with `milestoneId` for a session linked
+to a milestone. A relay too old for projects creates the
 session without one, and the answer says so (`projectWarning`). For a session on this relay, the
 project may live on a paired relay: `project_relay` names that relay, which checks the project and
 slice before anything is created or changed here. That needs a mention of that relay in the calling
@@ -802,7 +835,7 @@ plain text, never as formatting or links. On a phone it is one column with full-
 Agents on this relay can read and update its projects with `relay_tool`: `list_projects`,
 `read_project` (milestones, slices, links, recent history, the verifications waiting on you, warnings,
 and the usage of the project's turns in all, per milestone, per slice and for this week and the
-last), `next_slice` (the first ready slice whose dependencies are verified), `update_project` and
+last), `next_slice` (the first ready slice whose dependencies are verified or dropped), `update_project` and
 `update_slice`. On this relay these actions need no mention and no setting, and they show no
 approval card, not even in ask or plan mode. Each write counts toward the agent's write limit and
 shows in the relay's activity like other agent writes.
@@ -826,14 +859,49 @@ first (`sizeNote`) and names the compact view and the read of one milestone; the
 stays whole. A paired relay on an older OAR answers a compact read in full, and the calling relay
 makes the compact answer of it.
 
+**Who worked on a slice.** In the full answer each slice has `contributors`: every session that
+claimed it, booked it implemented or verified, or ran a turn on it, each once as
+`{relayId, conversationId, role}`. A session that was compacted is listed once, under the first
+session of its chain. The role is `implementer`, `checker` or `helper` (a session that only ran
+turns on the slice); a pipeline step gives its segment instead, a gate's or a check's too. A slice nobody worked
+on has no `contributors`. The compact view gives their count. Sessions on a paired relay are
+listed when they wrote to the slice or ran a step of a run of this relay; `implementers` still
+names only who vouched for the evidence.
+
+**Who works on it now.** In the full answer a slice that a linked session works on has `activity`:
+one entry per session as `{session, root, relayId, relay, role, step?, model, state, lastActivityAt}`
+(`here: true` for a session of the relay that answers). `state` is `working`, `waiting` (on a
+card) or `stale`: no news from its relay for 2 minutes. `role` is the session's role on the slice
+as in `contributors`; a pipeline step gives its segment, also as `step`. A milestone has
+`activity` for the sessions linked to it and `agentsActive`, the count of sessions on the
+milestone and its slices that are not stale. This is live state, kept in memory by the relay that
+keeps the project: an idle session has no entry, a stale one is dropped after 30 minutes, and
+nothing of it is history. Each relay tells the project's home when one of its linked sessions
+changes state, over the event fetch the relays already run, so a change shows within a few seconds.
+An entry is state only: ids, relay, role, model name, state and a time; never a title, a prompt, a
+path, a reply or tool output. A relay sends nothing to a relay it is not paired with, whose pairing
+is on hold, or while its switch for other relays' agents is off; the home takes an entry only from
+the paired relay it names, for a session that is not the home's own or another relay's, and for a
+project that pairing may read (a draft or an archived project takes none). The compact view has no
+activity.
+
+**A session on a milestone.** `create_session` and `update_session` take `milestone` (key or id)
+with `project` in place of `slice`, for a session that leads a milestone: an orchestrator or a
+lead. Never both; on `update_session` a slice takes the milestone's place and a milestone the
+slice's, and `milestone` alone works on the session's own project. A session the lead creates does
+not inherit the milestone. A milestone of a project on a paired relay (`project_relay`) is checked
+there; while that relay cannot be reached the call is refused and nothing is created or changed.
+Such a session shows at the milestone, on the project page and in `read_project`.
+
 **Adding to a slice's notes.** `update_slice` with `append_note: "Checked the migration on a copy."`
 adds the text at the end of the slice's notes as its own paragraph, dated and signed with the
 session that wrote it (the owner's own append is signed "the owner"). It needs no agent right, as
 it takes nothing away, and two agents' appends both land; `notes` still replaces the whole text
 and needs the right to plan, and the two do not go together in one call. The notes keep their limit
 of 20,000 characters: an append that would pass it is refused (400 `PROJECT_TOO_LONG`) with the
-room that is left in `details.remaining`. An append to a paired relay's project never waits in the
-queue; a paired relay on an older OAR answers that it was not applied.
+room that is left in `details.remaining`. An append to a paired relay's project that does not answer is queued and
+delivered once (see "Updates for a paired relay that does not answer"); a paired relay on an older
+OAR answers that it was not applied.
 
 **Correcting a slice's implemented commit.** The session that set a slice implemented updates its
 commit and branch by sending `implemented` again. When that session is gone (archived, say), another
@@ -900,27 +968,51 @@ never a card's text. With them go the tokens and cost of the turns those session
 project, as counts per slice, week and provider (no session, no turn, no text). The project's relay
 keeps the last answer, so while this relay sleeps its page shows the last known usage and its
 time; a relay on an older OAR is shown as needing a newer one. Turns are counted where they ran,
-from this version on: earlier turns are not counted, and one turn can count under several slices
-when a later run of it first reported after its session moved. With calls from paired relays off,
+from this version on, and one turn can count under several slices when a later run of it first
+reported after its session moved. A session's turns from before it had a project are counted when
+the project is set. With calls from paired relays off,
 it is told nothing.
 
 **Updates for a paired relay that does not answer.** A project lives on one relay, and a write from
 another relay goes there or nowhere. When that relay does not answer, the call fails at once with
 503 `PROJECT_HOME_OFFLINE`, naming the relay and when it was last seen (`details.lastSeenAt`); the
 body keeps `relayCode: "REMOTE_RELAY_OFFLINE"`, the code such an answer had before. Nothing is
-sent, changed or kept on this relay, and reads fail the same way: no copy is served as current. A
+sent, changed or kept on this relay, and reads fail the same way: no copy is served as current.
+
+One kind of write waits instead: an `update_slice` that changes a slice's state (not to dropped or
+planned, which can need a right), with its commit, branch and check note, or that appends a note.
+Its answer says `status: "queued"`, `applied: false`, its `writeId` and under `queued` what waits
+(project and slice ids, the slice's key, the state, commit and branch). The updates for one project
+are delivered in the order they were made, once each, when the relay answers again; the agent does
+not send them again. A `verified` is checked against this relay's checkout before it is queued, as
+it would be before it is sent. An update the pairing does not allow is refused, never queued.
+
+A queued update never carries an agent right, and no card asks for one later. An update that needs
+a right on the slice as this relay sees it (the other relay's answer when it gave one, else the
+last read of the project this relay still has) is therefore not queued: a new commit or branch for
+a slice another session implemented answers `PROJECT_HOME_OFFLINE` like any other write. This
+relay may know nothing of the slice (after a restart, or a day without a read), and the slice may
+have changed since; such an update is queued, and when it lands the other relay refuses it with
+`AGENT_RIGHT_REQUIRED` if it needs a right by then. The session is told, as for any refusal.
+An agent's reopen of a slice this relay last saw verified (to in progress or implemented), which
+only the owner makes, is refused at once with `PROJECT_OWNER_ONLY` and the words the other relay
+answers it with, instead of being queued and refused later.
+
+Any other
 write that was sent and got no answer may already be applied there: it answers the same with
 `details.outcome: "unknown"` and its `writeId`, and the agent reads the project before writing
-again (a retry with the same write id is answered as a duplicate there).
+again (a retry with the same write id is answered as a duplicate there). A queued `update_slice`
+in that case answers `applied: null` and `outcome: "unknown"` and stays queued under the same
+write id, so it is applied once.
 
 An agent passes the `version` it read with a state change, a notes replace, a move or a rename.
 When the slice, milestone or project changed since, nothing is written: 409 `PROJECT_CONFLICT`
 carries the current slice, who changed it and when. A relay on an older OAR would not check it, so
 a write with a version to it is refused here with 409 `PROJECT_HOME_OUTDATED` and nothing is sent.
 
-Updates an older OAR queued on this relay before this version are still delivered, once each and
-in order; `read_project` from this relay lists them under `pendingWrites` and marks their slice
-`updatePending`, and a new write to that project is refused until they are out. A queued update
+`read_project` from this relay lists the waiting updates under `pendingWrites` and marks their slice
+`updatePending`; while any waits, a new `update_slice` of the kind above joins the queue behind
+them and any other write to that project is refused until they are out. A queued update
 whose version no longer matches is refused there, never applied. Before each delivery this relay
 checks its side again: a pairing set to **read** in the meantime refuses the update here, an update
 whose session was deleted is dropped with nothing sent, and the updates for a relay that is no
@@ -1045,8 +1137,18 @@ relay works them out when the project is read and stores nothing. The kinds:
   verified; a dropped one and one that no longer exists do not count. It goes once they are verified
   or dropped or the dependency is removed, and comes back when one of them is reopened. The `update_slice` that
   verifies such a slice is taken, never refused, and its answer carries a `note` naming them.
+- `usage_unattributed`: usage that may be counted in the wrong place or not at all. A session's
+  project link is stored unchecked while the project's relay cannot be reached, and its turns are
+  booked under that link. The relay that ran the turns shows the warning for every such link (on
+  `read_project` and on the page of a project of that relay); the project's relay shows it, once it
+  has asked that relay again, for the links whose project it does not keep or whose slice the
+  project does not have. It names ids, turn counts and codes only, and goes once the link is checked
+  (the next project call of that session that reaches the project's relay) or corrected
+  (`update_session`). Turns already booked under a wrong id stay where they are. A link a new
+  session inherited is not counted while the project's relay has not answered for it: that relay is
+  asked again by itself, and the session's turns are held until then.
 
-A paused project has only `working_while_paused`; a done project only the commit kinds and
+A paused project has only `working_while_paused` and `usage_unattributed`; a done project only `usage_unattributed`, the commit kinds and
 `reopened` (it refuses every agent write, so there the warning stays until you verify or drop the
 slice), and `verified_before_dependency` (it stays until the dependency is verified or dropped or the edge is
 removed); a draft, archived or moving project none. A slice of a parked milestone (below) is never stale; its commit

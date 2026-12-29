@@ -422,8 +422,9 @@ export function imageUsageCardMessage(state) {
 /**
  * Today against the cap: the bar with the 80 % mark, "USD 1.20 of 5.00 ·
  * resets at midnight (relay time)"; without a cap the amount alone.
+ * `markHtml`: the card's "money" mark for Tokens mode, after the label.
  */
-export function renderImageUsageMeterHtml(state) {
+export function renderImageUsageMeterHtml(state, { markHtml = '' } = {}) {
   if (!state) return '';
   const today = imageSpendTodayUsd(state);
   const ratio = state.capUsd ? today / state.capUsd : null;
@@ -443,7 +444,7 @@ export function renderImageUsageMeterHtml(state) {
   return `
     <div class="plan-usage-meter plan-usage-meter-primary" data-meter-id="openai-images-daily-cap" data-testid="openai-image-usage-meter">
       <div class="plan-usage-meter-head">
-        <span class="plan-usage-meter-label">Today${flags}</span>
+        <span class="plan-usage-meter-label">Today${flags}${markHtml}</span>
         <span class="plan-usage-meter-pct">${escapeHtml(percentLabel)}</span>
       </div>
       ${bar}

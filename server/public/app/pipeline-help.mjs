@@ -20,6 +20,8 @@ export const SEGMENT_HELP = Object.freeze({
   wait_control: 'Holds the run until one of the pipeline\'s switches has the value it waits for. Flipping the switch lets it on at once; it takes no step slot.',
   resources: 'Reads what this relay has free now: memory, CPUs, load, disk for a path, the GPU and its queue. With limits it also says whether that is enough, and why not.',
   pick: 'Chooses one of its inputs (candidates) after branches: a skipped or missing one is left out, the rest are filtered by "where" and ranked by "order by". Nothing left gives "none".',
+  relay_hold: 'Holds this relay for planned host maintenance: no prompt goes to a session and no other step, run or schedule starts, and it waits until nothing works any more. It gives idle (true or false), the reason and a hold_id. At the deadline it lets the relay go and gives idle false. The hold ends by itself.',
+  relay_reboot: 'Restarts this relay\'s host (Linux: systemctl reboot) after a hold gate of the same run reached idle. It needs that gate\'s hold_id as input and refuses without a live hold. Dry run does everything but the restart.',
 });
 
 /** The help for a segment type, or ''. */
@@ -155,6 +157,13 @@ export const FIELD_HELP = Object.freeze({
   'segment.pipeline.timeout_minutes': 'How long the call may take; past it the child run is cancelled (on its relay too).',
   'segment.wait_control.control': 'The switch to wait for, by its key under controls.',
   'segment.wait_control.wait_for': 'The value that lets the run on: on or off.',
+  'segment.relay_hold.deadline_minutes': 'How long it waits for idle at most, in minutes; default 60. A wired deadline input (minutes or an ISO time) wins over it.',
+  'segment.relay_hold.settle_seconds': 'How long the relay must stay idle without a break before the gate says idle; default 120.',
+  'segment.relay_hold.lease_minutes': 'How long the hold lasts after idle while the reboot has not come; default 10. Then the relay takes up its work again.',
+  'segment.relay_hold.watcher_hours': 'A background shell task that has run this long while its session has no turn counts as a watcher and does not block; default 6. Monitor tasks never block. 0: every such task is a watcher.',
+  'segment.relay_hold.poll_seconds': 'How often it looks again; default 15.',
+  'segment.relay_hold.busy_command': 'A program on this relay and its arguments, one per row, asked at every look: it names more to wait for (e.g. a lock another program holds). Not busy only when it ends well and its output file says {"busy": false}; "reason" is shown in the log.',
+  'segment.relay_reboot.dry_run': 'Check everything and report, but run no system command and keep the relay up.',
   'segment.resources.min_mem_mb': 'Enough only with at least this much free memory, in MB.',
   'segment.resources.min_disk_mb': 'Enough only with at least this much free disk at the path input, in MB.',
   'segment.resources.max_load': 'Enough only while the 1-minute load is at most this. Windows has no load, so it is not checked there.',

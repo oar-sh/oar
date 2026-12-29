@@ -51,7 +51,8 @@ import { createProjectRecheck } from './project-recheck.mjs';
 import { createProjectClaimRelease } from './project-claim-release.mjs';
 import { createProjectDriftWatch } from './project-drift-watch.mjs';
 import { createProjectMove } from './project-move.mjs';
-import { createProjectActivityGather, createProjectActivityHandlers } from './project-activity.mjs';
+import { PROJECT_ACTIVITY_ACTION, createProjectActivityGather, createProjectActivityHandlers } from './project-activity.mjs';
+import { createUsageRepoint } from './project-usage-move.mjs';
 import { createProjectLineage, createProjectLineageHandlers } from './project-lineage.mjs';
 import { createProjectReopenHandlers } from './project-reopen-notice.mjs';
 import { createProjectOwnerPeer } from './project-owner-peer.mjs';
@@ -67,11 +68,17 @@ import { createProjectCommitPendingCard } from './project-commit-pending-card.mj
 import { createProjectChangedFeed, projectDeletedDetail } from './project-changed-events.mjs';
 import { createProjectFilings } from './project-filings.mjs';
 import { createProjectUsage, pairedRelayKeys } from './project-usage.mjs';
+import { createProjectContributors } from './project-contributors.mjs';
+import { createProjectLiveActivity } from './project-live-activity.mjs';
+import { createProjectLivePush } from './project-live-activity-push.mjs';
+import { milestoneSettled } from './session-project-ref.mjs';
 import { createProjectSessionHint } from './project-session-hint.mjs';
 import { createProjectRules } from './project-rules.mjs';
 import { createProjectRuleCard } from './project-rule-card.mjs';
 import { createProjectRepoCard, repoHintFor } from './project-repo-card.mjs';
 import { createPauseHold } from './project-pause-hold.mjs';
+import { createProjectLinkGate } from './project-link-gate.mjs';
+import { onPendingLinkTurn } from './project-usage.mjs';
 import { createProjectImportCard, createProjectImportTool } from './project-import.mjs';
 import { createProjectWarnings } from './project-warnings.mjs';
 import { createProjectSameNameScan } from './project-same-name-scan.mjs';
@@ -136,6 +143,10 @@ export function createProjectParts({
   // The session-activity tracker, or null: a session's running background
   // tasks for "Running now" (project-filings.mjs).
   tracker = () => null,
+  // The event link service (relay-event-link-service.mjs), or null: with it
+  // this relay tells the homes of its sessions' projects their live activity
+  // (project-live-activity-push.mjs).
+  eventLinks = null,
   now = () => Date.now(),
   logger = console,
   // Tests only, never set by the server: a move here lands at once without
@@ -228,6 +239,8 @@ export function createProjectParts({
   let outbox = null;
   let filings = null;
   let usage = null;
+  let contributors = null;
+  let live = null;
   let hint = null;
   let rules = null;
   let rulesRefresh = null;
@@ -286,6 +299,18 @@ export function createProjectParts({
       if (!db) return null;
       usage ??= createProjectUsage({ db, now, logger });
       return usage;
+    },
+    // The sessions that worked on each slice (project-contributors.mjs; null without the database).
+    contributors: () => {
+      if (!db) return null;
+      contributors ??= createProjectContributors({ db, selfRelayId: selfNow, logger });
+      return contributors;
+    },
+    // The live activity of this relay's projects (project-live-activity.mjs; null without the database).
+    live: () => {
+      if (!db) return null;
+      live ??= createProjectLiveActivity({ parts, relays, relayNameOf, now });
+      return live;
     },
     // The owner's "Check again" (project-routes.mjs), once createProjectTool has set it.
     useCheckAgain: (run) => { checkAgain = run; },
@@ -354,6 +379,12 @@ export function createProjectParts({
     },
   };
   groupLinkNotices = createGroupLinkNotices({ parts, logger });
+  if (db && eventLinks) {
+    const push = createProjectLivePush({ db, selfRelayId: selfNow, relays, tracker, links: () => eventLinks, store: () => parts.live(), now, logger });
+    eventLinks.setRider?.(push.rider);
+    push.start();
+    stoppers.add(() => { push.stop(); live?.stop(); });
+  }
   return parts;
 }
 
@@ -468,7 +499,22 @@ export function createProjectTool({
   driftWatch = outbox ? (parts?.driftWatch?.() || createProjectDriftWatch({ parts, outbox, deliver: (row, check) => recheck.deliver(row, check), now: parts?.now, logger })) : null;
   // A session's claims end with it, here and on paired relays (held while one does not answer).
   const claims = createProjectClaimRelease({ parts, registry, client, now: parts?.now, logger });
+  // create_session's bootstrap refused for a paused project: the owner's card, then once more.
+  const holdPaused = createPauseHold({ requestApproval });
+  // An inherited link its home has not answered for: settled before a call goes there.
+  const linkGate = createProjectLinkGate({
+    projectRefs,
+    settleSessionRef: (input) => remote.settleSessionRef(input),
+    holdPaused,
+    getCallerContext,
+    localTarget,
+    relayEvents: () => parts?.relayEvents?.() || null,
+    logger,
+  });
+  // A turn filed under such a link asks its home again; so does the home's own asking (below).
+  onPendingLinkTurn(parts?.database?.() || null, (session) => linkGate.wake(session));
   remote = createProjectRemote({
+    linkGate: (call, relay, options) => linkGate.pass(call, relay, options),
     parts,
     registry,
     client,
@@ -507,12 +553,19 @@ export function createProjectTool({
   // A move of this relay's project to a paired relay, and the import of one
   // moved here (its peer paths go past the same gates as the tracker's).
   const move = createProjectMove({ parts, db: parts?.database?.() || null, registry, client, outbox, projectRefs, auditWrite, logger, now: parts?.now });
-  const handlers = { ...recheck.handlers, ...move.handlers, ...claims.handlers, ...createProjectActivityHandlers({ parts, logger }), ...createProjectLineageHandlers({ parts }),
+  const handlers = { ...recheck.handlers, ...move.handlers, ...claims.handlers, ...createProjectActivityHandlers({ parts, repoint: createUsageRepoint({ parts, registry, client, outbox, projectRefs, logger }), logger }), ...createProjectLineageHandlers({ parts }),
     ...createProjectReopenHandlers({ parts, now: parts?.now }),
     // A group attached across a pairing (project-group-links.mjs).
     ...createGroupLinkHandlers({ parts }),
     // The owner's page on a paired relay (project-owner-peer.mjs).
     ...createProjectOwnerPeer({ parts, registry, selfName }) };
+  // The home asks about its project: the inherited links to it that wait here are settled with it now.
+  const answerActivity = handlers[PROJECT_ACTIVITY_ACTION];
+  handlers[PROJECT_ACTIVITY_ACTION] = async (call) => {
+    const answer = await answerActivity(call);
+    linkGate.wakeHome({ homeRelayId: call?.relayId, projectId: answer?.projectId });
+    return answer;
+  };
   const peer = createProjectPeer({ parts, registry, selfName, handlers, logger });
   parts?.useCheckAgain?.((actor, project, slice) => recheck.checkAgain(actor, project, slice));
   parts?.useMove?.({ moveProject: move.moveProject, cancelMove: move.cancelMove, moveState: move.moveState, offerItems: move.offerItems, answerOffer: move.answerOffer });
@@ -522,7 +575,7 @@ export function createProjectTool({
   // and the warnings' sweep.
   if (registry && client && parts?.useGather && !parts.gather?.()) {
     const groupLinks = createHomeGroupView({ database: () => parts.database?.() || null, service: () => parts.service(), logger });
-    parts.useGather(createProjectActivityGather({ registry, client, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.(), groupLinks }));
+    parts.useGather(createProjectActivityGather({ registry, client, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.(), groupLinks, movedFrom: (projectId) => move.movedFrom(projectId) }));
   }
   if (registry && client) parts?.warnings?.()?.start();
   // Each paired relay scanned once for projects with the same key or name (its own timer).
@@ -694,7 +747,7 @@ export function createProjectTool({
         const answer = parts.service().proposeRule(actorOf(call, []), args.project, { text: args.text });
         reply = { status: 200, body: { ok: true, relay: call.relayName, ...proposeRuleAnswer(answer) } };
       } else {
-        reply = { status: 200, body: { ok: true, relay: call.relayName, ...readAction(parts.service(), action, args, { warnings: parts.warnings?.(), usage: parts.usage?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null }) } };
+        reply = { status: 200, body: { ok: true, relay: call.relayName, ...readAction(parts.service(), action, args, { warnings: parts.warnings?.(), usage: parts.usage?.(), contributors: parts.contributors?.(), live: parts.live?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null }) } };
       }
     } catch (error) {
       reply = answerError(call, action, error, write);
@@ -899,9 +952,10 @@ export function createProjectTool({
   return {
     handles,
     run,
-    settleSessionRef: (input) => remote.settleSessionRef(input),
-    // create_session's bootstrap refused for a paused project: the owner's card, then once more.
-    holdPaused: createPauseHold({ requestApproval }),
+    settleSessionRef: async (input) => milestoneSettled(input?.args, await remote.settleSessionRef(input)),
+    holdPaused,
+    // The link a new session inherited, settled with its home in the background (project-link-gate.mjs).
+    settleLink: (session, creator) => linkGate.settle(session, creator),
     peer: (input) => peer.handle(input),
     // An archived or deleted session gives its claims back (the lifecycle routes call it). Never throws.
     noteConversationGone: (conversationId, options) => claims.noteConversationGone(conversationId, options),

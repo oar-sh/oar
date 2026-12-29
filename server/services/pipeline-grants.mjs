@@ -62,10 +62,10 @@ export function pipelineGrantLevelsFor(action) {
   return PIPELINE_GRANT_LEVELS.filter((level) => (PIPELINE_GRANT_ACTIONS[level] || []).includes(action));
 }
 
-/** The keys of a pipeline model's script segments, for the card. */
+/** The keys of a pipeline model's segments that run a command (script segments, a relay_hold's busy_command), for the card. */
 export function pipelineScriptSegments(model) {
   const segments = model && typeof model.segments === 'object' && !Array.isArray(model.segments) ? model.segments : {};
-  return Object.entries(segments).filter(([, segment]) => segment?.type === 'script').map(([key]) => key);
+  return Object.entries(segments).filter(([, segment]) => segment?.type === 'script' || segment?.busy_command !== undefined).map(([key]) => key);
 }
 
 /**

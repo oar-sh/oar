@@ -1030,6 +1030,17 @@ the file), `fake-agy-login.mjs` plays the sign-in and `fake-agy-acp-probe.mjs` t
 Fakes report made-up versions (9.9.9), never a listed one, so a listed build's CPU flags
 (`AGY_CPU_FLAGS`) never depend on the test host.
 
+**Cost at API prices.** The Gemini plan is billed flat; the tab still shows what each turn would
+cost at Gemini API prices, as an estimate that is not charged. The relay prices each turn when it
+books it (`server/services/gemini-plan-cost.mjs`) from the Gemini API rows of
+`shared/model-bridge-pricing.mjs`, the row in force at the turn's time, with the effort suffix
+taken off the model id. The figure has its own cost source (`oar-gemini-plan-estimate`), so it
+never counts toward a charged total or the Gemini API spend cap. A model without a row is never
+guessed: its tokens are booked as cost unknown and named as "without a price". Turn rows from
+before this was added are priced once at start by an idempotent backfill. Upkeep: when a price
+changes or a new agy version brings a model, add a new dated row; never edit an old one, since
+past turns are priced by the row in force at their time. There is no automatic price check.
+
 **Live checks.** What only a signed-in agy can show is in
 [docs/gemini-plan-live-checklist.md](docs/gemini-plan-live-checklist.md). It runs on a test relay
 after the owner signed in through Settings; no agent signs in or touches the account.

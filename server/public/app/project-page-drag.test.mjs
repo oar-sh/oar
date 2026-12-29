@@ -317,6 +317,75 @@ test('nested by release group: a milestone drags among its own list only, a grou
   assert.deepEqual(env.calls.drops.map((drop) => [drop.id, drop.target, drop.shown]), [['mil_later', 'mil_done', ['mil_done', 'mil_later']]]);
 });
 
+// Three release groups, each with a box (50 px tall, one every 60 px from 1000, below the milestones).
+function releasePage() {
+  const data = page();
+  const group = (id, key, extra = {}) => ({
+    id, key, title: '', goal: '', state: 'open', position: 0, version: 1, milestones: [], slices: [], keptOut: [], effective: [],
+    progress: null, merged: { merged: 0, pending: 0, dropped: 0, total: 0 }, open: [], release: null, notesDraft: '', ...extra,
+  });
+  data.releaseGroups = [group('rel_a', '1.0.0', { milestones: ['mil_rows'] }), group('rel_b', '1.1.0'), group('rel_c', '1.2.0')];
+  return data;
+}
+function releaseBoxes(env) {
+  const rows = [...env.host.querySelectorAll('ul.project-release-list > li.project-release[data-release-id]')];
+  rows.forEach((row, index) => { row.getBoundingClientRect = () => rect(0, 1000 + index * 60, 600, 50); });
+  rows[0].parentElement.getBoundingClientRect = () => rect(0, 1000, 600, rows.length * 60);
+  const head = (id) => env.host.querySelector(`li.project-release[data-release-id="${id}"] summary.project-release-head`);
+  return { rows, head };
+}
+
+test('a release group drags by its head among the groups: the line marks the place, the drop names target and edge; outside the list it is no drop', () => {
+  const env = setup({ data: releasePage() });
+  const { rows, head } = releaseBoxes(env);
+  assert.deepEqual(rows.map((row) => row.dataset.releaseId), ['rel_a', 'rel_b', 'rel_c']);
+  assert.equal(dragHandleOf(env.host, head('rel_c')).kind, 'release');
+  assert.equal(dragHandleOf(env.host, head('rel_c').closest('li').querySelector('[data-page-action="release-menu"]')), null, 'the ⋮ starts nothing');
+  // 1.2.0 held over the top half of 1.0.0.
+  env.pointer(head('rel_c'), 'pointerdown', 40, 1130);
+  env.pointer(head('rel_c'), 'pointermove', 40, 1136);
+  assert.equal(env.drag.isActive(), true);
+  assert.deepEqual(env.calls.hold, [true], 'the page holds its repaints');
+  assert.ok(rows[2].classList.contains('project-drag-source'));
+  const ghost = env.document.querySelector('.project-drag-ghost');
+  assert.ok(ghost, 'the group follows the pointer');
+  assert.equal(ghost.querySelector('[data-release-id]'), null, 'and is not a second row of that id');
+  env.pointer(env.document, 'pointermove', 40, 1005);
+  assert.ok(rows[0].classList.contains('project-drop-before'));
+  env.pointer(env.document, 'pointermove', 40, 1100);
+  assert.ok(rows[1].classList.contains('project-drop-after'));
+  assert.equal(rows[0].classList.contains('project-drop-before'), false, 'one line at a time');
+  env.pointer(env.document, 'pointerup', 40, 1100);
+  assert.deepEqual(env.calls.drops.map(({ kind, id, target, edge }) => [kind, id, target, edge]), [['release', 'rel_c', 'rel_b', 'after']]);
+  assert.equal(env.calls.hold.at(-1), false);
+  assert.equal(env.document.querySelector('.project-drag-ghost'), null);
+  // A milestone inside a group is no place for a group; over the milestones above the list it is no drop.
+  env.pointer(head('rel_c'), 'pointerdown', 40, 1130);
+  env.pointer(head('rel_c'), 'pointermove', 40, 1136);
+  env.pointer(env.document, 'pointermove', 40, 500);
+  assert.equal(env.host.querySelector('.project-drop-before, .project-drop-after'), null);
+  env.pointer(env.document, 'pointerup', 40, 500);
+  assert.equal(env.calls.drops.length, 1, 'nothing more');
+  // A milestone's head inside a group still drags as a milestone.
+  assert.equal(dragHandleOf(env.host, env.milestoneHead('mil_rows')).kind, 'milestone');
+});
+
+test('touch: a long press on a release group\'s head lifts the group and a move drags it', () => {
+  const env = touchSetup({ data: releasePage() });
+  const { rows, head } = releaseBoxes(env);
+  env.pointer(head('rel_a'), 'pointerdown', 40, 1010, env.touch());
+  assert.equal(env.drag.isActive(), false, 'a press alone is no drag');
+  env.fire();
+  assert.deepEqual(env.calls.hold, [true]);
+  assert.ok(rows[0].classList.contains('project-drag-lifted'));
+  env.pointer(head('rel_a'), 'pointermove', 40, 1160, env.touch());
+  assert.equal(env.drag.isActive(), true);
+  assert.ok(rows[2].classList.contains('project-drop-after'));
+  env.pointer(env.document, 'pointerup', 40, 1160, env.touch());
+  assert.deepEqual(env.calls.drops.map(({ kind, id, target, edge }) => [kind, id, target, edge]), [['release', 'rel_a', 'rel_c', 'after']]);
+  assert.equal(env.calls.hold.at(-1), false);
+});
+
 test('a milestone dragged by its head under Unfinished lands among those shown', () => {
   const env = setup({ options: { filterMode: 'unfinished' } });
   const rows = (id) => env.host.querySelector(`.project-milestone-fold[data-milestone-id="${id}"]`).parentElement.getBoundingClientRect();

@@ -202,12 +202,14 @@ test('addSegment: a free key, its required properties, a place on the canvas, a 
   // palette); alone each is a draft problem the editor shows.
   // A wait_control takes the first control the pipeline declares; with none
   // it names none yet, a draft problem the editor shows.
-  for (const type of schema.segmentTypes.filter((name) => name !== 'fanout' && name !== 'join' && name !== 'wait_control' && name !== 'pick' && name !== 'maintainer_gate')) {
+  for (const type of schema.segmentTypes.filter((name) => name !== 'fanout' && name !== 'join' && name !== 'wait_control' && name !== 'pick' && name !== 'maintainer_gate' && name !== 'relay_reboot')) {
     const { problems } = roundTrip(addSegment(http, schema, type).model);
     assert.deepEqual(problems, [], `a new ${type} segment has no problems`);
   }
   // A maintainer_gate needs the pipeline's maintainer named: a draft problem the editor shows.
   assert.deepEqual(roundTrip(addSegment(http, schema, 'maintainer_gate').model).problems.map(({ code }) => code), ['maintainer_gate_unnamed']);
+  // A relay_reboot has no hold_id until the gate's output is wired: a draft problem the editor shows.
+  assert.deepEqual(roundTrip(addSegment(http, schema, 'relay_reboot').model).problems.map(({ code }) => code), ['property_missing']);
   // A pick has no candidates until they are wired: a draft problem the editor shows.
   assert.deepEqual(roundTrip(addSegment(http, schema, 'pick').model).problems.map(({ code, message }) => ({ code, message })), [
     { code: 'property_missing', message: 'segment pick: a pick needs at least one input: the candidates it chooses from' },

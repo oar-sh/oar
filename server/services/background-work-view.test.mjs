@@ -392,3 +392,32 @@ test('a quiet running row stays running work while the set lists it, while it is
   assert.equal(t.view.runListed(DOCS, { id: 'toolu_fixture_docs' }), null);
   assert.deepEqual(t.tracker.describe(DOCS).tasks.filter((task) => task.status === 'running').map((task) => task.id), ['toolu_fixture_docs']);
 });
+
+test('backgroundTasks(): the same work task by task, once each, for a live worker only', () => {
+  const t = setup();
+  t.advance(BOOT_REPORTING_WINDOW_MS);
+  t.worker(BUILDER);
+  t.worker(DOCS);
+  assert.deepEqual(t.view.backgroundTasks(), []);
+  const watch = shell({ taskId: 'task_fixture_watch', taskType: 'monitor', description: 'CI watch' });
+  t.store.replace(BUILDER, [shell(), watch]);
+  t.tracker.noteTaskSet(BUILDER, [shell(), watch], { resync: true });
+  const at = new Date(BOOT - 5 * 60_000).toISOString();
+  t.db.prepare(`
+    INSERT INTO subagent_runs (id, queue_message_id, conversation_id, display_name, status, started_at, updated_at, background)
+    VALUES ('toolu_fixture_docs', 'q-fixture', ?, 'glossary sweep', 'running', ?, ?, 1)
+  `).run(DOCS, at, at);
+  const tasks = t.view.backgroundTasks();
+  assert.deepEqual(tasks.map((task) => [task.conversationId, task.taskId, task.kind]).sort(), [
+    [BUILDER, 'task_fixture_shell', 'task'],
+    [BUILDER, 'task_fixture_watch', 'task'],
+    [DOCS, 'toolu_fixture_docs', 'subagent'],
+  ], 'the store and the tracker name the same task once');
+  assert.deepEqual(tasks.find((task) => task.taskId === 'task_fixture_shell'), {
+    conversationId: BUILDER, title: 'Orbit camera', taskId: 'task_fixture_shell', kind: 'task', type: 'local_bash', description: 'npm run soak', startedAt: BOOT - 60_000,
+  });
+  assert.equal(tasks.find((task) => task.taskId === 'task_fixture_watch').type, 'monitor');
+  assert.equal(tasks.find((task) => task.kind === 'subagent').title, 'Docs pass');
+  t.dead.add(BUILDER);
+  assert.deepEqual(t.view.backgroundTasks().map((task) => task.taskId), ['toolu_fixture_docs']);
+});

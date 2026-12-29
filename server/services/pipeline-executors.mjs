@@ -54,6 +54,8 @@ import { createPipelineSessionRepository } from '../repositories/pipeline-sessio
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { carriedBlock } from './pipeline-carry.mjs';
 import { pipelineRootOf } from './pipeline-root.mjs';
+import { stepLinkRefFields, stepLinkSendable } from './pipeline-step-link.mjs';
+import { createSessionProjectRefs } from './session-project-ref.mjs';
 import { confineCwd } from './pipeline-script-runner.mjs';
 import { fillPlaceholders, runMarker, upstreamOf } from './pipeline-scripts.mjs';
 import { PIPELINE_ENGINE_CREATOR, sameLineage } from './project-slice-rules.mjs';
@@ -185,6 +187,11 @@ export function createPipelineExecutors({
   // gateway's health of a server by name: the run-time check of executor.mcp.
   mcpServers = () => null,
   mcpHealthOf = () => null,
+  // (step, run) => the project link the step's session is created with
+  // (pipeline-project-link.mjs sessionRefOf), or null; and this relay's
+  // switch for calls from other relays (pipeline-step-link.mjs).
+  stepLink = () => null,
+  inboundEnabled = () => false,
 } = {}) {
   if (!db || !engine) throw new Error('createPipelineExecutors needs db and engine');
   const repo = repository;
@@ -196,6 +203,7 @@ export function createPipelineExecutors({
   const pendingArchives = new Map(); // conversation id -> timer
   const polls = new Map(); // step id on a paired relay -> { handle, runId } of its poll
   let capTimer = null;
+  let refs = null; // the sessions' project refs, made at the first reuse
   const conversationSql = db.prepare('SELECT id, status, preferred_relay_mode, preferred_reasoning_effort, auto_compact_window FROM conversations WHERE id = ?');
   const windowSql = db.prepare('UPDATE conversations SET auto_compact_window = ?, updated_at = ? WHERE id = ?');
   const originSql = db.prepare('SELECT origin_json FROM conversations WHERE id = ?');
@@ -332,6 +340,40 @@ export function createPipelineExecutors({
   const pairedCtx = (relay, ctx = null) => ({ ...callCtx(relay), ownPoll: true, caller: { conversationId: PIPELINE_EXECUTOR_CREATOR, title: ctx ? `Pipeline ${ctx.pipeline.key}` : 'Pipelines' } });
   const stepRef = (ctx) => ({ pipelineId: ctx.pipeline.id, pipelineKey: ctx.pipeline.key, runId: ctx.run.id, seq: ctx.run.seq, stepId: ctx.step.id, segment: ctx.step.segment });
 
+  /** The link a step's new session carries: the run's own, and only toward a relay that shares projects with this one. */
+  function stepLinkFor(ctx, relay, role) {
+    if (role === 'maintainer' || !ctx?.step || !ctx?.run) return null;
+    let on = true;
+    try { on = inboundEnabled() === true; } catch { on = false; }
+    if (!stepLinkSendable(relay, { inboundEnabled: on })) return null;
+    try {
+      return stepLink(ctx.step, ctx.run) || null;
+    } catch (error) {
+      warn(`step ${ctx.step.id}: no project link (${error?.message || error})`);
+      return null;
+    }
+  }
+
+  /**
+   * A session of this relay that pipelines made and a later step runs in
+   * again: its link follows to that step's slice (a direct write, checked
+   * against this relay's own project). A permanent executor's session is
+   * never touched, and one on a paired relay keeps the link it was made with.
+   */
+  function relinkSession(ctx, conversationId, role) {
+    try {
+      const link = stepLinkFor(ctx, { local: true }, role);
+      if (!link) return;
+      refs ??= createSessionProjectRefs({ db, selfRelayId: () => text(selfRelayId()), now });
+      if (!refs.available()) return;
+      const kept = refs.read(conversationId);
+      if (kept && kept.homeRelayId === link.homeRelayId && kept.projectId === link.projectId && (kept.sliceId || null) === (link.sliceId || null)) return;
+      refs.writeChecked(conversationId, link);
+    } catch (error) {
+      warn(`step ${ctx.step.id}: the session's project link was not moved (${error?.message || error})`);
+    }
+  }
+
   async function createSession(ctx, exec, role) {
     const relay = await target(exec.relay);
     const ports = calls();
@@ -347,6 +389,7 @@ export function createPipelineExecutors({
     const toolsPolicy = executorToolsPolicy(exec);
     if (toolsPolicy && !relay.local) throw Object.assign(new Error(`tools: ${exec.tools} is not enforced on a peer executor`), { code: 'executor_not_built' });
     const label = role === 'default' ? 'default' : ctx.step.segment;
+    const link = stepLinkFor(ctx, relay, role);
     const args = {
       ...(text(exec.provider) ? { provider: text(exec.provider) } : {}),
       ...(text(exec.model) ? { model: text(exec.model) } : {}),
@@ -366,9 +409,11 @@ export function createPipelineExecutors({
       ...(toolsPolicy ? { toolsPolicy } : {}),
       // The MCP servers a step names, the only ones its session has on ([]: every one off).
       ...(relay.local && role !== 'maintainer' ? { stepMcp: normalExecutorMcp(exec.mcp).map(({ server, tools }) => (tools ? { server, tools } : server)) } : {}),
-      projectRef: null,
-      // The step the session works for, kept on a paired relay (it sends step_result back here; d).
-      ...(relay.local ? {} : { pipelineRef: stepRef(ctx) }),
+      // The run's project and slice (never the maintainer's session: it works for no slice).
+      projectRef: link,
+      // The step the session works for, kept on a paired relay (it sends step_result back here; d),
+      // with the project and slice its link must name.
+      ...(relay.local ? {} : { pipelineRef: { ...stepRef(ctx), ...stepLinkRefFields(link) } }),
     };
     for (let tries = 1; ; tries += 1) {
       try {
@@ -851,6 +896,7 @@ export function createPipelineExecutors({
       // A paired relay's session has no row here: its ref went with the create (d).
       const local = isLocal(session.relay || 'this');
       if (local) repo.setRef(session.conversationId, stepRef(ctx));
+      if (local && !session.created && planned.exec.kind !== 'permanent') relinkSession(ctx, session.conversationId, planned.role);
       // A new session is told what the earlier attempts were sent; a reused one has it already.
       const carried = session.created && planned.segment.type !== 'image' ? carriedBlock(ctx.state().__carried) : '';
       if (carried) prompt = `${prompt}\n\n${carried}`;

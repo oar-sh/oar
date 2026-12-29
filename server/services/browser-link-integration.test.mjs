@@ -15,6 +15,7 @@ import { BROWSER_SCREENSHOTS_DIR_NAME } from './browser-screenshots.mjs';
 import { createRemoteRelayClient } from './remote-relay-client.mjs';
 import { createRemoteRelayDispatcher } from './remote-relay-dispatcher.mjs';
 import { peerPrincipal, withPrincipal } from './relay-principal-test-harness.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 // Browser link end to end, in one process: relay B has the real browser link
 // service with a fake extension paired and connected; relay A is paired with
@@ -135,7 +136,7 @@ test('browser link end to end: pair, share, call here and from a paired relay, c
   };
   registerRemoteRelayRoutes(app, { auth, registry: {}, pairing: {}, dispatcher: b.dispatcher, remoteRelayInbound: { inboundEnabled: () => true } });
   const server = http.createServer(app);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const entryB = { id: 'rr_b', relayId: 'relay-b-id', name: 'relay-b', url: `http://127.0.0.1:${server.address().port}`, tokenMode: 'custom', token: PEER_KEY, permission: 'full' };
   const a = dispatcherFor({ name: 'relay-a', relays: [entryB], dataDir: dataDirA, unlocked: ['conv-a-0123456|rr_b'], client: createRemoteRelayClient() });

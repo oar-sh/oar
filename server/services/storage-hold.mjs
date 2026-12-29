@@ -27,8 +27,17 @@
  *
  * The hold is kept in memory only: the database may not take a write.
  * Event triggers still write a run row while held; the row starts on poke.
+ *
+ * The maintenance hold (relay-maintenance-hold.mjs) lives here too, as
+ * `maintenance`: the runtime's other reason to start nothing new. It refuses
+ * no request; holdsNewWork() (schedules) and holdsRun(runId) (pipeline runs,
+ * but the holder's own) read both holds, and its end runs the schedules, the
+ * pipeline runs and the queue again. Its routes are mounted with the check
+ * route (routes/relay-maintenance-hold-routes.mjs).
  */
+import { registerRelayMaintenanceHoldRoutes } from '../routes/relay-maintenance-hold-routes.mjs';
 import { STORAGE_HOLD_CODE, registerStorageHoldRoutes } from '../routes/storage-hold-routes.mjs';
+import { MAINTENANCE_HOLD_SOCKET_EVENT, createRelayMaintenanceHold } from './relay-maintenance-hold.mjs';
 import { createStorageHealthService, isStorageError, setStorageErrorHandler, watchedFreeBytes, watchedSpace } from './storage-health-service.mjs';
 import { createStorageHoldSignals } from './storage-hold-signals.mjs';
 
@@ -94,6 +103,7 @@ export function sendStorageHold(res, { retryAfter = STORAGE_HOLD_RETRY_AFTER_S }
  * @param {() => void} [options.release] what a stopped start lets go (the single-relay lock)
  * @param {number} [options.stopCode] the exit code of a stopped start
  * @param {object} [options.health] options handed to createStorageHealthService (tests)
+ * @param {object} [options.maintenance] options handed to createRelayMaintenanceHold (tests)
  */
 export function createStorageHold({
   db,
@@ -106,8 +116,10 @@ export function createStorageHold({
   release: releaseOnStop = () => {},
   stopCode = 78,
   health = {},
+  maintenance: maintenanceOptions = {},
 } = {}) {
   let resumeSteps = null;
+  let signalEmit = null;
   let resumeWaiting = null;
   const service = createStorageHealthService({
     dataDir,
@@ -131,6 +143,13 @@ export function createStorageHold({
 
   const isHeld = () => service.held;
   const state = () => service.state();
+  const maintenance = createRelayMaintenanceHold({ db, clock, logger, ...maintenanceOptions });
+  // Every change goes to the pages (the banner); the hold's end starts what waited.
+  maintenance.onChange((change) => {
+    try { signalEmit?.(MAINTENANCE_HOLD_SOCKET_EVENT, { held: change.held, hold: change.hold }); } catch {}
+    if (!change.released || service.held) return;
+    for (const name of ['tickSchedules', 'pokePipelines', 'wakeQueue']) runStep(name, { maintenance: true });
+  });
 
   // (1) the deferred stale-turn recovery, (2) the event flush, (3)
   // schedules, (4) the pipeline runs, (5) the queue, (6) the announcement.
@@ -162,6 +181,7 @@ export function createStorageHold({
     service.start();
     const told = signals ? createStorageHoldSignals({ ...signals, freeBytes: () => watchedFreeBytes(dataDir, health.fsImpl), clock, logger }).steps : {};
     resumeSteps = (steps || signals) ? { ...told, ...(steps || {}) } : null;
+    signalEmit = typeof signals?.emit === 'function' ? signals.emit : null;
     if (resumeSteps && service.held) runStep('entered', service.state());
     if (resumeSteps && resumeWaiting) {
       const info = resumeWaiting;
@@ -220,9 +240,14 @@ export function createStorageHold({
   }
 
   /** The middleware before every route, and the check route (routes/storage-hold-routes.mjs). */
-  function mount(app, { auth }) {
+  function mount(app, { auth, shutdown = null }) {
     app.use(function refuseNewWorkSignedIn(req, res, next) { return refuseNewWork(req, res, next, auth); });
     registerStorageHoldRoutes(app, { auth, storageHold: { isHeld, state, checkNow: () => service.checkNow() } });
+    // The reboot action ends the runtime through `shutdown` (the runtime's clean, recorded exit).
+    maintenance.setShutdown(shutdown);
+    // An agent's reboot call counts only for the run its session is a step of.
+    const runsOfSession = (conversationId) => db.prepare('SELECT DISTINCT run_id FROM pipeline_steps WHERE conversation_id = ?').all(conversationId).map((row) => row.run_id);
+    registerRelayMaintenanceHoldRoutes(app, { auth, hold: maintenance, runsOfSession });
   }
 
   /**
@@ -262,7 +287,13 @@ export function createStorageHold({
     state,
     noteError: (error, where) => service.noteError(error, where),
     preflight: () => service.preflight(),
+    maintenance,
+    /** Either hold: nothing new starts (schedules). */
+    holdsNewWork: () => service.held || maintenance.isHeld(),
+    /** Whether `runId` may not start a step now: the storage hold, or the maintenance hold of another run. */
+    holdsRun: (runId) => service.held || (runId !== undefined && maintenance.blocks(runId)),
     stop: () => {
+      maintenance.stop();
       service.stop();
       processImpl?.off?.('uncaughtException', onUncaught);
     },

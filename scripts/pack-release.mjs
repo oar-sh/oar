@@ -15,6 +15,7 @@
 // The shrinkwrap is the lockfile's runtime part: no devDependency, nothing
 // per platform (a shrinkwrap installs every platform's build it lists),
 // everything from registry.npmjs.org, better-sqlite3's "gypfile": false kept.
+// The packed package.json drops devDependencies to agree with it.
 // npm 11 packs the file (`files` lists it); npm 12 leaves it out, so packing
 // fails on npm 12 instead of shipping a tarball without it.
 //
@@ -46,6 +47,17 @@ export function shrinkwrapOfTree(src, manifest) {
   const pnpmLock = path.join(src, PNPM_LOCK);
   if (!fs.existsSync(pnpmLock)) throw new Error(`the tree has no ${PNPM_LOCK} to write ${SHRINKWRAP} from`);
   return shrinkwrapFromPnpmLock(readPnpmLock(fs.readFileSync(pnpmLock, 'utf8')), manifest);
+}
+
+/**
+ * The package.json that is packed: the commit's without devDependencies, so
+ * it agrees with the shrinkwrap (the runtime part only) and `npm ci
+ * --omit=dev` in the unpacked package installs exactly its pins.
+ */
+export function packedManifest(manifest) {
+  const packed = { ...manifest };
+  delete packed.devDependencies;
+  return packed;
 }
 
 /**
@@ -116,9 +128,10 @@ export async function packRelease({
     const tar = path.join(work, 'src.tar');
     await run('git', ['-C', repo, '-c', 'core.autocrlf=false', 'archive', '--format=tar', '-o', tar, '--end-of-options', ref]);
     await run(TAR, ['-xf', tar, '-C', src]);
-    const manifest = JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8'));
+    const manifest = packedManifest(JSON.parse(fs.readFileSync(path.join(src, 'package.json'), 'utf8')));
     if (!manifest.files?.includes(SHRINKWRAP)) throw new Error(`package.json "files" does not list ${SHRINKWRAP}`);
     if (fs.existsSync(path.join(src, SHRINKWRAP))) throw new Error(`${ref} has a committed ${SHRINKWRAP}; the release pack writes it from the lockfile`);
+    fs.writeFileSync(path.join(src, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     fs.writeFileSync(path.join(src, SHRINKWRAP), `${JSON.stringify(shrinkwrapOfTree(src, manifest), null, 2)}\n`);
     // The package ships the newest releases of the changelog and a link to
     // the full one (changelog-trim.mjs); the commit keeps the full file.

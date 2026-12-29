@@ -24,6 +24,8 @@ import { createPipelineParts } from './pipeline-parts.mjs';
 import { createPipelineTool } from './pipeline-tool.mjs';
 import { createPipelineExecutors } from './pipeline-executors.mjs';
 import { createAgentHandlers } from './pipeline-segments.mjs';
+import { PROJECTS_WITH_STEP_LINKS, STEP_LINK_REFUSED } from './pipeline-step-link.mjs';
+import { SETTLED_PROJECT_REF_FIELD, readProjectRef } from './session-project-ref.mjs';
 import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
 import { buildTerminalFailureTextForChat } from '../routes/messages-helpers.mjs';
 import { readPipelineSessionRef } from '../public/app/pipeline-session-ref.mjs';
@@ -90,6 +92,7 @@ async function startPeer(home, { allowList = [] } = {}) {
   }
   const group = conversationGroups.createGroup({ name: 'Builds', conversationIds: ['conv-lead'] }, stamp);
   const requests = [];
+  const bootstraps = []; // the bodies the home's bootstraps carried
   const sent = [];
   const roots = [];
   let clock = Date.now();
@@ -101,6 +104,7 @@ async function startPeer(home, { allowList = [] } = {}) {
     const auth = String(req.headers.authorization || '');
     if (auth === `Bearer ${KEY_A_TO_B}`) {
       requests.push(`${req.method} ${req.path}`);
+      if (req.method === 'POST' && req.path === '/api/conversation/bootstrap') bootstraps.push(structuredClone(req.body));
       asPeer(req, home.entryOnPeer);
       return next();
     }
@@ -130,6 +134,7 @@ async function startPeer(home, { allowList = [] } = {}) {
     listRelays: () => [home.entryOnPeer],
     getRelay: (id) => (id === home.entryOnPeer.id ? home.entryOnPeer : null),
     selfNames: () => ['peer-b'],
+    instanceId: () => 'relay-b',
     inboundEnabled: () => true,
     recordUnlock: () => {},
     describeRelay: () => null,
@@ -264,15 +269,21 @@ async function startPeer(home, { allowList = [] } = {}) {
     parts.close();
     db.close();
   };
-  return { db, repository, conversationGroups, group, requests, sent, roots, baseUrl, stepResult, finishTurn, failTurn, listOwn, done };
+  // A bootstrap as the home's key signs it, with a body of the test's own.
+  const bootstrapAsHome = async (body) => {
+    const response = await fetch(`${baseUrl}/api/conversation/bootstrap`, { method: 'POST', headers: { Authorization: `Bearer ${KEY_A_TO_B}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  };
+  const linkOf = (conversationId) => readProjectRef(db.prepare('SELECT project_ref_json FROM conversations WHERE id = ?').get(conversationId)?.project_ref_json);
+  return { db, repository, conversationGroups, group, requests, bootstraps, sent, roots, baseUrl, stepResult, finishTurn, failTurn, listOwn, bootstrapAsHome, linkOf, done };
 }
 
 /** Relay A: the pipelines, its executors on the real dispatcher, its peer route for step results. */
-async function startHome({ permission = 'full', pipeline = PIPELINE, allowList = [], realAgent = false } = {}) {
+async function startHome({ permission = 'full', pipeline = PIPELINE, allowList = [], realAgent = false, stepLink = null, inboundEnabled = () => true, peerLevel = 0, homeOnPeer = {} } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
-  const home = { entryOnPeer: { id: 'rr_a', relayId: 'relay-a', name: 'home-a', url: '', permission: 'full', epoch: 0, tokenMode: 'custom', token: KEY_B_TO_A } };
-  const peerEntry = { id: 'rr_b', relayId: 'relay-b', name: 'peer-b', url: '', permission, epoch: 0, tokenMode: 'custom', token: KEY_A_TO_B };
+  const home = { entryOnPeer: { id: 'rr_a', relayId: 'relay-a', name: 'home-a', url: '', permission: 'full', epoch: 0, tokenMode: 'custom', token: KEY_B_TO_A, ...homeOnPeer } };
+  const peerEntry = { id: 'rr_b', relayId: 'relay-b', name: 'peer-b', url: '', permission, epoch: 0, tokenMode: 'custom', token: KEY_A_TO_B, projectsLevel: peerLevel };
   const parts = createPipelineParts({ db, selfRelayId: () => 'relay-a', emit: () => {}, logger: QUIET });
   const engine = parts.engine();
   const registry = {
@@ -304,6 +315,8 @@ async function startHome({ permission = 'full', pipeline = PIPELINE, allowList =
     calls: () => dispatcher.pipelineCalls,
     logger: QUIET,
     pollMs: 20,
+    ...(stepLink ? { stepLink } : {}),
+    ...(inboundEnabled ? { inboundEnabled } : {}),
   });
   executors.register();
   const events = [];
@@ -500,5 +513,106 @@ test('paired over HTTP: a cwd with placeholders is filled on the home; the peer 
     assert.equal(b.roots.length, 1);
   } finally {
     await a.done();
+  }
+});
+
+// ─── A step session's project link across the pairing ───────────────────────
+
+// The run's link as relay A's project mirror gives it (ids invented).
+const LINK = { homeRelayId: 'relay-a', projectId: 'prj_alpha', sliceId: 'slc_build' };
+const runningOnPeer = (a, runId) => until(() => {
+  const row = a.step(runId);
+  return row?.state === 'running' && row.conversationId && a.peer.sent.length >= 1 ? row : null;
+}, 'the step to run on the peer');
+
+test('paired over HTTP: the step\'s link is sent along, checked by the home alone, and the session there carries it', async () => {
+  const a = await startHome({ stepLink: () => LINK, peerLevel: PROJECTS_WITH_STEP_LINKS });
+  const b = a.peer;
+  try {
+    const runId = await a.trigger();
+    const started = await runningOnPeer(a, runId);
+    const [body] = b.bootstraps;
+    assert.deepEqual(body[SETTLED_PROJECT_REF_FIELD], LINK);
+    assert.deepEqual([body.pipeline_ref.projectId, body.pipeline_ref.sliceId, body.pipeline_ref.stepId], ['prj_alpha', 'slc_build', started.id]);
+    // B stored it as sent: a project of relay A, which B never asked.
+    const kept = b.linkOf(started.conversationId);
+    assert.deepEqual([kept.homeRelayId, kept.projectId, kept.sliceId, kept.unverified], ['relay-a', 'prj_alpha', 'slc_build', undefined]);
+    assert.equal(b.requests.some((request) => request.includes('/api/remote-projects/')), false);
+    assert.equal(a.db.prepare('SELECT COUNT(*) AS n FROM conversations WHERE id = ?').get(started.conversationId).n, 0, 'no row of it on the home');
+  } finally {
+    await a.done();
+  }
+});
+
+test('paired over HTTP: a step bootstrap whose link names another project, another slice or another relay\'s project is refused, and nothing is created', async () => {
+  const a = await startHome({ stepLink: () => LINK, peerLevel: PROJECTS_WITH_STEP_LINKS });
+  const b = a.peer;
+  try {
+    await runningOnPeer(a, await a.trigger());
+    const [body] = b.bootstraps;
+    const before = await b.listOwn();
+    const forged = [
+      ['another project', { [SETTLED_PROJECT_REF_FIELD]: { ...LINK, projectId: 'prj_other' } }, /another project than its run/],
+      ['another slice', { [SETTLED_PROJECT_REF_FIELD]: { ...LINK, sliceId: 'slc_other' } }, /another slice than its run/],
+      ['the project alone', { [SETTLED_PROJECT_REF_FIELD]: { ...LINK, sliceId: null } }, /another slice than its run/],
+      ['a home that is not the caller', { [SETTLED_PROJECT_REF_FIELD]: { ...LINK, homeRelayId: 'relay-c' } }, /names another relay/],
+      ['a step ref that names another project', { pipeline_ref: { ...body.pipeline_ref, projectId: 'prj_other' } }, /another project than its run/],
+      ['a step ref that names no project', { pipeline_ref: { ...body.pipeline_ref, projectId: undefined, sliceId: undefined } }, /another project than its run/],
+    ];
+    for (const [what, changed, message] of forged) {
+      const answer = await b.bootstrapAsHome({ ...body, ...changed });
+      assert.equal(answer.status, 403, `${what}: ${JSON.stringify(answer.body)}`);
+      assert.equal(answer.body.code, STEP_LINK_REFUSED, what);
+      assert.match(answer.body.error, message, what);
+      assert.match(answer.body.error, /No conversation was created\./, what);
+    }
+    assert.deepEqual(await b.listOwn(), before, 'the peer made nothing');
+    // The same body unchanged is taken: the refusals were the link's.
+    const again = await b.bootstrapAsHome(body);
+    assert.equal(again.status, 200, JSON.stringify(again.body));
+    assert.equal(b.linkOf(again.body.conversationId).sliceId, 'slc_build');
+  } finally {
+    await a.done();
+  }
+});
+
+test('paired over HTTP: a home that shares no projects, or a peer too old, sends no link; the step runs there without one', async () => {
+  const cases = [
+    ['the home takes no calls from other relays', { peerLevel: PROJECTS_WITH_STEP_LINKS, inboundEnabled: () => false }],
+    ['a peer too old for a step link', { peerLevel: PROJECTS_WITH_STEP_LINKS - 1 }],
+  ];
+  for (const [what, options] of cases) {
+    const a = await startHome({ stepLink: () => LINK, ...options });
+    const b = a.peer;
+    try {
+      const runId = await a.trigger();
+      const started = await runningOnPeer(a, runId);
+      const [body] = b.bootstraps;
+      assert.equal(SETTLED_PROJECT_REF_FIELD in body, false, what);
+      assert.deepEqual([body.pipeline_ref.projectId, body.pipeline_ref.sliceId], [undefined, undefined], what);
+      assert.equal(b.linkOf(started.conversationId), null, what);
+      const own = await b.stepResult(started.conversationId, { run: runId, step: started.id, status: 'ok', outputs: {} });
+      assert.equal(own.status, 200, `${what}: ${JSON.stringify(own.body)}`);
+      await until(() => a.run(runId).state === 'succeeded', `${what}: the run to succeed`);
+    } finally {
+      await a.done();
+    }
+  }
+});
+
+test('paired over HTTP: a peer whose pairing does not let it write to the home\'s projects makes the session without the link', async () => {
+  for (const homeOnPeer of [{ permission: 'read' }, { identityHold: true }]) {
+    const what = JSON.stringify(homeOnPeer);
+    const a = await startHome({ stepLink: () => LINK, peerLevel: PROJECTS_WITH_STEP_LINKS, homeOnPeer });
+    const b = a.peer;
+    try {
+      const runId = await a.trigger();
+      const started = await runningOnPeer(a, runId);
+      assert.deepEqual(b.bootstraps[0][SETTLED_PROJECT_REF_FIELD], LINK, `${what}: the home sent it`);
+      assert.equal(b.linkOf(started.conversationId), null, `${what}: the peer did not take it`);
+      assert.equal(a.step(runId).state, 'running', what);
+    } finally {
+      await a.done();
+    }
   }
 });

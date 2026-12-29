@@ -85,6 +85,7 @@ import { applyAgentSdkState } from './agent-sdk-ui.js';
 import { renderUpdateSection } from './update-ui.js';
 import { applyHostSuspendState, applyRelayShutdownState } from './host-suspend-ui.js';
 import { STORAGE_HOLD_SOCKET_EVENT, applyStorageHoldEvent } from './storage-hold-ui.js';
+import { MAINTENANCE_HOLD_SOCKET_EVENT, applyMaintenanceHoldEvent } from './maintenance-hold-ui.js';
 import { applyClaudeUsageLimit, applyConversationBilling, applyUsageLimitPause } from './usage-limit-ui.js';
 import { applyOpenAIImagePresets, applyOpenAIImageSpendState } from './openai-image-cost-ui.js';
 import { OPENAI_IMAGE_PRESETS_EVENT, OPENAI_IMAGE_USAGE_EVENT } from './openai-image-spend.mjs';
@@ -601,6 +602,10 @@ export async function connectSocket(overrideDeps) {
   // The storage hold: the red bar while held, "Relay resumed" when it ends.
   socket.on(STORAGE_HOLD_SOCKET_EVENT, (payload) => {
     applyStorageHoldEvent(payload || null);
+  });
+  // The maintenance hold: its row in the pending-action banner.
+  socket.on(MAINTENANCE_HOLD_SOCKET_EVENT, (payload) => {
+    applyMaintenanceHoldEvent(payload || null);
   });
   // The Claude usage limit: a conversation's paused turn, and the account's
   // latest report (also sent on connect).

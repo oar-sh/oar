@@ -173,7 +173,46 @@ test('the answer carries the usage of the turns run here under the asking relay\
   assert.deepEqual(body.usage.rows.map((row) => [row.sliceId, row.week, row.provider, row.inputTokens]), [['slc_soil', '2026-11-30', 'cursor', 120]]);
   assert.deepEqual(body.usage.sliceTurns.map((entry) => [entry.slices, entry.noCost, entry.turns]), [[['slc_soil'], ['slc_soil'], 2]]);
   assert.deepEqual(body.usage.weekTurns.map((entry) => [entry.week, entry.turns, entry.noCostTurns]), [['2026-11-30', 2, 2]]);
-  assert.ok(!JSON.stringify(body.usage).includes('c-soil'), 'counts only: no session, no turn');
+  // The counts name no session and no turn; the sessions that booked them are listed apart, by slice.
+  const { sessions, ...counts } = body.usage;
+  assert.ok(!JSON.stringify(counts).includes('c-soil'), 'counts only: no session, no turn');
+  assert.deepEqual(sessions, [{ sliceId: 'slc_soil', conversationId: 'c-soil' }]);
+});
+
+test('the answer lists the unchecked links toward the asking relay that have booked turns, also under a project it did not ask about; checked ones and another relay\'s never', async () => {
+  const r = pairedRelay();
+  r.session('c-soil');
+  r.session('c-typo', { ref: { homeRelayId: HOME, projectId: 'prj_walnut', sliceId: 'slc_typo', setAt: AT, unverified: true } });
+  r.session('c-typo-2', { ref: { homeRelayId: HOME, projectId: 'prj_walnut', sliceId: 'slc_typo', setAt: AT, unverified: true } });
+  r.session('c-lost', { ref: { homeRelayId: HOME, projectId: 'prj_lost', setAt: AT, unverified: true } });
+  r.session('c-idle', { ref: { homeRelayId: HOME, projectId: 'prj_idle', setAt: AT, unverified: true } });
+  r.session('c-shed', { ref: { homeRelayId: OTHER, projectId: 'prj_shed', setAt: AT, unverified: true } });
+  r.turn('c-soil', 'turn-1', 100);
+  r.turn('c-typo', 'turn-2', 10);
+  r.turn('c-typo-2', 'turn-3', 10);
+  r.turn('c-lost', 'turn-4', 10);
+  r.turn('c-shed', 'turn-5', 10);
+  const { body } = await r.call(HOME_ENTRY, { projectId: 'prj_walnut', homeRelayId: HOME });
+  assert.deepEqual(body.usageLinks, [
+    { projectId: 'prj_lost', sessions: 1, turns: 1, since: AT },
+    { projectId: 'prj_walnut', sliceId: 'slc_typo', sessions: 2, turns: 2, since: AT },
+  ]);
+  assert.ok(!JSON.stringify(body.usageLinks).includes('c-typo'), 'counts only: no session, no turn');
+  const shed = await r.call(OTHER_ENTRY, { projectId: 'prj_shed', homeRelayId: OTHER });
+  assert.deepEqual(shed.body.usageLinks, [{ projectId: 'prj_shed', sessions: 1, turns: 1, since: AT }]);
+  // Checked or corrected: gone from the next answer.
+  for (const id of ['c-typo', 'c-typo-2', 'c-lost']) r.db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = ? WHERE id = ?`).run(JSON.stringify({ homeRelayId: HOME, projectId: 'prj_walnut', sliceId: 'slc_soil', setAt: AT }), id);
+  const after = await r.call(HOME_ENTRY, { projectId: 'prj_walnut', homeRelayId: HOME });
+  assert.equal('usageLinks' in after.body, false);
+});
+
+test('cleanActivity keeps of usageLinks ids and counts only, 20 at most', () => {
+  const links = Array.from({ length: 30 }, (_, i) => ({ projectId: `prj_${i}`, sliceId: 'slc_a', sessions: 2, turns: 3, since: AT, title: MARKER }));
+  const out = cleanActivity({ usageLinks: [{ projectId: 'prj bad id', turns: 1 }, { projectId: 'prj_zero', turns: 0 }, ...links] }).usageLinks;
+  assert.equal(out.length, 20);
+  assert.deepEqual(out[0], { projectId: 'prj_0', sliceId: 'slc_a', sessions: 2, turns: 3, since: AT });
+  assert.ok(!JSON.stringify(out).includes(MARKER));
+  assert.equal('usageLinks' in cleanActivity({ usageLinks: [] }), false);
 });
 
 test('cleanActivity keeps the listed fields only, open cards only, 200 of each at most', () => {
@@ -192,6 +231,10 @@ test('cleanActivity keeps the listed fields only, open cards only, 200 of each a
   const waits = cleanActivity({ sessions: [{ id: 'c-a', working: true, waitingOn: 'fire the kiln' }, { id: 'c-b', working: false, waitingOn: 'mix the glaze' }] }).sessions;
   assert.deepEqual(waits.map((row) => row.waitingOn), ['fire the kiln', undefined], 'only a working session names a wait');
   assert.deepEqual(out.cards[0], { kind: 'ask', id: 'a-1', conversationId: null, sliceId: null, status: 'pending', filedAt: AT });
+  // The root of a compacted session's chain, only where it is another session.
+  const roots = cleanActivity({ sessions: [{ id: 'c-late', rootId: 'c-first' }, { id: 'c-same', rootId: 'c-same' }, { id: 'c-odd', rootId: { id: MARKER } }, { id: 'c-long', rootId: 'x'.repeat(400) }] }).sessions;
+  assert.deepEqual(roots.slice(0, 3).map((row) => row.rootId), ['c-first', undefined, undefined]);
+  assert.ok((roots[3].rootId || '').length <= 200);
   assert.equal(out.cards[1].filedAt, null);
   assert.deepEqual(cleanActivity(null), { sessions: [], cards: [] });
   const usage = {
@@ -380,10 +423,10 @@ test('a relay\'s usage is kept with its time; after a restart a sleeping relay s
   h.clock.now += PROJECT_ACTIVITY_ASK_EVERY_MS;
   const [older] = await h.gather.gather('prj_walnut', { ask: true });
   assert.deepEqual([older.usage, older.usageAt, older.usageMissing], [null, null, true]);
-  // A relay no longer paired leaves no usage behind.
+  // A relay no longer paired keeps its last usage, marked.
   const unpaired = home({ relays: [], answer: async () => reply(), usage: () => store });
   await unpaired.gather.gather('prj_walnut', { ask: true });
-  assert.deepEqual(store.keptPeers('prj_walnut'), []);
+  assert.deepEqual(store.keptPeers('prj_walnut').map((row) => [row.relayId, row.unpaired, row.usage.rows[0].inputTokens]), [[SELF, true, 50]]);
   // Without a store (or a throwing one): the page still reads.
   const bare = home({ relays: [lab], answer: async () => reply({ usage }), usage: () => { throw new Error('no database'); } });
   const [plain] = await bare.gather.gather('prj_walnut', { ask: true });

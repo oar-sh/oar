@@ -31,9 +31,13 @@ test('the worker takes the key, the step token and the policy out of its environ
   };
   const settings = takeCodexWorkerEnv(env);
   assert.equal(settings.apiKey.startsWith('sk-proj-'), true);
-  assert.deepEqual({ ...settings, apiKey: undefined }, { apiKey: undefined, model: 'gpt-6.2-sol', baseUrl: 'https://openai.example.com/v1', dataDir: '/data', toolsPolicy: 'decision', plan: false });
+  assert.deepEqual({ ...settings, apiKey: undefined }, { apiKey: undefined, model: 'gpt-6.2-sol', baseUrl: 'https://openai.example.com/v1', dataDir: '/data', toolsPolicy: 'decision', plan: false, billingResume: '' });
   assert.deepEqual(env, { COPILOT_WEB_RELAY_DATA_DIR: '/data', PATH: '/usr/bin' });
   assert.equal(takeCodexWorkerEnv({ OAR_TOOLS_POLICY: 'anything' }).toolsPolicy, '');
+  // A billing switch's launch: the thread to resume is taken, and leaves the environment.
+  const switching = { OPENAI_CODEX_BILLING_RESUME: ' thread-1 ', PATH: '/usr/bin' };
+  assert.equal(takeCodexWorkerEnv(switching).billingResume, 'thread-1');
+  assert.deepEqual(switching, { PATH: '/usr/bin' });
 });
 
 test('builtin.web off for a Codex session reaches the worker: web search disabled; a map without the key keeps it live', () => {

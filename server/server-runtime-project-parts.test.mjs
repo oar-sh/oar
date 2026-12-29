@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 // One set of project parts per relay: the relay_tool dispatcher (the agents'
 // project actions) and the Inbox routes (the owner's answer) share it, so a
 // verification an agent asks for is the one the person answers, and the
-// Inbox is told of it by the same service.
+// Inbox is told of it by the same service. The routes of the cross-relay
+// events get it too: the live activity a paired relay sends lands in the
+// store the project page and read_project read.
 
 const source = readFileSync(new URL('./server-runtime.mjs', import.meta.url), 'utf8');
 
@@ -27,10 +29,10 @@ test('the runtime builds the project parts once', () => {
   assert.match(source, /const projectParts = createProjectParts\(\{[^\n]*\bemit: \(\.\.\.a\) => io\.emit\(\.\.\.a\)/, 'the Inbox and the Projects view learn of changes through the socket, with what the event carries');
 });
 
-test('the dispatcher and the Inbox routes get the same object', () => {
-  for (const name of ['createRemoteRelayDispatcher', 'registerRelayAskRoutes']) {
+test('the dispatcher, the Inbox routes and the relay event routes get the same object', () => {
+  for (const name of ['createRemoteRelayDispatcher', 'registerRelayAskRoutes', 'registerRelayEventRoutes']) {
     const block = callBlock(name);
     assert.equal((block.match(/\bprojects: projectParts\b/g) || []).length, 1, name);
   }
-  assert.equal((source.match(/\bprojects: projectParts\b/g) || []).length, 2);
+  assert.equal((source.match(/\bprojects: projectParts\b/g) || []).length, 3);
 });

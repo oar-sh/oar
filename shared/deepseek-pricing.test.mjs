@@ -4,6 +4,9 @@ import test from 'node:test';
 import {
   DEEPSEEK_PRICING_SOURCE,
   DEEPSEEK_SEARCH_PRICING,
+  deepseekPeakSchedule,
+  deepseekPeakSegments,
+  deepseekPeakStatus,
   deepseekPriceFor,
   deepseekPricedModel,
   estimateCost,
@@ -109,7 +112,7 @@ test('an unknown model, currency or time has no estimate', () => {
 });
 
 test('the table names its source and date', () => {
-  assert.equal(DEEPSEEK_PRICING_SOURCE.date, '2026-10-19');
+  assert.equal(DEEPSEEK_PRICING_SOURCE.date, '2026-12-29');
   assert.match(DEEPSEEK_PRICING_SOURCE.url, /^https:\/\/api-docs\.deepseek\.com\//);
   assert.equal(DEEPSEEK_SEARCH_PRICING.date, '2026-12-26');
   assert.match(DEEPSEEK_SEARCH_PRICING.url, /^https:\/\/api-docs\.deepseek\.com\//);
@@ -147,4 +150,181 @@ test('searches and fetches are free again from 2026-11-18 04:00 UTC, and still c
   assert.equal(estimateSearchCost({ at: '2026-12-01T02:00:00Z', searchRequests: 1000, currency: 'CNY' }), 0);
   // An unknown currency still has no estimate after the window.
   assert.equal(estimateSearchCost({ at: until, searchRequests: 1, currency: 'EUR' }), null);
+});
+
+// The peak helpers: everything below is asked of isDeepSeekPeakTime, the rule
+// the prices use, so the Check Usage bar cannot disagree with a booked turn.
+const iso = (date) => (date ? date.toISOString() : null);
+const segmentsIso = (from, to) => deepseekPeakSegments(from, to).map((segment) => [iso(segment.from), iso(segment.to), segment.peak ? 'peak' : 'offPeak']);
+const HOUR_MS = 3_600_000;
+
+test('a weekday inside and outside the windows: the period, the next switch and the wait', () => {
+  const inside = deepseekPeakStatus(`${WEDNESDAY}T07:45:00.000Z`);
+  assert.equal(inside.peak, true);
+  assert.equal(iso(inside.nextSwitchAt), `${WEDNESDAY}T10:00:00.000Z`);
+  assert.equal(inside.untilMs, 2.25 * HOUR_MS);
+  const between = deepseekPeakStatus(`${WEDNESDAY}T04:30:00.000Z`);
+  assert.equal(between.peak, false);
+  assert.equal(iso(between.nextSwitchAt), `${WEDNESDAY}T06:00:00.000Z`);
+  assert.equal(between.untilMs, 1.5 * HOUR_MS);
+  // After the day's last window the next switch is on the next day.
+  const evening = deepseekPeakStatus(`${WEDNESDAY}T12:00:00.000Z`);
+  assert.equal(evening.peak, false);
+  assert.equal(iso(evening.nextSwitchAt), '2026-10-22T01:00:00.000Z');
+  assert.equal(evening.untilMs, 13 * HOUR_MS);
+  // Seconds count: the switch is an instant, not a whole number of minutes away.
+  assert.equal(deepseekPeakStatus(`${WEDNESDAY}T09:59:30.000Z`).untilMs, 30_000);
+});
+
+test('today\'s peak windows are those of the UTC day, and none on a weekend', () => {
+  for (const time of ['00:00:00.000', '07:45:00.000', '23:59:59.999']) {
+    const status = deepseekPeakStatus(`${WEDNESDAY}T${time}Z`);
+    assert.equal(status.utcDay, WEDNESDAY);
+    assert.deepEqual(status.peakWindowsUtc.map((window) => [iso(window.from), iso(window.to)]), [
+      [`${WEDNESDAY}T01:00:00.000Z`, `${WEDNESDAY}T04:00:00.000Z`],
+      [`${WEDNESDAY}T06:00:00.000Z`, `${WEDNESDAY}T10:00:00.000Z`],
+    ], time);
+  }
+  assert.deepEqual(deepseekPeakStatus('2026-10-24T12:00:00.000Z').peakWindowsUtc, []);
+  assert.equal(deepseekPeakStatus('2026-10-24T12:00:00.000Z').utcDay, '2026-10-24');
+});
+
+test('Saturday, Sunday and Friday after 10:00 UTC are off-peak until Monday 01:00 UTC', () => {
+  const monday = '2026-10-26T01:00:00.000Z';
+  const cases = [
+    ['2026-10-23T10:00:00.000Z', 63],
+    ['2026-10-23T18:30:00.000Z', 54.5],
+    ['2026-10-24T00:00:00.000Z', 49],
+    ['2026-10-24T12:00:00.000Z', 37],
+    ['2026-10-25T12:00:00.000Z', 13],
+    ['2026-10-25T23:59:00.000Z', 1 + 1 / 60],
+  ];
+  for (const [at, hours] of cases) {
+    const status = deepseekPeakStatus(at);
+    assert.equal(status.peak, false, at);
+    assert.equal(iso(status.nextSwitchAt), monday, at);
+    assert.equal(status.untilMs, Math.round(hours * HOUR_MS), at);
+  }
+  // A weekend day is one off-peak stretch.
+  assert.deepEqual(segmentsIso('2026-10-24T00:00:00.000Z', '2026-10-25T00:00:00.000Z'), [
+    ['2026-10-24T00:00:00.000Z', '2026-10-25T00:00:00.000Z', 'offPeak'],
+  ]);
+  assert.deepEqual(segmentsIso('2026-10-25T00:00:00.000Z', '2026-10-26T00:00:00.000Z'), [
+    ['2026-10-25T00:00:00.000Z', '2026-10-26T00:00:00.000Z', 'offPeak'],
+  ]);
+});
+
+test('the minute before each window edge and the edge itself', () => {
+  const edges = [
+    ['01:00', true, '04:00'],
+    ['04:00', false, '06:00'],
+    ['06:00', true, '10:00'],
+    ['10:00', false, null],
+  ];
+  for (const [edge, peakFrom, next] of edges) {
+    const at = Date.parse(`${WEDNESDAY}T${edge}:00.000Z`);
+    const before = deepseekPeakStatus(at - 60_000);
+    assert.equal(before.peak, !peakFrom, `the minute before ${edge}`);
+    assert.equal(iso(before.nextSwitchAt), new Date(at).toISOString(), `the minute before ${edge}`);
+    assert.equal(before.untilMs, 60_000);
+    const on = deepseekPeakStatus(at);
+    assert.equal(on.peak, peakFrom, edge);
+    assert.equal(iso(on.nextSwitchAt), next ? `${WEDNESDAY}T${next}:00.000Z` : '2026-10-22T01:00:00.000Z', edge);
+  }
+});
+
+test('a local day that lies across two UTC days is cut by its own instants', () => {
+  // UTC-8: Wednesday there is 2026-10-21T08:00Z to 2026-10-22T08:00Z. It has
+  // the end of Wednesday's second window and both of Thursday's first ones.
+  assert.deepEqual(segmentsIso('2026-10-21T08:00:00.000Z', '2026-10-22T08:00:00.000Z'), [
+    ['2026-10-21T08:00:00.000Z', '2026-10-21T10:00:00.000Z', 'peak'],
+    ['2026-10-21T10:00:00.000Z', '2026-10-22T01:00:00.000Z', 'offPeak'],
+    ['2026-10-22T01:00:00.000Z', '2026-10-22T04:00:00.000Z', 'peak'],
+    ['2026-10-22T04:00:00.000Z', '2026-10-22T06:00:00.000Z', 'offPeak'],
+    ['2026-10-22T06:00:00.000Z', '2026-10-22T08:00:00.000Z', 'peak'],
+  ]);
+  // UTC+13: Monday there is 2026-10-18T11:00Z (a Sunday in UTC) to
+  // 2026-10-19T11:00Z: off-peak until Monday's first window by UTC.
+  assert.deepEqual(segmentsIso('2026-10-18T11:00:00.000Z', '2026-10-19T11:00:00.000Z'), [
+    ['2026-10-18T11:00:00.000Z', '2026-10-19T01:00:00.000Z', 'offPeak'],
+    ['2026-10-19T01:00:00.000Z', '2026-10-19T04:00:00.000Z', 'peak'],
+    ['2026-10-19T04:00:00.000Z', '2026-10-19T06:00:00.000Z', 'offPeak'],
+    ['2026-10-19T06:00:00.000Z', '2026-10-19T10:00:00.000Z', 'peak'],
+    ['2026-10-19T10:00:00.000Z', '2026-10-19T11:00:00.000Z', 'offPeak'],
+  ]);
+  // UTC+13 on a Saturday there (2026-10-23T11:00Z, a Friday in UTC, on):
+  // nothing of it is peak, though Friday by UTC is a weekday.
+  assert.deepEqual(segmentsIso('2026-10-23T11:00:00.000Z', '2026-10-24T11:00:00.000Z'), [
+    ['2026-10-23T11:00:00.000Z', '2026-10-24T11:00:00.000Z', 'offPeak'],
+  ]);
+});
+
+test('a local day of 23 hours and one of 25 hours are cut as long as they are', () => {
+  // New York, Sunday 2027-03-14, the clock goes forward: the day runs from
+  // 05:00Z to 04:00Z, 23 hours, and its evening is Monday's first window.
+  const short = deepseekPeakSegments('2027-03-14T05:00:00.000Z', '2027-03-15T04:00:00.000Z');
+  assert.equal(short.reduce((sum, segment) => sum + (segment.to - segment.from), 0), 23 * HOUR_MS);
+  assert.deepEqual(short.map((segment) => [iso(segment.from), iso(segment.to), segment.peak]), [
+    ['2027-03-14T05:00:00.000Z', '2027-03-15T01:00:00.000Z', false],
+    ['2027-03-15T01:00:00.000Z', '2027-03-15T04:00:00.000Z', true],
+  ]);
+  // New York, Sunday 2026-11-01, the clock goes back: 04:00Z to 05:00Z, 25
+  // hours, with all of Monday's first window and an hour after it.
+  const long = deepseekPeakSegments('2026-11-01T04:00:00.000Z', '2026-11-02T05:00:00.000Z');
+  assert.equal(long.reduce((sum, segment) => sum + (segment.to - segment.from), 0), 25 * HOUR_MS);
+  assert.deepEqual(long.map((segment) => [iso(segment.from), iso(segment.to), segment.peak]), [
+    ['2026-11-01T04:00:00.000Z', '2026-11-02T01:00:00.000Z', false],
+    ['2026-11-02T01:00:00.000Z', '2026-11-02T04:00:00.000Z', true],
+    ['2026-11-02T04:00:00.000Z', '2026-11-02T05:00:00.000Z', false],
+  ]);
+});
+
+test('a stretch that starts or ends inside a minute keeps its own ends', () => {
+  assert.deepEqual(segmentsIso('2026-10-21T00:59:30.500Z', '2026-10-21T01:00:30.250Z'), [
+    ['2026-10-21T00:59:30.500Z', '2026-10-21T01:00:00.000Z', 'offPeak'],
+    ['2026-10-21T01:00:00.000Z', '2026-10-21T01:00:30.250Z', 'peak'],
+  ]);
+  assert.deepEqual(deepseekPeakSegments('2026-10-21T01:00:00.000Z', '2026-10-21T01:00:00.000Z'), []);
+  assert.deepEqual(deepseekPeakSegments('2026-10-21T02:00:00.000Z', '2026-10-21T01:00:00.000Z'), []);
+  assert.deepEqual(deepseekPeakSegments('not a time', '2026-10-21T01:00:00.000Z'), []);
+  assert.equal(deepseekPeakStatus('not a time'), null);
+  assert.equal(deepseekPeakSchedule('not a time', null), null);
+});
+
+test('a Chinese public holiday reads as the prices book it: its peak hours are peak', () => {
+  // 2026-10-01 (a Thursday) is China's National Day. DeepSeek charges
+  // off-peak all day; the prices do not know the date and neither does the
+  // helper, so both say peak and the bar shows what a turn is booked at.
+  const at = '2026-10-01T02:00:00.000Z';
+  assert.equal(deepseekPriceFor({ model: 'deepseek-flash', at }).peak, true);
+  const status = deepseekPeakStatus(at);
+  assert.equal(status.peak, true);
+  assert.equal(iso(status.nextSwitchAt), '2026-10-01T04:00:00.000Z');
+  assert.equal(status.peakWindowsUtc.length, 2);
+});
+
+test('the helpers and the prices agree on peak for every quarter hour of a week', () => {
+  const start = Date.parse('2026-10-19T00:00:00.000Z');
+  const end = start + 7 * 24 * HOUR_MS;
+  const segments = deepseekPeakSegments(start, end);
+  const schedule = deepseekPeakSchedule(start, end);
+  assert.equal(schedule.from, '2026-10-19T00:00:00.000Z');
+  assert.equal(schedule.to, '2026-10-26T00:00:00.000Z');
+  assert.equal(schedule.peakAtStart, false);
+  // Two windows on each of five weekdays: twenty switches.
+  assert.equal(schedule.switches.length, 20);
+  assert.deepEqual(schedule.switches, segments.slice(1).map((segment) => iso(segment.from)));
+  let checked = 0;
+  // Off the quarter hour by seven minutes and a few seconds, so the sample
+  // is not only whole hours.
+  for (let at = start + 7 * 60_000 + 13_000; at < end; at += 15 * 60_000) {
+    const priced = deepseekPriceFor({ model: 'deepseek-v4-pro', at: new Date(at), currency: 'CNY' }).peak;
+    const segment = segments.find((entry) => at >= entry.from.getTime() && at < entry.to.getTime());
+    assert.equal(segment.peak, priced, new Date(at).toISOString());
+    assert.equal(deepseekPeakStatus(at).peak, priced, new Date(at).toISOString());
+    const switchesBefore = schedule.switches.filter((entry) => Date.parse(entry) <= at).length;
+    assert.equal(switchesBefore % 2 === 1 ? !schedule.peakAtStart : schedule.peakAtStart, priced, new Date(at).toISOString());
+    checked += 1;
+  }
+  assert.equal(checked, 7 * 24 * 4);
 });

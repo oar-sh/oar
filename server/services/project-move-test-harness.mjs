@@ -110,7 +110,7 @@ export function makeRelay(w, name, { offers = false, atOnce = !offers } = {}) {
     repository: { hasUnlock: () => true, hasContactFrom: () => false, getConversationOrigin: () => null, listActiveLocalSessions: () => [] },
     db,
     getCallerContext: async (conversationId) => ({ conversationId, title: 'worker', provider: 'claude', mode: 'agent', hops: 0, origins: [] }),
-    requestApproval: async () => true,
+    requestApproval: async (request) => (w.approve ? w.approve(request) : true),
     now: () => w.clock.now,
     logger,
     emitStatusEvent: () => {},

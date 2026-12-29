@@ -13,6 +13,7 @@ import { normalizeBackgroundTaskDigest } from '../../shared/worker-runtime/backg
 import { normalizeBuildId } from '../../shared/build-id.mjs';
 import { recordClaudeCliStart } from '../services/claude-session-leftovers.mjs';
 import { normalizeClaudeBilling } from '../services/claude-billing-switch-service.mjs';
+import { normalizeCodexBilling } from '../services/codex-billing-switch-service.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { normalizeClaudeApiUsageReport } from '../services/claude-api-usage-service.mjs';
 import { buildMayHaveRunFailure, mayHaveRunFailureText, turnStartLedgerFor } from '../services/turn-start-ledger.mjs';
@@ -779,8 +780,8 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // (shared/turn-token-usage.mjs). Advisory and idempotent: a retried or
   // reordered report books only what it adds (token-usage-service.mjs).
   // Who ran the turn is the relay's to say: the chat's provider, and for a
-  // Claude chat the posting worker's registered kind (the billing can switch
-  // between turns). A body that says otherwise is logged. A deleted chat
+  // Claude chat or a Codex chat the posting worker's registered kind (the
+  // billing can switch between turns). A body that says otherwise is logged. A deleted chat
   // takes no report, so a late retry cannot book its turn a second time; an
   // archived one does.
   app.post('/api/turn-token-usage', auth, (req, res) => {
@@ -810,6 +811,11 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
       // The worker that ran the turn, then the chat's billing; the report's
       // own word only when the chat has no binding.
       provider = registeredKind || normalizeClaudeBilling(chatProvider);
+    } else if (normalizeCodexBilling(chatProvider)) {
+      // The same for a Codex chat: a ChatGPT plan turn is booked as the
+      // plan's (no cost), an API key turn as the key's (costed, against the cap).
+      const requesterSid = normalizeSessionWorkerId(readBridgeIdentity(req)?.sessionId);
+      provider = normalizeCodexBilling(requesterSid ? sessionWorkerRegistry?.getWorker?.(requesterSid)?.kind : '') || chatProvider;
     } else if (!['claude-cloud', 'deepseek', 'cursor', 'grok', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan'].includes(chatProvider)) {
       return res.status(409).json({ error: 'Conversation keeps no token usage' });
     }

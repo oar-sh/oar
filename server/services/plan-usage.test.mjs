@@ -836,7 +836,7 @@ test('live account usage makes a card without any SDK snapshot', () => {
 test('a non-zero prepaid balance gets a credits row, a zero one does not', () => {
   const withBalance = buildClaudePlanCard({ account: liveAccount({ prepaid: { amount: 1875, currency: 'USD' } }) });
   const credits = withBalance.details.find((section) => section.id === 'claude-credits');
-  assert.deepEqual(credits.rows, [{ label: 'Prepaid credits', value: '$18.75', hint: 'Balance of the organisation' }]);
+  assert.deepEqual(credits.rows, [{ label: 'Prepaid credits', value: '$18.75', hint: 'Balance of the organisation', money: true }]);
 
   const euro = buildClaudePlanCard({ account: liveAccount({ prepaid: { amount: 500, currency: 'eur' } }) });
   assert.equal(euro.details.find((section) => section.id === 'claude-credits').rows[0].value, '5.00 EUR');
@@ -913,7 +913,9 @@ test('the session sections can be issued under another id and wording', () => {
     idPrefix: 'sample', sessionLabel: 'Totals', modelsLabel: 'Models', costLabel: 'Cost', costHint: 'as reported',
   });
   assert.deepEqual(sections.map((section) => [section.id, section.label]), [['sample-session', 'Totals'], ['sample-models', 'Models']]);
-  assert.deepEqual(sections[0].rows, [{ label: 'Cost', value: '$0.04', hint: 'as reported' }]);
+  assert.deepEqual(sections[0].rows, [{
+    label: 'Cost', value: '$0.04', hint: 'as reported', tokens: { value: '1.5k tokens', hint: 'All models of the session, the four token kinds together' },
+  }]);
   assert.deepEqual(buildClaudeSessionSections(null), []);
 });
 
@@ -1186,4 +1188,33 @@ test('buildChart passes a window of 7, 30 or 90 days and drops anything else', (
   for (const value of [0, 31, '30', null, undefined, 30.5, Number.NaN]) {
     assert.equal(Object.hasOwn(chart(value), 'windowDays'), false, String(value));
   }
+});
+
+test('buildChart: a money chart may carry its token twin (same kind and window, in tokens) or a sentence for Tokens mode; neither is there unless given', () => {
+  const spec = { id: 'spend', label: 'Spend', kind: 'share', unit: 'usd', series: [{ key: 'a', label: 'A' }], items: [{ key: 'd', label: 'D', values: { a: 1.5 } }], windowDays: 7 };
+  const plain = buildChart(spec);
+  assert.deepEqual(Object.keys(plain), ['id', 'label', 'kind', 'unit', 'series', 'items', 'note', 'summary', 'windowDays']);
+  const twinSpec = { id: 'spend-tokens', label: 'Tokens', series: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }], items: [{ key: 'd', label: 'D', values: { a: 120, b: '7' } }], note: ' All kinds. ' };
+  const twinned = buildChart({ ...spec, tokens: { ...twinSpec, kind: 'columns', unit: 'usd', windowDays: 90, tokens: twinSpec, tokensNote: 'x' }, tokensNote: 'not shown beside a twin' });
+  const { tokens, ...money } = twinned;
+  assert.deepEqual(money, plain);
+  assert.deepEqual(tokens, {
+    id: 'spend-tokens',
+    label: 'Tokens',
+    kind: 'share',
+    unit: 'tokens',
+    series: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }],
+    items: [{ key: 'd', label: 'D', values: { a: 120, b: 7 } }],
+    note: 'All kinds.',
+    summary: null,
+    windowDays: 7,
+  });
+  // A twin that is no chart (no id, no items) is left out.
+  for (const bad of [{ ...twinSpec, id: '' }, { ...twinSpec, items: [] }, 'tokens', 7, null]) {
+    assert.deepEqual(buildChart({ ...spec, tokens: bad }), plain);
+  }
+  // Without a window the twin has none either.
+  assert.equal(Object.hasOwn(buildChart({ ...spec, windowDays: null, tokens: twinSpec }).tokens, 'windowDays'), false);
+  assert.deepEqual(buildChart({ ...spec, tokensNote: '  These stay in money.  ' }), { ...plain, tokensNote: 'These stay in money.' });
+  assert.deepEqual(buildChart({ ...spec, tokensNote: '   ' }), plain);
 });

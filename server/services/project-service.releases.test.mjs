@@ -280,6 +280,38 @@ test('an empty group only the owner closes; a draft project closes none', () => 
   assert.throws(() => service.closeRelease(owner, 'beta', 'r', { commit: RELEASE_COMMIT }), code(E.draft));
 });
 
+test('next_slice follows the groups\' order when a group is put after another or at the top; the plan right moves one, others are refused', () => {
+  const { service } = seeded();
+  for (const key of ['s1', 's2', 's3']) service.setSliceState(owner, 'alpha', key, { state: 'ready' });
+  for (const key of ['one', 'two', 'three']) service.addReleaseGroup(owner, 'alpha', { key });
+  const keys = () => read(service).releaseGroups.map((g) => g.key);
+  const last = keys().at(-1);
+  const first = keys()[0];
+  const middle = keys()[1];
+  const member = { [first]: 's1', [middle]: 's2', [last]: 's3' };
+  for (const [key, slice] of Object.entries(member)) service.setReleaseMembers(owner, 'alpha', key, { add: { slices: [slice] } });
+  assert.equal(service.nextSlice('alpha').slice.key, 's1');
+  // The last group to the top (after ""), as a drop above the first one sends it.
+  const { version } = group(service, last);
+  service.updateReleaseGroup(planner, 'alpha', group(service, last).id, { after: '' }, { version });
+  assert.deepEqual(keys(), [last, first, middle]);
+  let next = service.nextSlice('alpha');
+  assert.equal(next.slice.key, 's3');
+  assert.equal(next.releaseGroup.key, last);
+  // And after another one, by that group's id.
+  service.updateReleaseGroup(planner, 'alpha', group(service, last).id, { after: group(service, first).id }, { version: group(service, last).version });
+  assert.deepEqual(keys(), [first, last, middle]);
+  assert.equal(service.nextSlice('alpha').slice.key, 's1');
+  service.updateReleaseGroup(owner, 'alpha', group(service, middle).id, { after: '' });
+  assert.equal(service.nextSlice('alpha').slice.key, 's2');
+  // A stale version and a caller without the plan right leave the order alone.
+  assert.throws(() => service.updateReleaseGroup(planner, 'alpha', group(service, last).id, { after: '' }, { version: group(service, last).version + 1 }), code(E.conflict));
+  assert.throws(() => service.updateReleaseGroup(agent('conv-m', ['milestones']), 'alpha', group(service, last).id, { after: '' }), code(E.rightRequired));
+  assert.throws(() => service.updateReleaseGroup(agent('conv-none'), 'alpha', group(service, last).id, { after: '' }), code(E.rightRequired));
+  assert.deepEqual(keys(), [middle, first, last]);
+  assert.equal(service.nextSlice('alpha').slice.key, 's2');
+});
+
 // -- rights -------------------------------------------------------------------
 
 test('rights: the owner, an agent and a peer with the plan right write groups; others are refused', () => {

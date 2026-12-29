@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 
+import { listenOnFetchablePort } from '../../../tests/helpers/fetchable-port.mjs';
 import { startFakeMcpSseServer } from '../../../tests/fake-mcp-sse-server.mjs';
 import { MCP_REFUSALS_PER_ANSWER } from './upstream-http.mjs';
 import { MCP_SSE_PROTOCOL_VERSIONS, createSseParser, createUpstreamSseSession, sseEndpoint, withHeader } from './upstream-sse.mjs';
@@ -17,6 +19,14 @@ async function failsWith(promise, kind) {
     assert.ok(!String(error.message).includes('fake-sse-token-0001'));
     return true;
   });
+}
+
+/** A port fetch calls where nothing listens: drawn, then closed again. */
+async function closedPort() {
+  const server = net.createServer();
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
+  await new Promise((resolve) => server.close(resolve));
+  return port;
 }
 
 const settle = async (check) => {
@@ -128,8 +138,8 @@ test('the GET: 401 auth, 403 refused, 429 rate_limited, 500 down, not an event s
   const upstream = session(silent, { timeoutMs: 200 });
   await failsWith(upstream.request('tools/list'), 'timeout');
   upstream.close();
-  const unreachable = createUpstreamSseSession({ url: 'http://127.0.0.1:1/sse', headers: () => ({ authorization: AUTH }), timeoutMs: 2000, readCap: 1024 });
-  await failsWith(unreachable.request('tools/list'), 'down');
+  const unreachable = createUpstreamSseSession({ url: `http://127.0.0.1:${await closedPort()}/sse`, headers: () => ({ authorization: AUTH }), timeoutMs: 2000, readCap: 1024 });
+  await assert.rejects(unreachable.request('tools/list'), (error) => error.kind === 'down' && /could not reach the server \(ECONNREFUSED\)/.test(error.message));
 });
 
 test('a POST refused: 401 auth, 429 rate_limited, 500 down', async (t) => {

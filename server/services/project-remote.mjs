@@ -24,12 +24,18 @@
 //
 // A call that relay did not answer fails at once with PROJECT_HOME_OFFLINE
 // (503: the relay's name and when it was last seen); a write that may have
-// reached it says its outcome is unknown and gives its write id. No write
-// waits in a queue. Writes an older OAR queued in the outbox
-// (project-outbox.mjs) go out again from here (replay), past the same gates
-// at that time but the reach, which was judged when the session made the
-// call; no card, no count. A write that carries a version goes only to a
-// relay that checks it (`remoteRelays.projects` 3 or more).
+// reached it says its outcome is unknown and gives its write id. One kind
+// of write waits instead, in the outbox (project-outbox.mjs): an
+// update_slice with a state change and its evidence or an appended note
+// (`mayQueueSlice`), by ids, past the reach, the pairing's permission and
+// the rate limit as any call. One that needs an agent right on the slice as
+// this relay sees it (the home's answer, else the last read) does not wait,
+// and a queued one carries no right: the home refuses what needs one when
+// it lands. It answers status "queued" with
+// what was queued. A queued write goes out again from here (replay), past
+// the same gates at that time but the reach, which was judged when the
+// session made the call; no card, no count. A write that carries a version
+// goes only to a relay that checks it (`remoteRelays.projects` 3 or more).
 //
 // Every read_project answered there refreshes this relay's copy of that
 // project's standing rules (project-rules.mjs: delivered to sessions with
@@ -46,11 +52,15 @@ import {
   remoteRelayPermissionAllows,
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, homePermissionRefusal, isRemoteRelayError, isTransientRemoteError, isMissingRemoteRoute, shortId } from './remote-relay-replies.mjs';
-import { PROJECT_ERRORS, ProjectError, normalizeProjectKey } from './project-service.mjs';
+import { PROJECT_ERRORS, ProjectError, normalizeCommit, normalizeProjectKey } from './project-service.mjs';
+import { settleOrigin } from './pending-link.mjs';
 import { creatorLineageField, requestedProjectRef } from './session-project-ref.mjs';
-import { compactRead, findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, refusePeerOwnerStep, sliceRead, withCommitCheck } from './project-peer.mjs';
-import { RECHECK_ACTION, isSlowDown, olderUpdatesText, outboxFailure } from './project-outbox.mjs';
+import { compactRead, findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, refuseOwnerOnlyMove, refusePeerOwnerStep, sliceRead, withCommitCheck } from './project-peer.mjs';
+import { RECHECK_ACTION, isSlowDown, mayQueueSlice, olderUpdatesText, outboxFailure, queuedNote, queuedSummary } from './project-outbox.mjs';
+import { uncheckedUsageLinks, usageWarning } from './project-usage-links.mjs';
+import { sliceTargetBranch } from './project-slice-target.mjs';
 import { repoHintFor } from './project-repo-card.mjs';
+import { createCallSnapshots } from './project-usage-snapshot.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
 export const PROJECTS_CAPABILITY = 'remoteRelays.projects';
@@ -158,8 +168,10 @@ export function createProjectRemote({
   callerGone = () => false,
   noteVerified = () => {},
   noteClaimed = () => {},
+  linkGate = async () => null,
   logger = console,
 } = {}) {
+  const snapshots = createCallSnapshots({ usage: () => parts?.usage?.(), db: () => parts?.database?.() });
   // A `verified` the home took with this relay's commit check: the re-check
   // of a pending one starts here. Never fails the call.
   function tookVerified(input) {
@@ -312,13 +324,18 @@ export function createProjectRemote({
     return ctx;
   }
 
+  // Each call that names a project carries this relay's usage of it
+  // (project-usage-snapshot.mjs).
   function post(ctx, action, body) {
-    return request(ctx, 'POST', PEER_PATHS[action], { body: { ...body, origin: ctx.origin } });
+    // Not the settle of an inherited link (`stay`): it only asks.
+    const snapshot = isPlainObject(body?.args) && !ctx.stay ? snapshots.fieldFor(ctx.relay.relayId, body.args.project) : {};
+    return request(ctx, 'POST', PEER_PATHS[action], { body: { ...body, ...snapshot, origin: ctx.origin } });
   }
 
   // Every read_project the home answers renews this relay's copy of the
   // project's standing rules (project-rules.mjs).
   function heard(ctx, action, answer) {
+    if (isPlainObject(answer?.project)) snapshots.learn(ctx.relay.relayId, answer.project);
     if (action === 'read_project' && isPlainObject(answer?.project)) {
       try {
         parts?.rules?.()?.remember(ctx.relay.relayId, text(answer.project.id), answer.project.rules);
@@ -424,7 +441,7 @@ export function createProjectRemote({
     try {
       return await send();
     } catch (error) {
-      if (remoteCode(error) !== PROJECT_ERRORS.moved) throw error;
+      if (remoteCode(error) !== PROJECT_ERRORS.moved || ctx.stay) throw error;
       const moved = await movedTo(ctx, error, outer, callId, replay);
       const oldRelay = ctx.relay;
       const oldHome = oldRelay.relayId;
@@ -551,15 +568,15 @@ export function createProjectRemote({
     if (action === 'read_project' && isPlainObject(rest.project) && args.slice) return sliceAnswer(ctx, args, rest);
     if (action === 'read_project' && isPlainObject(rest.project)) {
       markVerified(ctx, rest.project.id, sliceIdsOf(rest));
-      if (rest.view === 'compact') return { ok: true, relay: ctx.relay.name, ...withPending(ctx, rest) };
+      if (rest.view === 'compact') return { ok: true, relay: ctx.relay.name, ...withOwnUsage(ctx, withPending(ctx, rest)) };
       outbox?.remember(ctx.relay.relayId, rest);
       // An older home knows no compact view: it answers in full, and this
       // relay makes the compact one of it.
       if (args.view === 'compact') {
         const ignored = (Array.isArray(rest.ignored) ? rest.ignored : []).filter((name) => name !== 'view' && name !== 'states');
-        return { ok: true, relay: ctx.relay.name, ...compactRead(withPending(ctx, rest), { states: args.states }), ...(ignored.length ? { ignored } : {}) };
+        return { ok: true, relay: ctx.relay.name, ...withOwnUsage(ctx, compactRead(withPending(ctx, rest), { states: args.states })), ...(ignored.length ? { ignored } : {}) };
       }
-      return { ok: true, relay: ctx.relay.name, ...withPending(ctx, rest) };
+      return { ok: true, relay: ctx.relay.name, ...withOwnUsage(ctx, withPending(ctx, rest)) };
     }
     if (action === 'next_slice' && PROJECT_ID_RE.test(text(rest.projectId))) markVerified(ctx, rest.projectId, answeredSliceIds(action, rest));
     return { ok: true, relay: ctx.relay.name, ...rest };
@@ -604,6 +621,175 @@ export function createProjectRemote({
     return { ...view, milestones, pendingWrites };
   }
 
+  // read_project of a paired relay's project also lists this relay's own
+  // usage_unattributed warning: the usage it booked under links toward that
+  // relay it has not checked yet (the home sees only what it is sent).
+  function withOwnUsage(ctx, view) {
+    let warning = null;
+    try {
+      warning = usageWarning(uncheckedUsageLinks(parts?.database?.(), { homeRelayId: ctx.relay.relayId }));
+    } catch {
+      warning = null;
+    }
+    if (!warning) return view;
+    // The compact view counts its warnings by kind.
+    if (isPlainObject(view.warnings)) {
+      const kinds = { ...(isPlainObject(view.warnings.kinds) ? view.warnings.kinds : {}) };
+      kinds[warning.kind] = (Number(kinds[warning.kind]) || 0) + 1;
+      return { ...view, warnings: { ...view.warnings, count: (Number(view.warnings.count) || 0) + 1, kinds } };
+    }
+    return { ...view, warnings: [...(Array.isArray(view.warnings) ? view.warnings : []), warning] };
+  }
+
+  // ─── The outbox ────────────────────────────────────────────────────────────
+
+  // A queued update_slice's answer, once its row is stored; null when it is
+  // not. The row keeps the home it was made for and the calling session.
+  function enqueue(call, ctx, { projectId, writeId, body, unsure }) {
+    try {
+      outbox.enqueue({
+        home: ctx.relay.relayId,
+        projectId,
+        writeId,
+        action: 'update_slice',
+        body,
+        maybeSent: unsure,
+        conversationId: call.conversationId,
+        lineageRoot: text(ctx.origin?.lineage?.[0]?.conversationId) || null,
+      });
+    } catch (error) {
+      try {
+        logger?.warn?.(`${LOG_PREFIX} outbox update_slice not queued conv=${shortId(call.conversationId)}: ${logCode(error)}`);
+      } catch {}
+      return null;
+    }
+    return {
+      ok: true,
+      relay: ctx.relay.name,
+      status: 'queued',
+      applied: unsure ? null : false,
+      ...(unsure ? { outcome: 'unknown' } : {}),
+      writeId,
+      queued: queuedSummary({ projectId, sliceId: body.sliceId, sliceKey: body.sliceKey, args: body.args }),
+      note: queuedNote(ctx.relay.name, { unsure }),
+    };
+  }
+
+  /**
+   * An update_slice that never left this relay, queued by ids: those of
+   * `view` (the project as read now), else ids as given or keys the
+   * session's own project resolves (the last read of it). A `verified`
+   * needs the project's repo, from that read or the last one; its commit
+   * check is made now. Null when it may not wait (it then answers as it
+   * would without the outbox): also when it needs an agent right on the
+   * slice as seen here.
+   */
+  async function queueUnsent(call, ctx, action, args, { view = null } = {}) {
+    if (!outbox?.available() || !mayQueueSlice(action, args)) return null;
+    const home = text(ctx.relay?.relayId);
+    if (!home) return null;
+    let ids = null;
+    if (view) {
+      try {
+        const slice = findSliceIn(view, args.slice);
+        ids = { projectId: view.project.id, sliceId: slice.id, sliceKey: slice.key, targetBranch: sliceTargetBranch(slice) || null };
+      } catch {
+        // A slice the view does not show waits by the ids the call gave (the
+        // home judges them); a key needs the view.
+        if (!SLICE_ID_RE.test(text(args.slice))) return null;
+        ids = { projectId: view.project.id, sliceId: text(args.slice), sliceKey: null, targetBranch: null };
+      }
+    } else {
+      ids = outbox.resolveIds(home, ownRef(call.conversationId), args);
+    }
+    if (!ids) return null;
+    const seen = view || outbox.knownView(home, ids.projectId, ids.sliceId);
+    // A move the owner alone makes is refused now, as the home refuses it.
+    refuseOwnerOnlyAsSeen(seen, ids.sliceId, args.state);
+    if (needsRightAsSeen(call, ctx, action, { ...args, slice: ids.sliceId }, seen)) return null;
+    // Refused now, as the home would refuse it when it lands.
+    if (args.commit !== undefined) normalizeCommit(args.commit);
+    let commitCheck = null;
+    let repo = null;
+    if (args.state === 'verified') {
+      const known = view ? { repo: view.project.repo || null } : outbox.knownRepo(home, ids.projectId);
+      if (!known) return null;
+      repo = known.repo;
+      if (repo && text(args.commit)) {
+        commitCheck = await checkForVerify({ conversationId: call.conversationId, repo, targetBranch: ids.targetBranch, commit: args.commit, signal: call.signal });
+      }
+    }
+    const { relay: _relay, ...rest } = args;
+    return enqueue(call, ctx, {
+      projectId: ids.projectId,
+      writeId: text(randomUUID()),
+      body: {
+        args: { ...rest, project: ids.projectId, slice: ids.sliceId },
+        rights: [],
+        ...(commitCheck ? { commitCheck, repo, ...(ids.targetBranch ? { targetBranch: ids.targetBranch } : {}) } : {}),
+        sliceId: ids.sliceId,
+        sliceKey: ids.sliceKey,
+      },
+      unsure: false,
+    });
+  }
+
+  // The owner-only rule on the slice as `seen` here; a slice it does not
+  // show waits by its ids (the home judges it).
+  function refuseOwnerOnlyAsSeen(seen, sliceId, state) {
+    if (!seen || !state) return;
+    let slice = null;
+    try {
+      slice = findSliceIn(seen, sliceId);
+    } catch {
+      return;
+    }
+    refuseOwnerOnlyMove(slice, state);
+  }
+
+  // Whether the update needs an agent right on the project as `seen` here
+  // (the home's answer, or the last read of the slice; none: not known). No
+  // card asks for a queued update and it carries no right, so such a one
+  // never waits. What is seen may be old: the home judges the update again
+  // when it lands, and refuses one that needs a right by then.
+  function needsRightAsSeen(call, ctx, action, args, seen) {
+    if (!seen) return false;
+    const { relay: _relay, ...sent } = args;
+    try {
+      return neededRights(planOn(call, ctx, action, sent, seen)).length > 0;
+    } catch {
+      // Not planned on what is seen (a slice it does not show, a state that
+      // moved on): no right is known to be needed.
+      return false;
+    }
+  }
+
+  // The write itself got no answer: it waits under the write id it went out
+  // with (the home applies an id once), marked when it may have reached the
+  // home. One that needs a right never waits: the home is asked for none on
+  // replay.
+  function queueSent(call, ctx, action, args, payload, { view, plan, needed }) {
+    if (!outbox?.available() || !view || needed.length || !mayQueueSlice(action, args)) return null;
+    let slice = null;
+    try {
+      slice = findSliceIn(view, plan.sliceId);
+    } catch {
+      return null;
+    }
+    return enqueue(call, ctx, {
+      projectId: view.project.id,
+      writeId: payload.writeId,
+      body: {
+        args: payload.args,
+        rights: [],
+        ...(payload.commitCheck ? { commitCheck: payload.commitCheck, repo: plan.verify?.repo || null, ...(plan.verify?.targetBranch ? { targetBranch: plan.verify.targetBranch } : {}) } : {}),
+        sliceId: slice.id,
+        sliceKey: slice.key,
+      },
+      unsure: !!ctx.unsure,
+    });
+  }
+
   // The write's plan on `view`; throws the refusal (a project that is
   // moving takes nothing now: PROJECT_MOVING).
   function planOn(call, ctx, action, sent, view) {
@@ -636,20 +822,22 @@ export function createProjectRemote({
         sent.project = view.project.id;
       };
       await readView(scope.own ? await ownProject(ctx, scope.own, args.project, action) : args.project);
-      // A new update never overtakes updates an older OAR queued for the
-      // project: they run first, and the update is planned on the project as
-      // it is after them (read again: the rights, the commit check and the
-      // card follow that). A move during the drain hands the rest to the new
-      // home: one round more.
+      // A new update never overtakes the project's queue: the queue runs
+      // first, and the update is planned on the project as it is after it
+      // (read again: the rights, the commit check and the card follow that).
+      // A move during the drain hands the rest to the new home: one round more.
       for (let round = 0; round < 2 && outbox?.waiting(ctx.relay.relayId, view.project.id); round += 1) {
         // eslint-disable-next-line no-await-in-loop -- the queue runs before the update
         if (!(await outbox.drain(ctx.relay.relayId, view.project.id))) break;
         // eslint-disable-next-line no-await-in-loop -- the read follows the drain
         await readView(view.project.id);
       }
-      // Not drained: the view is older than those updates, so nothing is
-      // judged on it, and the update is refused until they are out.
+      // Not drained: the view is older than the queue, so nothing is judged
+      // on it. An update that may wait goes behind the queue (the home judges
+      // it when it applies); any other is refused until the queue is out.
       if (outbox?.waiting(ctx.relay.relayId, view.project.id)) {
+        const queued = await queueUnsent(call, ctx, action, args, { view });
+        if (queued) return queued;
         stop(503, REMOTE_RELAY_ERROR_CODES.offline, olderUpdatesText(ctx.relay.name), { relay: ctx.relay.name });
       }
     }
@@ -706,10 +894,15 @@ export function createProjectRemote({
       body = await onHome(ctx, action, payload, { retry: true, callId: view?.project?.id || null });
     } catch (error) {
       if ((moves || updates || appends || proposes || marks || targets || deps) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
-      // No answer: one that may have reached the home is told so, with its
-      // write id; nothing waits in a queue.
+      // No answer: an update that may wait is queued under its write id;
+      // any other that may have reached the home is told so, with its write
+      // id, and does not wait.
       const failed = outboxFailure(error);
-      if (failed === 'unsent' || failed === 'unsure') throw new Reply(await homeOffline(ctx, error, { write: true, writeId: ctx.unsure ? payload.writeId : null }));
+      if (failed === 'unsent' || failed === 'unsure') {
+        const queued = queueSent(call, ctx, action, args, payload, { view, plan, needed });
+        if (queued) return queued;
+        throw new Reply(await homeOffline(ctx, error, { write: true, writeId: ctx.unsure ? payload.writeId : null }));
+      }
       throw error;
     }
     const { ok: _ok, relay: _home, ...rest } = isPlainObject(body) ? body : {};
@@ -727,6 +920,15 @@ export function createProjectRemote({
     return answer;
   }
 
+  // A link the session inherited is settled with its home before a call of
+  // the session goes there (project-link-gate.mjs): dropped or still waiting
+  // for the owner answers so, a home that did not answer is offline.
+  async function linkSettled(call, relay, write) {
+    const held = await linkGate(call, relay, { write });
+    if (held?.failure) throw new Reply(held.failure);
+    if (held) throw new Reply(await homeOffline({ relay }, null, { write }));
+  }
+
   /** One project action on the paired relay `relay`: `{ status, body }`; never throws. */
   async function run(call, action, args, relay) {
     const writes = isRemoteRelayTrackerWriteAction(action);
@@ -739,6 +941,7 @@ export function createProjectRemote({
       permit(relay, action);
       audit = writes || proposes;
       rateLimited(call, writes || proposes, relay);
+      await linkSettled(call, relay, writes || proposes);
       ctx = await startCtx(call, relay, { write: writes });
       await needTracker(ctx, writes ? 'nothing was changed' : (proposes ? 'nothing was proposed' : 'nothing was read'));
       if (writes) {
@@ -749,13 +952,27 @@ export function createProjectRemote({
       if (proposes) body = await propose(ctx, args, scope);
       else body = writes ? await write(call, ctx, action, args, scope) : await read(ctx, action, args, scope);
       reply = { status: 200, body };
-      outbox?.kick();
+      if (body?.status !== 'queued') outbox?.kick();
     } catch (error) {
       // The home did not answer (its identity, the pre-read, a read): it is
-      // offline, and nothing was read or sent.
+      // offline, and nothing was read or sent. An update that may wait does.
       const failed = outboxFailure(error);
-      if (failed === 'unsent' || failed === 'unsure') reply = await homeOffline(ctx, error, { write: writes || proposes });
-      else if (error instanceof Reply) reply = error.reply;
+      if (failed === 'unsent' || failed === 'unsure') {
+        let queued = null;
+        let refused = null;
+        if (writes && !ctx.writing) {
+          try {
+            queued = await queueUnsent(call, ctx, action, args);
+          } catch (inner) {
+            // A commit the home would refuse, or a move the owner alone
+            // makes, is refused now, not answered offline.
+            if (inner instanceof ProjectError && (inner.details?.field === 'commit' || inner.code === PROJECT_ERRORS.ownerOnly)) refused = inner;
+          }
+        }
+        if (queued) reply = { status: 200, body: queued };
+        else if (refused) reply = projectRefusal(ctx.relay.name, refused, writes, []);
+        else reply = await homeOffline(ctx, error, { write: writes || proposes });
+      } else if (error instanceof Reply) reply = error.reply;
       else if (error instanceof ProjectError) reply = projectRefusal(ctx.relay.name, error, writes, []);
       else if (isRemoteRelayError(error)) reply = refusalOf(error, ctx.askedRelay || ctx.relay, action, args, ctx.lineNote);
       else {
@@ -775,7 +992,7 @@ export function createProjectRemote({
     if (audit) {
       const ok = reply.status === 200;
       try {
-        auditWrite({ conversationId: call.conversationId, action, relay: { name: ctx.relay.name, id: ctx.relay.id }, session: null, outcome: ok ? 'ok' : text(reply.body?.code) || String(reply.status), ok });
+        auditWrite({ conversationId: call.conversationId, action, relay: { name: ctx.relay.name, id: ctx.relay.id }, session: null, outcome: ok ? (reply.body?.status === 'queued' ? 'queued' : 'ok') : text(reply.body?.code) || String(reply.status), ok });
       } catch {}
     }
     return reply;
@@ -827,7 +1044,7 @@ export function createProjectRemote({
           if (isPlainObject(body.commitCheck)) {
             const projectId = text(answer?.projectId) || text(row.project_id);
             const repo = isPlainObject(body.repo) ? body.repo : outbox?.knownRepo(text(ctx.relay.relayId), projectId)?.repo || null;
-            tookVerified({ home: ctx.relay.relayId, projectId, sliceId: text(answer?.sliceId) || text(body.sliceId), commitCheck: body.commitCheck, repo, conversationId, answer });
+            tookVerified({ home: ctx.relay.relayId, projectId, sliceId: text(answer?.sliceId) || text(body.sliceId), commitCheck: body.commitCheck, repo, ...(text(body.targetBranch) ? { targetBranch: text(body.targetBranch) } : {}), conversationId, answer });
           }
         }
       } catch (error) {
@@ -953,6 +1170,7 @@ export function createProjectRemote({
     };
     try {
       if (!remoteRelayPermissionAllows(entry.permission, 'list_projects')) return unavailable('unavailable');
+      if (await linkGate(call, entry, { bound: LIST_TIMEOUT_MS })) return unavailable('unavailable');
       // One deadline for the identity and the list together.
       const deadline = Date.now() + LIST_TIMEOUT_MS;
       if (!(await hasTracker(ctx, LIST_TIMEOUT_MS))) return unavailable(TOO_OLD);
@@ -1013,10 +1231,15 @@ export function createProjectRemote({
    * never stored. For a session on a paired relay (`local` false),
    * project_relay names this relay: the ref of its own project, which that
    * relay takes from its home alone.
+   * `homeRelayId`: the link a new session inherited (`conversationId` is
+   * that session, session-project-inherit.mjs), settled with the paired
+   * relay of that instance id alone, whatever its name; a project that
+   * moved is not followed.
    */
-  async function settleSessionRef({ conversationId, caller = null, signal, args, local, req = null } = {}) {
+  async function settleSessionRef({ conversationId, caller = null, signal, args, local, req = null, homeRelayId = '' } = {}) {
     const nothing = 'Nothing was created or changed.';
-    const name = text(args.project_relay).replace(/^@/, '');
+    const stored = text(homeRelayId);
+    const name = stored ? '' : text(args.project_relay).replace(/^@/, '');
     const selfName = text(await registry.selfName?.());
     const here = name.toLowerCase() === REMOTE_RELAY_LOCAL_ALIAS || (selfName && name.toLowerCase() === selfName.toLowerCase() && !(await registry.resolve(name))?.relay);
     if (here && local) return { ref: null };
@@ -1028,21 +1251,24 @@ export function createProjectRemote({
       if (!here) {
         return { failure: failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, `For a session on a paired relay, project_relay names this relay ("${REMOTE_RELAY_LOCAL_ALIAS}"${selfName ? ` or "${selfName}"` : ''}): it links the session to a project kept here. A project on "${name}" is linked from the session's own relay or from "${name}". ${nothing}`, { relay: name }) };
       }
-      const asked = requestedProjectRef(projectRefs, { project: args.project, slice: args.slice ?? null }, nothing);
+      const asked = requestedProjectRef(projectRefs, { project: args.project, slice: args.slice ?? null, milestone: args.milestone ?? null }, nothing);
       if (asked.refusal) return { failure: { status: asked.refusal.status, body: asked.refusal.body } };
       return { ref: asked.ref };
     }
-    const resolved = await registry.resolve(name);
+    // The inherited link's relay by its stored id: one held for its identity is known by name, and not asked.
+    const kept = stored ? ((await registry.list?.()) || []).find((item) => text(item?.relayId) === stored) || null : null;
+    const resolved = stored ? { relay: kept && !kept.identityHold ? kept : null } : await registry.resolve(name);
     if (!resolved?.relay) {
-      return { failure: failure(404, REMOTE_RELAY_ERROR_CODES.unknown, `No paired relay is called "${name}" (project_relay). ${nothing}`.trim(), { relay: name }) };
+      return { failure: failure(404, REMOTE_RELAY_ERROR_CODES.unknown, `${stored ? 'The project\'s relay is not paired with this one' : `No paired relay is called "${name}" (project_relay)`}. ${nothing}`.trim(), { relay: stored ? text(kept?.name) || stored : name }) };
     }
     const call = { conversationId, req, signal };
     let ctx = { relay: resolved.relay };
     try {
       const scope = reach(call, resolved.relay, { project: args.project ?? '' });
       permit(resolved.relay, 'read_project');
-      ctx = { relay: resolved.relay, caller: caller || { conversationId }, hops: nonNegativeInt(caller?.hops) + 1, conversationId, signal };
-      ctx.origin = { ...(await buildOrigin(ctx)), ...creatorLineageField(projectRefs, conversationId) };
+      // An inherited link's settle asks as the session alone: no caller's facts, no line (pending-link.mjs).
+      ctx = { relay: resolved.relay, caller: (!stored && caller) || { conversationId }, hops: nonNegativeInt(stored ? 0 : caller?.hops) + 1, conversationId, signal, stay: !!stored };
+      ctx.origin = stored ? settleOrigin(await buildOrigin(ctx), conversationId) : { ...(await buildOrigin(ctx)), ...creatorLineageField(projectRefs, conversationId) };
       try {
         await needTracker(ctx, 'no session was created or changed');
         const project = scope.own ? await ownProject(ctx, scope.own, args.project, 'read_project') : args.project;
@@ -1052,7 +1278,7 @@ export function createProjectRemote({
         const slice = args.slice ? findSliceIn(view, args.slice) : null;
         // A paused project: create_session's bootstrap holds the session on it (project-pause-hold.mjs).
         const paused = view.project.state === 'paused' ? { paused: { key: view.project.key, pausedUntil: view.project.pausedUntil || null } } : {};
-        return { ref: { homeRelayId: ctx.relay.relayId, projectId: view.project.id, sliceId: slice?.id || null, ...paused } };
+        return { ref: { homeRelayId: ctx.relay.relayId, projectId: view.project.id, sliceId: slice?.id || null, ...projectRefs.milestonePart(view, args.milestone), ...paused }, ...(stored ? { home: ctx.relay.name } : {}) };
       } catch (error) {
         if (!isTransientRemoteError(error)) throw error;
         // Not reached: by ids only, under the same reach.

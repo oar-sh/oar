@@ -61,6 +61,33 @@ export const PICK_OUTPUTS = Object.freeze([
   { name: 'considered', type: 'list', items: { type: 'json' } },
 ]);
 
+// -- the maintenance hold ------------------------------------------------------
+
+// The gate that holds the relay until it is idle, and the reboot that may
+// follow it in the same run (docs/host-maintenance.md).
+export const RELAY_HOLD_SEGMENT_TYPE = 'relay_hold';
+export const RELAY_REBOOT_SEGMENT_TYPE = 'relay_reboot';
+/** The input of a relay_reboot segment: the gate's hold_id. */
+export const RELAY_HOLD_ID_INPUT = 'hold_id';
+/** Inputs of a relay_hold segment that stand in for its properties when wired. */
+export const RELAY_HOLD_INPUTS = Object.freeze(['deadline', 'settle_seconds', 'lease_minutes', 'watcher_hours']);
+export const RELAY_HOLD_DEFAULTS = Object.freeze({ deadline_minutes: 60, settle_seconds: 120, lease_minutes: 10, watcher_hours: 6, poll_seconds: 15 });
+
+export const RELAY_HOLD_OUTPUTS = Object.freeze([
+  { name: 'idle', type: 'boolean' },
+  // Not idle: the last blockers, or why the wait ended; idle: how long it held still.
+  { name: 'reason', type: 'text' },
+  { name: 'waited_s', type: 'number' },
+  // The key to the reboot; left out when the relay is not held any more.
+  { name: 'hold_id', type: 'text', required: false },
+]);
+
+export const RELAY_REBOOT_OUTPUTS = Object.freeze([
+  { name: 'rebooted', type: 'boolean' },
+  { name: 'dry_run', type: 'boolean' },
+  { name: 'reason', type: 'text' },
+]);
+
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const FIELD = '[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*';
 const ORDER_BY = new RegExp(`^(${FIELD})\\s+(asc|desc)$`);
@@ -242,6 +269,12 @@ export function checkLocalSegments(model, add, context = null) {
     if (segment.type === RESOURCES_SEGMENT_TYPE) {
       if (segment.min_disk_mb !== undefined && !Object.hasOwn(inputs, RESOURCES_PATH_INPUT)) {
         add('property_value', where, `min_disk_mb needs a ${RESOURCES_PATH_INPUT} input: the folder whose disk is measured`, [...at, 'min_disk_mb']);
+      }
+      continue;
+    }
+    if (segment.type === RELAY_REBOOT_SEGMENT_TYPE) {
+      if (!Object.hasOwn(inputs, RELAY_HOLD_ID_INPUT)) {
+        add('property_missing', where, `a relay_reboot needs a ${RELAY_HOLD_ID_INPUT} input: the hold_id output of this pipeline's relay_hold gate`, at);
       }
       continue;
     }

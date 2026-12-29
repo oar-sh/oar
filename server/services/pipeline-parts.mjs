@@ -40,7 +40,7 @@
 
 import { OPENAI_IMAGE_PRESETS_SETTING_KEY, parseOwnOpenAIImagePresets } from '../../shared/openai-image-presets.mjs';
 import { controlPortType, declaredControl } from '../../shared/pipeline-controls.mjs';
-import { PICK_SEGMENT_TYPE, RESOURCES_SEGMENT_TYPE } from '../../shared/pipeline-local-segments.mjs';
+import { PICK_SEGMENT_TYPE, RELAY_HOLD_SEGMENT_TYPE, RELAY_REBOOT_SEGMENT_TYPE, RESOURCES_SEGMENT_TYPE } from '../../shared/pipeline-local-segments.mjs';
 import { listItemPort, portConstraints, readSegmentInput, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
 import { registerPipelineFileRoutes } from '../routes/pipeline-file-routes.mjs';
 import { registerPipelineScriptRoutes } from '../routes/pipeline-script-routes.mjs';
@@ -71,6 +71,7 @@ import { createRelayNameCheck } from './pipeline-relay-names.mjs';
 import { createLaterCancels, createRelaySeen, createRelayStates } from './pipeline-relay-offline.mjs';
 import { createRemoteCalls } from './pipeline-remote-calls.mjs';
 import { createPipelineResources } from './pipeline-resources.mjs';
+import { createRelayHoldSegments, startBusyCheck } from './pipeline-relay-hold-segment.mjs';
 import { createResourcesHandler } from './pipeline-resources-segment.mjs';
 import { createPipelineRunWaiter } from './pipeline-run-waiter.mjs';
 import { confineCwd } from './pipeline-script-runner.mjs';
@@ -177,6 +178,10 @@ export function createPipelineParts({
   runWaiterTimers = null,
   // The storage hold (storage-hold.mjs): while it holds, the engine starts and times out no step.
   isHeld = () => false,
+  // The maintenance hold (relay-maintenance-hold.mjs) and what the relay is busy with
+  // (() => ({ host, tasks })): the relay_hold and relay_reboot segments. Without the hold there are none.
+  maintenanceHold = null,
+  relayActivity = null,
   // token => { conversationId } | null: the owner secret store's verifyGatewayToken. Without it there is no MCP gateway.
   verifyGatewayToken = null,
   // conversationId => oarg1_ token: the owner secret store's mintGatewayToken (a worker's delivery carries it).
@@ -368,7 +373,8 @@ export function createPipelineParts({
       logger,
     });
     calls.register();
-    createPipelineProjectLink({ engine, pipelines: service, projects, db, liveConversationId, logger }).register();
+    const projectLink = createPipelineProjectLink({ engine, pipelines: service, projects, db, liveConversationId, logger });
+    projectLink.register();
     let scripts = null;
     // Shared by the steps on paired relays: the last good call to each, and the cancels a lost relay could not take yet.
     const relaySeen = createRelaySeen();
@@ -423,6 +429,21 @@ export function createPipelineParts({
     engine.use(scripts.hooks);
     // What this relay has free now, its GPU line included (pipeline-resources-segment.mjs).
     engine.registerHandler(RESOURCES_SEGMENT_TYPE, createResourcesHandler({ gpuLine: () => resources.line('gpu') }));
+    if (maintenanceHold) {
+      const holdSegments = createRelayHoldSegments({
+        hold: maintenanceHold,
+        db,
+        dataDir,
+        ...(relayActivity ? { activity: relayActivity } : {}),
+        typeOf: (runId, segment) => engine.runRevision(runId)?.model?.segments?.[segment]?.type,
+        runCheck: (ask) => startBusyCheck({ ...ask, dataDir, workspaceRoot: pipelineRoot() }),
+        selfRelayId: () => self,
+        logger,
+      });
+      engine.registerHandler(RELAY_HOLD_SEGMENT_TYPE, holdSegments.gate);
+      engine.registerHandler(RELAY_REBOOT_SEGMENT_TYPE, holdSegments.reboot);
+      engine.use(holdSegments.hooks);
+    }
     // The merge node after branches (pipeline-pick.mjs).
     // A branch's or a pick's `relay <name> online|offline`: the pairing's fresh state, else one short probe.
     const relayStates = createRelayStates({ registry: relays, seen: relaySeen, selfName: () => relays?.selfName?.() || '' });
@@ -454,7 +475,7 @@ export function createPipelineParts({
       ticketFiles: (ask) => [...scripts.ticketFiles(ask), ...remoteCalls.calleeFiles(ask)],
       logger,
     });
-    const executors = createPipelineExecutors({ db, engine, selfRelayId: () => self, selfName: () => relays?.selfName?.() || '', calls: pipelineCalls, stmts, emit, wake, liveConversationId, workspaceRoot: () => pipelineRoot(), mcpServers, mcpHealthOf: (name) => gateway?.health(name)?.state ?? null, logger });
+    const executors = createPipelineExecutors({ db, engine, selfRelayId: () => self, selfName: () => relays?.selfName?.() || '', calls: pipelineCalls, stmts, emit, wake, liveConversationId, workspaceRoot: () => pipelineRoot(), mcpServers, mcpHealthOf: (name) => gateway?.health(name)?.state ?? null, stepLink: (step, run) => projectLink.sessionRefOf(step, run), inboundEnabled: () => relays?.getSelfSettings?.()?.inboundEnabled === true, logger });
     executors.register();
     // The maintainer's cases on failure and route-loop holds (S16.4).
     const cases = createMaintainerCases({

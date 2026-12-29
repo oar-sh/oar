@@ -3,7 +3,17 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import http from "node:http";
 
-import { FETCH_BAD_PORTS, listenOnFetchablePort } from "./fetchable-port.mjs";
+import { FETCH_BAD_PORTS, isFetchBlockedPort, listenOnFetchablePort } from "./fetchable-port.mjs";
+
+test("isFetchBlockedPort: a blocked port, a free one, and both edges of 6665-6669", () => {
+  assert.equal(isFetchBlockedPort(6000), true);
+  assert.equal(isFetchBlockedPort(10080), true);
+  assert.equal(isFetchBlockedPort(41234), false);
+  assert.equal(isFetchBlockedPort(6664), false);
+  assert.equal(isFetchBlockedPort(6665), true);
+  assert.equal(isFetchBlockedPort(6669), true);
+  assert.equal(isFetchBlockedPort(6670), false);
+});
 
 /** A server whose listen(0) draws `ports` in turn. */
 function drawingServer(ports) {

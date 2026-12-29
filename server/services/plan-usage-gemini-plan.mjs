@@ -7,8 +7,10 @@
  * telemetry off, so the card is built from what ACP gives (the owner's
  * decision on the usage slice, "ACP meter + click-to-check quota"):
  *  - the tokens of every turn, booked in turn_token_usage (provider
- *    gemini-plan, no cost): the Tokens sections and the charts by day are
- *    added after this card like every card's (plan-usage-tokens.mjs);
+ *    gemini-plan) with OAR's estimate at Gemini API prices, never charged
+ *    (gemini-plan-cost.mjs): the Tokens sections and the charts by day are
+ *    added after this card like every card's (plan-usage-tokens.mjs,
+ *    plan-usage-token-charts.mjs, "at API prices (estimate, unconfirmed)");
  *  - the context fill of the conversation the modal was opened from, from
  *    agy's usage_update (the worker's gemini-plan-context-usage report);
  *  - a note that the quota left is not reported while no check named it,

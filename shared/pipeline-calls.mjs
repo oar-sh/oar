@@ -53,6 +53,22 @@ export const CALL_PROBLEMS = Object.freeze({
 });
 /** Call problems that refuse an active save outright; the others make it unusable like any problem. */
 export const CALL_GRAPH_PROBLEMS = Object.freeze([CALL_PROBLEMS.cycle, CALL_PROBLEMS.tooDeep]);
+/** Fields of run_pipeline itself; given inside its inputs they are refused with a pointer to the field. */
+export const RUN_FIELDS = Object.freeze(['dedupe_key']);
+
+/**
+ * A value given to a pipeline's input (by run_pipeline, a trigger or a
+ * calling pipeline), as the input takes it: a finite number into a text
+ * input is its decimal text, the text "true" or "false" into a boolean input
+ * is that boolean. Anything else stays as given; the port check refuses
+ * what does not fit (NaN, Infinity, an object or a list into text, any
+ * other text into a boolean).
+ */
+export function callInputValue(port, value) {
+  if (port?.type === 'text' && typeof value === 'number' && Number.isFinite(value)) return String(value);
+  if (port?.type === 'boolean' && (value === 'true' || value === 'false')) return value === 'true';
+  return value;
+}
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const segmentsOf = (model) => (isMap(model?.segments) ? Object.entries(model.segments).filter(([, segment]) => isMap(segment)) : []);
@@ -269,7 +285,7 @@ export function callPortProblems(model, { lookup, helpers }) {
           }
           const { source } = helpers.readInput(raw);
           if (source.kind === 'literal') {
-            for (const problem of helpers.checkPortValue(port, source.value, { schemas: isMap(child.model?.schemas) ? child.model.schemas : {} })) {
+            for (const problem of helpers.checkPortValue(port, callInputValue(port, source.value), { schemas: isMap(child.model?.schemas) ? child.model.schemas : {} })) {
               add(CALL_PROBLEMS.inputType, `segment ${key}, input ${name}: the value does not fit ${child.key}'s input: ${problem.message}`, here);
             }
             continue;

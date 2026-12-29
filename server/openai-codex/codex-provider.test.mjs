@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { OPENAI_CODEX_CODES } from '../../shared/openai-codex.mjs';
 import { modelBridgeOfferedModels } from '../../shared/model-bridge-catalogs.mjs';
+import { codexHomeFor, codexPlanHome } from './codex-paths.mjs';
 import { OPENAI_CODEX_DISABLED_CODE } from './codex-settings-state.mjs';
 import {
   OPENAI_BRIDGE_CHATS_OFF_CODE,
@@ -143,4 +147,31 @@ test('account events: a sign-out and a change reach each listener, a throwing on
   off();
   hooks.onChange();
   assert.equal(heard.length, 3);
+});
+
+test('copyThreadRollout copies a chat\'s thread between the two homes of this relay\'s data folder, and nowhere else', (t) => {
+  const dataDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oar-codex-provider-')));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const thread = '0199aaaa-bbbb-7ccc-8ddd-eeeeffff0002';
+  const dated = ['sessions', '2026', '10', '25'];
+  const name = `rollout-2026-10-25T12-00-00-${thread}.jsonl`;
+  const keyHome = codexHomeFor(dataDir, 'conv-1');
+  fs.mkdirSync(path.join(keyHome, ...dated), { recursive: true });
+  fs.writeFileSync(path.join(keyHome, ...dated, name), '{"type":"session_meta"}\n');
+  const made = createOpenAICodexProvider({
+    readAppSettingValue: () => '',
+    dataDir,
+    // No account host: nothing of Codex starts in this test.
+    createAccount: () => ({ startDailyRefresh() {} }),
+    stateOptions: { findSdkDir: () => null, resolveBinary: () => ({ ok: false }) },
+  });
+  // A caller cannot name another data folder: the provider's own is used.
+  const elsewhere = path.join(dataDir, 'elsewhere');
+  const copy = made.copyThreadRollout({ conversationId: 'conv-1', threadId: thread, from: 'openai-codex', to: 'codex-plan', dataDir: elsewhere });
+  const arrived = path.join(codexPlanHome(dataDir), ...dated, name);
+  assert.equal(fs.readFileSync(arrived, 'utf8'), '{"type":"session_meta"}\n');
+  assert.equal(fs.existsSync(elsewhere), false);
+  copy.remove();
+  assert.equal(fs.existsSync(arrived), false);
+  assert.throws(() => made.copyThreadRollout({ conversationId: 'conv-1', threadId: '../auth', from: 'openai-codex', to: 'codex-plan' }));
 });

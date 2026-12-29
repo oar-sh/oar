@@ -12,6 +12,12 @@ import {
   claudeBillingSwitchedText,
   claudeBillingToggleModel,
 } from './claude-billing-toggle.mjs';
+import {
+  __resetCodexBillingToggleForTests,
+  followCodexBilling,
+  initCodexBillingToggle,
+  renderCodexBillingToggle,
+} from './codex-billing-toggle-ui.js';
 import { noteTakenPreferences } from './conversation-preferences.mjs';
 import { conversations, currentConvId, showTransientRelayNotice } from './store.js';
 import { conversationBillingState, onConversationBillingChange, setConversationBilling } from './usage-limit-ui.js';
@@ -58,6 +64,8 @@ function conversationProvider(conversationId) {
 // A switch changes the chat's provider: the composer's model list, the lock
 // note and the list pill follow it.
 function followBilling(conversationId, billing) {
+  // A Codex chat's two sides (ChatGPT plan | API key) are the Codex toggle's.
+  if (followCodexBilling(conversationId, billing)) return;
   const provider = String(billing?.provider || '').trim().toLowerCase();
   if (provider !== 'claude' && provider !== 'claude-api') return;
   const conversation = conversations[conversationId];
@@ -103,6 +111,8 @@ export function renderClaudeBillingToggle() {
   const shared = (() => {
     try { return deps.isSharedReaderMode?.() === true; } catch { return false; }
   })();
+  // A Codex chat's row is drawn by the Codex toggle.
+  if (renderCodexBillingToggle(row, conversationId, { shared })) return;
   const model = conversationId && !shared
     ? claudeBillingToggleModel({
       providerType: conversationProvider(conversationId),
@@ -200,6 +210,7 @@ export async function switchClaudeBilling(conversationId, to) {
 
 export function initClaudeBillingToggle(options = {}) {
   deps = options && typeof options === 'object' ? options : {};
+  initCodexBillingToggle({ ...deps, redraw: renderClaudeBillingToggle });
   onConversationBillingChange((conversationId, billing) => {
     // The relay's own word replaces this page's patch.
     if (billing?.switchable?.refused !== true) switchableBeforeRefusal.delete(conversationId);
@@ -220,6 +231,7 @@ export function initClaudeBillingToggle(options = {}) {
 
 export function __resetClaudeBillingToggleForTests() {
   deps = {};
+  __resetCodexBillingToggleForTests();
   inFlightConversationIds.clear();
   switchableBeforeRefusal.clear();
   claudeApiSettingsKey = '';

@@ -416,3 +416,15 @@ test('openai-codex keeps its thread id in the shared column, as its own runtime'
   assert.equal(rules.rulesFor('conv-a', 'msg-2'), WALNUT_BLOCK);
   assert.deepEqual(rulesRecordOf(storedRef(db, 'conv-a')).runtimes, ['gemini-plan:thread-1', 'openai-codex:thread-1']);
 });
+
+test('a session whose inherited link its home has not answered for gets no rules; once the link is checked it does', () => {
+  const { db, parts, walnut } = setup();
+  session(db, 'conv-new', { homeRelayId: SELF, projectId: walnut, unverified: true, inherited: true });
+  prompt(db, 'conv-new', 'msg-1', 'Start');
+  const rules = parts.rules();
+  const before = storedRef(db, 'conv-new');
+  assert.equal(rules.rulesFor('conv-new', 'msg-1'), '');
+  assert.equal(storedRef(db, 'conv-new'), before, 'nothing recorded');
+  db.prepare(`UPDATE conversations SET ${PROJECT_REF_COLUMN} = ? WHERE id = ?`).run(JSON.stringify({ setAt: AT, homeRelayId: SELF, projectId: walnut }), 'conv-new');
+  assert.equal(rules.rulesFor('conv-new', 'msg-1'), WALNUT_BLOCK);
+});

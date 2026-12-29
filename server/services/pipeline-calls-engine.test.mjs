@@ -172,6 +172,31 @@ test('three levels run: each child takes its root\'s pins, and the outputs come 
   assert.ok(h.changes.filter((detail) => detail.runId === root).every((detail) => !('parentRun' in detail)));
 });
 
+test('a caller\'s number into the child\'s text input and "true" into its boolean start the child with the text and the boolean', async () => {
+  const kid = header('flagged',
+    'inputs:',
+    '  - { name: topic, type: text }',
+    '  - { name: loud, type: boolean }',
+    'segments:',
+    '  write: { type: agent, inputs: { topic: inputs.topic, loud: inputs.loud }, outputs: [{ name: draft, type: text }] }',
+    'outputs: [{ name: draft, type: text, from: write.draft }]',
+  );
+  const top = header('numbered',
+    'inputs:',
+    '  - { name: n, type: number }',
+    'segments:',
+    '  call: { type: pipeline, pipeline: flagged, inputs: { topic: { value: 42 }, loud: { value: "true" } } }',
+    'outputs: [{ name: draft, type: text, from: call.draft }]',
+  );
+  const h = setup([kid, top]);
+  assert.deepEqual(h.pipelines.read('numbered').problems || [], []);
+  const root = await h.trigger('numbered', { n: 1 });
+  const child = h.child(root);
+  assert.deepEqual(JSON.parse(h.row(child).inputs_json), { topic: '42', loud: true });
+  await h.finish(child, 'write', { draft: 'done' });
+  assert.deepEqual([h.run(root).state, h.run(root).outputs], ['succeeded', { draft: 'done' }]);
+});
+
 test('the run-time guard refuses a fourth level and a cycle at trigger, and leaves no row', async () => {
   const h = setup([KID(), CALLER('top', 'kid')]);
   const root = await h.trigger('top');

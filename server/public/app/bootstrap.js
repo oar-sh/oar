@@ -334,7 +334,9 @@ import {
   rememberAutoCompactCloseSave,
   takeAutoCompactCloseSave,
 } from './auto-compact-close-save.mjs';
-import { renderPlanUsageHtml, renderPlanUsageCardHtml, planUsageSubtitle, normalizeUsageProvider, runUsageCardAction } from './plan-usage-view.mjs';
+import { renderPlanUsageHtml, renderPlanUsageCardHtml, planUsageSubtitle, normalizeUsageProvider, runUsageCardAction, claudeAccountFromAuthStatus, withClaudeAccount } from './plan-usage-view.mjs';
+import { startDeepSeekPeakBarTick, stopDeepSeekPeakBarTick } from './deepseek-peak-bar.mjs';
+import { createUsageFlow, paintUsageCards } from './plan-usage-cache.mjs';
 import { revealSelectedTabs, watchTabStripFades } from './tab-strip-fade.mjs';
 import { FONT_SCALE_CHANGE_EVENT, getUiScale, initFontScaling, updateFontScaleFromSelect } from './font-scaling.js';
 import { initClientDiagnostics, recordStatusEvent } from './status-store.mjs';
@@ -3357,58 +3359,35 @@ async function saveSelectedModelsFromModal() {
 // click pins a provider so the modal's Refresh re-renders onto the same tab
 // instead of snapping back. Reset on every fresh open of the modal.
 let usageTabProviderOverride = null;
-// The last usage report, shown at once on the next open while the open tab's
-// provider is read live; kept across reloads in sessionStorage. `fetchedAt`
-// (per card id) decides whether a tab needs a live read when it is shown.
-const USAGE_REPORT_STORAGE_KEY = 'oar.usage.lastReport.v1';
-const USAGE_LIVE_FRESH_MS = 60_000;
-let lastUsageReport = null;
-let usageRefreshInFlight = null;
+// The Claude account line of the cards: read with each relay call, never kept.
+let usageAccount = null;
+const usageModalBody = () => (summaryModalState.kind === 'usage' ? document.getElementById('summary-modal-body') : null);
+const openUsageProvider = () => usageModalBody()?.querySelector('[data-usage-tab].active')?.dataset.usageTab
+  || usageTabProviderOverride
+  || normalizeUsageProvider(activeComposerProviderType());
+// The kept report and its live reads (plan-usage-cache.mjs).
+const usageFlow = createUsageFlow({
+  storage: pageLocalStorage,
+  basePath: resolveAuthCookiePath(),
+  // Usage is the point of the modal; the account line is a garnish, so the two
+  // are settled independently and a failing auth probe cannot blank the cards.
+  load: async (options) => {
+    const [usageResult, authResult] = await Promise.allSettled([loadUsageSummary(options), getClaudeAuthStatus()]);
+    if (authResult.status === 'fulfilled') usageAccount = claudeAccountFromAuthStatus(authResult.value);
+    if (usageResult.status === 'rejected') throw usageResult.reason;
+    return usageResult.value;
+  },
+  render: (report) => renderUsageReport(report),
+  paint: paintUsageReadState,
+  isOpen: () => summaryModalState.kind === 'usage',
+});
 
-function readStoredUsageReport() {
-  try {
-    const parsed = JSON.parse(sessionStorage.getItem(USAGE_REPORT_STORAGE_KEY) || 'null');
-    return parsed && Array.isArray(parsed.providers) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function storeUsageReport(report) {
-  lastUsageReport = report;
-  try {
-    sessionStorage.setItem(USAGE_REPORT_STORAGE_KEY, JSON.stringify(report));
-  } catch {
-    // Storage full or unavailable: the module copy still serves this page.
-  }
-}
-
-/**
- * The next report: cards the answer read live replace the kept ones; a card
- * the answer only served from its cache replaces nothing newer we hold (a
- * restarted relay has an empty cache and would otherwise blank good cards).
- */
-function mergeUsageReports(kept, answer) {
-  if (!kept || !Array.isArray(kept.providers)) return answer;
-  const live = new Set(Array.isArray(answer?.live) ? answer.live : []);
-  const fetchedAt = { ...(kept.fetchedAt || {}) };
-  const keptById = new Map(kept.providers.map((card) => [normalizeUsageProvider(card?.provider), card]));
-  const providers = (answer.providers || []).map((card) => {
-    const id = normalizeUsageProvider(card?.provider);
-    const previous = keptById.get(id);
-    if (live.has(id) || !previous) {
-      fetchedAt[id] = answer.fetchedAt?.[id] || (live.has(id) ? new Date().toISOString() : null);
-      return card;
-    }
-    // Unavailable from the cache but known from before: keep what we had.
-    return card?.status === 'unavailable' && previous.status !== 'unavailable' ? previous : card;
-  });
-  return { ...answer, providers, fetchedAt };
-}
-
-function usageCardIsFresh(provider) {
-  const at = Date.parse(String(lastUsageReport?.fetchedAt?.[provider] || ''));
-  return Number.isFinite(at) && Date.now() - at < USAGE_LIVE_FRESH_MS;
+/** Each card's age line, stale mark, "updating…" and failed-read note. True while there are cards. */
+function paintUsageReadState() {
+  const body = usageModalBody();
+  if (!body) return false;
+  paintUsageCards(body, usageFlow.state());
+  return !!body.querySelector('[data-usage-panel]');
 }
 
 /**
@@ -3416,28 +3395,20 @@ function usageCardIsFresh(provider) {
  * 'openai' card takes it, and the open modal redraws that card alone.
  */
 function applyImageSpendToUsageReport(state) {
-  if (!state || !Array.isArray(lastUsageReport?.providers)) return;
-  const index = lastUsageReport.providers.findIndex((card) => card?.imageSpend && normalizeUsageProvider(card.provider) === 'openai');
+  const report = usageFlow.report();
+  if (!state || !report) return;
+  const index = report.providers.findIndex((card) => card?.imageSpend && normalizeUsageProvider(card.provider) === 'openai');
   if (index < 0) return;
-  const card = { ...lastUsageReport.providers[index], imageSpend: { ...lastUsageReport.providers[index].imageSpend, ...state } };
-  const providers = lastUsageReport.providers.slice();
+  const card = { ...report.providers[index], imageSpend: { ...report.providers[index].imageSpend, ...state } };
+  const providers = report.providers.slice();
   providers[index] = card;
-  storeUsageReport({ ...lastUsageReport, providers });
-  if (summaryModalState.kind !== 'usage') return;
-  const panel = document.getElementById('summary-modal-body')?.querySelector('[data-usage-panel="openai"]');
+  usageFlow.keep({ ...report, providers });
+  const panel = usageModalBody()?.querySelector('[data-usage-panel="openai"]');
   if (!panel) return;
-  const updating = panel.hasAttribute('data-updating');
   panel.outerHTML = renderPlanUsageCardHtml(card, { active: !panel.hidden });
-  if (updating) markUsageCardUpdating('openai', true);
+  paintUsageReadState();
 }
 onOpenAIImageSpendChange(applyImageSpendToUsageReport);
-
-/** The "Updating…" marker on one card, while its live read runs. */
-function markUsageCardUpdating(provider, updating) {
-  const body = document.getElementById('summary-modal-body');
-  const card = body?.querySelector(`[data-usage-panel="${CSS.escape(provider)}"]`);
-  if (card) card.toggleAttribute('data-updating', !!updating);
-}
 
 /**
  * Delegated because #summary-modal-body's innerHTML is replaced on every render
@@ -3449,13 +3420,13 @@ function initUsageTabControl() {
   if (!body || body.dataset.usageTabsBound === '1') return;
   body.dataset.usageTabsBound = '1';
   body.addEventListener('click', (event) => {
-    const btn = runUsageCardAction(event, body, refreshUsageProvider, { post: (url) => apiFetch(url, { method: 'POST', body: '{}' }) }) ? null : event.target?.closest?.('[data-usage-tab]');
+    const btn = runUsageCardAction(event, body, usageFlow.refresh, { post: (url) => apiFetch(url, { method: 'POST', body: '{}' }) }) ? null : event.target?.closest?.('[data-usage-tab]');
     if (!btn || !body.contains(btn) || summaryModalState.kind !== 'usage') return;
     selectUsageTab(body, btn.dataset.usageTab);
   });
 }
 
-/** DOM toggle first; a tab whose card is older than a minute is then read live. */
+/** DOM toggle first; a tab whose card is stale is then read live. */
 function selectUsageTab(root, provider) {
   const target = String(provider || '').trim();
   if (!target) return;
@@ -3472,121 +3443,53 @@ function selectUsageTab(root, provider) {
   }
   revealSelectedTabs(root);
   usageTabProviderOverride = target;
-  if (!usageCardIsFresh(target)) {
-    refreshUsageProvider(target).catch(() => {});
-  }
+  usageFlow.select(target).catch(() => {});
 }
 
-/**
- * Read one provider live and swap the result into the modal. Serialised: a
- * second request while one runs waits for it and is then made if still
- * needed (the tab may have changed).
- */
-async function refreshUsageProvider(provider) {
-  const target = String(provider || '').trim();
-  if (!target) return;
-  if (usageRefreshInFlight) {
-    await usageRefreshInFlight.catch(() => {});
-    if (usageCardIsFresh(target)) return;
-  }
-  markUsageCardUpdating(target, true);
-  const run = (async () => {
-    const [usageResult, authResult] = await Promise.allSettled([
-      loadUsageSummary({ providers: [target] }),
-      getClaudeAuthStatus(),
-    ]);
-    if (usageResult.status === 'rejected') throw usageResult.reason;
-    const answer = usageResult.value;
-    if (!answer || !Array.isArray(answer.providers)) return;
-    if (summaryModalState.kind !== 'usage') {
-      storeUsageReport(mergeUsageReports(lastUsageReport, answer));
-      return;
-    }
-    const account = authResult.status === 'fulfilled' ? claudeAccountFromAuthStatus(authResult.value) : null;
-    renderUsageReport(mergeUsageReports(lastUsageReport, answer), account);
-  })();
-  usageRefreshInFlight = run;
-  try {
-    await run;
-  } finally {
-    if (usageRefreshInFlight === run) usageRefreshInFlight = null;
-    markUsageCardUpdating(target, false);
-  }
-}
-
-/** Render a report into the open modal and keep it for the next open. */
-function renderUsageReport(report, account, { updating = '' } = {}) {
-  storeUsageReport(report);
+/** Render a report into the open modal. False when it has no card to draw. */
+function renderUsageReport(report) {
   const activeProvider = usageTabProviderOverride
     || normalizeUsageProvider(activeComposerProviderType());
-  const planHtml = renderPlanUsageHtml(withClaudeAccount(report, account), { activeProvider });
+  const planHtml = renderPlanUsageHtml(withClaudeAccount(report, usageAccount), { activeProvider });
   if (!planHtml) return false;
   initUsageTabControl();
   renderSummaryModalContent({
     title: 'Plan usage',
-    subtitle: `${planUsageSubtitle(report)}${updating ? ' · updating…' : ''}`,
+    subtitle: planUsageSubtitle(report),
     bodyHtml: planHtml,
     refresh: refreshOpenUsageTab,
     kind: 'usage',
   });
-  if (updating) markUsageCardUpdating(updating, true);
+  paintUsageReadState();
   // A new strip each render: its selected tab in view, its fade marked.
   watchTabStripFades();
   const body = document.getElementById('summary-modal-body');
   if (body) revealSelectedTabs(body);
+  // The DeepSeek peak bar and the cards' ages follow the clock, on one tick,
+  // until the modal is left.
+  startDeepSeekPeakBarTick(() => document.getElementById('summary-modal-body'), { eachMinute: paintUsageReadState });
+  setSummaryModalLeaveHandler('usage', stopDeepSeekPeakBarTick);
   return true;
 }
 
 /** The modal's Refresh button: the open tab live, nothing else. */
 async function refreshOpenUsageTab() {
-  const body = document.getElementById('summary-modal-body');
-  const active = body?.querySelector('[data-usage-tab].active')?.dataset.usageTab
-    || usageTabProviderOverride
-    || normalizeUsageProvider(activeComposerProviderType());
-  if (!lastUsageReport || !active) {
+  const active = openUsageProvider();
+  if (!usageFlow.report() || !active) {
     await loadUsageSummaryAndRender();
     return;
   }
-  await refreshUsageProvider(active);
+  await usageFlow.refresh(active);
 }
 
 /**
- * `{loggedIn:false}` and "the status call failed" are different answers, so a
- * failure returns null (the card then says nothing) rather than a logged-out
- * claim we cannot back up.
- */
-function claudeAccountFromAuthStatus(payload) {
-  const status = payload?.status;
-  if (!status || typeof status !== 'object') return null;
-  if (status.loggedIn !== true) return { loggedIn: false };
-  return {
-    loggedIn: true,
-    email: status.email || '',
-    plan: status.subscriptionType || '',
-  };
-}
-
-/** Joins the Claude account onto its usage card without mutating the payload. */
-function withClaudeAccount(report, account) {
-  if (!account || !Array.isArray(report?.providers)) return report;
-  return {
-    ...report,
-    providers: report.providers.map((card) => (
-      card && normalizeUsageProvider(card.provider) === 'claude' ? { ...card, account } : card
-    )),
-  };
-}
-
-/**
- * The first open with nothing kept: the open tab's provider is read live and
- * the other cards come from the relay's cache (or are read once when it has
- * none). With a kept report, showUsage renders it first and only refreshes.
+ * Nothing kept and nothing drawn (a relay without the plan-usage service, or
+ * one whose cache-only answer failed): one plain call with the open tab's
+ * provider read live.
  */
 async function loadUsageSummaryAndRender() {
   const activeProvider = usageTabProviderOverride
     || normalizeUsageProvider(activeComposerProviderType());
-  // Usage is the point of the modal; the account line is a garnish, so the two
-  // are settled independently and a failing auth probe cannot blank the cards.
   const [usageResult, authResult] = await Promise.allSettled([
     loadUsageSummary({ providers: activeProvider ? [activeProvider] : null }),
     getClaudeAuthStatus(),
@@ -3594,10 +3497,11 @@ async function loadUsageSummaryAndRender() {
   if (usageResult.status === 'rejected') throw usageResult.reason;
   const d = usageResult.value;
   if (!d) throw new Error('Unable to load usage data');
-  const account = authResult.status === 'fulfilled'
-    ? claudeAccountFromAuthStatus(authResult.value)
-    : null;
-  if (Array.isArray(d.providers) && renderUsageReport(mergeUsageReports(lastUsageReport, d), account)) return;
+  if (authResult.status === 'fulfilled') usageAccount = claudeAccountFromAuthStatus(authResult.value);
+  if (Array.isArray(d.providers)) {
+    usageFlow.take(d);
+    if (renderUsageReport(usageFlow.report())) return;
+  }
   // Legacy relay (or a relay without the plan-usage service): fall back to the
   // Copilot-only text summary rather than showing an empty modal.
   const pct = d.premiumInteractions?.percentRemaining != null
@@ -4083,10 +3987,6 @@ async function showUsage() {
     }
   };
   setUsageBusy(true);
-  // What was shown last time is shown again at once; only the open tab's
-  // provider is read live, and its card is swapped in when the answer comes.
-  const kept = lastUsageReport || readStoredUsageReport();
-  const activeProvider = normalizeUsageProvider(activeComposerProviderType());
   openSummaryModal({
     title: 'Plan usage',
     subtitle: 'Loading…',
@@ -4094,14 +3994,12 @@ async function showUsage() {
     refresh: refreshOpenUsageTab,
     kind: 'usage',
   });
+  // What is kept is shown at once and the buttons are free again; the flow
+  // then asks the relay what it holds and reads the open tab only when stale.
+  if (usageFlow.restore()) setUsageBusy(false);
+  else setSummaryModalLoading(true);
   try {
-    if (kept && renderUsageReport(kept, null, { updating: activeProvider })) {
-      setUsageBusy(false);
-      await refreshUsageProvider(activeProvider);
-      return;
-    }
-    setSummaryModalLoading(true);
-    await loadUsageSummaryAndRender();
+    if (!(await usageFlow.open(openUsageProvider)) && summaryModalState.kind === 'usage') await loadUsageSummaryAndRender();
   } catch (e) {
     renderSummaryModalContent({
       title: 'Plan usage',

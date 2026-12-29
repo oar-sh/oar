@@ -134,15 +134,32 @@ export function cleanOwnerPage(page, { home, viewerRelayId, relayNameOf = () => 
     };
   }
 
+  // A contributor: a third relay's by its relay and role alone, the home's
+  // and the viewer's by their session ids (the viewer names its own).
+  function contributorOf(who) {
+    const relayId = text(who?.relayId) || homeId;
+    const third = isThird(relayId);
+    return {
+      relayId,
+      conversationId: third ? null : text(who?.conversationId) || null,
+      role: text(who?.role),
+      local: false,
+      title: third || relayId === viewer ? null : who?.title || null,
+      relayName: text(who?.relayName) || nameOf(relayId),
+      ...(relayId === viewer ? { viewer: true } : {}),
+    };
+  }
+
   const milestones = list(source.milestones).map((milestone) => {
     const { slices, ...fields } = isPlainObject(milestone) ? milestone : {};
     return {
       ...withoutThirdSessions(fields),
       slices: list(slices).map((slice) => {
-        const { claimed, warnings, ...rest } = isPlainObject(slice) ? slice : {};
+        const { claimed, warnings, contributors, ...rest } = isPlainObject(slice) ? slice : {};
         return {
           ...withoutThirdSessions(rest),
           claimed: claimedOf(claimed),
+          ...(Array.isArray(contributors) ? { contributors: contributors.filter(isPlainObject).map(contributorOf) } : {}),
           ...(Array.isArray(warnings) ? { warnings: warnings.map(warningOf) } : {}),
         };
       }),

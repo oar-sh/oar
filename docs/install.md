@@ -68,9 +68,27 @@ npm install -g @oar-sh/oar
 oar setup
 ```
 
+`package.json` pins OAR's own dependencies exactly. Their own dependencies come from the package's `npm-shrinkwrap.json` only on npm 11: a registry install there gets exactly the shrinkwrap's versions. npm 12 no longer reads a shrinkwrap, so they come out at the newest versions their ranges allow. On npm 12, or for every package at its pin on any npm, install from the release tarball (below).
+
 Neither OAR nor any of its dependencies has an install script, so npm 12 needs no `--allow-scripts`. The agent SDKs are not in the package: the relay downloads them when a provider needs one (see [Agent SDKs](#agent-sdks)).
 
 better-sqlite3 ships its SQLite binding for Linux, macOS and Windows on x64 and arm64. Anywhere else (Android under Termux, 32-bit ARM, FreeBSD) run `oar build-native` once after the install: it compiles the binding in the installed package and needs Python 3, make and a C++ compiler (on Termux, `pkg install python clang make` first). The relay says so when it starts without one. It builds with the node-gyp that comes with npm; where your npm has none, install it with `npm install -g --ignore-scripts node-gyp` (OAR does not download one itself). `oar update` and the **Update** button build it themselves on those platforms; on the others `oar build-native` has nothing to do. Before they install anything there, they check that node-gyp, Python 3, make (GNU make as `gmake` on FreeBSD) and a C++ compiler are present, and refuse the update with what to install when one is missing. If the build still fails, the new version keeps the binding the relay runs on when it comes with the same better-sqlite3; otherwise the running version is installed again, with its binding, and the update reports that it was not kept. Either way the installed package is one whole version the relay can start on, unless reinstalling the running version fails too; then the update says so and names `oar build-native`. `oar update` and the **Update** button install the new version with `npm install -g --ignore-scripts`: no dependency of OAR needs an install script, so none runs during an update.
+
+### Exact pins from the release tarball
+
+`npm install -g` of a tarball file resolves the ranges afresh, on npm 11 too. From 0.9.52 on, `npm ci` in the unpacked tarball installs every package exactly as its `npm-shrinkwrap.json` pins it (in 0.9.51 and earlier it fails with `EUSAGE`):
+
+```bash
+mkdir -p /home/dev/oar && cd /home/dev/oar
+npm pack @oar-sh/oar@0.9.52      # or copy in the tarball you have
+tar -xzf oar-sh-oar-0.9.52.tgz   # unpacks into ./package
+cd package
+npm ci --omit=dev --ignore-scripts
+ln -s /home/dev/oar/package/bin/oar.js /home/dev/.local/bin/oar
+oar setup
+```
+
+`oar update` and **Update** install with `npm install -g`; to stay on exact pins, repeat these steps with the new version instead.
 
 ## From a git checkout
 

@@ -31,6 +31,7 @@ import {
 import { projectThereUrl } from './projects-view.mjs';
 import { bindProjectPageDrag, milestoneDropOrder, sliceDropOrder } from './project-page-drag.mjs';
 import { milestoneListOf, singlesFoldId, withListOrder } from './project-page-releases.mjs';
+import { createReleaseOrder, RELEASE_MOVE_DOWN, RELEASE_MOVE_UP, withReleaseMoves } from './project-release-order.mjs';
 import { closeSettingsDialog, openSettingsDialog, pageSettings, refreshSettingsDialog, settingsAct, settingsDialogIn } from './project-settings-ui.js';
 import { projectImportAnswerRefusal, projectImportAnswerRequest } from './project-import-view.mjs';
 
@@ -1311,6 +1312,20 @@ function releaseMenuOf(releaseId) {
   return [...document.querySelectorAll('.project-page [data-page-action="release-menu"]')].find((node) => node.dataset.releaseId === releaseId) || null;
 }
 
+// The groups' order (project-release-order.mjs): a head dropped, Move up and Move down.
+// Release groups are the home's alone: on a paired relay's page neither moves one.
+const releaseOrder = createReleaseOrder({
+  mayMove: () => !homeRelayId,
+  getPage: () => page,
+  setPage: (next) => { page = next; },
+  openId: () => projectId,
+  paint: () => paint(),
+  call: (...args) => pageCall(...args),
+  reload: () => reload(),
+  notice: (text) => showTransientRelayNotice(text, 6000),
+  refusalText: (result) => readableServerError(result.refusal),
+});
+
 const releasePath = (releaseId, rest = '') => `/releases/${encodeURIComponent(releaseId)}${rest}`;
 
 // The keys the page knows, by kind: key → id.
@@ -1447,9 +1462,10 @@ function openReleaseMenu(opener) {
     if (id === 'fill') return openReleaseMembers(opener, releaseId);
     if (id === 'close') return openReleaseClose(opener, releaseId);
     if (id === 'notes') return openReleaseNotes(opener, releaseId);
+    if (id === RELEASE_MOVE_UP || id === RELEASE_MOVE_DOWN) return Promise.resolve(releaseOrder.step(releaseId, id)).then(() => focusBack(() => releaseMenuOf(releaseId), opener));
     return releaseStep(releaseId, id, opener);
   };
-  openMenuUnder(opener, releaseMenuItems(group), run, {
+  openMenuUnder(opener, withReleaseMoves(releaseMenuItems(group), rawReleases().map((each) => String(each?.id || '')), releaseId), run, {
     label: `Release group ${group.key || ''}`.trim(),
     focus: () => focusBack(() => releaseMenuOf(releaseId), opener),
   });
@@ -1952,13 +1968,15 @@ async function sendOrder(rest, body, staleText) {
 }
 
 /**
- * A row dropped (project-page-drag.mjs): a slice within its milestone, or a
- * milestone, right next to the row it was dropped at; the rows a filter
+ * A row dropped (project-page-drag.mjs): a slice within its milestone, a
+ * release group (project-release-order.mjs) or a milestone, right next to the row it was dropped at; the rows a filter
  * leaves out keep their order, a closed milestone left out never moves itself.
  * Returns the call's promise, or null when the drop changes nothing.
  */
 function dropRow(drop) {
   if (!page || !Array.isArray(page.milestones)) return null;
+  // Release groups are the home's alone (releaseOrder's mayMove).
+  if (drop.kind === 'release') return releaseOrder.drop(drop);
   const idOf = (item) => String(item?.id || '');
   if (drop.kind === 'slice') {
     const milestone = rawMilestone(drop.milestoneId);

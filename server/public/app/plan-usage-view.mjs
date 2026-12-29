@@ -9,8 +9,10 @@
  */
 
 import { escapeHtml } from './context-usage-view.mjs';
-import { CHART_WINDOWS, normalizeChartWindow, readChartWindow } from './plan-usage-chart-window.mjs';
+import { CHART_UNITS, CHART_WINDOWS, normalizeChartUnit, normalizeChartWindow, readChartUnit, readChartWindow } from './plan-usage-chart-window.mjs';
+import { cardHasTokenFigures, figureIsMoney, figureTokens, figureUnitHtml, meterIsMoney, moneyMarkHtml } from './plan-usage-figure-unit.mjs';
 import { sortTabsByLabel } from './tab-strip-fade.mjs';
+import { renderDeepSeekPeakBarHtml } from './deepseek-peak-bar.mjs';
 import {
   imageUsageBadgesHtml,
   imageUsageCardFacts,
@@ -181,7 +183,7 @@ export function meterSummaryText(meter) {
   return '';
 }
 
-function renderMeter(meter, now) {
+function renderMeter(meter, now, unit) {
   const utilization = toNullableNumber(meter.utilization);
   const width = meter.unlimited ? 100 : Math.max(0, Math.min(100, utilization ?? 0));
   const color = meter.unlimited ? '#3fb950' : utilizationColor(utilization);
@@ -197,6 +199,7 @@ function renderMeter(meter, now) {
     severity && severity !== 'normal'
       ? `<span class="plan-usage-flag plan-usage-flag-severity" data-severity="${escapeHtml(severity)}">${escapeHtml(severity.replace(/[_-]+/g, ' '))}</span>`
       : '',
+    meterIsMoney(meter) ? moneyMarkHtml(unit) : '',
   ].filter(Boolean).join('');
   const meta = [summary, countdown].filter(Boolean).join(' · ');
 
@@ -228,7 +231,7 @@ const SERIES_COLORS = 8;
  * equivalent as its label, a tooltip on hover, focus or tap, and the chart
  * has a legend for more than one series and a table view of the same data.
  */
-function renderChart(chart, { chartWindow = null } = {}) {
+function renderChart(chart, shown = {}) {
   const series = Array.isArray(chart?.series) ? chart.series.filter((entry) => entry && entry.key) : [];
   const items = Array.isArray(chart?.items) ? chart.items.filter((entry) => entry && entry.key) : [];
   if (!series.length || !items.length) return '';
@@ -279,7 +282,7 @@ function renderChart(chart, { chartWindow = null } = {}) {
     return `<span class="plan-usage-chart-seg" data-series="${escapeHtml(entry.key)}" style="${dimension}:${share.toFixed(2)}%;background:${seriesColor(index)}" title="${escapeHtml(`${entry.label} ${amount(value)}`)}"></span>`;
   }).join('');
 
-  if (chart.kind === 'share') return renderShareChart(chart, { series, item: items[0], amount, valueOf, seriesColor, windowAttrs: chartWindowAttrs(chart, chartWindow) });
+  if (chart.kind === 'share') return renderShareChart(chart, { series, item: items[0], amount, valueOf, seriesColor, windowAttrs: chartShownAttrs(chart, shown) });
 
   const plot = chart.kind === 'bars'
     ? `<div class="plan-usage-chart-bars">${items.map((item) => `
@@ -320,7 +323,7 @@ function renderChart(chart, { chartWindow = null } = {}) {
         <tbody>${items.filter((item) => totalOf(item) > 0).map((item) => `<tr><th scope="row">${escapeHtml(item.label)}</th>${series.map((entry) => `<td class="plan-usage-detail-value">${escapeHtml(amount(valueOf(item, entry.key)))}</td>`).join('')}${series.length > 1 ? `<td class="plan-usage-detail-value">${escapeHtml(amount(totalOf(item)))}</td>` : ''}</tr>`).join('')}</tbody>
       </table>
     </details>`;
-  const windowAttrs = chartWindowAttrs(chart, chartWindow);
+  const windowAttrs = chartShownAttrs(chart, shown);
   return `
     <figure class="plan-usage-chart plan-usage-chart-kind-${chart.kind === 'bars' ? 'bars' : 'columns'}" data-chart-id="${escapeHtml(chart.id)}" role="group" aria-label="${escapeHtml(chart.label)}"${windowAttrs}>
       <figcaption class="plan-usage-chart-head">
@@ -342,10 +345,15 @@ function axisLabels(items) {
   return [items[0].label, items[Math.floor((items.length - 1) / 2)].label, items[items.length - 1].label];
 }
 
-/** One of the card's 7, 30 and 90 days charts: hidden unless its window is picked. */
-function chartWindowAttrs(chart, chartWindow) {
+/**
+ * One of the card's 7, 30 and 90 days charts is hidden unless its window is
+ * picked, and a money chart with a token twin (`mode` 'cost') or that twin
+ * (`mode` 'tokens') unless its unit is.
+ */
+function chartShownAttrs(chart, { chartWindow = null, mode = null, chartUnit = null }) {
   const windowDays = normalizeChartWindow(chart?.windowDays);
-  return windowDays === null ? '' : ` data-window="${windowDays}"${windowDays === chartWindow ? '' : ' hidden'}`;
+  const shown = (windowDays === null || windowDays === chartWindow) && (mode === null || mode === chartUnit);
+  return `${windowDays === null ? '' : ` data-window="${windowDays}"`}${mode === null ? '' : ` data-unit="${mode}"`}${shown ? '' : ' hidden'}`;
 }
 
 /** "46%", or "<1%" for a part too small to round to one. */
@@ -401,36 +409,72 @@ function renderShareChart(chart, { series, item, amount, valueOf, seriesColor, w
  * picked window's charts show; a window without any says so instead (with
  * nothing to chart: no turns, or turns without a cost on a cost tab), so a
  * longer one can be picked. Charts without a window always show.
+ *
+ * A card with money charts gets the Cost / Tokens switch beside the picker:
+ * every money chart is drawn with its token twin (`chart.tokens`), and the
+ * switch shows one of the two. A money chart without a twin stays in both
+ * modes; the image tab's (`chart.tokensNote`) says so in Tokens mode.
+ * The switch also flips the card's figures outside the charts
+ * (plan-usage-figure-unit.mjs), so a card with such figures (`figures`) has
+ * it even without a chart.
  */
-function renderCharts(charts, { chartWindow, panelId }) {
-  if (!charts.length) return '';
+function renderCharts(charts, { chartWindow, chartUnit, panelId, figures = false }) {
+  if (!charts.length && !figures) return '';
   const windowed = new Set(charts.map((chart) => normalizeChartWindow(chart?.windowDays)).filter((days) => days !== null));
-  if (!windowed.size) return charts.map((chart) => renderChart(chart)).join('');
+  const unitNote = charts.find((chart) => chart?.tokensNote)?.tokensNote || '';
+  const switched = figures || !!unitNote || charts.some((chart) => chart?.tokens);
+  if (!windowed.size && !switched) return charts.map((chart) => renderChart(chart)).join('');
   const picked = normalizeChartWindow(chartWindow) ?? readChartWindow();
-  const name = `plan-usage-chart-window-${panelId}`;
-  const picker = `
+  const unit = switched ? normalizeChartUnit(chartUnit) ?? readChartUnit() : null;
+  const picker = windowed.size ? `
     <fieldset class="plan-usage-chart-window">
       <legend class="plan-usage-chart-window-legend">Window</legend>
-      ${CHART_WINDOWS.map((days) => `<label><input type="radio" name="${escapeHtml(name)}" value="${days}"${days === picked ? ' checked' : ''}><span>${days} days</span></label>`).join('')}
-    </fieldset>`;
-  const empty = CHART_WINDOWS.filter((days) => !windowed.has(days))
+      ${CHART_WINDOWS.map((days) => `<label><input type="radio" name="plan-usage-chart-window-${escapeHtml(panelId)}" value="${days}"${days === picked ? ' checked' : ''}><span>${days} days</span></label>`).join('')}
+    </fieldset>` : '';
+  const controls = switched ? `
+    <div class="plan-usage-chart-controls">
+      <fieldset class="plan-usage-chart-unit">
+        <legend class="plan-usage-chart-window-legend">Charts show</legend>
+        ${CHART_UNITS.map((value) => `<label><input type="radio" name="plan-usage-chart-unit-${escapeHtml(panelId)}" value="${value}"${value === unit ? ' checked' : ''}><span>${value === 'tokens' ? 'Tokens' : 'Cost'}</span></label>`).join('')}
+      </fieldset>${picker}
+    </div>
+    ${unitNote ? `<div class="plan-usage-chart-unit-note plan-usage-meter-note" data-unit="tokens"${unit === 'tokens' ? '' : ' hidden'}>${escapeHtml(unitNote)}</div>` : ''}` : picker;
+  const empty = windowed.size ? CHART_WINDOWS.filter((days) => !windowed.has(days))
     .map((days) => `<div class="plan-usage-chart-empty plan-usage-meter-note" data-window="${days}"${days === picked ? '' : ' hidden'}>Nothing to chart in the last ${days} days.</div>`)
-    .join('');
+    .join('') : '';
+  const drawn = charts.map((chart) => (chart?.tokens
+    ? `${renderChart(chart, { chartWindow: picked, mode: 'cost', chartUnit: unit })}${renderChart(chart.tokens, { chartWindow: picked, mode: 'tokens', chartUnit: unit })}`
+    : renderChart(chart, { chartWindow: picked }))).join('');
   return `
-    <div class="plan-usage-charts" data-chart-window="${picked}">
-      ${picker}
-      ${charts.map((chart) => renderChart(chart, { chartWindow: picked })).join('')}
+    <div class="plan-usage-charts" data-chart-window="${picked}"${switched ? ` data-chart-unit="${unit}"` : ''}>
+      ${controls}
+      ${drawn}
       ${empty}
     </div>`;
 }
 
-function renderDetailSection(section) {
-  const rows = section.rows.map((row) => `
+// A figure's hint: the token twin's own beside it when it has one (alone,
+// for Tokens mode, under a figure without a hint).
+function renderFigureHint(hint, twin, unit, className) {
+  if (twin?.hint && twin.hint !== hint) {
+    const both = figureUnitHtml(hint, twin.hint, unit, { className });
+    return hint ? both : both.slice(both.indexOf('</span>') + '</span>'.length);
+  }
+  return hint ? `<span class="${className}">${escapeHtml(hint)}</span>` : '';
+}
+
+function renderDetailSection(section, unit) {
+  const parts = (value) => String(value).split(' · ').map((part) => `<span class="plan-usage-detail-part">${escapeHtml(part)}</span>`).join(' · ');
+  const rows = section.rows.map((row) => {
+    const twin = figureTokens(row);
+    const value = twin ? figureUnitHtml(row.value, twin.value, unit, { render: parts }) : `${parts(row.value)}${figureIsMoney(row) ? moneyMarkHtml(unit) : ''}`;
+    return `
     <tr${row.title ? ` title="${escapeHtml(row.title)}"` : ''}>
-      <td class="plan-usage-detail-label">${escapeHtml(row.label)}${row.hint ? `<span class="plan-usage-detail-hint">${escapeHtml(row.hint)}</span>` : ''}</td>
-      <td class="plan-usage-detail-value">${String(row.value).split(' · ').map((part) => `<span class="plan-usage-detail-part">${escapeHtml(part)}</span>`).join(' · ')}</td>
+      <td class="plan-usage-detail-label">${escapeHtml(row.label)}${renderFigureHint(row.hint, twin, unit, 'plan-usage-detail-hint')}</td>
+      <td class="plan-usage-detail-value">${value}</td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
   return `
     <details class="plan-usage-details" data-section-id="${escapeHtml(section.id)}"${section.open ? ' open' : ''}>
       <summary>${escapeHtml(section.label)}</summary>
@@ -482,11 +526,13 @@ function noteTextForReader(note, { now, timeZone } = {}) {
  * A note that is a figure (buildCardNote's label and value): one row of the
  * card's figures, the hint under the label, the whole sentence as its title.
  */
-function renderFact(note) {
+function renderFact(note, unit) {
   const hint = String(note?.hint ?? '').trim();
+  const twin = figureTokens(note);
+  const value = twin ? figureUnitHtml(note.value, twin.value, unit) : `${escapeHtml(note.value)}${figureIsMoney(note) ? moneyMarkHtml(unit) : ''}`;
   return `<div class="plan-usage-fact" data-note-id="${escapeHtml(note?.id ?? '')}" title="${escapeHtml(String(note?.text ?? '').trim())}">`
-    + `<dt>${escapeHtml(note.label)}${hint ? `<span class="plan-usage-fact-hint">${escapeHtml(hint)}</span>` : ''}</dt>`
-    + `<dd>${escapeHtml(note.value)}</dd></div>`;
+    + `<dt>${escapeHtml(note.label)}${renderFigureHint(hint, twin, unit, 'plan-usage-fact-hint')}</dt>`
+    + `<dd>${value}</dd></div>`;
 }
 
 const isFactNote = (note) => Boolean(String(note?.label ?? '').trim() && String(note?.value ?? '').trim());
@@ -533,6 +579,9 @@ function renderAccountLine(account) {
 // own ones of the same things give way).
 const IMAGE_SPEND_FACT_IDS = new Set(['openai-images-today', 'openai-images-month', 'openai-images-override']);
 
+// The figure a card's peak bar goes above: the DeepSeek card's spend.
+const PEAK_BAR_BEFORE_FACT_ID = 'deepseek-spend';
+
 export { runUsageCardAction } from './plan-usage-actions.mjs';
 
 // A card's buttons (`actions`: { id, label, title, hint, busy, tone }), e.g.
@@ -550,11 +599,13 @@ function renderCardActions(card) {
   }).join('');
 }
 
-function renderCard(card, now, { active = true, timeZone = undefined, chartWindow = null } = {}) {
+function renderCard(card, now, { active = true, timeZone = undefined, chartWindow = null, chartUnit = null } = {}) {
   // OpenAI images: the spend state (`imageSpend`, live from the socket
   // event too) draws the meter with the cap's 80 % mark, the figures, the
   // badges and the message, in "USD 1.23".
   const imageSpend = card.imageSpend ? normalizeImageSpendState(card.imageSpend) : null;
+  // What the figures outside the charts show: the switch's unit.
+  const unit = normalizeChartUnit(chartUnit) ?? readChartUnit();
   const meters = (Array.isArray(card.meters) ? card.meters : [])
     .filter((meter) => !imageSpend || meter?.id !== 'openai-images-daily-cap');
   const charts = Array.isArray(card.charts) ? card.charts.filter(Boolean) : [];
@@ -570,7 +621,14 @@ function renderCard(card, now, { active = true, timeZone = undefined, chartWindo
   ];
   const notes = allNotes.filter((note) => !isFactNote(note));
   const notesHtml = notes.map((note) => renderNote(note, { now, timeZone })).join('');
-  const detailsHtml = details.map(renderDetailSection).join('');
+  // The peak bar (a card with `peak`: DeepSeek) sits near the top: under the
+  // balance figures and above the spend figure, which starts a list of its
+  // own below the bar; on a card without a spend figure, under all figures.
+  const peakHtml = card.peak ? renderDeepSeekPeakBarHtml(card.peak, { now, timeZone }) : '';
+  const spendAt = facts.findIndex((fact) => fact?.id === PEAK_BAR_BEFORE_FACT_ID);
+  const factGroups = peakHtml && spendAt >= 0 ? [facts.slice(0, spendAt), facts.slice(spendAt)] : [facts, []];
+  const factsHtml = (group) => (group.length ? `<dl class="plan-usage-facts">${group.map((fact) => renderFact(fact, unit)).join('')}</dl>` : '');
+  const detailsHtml = details.map((section) => renderDetailSection(section, unit)).join('');
   const links = Array.isArray(card.links) ? card.links : [];
 
   const statusBadge = STATUS_BADGES[card.status];
@@ -585,10 +643,10 @@ function renderCard(card, now, { active = true, timeZone = undefined, chartWindo
   const primary = meters.filter((meter) => meter.emphasis !== 'secondary');
   const secondary = meters.filter((meter) => meter.emphasis === 'secondary');
 
-  const metersHtml = `${imageSpend ? renderImageUsageMeterHtml(imageSpend) : ''}${meters.length
-    ? `${primary.map((meter) => renderMeter(meter, now)).join('')}${
+  const metersHtml = `${imageSpend ? renderImageUsageMeterHtml(imageSpend, { markHtml: moneyMarkHtml(unit) }) : ''}${meters.length
+    ? `${primary.map((meter) => renderMeter(meter, now, unit)).join('')}${
       secondary.length
-        ? `<div class="plan-usage-secondary">${secondary.map((meter) => renderMeter(meter, now)).join('')}</div>`
+        ? `<div class="plan-usage-secondary">${secondary.map((meter) => renderMeter(meter, now, unit)).join('')}</div>`
         : ''
     }`
     : ''}`;
@@ -610,8 +668,8 @@ function renderCard(card, now, { active = true, timeZone = undefined, chartWindo
       </header>
       ${message ? `<div class="plan-usage-message">${escapeHtml(message)}</div>` : ''}
       ${metersHtml}
-      ${facts.length ? `<dl class="plan-usage-facts">${facts.map(renderFact).join('')}</dl>` : ''}
-      ${renderCharts(charts, { chartWindow, panelId })}
+      ${factsHtml(factGroups[0])}${peakHtml}${factsHtml(factGroups[1])}
+      ${renderCharts(charts, { chartWindow, chartUnit: unit, panelId, figures: cardHasTokenFigures(card) })}
       ${facts.length ? `${detailsHtml}${notesHtml}` : `${notesHtml}${detailsHtml}`}
       <div class="plan-usage-card-foot">
         ${capturedLabel ? `<span class="plan-usage-captured">${capturedLabel}</span>` : ''}
@@ -624,11 +682,11 @@ function renderCard(card, now, { active = true, timeZone = undefined, chartWindo
 
 /**
  * One card alone, for a live redraw in the open modal (the OpenAI images
- * card on a new spend state). `chartWindow`: the charts' window, else the
- * one stored in this browser.
+ * card on a new spend state). `chartWindow`, `chartUnit`: the charts' window
+ * and unit, else the ones stored in this browser.
  */
-export function renderPlanUsageCardHtml(card, { now = new Date(), active = true, timeZone = undefined, chartWindow = null } = {}) {
-  return card ? renderCard(card, now, { active, timeZone, chartWindow }) : '';
+export function renderPlanUsageCardHtml(card, { now = new Date(), active = true, timeZone = undefined, chartWindow = null, chartUnit = null } = {}) {
+  return card ? renderCard(card, now, { active, timeZone, chartWindow, chartUnit }) : '';
 }
 
 function usageTabLabel(card) {
@@ -651,19 +709,49 @@ function renderTab(card, activeProvider) {
  *   tab when that provider has a card
  * @param {number} [options.chartWindow] the charts' window (7, 30 or 90);
  *   the one stored in this browser by default, else 30
+ * @param {string} [options.chartUnit] what the money charts show ('cost' or
+ *   'tokens'); the one stored in this browser by default, else cost
  * @returns {string} modal body HTML, or '' when there is nothing to render
  */
-export function renderPlanUsageHtml(report, { now = new Date(), activeProvider = '', timeZone = undefined, chartWindow = null } = {}) {
+export function renderPlanUsageHtml(report, { now = new Date(), activeProvider = '', timeZone = undefined, chartWindow = null, chartUnit = null } = {}) {
   // Tabs A to Z by their caption; with no chat provider the first one is selected.
   const providers = sortTabsByLabel(Array.isArray(report?.providers) ? report.providers.filter(Boolean) : [], usageTabLabel);
   if (!providers.length) return '';
   const active = resolveActiveUsageProvider(providers, activeProvider);
   const picked = normalizeChartWindow(chartWindow) ?? readChartWindow();
+  const unit = normalizeChartUnit(chartUnit) ?? readChartUnit();
   const tabs = providers.map((card) => renderTab(card, active)).join('');
   const cards = providers
-    .map((card) => renderCard(card, now, { active: normalizeUsageProvider(card.provider) === active, timeZone, chartWindow: picked }))
+    .map((card) => renderCard(card, now, { active: normalizeUsageProvider(card.provider) === active, timeZone, chartWindow: picked, chartUnit: unit }))
     .join('');
   return `<div class="plan-usage"><div class="plan-usage-tab-strip" role="tablist" aria-label="Usage providers">${tabs}</div>${cards}</div>`;
+}
+
+/**
+ * `{loggedIn:false}` and "the status call failed" are different answers, so a
+ * failure returns null (the card then says nothing) rather than a logged-out
+ * claim we cannot back up.
+ */
+export function claudeAccountFromAuthStatus(payload) {
+  const status = payload?.status;
+  if (!status || typeof status !== 'object') return null;
+  if (status.loggedIn !== true) return { loggedIn: false };
+  return {
+    loggedIn: true,
+    email: status.email || '',
+    plan: status.subscriptionType || '',
+  };
+}
+
+/** Joins the Claude account onto its usage card without mutating the payload. */
+export function withClaudeAccount(report, account) {
+  if (!account || !Array.isArray(report?.providers)) return report;
+  return {
+    ...report,
+    providers: report.providers.map((card) => (
+      card && normalizeUsageProvider(card.provider) === 'claude' ? { ...card, account } : card
+    )),
+  };
 }
 
 /** Subtitle for the modal header: the healthiest available "what matters now" line. */

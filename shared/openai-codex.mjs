@@ -55,6 +55,9 @@ export const OPENAI_CODEX_WORKER_ENV = Object.freeze({
   baseUrl: 'OPENAI_CODEX_BASE_URL',
   // 'plan' for codex-plan: no key, no tap, the plan home's own sign-in.
   mode: 'OPENAI_CODEX_MODE',
+  // A billing switch's launch: the thread this worker resumes before it takes
+  // work (an id, no secret). Absent on every other launch.
+  billingResume: 'OPENAI_CODEX_BILLING_RESUME',
 });
 
 // Stable refusal codes. The relay, Settings and docs name these.

@@ -5,6 +5,7 @@ import http from 'node:http';
 import { createGeminiSdkTransport, geminiClientOptions, GEMINI_API_VERSION } from './gemini-transport.mjs';
 import { mapGeminiError } from './gemini-adapter.mjs';
 import { loadAgentSdk } from '../../agent-sdk-loader.mjs';
+import { listenOnFetchablePort } from '../../../tests/helpers/fetchable-port.mjs';
 
 // The transport on the pinned @google/genai SDK (the test copy: pnpm run
 // test:sdks) against a loopback endpoint. The key is an obvious fake.
@@ -20,7 +21,7 @@ async function endpoint(handler) {
       handler(req, res, seen.length);
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenOnFetchablePort(server, '127.0.0.1');
   return { seen, baseUrl: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }
 

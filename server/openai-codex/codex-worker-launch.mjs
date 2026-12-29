@@ -22,7 +22,7 @@ import { codexPlanHome } from './codex-paths.mjs';
 export const OPENAI_CODEX_WORKER_SECRET_ENV_VARS = Object.freeze([CODEX_WORKER_ENV.apiKey]);
 
 // What the launch carries besides the key (not secrets, exported under tmux).
-export const OPENAI_CODEX_WORKER_ENV_VARS = Object.freeze([CODEX_WORKER_ENV.model, CODEX_WORKER_ENV.baseUrl, CODEX_WORKER_ENV.mode]);
+export const OPENAI_CODEX_WORKER_ENV_VARS = Object.freeze([CODEX_WORKER_ENV.model, CODEX_WORKER_ENV.baseUrl, CODEX_WORKER_ENV.mode, CODEX_WORKER_ENV.billingResume]);
 
 // The agent SDK each kind runs on (agent-sdk-store.mjs): the pinned Codex.
 export const OPENAI_CODEX_WORKER_AGENT_SDKS = Object.freeze({
@@ -85,6 +85,7 @@ export function applyOpenAICodexProviderEnvironment(env = {}, {
   apiKey = '',
   baseUrl = '',
   dataDir = '',
+  billingResume = '',
 } = {}) {
   const next = { ...env };
   if (normalizeText(next.COPILOT_WEB_RELAY_WORKER_KIND).toLowerCase() === OPENAI_CODEX_WORKER_KIND) {
@@ -105,6 +106,7 @@ export function applyOpenAICodexProviderEnvironment(env = {}, {
   if (normalizedModel) next[CODEX_WORKER_ENV.model] = normalizedModel;
   const normalizedBaseUrl = normalizeText(baseUrl);
   if (normalizedBaseUrl) next[CODEX_WORKER_ENV.baseUrl] = normalizedBaseUrl;
+  if (normalizeText(billingResume)) next[CODEX_WORKER_ENV.billingResume] = normalizeText(billingResume);
   return next;
 }
 
@@ -114,7 +116,7 @@ export function applyOpenAICodexProviderEnvironment(env = {}, {
  * chat's model and the data folder. Without a key the applier throws
  * `openai-codex.key_missing` and no worker starts.
  */
-export function applyOpenAICodexLaunch(env, { readSetting, model = '', dataDir = '' } = {}) {
+export function applyOpenAICodexLaunch(env, { readSetting, model = '', dataDir = '', billingResume = '' } = {}) {
   const settings = openAICodexLaunchSettings(readSetting);
   if (settings.configured && !settings.enabled) throw new Error(OPENAI_CODEX_DISABLED_MESSAGE);
   return applyOpenAICodexProviderEnvironment(env, {
@@ -123,6 +125,7 @@ export function applyOpenAICodexLaunch(env, { readSetting, model = '', dataDir =
     apiKey: settings.apiKey,
     baseUrl: settings.baseUrl,
     dataDir,
+    billingResume,
   });
 }
 
@@ -159,7 +162,7 @@ export function codexPlanSwitchOn(readSetting = () => '') {
  * and so is any key; the worker gets its kind, plan mode, the data folder and
  * the chat's model, never a secret.
  */
-export function applyCodexPlanProviderEnvironment(env = {}, { enabled = false, model = '', dataDir = '' } = {}) {
+export function applyCodexPlanProviderEnvironment(env = {}, { enabled = false, model = '', dataDir = '', billingResume = '' } = {}) {
   const next = { ...env };
   if (normalizeText(next.COPILOT_WEB_RELAY_WORKER_KIND).toLowerCase() === CODEX_PLAN_WORKER_KIND) {
     delete next.COPILOT_WEB_RELAY_WORKER_KIND;
@@ -176,6 +179,7 @@ export function applyCodexPlanProviderEnvironment(env = {}, { enabled = false, m
   next.COPILOT_WEB_RELAY_DATA_DIR = path.resolve(normalizedDataDir);
   const normalizedModel = normalizeText(model);
   if (normalizedModel) next[CODEX_WORKER_ENV.model] = normalizedModel;
+  if (normalizeText(billingResume)) next[CODEX_WORKER_ENV.billingResume] = normalizeText(billingResume);
   return next;
 }
 
@@ -183,8 +187,8 @@ export function applyCodexPlanProviderEnvironment(env = {}, { enabled = false, m
  * One codex-plan launch: refuses while Codex is switched off or nobody is
  * signed in (`codex-plan.signed_out`), else applies plan mode.
  */
-export function applyCodexPlanLaunch(env, { readSetting = () => '', model = '', dataDir = '', signedIn = codexPlanSignedInOnDisk } = {}) {
+export function applyCodexPlanLaunch(env, { readSetting = () => '', model = '', dataDir = '', billingResume = '', signedIn = codexPlanSignedInOnDisk } = {}) {
   if (!codexPlanSwitchOn(readSetting)) throw new Error(CODEX_PLAN_DISABLED_MESSAGE);
   if (!signedIn(dataDir)) throw new Error(CODEX_PLAN_SIGNED_OUT_MESSAGE);
-  return applyCodexPlanProviderEnvironment(env, { enabled: true, model, dataDir });
+  return applyCodexPlanProviderEnvironment(env, { enabled: true, model, dataDir, billingResume });
 }

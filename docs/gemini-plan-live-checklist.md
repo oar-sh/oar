@@ -128,6 +128,12 @@ reason.
 7. **Open:** `server/gemini-plan/agy-usage-check.mjs` parses the `agy usage --json` shape seen in
    agy 1.5.24, while the listed build is 1.6.4. Confirm that the bucket rows fill on the listed
    version, and record the outcome.
+8. **Open:** confirm what agy's token fields hold on one signed-in turn. The estimate at Gemini
+   API prices reads `inputTokens` as fresh input without the cached part, `outputTokens`
+   without the thoughts, and adds `cachedReadTokens`, `cachedWriteTokens` and `thoughtTokens`
+   apart (their sum is `totalTokens`). Compare one turn's fields with Google's own count of it.
+   If they match, drop "unconfirmed" from the label (`GEMINI_PLAN_ESTIMATE_LABEL` in
+   `server/services/gemini-plan-cost.mjs`, and the notes that name it); if not, record how they differ.
 
 ## 6. Windows test relay
 
@@ -147,5 +153,5 @@ reason.
 | 2.1–2.13 | Turns | | | |
 | 3.1–3.8 | Relay tools and permissions | | | |
 | 4.1–4.3 | Models and telemetry | | | |
-| 5.1–5.7 | Usage | | | |
+| 5.1–5.8 | Usage | | | |
 | 6.1–6.3 | Windows | | | |

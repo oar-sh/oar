@@ -21,6 +21,7 @@ import {
   SLICE_STATES_MAX,
   SLICE_STATES_PREFIX,
   USAGE_GROK_NOTE,
+  USAGE_GEMINI_PLAN_NOTE,
   VERIFYING_MARK,
   claimHolderText,
   dismissWarningDialogNode,
@@ -1028,6 +1029,13 @@ test('usage: a Grok cost carries its note; without one there is none', () => {
   assert.equal(root.querySelector('.project-usage-note').textContent, USAGE_GROK_NOTE);
 });
 
+test('usage: a Gemini plan cost is marked an estimate, unconfirmed, beside the Grok note', () => {
+  assert.deepEqual(pageModel(usagePage({ geminiPlanEstimate: true }), { now: NOW }).blocks.usage.notes, [USAGE_GEMINI_PLAN_NOTE]);
+  assert.match(USAGE_GEMINI_PLAN_NOTE, /estimate, unconfirmed/);
+  assert.deepEqual(pageModel(usagePage({ grokEstimate: true, geminiPlanEstimate: true }), { now: NOW }).blocks.usage.notes,
+    [USAGE_GROK_NOTE, USAGE_GEMINI_PLAN_NOTE]);
+});
+
 test('usage: each relay\'s share; a sleeping one with its last known values and their time, an older one needing a newer OAR', () => {
   const fixed = (value) => (value ? 'at 10:42' : '');
   const model = pageModel(usagePage(), { now: NOW, formatTime: fixed }).blocks.usage;
@@ -1131,6 +1139,133 @@ function foldPage() {
 }
 const FOLDING = ['s-planned', 's-ready', 's-progress', 's-implemented', 's-ok', 's-pending', 's-missing', 's-off', 's-dropped'];
 const rowOf = (root, key) => root.querySelector(`[data-slice-id="slc_${key}"]`);
+
+test('activity: an implementer or claimer whose session was compacted is still the maker, by the root of its chain on both sides; a compacted checker still verifies', () => {
+  const working = (id, rootId) => ({ id, title: 'At work', sliceId: 'slc_s3', sliceKey: 's3', working: true, lastActivityAt: ago(1), ...(rootId ? { rootId } : {}) });
+  // The slice names the root (c-fixer); the session it became works on.
+  const later = checkPage();
+  later.activity[0].sessions = [working('c-fixer-3', 'c-fixer')];
+  assert.equal(s3Model(later).verifying, false);
+  assert.deepEqual(marks(s3Head(later)), [], 'the implementer after a compaction is not its own checker');
+  // The claimer on a paired relay, compacted there.
+  const far = checkPage();
+  far.activity[1].sessions = [working('c-maker-2', 'c-maker')];
+  assert.deepEqual(marks(s3Head(far)), [], 'the claimer after a compaction on its relay');
+  // The slice names a later session of the chain, the working one is later still: one root on both sides.
+  const both = checkPage();
+  both.milestones[1].slices[1].implementers = [{ relayId: SELF, conversationId: 'c-fixer-2' }];
+  both.activity[0].sessions = [{ ...working('c-fixer-2', 'c-fixer'), working: false }, working('c-fixer-3', 'c-fixer')];
+  assert.equal(s3Model(both).verifying, false);
+  // Without the root the same session reads as a checker: what the root is for.
+  const blind = checkPage();
+  blind.activity[0].sessions = [working('c-fixer-3')];
+  assert.equal(s3Model(blind).verifying, true);
+  // A checker that was compacted is a checker still.
+  const checker = checkPage();
+  checker.activity[0].sessions = [working('c-checker-2', 'c-checker')];
+  assert.deepEqual(marks(s3Head(checker)), [['project-activity-spinner', 'img', 'Being verified', '']]);
+});
+
+const CONTRIBUTORS = [
+  { relayId: SELF, conversationId: 'c-soil', role: 'implement', local: true, here: true, title: HOSTILE, relayName: '' },
+  { relayId: 'instance-lab', conversationId: 'c-far-away-0001', role: 'check', local: false, title: null, relayName: 'lab-relay' },
+  { relayId: SELF, conversationId: 'c-gone-away-0002', role: 'helper', local: false, here: true, title: null, relayName: '' },
+  { relayId: 'instance-shed', conversationId: null, role: 'implementer', local: false, title: null, relayName: 'shed-relay' },
+  { relayId: 'instance-nameless', conversationId: 'c-nameless-0003', role: '', local: false, title: null, relayName: '' },
+];
+
+test('a slice lists its contributors in its fold: the role, then the session by its title here, by relay and short id elsewhere; names are text', () => {
+  const data = page();
+  data.milestones[1].slices[0].contributors = CONTRIBUTORS;
+  data.milestones[1].slices[0].note = 'A note';
+  data.milestones[1].slices[0].links = [];
+  const model = pageModel(data, { now: NOW }).blocks.milestones.milestones[1].slices;
+  assert.deepEqual(model[0].contributors, [
+    { role: 'implement', text: HOSTILE, sessionId: 'c-soil' },
+    { role: 'check', text: 'lab-relay · c-far-aw', sessionId: '' },
+    { role: 'helper', text: 'this relay · c-gone-a', sessionId: '' },
+    { role: 'implementer', text: 'shed-relay', sessionId: '' },
+    { role: 'helper', text: 'another relay · c-namele', sessionId: '' },
+  ]);
+  assert.deepEqual(model[1].contributors, []);
+
+  const root = render(data);
+  const row = root.querySelector('[data-slice-id="slc_s2"]');
+  const body = row.querySelector(':scope > .project-slice-body');
+  // Last in the part that folds.
+  assert.equal([...body.children].at(-1).className.split(' ')[0], 'project-slice-contributors');
+  const box = body.querySelector('.project-slice-contributors');
+  assert.equal(box.querySelector('.project-slice-contributors-title').textContent, 'Contributors');
+  const lines = [...box.querySelectorAll('ul.project-slice-contributor-list > li.project-slice-contributor')];
+  assert.deepEqual(lines.map((line) => [...line.children].map((node) => node.textContent)), model[0].contributors.map((who) => [who.role, who.text]));
+  assert.deepEqual(lines.map((line) => line.children[0].className), Array(5).fill('project-slice-contributor-role'));
+  // A session of this relay opens; one elsewhere is text.
+  const open = lines[0].querySelector('button[data-page-action="open"]');
+  assert.equal(open.dataset.sessionId, 'c-soil');
+  assert.equal(open.textContent, HOSTILE);
+  assert.equal(box.querySelectorAll('button').length, 1);
+  assert.equal(box.querySelector('img'), null, 'a title is text');
+  // A slice with contributors alone still folds; one without any has no list.
+  const bare = page();
+  bare.milestones[1].slices[0].contributors = CONTRIBUTORS.slice(1, 2);
+  const only = render(bare).querySelector('[data-slice-id="slc_s2"]');
+  assert.ok(only.classList.contains('has-fold'));
+  assert.deepEqual([...only.querySelector(':scope > .project-slice-body').children].map((node) => node.className), ['project-slice-contributors']);
+  assert.equal(render(page()).querySelector('.project-slice-contributors'), null);
+});
+
+test('a Contributors list that names only the owner session is hidden and gives no fold; with anyone else it shows, the owner in it', () => {
+  // slc_s2 is claimed by c-soil (CONTRIBUTORS[0]).
+  const OWNER = CONTRIBUTORS[0];
+  const OTHER = CONTRIBUTORS[1];
+  const rowOf = (contributors, edit = () => {}) => {
+    const data = page();
+    const s2 = data.milestones[1].slices[0];
+    s2.links = [];
+    if (contributors) s2.contributors = contributors;
+    edit(s2, data);
+    return { model: pageModel(data, { now: NOW }).blocks.milestones.milestones[1].slices[0], row: render(data).querySelector('[data-slice-id="slc_s2"]') };
+  };
+  const owner = rowOf([OWNER]);
+  assert.deepEqual(owner.model.contributors, []);
+  assert.equal(owner.row.querySelector('.project-slice-contributors'), null);
+  assert.equal(owner.row.classList.contains('has-fold'), false, 'the owner alone gives the slice no fold');
+  assert.equal(owner.row.querySelector(':scope > .project-slice-body'), null);
+  // The owner after a compaction (the chain root) is the owner still.
+  const compacted = rowOf([{ ...OWNER, conversationId: 'c-soil-root' }], (_s2, data) => {
+    data.activity[0].sessions = [{ ...data.activity[0].sessions[0], rootId: 'c-soil-root' }];
+  });
+  assert.deepEqual(compacted.model.contributors, []);
+  assert.equal(compacted.row.querySelector('.project-slice-contributors'), null);
+  const both = rowOf([OWNER, OTHER]);
+  assert.deepEqual(both.model.contributors.map((who) => who.role), ['implement', 'check']);
+  assert.ok(both.row.classList.contains('has-fold'));
+  assert.equal(both.row.querySelectorAll('.project-slice-contributors li.project-slice-contributor').length, 2);
+  const other = rowOf([OTHER]);
+  assert.deepEqual(other.model.contributors.map((who) => who.text), ['lab-relay · c-far-aw']);
+  assert.ok(other.row.classList.contains('has-fold'));
+  assert.equal(other.row.querySelectorAll('.project-slice-contributors li.project-slice-contributor').length, 1);
+  // The same session id on another relay is not the owner.
+  const elsewhere = rowOf([{ ...OWNER, relayId: 'instance-lab', local: false, here: undefined }]);
+  assert.equal(elsewhere.model.contributors.length, 1);
+  // No claim: the list shows as it is.
+  const unclaimed = rowOf([OWNER], (s2) => { s2.claimed = null; });
+  assert.equal(unclaimed.model.contributors.length, 1);
+  assert.ok(unclaimed.row.querySelector('.project-slice-contributors'));
+  // No contributors: no list, as before.
+  const none = rowOf(null);
+  assert.deepEqual(none.model.contributors, []);
+  assert.equal(none.row.querySelector('.project-slice-contributors'), null);
+});
+
+test('the contributors\' look: a wrapping line per session, the role on a chip, a long name breaks instead of widening the page', () => {
+  for (const rule of [
+    '.project-slice-contributor { display: flex; flex-wrap: wrap;',
+    '.project-slice-contributor-role { padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: 999px;',
+    '.project-slice-contributor-who { min-width: 0; overflow-wrap: anywhere; }',
+    '.project-slice-contributor-list { list-style: none; margin: 0; padding: 0;',
+  ]) assert.ok(PROJECT_PAGE_CSS.includes(rule), rule);
+});
 
 test('a slice folds: folded by default in every state, its head the button that unfolds it, the rest in a hidden body', () => {
   const root = render(foldPage());

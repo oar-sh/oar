@@ -15,6 +15,7 @@ import { BROWSER_SCREENSHOTS_DIR_NAME } from './browser-screenshots.mjs';
 import { createRemoteRelayClient, remoteRelayHttpError } from './remote-relay-client.mjs';
 import { OWNER_PRINCIPAL, peerPrincipal, withPrincipal } from './relay-principal-test-harness.mjs';
 import { registerRemoteRelayRoutes } from '../routes/remote-relay-routes.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 // The action browser across two relays: relay A's agent ("relay-a") calls the
 // browser linked to relay B ("relay-b"). A's tool reaches B's peer side
@@ -299,7 +300,7 @@ test('the image comes across as data and A writes it, as for its own browser', a
 
 async function listen(app) {
   const server = http.createServer(app);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenOnFetchablePort(server, '127.0.0.1');
   return { server, url: `http://127.0.0.1:${server.address().port}` };
 }
 
@@ -358,7 +359,7 @@ test('over HTTP: the 48 MB answer cap holds for the browser route only', async (
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(big);
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}`;
   const client = createRemoteRelayClient();

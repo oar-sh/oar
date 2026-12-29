@@ -48,6 +48,7 @@ import { CODEX_WEB_KEY, isStepOnlyPolicy } from './codex-approvals.mjs';
 import { CODEX_SUMMARY_STATE_FILE, codexKeyFingerprint, createCodexSummaryGate, createCodexTurnRunner } from './codex-turn-runner.mjs';
 import { openaiCodexRoot } from '../openai-codex/codex-paths.mjs';
 import { createCodexLingering } from './codex-lingering.mjs';
+import { runCodexBillingResume } from './codex-billing-resume.mjs';
 import { createGrokTaskPublisher } from '../grok-worker/grok-background-tasks.mjs';
 import { createCodexPlanUsageLedger, createCodexSpendCapGate, createCodexUsageLedger, createSpendCapCheck } from './codex-usage.mjs';
 import { resolveCodexPlanLaunch, scrubCodexAccountText } from '../openai-codex/codex-account.mjs';
@@ -94,6 +95,8 @@ export function takeCodexWorkerEnv(env = process.env) {
     baseUrl: plan ? '' : String(env[CODEX_WORKER_ENV.baseUrl] || '').trim(),
     dataDir: String(env.COPILOT_WEB_RELAY_DATA_DIR || '').trim(),
     toolsPolicy: ['decision', 'none'].includes(String(env[TOOLS_POLICY_ENV] || '').trim()) ? String(env[TOOLS_POLICY_ENV]).trim() : '',
+    // A billing switch's launch: the thread to resume before any work.
+    billingResume: String(env[CODEX_WORKER_ENV.billingResume] || '').trim(),
   };
   delete env[CODEX_WORKER_ENV.apiKey];
   delete env[STEP_TOKEN_ENV];
@@ -420,6 +423,11 @@ export async function main() {
   });
 
   dbg(`starting session=${sdkSessionId.slice(0, 8)} model=${settings.model || 'default'} build=${buildId || 'unknown'} ${settings.plan ? 'mode=plan' : `key=${tap ? 'set' : 'missing'}`}`);
+  // Launched for a billing switch: the thread resumes here first, or this
+  // worker takes no work and ends (the relay puts the chat's billing back).
+  if (!(await runCodexBillingResume({ threadId: settings.billingResume, conversationId: sdkSessionId, runner, api, dbg }))) {
+    return shutdown('billing resume failed');
+  }
   keepalive.start();
   wsLink.start();
 }

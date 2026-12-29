@@ -126,6 +126,8 @@ export function pairedRunTexts(value, relay, depth = 0) {
 const controlOf = (control) => text(control);
 // The run controls the pipeline's maintainer may use (S16.5; close_case is its own; keep_waiting on a stall case only).
 const MAINTAINER_CONTROLS = Object.freeze(['retry_step', 'retry_item', 'send_back', 'cancel_step', 'nudge', 'keep_waiting']);
+// The ones no grant covers: the maintainer takes them as maintainer, whatever grants its session holds.
+const MAINTAINER_ONLY_CONTROLS = Object.freeze(['nudge']);
 
 /**
  * The key a grant for a pipeline of a paired relay is kept under here: its
@@ -638,10 +640,15 @@ function createPipelineActions({ parts, logger = console } = {}) {
   // ordinary grant for the action (that session acts as any granted one). Its writes are filtered
   // here, before any card: the owner is never asked for what stays the owner's.
   function maintainerActs(call, view, action) {
-    if (call.actor?.kind !== 'agent') return false;
-    if (!parts.maintainer?.()?.resolver?.({ pipelineId: view.id, conversationId: call.conversationId, level: 'edit' })) return false;
+    if (!isMaintainer(call, view)) return false;
     const held = call.levels?.(view) || [];
     return !pipelineGrantLevelsFor(action).some((level) => held.includes(level));
+  }
+
+  // The pipeline's allowed maintainer, its session on this relay; the grants it holds play no part.
+  function isMaintainer(call, view) {
+    if (call.actor?.kind !== 'agent') return false;
+    return Boolean(parts.maintainer?.()?.resolver?.({ pipelineId: view.id, conversationId: call.conversationId, level: 'edit' }));
   }
 
   const ownerKeeps = (what) => new Refusal(403, REMOTE_RELAY_ERROR_CODES.forbidden,
@@ -691,7 +698,7 @@ function createPipelineActions({ parts, logger = console } = {}) {
     const { run, view } = pipelineOfRun(args.run);
     const control = controlOf(args.control);
     if (control === 'close_case') return closeCase(call, args, run, view);
-    const asMaintainer = maintainerActs(call, view, 'control_run');
+    const asMaintainer = MAINTAINER_ONLY_CONTROLS.includes(control) ? isMaintainer(call, view) : maintainerActs(call, view, 'control_run');
     if (asMaintainer) checkMaintainerControl(run, control, args);
     if (control === 'nudge') return nudge(call, args, run, view, asMaintainer);
     await needRunGrant(call, 'control_run', view);

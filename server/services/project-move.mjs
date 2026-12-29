@@ -18,6 +18,8 @@
 //    leaves a redirect to C, points its sessions' refs and its outbox rows
 //    for the project at C. Another relay learns of the move when it next
 //    asks A (the redirect answers PROJECT_MOVED); a move back replaces it.
+//    The relays' usage goes with the export and C asks the other relays to
+//    repoint (project-usage-move.mjs), so the totals stay.
 //
 // What A clears on: only an answer C's project peer path or its peer auth
 // gave (a 4xx whose JSON body carries an OAR error code), the 404 an older
@@ -73,6 +75,7 @@ import { outboxFailure } from './project-outbox.mjs';
 import { RELEASE_GROUP_ID_PREFIX, RELEASE_STATES } from './project-release-groups.mjs';
 import { PROJECT_MOVE_OFFER_LIMITS, createProjectMoveOffers, moveNote } from './project-move-offer.mjs';
 import { isRemoteRelayError, shortId } from './remote-relay-replies.mjs';
+import { checkUsagePeers, exportUsagePeers, landUsagePeers } from './project-usage-move.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
 const MINUTE_MS = 60_000;
@@ -286,6 +289,8 @@ export function exportOf(rows, selfRelayId) {
     verifications: rows.verifications.map((row) => pick(row, COLUMNS.verification)),
     releaseGroups: (rows.releaseGroups || []).map((row) => pick(row, COLUMNS.releaseGroup)),
     releaseMembers: (rows.releaseMembers || []).map((row) => pick(row, COLUMNS.releaseMember)),
+    // Each relay's usage as this home keeps it, its own too (project-usage-move.mjs).
+    ...(rows.usagePeers?.length ? { usagePeers: rows.usagePeers } : {}),
   };
 }
 
@@ -411,7 +416,9 @@ export function checkExport(exported) {
     if (members.has(id)) throw invalidExport('a release member is there twice', { table: 'releaseMember' });
     members.add(id);
   }
-  return { project, milestones, slices, links, groups, history, writeResults, verifications, releaseGroups, releaseMembers };
+  // The relays' usage: an export from an older relay has none.
+  const usagePeers = checkUsagePeers(exported.usagePeers, project.id);
+  return { project, milestones, slices, links, groups, history, writeResults, verifications, releaseGroups, releaseMembers, usagePeers };
 }
 
 /**
@@ -467,6 +474,8 @@ export function createProjectMove({
         (move_id, direction, project_id, peer_relay_id, state, created_at, updated_at, code)
         VALUES (?, 'in', ?, ?, 'refused', ?, ?, ?)`),
       row: db.prepare(`SELECT * FROM ${PROJECT_MOVES_TABLE} WHERE move_id = ? AND direction = ?`),
+      cameFrom: db.prepare(`SELECT peer_relay_id FROM ${PROJECT_MOVES_TABLE}
+        WHERE project_id = ? AND direction = 'in' AND state = 'imported' ORDER BY updated_at DESC, move_id DESC LIMIT 1`),
       open: db.prepare(`SELECT * FROM ${PROJECT_MOVES_TABLE} WHERE direction = 'out' AND state = 'moving' ORDER BY created_at, move_id`),
       openOf: db.prepare(`SELECT * FROM ${PROJECT_MOVES_TABLE} WHERE direction = 'out' AND state = 'moving' AND project_id = ? ORDER BY created_at DESC LIMIT 1`),
       settle: db.prepare(`UPDATE ${PROJECT_MOVES_TABLE} SET state = ?, code = ?, updated_at = ?
@@ -528,6 +537,8 @@ export function createProjectMove({
       parts?.filings?.()?.repoint?.({ oldHome: self, projectId: row.project_id, newHome: row.peer_relay_id });
       parts?.groupLinks?.()?.moved?.({ project: rows?.project, groups: rows?.groups, from: self, to: row.peer_relay_id, self });
       outbox?.retarget?.(self, row.project_id, row.peer_relay_id);
+      // The other relays' usage went with the export.
+      parts?.usage?.()?.dropPeers(row.project_id);
       stmts().settle.run('committed', null, iso(), row.move_id);
       return true;
     }, { immediate: true });
@@ -691,7 +702,8 @@ export function createProjectMove({
     service.transact(() => {
       const marked = service.moves.start(actor, project, { moveId, toRelayId: to });
       const rows = service.moves.rowsOf(marked.id);
-      payload = { moveId, toRelayId: to, export: exportOf(rows, self) };
+      const usagePeers = exportUsagePeers(parts?.usage?.(), { projectId: marked.id, selfRelayId: self, at: iso() });
+      payload = { moveId, toRelayId: to, export: exportOf({ ...rows, usagePeers }, self) };
       const bytes = moveBytes(payload);
       if (bytes > limits.maxBytes) {
         throw new ProjectError(PROJECT_ERRORS.tooLong, `the project is too large to move (${bytes} bytes; at most ${limits.maxBytes})`, { field: 'project', max: limits.maxBytes, bytes });
@@ -861,7 +873,16 @@ export function createProjectMove({
     projectRefs?.repoint?.({ oldHome: relayId, projectId, newHome: self, answered: true, sliceIds: rows.slices.map((slice) => slice.id) });
     parts?.filings?.()?.repoint?.({ oldHome: relayId, projectId, newHome: self });
     parts?.groupLinks?.()?.moved?.({ project: rows.project, groups: rows.groups, from: relayId, to: self, self });
+    landUsagePeers(parts?.usage?.(), { projectId, selfRelayId: self, peers: rows.usagePeers });
+    // The paired relays repoint what they keep under the old home when they
+    // are next asked for their activity (project-usage-move.mjs).
     return inserted;
+  }
+
+  /** The relay a project of this relay moved in from last, or null. */
+  function movedFrom(projectId) {
+    if (!text(projectId) || !available()) return null;
+    return stmts().cameFrom.get(text(projectId))?.peer_relay_id || null;
   }
 
   const offers = createProjectMoveOffers({
@@ -1001,6 +1022,7 @@ export function createProjectMove({
     sweep,
     stuckNote,
     moveState,
+    movedFrom,
     offerItems: () => offers.items(),
     answerOffer: (input) => offers.answer(input),
     handlers: Object.freeze({ import_project: importProject, move_status: moveStatus, move_check: moveCheck }),

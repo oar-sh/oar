@@ -83,38 +83,75 @@ export function scatteredPositions(model, schema, seed = 1, gap = 30) {
 const now = () => globalThis.performance.now();
 
 /**
+ * A fixed piece of pure computation, about as long as one move of a
+ * 60-segment pipeline routes: the ms it took. A time divided by it says how
+ * slow the router is, not how slow or busy the machine is at that moment.
+ */
+export function calibrationLoop() {
+  const cells = new Float64Array(1 << 16);
+  let a = 1;
+  const started = now();
+  for (let n = 0; n < 24000000; n++) {
+    a = (Math.imul(a, 1664525) + 1013904223) >>> 0;
+    const at = a >>> 16;
+    cells[at] = cells[(at * 7 + 1) & 0xffff] + (a & 255);
+  }
+  return now() - started;
+}
+
+/**
  * For each size: { segments, lines, first, moveMedian, moveMax } in ms,
- * with `cheap` (lines of the first route that took the cheap way) and
- * `throughCards` (lines of it that run through a card).
+ * with `cheap` (lines of the first route that took the cheap way),
+ * `throughCards` (lines of it that run through a card), `moveSteps` (the
+ * search steps of the move that took the most) and `moveCheap` (lines that
+ * took the cheap way, summed over the moves: above 0, a move gave up early
+ * and its steps are fewer than the search needs).
  * `moves` cards are moved one at a time (each by 30 units), each a fresh route.
  * `scattered`: a seed for scatteredPositions instead of Arrange's layout
  * (Arrange+'s places leave nothing to route).
+ * `calibrated`: calibrationLoop runs before each move and after the last, and
+ * the row gets `moveRatio`: a move's time over the mean of the two loops
+ * around it, the smallest of the moves (the one the machine disturbed least).
+ * `budget`: routeCanvas's ({ budgetMs, budgetSteps }; default: the router's
+ * own). With budgetMs Infinity no route stops for the time it took, and
+ * `cheap`, `moveSteps` and `moveCheap` are the same on every machine.
  */
-export function benchRouting(sizes, { moves = 9, scattered = 0 } = {}) {
+export function benchRouting(sizes, { moves = 9, scattered = 0, calibrated = false, budget = {} } = {}) {
   const schema = JSON.parse(JSON.stringify(pipelineSchema()));
   const rows = [];
   for (const segments of sizes) {
     const model = parsePipelineText(generatedPipelineText(segments)).model;
     const positions = scattered ? scatteredPositions(model, schema, scattered) : arrangedPositions(model, schema);
     let started = now();
-    const routed = routeCanvas(model, schema, positions);
+    const routed = routeCanvas(model, schema, positions, budget);
     const first = now() - started;
     const cheap = routingStats.cheap;
     const lines = [...routed.wires.values(), ...routed.routes.map((route) => route.points)];
     const throughCards = lines.filter((points) => [...routed.boxes.values()].some((box) => lineHitsBox(points, box))).length;
     const nodes = [...positions.keys()];
     const times = [];
+    const ratios = [];
+    let moveSteps = 0;
+    let moveCheap = 0;
+    let loop = calibrated ? calibrationLoop() : 0;
     for (let m = 0; m < moves; m++) {
       const node = nodes[(m * 7 + 3) % nodes.length];
       const moved = new Map(positions);
       const [x, y] = moved.get(node);
       moved.set(node, [x + 30 * (m + 1), y + 30]);
       started = now();
-      routeCanvas(model, schema, moved);
-      times.push(now() - started);
+      routeCanvas(model, schema, moved, budget);
+      const time = now() - started;
+      times.push(time);
+      moveSteps = Math.max(moveSteps, routingStats.steps);
+      moveCheap += routingStats.cheap;
+      if (!calibrated) continue;
+      const before = loop;
+      loop = calibrationLoop();
+      ratios.push(time / ((before + loop) / 2));
     }
     times.sort((a, b) => a - b);
-    rows.push({ segments, lines: lines.length, cheap, throughCards, first, moveMedian: times[times.length >> 1], moveMax: times[times.length - 1] });
+    rows.push({ segments, lines: lines.length, cheap, throughCards, first, moveMedian: times[times.length >> 1], moveMax: times[times.length - 1], moveSteps, moveCheap, ...(calibrated ? { moveRatio: Math.min(...ratios) } : {}) });
   }
   return rows;
 }

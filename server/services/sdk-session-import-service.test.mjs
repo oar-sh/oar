@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
+import { PIPELINE_ENGINE_CREATOR, reservedConversationId } from './project-slice-rules.mjs';
 import { createSdkSessionImportService } from './sdk-session-import-service.mjs';
 
 // The audit (#19) traced the frozen-after-first-import bug to a harness that
@@ -471,6 +472,43 @@ test('sessions bound to an existing conversation under another id are not duplic
   assert.equal(summary['bound-elsewhere'], 1);
   assert.deepEqual(resumed, []);
   assert.equal(db.prepare(`SELECT COUNT(*) AS count FROM conversations WHERE id = 'bound-session'`).get().count, 0);
+});
+
+test('a session with the reserved conversation id is skipped and the sweep goes on', async () => {
+  // The id comes from the rule's own constant; the check on it is the rule's own.
+  const reservedId = PIPELINE_ENGINE_CREATOR;
+  assert.equal(reservedConversationId(reservedId), true);
+  const { db, service, resumed, replaced, disconnected } = makeHarness({
+    eventsBySession: {
+      before: [{ id: 'm1', role: 'user', text: 'listed before it' }],
+      [reservedId]: [{ id: 'm2', role: 'user', text: 'must not be imported' }],
+      after: [{ id: 'm3', role: 'user', text: 'listed after it' }],
+    },
+  });
+
+  const summary = await service.runStartupImport();
+
+  // The skip counts as unchanged, and the sessions on both sides of it are imported.
+  assert.deepEqual(summary, { listed: 3, new: 2, changed: 0, unchanged: 1, failed: 0, tombstoned: 0, 'relay-owned': 0, 'bound-elsewhere': 0 });
+  assert.deepEqual(resumed, ['before', 'after']);
+  assert.deepEqual(disconnected, ['before', 'after']);
+  assert.deepEqual(replaced.map((entry) => entry.conversationId), ['before', 'after']);
+  assert.deepEqual(db.prepare(`SELECT id FROM conversations ORDER BY rowid`).all().map((row) => row.id), ['before', 'after']);
+
+  // Nothing is written for the reserved id: no conversation, no ledger row, no binding, no message.
+  const count = (table, column) => db.prepare(`SELECT COUNT(*) AS c FROM ${table} WHERE ${column} = ?`).get(reservedId).c;
+  assert.equal(count('conversations', 'id'), 0);
+  assert.equal(count('conversations', 'sdk_session_id'), 0);
+  assert.equal(count('sdk_session_imports', 'sdk_session_id'), 0);
+  assert.equal(count('runtime_sessions', 'conversation_id'), 0);
+  assert.equal(count('messages', 'conversation_id'), 0);
+
+  // One session alone reports the skip with its reason; a forced refresh is refused the same way.
+  const skipped = { sdkSessionId: reservedId, status: 'skipped', category: 'unchanged', reason: 'reserved-id' };
+  assert.deepEqual(await service.importSession({ sessionId: reservedId }), skipped);
+  assert.deepEqual(await service.importSession({ sessionId: ` ${reservedId} ` }, { force: true }), skipped);
+  assert.deepEqual(resumed, ['before', 'after']);
+  assert.equal(count('sdk_session_imports', 'sdk_session_id'), 0);
 });
 
 test('shutdown during a multi-session import stops the sweep and never recreates the client', async () => {

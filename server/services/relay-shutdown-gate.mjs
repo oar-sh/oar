@@ -7,10 +7,19 @@
 // parked rows stay in the database and run after the restart.
 
 export const RELAY_SHUTDOWN_QUEUED_REASON = 'relay_shutdown_queued';
+// The maintenance hold (relay-maintenance-hold.mjs) keeps pending rows the
+// same way: nothing is handed out until the hold ends.
+export const RELAY_MAINTENANCE_HOLD_REASON = 'relay_maintenance_hold';
 
-/** Whether the runtime holds a shutdown or restart request that has not started yet. */
+/** Whether the relay is held for planned maintenance. */
+export function isRelayMaintenanceHeld(runtimeState) {
+  return typeof runtimeState?.maintenanceHold === 'function' && Boolean(runtimeState.maintenanceHold());
+}
+
+/** Whether the runtime holds a shutdown or restart request that has not started yet, or a maintenance hold. */
 export function isRelayShutdownQueued(runtimeState) {
   if (!runtimeState) return false;
+  if (isRelayMaintenanceHeld(runtimeState)) return true;
   // The runtime answers this from memory; only a state without the flag
   // (older wiring, tests) reads the whole shutdown state, which counts the
   // queue in the database.
@@ -23,8 +32,9 @@ export function queuedShutdownCanProceed(counts) {
   return Number(counts?.processingCount || 0) <= 0;
 }
 
-/** What a worker asking for work gets while a shutdown is queued: nothing, and why. */
+/** What a worker asking for work gets while a shutdown is queued or the relay is held: nothing, and why. */
 export function relayShutdownGateReply(runtimeState) {
+  if (isRelayMaintenanceHeld(runtimeState)) return { message: null, paused: true, reason: RELAY_MAINTENANCE_HOLD_REASON };
   return {
     message: null,
     paused: true,

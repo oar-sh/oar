@@ -226,7 +226,8 @@ Prompts and some properties take placeholders, filled in when a step starts:
   placeholder properties and in the `executor.cwd` an agent, check or script
   step runs with (the pipeline's, when the segment sets none).
 
-Placeholders work in the section text (the prompt of an agent or check), in
+Placeholders work in the section text (the prompt of an agent or check, and
+a gate's question and details), in
 an http segment's `url`, `headers` and `body`, in a script's `command`, and in
 `executor.cwd`.
 
@@ -264,6 +265,16 @@ digits, `-` and `_`, starting with a letter or `_`, at most 64.
 | `folder` | A folder ref | `minFiles`, `extension` |
 | `list` | A list of `items` | `items`, `minItems`, `maxItems` |
 
+- A pipeline's `text` input takes a finite number from `run_pipeline` or a
+  calling pipeline too and keeps it as its decimal text (`42` becomes
+  `"42"`); `NaN`, `Infinity`, objects and lists are refused. That is for a
+  value; a wire from a `number` port into a called pipeline's `text` input
+  is still refused, as a problem of the calling pipeline (a wire's type
+  must match the input's).
+- A pipeline's `boolean` input takes the texts `"true"` and `"false"` as
+  that boolean; any other text is refused.
+- `dedupe_key` given inside `inputs` (of a pipeline without that input) is
+  refused with a pointer to `run_pipeline`'s top-level `dedupe_key`.
 - A **file ref** is `{relay, path}` with optional `bytes`, `sha256`, `mime`,
   `width`, `height` and `seconds`; a **folder ref** is `{relay, path}` with
   optional `files` and `extensions`. Files stay on the relay that made them;
@@ -499,8 +510,9 @@ step's session too when the run has one (see [Cards for you](#cards-for-you)),
 and the open run in the **Runs** tab asks the same question:
 
 - The question reads *Pipeline \<key\>, run \<n\>: \<segment\> — \<the first line
-  of the section text\>*. The details hold the whole section text with its
-  placeholders filled, then the gate's inputs and your note so far. The
+  of the section text\>*, its placeholders filled as in the details and cut
+  at 500 characters after filling. The details hold the whole section text
+  with its placeholders filled, then the gate's inputs and your note so far. The
   details hold up to 2000 characters. File links and texts of up to 60
   characters are always shown in full. Longer texts share the rest evenly,
   and the section gets a double share. A text that does not fit is cut and
@@ -1184,7 +1196,11 @@ not fail).
 
 Some failures hold the run even with `skip: true`, because they are a
 decision or a fault, not a step that failed in its work: a step cancelled by
-you (`cancelled_by_control`), a called child cancelled (by you, an agent or on
+you (`cancelled_by_control`), a finally step a stop cut short
+(`stopped_by_control`), a refused relay hold or a failed host reboot
+(`relay_hold_refused`, `reboot_failed`, and the hold's own codes
+`RELAY_HOLD_REQUIRED`, `RELAY_HOLD_NOT_IDLE`, `RELAY_REBOOT_UNSUPPORTED` and
+`RELAY_REBOOT_FAILED`), a called child cancelled (by you, an agent or on
 the paired relay) or stopped by its owner (`child_cancelled`,
 `child_stopped`), a step lost or not sent again after a relay restart, a stop
 at a limit card that did not go through, a handler error and a segment type
@@ -1432,6 +1448,12 @@ render:
       json.dump({"sheet": "sheet.png"}, f)
   ```
 
+- A script that exits with another code (`script_exit`) or runs past its
+  timeout (`timeout`) fails the step, and the step error ends with the last
+  of its stderr (at most 20 lines and 2000 characters, secret values
+  replaced by `[redacted]`, control characters taken out), so a send-back
+  hands the script's reason on; stdout never goes there, and the step's log
+  keeps both in full.
 - Everything the script started ends with the step, also processes it left
   behind.
 - `relay:` runs the script on a paired relay. That needs permission *full*
@@ -2017,7 +2039,10 @@ say:
 - **Agent edits keep agents may run** is a second switch under the first,
   off by default, and only you set it, in the browser. When on, saves by
   agents with an edit grant for this pipeline, including its maintainer,
-  keep agents may run. Saves through a paired relay still turn it off.
+  keep agents may run. A pipeline here that calls the changed one keeps
+  its switch only when its own **Agent edits keep agents may run** is on;
+  the agent needs no grant for the caller, and a caller with the setting
+  off turns off as before. Saves through a paired relay still turn it off.
   A kept save gives no card, and the agent's answer says
   `agentsMayRunKept` with the new revision. `list_pipelines` and
   `read_pipeline` show it as `agentEditsKeep`.
@@ -2046,7 +2071,7 @@ An agent works with pipelines through `relay_tool`:
 | `read_pipeline` | `pipeline`, `view?`, `rev?`, `before?`, `script?` | The version, the problems, your grant and the revisions; the text, the model and the property table unless `view` is `compact`; `rev` reads one revision with its diff. `calls` and `calledBy` list the pipelines it calls and those that call it |
 | `update_pipeline` | `pipeline` or `create`, `text`, `version`, `state?`, `note?`, `delete?`, `revert?`, `script?`, `name?` | Create, change, activate, delete or revert; with `script`, one of the pipeline's own scripts (see [Scripts through relay_tool](#scripts-through-relay_tool)) |
 | `run_pipeline` | `pipeline`, `inputs?`, `dedupe_key?`, `wait_seconds?` | Start a run; the same `dedupe_key` starts one run only. With `autostart: false` the run waits for a manual start. `wait_seconds` waits for its end or hold (see below) |
-| `read_run` | `run`, `view?`, or `pipeline`, `before?`, `limit?` | With `pipeline`: a page of its runs. With `run`: the run and its steps; `compact` folds fan-out items into counts and gives a step with an error its `code` and a `message` clipped at 300 characters, a routed step its `route`, and lists each failed fan-out item under `failed` with its `itemKey` and the same clipped error; `full` lists every step, its files and the end of each script's log. A called run also names its `parent` and `root`, a calling run its `children` |
+| `read_run` | `run`, `view?`, or `pipeline`, `before?`, `limit?` | With `pipeline`: a page of its runs. With `run`: the run and its steps; `compact` folds fan-out items into counts and gives a step with an error its `code` and a `message` clipped at 300 characters, a routed step its `route`, and lists each failed fan-out item under `failed` with its `itemKey` and the same clipped error, an item `failure.skip` ended as skipped likewise under `skipped`, each list at most 20 items and then `"+N more"`; `full` lists every step, its files and the end of each script's log. A called run also names its `parent` and `root`, a calling run its `children` |
 | `control_run` | `run`, `control`, `step?`, `segment?`, `item?` | See [Controlling a run](#controlling-a-run) |
 | `step_result` | `run`, `step`, `status?` (default `ok`), `outputs?`, `note?` | Report the result of the agent's own step |
 
@@ -2440,6 +2465,18 @@ project:
   is dropped. A step skipped by its own policy (`failure.skip`, `offline:
   skip`) adds a note and leaves its slice as it is. A fan-out body segment
   is one slice for all its items.
+- A step's session is set to the run's project and its segment's slice when
+  it is made, so its turns count in the slice's usage and it is listed
+  among the slice's contributors with its segment as its role. A step on a
+  paired relay gets the link sent along when the pairing's permission
+  allows `update_slice` (on this side to send it, on the other to take it)
+  and has no identity hold, inbound calls are on here, and the relay there
+  is on an OAR that knows step links; otherwise the step runs without it.
+  The relay there takes only the project and slice of the run the step
+  belongs to, from the relay that started it; a step that names another is
+  refused. A step on a paired relay is written
+  to the slice as its session there, with the run, step and segment beside
+  it. A `permanent` session is never set to a run's slice.
 - The run is the source: editing a slice does not steer the run, and a move
   the project refuses becomes a note instead.
 - If the project or milestone cannot be found, or the milestone is not
@@ -2768,7 +2805,7 @@ inclusive; a property without a default is unset.
 
 | Property | Value |
 | -------- | ----- |
-| `type` | Required: `agent`, `script`, `image`, `check`, `owner_gate`, `branch`, `http`, `fanout`, `join`, `pipeline`, `wait_control`, `resources`, `pick` |
+| `type` | Required: `agent`, `script`, `image`, `check`, `owner_gate`, `branch`, `http`, `fanout`, `join`, `pipeline`, `wait_control`, `resources`, `pick`, `relay_hold`, `relay_reboot` |
 | `inputs` | The wiring, see [Wiring inputs](#wiring-inputs) |
 | `outputs` | A list of ports |
 | `failure` | `retries` (≥ 0, default 0), `then` (a segment or `stop`, default `stop`), `max_sendbacks` (≥ 0, default 2), `skip` (true or false, default false; not with `then`) |
@@ -2835,6 +2872,16 @@ inclusive; a property without a default is unset.
 | | `order_by` | `<field> asc` or `<field> desc` |
 | | `prefer` | A list of input names |
 | | outputs | `chosen` (text), `value` (json), `reason` (text), `considered` (list) |
+| `relay_hold` | `deadline_minutes` | 1–1440, default 60; see [Planned host maintenance](host-maintenance.md) |
+| | `settle_seconds` | 0–3600, default 120 |
+| | `lease_minutes` | 1–60, default 10 |
+| | `watcher_hours` | ≥ 0, default 6 |
+| | `poll_seconds` | 1–600, default 15 |
+| | `busy_command` | A list: a program on this relay and its arguments |
+| | outputs | `idle` (boolean), `reason` (text), `waited_s` (number), `hold_id` (text, only when idle) |
+| `relay_reboot` | `dry_run` | `false` (default) or `true` |
+| | inputs | `hold_id`: required, the gate's `hold_id` |
+| | outputs | `rebooted` (boolean), `dry_run` (boolean), `reason` (text) |
 
 A fixed output (such as a gate's `choice`) cannot be declared again in
 `outputs:`.

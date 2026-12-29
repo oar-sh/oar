@@ -842,9 +842,13 @@ test('the longest chain of old rows a line can hold is filled in one call; its s
 
 // ─── Two calls that cross ────────────────────────────────────────────────────
 
-test('two calls that each wait on a row of the other end at their own deadlines: nothing stored, no transaction left, the next honest call is known', async () => {
+test('two calls that each wait on a row of the other end at their own deadlines: nothing stored, no transaction left, the next honest call is known', async (t) => {
   // From an independent check: c-old's line runs through c-mid and c-mid's
   // back through c-old, asked by two calls at once on one database.
+  //
+  // On a clock the test moves: the answers take 40 ms and each call has
+  // 300 ms, so "at its own deadline" is read off that clock (not yet at
+  // 299 ms, ended at 300 ms) and not off how long the host took.
   const w = twoOld();
   const raw = { old: rawOrigin(w, 'tin', 'c-old'), mid: rawOrigin(w, 'tin', 'c-mid') };
   const crossing = { 'c-b': [at('oak', 'c-b'), at('tin', 'c-mid')], 'c-r': [at('oak', 'c-r'), at('tin', 'c-old')] };
@@ -856,16 +860,27 @@ test('two calls that each wait on a row of the other end at their own deadlines:
       return new Promise((resolve) => { setTimeout(() => resolve({ ok: true, known: true, lineage: crossing[id] }), 40); });
     },
   }, { timeoutMs: 300 });
-  const started = Date.now();
-  let guard = null;
-  const both = await Promise.race([
-    Promise.all([ask.ensure('c-old'), ask.ensure('c-mid')]),
-    new Promise((resolve) => { guard = setTimeout(() => resolve('hung'), 3_000); }),
-  ]);
-  clearTimeout(guard);
-  assert.notEqual(both, 'hung', 'a call waited on the other past its own deadline');
-  assert.ok(Date.now() - started < 2_000);
-  assert.deepEqual(both.map((out) => [out.known, out.reason]), [[false, WHY.unreachable], [false, WHY.unreachable]]);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  // What the calls do after a timer fires, run to its end (setImmediate is
+  // not on the test's clock).
+  const settledWork = () => new Promise((resolve) => { setImmediate(resolve); });
+  const ended = [null, null];
+  for (const [index, id] of ['c-old', 'c-mid'].entries()) ask.ensure(id).then((out) => { ended[index] = out; });
+  // Both answers are in: each call now waits on the row the other asked for.
+  t.mock.timers.tick(40);
+  await settledWork();
+  assert.deepEqual(asked.toSorted(), ['c-b', 'c-r']);
+  assert.deepEqual(ended, [null, null], 'a call ended before it waited on the other');
+  // One millisecond before the deadline both still wait.
+  t.mock.timers.tick(259);
+  await settledWork();
+  assert.deepEqual(ended, [null, null], 'a call ended before its own deadline');
+  // At the deadline both end: neither waits for the other any longer.
+  t.mock.timers.tick(1);
+  await settledWork();
+  assert.equal(ended.includes(null), false, 'a call waited on the other past its own deadline');
+  t.mock.timers.reset();
+  assert.deepEqual(ended.map((out) => [out.known, out.reason]), [[false, WHY.unreachable], [false, WHY.unreachable]]);
   assert.deepEqual(asked.sort(), ['c-b', 'c-r']);
   assert.equal(rawOrigin(w, 'tin', 'c-old'), raw.old);
   assert.equal(rawOrigin(w, 'tin', 'c-mid'), raw.mid);

@@ -485,6 +485,10 @@ const TABLE = [
   ['POST', '/api/relay/shutdown/cancel', A, D],
   // The storage hold's "Check now and resume": the person, or the oar command's token (the route decides).
   ['POST', '/api/relay/storage-hold/check', R, D],
+  // The maintenance hold: its release is the person's or the oar command's; the reboot takes the hold_id of a
+  // live hold, from an agent only for the run its session is a step of (the routes decide). Never a paired relay.
+  ['POST', '/api/relay/maintenance-hold/release', R, D],
+  ['POST', '/api/relay/maintenance-hold/reboot', R, D],
 
   // ── `oar url --sign-in`: the cli token straight over loopback only (the
   // route refuses every other principal, the person included; §13.2, 2c)

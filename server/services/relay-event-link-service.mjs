@@ -18,6 +18,12 @@
  * down) is lost from its last answer on. The first fetch after that, every
  * page of it, is held and delivered as one replayed row per watcher with
  * link_lost and link_restored around it. A shorter outage only delays.
+ *
+ * A rider (`setRider`) puts fields of its own on a fetch's first request
+ * and gets the answer: the live activity of project sessions
+ * (project-live-activity-push.mjs). With a rider's fields a relay is
+ * fetched from even while this one holds no subscription there; that
+ * request acknowledges nothing and its events are left where they are.
  */
 
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
@@ -80,6 +86,34 @@ export function createRelayEventLinkService({
   // paired relay id → { timer, running, again, replay }
   const links = new Map();
   let started = false;
+  // { body(relayId) → fields or null, done(relayId, answer or null) }
+  let rider = null;
+
+  function riderFields(relayId) {
+    try {
+      const fields = rider?.body?.(relayId);
+      return fields && typeof fields === 'object' ? fields : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function riderDone(relayId, response) {
+    try { rider?.done?.(relayId, response); } catch {}
+  }
+
+  // The rider's fields alone, to a relay this one holds no subscription on:
+  // nothing is acknowledged, and the link's health is not this request's.
+  async function sendRiderOnly(relay, relayId, fields) {
+    let response = null;
+    try {
+      response = await client.request(relay, 'POST', RELAY_EVENT_REMOTE_PULL_PATH, { body: { after: 0, subscriptions: [], ended: [], ...fields }, timeoutMs });
+    } catch {
+      response = null;
+    }
+    riderDone(relayId, response && typeof response === 'object' ? response : null);
+    return { ok: true, idle: true };
+  }
 
   function warn(line) {
     try { logger?.warn?.(`${LOG_PREFIX} ${line}`); } catch {}
@@ -158,17 +192,20 @@ export function createRelayEventLinkService({
       return { ok: false, removed: true, error: 'The pairing with that relay was removed.' };
     }
     for (let page = 0; page < MAX_PAGES_PER_FETCH; page += 1) {
+      const fields = page === 0 ? riderFields(relayId) : null;
       const body = relayEvents.buildRemotePull(relayId);
-      if (!body.subscriptions.length && !body.ended.length && !link.replay) return { ok: true, idle: true };
+      if (!body.subscriptions.length && !body.ended.length && !link.replay) return fields ? sendRiderOnly(relay, relayId, fields) : { ok: true, idle: true };
       if (!link.replay) {
         const since = gapSince(relayId);
         if (since) startReplay(link, relayId, since);
       }
       let response;
       try {
-        response = await client.request(relay, 'POST', RELAY_EVENT_REMOTE_PULL_PATH, { body, timeoutMs });
+        response = await client.request(relay, 'POST', RELAY_EVENT_REMOTE_PULL_PATH, { body: fields ? { ...body, ...fields } : body, timeoutMs });
         if (!isPullAnswer(response)) throw new Error(`Relay "${toText(relay.name)}" gave an unexpected answer to the event fetch`);
+        if (fields) riderDone(relayId, response);
       } catch (error) {
+        if (fields) riderDone(relayId, null);
         const text = describeFailure(relay, error);
         relayEvents.noteRemoteLinkFailure(relayId, text);
         // Nothing of a replay was written yet: the next fetch starts it again.
@@ -294,5 +331,5 @@ export function createRelayEventLinkService({
     }
   }
 
-  return { start, stop, fetchNow, refresh, noteRelayRemoved, isPolling: (relayId) => links.has(toText(relayId)) };
+  return { start, stop, fetchNow, refresh, noteRelayRemoved, setRider: (value) => { rider = value || null; }, isPolling: (relayId) => links.has(toText(relayId)) };
 }

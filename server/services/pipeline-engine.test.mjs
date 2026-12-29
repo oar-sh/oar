@@ -718,6 +718,19 @@ test('a queued run is re-pinned to the head when it starts; inputs that no longe
   assert.deepEqual(checkRunInputs({ inputs: [{ name: 'n', type: 'number', default: 3 }] }, {}), { values: { n: 3 }, problems: [] });
 });
 
+test('run inputs: a number into text is kept as its text, "true"/"false" into a boolean as the boolean; dedupe_key inside inputs points to the field', () => {
+  const model = { inputs: [{ name: 'id', type: 'text' }, { name: 'on', type: 'boolean', required: false }] };
+  assert.deepEqual(checkRunInputs(model, { id: 42, on: 'true' }), { values: { id: '42', on: true }, problems: [] });
+  assert.deepEqual(checkRunInputs(model, { id: 0.5, on: 'false' }), { values: { id: '0.5', on: false }, problems: [] });
+  const messages = (given) => checkRunInputs(model, given).problems.map((problem) => problem.message);
+  assert.deepEqual(messages({ id: 'a', on: 'yes' }), ['input on: expected true or false, got string']);
+  for (const id of [Number.NaN, Number.POSITIVE_INFINITY, { a: 1 }, ['a']]) assert.match(messages({ id })[0], /^input id: expected text, got /, String(id));
+  const dedupe = checkRunInputs(model, { id: 'a', dedupe_key: 'k1' }).problems;
+  assert.deepEqual(dedupe.map((problem) => problem.code), ['input_unknown']);
+  assert.equal(dedupe[0].message, 'input dedupe_key: the pipeline has no such input; pass it as the top-level dedupe_key of run_pipeline, not inside inputs');
+  assert.deepEqual(messages({ id: 'a', other: 1 }), ['input other: the pipeline has no such input']);
+});
+
 const SIMPLE = header('simple',
   'inputs:',
   '  - { name: id, type: text }',

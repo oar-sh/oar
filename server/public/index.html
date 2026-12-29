@@ -2444,20 +2444,19 @@
     white-space: pre-wrap;
     word-break: break-word;
   }
-  /* Settings modal tabs: same visual language as .summary-btn.model-provider-tab.
-     At every width the strip scrolls sideways when its tabs do not fit (a
-     narrow window, a larger font scale), so .summary-body stays the only
-     vertical scroll container and no tab is cut off out of reach. No
-     scrollbar: the side with more tabs fades out instead (tab-strip-fade.mjs
-     marks data-fade only while the strip overflows); the fade's width is the
-     scroll padding too, so a tab scrolled into view clears it. */
+  /* Settings modal tabs, styled like .summary-btn.model-provider-tab. The
+     strip scrolls sideways when its tabs do not fit, so .summary-body stays
+     the only vertical scroller. No scrollbar: the side with more tabs fades
+     (tab-strip-fade.mjs marks data-fade while it overflows); the fade's
+     width is the scroll padding too, so a tab scrolled into view clears it.
+     The top tabs sit close: all fit a wide window, Linux fonts too. */
   .settings-tab-strip {
     display: flex;
     flex-wrap: nowrap;
     align-items: center;
-    gap: calc(4px * var(--ui-scale));
+    gap: calc(2px * var(--ui-scale));
     flex: 0 0 auto;
-    padding: calc(5px * var(--ui-scale)) calc(8px * var(--ui-scale));
+    padding: calc(5px * var(--ui-scale)) calc(4px * var(--ui-scale));
     border-bottom: 1px solid var(--border);
     background: var(--bg3);
     overflow-x: auto;
@@ -2489,7 +2488,7 @@
     color: var(--text);
     border-radius: calc(8px * var(--ui-scale));
     height: calc(28px * var(--ui-scale));
-    padding: 0 calc(6px * var(--ui-scale));
+    padding: 0 calc(4px * var(--ui-scale));
     font-size: var(--fs-meta-md);
     white-space: nowrap;
     cursor: pointer;
@@ -2499,6 +2498,7 @@
     color: var(--accent);
   }
   .settings-subtab-strip {
+    gap: calc(4px * var(--ui-scale));
     padding: 0 0 calc(6px * var(--ui-scale));
     border-bottom: none;
     background: transparent;
@@ -4091,6 +4091,25 @@
     font-size: 0.78rem;
     color: var(--muted);
   }
+  /* When the card was read ("read 3 min ago"); it follows the clock. */
+  .plan-usage-age {
+    display: block;
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+  /* A reading older than five minutes: its figures step back until it is read again. */
+  .plan-usage-card[data-stale]:not([data-status="unavailable"]):not([data-status="not-configured"]) > :not(.plan-usage-card-head):not(.plan-usage-read-note) { opacity: 0.6; }
+  .plan-usage-card[data-stale] .plan-usage-age { font-style: italic; }
+  /* The live read failed; the card under it is the kept reading. */
+  .plan-usage-read-note {
+    margin-bottom: calc(5px * var(--ui-scale));
+    padding: calc(3px * var(--ui-scale)) calc(6px * var(--ui-scale));
+    border-left: 3px solid var(--warn);
+    border-radius: calc(4px * var(--ui-scale));
+    font-size: 0.78rem;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
   .plan-usage-card-head {
     display: flex;
     align-items: center;
@@ -4144,6 +4163,12 @@
     border-radius: 999px;
     padding: calc(1px * var(--ui-scale)) calc(4px * var(--ui-scale));
   }
+  /* The Cost / Tokens switch outside the charts (plan-usage-figure-unit.mjs):
+     a figure is in the markup in both units and the other one is hidden,
+     also where its class sets a display. The "money" mark of an amount
+     without a token count sits after the amount. */
+  [data-figure-unit][hidden] { display: none; }
+  :is(.plan-usage-fact dd, .plan-usage-detail-value) .plan-usage-money-mark { margin-left: calc(4px * var(--ui-scale)); font-weight: 400; }
   .plan-usage-meter-pct {
     font-size: 0.88rem;
     font-variant-numeric: tabular-nums;
@@ -4179,6 +4204,84 @@
       45deg, rgba(255, 255, 255, 0.12) 0 6px, transparent 6px 12px
     );
   }
+  /* The DeepSeek card's peak bar (deepseek-peak-bar.mjs): the reader's local
+     day, peak and off-peak stretches, a white line at the current time. */
+  .plan-usage-peak {
+    --plan-usage-peak-on: #d29922;
+    --plan-usage-peak-off: #2f6f8f;
+    border-top: 1px solid var(--border);
+    padding-top: calc(6px * var(--ui-scale));
+    margin-top: calc(6px * var(--ui-scale));
+  }
+  [data-theme="light"] .plan-usage-peak {
+    --plan-usage-peak-on: #bf8700;
+    --plan-usage-peak-off: #6ea8c9;
+  }
+  .plan-usage-peak-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale));
+    font-size: 0.82rem;
+    margin-bottom: calc(5px * var(--ui-scale));
+  }
+  .plan-usage-peak-title { font-weight: 600; }
+  .plan-usage-peak-subtitle { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .plan-usage-peak-track {
+    position: relative;
+    height: calc(12px * var(--ui-scale));
+    border-radius: calc(4px * var(--ui-scale));
+    background: var(--bg3);
+  }
+  .plan-usage-peak-seg {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: var(--plan-usage-peak-off);
+  }
+  .plan-usage-peak-seg-peak { background: var(--plan-usage-peak-on); }
+  .plan-usage-peak-seg:first-child { border-radius: calc(4px * var(--ui-scale)) 0 0 calc(4px * var(--ui-scale)); }
+  .plan-usage-peak-seg:nth-last-child(2) { border-radius: 0 calc(4px * var(--ui-scale)) calc(4px * var(--ui-scale)) 0; }
+  .plan-usage-peak-seg:first-child:nth-last-child(2) { border-radius: calc(4px * var(--ui-scale)); }
+  /* White on both themes; the dark edge keeps it visible on the light one. */
+  .plan-usage-peak-now {
+    position: absolute;
+    top: calc(-3px * var(--ui-scale));
+    bottom: calc(-3px * var(--ui-scale));
+    width: 2px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: #fff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  }
+  .plan-usage-peak-scale {
+    position: relative;
+    height: 1.3em;
+    margin-top: calc(3px * var(--ui-scale));
+    font-size: 0.68rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .plan-usage-peak-tick { position: absolute; top: 0; transform: translateX(-50%); }
+  .plan-usage-peak-tick:first-child { transform: none; }
+  .plan-usage-peak-tick:last-child { transform: translateX(-100%); }
+  .plan-usage-peak-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: calc(2px * var(--ui-scale)) calc(12px * var(--ui-scale));
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+  .plan-usage-peak-swatch {
+    display: inline-block;
+    width: calc(9px * var(--ui-scale));
+    height: calc(9px * var(--ui-scale));
+    margin-right: calc(4px * var(--ui-scale));
+    border-radius: 2px;
+    background: var(--plan-usage-peak-off);
+  }
+  .plan-usage-peak-swatch-peak { background: var(--plan-usage-peak-on); }
   .plan-usage-meter-meta,
   .plan-usage-meter-note {
     font-size: 0.76rem;
@@ -4456,14 +4559,16 @@
   .plan-usage-chart-table thead th:not(:first-child) { text-align: right; }
   /* The charts' window picker (plan-usage-chart-window.mjs): native radios as
      a small segmented control above the charts, wrapping on a phone. At 90
-     days the columns lose their gaps, so a day stays ~3px wide at 320px. */
-  .plan-usage-chart-window { position: relative; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(2px * var(--ui-scale)); margin: calc(6px * var(--ui-scale)) 0 0; padding: 0; border: 0; min-width: 0; font-size: 0.74rem; }
+     days the columns lose their gaps, so a day stays ~3px wide at 320px.
+     A money tab's Cost / Tokens switch is the same control, to its left. */
+  .plan-usage-chart-controls { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 calc(8px * var(--ui-scale)); }
+  :is(.plan-usage-chart-window, .plan-usage-chart-unit) { position: relative; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: calc(2px * var(--ui-scale)); margin: calc(6px * var(--ui-scale)) 0 0; padding: 0; border: 0; min-width: 0; font-size: 0.74rem; }
   .plan-usage-chart-window-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .plan-usage-chart-window label { position: relative; display: inline-flex; cursor: pointer; }
-  .plan-usage-chart-window input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-  .plan-usage-chart-window span { padding: calc(2px * var(--ui-scale)) calc(7px * var(--ui-scale)); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); color: var(--muted); white-space: nowrap; }
-  .plan-usage-chart-window input:checked + span { background: var(--bg3); color: var(--text); border-color: var(--accent); }
-  .plan-usage-chart-window input:focus-visible + span { box-shadow: 0 0 0 2px var(--accent); }
+  :is(.plan-usage-chart-window, .plan-usage-chart-unit) label { position: relative; display: inline-flex; cursor: pointer; }
+  :is(.plan-usage-chart-window, .plan-usage-chart-unit) input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+  :is(.plan-usage-chart-window, .plan-usage-chart-unit) span { padding: calc(2px * var(--ui-scale)) calc(7px * var(--ui-scale)); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); color: var(--muted); white-space: nowrap; }
+  :is(.plan-usage-chart-window, .plan-usage-chart-unit) input:checked + span { background: var(--bg3); color: var(--text); border-color: var(--accent); }
+  :is(.plan-usage-chart-window, .plan-usage-chart-unit) input:focus-visible + span { box-shadow: 0 0 0 2px var(--accent); }
   .plan-usage-chart[data-window="90"] .plan-usage-chart-columns { gap: 0; }
   /* About OAR: the plan-usage cards and tables, stacked. */
   .about-modal { display: flex; flex-direction: column; gap: calc(6px * var(--ui-scale)); }
@@ -9110,8 +9215,10 @@
        scroll container inside the dialog (Settings' strips do so at every
        width, see .settings-tab-strip above). */
     .settings-tab-strip {
+      gap: calc(4px * var(--ui-scale));
       padding: calc(4px * var(--ui-scale)) calc(7px * var(--ui-scale));
     }
+    .settings-tab:not(.settings-subtab) { padding: 0 calc(6px * var(--ui-scale)); }
     .settings-subtab-strip {
       padding: 0 0 calc(6px * var(--ui-scale));
     }

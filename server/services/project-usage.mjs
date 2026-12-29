@@ -7,25 +7,42 @@
  * - Booking: `createProjectUsageBooking` files a turn row
  *   (`turn_token_usage`, turn, run and model) in `project_usage_turns`
  *   (migration 0050), called by services/token-usage-service.mjs in the
- *   transaction that writes the turn row. A row is filed at its first report
- *   when the session's project_ref_json names a project, under the slice it
- *   names then; later reports of the row only raise its counts there (the
- *   larger of the two, field by field), and never read the ref again. So
- *   the runs and models of one turn may file under different slices when
- *   the slice changed between their first reports, and under different
- *   weeks when they were first reported on either side of a Monday. A row
- *   booked before the session carried a project is never filed, and nothing
- *   from before 0050 is. Filing runs in its own savepoint: when it fails,
- *   only the filing is undone, the turn row is booked as ever; a failure
- *   that ends the whole transaction fails the booking, so nothing of the
- *   turn is booked and a retry books it once.
+ *   transaction that writes the turn row. A row is filed once: by the first
+ *   report that finds it not filed while the session's project_ref_json
+ *   names a project, under the slice it names then. "Filed" is read, not
+ *   stored: a turn row is filed when `project_usage_turns` holds its key
+ *   (turn, run, model), and that key is the table's primary key, so no order
+ *   or number of reports counts a row twice. Reports of a filed row only
+ *   raise its counts there (the larger of the two, field by field), and
+ *   never read the ref again: a filed row never moves to another project or
+ *   slice. So the runs and models of one turn may file under different
+ *   slices when the slice changed between their filings, and under
+ *   different weeks when they were first reported on either side of a
+ *   Monday (a row keeps the day of its first report, whenever it is filed).
+ *   Filing runs in its own savepoint: when it fails, only the filing is
+ *   undone, the turn row is booked as ever and its next report files it; a
+ *   failure that ends the whole transaction fails the booking, so nothing
+ *   of the turn is booked and a retry books it once.
+ * - A link a new session inherited and its home has not answered for
+ *   (project-link-gate.mjs): its turns are filed as any other, and
+ *   `heldFilingSql` keeps them out of every reading here, so out of every
+ *   snapshot and answer, until the link is checked. `onPendingLinkTurn`
+ *   tells the gate when such a row is first filed.
+ * - A late link: `fileEarlierTurns` files a session's turn rows that are
+ *   not filed yet under the link the session carries now, the newest
+ *   `EARLIER_TURN_ROWS_MAX` of them; called when a project or slice is set
+ *   on a session. Rows past the bound stay unfiled until a report of theirs
+ *   or a later link files them.
  * - Reading: this relay's tokens and cost of a project grouped by slice,
  *   week (the Monday of the relay-local day the row was first reported
  *   on), provider and billing; its turns counted per set of slices a turn
  *   touched and per week. That is also what a paired relay answers its home
  *   (project_activity). A home keeps each paired relay's last answer
  *   (`project_usage_peers`), so a relay that sleeps shows its last known
- *   values and their time. A paired relay's turns are counted where they
+ *   values and their time; a relay that is unpaired keeps its last answer,
+ *   marked unpaired, and it still counts. An answer comes with each of
+ *   that relay's project calls (project-usage-snapshot.mjs) and from the
+ *   home's asking (project-activity.mjs). A paired relay's turns are counted where they
  *   ran, and no relay passes on another's. Its counts are trusted beyond
  *   the shape checks: its `turns` are not bounded further. A part kept in
  *   an earlier shape (turns on its rows) counts no turns until that relay
@@ -46,6 +63,7 @@
 import { hasProjectUsage, PROJECT_USAGE_PEERS_TABLE, PROJECT_USAGE_TURNS_TABLE } from '../migrations/0050-project-usage.mjs';
 import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
 import { readProjectRef } from './session-project-ref.mjs';
+import { cleanSessions, createProjectContributors, heldFilingSql } from './project-contributors.mjs';
 import { addNullable, normalizeTurnTokenBilling, tokenCount } from '../../shared/turn-token-usage.mjs';
 
 /**
@@ -57,8 +75,9 @@ export const USAGE_MEASURES = Object.freeze(['tokens+cost', 'tokens', 'cost']);
 const TOKEN_FIELDS = Object.freeze(['inputTokens', 'outputTokens', 'cacheTokens']);
 const COST_FIELDS = Object.freeze(['costUsd', 'estimateUsd', 'noCostTurns', 'costIncomplete']);
 
-// The providers whose cost is a subscription's figure, not a bill.
-export const USAGE_ESTIMATE_PROVIDERS = Object.freeze(['claude', 'claude-cloud', 'grok']);
+// The providers whose cost is a subscription's figure, not a bill. The
+// Gemini plan's is OAR's estimate at Gemini API prices (gemini-plan-cost.mjs).
+export const USAGE_ESTIMATE_PROVIDERS = Object.freeze(['claude', 'claude-cloud', 'grok', 'gemini-plan']);
 // Rows one relay answers at most; past it older slice weeks fold. Its turn
 // counts are capped alike: sets of slices and weeks.
 export const PROJECT_USAGE_ROWS_MAX = 400;
@@ -95,6 +114,11 @@ function maxNullable(a, b) {
   if (a == null) return b == null ? null : b;
   if (b == null) return a;
   return Math.max(a, b);
+}
+
+// A time as this module writes one (toISOString).
+function isIsoTime(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/.test(value);
 }
 
 function isDay(value) {
@@ -163,6 +187,7 @@ export function createProjectUsageBooking({ db, now = () => Date.now(), logger =
 
   // A savepoint of its own: a failure undoes the filing, not the turn row.
   let file = null;
+  let pendingSession = '';
   const fileTurn = (s, turn) => {
     const key = { turnId: text(turn.turnId), runId: text(turn.runId), model: text(turn.model) };
     const filed = s.get.get(key.turnId, key.runId, key.model);
@@ -179,10 +204,13 @@ export function createProjectUsageBooking({ db, now = () => Date.now(), logger =
       });
       return true;
     }
-    // Only a row's first report files it, under the slice of that moment.
-    if (!turn.first) return false;
+    // Not filed yet (its first report, or an earlier filing failed or found
+    // no project): filed now, under the session's link of this moment.
     const ref = readProjectRef(s.ref.get(text(turn.conversationId))?.project_ref_json);
     if (!ref) return false;
+    // Under an inherited link its home has not answered for, the row is
+    // held (heldFilingSql) and the home is asked again (onPendingLinkTurn).
+    if (ref.inherited) pendingSession = text(turn.conversationId);
     s.insert.run({
       ...key,
       homeRelayId: ref.homeRelayId,
@@ -209,7 +237,10 @@ export function createProjectUsageBooking({ db, now = () => Date.now(), logger =
       const s = ready();
       if (!s) return false;
       file ??= db.transaction(fileTurn);
-      return file(s, turn || {});
+      pendingSession = '';
+      const filed = file(s, turn || {});
+      if (filed && pendingSession) tellPendingLinkTurn(db, pendingSession);
+      return filed;
     } catch (error) {
       // A failure that ended the whole transaction (a full disk, an I/O
       // error, a ROLLBACK) took the turn row with it: the booking fails, so
@@ -221,6 +252,89 @@ export function createProjectUsageBooking({ db, now = () => Date.now(), logger =
   }
 
   return { book };
+}
+
+// database → the listeners of onPendingLinkTurn.
+const pendingLinkListeners = new WeakMap();
+
+/**
+ * `listener(conversationId)` runs, after the booking, each time a turn of a
+ * session is first filed under an inherited link its home has not answered
+ * for (project-link-gate.mjs asks the home again then). Per database.
+ */
+export function onPendingLinkTurn(db, listener) {
+  if (!db || typeof listener !== 'function') return;
+  const list = pendingLinkListeners.get(db) || [];
+  pendingLinkListeners.set(db, [...list, listener]);
+}
+
+function tellPendingLinkTurn(db, conversationId) {
+  const list = pendingLinkListeners.get(db);
+  if (!list?.length) return;
+  setImmediate(() => {
+    for (const listener of list) {
+      try { listener(conversationId); } catch {}
+    }
+  });
+}
+
+/**
+ * The turn rows one late link files at most, newest first. The filing runs
+ * inside the request that sets the link, in one transaction: this many rows
+ * (one read, one insert each) stay well under a second, and cover some
+ * thousand turns of a session with one model per turn. A longer history
+ * keeps its older rows unfiled; the answer says so.
+ */
+export const EARLIER_TURN_ROWS_MAX = 2000;
+
+/**
+ * Files the turn rows of `conversationId` that are not filed yet under the
+ * project link the session carries now. A filed row is left as it is,
+ * whatever project or slice it is filed under. Gives { turns, rows, more }:
+ * the turns and rows filed, and whether unfiled rows are left past the
+ * bound; `error` when nothing could be filed. Never throws.
+ */
+export function fileEarlierTurns({ db, conversationId, now = () => Date.now(), limit = EARLIER_TURN_ROWS_MAX, logger = console } = {}) {
+  const none = { turns: 0, rows: 0, more: false };
+  try {
+    if (!hasProjectUsage(db) || !hasProjectRefColumn(db)) return none;
+    const id = text(conversationId);
+    const max = Math.max(1, Math.min(EARLIER_TURN_ROWS_MAX, Math.trunc(Number(limit)) || EARLIER_TURN_ROWS_MAX));
+    return db.transaction(() => {
+      const ref = readProjectRef(db.prepare('SELECT project_ref_json FROM conversations WHERE id = ?').get(id)?.project_ref_json);
+      if (!ref) return none;
+      const unfiled = db.prepare(`
+        SELECT t.* FROM turn_token_usage t
+        WHERE t.conversation_id = ? AND NOT EXISTS (
+          SELECT 1 FROM ${PROJECT_USAGE_TURNS_TABLE} f WHERE f.turn_id = t.turn_id AND f.run_id = t.run_id AND f.model = t.model
+        )
+        ORDER BY t.at DESC, t.turn_id, t.run_id, t.model LIMIT ?`).all(id, max + 1);
+      const rows = unfiled.slice(0, max);
+      // OR IGNORE: a key filed since the read stays as it was filed.
+      const insert = db.prepare(`
+        INSERT OR IGNORE INTO ${PROJECT_USAGE_TURNS_TABLE} (
+          turn_id, run_id, model, home_relay_id, project_id, slice_id, provider, billing, at, day,
+          input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, cost_source, cost_unknown, filed_at
+        ) VALUES (
+          @turn_id, @run_id, @model, @homeRelayId, @projectId, @sliceId, @provider, @billing, @at, @day,
+          @input_tokens, @output_tokens, @cache_write_tokens, @cache_read_tokens, @cost_usd, @cost_source, @cost_unknown, @filedAt
+        )`);
+      const filedAt = new Date(now()).toISOString();
+      const turns = new Set();
+      let filed = 0;
+      for (const row of rows) {
+        const done = insert.run({ ...row, homeRelayId: ref.homeRelayId, projectId: ref.projectId, sliceId: ref.sliceId, filedAt });
+        if (!done.changes) continue;
+        filed += 1;
+        turns.add(row.turn_id);
+      }
+      return { turns: turns.size, rows: filed, more: unfiled.length > max };
+    })();
+  } catch (error) {
+    const message = String(error?.message || error);
+    try { logger?.warn?.(`[project-usage] earlier turns were not filed under the session's project: ${message}`); } catch {}
+    return { ...none, error: message };
+  }
 }
 
 function emptySums() {
@@ -318,8 +432,9 @@ function capped(list, clean) {
 
 /**
  * One relay's usage of a project, only the listed fields: `{ since, rows,
- * sliceTurns, weekTurns, truncated? }`, or null when the value holds none (a
- * relay without usage answers no field).
+ * sliceTurns, weekTurns, sessions?, truncated? }`, or null when the value
+ * holds none (a relay without usage answers no field). `sessions`: the
+ * sessions whose turns are counted, per slice (project-contributors.mjs).
  */
 export function cleanUsage(value) {
   if (!isPlainObject(value) || !Array.isArray(value.rows)) return null;
@@ -331,8 +446,14 @@ export function cleanUsage(value) {
     rows: capped(value.rows, cleanRow),
     sliceTurns: capped(value.sliceTurns, cleanSliceTurns),
     weekTurns: [...weeks.values()],
+    ...sessionsField(value.sessions),
     ...(value.truncated === true ? { truncated: true } : {}),
   };
+}
+
+function sessionsField(list) {
+  const sessions = cleanSessions(list, PROJECT_USAGE_ROWS_MAX);
+  return sessions.length ? { sessions } : {};
 }
 
 // Past `max` rows, the oldest weeks of the slices fold into one row per
@@ -402,6 +523,8 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
   const formatDay = dayFormatter(timeZone);
   const today = () => formatDay.format(new Date(now()));
   let stmts = null;
+  let sessionReader = null;
+  const contributors = () => (sessionReader ??= createProjectContributors({ db, logger }));
   const warned = new Set();
   function warnOnce(message) {
     if (warned.has(message)) return;
@@ -411,7 +534,7 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
   function ready() {
     if (stmts) return stmts;
     if (!db || !hasProjectUsage(db)) return null;
-    const scope = `FROM ${PROJECT_USAGE_TURNS_TABLE} WHERE home_relay_id = ? AND project_id = ?`;
+    const scope = `FROM ${PROJECT_USAGE_TURNS_TABLE} WHERE home_relay_id = ? AND project_id = ?${heldFilingSql(db, PROJECT_USAGE_TURNS_TABLE)}`;
     stmts = {
       rows: db.prepare(`
         SELECT slice_id, date(day, '-6 days', 'weekday 1') AS week, provider, billing,
@@ -446,7 +569,8 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
         INSERT INTO ${PROJECT_USAGE_PEERS_TABLE} (project_id, relay_id, at, usage_json) VALUES (?, ?, ?, ?)
         ON CONFLICT (project_id, relay_id) DO UPDATE SET at = excluded.at, usage_json = excluded.usage_json`),
       kept: db.prepare(`SELECT relay_id, at, usage_json FROM ${PROJECT_USAGE_PEERS_TABLE} WHERE project_id = ? ORDER BY relay_id`),
-      forget: db.prepare(`DELETE FROM ${PROJECT_USAGE_PEERS_TABLE} WHERE project_id = ? AND relay_id = ?`),
+      mark: db.prepare(`UPDATE ${PROJECT_USAGE_PEERS_TABLE} SET usage_json = ? WHERE project_id = ? AND relay_id = ?`),
+      drop: db.prepare(`DELETE FROM ${PROJECT_USAGE_PEERS_TABLE} WHERE project_id = ?`),
     };
     return stmts;
   }
@@ -489,17 +613,25 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
       rows: folded.rows,
       sliceTurns,
       weekTurns: part.weekTurns.slice(-PROJECT_USAGE_ROWS_MAX),
+      // The sessions those turns ran in, by slice: the home lists the ones its own steps name.
+      ...sessionsField(contributors().sessions({ homeRelayId, projectId })),
       ...(truncated ? { truncated: true } : {}),
     };
   }
 
-  /** A paired relay's answer for a project of this relay, kept until the next. */
-  function keepPeer(projectId, relayId, usage, atMs = now()) {
+  /**
+   * A paired relay's answer for a project of this relay, kept until the
+   * next: it replaces the one before, so the same answer twice changes
+   * nothing but its time. `unpairedAt`: a copy carried over from a move
+   * that was marked so there.
+   */
+  function keepPeer(projectId, relayId, usage, atMs = now(), { unpairedAt = null } = {}) {
     const s = ready();
     const clean = cleanUsage(usage);
     if (!s || !clean || !text(projectId) || !text(relayId)) return false;
     try {
-      s.keep.run(text(projectId), text(relayId), new Date(atMs).toISOString(), JSON.stringify(clean));
+      const stored = isIsoTime(unpairedAt) ? { ...clean, unpairedAt } : clean;
+      s.keep.run(text(projectId), text(relayId), new Date(atMs).toISOString(), JSON.stringify(stored));
       return true;
     } catch (error) {
       warnOnce(`[project-usage] a paired relay's usage was not kept: ${error?.message || error}`);
@@ -507,33 +639,61 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
     }
   }
 
-  /** The kept answers of a project: `[{ relayId, at, usage }]`. */
+  /**
+   * The kept answers of a project: `[{ relayId, at, usage }]`, with
+   * `unpaired: true` and `unpairedAt` on the last answer of a relay that
+   * is no longer paired (markPeers).
+   */
   function keptPeers(projectId) {
     const s = ready();
     if (!s || !text(projectId)) return [];
     const out = [];
     for (const row of s.kept.all(text(projectId))) {
       let usage = null;
+      let unpairedAt = null;
       try {
-        usage = cleanUsage(JSON.parse(row.usage_json));
+        const stored = JSON.parse(row.usage_json);
+        usage = cleanUsage(stored);
+        unpairedAt = isIsoTime(stored?.unpairedAt) ? stored.unpairedAt : null;
       } catch {
         usage = null;
       }
-      if (usage) out.push({ relayId: row.relay_id, at: row.at, usage });
+      if (usage) out.push({ relayId: row.relay_id, at: row.at, usage, ...(unpairedAt ? { unpaired: true, unpairedAt } : {}) });
     }
     return out;
   }
 
-  /** The relays a project's home no longer pairs with: their answers go. */
-  function prunePeers(projectId, relayIds) {
+  /**
+   * The relays a project's home pairs with now (`relayIds`): the last
+   * answer of any other relay stays, marked unpaired, and still counts; a
+   * relay paired again loses the mark. Returns how many marks changed.
+   */
+  function markPeers(projectId, relayIds) {
     const s = ready();
     if (!s || !text(projectId)) return 0;
-    const keep = new Set((relayIds || []).map(text).filter(Boolean));
+    const paired = new Set((relayIds || []).map(text).filter(Boolean));
     let changes = 0;
     for (const row of s.kept.all(text(projectId))) {
-      if (!keep.has(row.relay_id)) changes += s.forget.run(text(projectId), row.relay_id).changes;
+      let stored = null;
+      try {
+        stored = JSON.parse(row.usage_json);
+      } catch {
+        stored = null;
+      }
+      if (!isPlainObject(stored)) continue;
+      const marked = isIsoTime(stored.unpairedAt);
+      if (marked === !paired.has(row.relay_id)) continue;
+      const { unpairedAt: _mark, ...rest } = stored;
+      const next = marked ? rest : { ...rest, unpairedAt: new Date(now()).toISOString() };
+      changes += s.mark.run(JSON.stringify(next), text(projectId), row.relay_id).changes;
     }
     return changes;
+  }
+
+  /** A project that moved away: its paired relays' answers went with it (project-move.mjs). */
+  function dropPeers(projectId) {
+    const s = ready();
+    return s && text(projectId) ? s.drop.run(text(projectId)).changes : 0;
   }
 
   // When a part's counting began. A day after today (a clock or a time zone
@@ -615,6 +775,7 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
       return lines;
     };
     let grok = false;
+    let geminiPlan = false;
     // Tokens and cost add up row by row. Turns are counted per line from
     // each turn's set of slices and per week, so a turn split across slices
     // or weeks counts once in each line it touched and once in the totals.
@@ -623,6 +784,7 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
       if (!part) continue;
       for (const row of part.rows || []) {
         if (row.provider === 'grok' && row.costUsd != null) grok = true;
+        if (row.provider === 'gemini-plan' && row.costUsd != null) geminiPlan = true;
         for (const line of linesOf([row.sliceId])) addRow(line, row);
         if (row.week && byWeek.has(row.week)) addRow(byWeek.get(row.week), row);
       }
@@ -654,6 +816,7 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
       ...(releaseGroups.length && !milestone ? { releaseGroups: releaseGroups.filter((g) => byRelease.has(g.id))
         .map((g) => ({ releaseGroupId: g.id, key: g.key, ...measured(byRelease.get(g.id), fields) })) } : {}),
       ...(grok && fields.includes('estimateUsd') ? { grokEstimate: true } : {}),
+      ...(geminiPlan && fields.includes('estimateUsd') ? { geminiPlanEstimate: true } : {}),
     };
   }
 
@@ -670,23 +833,32 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
   }
 
   /**
-   * read_project's usage: this relay's turns and the paired relays' kept
-   * answers, no asking; the paired relays only as a count and the oldest
-   * answer's time. `pairedRelayIds`: the relays paired now, when known;
-   * another's kept answer goes, as on the page. Null when it cannot be read
-   * (it never fails the read).
+   * read_project's usage: this relay's turns and the other relays' kept
+   * answers, no asking. `paired`: how many answers, the oldest one's time
+   * (`asOf`) and each relay's (`peers`: its answer's `asOf`, and
+   * `unpaired` for a relay no longer paired, whose last answer still
+   * counts). No relay is named: the read also goes to agents and to paired
+   * relays, which are not told which other relays this one pairs with.
+   * `pairedRelayIds`: the relays paired now, when known. Null when it
+   * cannot be read (it never fails the read).
    */
   function forRead({ view, homeRelayId, milestone = null, pairedRelayIds = null } = {}) {
     try {
       const projectId = text(view?.project?.id);
       const local = localPart({ homeRelayId, projectId });
       if (!local) return null;
-      if (Array.isArray(pairedRelayIds)) prunePeers(projectId, pairedRelayIds);
+      if (Array.isArray(pairedRelayIds)) markPeers(projectId, pairedRelayIds);
       const kept = keptPeers(projectId);
       const asOf = kept.reduce((oldest, entry) => (!oldest || entry.at < oldest ? entry.at : oldest), null);
       return {
         ...summary(view, [local, ...kept.map((entry) => entry.usage)], { weeks: PROJECT_USAGE_READ_WEEKS, milestone }),
-        paired: { count: kept.length, asOf },
+        paired: {
+          count: kept.length,
+          asOf,
+          peers: kept
+            .map((entry) => ({ asOf: entry.at, ...(entry.unpaired ? { unpaired: true } : {}) }))
+            .sort((a, b) => (a.asOf < b.asOf ? -1 : a.asOf > b.asOf ? 1 : Number(!!a.unpaired) - Number(!!b.unpaired))),
+        },
       };
     } catch (error) {
       warnOnce(`[project-usage] usage not read: ${error?.message || error}`);
@@ -694,5 +866,5 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
     }
   }
 
-  return { localPart, peerAnswer, keepPeer, keptPeers, prunePeers, summary, partTotals, forRead, today };
+  return { localPart, peerAnswer, keepPeer, keptPeers, markPeers, dropPeers, summary, partTotals, forRead, today };
 }

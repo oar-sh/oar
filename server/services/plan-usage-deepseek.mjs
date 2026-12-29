@@ -36,12 +36,15 @@ import {
   toIsoTimestamp,
   toTrimmedString,
 } from './plan-usage-contract.mjs';
+import { tokenTwin } from './plan-usage-tokens.mjs';
 import { DEEPSEEK_PROVIDER_LABEL, DEEPSEEK_PROVIDER_TYPE, DEFAULT_DEEPSEEK_MODELS, deepseekModelLabel } from '../../shared/deepseek-models.mjs';
 import {
   DEEPSEEK_PEAK_HOURS_UTC,
   DEEPSEEK_PRICE_CURRENCIES,
   DEEPSEEK_PRICING_SOURCE,
   DEEPSEEK_SEARCH_PRICING,
+  deepseekPeakSchedule,
+  deepseekPeakStatus,
   deepseekPriceFor,
 } from '../../shared/deepseek-pricing.mjs';
 
@@ -56,6 +59,56 @@ export const DEEPSEEK_HOLIDAY_NOTE = 'On Chinese public holidays DeepSeek charge
 // proxy and the DeepSeek dashboard agreed with the estimate, 2026-10-25).
 const utcMinute = (iso) => `${iso.replace('T', ' ').slice(0, 16)} UTC`;
 export const DEEPSEEK_SEARCH_NOTE = `Web searches run on DeepSeek's servers and are counted at $${DEEPSEEK_SEARCH_PRICING.perThousand.USD} / ¥${DEEPSEEK_SEARCH_PRICING.perThousand.CNY} per 1,000 from ${utcMinute(DEEPSEEK_SEARCH_PRICING.chargedFrom)} until ${utcMinute(DEEPSEEK_SEARCH_PRICING.chargedUntil)}; DeepSeek has not billed them since. WebFetch reads the page on the relay host and costs only tokens. DeepSeek does not bill count_tokens requests (Claude Code sends some at each session start).`;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+// The card's schedule of price changes reaches this far around its time: back
+// over the reader's whole local day wherever they are, ahead past a weekend
+// and for a report the browser keeps a while.
+const PEAK_SCHEDULE_BACK_MS = 2 * DAY_MS;
+const PEAK_SCHEDULE_AHEAD_MS = 9 * DAY_MS;
+
+/** "2h 15m", "45m", "2d 15h": a wait in whole minutes, rounded up, at least one. */
+export function formatDeepSeekWait(ms) {
+  const total = Math.max(1, Math.ceil(Number(ms) / 60_000));
+  if (!Number.isFinite(total)) return null;
+  const parts = [[Math.floor(total / 1440), 'd'], [Math.floor((total % 1440) / 60), 'h'], [total % 60, 'm']];
+  return parts.filter(([count]) => count > 0).map(([count, unit]) => `${count}${unit}`).join(' ');
+}
+
+const utcClock = (date, dayEnd) => (date.getTime() === dayEnd ? '24:00' : date.toISOString().slice(11, 16));
+
+/**
+ * Peak or off-peak at `now`, for the card's bar and for agents: the period,
+ * the next switch (ISO, UTC) and the wait until it, the peak windows of
+ * `now`'s UTC day, one sentence saying all of it, and the schedule of price
+ * changes the browser cuts its local day from. All of it comes from
+ * shared/deepseek-pricing.mjs, the rule the turns are priced by. Null for an
+ * unreadable time.
+ */
+export function deepseekPeakInfo(now) {
+  const status = deepseekPeakStatus(now);
+  if (!status) return null;
+  const at = new Date(now);
+  const period = status.peak ? 'peak' : 'off-peak';
+  const other = status.peak ? 'off-peak' : 'peak';
+  const nextSwitchAt = status.nextSwitchAt ? status.nextSwitchAt.toISOString() : null;
+  const until = nextSwitchAt ? formatDeepSeekWait(status.untilMs) : null;
+  const dayEnd = Date.parse(`${status.utcDay}T00:00:00.000Z`) + DAY_MS;
+  const windows = status.peakWindowsUtc.map((window) => `${utcClock(window.from, dayEnd)}–${utcClock(window.to, dayEnd)}`);
+  const windowsText = windows.length > 1 ? `${windows.slice(0, -1).join(', ')} and ${windows[windows.length - 1]}` : (windows[0] || '');
+  return {
+    at: at.toISOString(),
+    period,
+    nextSwitchAt,
+    untilMinutes: nextSwitchAt ? Math.max(1, Math.ceil(status.untilMs / 60_000)) : null,
+    until,
+    utcDay: status.utcDay,
+    peakWindowsUtc: status.peakWindowsUtc.map((window) => ({ from: window.from.toISOString(), to: window.to.toISOString() })),
+    text: `DeepSeek is at ${period} prices now${nextSwitchAt ? `; ${other} starts ${nextSwitchAt} (in ${until})` : ''}. `
+      + (windowsText ? `Peak windows today (${status.utcDay}, UTC): ${windowsText}.` : `No peak window today (${status.utcDay}, UTC).`),
+    schedule: deepseekPeakSchedule(at.getTime() - PEAK_SCHEDULE_BACK_MS, at.getTime() + PEAK_SCHEDULE_AHEAD_MS),
+  };
+}
 
 // A turn time this far ahead of the relay's clock is the worker's clock
 // being off, not a turn: the relay's own time stands in.
@@ -229,7 +282,6 @@ function balanceProblem(balance) {
   return { status: STATUS_PARTIAL, message: `The balance could not be read: ${reason}` };
 }
 
-const DAY_MS = 86_400_000;
 // A Sunday noon: off-peak. Peak prices are exactly double for every part of a
 // price, so the split of a cost into cache hit, cache miss and output is the
 // same at any time; the off-peak prices give the proportions.
@@ -241,6 +293,16 @@ const SHARE_SERIES = Object.freeze([
   { key: 'output', label: 'Output' },
   { key: 'tools', label: 'Search' },
 ]);
+
+/** The tokens of a day row or a model's totals: every kind DeepSeek counts. */
+function tokensOf(row) {
+  return (row.hitTokens || 0) + (row.missTokens || 0) + (row.outputTokens || 0);
+}
+
+/** "cache hit 1.2M · cache miss 300.0k · output 20.0k" for a model's totals. */
+function tokenSplitText(entry) {
+  return `cache hit ${formatTokens(entry.hitTokens)} · cache miss ${formatTokens(entry.missTokens)} · output ${formatTokens(entry.outputTokens)}`;
+}
 
 function utcDay(time) {
   return new Date(time).toISOString().slice(0, 10);
@@ -436,6 +498,8 @@ function budgetMeter({ budget, days, today, currency, actualDays = [] }) {
  * shows one), stacked by model. A day without turns is an empty column, so
  * the chart always spans its days. The series come from the models of the
  * longest window (`seriesModels`), so a model keeps its colour in every one.
+ * Its token twin (`tokens`, for the card's Cost / Tokens switch) counts the
+ * same days: cache hits, cache misses and output together, by model.
  */
 function dailyChart({ days, firstDay, today, unit, costKey, toolsCostKey, actual = false, windowDays, seriesModels }) {
   const end = Date.parse(`${today}T00:00:00.000Z`);
@@ -445,15 +509,19 @@ function dailyChart({ days, firstDay, today, unit, costKey, toolsCostKey, actual
   if (!rows.some((row) => spendOf(row, costKey, toolsCostKey) > 0)) return null;
   const { series, seriesKeyOf } = chartModelSeries(seriesModels);
   const items = [];
+  const tokenItems = [];
   for (let time = start; time <= end; time += DAY_MS) {
     const key = utcDay(time);
     const values = {};
+    const tokenValues = {};
     for (const row of rows) {
       if (row.day !== key) continue;
       const seriesKey = seriesKeyOf(row.model);
       values[seriesKey] = (values[seriesKey] || 0) + spendOf(row, costKey, toolsCostKey);
+      tokenValues[seriesKey] = (tokenValues[seriesKey] || 0) + tokensOf(row);
     }
     items.push({ key, label: dayLabel(key), values });
+    tokenItems.push({ key, label: dayLabel(key), values: tokenValues });
   }
   // The daily history began with the relay that keeps it; the totals above
   // may reach further back.
@@ -471,6 +539,15 @@ function dailyChart({ days, firstDay, today, unit, costKey, toolsCostKey, actual
       : (shortHistory
         ? `Daily history on this relay starts ${dayLabel(firstDay)}; earlier turns are only in the totals.`
         : 'Estimated, by UTC day, from the turns of this relay.'),
+    tokens: rows.some((row) => tokensOf(row) > 0) ? {
+      id: `deepseek-daily-tokens-${windowDays}d`,
+      label: `Daily tokens, last ${windowDays} days`,
+      series,
+      items: tokenItems,
+      note: actual
+        ? 'Cache hits, cache misses and output together: from the DeepSeek export on the days it covers, by its days; from the turns of this relay on the others, by UTC day.'
+        : 'Cache hits, cache misses and output together, by UTC day, from the turns of this relay.',
+    } : null,
   });
 }
 
@@ -479,7 +556,8 @@ function dailyChart({ days, firstDay, today, unit, costKey, toolsCostKey, actual
  * as it is): the cost split into cache hits, cache
  * misses and output (and the searches and fetches once there are any), from
  * the token counts at DeepSeek's prices. The summary says what the cache
- * saved: the hit tokens at the miss price, less what they cost.
+ * saved: the hit tokens at the miss price, less what they cost. Its token
+ * twin is the counts themselves, for every model that ran tokens.
  */
 function sharesChart({ models, currency, unit, costKey, toolsCostKey }) {
   const priced = models.filter((entry) => entry[costKey] !== null && entry[costKey] > 0);
@@ -515,6 +593,17 @@ function sharesChart({ models, currency, unit, costKey, toolsCostKey }) {
     items,
     summary: saved > 0 ? `Cache saved about ${formatDeepSeekMoney(saved, currency, { estimate: true })}` : null,
     note: 'All time. Cache saved: the cache hits at the cache-miss price, less what they cost.',
+    tokens: {
+      id: 'deepseek-token-shares',
+      label: 'Where the tokens go',
+      series: SHARE_SERIES.filter((entry) => entry.key !== 'tools'),
+      items: models.filter((entry) => tokensOf(entry) > 0).map((entry) => ({
+        key: entry.model.toLowerCase(),
+        label: deepseekModelLabel(entry.model),
+        values: { hit: entry.hitTokens, miss: entry.missTokens, output: entry.outputTokens },
+      })),
+      note: 'All time.',
+    },
   });
 }
 
@@ -781,6 +870,9 @@ export function buildDeepSeekPlanCard({
       costCny: toFiniteNumber(row?.costCny),
       toolsCostUsd: toFiniteNumber(row?.toolsCostUsd) || 0,
       toolsCostCny: toFiniteNumber(row?.toolsCostCny) || 0,
+      hitTokens: toFiniteNumber(row?.hitTokens) || 0,
+      missTokens: toFiniteNumber(row?.missTokens) || 0,
+      outputTokens: toFiniteNumber(row?.outputTokens) || 0,
     }))
     .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.model);
   const links = [
@@ -788,15 +880,20 @@ export function buildDeepSeekPlanCard({
     { label: 'Top up', url: DEEPSEEK_TOP_UP_URL },
   ];
 
+  // Peak or off-peak now, on every DeepSeek card: the price of the next turn
+  // does not depend on a balance or on earlier spend.
+  const peak = deepseekPeakInfo(toIsoTimestamp(now) || new Date().toISOString());
+  const withPeak = (card) => (card && peak ? { ...card, peak } : card);
+
   if (!balances.length && !spend.models.length) {
-    return buildUnavailableCard({
+    return withPeak(buildUnavailableCard({
       provider: DEEPSEEK_PROVIDER_TYPE,
       label: DEEPSEEK_PROVIDER_LABEL,
       status: problem?.status || STATUS_UNAVAILABLE,
       message: problem?.message || 'No DeepSeek balance or usage yet. The balance is read with the saved key; the spend is counted from DeepSeek turns on this relay.',
       links,
       capturedAt: balance?.fetchedAt || null,
-    });
+    }));
   }
 
   const readAt = shownBalance && shownBalance !== balance && shownBalance.fetchedAt
@@ -850,12 +947,16 @@ export function buildDeepSeekPlanCard({
     const spendValue = priced.length || toolsTotal > 0 ? formatDeepSeekMoney(total, currency, { estimate: true }) : 'no price known';
     const unpricedText = unpriced ? `${unpriced} model${unpriced === 1 ? '' : 's'} without a known price not included` : '';
     const spendLabel = actual ? 'Spend, actual and estimated' : 'Estimated spend on this relay';
+    const spendTokens = spend.models.reduce((sum, entry) => sum + tokensOf(entry), 0);
     notes.push({
       id: 'deepseek-spend',
       text: `${spendLabel}: ${spendValue}${since ? ` since ${since}` : ''}${unpricedText ? ` (${unpricedText})` : ''}`,
       label: spendLabel,
       value: spendValue,
       hint: [since ? `since ${since}` : '', unpricedText].filter(Boolean).join(', '),
+      // Every model's tokens, priced or not: the hint's "not included" goes
+      // (without a since date, the twin says the unpriced ones are in).
+      tokens: spendTokens > 0 ? tokenTwin(spendTokens, since ? `since ${since}` : (unpriced ? `${unpriced} model${unpriced === 1 ? '' : 's'} without a known price included` : null)) : null,
     });
     const count = (number, noun) => `${Math.round(number)} ${noun}${number === 1 ? '' : 'es'}`;
     details.push(buildDetailSection({
@@ -869,7 +970,9 @@ export function buildDeepSeekPlanCard({
             entry.turnCount > 0 ? `${Math.round(entry.turnCount)} turn${entry.turnCount === 1 ? '' : 's'}${day(entry.firstSeenAt) ? ` since ${day(entry.firstSeenAt)}` : ''}` : '',
             entry.requestCount > 0 ? `${Math.round(entry.requestCount)} request${entry.requestCount === 1 ? '' : 's'} in the export` : '',
           ].filter(Boolean).join(' · '),
+          tokens: tokensOf(entry) > 0 ? { value: tokenSplitText(entry) } : null,
         })),
+        // Searches are requests, not tokens: money in both modes.
         ...(searches + fetches > 0 ? [{
           label: 'Search',
           value: formatDeepSeekMoney(toolsTotal, currency, { estimate: true }),
@@ -888,7 +991,7 @@ export function buildDeepSeekPlanCard({
         const input = entry.hitTokens + entry.missTokens;
         return {
           label: deepseekModelLabel(entry.model),
-          value: `cache hit ${formatTokens(entry.hitTokens)} · cache miss ${formatTokens(entry.missTokens)} · output ${formatTokens(entry.outputTokens)}`,
+          value: tokenSplitText(entry),
           hint: input > 0 ? `${Math.round((entry.hitTokens / input) * 100)}% of input from the cache` : null,
         };
       }),
@@ -920,7 +1023,7 @@ export function buildDeepSeekPlanCard({
   if (balance?.ok === true) source = balance.cached === true ? SOURCE_CACHE : SOURCE_LIVE;
   else if (shownBalance) source = SOURCE_CACHE;
 
-  return buildProviderCard({
+  return withPeak(buildProviderCard({
     provider: DEEPSEEK_PROVIDER_TYPE,
     label: DEEPSEEK_PROVIDER_LABEL,
     status: problem && problem.status !== STATUS_NOT_CONFIGURED ? STATUS_PARTIAL : (problem?.status || STATUS_OK),
@@ -933,5 +1036,5 @@ export function buildDeepSeekPlanCard({
     details: details.filter(Boolean),
     notes,
     links,
-  });
+  }));
 }

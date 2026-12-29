@@ -187,6 +187,9 @@ test('a preset to save: a clean own name and the composer values', () => {
 test('the Check Usage pieces: today against the cap with the 80 % mark, the shares named', () => {
   const state = spend.normalizeImageSpendState({ ...STATE, unknownPriceUsd: 0.05 });
   const meter = spend.renderImageUsageMeterHtml(state);
+  // The card's mark for Tokens mode goes after the label and its flags; none given, none drawn.
+  assert.doesNotMatch(meter, /money/);
+  assert.match(spend.renderImageUsageMeterHtml(state, { markHtml: '<span class="sample-mark">money</span>' }), /<span class="plan-usage-meter-label">Today(?:<span class="plan-usage-flag[^>]*>[^<]*<\/span>)*<span class="sample-mark">money<\/span><\/span>/);
   assert.match(meter, /data-meter-id="openai-images-daily-cap"/);
   assert.match(meter, /USD 1\.20 of 5\.00 · resets at midnight \(relay time\)/);
   assert.match(meter, /class="plan-usage-bar-mark" style="left:80%"/);

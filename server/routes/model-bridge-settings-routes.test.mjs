@@ -10,6 +10,7 @@ import { supportedReasoningEffortsForProviderModel } from '../services/provider-
 import { modelBridgeKeyShape } from '../../shared/model-bridge-catalogs.mjs';
 import { createModelBridgeProviders } from '../services/model-bridge-provider.mjs';
 import { createOpenAICodexProvider } from '../openai-codex/codex-provider.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 // Every key here is an obvious fake of the right shape.
 const KEY = ['sk', 'proj-FAKEFAKEFAKEFAKE0000wxyz'].join('-');
@@ -414,10 +415,11 @@ test('gemini: discovery errors never carry the key', async () => {
 // which records what reached it.
 async function redirectPair() {
   const http = await import('node:http');
-  const listen = (handler) => new Promise((resolve) => {
+  const listen = async (handler) => {
     const server = http.createServer(handler);
-    server.listen(0, '127.0.0.1', () => resolve(server));
-  });
+    await listenOnFetchablePort(server, '127.0.0.1');
+    return server;
+  };
   const reached = [];
   const other = await listen((req, res) => {
     reached.push({ url: req.url, headers: req.headers });

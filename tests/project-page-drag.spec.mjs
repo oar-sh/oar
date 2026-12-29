@@ -40,6 +40,14 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * 14. the same by touch: a long press on another slice while the first
  *     drop's reload is on its way keeps its row, lifts it and drags it
  *     without panning the page.
+ * 15. a release group drags by its head with the mouse: the line shows
+ *     where it lands, the page shows the order at once, the group goes after
+ *     the one above its place with its version, a folded group and its
+ *     folded Single slices stay folded, and a reload keeps order and folds.
+ * 16. the same by touch: a long press lifts the group and a move drags it.
+ * 17. three moves of release groups made in a row (Move up) queue: each
+ *     goes with the version the one before answered, all land in order and
+ *     nothing is said.
  *
  * The projects are made in the relay's database while it is stopped
  * (project-seed-helpers.mjs); the change meanwhile goes through the relay's
@@ -237,6 +245,18 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       service.setSliceState(agent(picker), "orchard", "apple", { state: "in_progress" });
       service.setSliceState(agent(picker), "orchard", "apple", { state: "implemented" });
       service.setSliceState(agent(checker), "orchard", "apple", { state: "verified", checkNote: "apple rows staked and watered" });
+      // Three release groups: one with a milestone, one with a single slice, an empty one.
+      service.createProject(owner, { key: "vineyard", name: "Vineyard", goal: "Wine in three years" });
+      service.addMilestone(owner, "vineyard", { key: "vines", title: "Vines" });
+      service.addMilestone(owner, "vineyard", { key: "press", title: "Press" });
+      service.addSlice(owner, "vineyard", { milestone: "vines", key: "stakes", title: "Set the stakes" });
+      service.addSlice(owner, "vineyard", { milestone: "vines", key: "wire", title: "Run the wire" });
+      service.addSlice(owner, "vineyard", { milestone: "press", key: "barrel", title: "Order the barrels" });
+      service.addSlice(owner, "vineyard", { milestone: "press", key: "crank", title: "Oil the crank" });
+      service.updateProject(owner, "vineyard", { state: "active" });
+      for (const [key, title] of [["1.0.0", "Planting"], ["1.1.0", "Cellar"], ["1.2.0", "Labels"]]) service.addReleaseGroup(owner, "vineyard", { key, title });
+      service.setReleaseMembers(owner, "vineyard", "1.0.0", { add: { milestones: ["vines"] } });
+      service.setReleaseMembers(owner, "vineyard", "1.1.0", { add: { slices: ["barrel"] } });
       // A draft: read-only on its page.
       service.createProject(owner, { key: "shed", name: "Shed", goal: "A dry place for tools", state: "draft" });
       service.addMilestone(owner, "shed", { key: "walls", title: "Walls" });
@@ -839,6 +859,202 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       await expect(page.locator(".project-page [data-e2e-pressed]")).toHaveCount(0);
     } finally {
       await context.close();
+    }
+  });
+
+  // ─── Release groups (the Vineyard project) ───
+
+  async function vineyard() {
+    const { payload } = await api("/api/projects");
+    const found = [];
+    const walk = (value) => {
+      if (!value || typeof value !== "object") return;
+      if (value.name === "Vineyard" && typeof value.id === "string") found.push(value.id);
+      for (const item of Object.values(value)) walk(item);
+    };
+    walk(payload);
+    expect(found.length, "Vineyard is in the relay's list").toBeGreaterThan(0);
+    const read = await api(`/api/projects/${encodeURIComponent(found[0])}`);
+    expect(read.status, JSON.stringify(read.payload)).toBe(200);
+    const groups = new Map((read.payload.releaseGroups || []).map((group) => [group.key, { id: group.id, version: group.version }]));
+    return { id: found[0], groups, order: (read.payload.releaseGroups || []).map((group) => group.id) };
+  }
+  // The groups in the relay's order put back as seeded, whatever a test before left.
+  async function seededGroupOrder() {
+    let after = "";
+    for (const key of ["1.0.0", "1.1.0", "1.2.0"]) {
+      const { id, groups } = await vineyard();
+      const group = groups.get(key);
+      const sent = await api(`/api/projects/${encodeURIComponent(id)}/releases/${encodeURIComponent(group.id)}`, { method: "PATCH", body: { after, version: group.version } });
+      expect(sent.status, JSON.stringify(sent.payload)).toBe(200);
+      after = group.id;
+    }
+    return vineyard();
+  }
+  function watchReleaseMoves(page) {
+    const sent = [];
+    page.on("request", (request) => {
+      if (request.method() !== "PATCH") return;
+      const { pathname } = new URL(request.url());
+      if (/\/releases\/[^/]+$/.test(pathname)) sent.push({ path: pathname, body: request.postDataJSON() });
+    });
+    return sent;
+  }
+  const groupRow = (page, id) => page.locator(`.project-page li.project-release[data-release-id="${id}"]`);
+  const groupHead = (page, id) => groupRow(page, id).locator("summary.project-release-head").first();
+  const shownGroups = (page) => page.locator(".project-page ul.project-release-list > li.project-release[data-release-id]").evaluateAll((nodes) => nodes.map((node) => node.dataset.releaseId));
+  const foldOpen = (page, foldId) => page.locator(`.project-page details[data-fold-id="${foldId}"]`).evaluate((node) => node.open);
+
+  test("15. a mouse drag moves a release group: after the one above its place, with its version; a folded group and its Single slices stay folded; a reload keeps order and folds", async ({ page }) => {
+    const before = await seededGroupOrder();
+    const [planting, cellar, labels] = ["1.0.0", "1.1.0", "1.2.0"].map((key) => before.groups.get(key));
+    const sent = watchReleaseMoves(page);
+    const orders = watchOrders(page);
+    await openPage(page, "Vineyard");
+    expect(await shownGroups(page)).toEqual([planting.id, cellar.id, labels.id]);
+    await expect(groupHead(page, cellar.id)).toHaveAttribute("data-release-drag", "on");
+    // Cellar's Single slices folded, then Cellar itself.
+    const singles = `singles:${cellar.id}`;
+    await page.locator(`.project-page details[data-fold-id="${singles}"] > summary`).click();
+    await expect.poll(() => foldOpen(page, singles)).toBe(false);
+    await groupHead(page, cellar.id).click();
+    await expect.poll(() => foldOpen(page, cellar.id)).toBe(false);
+    // Cellar (folded) above Planting: the line, the ghost, then the drop.
+    await mouseDrag(page, groupHead(page, cellar.id), groupRow(page, planting.id), {
+      hold: async () => {
+        await expect(groupRow(page, planting.id)).toHaveClass(/project-drop-before/);
+        await expect(page.locator(".project-drag-ghost")).toHaveCount(1);
+        await expect(groupRow(page, cellar.id)).toHaveClass(/project-drag-source/);
+        expect(await foldOpen(page, cellar.id), "folded while it is held").toBe(false);
+      },
+    });
+    await expect.poll(() => shownGroups(page)).toEqual([cellar.id, planting.id, labels.id]);
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]).toEqual({ path: `/api/projects/${before.id}/releases/${cellar.id}`, body: { after: "", version: cellar.version } });
+    await expect.poll(async () => (await vineyard()).order).toEqual([cellar.id, planting.id, labels.id]);
+    await settled(page);
+    await expect(page.locator(".project-drag-ghost")).toHaveCount(0);
+    expect(await foldOpen(page, cellar.id), "the drop did not unfold it").toBe(false);
+    expect(await foldOpen(page, planting.id)).toBe(true);
+    await expect(toast(page)).toBeHidden();
+    // Planting (unfolded, its milestone inside) under Labels: last, after Labels.
+    const middle = await vineyard();
+    await mouseDrag(page, groupHead(page, planting.id), groupRow(page, labels.id), {
+      edge: "after",
+      hold: async () => { await expect(groupRow(page, labels.id)).toHaveClass(/project-drop-after/); },
+    });
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent[1]).toEqual({ path: `/api/projects/${before.id}/releases/${planting.id}`, body: { after: labels.id, version: middle.groups.get("1.0.0").version } });
+    await expect.poll(() => shownGroups(page)).toEqual([cellar.id, labels.id, planting.id]);
+    await expect.poll(async () => (await vineyard()).order).toEqual([cellar.id, labels.id, planting.id]);
+    // A 3 px move on a head is a click: it folds, nothing goes out.
+    const head = await centre(groupHead(page, labels.id));
+    await page.mouse.move(head.x, head.y);
+    await page.mouse.down();
+    await page.mouse.move(head.x, head.y + 3);
+    await page.mouse.up();
+    await expect.poll(() => foldOpen(page, labels.id)).toBe(false);
+    await settled(page);
+    expect(sent.length).toBe(2);
+    expect(orders, "no slice or milestone order went out").toEqual([]);
+    // A reload: the order and every fold as left.
+    await page.reload();
+    await openPage(page, "Vineyard");
+    expect(await shownGroups(page)).toEqual([cellar.id, labels.id, planting.id]);
+    expect(await foldOpen(page, cellar.id)).toBe(false);
+    expect(await foldOpen(page, labels.id)).toBe(false);
+    expect(await foldOpen(page, planting.id)).toBe(true);
+    await groupHead(page, cellar.id).click();
+    await expect.poll(() => foldOpen(page, cellar.id)).toBe(true);
+    expect(await foldOpen(page, singles), "its Single slices are still folded").toBe(false);
+  });
+
+  test("16. touch: a long press lifts a release group and a move drags it; a folded group stays folded", async ({ browser }) => {
+    const before = await seededGroupOrder();
+    const [planting, cellar, labels] = ["1.0.0", "1.1.0", "1.2.0"].map((key) => before.groups.get(key));
+    const context = await browser.newContext({ ...devices["Pixel 7"] });
+    try {
+      const page = await context.newPage();
+      const sent = watchReleaseMoves(page);
+      await openPage(page, "Vineyard");
+      const cdp = await context.newCDPSession(page);
+      const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: Math.round(x), y: Math.round(y) }] });
+      expect(await shownGroups(page)).toEqual([planting.id, cellar.id, labels.id]);
+      // Labels folded by a tap, then held and dragged above Planting.
+      await groupHead(page, labels.id).tap();
+      await expect.poll(() => foldOpen(page, labels.id)).toBe(false);
+      const start = await centre(groupHead(page, labels.id));
+      await touch("touchStart", start.x, start.y);
+      await page.waitForTimeout(700);
+      await expect(groupRow(page, labels.id)).toHaveClass(/project-drag-lifted/);
+      const target = await groupRow(page, planting.id).boundingBox();
+      expect(target, "the drop target is on screen").not.toBeNull();
+      for (let step = 1; step <= 10; step += 1) await touch("touchMove", start.x, start.y + ((target.y + 3 - start.y) * step) / 10);
+      await expect(groupRow(page, planting.id)).toHaveClass(/project-drop-before/);
+      await expect(page.locator(".project-drag-ghost")).toHaveCount(1);
+      await touch("touchEnd", 0, 0);
+      await expect.poll(() => sent.length).toBe(1);
+      expect(sent[0]).toEqual({ path: `/api/projects/${before.id}/releases/${labels.id}`, body: { after: "", version: labels.version } });
+      await expect.poll(() => shownGroups(page)).toEqual([labels.id, planting.id, cellar.id]);
+      await expect.poll(async () => (await vineyard()).order).toEqual([labels.id, planting.id, cellar.id]);
+      await settled(page);
+      await expect(page.locator(".project-drag-ghost")).toHaveCount(0);
+      expect(await foldOpen(page, labels.id), "the drop did not unfold it").toBe(false);
+      // A short swipe on a head (no long press) drags nothing.
+      const swipe = await centre(groupHead(page, cellar.id));
+      await touch("touchStart", swipe.x, swipe.y);
+      for (let step = 1; step <= 5; step += 1) await touch("touchMove", swipe.x, swipe.y - step * 12);
+      await touch("touchEnd", 0, 0);
+      await settled(page);
+      expect(sent.length).toBe(1);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("17. three moves of release groups made in a row queue: each goes with the version the one before answered, all land in order and nothing is said", async ({ page }) => {
+    const before = await seededGroupOrder();
+    const [planting, cellar, labels] = ["1.0.0", "1.1.0", "1.2.0"].map((key) => before.groups.get(key));
+    const sent = watchReleaseMoves(page);
+    const answers = [];
+    page.on("response", (response) => {
+      if (response.request().method() === "PATCH" && /\/releases\/[^/]+$/.test(new URL(response.url()).pathname)) answers.push(response.status());
+    });
+    // The relay's answers wait until all three moves are made.
+    let letGo = () => {};
+    const held = new Promise((resolve) => { letGo = resolve; });
+    await page.route(/\/api\/projects\/[^/]+\/releases\/[^/?]+$/, async (route) => {
+      if (route.request().method() === "PATCH") await held;
+      await route.continue();
+    });
+    try {
+      await openPage(page, "Vineyard");
+      expect(await shownGroups(page)).toEqual([planting.id, cellar.id, labels.id]);
+      const moveUp = async (id) => {
+        await groupRow(page, id).locator('[data-page-action="release-menu"]').click();
+        await page.locator("body > .context-menu button", { hasText: "Move up" }).click();
+      };
+      await moveUp(labels.id);
+      await expect.poll(() => shownGroups(page)).toEqual([planting.id, labels.id, cellar.id]);
+      await moveUp(labels.id);
+      await expect.poll(() => shownGroups(page)).toEqual([labels.id, planting.id, cellar.id]);
+      await moveUp(cellar.id);
+      await expect.poll(() => shownGroups(page)).toEqual([labels.id, cellar.id, planting.id]);
+      expect(sent.length, "one on its way, two wait").toBe(1);
+      letGo();
+      await expect.poll(() => answers.length).toBe(3);
+      expect(answers).toEqual([200, 200, 200]);
+      expect(sent).toEqual([
+        { path: `/api/projects/${before.id}/releases/${labels.id}`, body: { after: planting.id, version: labels.version } },
+        { path: `/api/projects/${before.id}/releases/${labels.id}`, body: { after: "", version: labels.version + 1 } },
+        { path: `/api/projects/${before.id}/releases/${cellar.id}`, body: { after: labels.id, version: cellar.version } },
+      ]);
+      await expect.poll(async () => (await vineyard()).order).toEqual([labels.id, cellar.id, planting.id]);
+      await settled(page);
+      expect(await shownGroups(page)).toEqual([labels.id, cellar.id, planting.id]);
+      await expect(toast(page)).toBeHidden();
+    } finally {
+      letGo();
     }
   });
 });

@@ -9,6 +9,7 @@ import {
   registerOpenAICodexWorkerRoutes,
 } from './openai-codex-worker-routes.mjs';
 import { OPENAI_CODEX_ROUTES } from '../openai-codex-worker/codex-turn-runner.mjs';
+import { registerCodexBillingSwitch } from '../services/codex-billing-switch-service.mjs';
 
 const NOW = '2026-12-26T00:00:00.000Z';
 
@@ -91,4 +92,33 @@ test('the stored thread id is handed to a Codex session only', () => {
   assert.equal(openAICodexNativeSessionIdOf({ provider_type: 'grok', grok_native_session_id: 'g-1' }), null);
   assert.equal(openAICodexNativeSessionIdOf({ provider_type: 'openai-codex' }), null);
   assert.equal(openAICodexNativeSessionIdOf(null), null);
+});
+
+test('native session with billingResume: the waiting billing switch hears it and nothing is stored; with none waiting, 409', async () => {
+  const rows = { 'conv-1': { provider_type: 'codex-plan' }, 'conv-g': { provider_type: 'grok' } };
+  const { writes, call, stmts } = setup(rows);
+  // No switch service on this relay, or none waiting: the worker is told so.
+  const none = await call(OPENAI_CODEX_NATIVE_SESSION_ROUTE, { conversationId: 'conv-1', nativeSessionId: 'thr-1', billingResume: 'ok' });
+  assert.deepEqual(none, { status: 409, json: { ok: false, error: 'No billing switch waits for this thread' } });
+  const heard = [];
+  let waiting = true;
+  registerCodexBillingSwitch(stmts, { settleResumeCheck: (conversationId, result) => { heard.push({ conversationId, ...result }); return waiting; } });
+  assert.deepEqual(await call(OPENAI_CODEX_NATIVE_SESSION_ROUTE, { conversationId: 'conv-1', nativeSessionId: ' thr-1 ', billingResume: 'ok' }), { status: 200, json: { ok: true } });
+  assert.deepEqual(await call(OPENAI_CODEX_NATIVE_SESSION_ROUTE, { conversationId: 'conv-1', nativeSessionId: 'thr-1', billingResume: 'failed', code: ' openai-codex.thread ' }), { status: 200, json: { ok: true } });
+  // Any word but "ok" is a failure.
+  await call(OPENAI_CODEX_NATIVE_SESSION_ROUTE, { conversationId: 'conv-1', nativeSessionId: 'thr-1', billingResume: 'yes' });
+  assert.deepEqual(heard, [
+    { conversationId: 'conv-1', ok: true, threadId: 'thr-1', code: '' },
+    { conversationId: 'conv-1', ok: false, threadId: 'thr-1', code: 'openai-codex.thread' },
+    { conversationId: 'conv-1', ok: false, threadId: 'thr-1', code: '' },
+  ]);
+  waiting = false;
+  assert.equal((await call(OPENAI_CODEX_NATIVE_SESSION_ROUTE, { conversationId: 'conv-1', nativeSessionId: 'thr-1', billingResume: 'ok' })).status, 409);
+  // Only the chat's own worker: another conversation's token, the cli token and a chat that is not Codex's are refused before the switch hears anything.
+  const before = heard.length;
+  assert.equal((await call(OPENAI_CODEX_NATIVE_SESSION_ROUTE, { conversationId: 'conv-1', nativeSessionId: 'thr-1', billingResume: 'ok' }, { kind: 'agent', conversationId: 'conv-2' })).status, 403);
+  assert.equal((await call(OPENAI_CODEX_NATIVE_SESSION_ROUTE, { conversationId: 'conv-1', nativeSessionId: 'thr-1', billingResume: 'ok' }, { kind: 'agent', conversationId: '' })).status, 403);
+  assert.equal((await call(OPENAI_CODEX_NATIVE_SESSION_ROUTE, { conversationId: 'conv-g', nativeSessionId: 'thr-1', billingResume: 'ok' }, { kind: 'agent', conversationId: 'conv-g' })).status, 409);
+  assert.equal(heard.length, before);
+  assert.deepEqual(writes.native, [], 'a billing word stores no thread id');
 });

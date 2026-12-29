@@ -98,6 +98,8 @@ export function registerModelRoutes(app, deps, shared) {
     // sign-in on this relay). Its account host is deps.codexPlanAccount, else
     // the one openAICodexProvider.account() holds (sharedCodexPlanUsage).
     isCodexPlanEnabled = null,
+    // This relay's id when it has one ('' on a relay that never needed one).
+    usageRelayId = () => '',
   } = deps;
   const {
     getModelCatalogState,
@@ -535,7 +537,10 @@ export function registerModelRoutes(app, deps, shared) {
   // for the provider on screen only (`?providers=github,claude`); the other
   // cards are built from the last live answer kept here, and the answer says
   // which cards are live (`live`) and when each was read (`fetchedAt`). No
-  // parameter = everything live, as before.
+  // parameter = everything live, as before. `cached=1` makes the answer
+  // cache-only for every provider not named: nothing is read for it, also
+  // when nothing is kept yet (its read time is then null: not read yet), so
+  // `?cached=1` alone reads no provider at all.
   const usageLiveCache = {
     copilot: null, // { summary, error, at }
     copilotBilling: null, // { value, at }
@@ -623,7 +628,8 @@ export function registerModelRoutes(app, deps, shared) {
 
   app.get('/api/usage', auth, async (req, res) => {
     const wantsLegacyOnly = String(req.query?.legacy || '').trim() === '1';
-    const requested = parseUsageProviders(req.query?.providers);
+    const cacheOnly = String(req.query?.cached || '').trim() === '1';
+    const requested = parseUsageProviders(req.query?.providers) ?? (cacheOnly ? new Set() : null);
     const live = (id) => requested === null || requested.has(id);
     const nowIso = () => new Date().toISOString();
     // Copilot switched off: neither its quota nor its billing is read, and
@@ -634,6 +640,7 @@ export function registerModelRoutes(app, deps, shared) {
     const readCopilotSummary = async () => {
       if (!copilotOn) return { summary: null, error: null, at: nowIso() };
       if (!live('github') && usageLiveCache.copilot) return usageLiveCache.copilot;
+      if (!live('github') && cacheOnly) return { summary: null, error: 'Not read yet.', at: null };
       let summary = null;
       let error = null;
       try {
@@ -657,6 +664,7 @@ export function registerModelRoutes(app, deps, shared) {
     // Each best-effort read: live when asked for, else the cached answer.
     const cachedOrLive = async (key, wanted, read) => {
       if (!wanted && usageLiveCache[key]) return usageLiveCache[key];
+      if (!wanted && cacheOnly) return { value: null, at: null };
       let value = null;
       try {
         value = await read();
@@ -839,24 +847,39 @@ export function registerModelRoutes(app, deps, shared) {
       });
     }
 
+    const fetchedAt = {
+      github: copilot.at,
+      claude: claudeAccount?.fetchedAt || null,
+      'claude-cloud': claudeAccount?.fetchedAt || null,
+      cursor: cursorEntry.at,
+      grok: grokEntry.at,
+      deepseek: deepseekEntry.value?.fetchedAt || deepseekEntry.at,
+      'claude-api': nowIso(),
+      'gemini-plan': nowIso(),
+      // The stored reading's own time, never "now" for an old reading; a card
+      // without limits (forgotten, or no check went through) was never read.
+      [CODEX_PLAN_PROVIDER_ID]: codexPlanCard?.meters?.length ? (codexPlanCard.capturedAt || null) : null,
+      ...Object.fromEntries(BRIDGE_USAGE_IDS.map((kind) => [kind, nowIso()])),
+    };
+    // A Claude card without an account answer takes its snapshot's time: the
+    // page keeps the newer reading per card. The cards read through the cache
+    // above keep null when never read (their card time is no reading). The
+    // Claude Cloud card does not: its snapshot holds no credit, which only
+    // the account read gives, so that card stays due for a live read.
+    for (const card of Array.isArray(report.providers) ? report.providers : []) {
+      if (card?.provider === 'claude' && !fetchedAt.claude && card.capturedAt) {
+        fetchedAt[card.provider] = card.capturedAt;
+      }
+    }
     // Legacy top-level fields stay alongside `providers` so an older cached
     // client shell keeps working through a PWA update.
     return res.json({
       ...(copilot.summary || {}),
       ...report,
       live: USAGE_PROVIDER_IDS.filter(live),
-      fetchedAt: {
-        github: copilot.at,
-        claude: claudeAccount?.fetchedAt || null,
-        'claude-cloud': claudeAccount?.fetchedAt || null,
-        cursor: cursorEntry.at,
-        grok: grokEntry.at,
-        deepseek: deepseekEntry.value?.fetchedAt || deepseekEntry.at,
-        'claude-api': nowIso(),
-        'gemini-plan': nowIso(),
-        [CODEX_PLAN_PROVIDER_ID]: live(CODEX_PLAN_PROVIDER_ID) ? nowIso() : null,
-        ...Object.fromEntries(BRIDGE_USAGE_IDS.map((kind) => [kind, nowIso()])),
-      },
+      // Which relay answered: the page keeps one capture per relay.
+      relayId: (() => { try { return String(usageRelayId() || ''); } catch { return ''; } })(),
+      fetchedAt,
     });
   });
 }

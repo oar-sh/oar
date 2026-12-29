@@ -1,0 +1,124 @@
+name: unit
+
+# Unit suite only (node --test); the Playwright browser suite does not run here.
+# Private repo only: the job is skipped in the public repo.
+
+# By hand only (Run workflow, any branch): a run takes long and holds the runner,
+# so not on every push. The nightly schedule is off; to bring it back, add
+#   schedule:
+#     - cron: '37 3 * * *' # UTC
+# under `on:` (the Nightly window step below still guards late starts).
+on:
+  workflow_dispatch:
+
+# The job token is read-only. Nothing here writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: unit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unit:
+    if: github.repository == 'oar-sh/oar-work'
+    # The runner carries only the oar-light label (no default self-hosted label).
+    runs-on: oar-light
+    timeout-minutes: 60
+    env:
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+    steps:
+      # A scheduled run can start hours late; in the working day it would hold
+      # the runner while the machine is in use. One that starts outside
+      # 03:00-06:59 UTC skips every later step and ends green, saying why.
+      # A run by hand always runs. `case` on the hour's text: no arithmetic,
+      # so 08 and 09 are not read as octal numbers.
+      - name: Nightly window
+        id: window
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          hour="$(date -u +%H)"
+          run=true
+          if [ "$EVENT" = schedule ]; then
+            case "$hour" in
+              03|04|05|06) ;;
+              *) run=false ;;
+            esac
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" = false ]; then
+            echo "Skipped: this scheduled run started at ${hour}:xx UTC, outside its window of 03:00-06:59 UTC. Start it by hand (Run workflow) to run it now." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # No later step pushes or fetches over git, so the job token is not
+      # left in .git/config of the persistent workspace.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.window.outputs.run == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.window.outputs.run == 'true'
+        with:
+          node-version: 24
+          # No `cache:`: the self-hosted runner keeps its pnpm store and npm
+          # cache between runs, so saving and restoring them through the cache
+          # service only added time to every run.
+
+      # pnpm 11.29.1 (the version package.json's packageManager pins) into a
+      # fresh, empty prefix under the job's temp folder, without scripts;
+      # never a global install, and nothing reused from an earlier run: the
+      # prefix's bin goes first on PATH, so it may hold pnpm's own bins only
+      # (a planted bin/node there would run every pnpm). Nothing runs pnpm
+      # before it passes the checks: the tarball must match packageManager's
+      # sha512, the prefix must hold the package and its bin links alone, each
+      # link must resolve into the package, and the package must hold exactly
+      # the tarball's files. npm installs the checked file, which has no
+      # publish time for .npmrc's age rule to read.
+      - name: pnpm
+        if: steps.window.outputs.run == 'true'
+        run: |
+          PREFIX="$(mktemp -d "$RUNNER_TEMP/pnpm-11.29.1-XXXXXX")"
+          TGZ="$RUNNER_TEMP/pnpm-11.29.1.tgz"
+          WANT="$(node -p "require('./package.json').packageManager.split('+sha512.')[1] || ''")"
+          curl -fsSL --proto '=https' -o "$TGZ" https://registry.npmjs.org/pnpm/-/pnpm-11.29.1.tgz
+          test -n "$WANT" && test "$(sha512sum "$TGZ" | cut -d' ' -f1)" = "$WANT" || { echo "the pnpm tarball does not match packageManager's sha512"; exit 1; }
+          npm install -g --prefix "$PREFIX" --ignore-scripts "$TGZ"
+          UNPACKED="$(mktemp -d "$RUNNER_TEMP/pnpm-XXXXXX")"
+          tar -xzf "$TGZ" -C "$UNPACKED"
+          PKG="$(realpath "$PREFIX")/lib/node_modules/pnpm"
+          test "$(LC_ALL=C ls -A "$PREFIX" | tr '\n' ' ')" = "bin lib " && test "$(LC_ALL=C ls -A "$PREFIX/lib" | tr '\n' ' ')" = "node_modules " && test "$(LC_ALL=C ls -A "$PREFIX/lib/node_modules" | tr '\n' ' ')" = "pnpm " || { echo "$PREFIX holds more than the pnpm package"; exit 1; }
+          test "$(LC_ALL=C ls -A "$PREFIX/bin" | tr '\n' ' ')" = "$(node -p "Object.keys(require(process.argv[1]).bin).sort().join(' ') + ' '" "$UNPACKED/package/package.json")" || { echo "$PREFIX/bin holds more than pnpm's own bins"; exit 1; }
+          for BIN in "$PREFIX"/bin/*; do case "$(realpath "$BIN")" in "$PKG"/*) ;; *) echo "$BIN resolves outside the pnpm package"; exit 1 ;; esac; done
+          test "$(realpath "$PREFIX/bin/pnpm")" = "$PKG/bin/pnpm.mjs" || { echo "$PREFIX/bin/pnpm does not resolve to the pnpm package in $PREFIX"; exit 1; }
+          diff -r "$UNPACKED/package" "$PKG" || { echo "the pnpm in $PREFIX differs from the checked tarball"; exit 1; }
+          test "$("$PREFIX/bin/pnpm" --version)" = 11.29.1
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+
+      # Install without scripts (pnpm-workspace.yaml sets ignoreScripts and
+      # allows no build). better-sqlite3 needs none: it ships its binary in
+      # prebuilds/ and loads it as is on glibc 2.34 or newer. The next step
+      # proves that it loads. The store stays in the runner's tool cache.
+      - run: pnpm install --frozen-lockfile --store-dir "$RUNNER_TOOL_CACHE/pnpm-store"
+        if: steps.window.outputs.run == 'true'
+
+      - name: Check SQLite
+        if: steps.window.outputs.run == 'true'
+        run: node -e "console.log('sqlite', new (require('better-sqlite3'))(':memory:').prepare('select sqlite_version() v').get().v)"
+
+      # The agent SDKs are not in the root package: the tests load them from
+      # the test SDK folder (OAR_TEST_SDK_DIR, outside the workspace, which
+      # checkout cleans). Each folder is named after its pin lock's hash, so a
+      # changed pin fills a new one from the runner's npm cache; an unchanged
+      # one is reused as it is. The later steps see the folder through
+      # GITHUB_ENV (the runner context is not available in a job's env).
+      - name: Agent SDKs for the tests
+        if: steps.window.outputs.run == 'true'
+        run: |
+          echo "OAR_TEST_SDK_DIR=$RUNNER_TOOL_CACHE/oar-test-sdks" >> "$GITHUB_ENV"
+          OAR_TEST_SDK_DIR="$RUNNER_TOOL_CACHE/oar-test-sdks" pnpm run test:sdks
+
+      - run: pnpm test
+        if: steps.window.outputs.run == 'true'

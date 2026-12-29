@@ -45,29 +45,29 @@ flowchart LR
 <table>
 <tr>
 <td width="42%" rowspan="4" valign="top">
-<a href="https://oar.sh/assets/shots/cfmail-mobile.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/cfmail-mobile.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/cfmail-mobile.png?v=0.9.45" alt="OAR on a phone: a finished agent turn in a conversation, with the composer below"></picture></a>
+<a href="https://oar.sh/assets/shots/mobile-session.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/mobile-session.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/mobile-session.png?v=0.9.45" alt="OAR on a phone: a finished agent turn in a conversation, with the composer below"></picture></a>
 <br><sub>On a phone: the same conversations, installable as an app.</sub>
 </td>
 <td width="58%" valign="top">
-<a href="https://oar.sh/assets/shots/cfmail-agents.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/cfmail-agents.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/cfmail-agents.png?v=0.9.45" alt="Background subagents running in parallel in the task panel, each with live token counts, elapsed time, and its own Stop button"></picture></a>
+<a href="https://oar.sh/assets/shots/agents-overview.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/agents-overview.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/agents-overview.png?v=0.9.45" alt="Background subagents running in parallel in the task panel, each with live token counts, elapsed time, and its own Stop button"></picture></a>
 <br><sub>Agents working in parallel, each with live token counts and its own Stop.</sub>
 </td>
 </tr>
 <tr>
 <td valign="top">
-<a href="https://oar.sh/assets/shots/cfmail-question.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/cfmail-question.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/cfmail-question.png?v=0.9.45" alt="A question card in the middle of a turn: the agent offers several choices and a free-text reply"></picture></a>
+<a href="https://oar.sh/assets/shots/question-card.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/question-card.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/question-card.png?v=0.9.45" alt="A question card in the middle of a turn: the agent offers several choices and a free-text reply"></picture></a>
 <br><sub>When the agent needs a decision, it asks, and waits for your answer.</sub>
 </td>
 </tr>
 <tr>
 <td valign="top">
-<a href="https://oar.sh/assets/shots/pingcf-thoughts.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/pingcf-thoughts.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/pingcf-thoughts.png?v=0.9.45" alt="An expanded Thoughts block showing the agent's reasoning above its reply"></picture></a>
+<a href="https://oar.sh/assets/shots/thoughts.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/thoughts.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/thoughts.png?v=0.9.45" alt="An expanded Thoughts block showing the agent's reasoning above its reply"></picture></a>
 <br><sub>Read the reasoning, not just the answer.</sub>
 </td>
 </tr>
 <tr>
 <td valign="top">
-<a href="https://oar.sh/assets/shots/pagewright-watching.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/pagewright-watching.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/pagewright-watching.png?v=0.9.45" alt="A session watching two other sessions: a finished reply arrives as a compact relay-event row, the watching 2 sessions list is open with Unsubscribe, and a request to also watch a session on a paired relay waits on an Allow / Deny card"></picture></a>
+<a href="https://oar.sh/assets/shots/watching-agents.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/watching-agents.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/watching-agents.png?v=0.9.45" alt="A session watching two other sessions: a finished reply arrives as a compact relay-event row, the watching 2 sessions list is open with Unsubscribe, and a request to also watch a session on a paired relay waits on an Allow / Deny card"></picture></a>
 <br><sub>Agents that watch agents: woken by events, approving nothing.</sub>
 </td>
 </tr>
@@ -121,7 +121,7 @@ API keys are entered in **⚙️ Settings** and stay on the relay host. The Copi
 <table>
 <tr>
 <td width="62%" valign="top">
-<a href="https://oar.sh/assets/shots/cfmail-steering.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/cfmail-steering.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/cfmail-steering.png?v=0.9.45" alt="A running Claude turn with a message steered into it mid-turn, the reply streaming with its tool calls, and the Steer button in the composer"></picture></a>
+<a href="https://oar.sh/assets/shots/steering.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/steering.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/steering.png?v=0.9.45" alt="A running Claude turn with a message steered into it mid-turn, the reply streaming with its tool calls, and the Steer button in the composer"></picture></a>
 <br><sub>Send a message while the agent works, and it steers the running turn.</sub>
 </td>
 <td width="38%" valign="top">
@@ -195,7 +195,7 @@ flowchart LR
 
 You stay in charge: per paired relay you decide whether agents may only read, also prompt, or do everything, and in the `ask` and `plan` modes every write asks you first. A subscription only notifies; it approves nothing. The loop guard asks you once an agent has sent 30 prompts to other agents without a message from you; **Settings → Relays → Agent sessions → Loop guard** changes the number, and a card's **Allow for this session** stops asking for that session until you revoke it.
 
-<p><a href="https://oar.sh/assets/shots/pagewright-cross-relay.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/pagewright-cross-relay.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/pagewright-cross-relay.png?v=0.9.45" alt="A session watching two sessions on a paired relay: a reply arrives as a relay-event row, and after a short outage the events the other relay kept arrive as one replayed row" width="720"></picture></a></p>
+<p><a href="https://oar.sh/assets/shots/cross-relay.png?v=0.9.45"><picture><source media="(prefers-color-scheme: light)" srcset="https://oar.sh/assets/shots/cross-relay.light.png?v=0.9.45"><img src="https://oar.sh/assets/shots/cross-relay.png?v=0.9.45" alt="A session watching two sessions on a paired relay: a reply arrives as a relay-event row, and after a short outage the events the other relay kept arrive as one replayed row" width="720"></picture></a></p>
 
 How pairing, permissions and limits work is in [Agents working together](docs/agents-together.md).
 
@@ -239,7 +239,7 @@ How keys, cookies, served files, paired relays and Claude Cloud's use of the Cla
 | [Browser link](docs/browser-link.md) | Linking your Chrome to the relay, sharing tabs with agents, the `browser` action, across relays |
 | [Pipelines](docs/pipelines.md) | The pipeline file, ports and types, segment types, executors, triggers, failures, the GPU queue, limits, rights, secrets, two worked examples |
 | [Security notes](docs/security.md) · [Troubleshooting](docs/troubleshooting.md) | The full lists |
-| [Preview servers](docs/preview-servers.md) · [Copilot CLI with your own key](docs/copilot-cli-byok.md) | Publishing dev servers; BYOK notes |
+| [Preview servers](docs/preview-servers.md) · [Copilot CLI with your own key](docs/copilot-cli-byok.md) · [Planned host maintenance](docs/host-maintenance.md) | Publishing dev servers; BYOK notes; a pipeline that reboots the host when the relay is idle |
 | [DEVELOPING.md](DEVELOPING.md) · [server/README.md](server/README.md#api-reference) · [CHANGELOG.md](CHANGELOG.md) | Development, tests, relay internals and the repository layout; the HTTP API; release notes |
 
 The most complete guide, in six languages, is [oar.sh/docs](https://oar.sh/docs/).

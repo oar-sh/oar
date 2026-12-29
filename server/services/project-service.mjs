@@ -38,6 +38,7 @@ import { randomBytes } from 'node:crypto';
 import { LINEAGE_MAX, readLineage } from '../../shared/remote-relay-contract.mjs';
 import { createProjectRepository } from '../repositories/project-repository.mjs';
 import { createOwnerWrites } from './project-owner-writes.mjs';
+import { createProjectActors } from './project-actors.mjs';
 import { createSystemGroupDetach, historyWho } from './project-group-system.mjs';
 import { createWarningDismiss } from './project-warning-dismiss.mjs';
 import { RELEASE_PROJECT_ERRORS, createReleaseGroups, mergedMarkCurrent, mergedMarkEvidence } from './project-release-groups.mjs';
@@ -48,8 +49,8 @@ import {
   commitCheckEvidence,
   normalizeRepoUrl,
 } from './project-commit-check.mjs';
-import { SLICE_TRANSITIONS, claimTakenBy, sameLineage, sliceTransitionRule, versionConflictText } from './project-slice-rules.mjs';
-import { openDependencies, verifiedBeforeDependencyNote } from './project-warnings.mjs';
+import { OWNER_ONLY_MOVE_TEXT, SLICE_TRANSITIONS, claimTakenBy, ownerOnlyMove, sameLineage, sliceTransitionRule, versionConflictText } from './project-slice-rules.mjs';
+import { dependencySatisfied, openDependencies, verifiedBeforeDependencyNote } from './project-warnings.mjs';
 import { notPerson, principalOf } from './relay-principal.mjs';
 import { newOnTop, placeOnTop } from './project-placement.mjs';
 import { PROJECT_ERROR_STATUS } from './project-error-status.mjs';
@@ -174,7 +175,7 @@ function fail(code, message, details) {
   throw new ProjectError(code, message, details);
 }
 
-export { SLICE_TRANSITIONS, sliceTransitionRule };
+export { OWNER_ONLY_MOVE_TEXT, SLICE_TRANSITIONS, ownerOnlyMove, sliceTransitionRule };
 
 // The rule proposals that may wait for the owner at once: per project, and
 // per proposing session.
@@ -490,9 +491,6 @@ function correctorsOf(implemented) {
 // readLineage reads one (shared with the origin a session is created with).
 export { LINEAGE_MAX, readLineage };
 
-// The longest note on why a caller's line is unknown, in characters.
-const LINEAGE_NOTE_MAX = 300;
-
 // How far a commit check's time may run ahead of this relay's clock.
 const COMMIT_CHECK_FUTURE_MS = 5 * 60 * 1000;
 // The end of the write id a drift watch delivers under (project-drift-watch.mjs).
@@ -755,69 +753,10 @@ export function createProjectService({
 
   // -- actors ---------------------------------------------------------------
 
-  function normalizeActor(actor) {
-    if (!actor || typeof actor !== 'object' || !ACTOR_KINDS.includes(actor.kind)) {
-      fail(PROJECT_ERRORS.invalid, 'actor kind must be person, agent, peer or cli', { field: 'actor' });
-    }
-    const given = text(actor.relayId);
-    if (actor.kind === 'person' && given && given !== self) {
-      fail(PROJECT_ERRORS.invalid, 'the person writing here is this relay\'s owner; another relay writes as a peer', { field: 'actor.relayId' });
-    }
-    const relayId = given || (actor.kind === 'person' ? self : '');
-    if (!relayId) fail(PROJECT_ERRORS.invalid, 'actor relayId is required', { field: 'actor.relayId' });
-    // The owner writing from a paired relay's page (project-owner-peer.mjs):
-    // the person still, with the relay the page was open on.
-    const viaRelayId = text(actor.viaRelayId);
-    if (viaRelayId && actor.kind !== 'person') fail(PROJECT_ERRORS.invalid, 'viaRelayId goes with the person only', { field: 'actor.viaRelayId' });
-    if (viaRelayId && viaRelayId === self) fail(PROJECT_ERRORS.invalid, 'viaRelayId names another relay', { field: 'actor.viaRelayId' });
-    // A lineage that is missing or not well-formed is not known.
-    const lineage = actor.lineage == null ? null : readLineage(actor.lineage);
-    return Object.freeze({
-      lineage,
-      lineageUnknown: actor.lineageUnknown === true || lineage == null,
-      // Why the line is unknown, when the caller's relay knows (project-lineage.mjs).
-      lineageNote: text(actor.lineageNote).replace(/[\r\n]+/g, ' ').slice(0, LINEAGE_NOTE_MAX),
-      kind: actor.kind,
-      relayId,
-      viaRelayId,
-      conversationId: actor.kind === 'person' ? '' : text(actor.conversationId),
-      calledAs: text(actor.calledAs),
-      relayName: text(actor.relayName),
-      rights: new Set(Array.isArray(actor.rights) || actor.rights instanceof Set ? [...actor.rights] : []),
-      // An import session's agent: the draft it imports (project-import.mjs).
-      importFor: actor.kind === 'agent' && actor.importer === true ? text(actor.importProjectId) : '',
-    });
-  }
-
-  function actorRecord(actor) {
-    return {
-      kind: actor.kind === 'person' ? 'person' : 'agent',
-      relayId: actor.relayId,
-      conversationId: actor.conversationId || null,
-      calledAs: actor.calledAs || null,
-      relayName: actor.relayName || '',
-      ...(actor.viaRelayId ? { via: actor.viaRelayId } : {}),
-      ...(actor.importFor ? { importer: true } : {}),
-    };
-  }
-
-  const isPersonActor = (actor) => actor.kind === 'person';
-
-  function needWriter(actor) {
-    if (actor.kind === 'cli') fail(PROJECT_ERRORS.readOnlyCaller, 'the cli token may read projects but not change them');
-    if (actor.kind !== 'person' && !actor.conversationId) {
-      fail(PROJECT_ERRORS.readOnlyCaller, 'a write needs the calling session');
-    }
-  }
-
-  function needPerson(actor, what) {
-    if (!isPersonActor(actor)) fail(PROJECT_ERRORS.ownerOnly, `${what} is the owner's alone`, { what });
-  }
-
-  function needRight(actor, right, what) {
-    if (isPersonActor(actor) || actor.importFor || actor.rights.has(right)) return;
-    fail(PROJECT_ERRORS.rightRequired, `${what} needs the agent right "${right}"`, { right });
-  }
+  // project-actors.mjs: who writes, and what a writer may do.
+  const { normalizeActor, actorRecord, isPersonActor, needWriter, needPerson, needRight } = createProjectActors({
+    self, fail, errors: PROJECT_ERRORS, kinds: ACTOR_KINDS, idMax: PROJECT_LIMITS.relayId,
+  });
 
   // -- lookups --------------------------------------------------------------
 
@@ -1179,8 +1118,8 @@ export function createProjectService({
   }
 
   /**
-   * The first `ready` slice in order whose dependencies are all verified,
-   * and what blocks the ready ones before it; slices of a parked milestone
+   * The first `ready` slice in order whose dependencies are all verified or
+   * dropped (dependencySatisfied), and what blocks the ready ones before it; slices of a parked milestone
    * are passed by; the open release groups' slices come first (their group
    * is `releaseGroup`). A draft project gives none.
    */
@@ -1198,8 +1137,7 @@ export function createProjectService({
       for (const depId of parseJson(slice.depends_on_json, [])) {
         const dep = byId.get(depId);
         if (!dep) blockers.push({ id: depId, key: null, state: null, reason: 'missing' });
-        else if (dep.state === 'dropped') blockers.push({ id: dep.id, key: dep.key, state: dep.state, reason: 'dropped', text: `depends on dropped slice ${dep.key}` });
-        else if (dep.state !== 'verified') blockers.push({ id: dep.id, key: dep.key, state: dep.state, reason: 'not_verified' });
+        else if (!dependencySatisfied(dep.state)) blockers.push({ id: dep.id, key: dep.key, state: dep.state, reason: 'not_verified' });
       }
       if (!blockers.length) return { projectId: row.id, slice: sliceView(slice), blocked, releaseGroup: groupOf(slice) };
       blocked.push({ slice: { id: slice.id, key: slice.key, title: slice.title }, blockers });
@@ -1957,7 +1895,7 @@ export function createProjectService({
         return [PROJECT_ERRORS.rightRequired, 'dropping a slice or taking it back needs the agent right "slices"', { right: PROJECT_RIGHTS.slices }];
       case 'person':
         if (isPersonActor(actor)) return null;
-        return [PROJECT_ERRORS.ownerOnly, 'only the owner reopens a verified slice'];
+        return [PROJECT_ERRORS.ownerOnly, OWNER_ONLY_MOVE_TEXT];
       case 'verify':
         return null;
       default:
@@ -2246,7 +2184,7 @@ export function createProjectService({
       }
 
       const repoValue = parseJson(project.repo_json);
-      const record = { relayId: actor.relayId, conversationId: actor.conversationId || null, kind: ctx.record.kind };
+      const record = { relayId: actor.relayId, conversationId: actor.conversationId || null, kind: ctx.record.kind, ...(ctx.record.run ? { run: ctx.record.run } : {}) };
       const next = { state: to };
       let implementers = parseJson(slice.implementers_json, []);
 

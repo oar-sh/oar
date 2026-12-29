@@ -31,6 +31,11 @@
  * images }, or an audio try's { runId, stepId, clips }) also sets the row's
  * pipeline_run_id, pipeline_step_id and images, its count column: the images
  * or the clips (migration 0067). Setting them again with the same report changes nothing.
+ *
+ * A Gemini (Google AI plan) turn reports no cost: the booking adds what it
+ * would cost at Gemini API prices, under its own cost source
+ * (gemini-plan-cost.mjs), and prices the rows booked before that once, when
+ * the tables are first ready.
  */
 
 import {
@@ -42,6 +47,7 @@ import {
 import { hasBookingPipelineColumns } from '../migrations/0067-pipeline-files.mjs';
 import { TURN_TOKEN_FIELDS, addNullable } from '../../shared/turn-token-usage.mjs';
 import { createProjectUsageBooking } from './project-usage.mjs';
+import { backfillGeminiPlanEstimates, geminiPlanTurnEstimate, needsGeminiPlanEstimate } from './gemini-plan-cost.mjs';
 
 const COLUMN = Object.freeze({
   inputTokens: 'input_tokens',
@@ -207,6 +213,8 @@ export function createTokenUsageService({
     }
     if (tokenUsageProblem(db)) return null;
     stmts = prepare();
+    const priced = backfillGeminiPlanEstimates(db, { logger });
+    if (priced) logger?.info?.(`[token-usage] priced ${priced} earlier Gemini plan turn rows at Gemini API prices`);
     return stmts;
   }
 
@@ -295,23 +303,27 @@ export function createTokenUsageService({
     const reportedMs = report.at ? Date.parse(report.at) : Number.NaN;
     const atMs = Number.isFinite(reportedMs) && Math.abs(reportedMs - nowMs) <= AT_SKEW_MS ? reportedMs : nowMs;
     const booked = [];
-    for (const entry of entries) {
-      const old = s.getTurnRow.get(report.turnId, report.runId, entry.model);
+    for (const reported of entries) {
+      const old = s.getTurnRow.get(report.turnId, report.runId, reported.model);
       const merged = {};
       const rises = {};
       for (const field of TURN_TOKEN_FIELDS) {
         const before = old ? old[COLUMN[field]] : null;
-        merged[field] = maxNullable(before, entry[field]);
+        merged[field] = maxNullable(before, reported[field]);
         rises[field] = rise(merged[field], before);
       }
-      const costUsd = maxNullable(old ? old.cost_usd : null, entry.costUsd);
-      const costRise = rise(costUsd, old ? old.cost_usd : null);
-      const costUnknown = Boolean(old?.cost_unknown) || entry.costUnknown;
       const day = old ? old.day : localDay(atMs);
       const at = old ? old.at : new Date(atMs).toISOString();
       // The row keeps the provider and billing of its first report.
       const rowProvider = old ? old.provider : provider;
       const rowBilling = old ? old.billing : billing;
+      // A Gemini plan turn: its tokens so far at Gemini API prices.
+      const entry = needsGeminiPlanEstimate(rowProvider, reported)
+        ? { ...reported, ...geminiPlanTurnEstimate({ model: reported.model, at, ...merged }) }
+        : reported;
+      const costUsd = maxNullable(old ? old.cost_usd : null, entry.costUsd);
+      const costRise = rise(costUsd, old ? old.cost_usd : null);
+      const costUnknown = Boolean(old?.cost_unknown) || entry.costUnknown;
       s.upsertTurnRow.run({
         conversationId,
         turnId: report.turnId,
@@ -339,7 +351,6 @@ export function createTokenUsageService({
         billing: rowBilling,
         at,
         day,
-        first: !old,
         ...merged,
         costUsd,
         costSource: entry.costSource || old?.cost_source || null,

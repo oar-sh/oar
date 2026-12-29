@@ -118,3 +118,15 @@ test('a resolver is asked for each level that covers the action', () => {
   assert.equal(only.isAllowed({ pipelineId: 'pip-1', conversationId: 'conv-a', action: 'update_pipeline' }), false);
   assert.deepEqual(asked, [['control_run', 'edit'], ['control_run', 'run'], ['update_pipeline', 'edit']]);
 });
+
+test('the card lists a relay_hold gate with a busy_command beside the script segments: it runs a command too', async () => {
+  const { pipelineScriptSegments } = await import('./pipeline-grants.mjs');
+  const segments = {
+    hold: { type: 'relay_hold', busy_command: ['python3', 'busy.py'] },
+    plain: { type: 'relay_hold' },
+    render: { type: 'script' },
+    reboot: { type: 'relay_reboot' },
+    write: { type: 'agent' },
+  };
+  assert.deepEqual(pipelineScriptSegments({ segments }), ['hold', 'render']);
+});

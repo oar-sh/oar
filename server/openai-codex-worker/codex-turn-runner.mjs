@@ -502,6 +502,28 @@ export function createCodexTurnRunner({
     }
   }
 
+  // A billing switch's check (codex-billing-resume.mjs), before the worker
+  // takes work: this mode's Codex resumes the thread, or this throws. Never a
+  // new thread in its place. The first turn resumes it again, with the
+  // turn's own settings.
+  async function resumeThread(resumeId) {
+    const config = threadConfigFor(getSessionTools() || null) || {};
+    try {
+      if (!server || server.exited) {
+        server = await startAppServer({ onNotification, onRequest: onServerRequest, onExit: (info) => onServerExit(info) });
+        serverConfigKey = JSON.stringify(config);
+      }
+      const resumed = await server.request('thread/resume', { threadId: resumeId, cwd, config, excludeTurns: true });
+      const id = String(resumed?.thread?.id || '').trim();
+      if (!id) throw new CodexHostError('openai-codex.thread', 'Codex resumed no thread');
+      if (id === resumeId) nativeSessionId = id;
+      return id;
+    } catch (error) {
+      await stopServer('billing resume failed', { kill: true });
+      throw error;
+    }
+  }
+
   function onServerExit(info) {
     dbg('codex exited', JSON.stringify(info || {}));
     try { void Promise.resolve(onCodexExit(info)).catch(() => {}); } catch {}
@@ -946,6 +968,7 @@ export function createCodexTurnRunner({
     activeTurnId: () => (turn && !turn.settled && turn.status === null && !turn.exited ? turn.turnId : ''),
     isCompacting: () => Boolean(turn?.compaction),
     mainThreadId: () => threadId,
+    resumeThread,
     steerNote,
     startContinuation,
     noteTapError(info) { lastTapError = info || null; },

@@ -18,6 +18,7 @@
 import { MODEL_BRIDGE_PROVIDER_TYPES, modelBridgeKeyOwner, modelBridgeKeyWorkerKinds, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
 import { modelBridgeCatalog } from '../../shared/model-bridge-catalogs.mjs';
 import { buildMeter, buildProviderCard, SOURCE_WORKER, STATUS_OK } from './plan-usage-contract.mjs';
+import { tokenTwin, totalTokens } from './plan-usage-tokens.mjs';
 
 /** "$1.23"; an amount under one cent keeps four decimals; null is "—". */
 export function formatBridgeUsd(value) {
@@ -52,6 +53,16 @@ function sumCost(groups, period) {
   if (!booked.length) return 0;
   const costs = booked.map((totals) => totals.costUsd).filter((cost) => cost !== null && cost !== undefined && Number.isFinite(Number(cost)));
   return costs.length ? costs.reduce((total, cost) => total + Number(cost), 0) : null;
+}
+
+// A period's tokens over the paths, all four kinds together: 0 with no
+// turns, null when turns ran but none reported a count.
+function sumTokens(groups, period) {
+  const booked = groups.map((group) => group?.periods?.[period])
+    .filter((totals) => totals && (totals.rows === undefined || Number(totals.rows) > 0));
+  if (!booked.length) return 0;
+  const counts = booked.map(totalTokens).filter((count) => count !== null);
+  return counts.length ? counts.reduce((total, count) => total + count, 0) : null;
 }
 
 function capOf(value) {
@@ -118,8 +129,8 @@ export function buildModelBridgePlanCards({ getModelBridgeSettings = null, readP
     const today = sumCost(groups, 'today');
     const month = sumCost(groups, 'month');
     const notes = [
-      { id: `${kind}-spend-today`, label: 'Estimated today', value: formatBridgeUsd(today), text: `Estimated spend today: ${formatBridgeUsd(today)}` },
-      { id: `${kind}-spend-month`, label: 'Estimated this month', value: formatBridgeUsd(month), text: `Estimated spend this month: ${formatBridgeUsd(month)}` },
+      { id: `${kind}-spend-today`, label: 'Estimated today', value: formatBridgeUsd(today), text: `Estimated spend today: ${formatBridgeUsd(today)}`, tokens: tokenTwin(sumTokens(groups, 'today')) },
+      { id: `${kind}-spend-month`, label: 'Estimated this month', value: formatBridgeUsd(month), text: `Estimated spend this month: ${formatBridgeUsd(month)}`, tokens: tokenTwin(sumTokens(groups, 'month')) },
     ];
     if (paths.length > 1) {
       for (const path of paths) {
@@ -130,6 +141,7 @@ export function buildModelBridgePlanCards({ getModelBridgeSettings = null, readP
           label: `${path.label}, this month`,
           value: formatBridgeUsd(pathMonth),
           hint: `today ${formatBridgeUsd(pathToday)}`,
+          tokens: tokenTwin(sumTokens([path.group], 'month'), `today ${tokenTwin(sumTokens([path.group], 'today'))?.value ?? '—'}`),
           text: `${path.label}: ${formatBridgeUsd(pathMonth)} this month, ${formatBridgeUsd(pathToday)} today`,
         });
       }

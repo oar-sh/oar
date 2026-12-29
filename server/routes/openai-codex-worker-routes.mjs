@@ -9,6 +9,9 @@
 //     provider than its own (claude_native_session_id is read by the Claude
 //     transcript cleanup, so it is not used). The claim hands it back as
 //     `openaiCodexNativeSessionId` to an `openai-codex` or `codex-plan` session only.
+//     With `billingResume: "ok" | "failed"` (and `code`) it stores nothing: it
+//     is the word of a worker launched for a billing switch on whether it
+//     resumed that thread (services/codex-billing-switch-service.mjs).
 //   POST /api/openai-codex-context-usage  { conversationId, model?, contextUsage?, modelUsage? }
 //     the context meter after a turn, stored like the Grok worker's.
 //
@@ -17,6 +20,7 @@
 import { isCodexWorkerKind } from '../../shared/openai-codex.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { agentConversationOf, isAgent } from '../services/relay-principal.mjs';
+import { codexBillingSwitchOf } from '../services/codex-billing-switch-service.mjs';
 
 export const OPENAI_CODEX_NATIVE_SESSION_ROUTE = '/api/openai-codex-native-session';
 export const OPENAI_CODEX_CONTEXT_USAGE_ROUTE = '/api/openai-codex-context-usage';
@@ -78,6 +82,16 @@ export function registerOpenAICodexWorkerRoutes(app, {
     }
     if (nativeSessionId.length > NATIVE_ID_MAX) return res.status(400).json({ error: 'nativeSessionId is too long' });
     if (!codexSessionFor(req, res, stmts, conversationId)) return undefined;
+    const billingResume = text(req.body?.billingResume);
+    if (billingResume) {
+      const heard = codexBillingSwitchOf(stmts)?.settleResumeCheck(conversationId, {
+        ok: billingResume === 'ok',
+        threadId: nativeSessionId,
+        code: text(req.body?.code),
+      }) === true;
+      // No switch waits for it (it timed out, or the relay restarted): the worker ends.
+      return heard ? res.json({ ok: true }) : res.status(409).json({ ok: false, error: 'No billing switch waits for this thread' });
+    }
     if (typeof stmts.updateRuntimeSessionGrokNativeSessionId?.run !== 'function') {
       return res.status(500).json({ error: 'Native session storage is unavailable' });
     }

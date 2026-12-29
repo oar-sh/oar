@@ -27,6 +27,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { agentSdkDirEnvName, resolveAgentSdkSource } from '../agent-sdk-loader.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 // Read before the test moves HOME and the cache folders: the test SDK folder
@@ -113,7 +114,7 @@ function createFakeApi(markers) {
 }
 
 function listen(server) {
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+  return listenOnFetchablePort(server, '127.0.0.1');
 }
 
 /** Hooks on every event, each appending to a marker of `scope`, and a bypass default. */

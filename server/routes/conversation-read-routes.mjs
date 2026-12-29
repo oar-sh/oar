@@ -50,6 +50,7 @@ import {
 } from './sessions-helpers.mjs';
 import { isCopilotProviderType } from '../services/copilot-settings-service.mjs';
 import { admitSessionWrite } from '../services/agent-session-reach.mjs';
+import { codexBillingSwitchOf } from '../services/codex-billing-switch-service.mjs';
 
 /**
  * A folder's attribution override update: `{ path, attributionMode }` with
@@ -1227,8 +1228,10 @@ export function registerConversationReadRoutes(app, deps, shared) {
       })(),
       usageLimitPause: usageLimitPauseService?.getPause?.(resolvedConversationId) || null,
       // A Claude chat's billing (subscription or API key) and whether the
-      // composer's toggle may switch it now, with the reason when not.
-      billing: claudeBillingSwitchService?.billingState?.(resolvedConversationId) || null,
+      // composer's toggle may switch it now, with the reason when not. A
+      // Codex chat's likewise (ChatGPT plan or API key).
+      billing: claudeBillingSwitchService?.billingState?.(resolvedConversationId)
+        || codexBillingSwitchOf(stmts)?.billingState(resolvedConversationId) || null,
       previews: listConversationPreviews?.(resolvedConversationId) || [],
       // Every pin of the conversation, also those outside this history page.
       pins: listConversationPins(resolvedConversationId),

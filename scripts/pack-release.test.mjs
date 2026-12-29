@@ -10,8 +10,8 @@ import { execFileSync } from 'node:child_process';
 import { clearGitConfigEnv } from '../tests/helpers/git-env.mjs';
 import { CHANGELOG, shippedChangelogProblems } from './changelog-trim.mjs';
 import { collectLocked, readTree } from './npm-trust-check.mjs';
-import { SHRINKWRAP, packNpmProblem, packRelease, shrinkwrapOfTree } from './pack-release.mjs';
-import { PNPM_LOCK, readPnpmLock, shrinkwrapFromPnpmLock } from './pnpm-lock.mjs';
+import { SHRINKWRAP, packNpmProblem, packRelease, packedManifest, shrinkwrapOfTree } from './pack-release.mjs';
+import { PNPM_LOCK, lookup, readPnpmLock, shrinkwrapFromPnpmLock } from './pnpm-lock.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readJson = (name) => JSON.parse(fs.readFileSync(path.join(repoRoot, name), 'utf8'));
@@ -38,6 +38,75 @@ test('the shipped shrinkwrap is the pnpm lock\'s runtime tree', () => {
   assert.equal(wrap.packages[''].devDependencies, undefined, 'no devDependencies in the root entry');
   for (const name of Object.keys(pkg.devDependencies || {})) assert.equal(wrap.packages[`node_modules/${name}`], undefined, `${name} is a devDependency`);
   assert.equal(wrap.packages['node_modules/better-sqlite3'].gypfile, false);
+});
+
+// Where the packed package.json and the packed shrinkwrap disagree, as `npm
+// ci --omit=dev` in the unpacked package would see it. The package pins exact
+// versions (npm-dependency-pins.test.mjs), so a range here is an exact one.
+const EXACT = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const DEP_FIELDS = ['dependencies', 'optionalDependencies', 'peerDependencies'];
+function packAgreementProblems(manifest, wrap) {
+  const problems = [];
+  if (manifest.devDependencies !== undefined) problems.push('the packed package.json lists devDependencies');
+  const root = wrap.packages[''] || {};
+  for (const field of ['dependencies', 'optionalDependencies', 'devDependencies']) {
+    if (JSON.stringify(root[field]) !== JSON.stringify(manifest[field])) problems.push(`the shrinkwrap's root ${field} differ from the packed package.json's`);
+  }
+  for (const field of ['dependencies', 'optionalDependencies']) {
+    for (const [name, range] of Object.entries(manifest[field] || {})) {
+      const entry = wrap.packages[`node_modules/${name}`];
+      if (!entry) problems.push(`${field}.${name}: no entry in the shrinkwrap`);
+      else if (!EXACT.test(range)) problems.push(`${field}.${name}: "${range}" is not an exact version`);
+      else if (entry.version !== range) problems.push(`${field}.${name}: the shrinkwrap has ${entry.version}, package.json ${range}`);
+    }
+  }
+  // Every entry is reached from the root the way Node's lookup finds it.
+  const placed = new Set(Object.keys(wrap.packages).filter((key) => key));
+  const reached = new Set();
+  const queue = [''];
+  while (queue.length) {
+    const from = queue.shift();
+    const entry = from ? wrap.packages[from] : root;
+    for (const field of DEP_FIELDS) {
+      for (const alias of Object.keys(entry[field] || {})) {
+        const found = lookup(placed, from, alias);
+        if (found && !reached.has(found)) { reached.add(found); queue.push(found); }
+      }
+    }
+  }
+  for (const key of placed) if (!reached.has(key)) problems.push(`${key}: nothing requires it`);
+  return problems;
+}
+
+test('the packed package.json and shrinkwrap agree: no devDependencies, every pin locked, nothing extra', async (t) => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-pack-agree-test-'));
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  let manifest;
+  let wrap;
+  const trustCheck = async (dir) => {
+    manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    wrap = JSON.parse(fs.readFileSync(path.join(dir, SHRINKWRAP), 'utf8'));
+    throw new Error('stopped by the test');
+  };
+  await assert.rejects(packRelease({ out, env: npm11(t), trustCheck }), /stopped by the test/);
+  const repoPkg = readJson('package.json');
+  assert.ok(Object.keys(repoPkg.devDependencies || {}).length > 0, 'the repository\'s package.json keeps its devDependencies');
+  assert.deepEqual(manifest, packedManifest(repoPkg), 'the packed package.json is the repository\'s without devDependencies');
+  assert.ok(Object.keys(manifest.dependencies).length > 0);
+  assert.deepEqual(packAgreementProblems(manifest, wrap), []);
+
+  // The check bites: the repository's own package.json, a pin off, an orphan entry.
+  assert.ok(packAgreementProblems(repoPkg, wrap).includes('the packed package.json lists devDependencies'));
+  const [name, pin] = Object.entries(manifest.dependencies)[0];
+  const off = structuredClone(wrap);
+  off.packages[`node_modules/${name}`].version = `${pin}-off`;
+  assert.deepEqual(packAgreementProblems(manifest, off), [`dependencies.${name}: the shrinkwrap has ${pin}-off, package.json ${pin}`]);
+  const orphan = structuredClone(wrap);
+  orphan.packages['node_modules/demo-orphan'] = { version: '1.0.0' };
+  assert.deepEqual(packAgreementProblems(manifest, orphan), ['node_modules/demo-orphan: nothing requires it']);
+  const missing = structuredClone(wrap);
+  delete missing.packages[`node_modules/${name}`];
+  assert.ok(packAgreementProblems(manifest, missing).includes(`dependencies.${name}: no entry in the shrinkwrap`));
 });
 
 // The shrinkwrap exists only inside a release tarball: the checkout's

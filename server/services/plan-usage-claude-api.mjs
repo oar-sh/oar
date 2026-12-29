@@ -39,6 +39,7 @@ import {
 } from './plan-usage-contract.mjs';
 import { CLAUDE_API_PROVIDER_LABEL, CLAUDE_API_PROVIDER_TYPE } from './claude-api-settings-service.mjs';
 import { claudeAttributionModelLabel } from '../../shared/claude-attribution.mjs';
+import { tokenTwin } from './plan-usage-tokens.mjs';
 
 export const CLAUDE_API_CONSOLE_BILLING_URL = 'https://platform.claude.com/settings/billing';
 export const CLAUDE_API_CONSOLE_LIMITS_URL = 'https://platform.claude.com/settings/limits';
@@ -220,6 +221,11 @@ function spendValue({ costUsd, unknownCostTokens }) {
   return `${formatClaudeApiUsd(costUsd)}${unknownCostTokens > 0 ? ' (estimate incomplete)' : ''}`;
 }
 
+/** The tokens a model's totals (or several models') count: cache hits, cache misses and output. */
+function tokensOf(models) {
+  return [].concat(models).reduce((sum, entry) => sum + count(entry?.hitTokens) + count(entry?.missTokens) + count(entry?.outputTokens), 0);
+}
+
 function incompleteText(unknownCostTokens) {
   return `${formatTokens(unknownCostTokens)} tokens had no known price and are not in this figure`;
 }
@@ -291,6 +297,8 @@ export function buildClaudeApiPlanCard({
       label: 'Estimated today',
       value: spendValue(today),
       hint: today.unknownCostTokens > 0 ? incompleteText(today.unknownCostTokens) : null,
+      // The twin counts the unpriced tokens, so its hint says they are in.
+      tokens: tokenTwin(tokensOf(today.models), today.unknownCostTokens > 0 ? `${formatTokens(today.unknownCostTokens)} tokens without a known price included` : null),
       text: `Estimated spend today: ${spendValue(today)}${today.unknownCostTokens > 0 ? ` (${incompleteText(today.unknownCostTokens)})` : ''}`,
     },
     {
@@ -298,6 +306,8 @@ export function buildClaudeApiPlanCard({
       label: 'Estimated this month',
       value: spendValue(month),
       hint: [`since ${since}`, month.unknownCostTokens > 0 ? incompleteText(month.unknownCostTokens) : ''].filter(Boolean).join(', '),
+      // The unpriced tokens are counted here, so the hint's caveat goes.
+      tokens: tokenTwin(tokensOf(month.models), `since ${since}`),
       text: `Estimated spend this month: ${spendValue(month)} since ${since}${month.unknownCostTokens > 0 ? ` (${incompleteText(month.unknownCostTokens)})` : ''}`,
     },
     {
@@ -321,6 +331,7 @@ export function buildClaudeApiPlanCard({
             todayEntry ? `today ${spendValue(todayEntry)}` : 'nothing today',
             entry.unknownCostTokens > 0 ? incompleteText(entry.unknownCostTokens) : '',
           ].filter(Boolean).join(' · '),
+          tokens: tokenTwin(tokensOf(entry), todayEntry ? `today ${tokenTwin(tokensOf(todayEntry)).value}` : 'nothing today'),
         };
       }),
       note: 'Claude API turns on this relay only; the Console has every request on the key.',

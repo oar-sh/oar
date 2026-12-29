@@ -12,6 +12,7 @@ import { MODEL_BRIDGE_PROVIDER_TYPES } from '../../shared/model-bridge-providers
 import { isOpenAIImageModelId } from '../../shared/openai-image-options.mjs';
 import { OPENAI_IMAGE_PRESETS_PATH } from '../../shared/openai-image-spend.mjs';
 import { publicStorageHold } from './storage-hold-signals.mjs';
+import { publicMaintenanceHold } from './relay-maintenance-hold.mjs';
 
 // relay_info for remote-relay-dispatcher.mjs, and the reading of a target's
 // catalogue it shares with create_session, send and the model checks: which
@@ -111,6 +112,28 @@ function usageMeter(meter) {
   };
 }
 
+const USAGE_ISO_TIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+const usageIsoTime = (value) => (USAGE_ISO_TIME_RE.test(toText(value)) ? toText(value) : null);
+
+// A card's peak or off-peak state (the DeepSeek card): the period, the next
+// switch as an ISO time with its zone, the wait until it, the peak windows
+// of the UTC day, and the sentence that says the same.
+function usagePeak(peak) {
+  if (!isPlainObject(peak) || !['peak', 'off-peak'].includes(toText(peak.period))) return null;
+  const windows = (Array.isArray(peak.peakWindowsUtc) ? peak.peakWindowsUtc : []).slice(0, 8)
+    .map((window) => ({ from: usageIsoTime(window?.from), to: usageIsoTime(window?.to) }))
+    .filter((window) => window.from && window.to);
+  return {
+    period: toText(peak.period),
+    nextSwitchAt: usageIsoTime(peak.nextSwitchAt),
+    untilMinutes: usageNumber(peak.untilMinutes),
+    until: usageText(peak.until, 40),
+    utcDay: /^\d{4}-\d{2}-\d{2}$/.test(toText(peak.utcDay)) ? toText(peak.utcDay) : null,
+    peakWindowsUtc: windows,
+    text: usageText(peak.text),
+  };
+}
+
 export function usageCard(card) {
   if (!isPlainObject(card) || !toText(card.provider)) return null;
   const meters = (Array.isArray(card.meters) ? card.meters : []).slice(0, 12).map(usageMeter).filter(Boolean);
@@ -121,6 +144,7 @@ export function usageCard(card) {
     return rows.length ? { label: usageText(section.label, 80), rows } : null;
   }).filter(Boolean);
   const notes = (Array.isArray(card.notes) ? card.notes : []).slice(0, 6).map((note) => usageText(note?.text)).filter(Boolean);
+  const peak = usagePeak(card.peak);
   return {
     provider: toText(card.provider),
     label: usageText(card.label, 60) || toText(card.provider),
@@ -131,6 +155,7 @@ export function usageCard(card) {
     capturedAt: toText(card.capturedAt) || null,
     ...(card.stale === true ? { stale: true } : {}),
     meters,
+    ...(peak ? { peak } : {}),
     ...(details.length ? { details } : {}),
     ...(notes.length ? { notes } : {}),
   };
@@ -478,6 +503,8 @@ export function createRemoteRelayInfo({ call, relayGroups, refuse, browser = () 
       imageInputs: ctx.relay.local ? true : remoteRelays?.imageInputs === true,
       // null, or the relay's storage hold: send, create_session and the like answer RELAY_STORAGE_HOLD until it resumes.
       storageHold: publicStorageHold(status.storageHold),
+      // null, or the relay's maintenance hold (a pipeline holds it until idle for planned host maintenance): prompts stay queued and no pipeline step, run or schedule starts until it ends.
+      maintenanceHold: publicMaintenanceHold(status.maintenanceHold),
       ...(ctx.relay.local ? {
         sessionRules: `create_session: at most ${REMOTE_RELAY_LIMITS.localActiveSessions} sessions you started may work at the same time; a session an agent created cannot create sessions unless the owner allowed it for that session (mayCreateSessions); sessions run on this relay's accounts. update_session: sessions you started freely, any other (the owner's, another agent's, your creator's) after the owner's Allow (once per conversation).`,
       } : {}),

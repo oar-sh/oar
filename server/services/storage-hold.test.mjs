@@ -10,6 +10,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 
 import Database from 'better-sqlite3';
+import http from 'node:http';
 import express from 'express';
 
 import { applySchema } from '../db-schema.mjs';
@@ -17,6 +18,7 @@ import { tagPrincipal } from './relay-principal.mjs';
 import { HOLD_BELOW_BYTES, RESUME_AT_BYTES, guardedDb } from './storage-health-service.mjs';
 import { fakeClock, fakeStatfs, scratchDataDir, sqliteError, withStorageFaults } from './storage-fault-test-harness.mjs';
 import { STORAGE_HOLD_CHECK_PATH, STORAGE_HOLD_CODE, createStorageHold, isNewWorkRequest } from './storage-hold.mjs';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 const GiB = 1024 ** 3;
 const quietLogger = () => {
@@ -72,7 +74,8 @@ async function withApp(hold, routes, fn) {
   hold.mount(app, { auth });
   routes(app, auth);
   app.use(hold.storageErrorMiddleware);
-  const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const server = http.createServer(app);
+  await listenOnFetchablePort(server, '127.0.0.1');
   const base = `http://127.0.0.1:${server.address().port}`;
   const call = async (method, url, body, principal = 'owner') => {
     const response = await fetch(`${base}${url}`, {
@@ -415,5 +418,94 @@ test('a storage error in the migration stops the start with 78 after releasing t
     assert.match(errors[0].line, /Not starting: the schema migration failed with SQLITE_FULL .* on the volume of /);
   } finally {
     t.cleanup();
+  }
+});
+
+// ─── the maintenance hold (relay-maintenance-hold.mjs), kept beside the storage hold ───
+
+test('the maintenance hold: schedules and other runs wait, the holder\'s run goes on, and its end starts what waited', () => {
+  const t = setup();
+  try {
+    const order = [];
+    const emitted = [];
+    t.hold.startWith({
+      recover: () => order.push('recover'),
+      tickSchedules: () => order.push('tickSchedules'),
+      pokePipelines: () => order.push('pokePipelines'),
+      wakeQueue: () => order.push('wakeQueue'),
+      announce: () => order.push('announce'),
+    }, { emit: (event, payload) => emitted.push([event, payload]) });
+    assert.equal(t.hold.holdsNewWork(), false);
+    assert.equal(t.hold.holdsRun('run_fixture_a'), false);
+
+    const begun = t.hold.maintenance.begin({ runId: 'run_fixture_a', pipeline: 'night-maintenance', seq: 7, waitMs: 60_000 });
+    assert.equal(begun.ok, true);
+    assert.equal(t.hold.isHeld(), false, 'not the storage hold: no request is refused');
+    assert.equal(t.hold.holdsNewWork(), true, 'no schedule fires');
+    assert.equal(t.hold.holdsRun('run_fixture_b'), true, 'no step of another run starts');
+    assert.equal(t.hold.holdsRun('run_fixture_a'), false, 'the run that holds the relay goes on');
+    assert.equal(t.hold.holdsRun(undefined), false, 'only the storage hold stops the engine as a whole');
+    assert.deepEqual(order, []);
+    const shown = emitted.filter(([event]) => event === 'relay_maintenance_hold');
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0][1].held, true);
+    assert.deepEqual(shown[0][1].hold.by, { pipeline: 'night-maintenance', run: 7 });
+    assert.equal(JSON.stringify(emitted).includes(begun.holdId), false, 'the hold id goes to no page');
+
+    assert.equal(t.hold.maintenance.release('owner'), true);
+    assert.deepEqual(order, ['tickSchedules', 'pokePipelines', 'wakeQueue'], 'what waited starts: schedules due, the runs, the queue');
+    assert.deepEqual(emitted.filter(([event]) => event === 'relay_maintenance_hold').at(-1)[1], { held: false, hold: null });
+    assert.equal(t.hold.holdsNewWork(), false);
+    assert.equal(t.hold.holdsRun('run_fixture_b'), false);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('the maintenance hold under a storage hold: its end starts nothing; the storage hold\'s resume does', () => {
+  const t = setup();
+  try {
+    const order = [];
+    t.hold.startWith({ tickSchedules: () => order.push('tickSchedules'), pokePipelines: () => order.push('pokePipelines'), wakeQueue: () => order.push('wakeQueue') });
+    t.hold.maintenance.begin({ runId: 'run_fixture_a', pipeline: 'night-maintenance', waitMs: 60_000 });
+    t.statfs.set(HOLD_BELOW_BYTES - 1);
+    t.clock.advance(60_000);
+    assert.equal(t.hold.isHeld(), true);
+    assert.equal(t.hold.holdsRun('run_fixture_a'), true, 'the storage hold stops the holder\'s run too');
+    t.hold.maintenance.release('owner');
+    assert.deepEqual(order, [], 'still on storage hold');
+    assert.equal(t.hold.holdsNewWork(), true);
+  } finally {
+    t.cleanup();
+  }
+});
+
+test('the maintenance hold\'s routes are mounted with the check route; a restart of the runtime holds nothing', async () => {
+  const t = setup();
+  try {
+    const begun = t.hold.maintenance.begin({ runId: 'run_fixture_a', pipeline: 'night-maintenance', waitMs: 60_000 });
+    await withApp(t.hold, relayRoutes, async (call) => {
+      // While held for maintenance every request goes on as before.
+      assert.equal((await call('POST', '/api/message', {})).status, 200);
+      const refused = await call('POST', '/api/relay/maintenance-hold/release', {}, 'agent');
+      assert.equal(refused.status, 403);
+      const peer = await call('POST', '/api/relay/maintenance-hold/reboot', { hold_id: begun.holdId, dry_run: true }, 'peer');
+      assert.equal(peer.status, 403);
+      const early = await call('POST', '/api/relay/maintenance-hold/reboot', { hold_id: begun.holdId, dry_run: true });
+      assert.equal(early.status, 409, 'not idle yet');
+      const released = await call('POST', '/api/relay/maintenance-hold/release', {});
+      assert.deepEqual(released.body, { ok: true, released: true, hold: null });
+    });
+    assert.equal(t.hold.maintenance.isHeld(), false);
+  } finally {
+    t.cleanup();
+  }
+  // The hold is in memory only: the next runtime starts without one.
+  const next = setup();
+  try {
+    assert.equal(next.hold.maintenance.isHeld(), false);
+    assert.equal(next.hold.holdsNewWork(), false);
+  } finally {
+    next.cleanup();
   }
 });

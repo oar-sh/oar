@@ -125,6 +125,15 @@ but are not Copilot SDK surface.
   reads side by side; the answer carries `live` and `fetchedAt`. The page keeps the last report
   (module state and sessionStorage), renders it at once, refreshes the open tab, and a tab older
   than a minute when it is shown (`refreshUsageProvider`, `mergeUsageReports` in `bootstrap.js`).
+- 2026-12-28: **Check Usage opens from the kept cards.** The page keeps the last report per relay
+  in localStorage (usage numbers and each card's read time; `plan-usage-cache.mjs`, which replaces
+  the sessionStorage copy) and renders it at once. On open, `GET /api/usage?cached=1` asks the
+  relay for its kept cards without any provider read (a card it never read says "not read yet");
+  per card the newer read time wins. Only the open tab is then read live, and only when its card
+  is older than five minutes (`USAGE_STALE_MS`); a tab switch follows the same rule and Refresh
+  always reads the open tab. Each card shows a ticking "read 3 min ago", is muted past five
+  minutes, says "updating…" while its read runs, and keeps its numbers with a note when the live
+  read fails. The answer carries `relayId`.
 - 2026-10-02: **Repository picker for Claude Cloud.** New Chat's Repository field suggests the
   repositories the Claude GitHub app can reach (Anthropic's per-organisation list, `GET
   /api/oauth/organizations/{org}/code/repos`, read by the relay and cached a minute) with the

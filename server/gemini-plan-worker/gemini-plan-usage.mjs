@@ -6,7 +6,8 @@
  *   prompt; an OAR turn with steers is the sum of all its prompts.
  * - `usage_update {used, size}` is the context fill, the size from the update
  *   itself (no table).
- * Tokens only: the plan has no per-token price, so no cost is booked.
+ * Tokens only: the plan has no per-token price, so the worker sends no cost;
+ * the relay books OAR's estimate at Gemini API prices (gemini-plan-cost.mjs).
  */
 const FIELDS = Object.freeze(['inputTokens', 'outputTokens', 'cachedReadTokens', 'cachedWriteTokens', 'thoughtTokens', 'totalTokens']);
 

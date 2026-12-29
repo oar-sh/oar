@@ -4,6 +4,7 @@ import http from 'node:http';
 
 import { createOpenAISdkTransport, OPENAI_STRIPPED_HEADERS } from './openai-transport.mjs';
 import { loadAgentSdk } from '../../agent-sdk-loader.mjs';
+import { listenOnFetchablePort } from '../../../tests/helpers/fetchable-port.mjs';
 
 // The transport on the pinned openai SDK (the test copy: npm run test:sdks)
 // against a loopback endpoint. The key is an obvious fake.
@@ -19,7 +20,7 @@ async function endpoint(handler) {
       handler(req, res, seen.length);
     });
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenOnFetchablePort(server, '127.0.0.1');
   return { seen, baseUrl: `http://127.0.0.1:${server.address().port}/v1`, close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); }) };
 }
 

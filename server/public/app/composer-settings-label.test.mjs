@@ -81,6 +81,14 @@ test('the billing word follows the toggle: Code for the subscription, API for a 
   assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'claude-api' }), {
     visible: true, billing: 'claude-api', text: 'API', title: 'Billing: API key',
   });
+  // A Codex chat's two sides.
+  assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'codex-plan' }), {
+    visible: true, billing: 'codex-plan', text: 'Plan', title: 'Billing: ChatGPT plan',
+  });
+  assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'openai-codex' }), {
+    visible: true, billing: 'openai-codex', text: 'API', title: 'Billing: API key',
+  });
+  assert.equal(composerBillingWord({ toggleVisible: false, billing: 'codex-plan' }).visible, false);
   assert.equal(composerBillingWord({ toggleVisible: false, billing: 'claude' }).visible, false);
   assert.equal(composerBillingWord({ toggleVisible: true, billing: '' }).visible, false);
   assert.equal(composerBillingWord({ toggleVisible: true, billing: 'cursor' }).visible, false);

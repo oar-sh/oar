@@ -17,7 +17,7 @@ const SPARE = Object.freeze({
 const HELD = Object.freeze({ held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', where: 'run INSERT INTO queue', freeBytes: 0, volume: '/home/dev/.oar/data' });
 const SEEN = Object.freeze({ held: true, since: '2026-03-02T10:00:00.000Z', cause: 'sqlite-full', freeBytes: 0 });
 
-function setup({ remoteStatusHold = undefined, peerHolds = {} } = {}) {
+function setup({ remoteStatusHold = undefined, peerHolds = {}, remoteMaintenance = undefined, ownMaintenance = null, listsSelf = false } = {}) {
   const relays = [LINUX, SPARE];
   const registry = {
     list: () => relays,
@@ -30,9 +30,11 @@ function setup({ remoteStatusHold = undefined, peerHolds = {} } = {}) {
     selfName: () => 'win-test',
     instanceId: () => 'relay-self-id',
     storageHoldOf: (id) => peerHolds[id] || null,
+    ownMaintenanceHold: () => ownMaintenance,
   };
   const status = { version: '0.9.4', platform: 'linux', supportedRelayModes: ['agent'], defaultRelayMode: 'agent' };
   if (remoteStatusHold !== undefined) status.storageHold = remoteStatusHold;
+  if (remoteMaintenance !== undefined) status.maintenanceHold = remoteMaintenance;
   const client = {
     async request(_relay, method, path) {
       if (method === 'GET' && path === '/api/status') return status;
@@ -44,6 +46,7 @@ function setup({ remoteStatusHold = undefined, peerHolds = {} } = {}) {
   const dispatcher = createRemoteRelayDispatcher({
     registry,
     client,
+    ...(listsSelf ? { localClient: { request: async () => ({}) }, getAgentSessionsSettings: () => ({ enabled: true, maxWaitSeconds: 600 }) } : {}),
     repository: { hasUnlock: () => true, hasContactFrom: () => false, latestHumanMessageId: () => null },
     logger: { log() {}, warn() {} },
   });
@@ -68,4 +71,22 @@ test('list_relays shows each paired relay\'s storage hold as last answered', asy
   const byName = Object.fromEntries(listed.body.relays.map((relay) => [relay.name, relay]));
   assert.equal(byName['linux-test'].storageHold, null);
   assert.deepEqual(byName['spare-test'].storageHold, SEEN);
+});
+
+test('relay_info shows the relay\'s maintenance hold from its status and never a hold id; list_relays shows this relay\'s own', async () => {
+  const hold = { since: '2026-03-02T22:00:00.000Z', phase: 'waiting', until: '2026-03-02T23:00:00.000Z', by: { pipeline: 'night-maintenance', run: 4 } };
+  const info = (options) => setup(options).dispatcher.dispatch({ conversationId: 'c-1', action: 'relay_info', args: { relay: 'linux-test' } });
+  const held = await info({ remoteMaintenance: { ...hold, holdId: 'hold_made_up', id: 'hold_made_up' } });
+  assert.equal(held.status, 200, JSON.stringify(held.body));
+  assert.deepEqual(held.body.maintenanceHold, hold);
+  assert.equal((await info({ remoteMaintenance: null })).body.maintenanceHold, null);
+  assert.equal((await info()).body.maintenanceHold, null, 'an older relay says nothing: null');
+
+  const listed = await setup({ ownMaintenance: hold, listsSelf: true }).dispatcher.dispatch({ conversationId: 'c-1', action: 'list_relays', args: {} });
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.equal(listed.body.relays[0].self, true);
+  assert.deepEqual(listed.body.relays[0].maintenanceHold, hold);
+  assert.equal('maintenanceHold' in listed.body.relays[1], false, 'a paired relay\'s hold shows through relay_info');
+  const free = await setup({ listsSelf: true }).dispatcher.dispatch({ conversationId: 'c-1', action: 'list_relays', args: {} });
+  assert.equal(free.body.relays[0].maintenanceHold, null);
 });

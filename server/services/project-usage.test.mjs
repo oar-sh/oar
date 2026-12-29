@@ -10,11 +10,13 @@ import { createOpenAIImageSpendService, openAIImageTryCharge, openAIImageTryRunI
 import { estimateOpenAIImageCost } from '../../shared/openai-image-prices.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import {
+  EARLIER_TURN_ROWS_MAX,
   PROJECT_USAGE_ROWS_MAX,
   USAGE_MEASURE,
   cleanUsage,
   createProjectUsage,
   createProjectUsageBooking,
+  fileEarlierTurns,
   foldUsageRows,
   usageMeasureFields,
   weekOf,
@@ -68,6 +70,7 @@ function setup({ at = AT, timeZone = 'UTC' } = {}) {
     days: () => db.prepare(`SELECT turn_count, input_tokens FROM token_usage_days ORDER BY day, model`).all().map((row) => [row.turn_count, row.input_tokens]),
     filed: () => db.prepare(`SELECT * FROM project_usage_turns ORDER BY turn_id, run_id, model`).all().map((row) => ({ ...row })),
     turnRows: () => db.prepare(`SELECT * FROM turn_token_usage ORDER BY turn_id, run_id, model`).all().map((row) => ({ ...row })),
+    earlier: (conversationId, options = {}) => fileEarlierTurns({ db, conversationId, now: () => clock.ms, logger, ...options }),
     local: (homeRelayId = SELF) => usage.localPart({ homeRelayId, projectId: 'prj_walnut' }),
     summary: (options) => usage.summary(VIEW, [s.local()], options),
   };
@@ -169,16 +172,122 @@ test('a session without a project, or with a ref that does not read, files nothi
   assert.equal(s.turnRows().length, 3);
 });
 
-test('a turn row first booked before its session carried a project is never filed, however often it is reported later', () => {
+test('a turn row booked before its session carried a project is filed by its next report, with the day of its first', () => {
   const s = setup();
   s.session('conv-late', null);
   s.turn('conv-late', 'turn-1', composer(100));
   s.move('conv-late', ref());
-  s.turn('conv-late', 'turn-1', composer(200));
   assert.equal(s.filed().length, 0);
-  // Its next turn is.
-  s.turn('conv-late', 'turn-2', composer(5));
-  assert.deepEqual(s.filed().map((row) => row.turn_id), ['turn-2']);
+  s.clock.ms += 3 * 86_400_000;
+  s.turn('conv-late', 'turn-1', composer(200));
+  assert.deepEqual(s.filed().map((row) => [row.turn_id, row.slice_id, row.input_tokens, row.day]), [['turn-1', 'slc_parser', 200, '2026-12-02']]);
+  assert.deepEqual([s.summary().totals.turns, s.summary().totals.inputTokens], [1, 200]);
+});
+
+test('a filing that failed is made up by the turn\'s next report and counted once; more reports change nothing', () => {
+  const s = setup();
+  s.session('conv-parser', ref());
+  s.db.exec(`CREATE TRIGGER usage_refuses BEFORE INSERT ON project_usage_turns BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+  assert.ok(s.turn('conv-parser', 'turn-1', composer(100, { outputTokens: 20 })));
+  assert.equal(s.filed().length, 0);
+  s.db.exec(`DROP TRIGGER usage_refuses`);
+  // The same counts again: the turn row does not change, its filing is made.
+  assert.ok(s.turn('conv-parser', 'turn-1', composer(100, { outputTokens: 20 })));
+  const once = s.filed();
+  assert.deepEqual(once.map((row) => [row.turn_id, row.project_id, row.slice_id, row.input_tokens, row.output_tokens]), [['turn-1', 'prj_walnut', 'slc_parser', 100, 20]]);
+  const totals = () => [s.summary().totals.turns, s.summary().totals.inputTokens, s.summary().totals.outputTokens];
+  assert.deepEqual(totals(), [1, 100, 20]);
+  // Repeated reports, lower ones too, in any number: the same one row, byte for byte.
+  for (const input of [100, 60, 100]) s.turn('conv-parser', 'turn-1', composer(input, { outputTokens: 20 }));
+  assert.deepEqual(s.filed(), once);
+  assert.deepEqual(totals(), [1, 100, 20]);
+  assert.deepEqual(s.days(), [[1, 100]]);
+});
+
+// ─── A link set late ────────────────────────────────────────────────────────
+
+test('a late link files the session\'s earlier turns once, under the link, and says how many', () => {
+  const s = setup();
+  s.session('conv-late', null);
+  s.session('conv-other', null);
+  s.turn('conv-late', 'turn-1', [{ model: 'composer-2', inputTokens: 100 }, { model: 'composer-mini', inputTokens: 5 }]);
+  s.turn('conv-late', 'turn-2', composer(40, { outputTokens: 4 }));
+  s.turn('conv-other', 'turn-9', composer(7));
+  // No link yet: nothing to file under.
+  assert.deepEqual(s.earlier('conv-late'), { turns: 0, rows: 0, more: false });
+  s.move('conv-late', ref({ sliceId: 'slc_lexer' }));
+  s.clock.ms += 86_400_000;
+  assert.deepEqual(s.earlier('conv-late'), { turns: 2, rows: 3, more: false });
+  assert.deepEqual(s.filed().map((row) => [row.turn_id, row.model, row.project_id, row.slice_id, row.input_tokens, row.day, row.filed_at]), [
+    ['turn-1', 'composer-2', 'prj_walnut', 'slc_lexer', 100, '2026-12-02', '2026-12-03T10:00:00.000Z'],
+    ['turn-1', 'composer-mini', 'prj_walnut', 'slc_lexer', 5, '2026-12-02', '2026-12-03T10:00:00.000Z'],
+    ['turn-2', 'composer-2', 'prj_walnut', 'slc_lexer', 40, '2026-12-02', '2026-12-03T10:00:00.000Z'],
+  ]);
+  assert.deepEqual([s.summary().totals.turns, s.summary().totals.inputTokens, s.summary().totals.outputTokens], [2, 145, 4]);
+  // Again, and a later report of a turn filed that way: nothing is counted twice.
+  assert.deepEqual(s.earlier('conv-late'), { turns: 0, rows: 0, more: false });
+  s.turn('conv-late', 'turn-2', composer(40, { outputTokens: 4 }));
+  assert.equal(s.filed().length, 3);
+  assert.deepEqual([s.summary().totals.turns, s.summary().totals.inputTokens], [2, 145]);
+  // The other session's turn is not this link's.
+  assert.equal(s.filed().some((row) => row.turn_id === 'turn-9'), false);
+});
+
+test('a late link never moves a turn that is filed under another project or slice', () => {
+  const s = setup();
+  s.session('conv-moved', ref());
+  s.turn('conv-moved', 'turn-1', composer(100));
+  s.move('conv-moved', null);
+  s.turn('conv-moved', 'turn-2', composer(30));
+  s.move('conv-moved', ref({ projectId: 'prj_hazel', sliceId: 'slc_bark' }));
+  assert.deepEqual(s.earlier('conv-moved'), { turns: 1, rows: 1, more: false });
+  assert.deepEqual(s.filed().map((row) => [row.turn_id, row.project_id, row.slice_id, row.input_tokens]), [
+    ['turn-1', 'prj_walnut', 'slc_parser', 100],
+    ['turn-2', 'prj_hazel', 'slc_bark', 30],
+  ]);
+  assert.equal(s.summary().totals.inputTokens, 100);
+});
+
+test('a late link files the newest rows up to its bound and says that more are left; a later call files the next ones', () => {
+  const s = setup();
+  s.session('conv-long', null);
+  for (let n = 1; n <= 5; n += 1) {
+    s.turn('conv-long', `turn-${n}`, composer(n));
+    s.clock.ms += 60_000;
+  }
+  s.move('conv-long', ref());
+  assert.deepEqual(s.earlier('conv-long', { limit: 3 }), { turns: 3, rows: 3, more: true });
+  assert.deepEqual(s.filed().map((row) => row.turn_id), ['turn-3', 'turn-4', 'turn-5']);
+  assert.deepEqual(s.earlier('conv-long', { limit: 3 }), { turns: 2, rows: 2, more: false });
+  assert.equal(s.filed().length, 5);
+  // The bound is the ceiling whatever a caller asks for.
+  assert.equal(EARLIER_TURN_ROWS_MAX, 2000);
+  const big = setup();
+  big.session('conv-big', null);
+  const insert = big.db.prepare(`INSERT INTO turn_token_usage (conversation_id, turn_id, run_id, model, provider, billing, at, day, input_tokens, updated_at)
+    VALUES ('conv-big', ?, 'run-1', 'composer-2', 'cursor', '', ?, '2026-12-02', 1, ?)`);
+  big.db.transaction(() => {
+    for (let n = 0; n < EARLIER_TURN_ROWS_MAX + 5; n += 1) insert.run(`turn-${String(n).padStart(5, '0')}`, new Date(Date.parse(AT) + n * 1000).toISOString(), AT);
+  })();
+  big.move('conv-big', ref());
+  assert.deepEqual(big.earlier('conv-big', { limit: 1_000_000 }), { turns: EARLIER_TURN_ROWS_MAX, rows: EARLIER_TURN_ROWS_MAX, more: true });
+  const oldest = big.db.prepare(`SELECT MIN(turn_id) AS id FROM project_usage_turns`).get().id;
+  assert.equal(oldest, 'turn-00005', 'the five oldest rows are the ones left');
+});
+
+test('a late link that cannot be filed fails nothing: it files none and names the error', () => {
+  const s = setup();
+  s.session('conv-late', null);
+  s.turn('conv-late', 'turn-1', composer(100));
+  s.move('conv-late', ref());
+  s.db.exec(`CREATE TRIGGER usage_refuses BEFORE INSERT ON project_usage_turns BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+  const out = s.earlier('conv-late');
+  assert.deepEqual([out.turns, out.rows, out.more], [0, 0, false]);
+  assert.match(out.error, /refused/);
+  assert.equal(s.db.inTransaction, false);
+  assert.equal(s.warnings.filter((line) => line.includes('earlier turns were not filed')).length, 1);
+  s.db.exec(`DROP TABLE project_usage_turns`);
+  assert.deepEqual(s.earlier('conv-late'), { turns: 0, rows: 0, more: false });
 });
 
 test('a filing that fails never fails the booking: the turn row and its day are booked, a warning is logged once', () => {
@@ -237,7 +346,7 @@ test('without migration 0050 nothing is filed and nothing fails; the booking sid
   assert.ok(s.turn('conv-parser', 'turn-1', composer(100)));
   assert.equal(s.turnRows().length, 1);
   const booking = createProjectUsageBooking({ db: { prepare() { throw new Error('closed'); } }, logger: quiet });
-  assert.equal(booking.book({ turnId: 't', first: true }), false);
+  assert.equal(booking.book({ turnId: 't' }), false);
 });
 
 // ─── Reading ────────────────────────────────────────────────────────────────
@@ -390,6 +499,33 @@ test('cost: pay-per-use and estimate apart, a missing cost counted as turns with
   const none = bare.summary();
   assert.deepEqual([none.totals.costUsd, none.totals.estimateUsd, none.totals.noCostTurns, none.totals.costIncomplete], [null, null, 1, false]);
   assert.equal(none.grokEstimate, undefined);
+});
+
+test('cost: a Gemini plan turn is an estimate at API prices, marked so; the charged cost does not move', () => {
+  const turns = (s, withPlan) => {
+    for (const id of ['conv-ds', 'conv-plan', 'conv-new']) s.session(id, ref());
+    s.turn('conv-ds', 't-ds', [{ model: 'deepseek-v4', inputTokens: 10, costUsd: 1.2 }], { provider: 'deepseek' });
+    if (!withPlan) return;
+    s.turn('conv-plan', 't-plan', [{ model: 'gemini-4-neon-high', inputTokens: 1_000_000, outputTokens: 100_000 }], { provider: 'gemini-plan' });
+    s.turn('conv-new', 't-new', [{ model: 'gemini-9-ultra-high', inputTokens: 50 }], { provider: 'gemini-plan' });
+  };
+  const at = '2027-01-05T10:00:00.000Z';
+  const bare = setup({ at });
+  turns(bare, false);
+  const s = setup({ at });
+  turns(s, true);
+  const without = bare.summary();
+  const out = s.summary();
+  assert.equal(out.totals.costUsd, without.totals.costUsd);
+  assert.equal(out.totals.costUsd, 1.2);
+  assert.ok(Math.abs(out.totals.estimateUsd - (3 + 1.5)) < 1e-9);
+  assert.equal(out.geminiPlanEstimate, true);
+  assert.equal(without.geminiPlanEstimate, undefined);
+  // The model without a price: no cost, said as one.
+  assert.equal(out.totals.costIncomplete, true);
+  const filed = s.filed().find((row) => row.turn_id === 't-plan');
+  assert.equal(filed.cost_source, 'oar-gemini-plan-estimate');
+  assert.equal(s.summary({ measure: 'tokens' }).geminiPlanEstimate, undefined);
 });
 
 test('each measure carries only its fields; turns always', () => {
@@ -622,7 +758,7 @@ test('past the row cap the oldest slice weeks fold into one row per slice; rows 
   assert.deepEqual(cut.rows.filter((row) => row.sliceId === null).map((row) => row.week), ['2026-11-09', '2026-11-02']);
 });
 
-test('a paired relay\'s last answer is kept across a restart, and goes when that relay is no longer paired', () => {
+test('a paired relay\'s last answer is kept across a restart, and stays, marked unpaired, when that relay is no longer paired', () => {
   const s = setup();
   const answer = { since: '2026-11-03', rows: [{ sliceId: 'slc_parser', week: '2026-11-30', provider: 'cursor', billing: '', inputTokens: 9 }], sliceTurns: [{ slices: ['slc_parser'], turns: 2 }] };
   assert.equal(s.usage.keepPeer('prj_walnut', 'relay-b', answer, Date.parse(AT)), true);
@@ -633,11 +769,28 @@ test('a paired relay\'s last answer is kept across a restart, and goes when that
   // A later answer replaces it.
   again.keepPeer('prj_walnut', 'relay-b', { ...answer, rows: [{ ...answer.rows[0], inputTokens: 12 }] });
   assert.equal(again.keptPeers('prj_walnut')[0].usage.rows[0].inputTokens, 12);
-  assert.equal(again.prunePeers('prj_walnut', ['relay-x']), 1);
+  // The same answer once more changes nothing but its time.
+  const before = again.keptPeers('prj_walnut');
+  again.keepPeer('prj_walnut', 'relay-b', { ...answer, rows: [{ ...answer.rows[0], inputTokens: 12 }] }, Date.parse(AT));
+  assert.deepEqual(again.keptPeers('prj_walnut').map((entry) => entry.usage), before.map((entry) => entry.usage));
+  assert.equal(again.keptPeers('prj_walnut').length, 1);
+  // No longer paired: the answer stays, marked; marking twice changes nothing.
+  assert.equal(again.markPeers('prj_walnut', ['relay-x']), 1);
+  assert.equal(again.markPeers('prj_walnut', ['relay-x']), 0);
+  const [left] = again.keptPeers('prj_walnut');
+  assert.deepEqual([left.relayId, left.at, left.unpaired, left.unpairedAt, left.usage.rows[0].inputTokens], ['relay-b', AT, true, new Date(s.clock.ms).toISOString(), 12]);
+  // Paired again: the mark goes; so it does with that relay's next answer.
+  assert.equal(again.markPeers('prj_walnut', ['relay-b']), 1);
+  assert.equal(again.keptPeers('prj_walnut')[0].unpaired, undefined);
+  again.markPeers('prj_walnut', []);
+  again.keepPeer('prj_walnut', 'relay-b', answer, Date.parse(AT));
+  assert.deepEqual(Object.keys(again.keptPeers('prj_walnut')[0]), ['relayId', 'at', 'usage']);
+  // A project that moved away takes the answers with it.
+  assert.equal(again.dropPeers('prj_walnut'), 1);
   assert.deepEqual(again.keptPeers('prj_walnut'), []);
 });
 
-test('read_project\'s usage: this relay\'s turns and the kept answers, at most two weeks, the paired relays only as a count and a time; a milestone narrows it', () => {
+test('read_project\'s usage: this relay\'s turns and the kept answers, at most two weeks, each other relay by its answer\'s time alone, no relay named; a milestone narrows it', () => {
   const s = setup();
   s.session('conv-parser', ref());
   s.session('conv-docs', ref({ sliceId: 'slc_docs' }));
@@ -652,18 +805,20 @@ test('read_project\'s usage: this relay\'s turns and the kept answers, at most t
   const out = s.usage.forRead({ view: VIEW, homeRelayId: SELF });
   // Counting began on Tuesday 1 December: last week is not known.
   assert.deepEqual(out.weeks.map((row) => [row.week, row.from, row.turns]), [['2026-11-30', '2026-12-01', 3]]);
-  assert.deepEqual(out.paired, { count: 1, asOf: AT });
+  assert.deepEqual(out.paired, { count: 1, asOf: AT, peers: [{ asOf: AT }] });
+  // No relay is named: an agent or a paired relay that reads the project does not learn the other pairings.
   assert.equal(JSON.stringify(out).includes('relay-b'), false);
   assert.deepEqual([out.totals.turns, out.totals.inputTokens], [3, 106]);
   const narrowed = s.usage.forRead({ view: VIEW, homeRelayId: SELF, milestone: 'mil_beds' });
   assert.deepEqual(narrowed.slices.map((row) => row.key), ['docs']);
   assert.deepEqual(narrowed.milestones.map((row) => row.key), ['m2']);
   assert.equal(narrowed.totals.turns, 3);
-  // A relay no longer paired: its kept answer goes on the read too, not only when a page asks.
+  // A relay no longer paired: its kept answer stays in the totals, marked on the read too, not only when a page asks.
   assert.deepEqual(s.usage.forRead({ view: VIEW, homeRelayId: SELF, pairedRelayIds: ['relay-b'] }).paired.count, 1);
   const unpaired = s.usage.forRead({ view: VIEW, homeRelayId: SELF, pairedRelayIds: [] });
-  assert.deepEqual([unpaired.paired, unpaired.totals.turns], [{ count: 0, asOf: null }, 2]);
-  assert.deepEqual(s.usage.keptPeers('prj_walnut'), []);
+  assert.deepEqual([unpaired.paired, unpaired.totals.turns], [{ count: 1, asOf: AT, peers: [{ asOf: AT, unpaired: true }] }, 3]);
+  assert.equal(JSON.stringify(unpaired).includes('relay-b'), false);
+  assert.deepEqual(s.usage.keptPeers('prj_walnut').map((entry) => [entry.relayId, entry.unpaired]), [['relay-b', true]]);
   // Without 0050 there is no usage, and the read does not fail.
   s.db.exec(`DROP TABLE project_usage_peers`);
   assert.equal(createProjectUsage({ db: s.db, logger: quiet }).forRead({ view: VIEW, homeRelayId: SELF }), null);

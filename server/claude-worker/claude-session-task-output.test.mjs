@@ -33,6 +33,9 @@ import {
 const postsTo = (stub, routePath) => stub.calls.filter((call) => call.routePath === routePath).map((call) => call.body);
 const lastSet = (stub) => postsTo(stub, '/api/background-tasks').at(-1)?.tasks || [];
 const rowOf = (stub, taskId) => lastSet(stub).find((task) => task.taskId === taskId) || null;
+/** Matches the background-tasks post whose row for `taskId` names a command. */
+const postWithCommand = (taskId) => (call) => call.routePath === '/api/background-tasks'
+  && Boolean(call.body?.tasks?.some((task) => task.taskId === taskId && task.command));
 
 const TASKS_DIR = '/tmp/claude-1000/-home-dev-fixture-app/5b1f0c2e-fixture/tasks';
 
@@ -156,6 +159,35 @@ test('the command lines of Bash and Monitor calls, by tool_use id, bounded at 8,
   assert.equal(shellCommandsOf(shellCall('toolu_l', `echo ${'x'.repeat(9000)}`))[0].command.length, MAX_TASK_COMMAND_CHARS);
 });
 
+// --- the api stub's wait --------------------------------------------------------
+
+test('a waitForCall match that throws rejects the wait with its error; the api call answers as without a waiter', async () => {
+  const stub = makeApiStub({ routeResponses: { '/api/fixture': { ok: true, value: 7 } } });
+  let asked = 0;
+  let rejectedWith = null;
+  const wait = stub.waitForCall((call) => {
+    asked += 1;
+    throw new Error(`the matcher cannot read ${call.routePath}`);
+  }, { label: 'a post the matcher cannot read' });
+  wait.catch((error) => { rejectedWith = error; });
+
+  assert.deepEqual(await stub.api('POST', '/api/fixture', { n: 1 }), { ok: true, value: 7 });
+  // No clock: the wait is rejected by the time the api call has answered.
+  assert.equal(rejectedWith?.message, 'the matcher cannot read /api/fixture');
+  await assert.rejects(wait, { message: 'the matcher cannot read /api/fixture' });
+
+  // The faulty waiter is gone: a later call does not ask it again.
+  assert.deepEqual(await stub.api('POST', '/api/fixture', { n: 2 }), { ok: true, value: 7 });
+  assert.equal(asked, 1);
+  assert.equal(stub.calls.length, 2);
+
+  // A match that throws on a call already received rejects the same way.
+  await assert.rejects(
+    stub.waitForCall(() => { throw new Error('the matcher failed on a received call'); }),
+    { message: 'the matcher failed on a received call' },
+  );
+});
+
 // --- the runner -----------------------------------------------------------------
 
 test('a shell row carries the file its Bash result announced, and a snapshot kind before that', async () => {
@@ -203,7 +235,9 @@ test('a Monitor row takes its command from task_started\'s tool_use id; an agent
   turn.emit(shellCall('toolu_mon1', 'tail -f /tmp/dev.log | grep --line-buffered ERROR', 'Monitor'));
   turn.emit({ type: 'system', subtype: 'task_started', task_id: 'm1n2o3p4q', task_type: 'local_bash', description: 'watch the dev log', tool_use_id: 'toolu_mon1' });
   turn.emit({ type: 'system', subtype: 'task_started', task_id: 'a9b8c7d6e', task_type: 'local_agent', description: 'review the diff', tool_use_id: 'toolu_mon1' });
-  await waitFor(() => rowOf(stub, 'm1n2o3p4q')?.command, { label: 'the monitor row names its command', timeoutMs: 5000 });
+  // The row with the command goes out on the runner's own publish throttle:
+  // the wait is for that post, not a poll against a short limit.
+  await stub.waitForCall(postWithCommand('m1n2o3p4q'), { label: 'a background-tasks post whose monitor row m1n2o3p4q names its command' });
   assert.equal(rowOf(stub, 'm1n2o3p4q').command, 'tail -f /tmp/dev.log | grep --line-buffered ERROR');
   assert.equal('command' in rowOf(stub, 'a9b8c7d6e'), false, 'only shell rows');
   await endTurn();
@@ -215,7 +249,7 @@ test('a live task keeps its command when 200 newer Bash calls have come and gone
   turn.emit(shellCall('toolu_long', 'npm run soak 2>&1 | tail -20'));
   turn.emit(backgroundTasksMessage([{ task_id: 'b0l1o2n3g', task_type: 'local_bash', description: 'soak' }]));
   turn.emit({ type: 'system', subtype: 'task_started', task_id: 'b0l1o2n3g', task_type: 'local_bash', description: 'soak', tool_use_id: 'toolu_long' });
-  await waitFor(() => rowOf(stub, 'b0l1o2n3g')?.command, { label: 'the row names its command', timeoutMs: 5000 });
+  await stub.waitForCall(postWithCommand('b0l1o2n3g'), { label: 'a background-tasks post whose row b0l1o2n3g names its command' });
   for (let index = 0; index < 250; index += 1) turn.emit(shellCall(`toolu_n${index}`, `echo ${index}`));
   await runner.resyncBackgroundTasks();
   assert.equal(rowOf(stub, 'b0l1o2n3g').command, 'npm run soak 2>&1 | tail -20');
@@ -276,8 +310,15 @@ test('agent rows carry no output fields; their steps come from task_progress and
     usage: { total_tokens: 1200, tool_uses: 22, duration_ms: 9000 },
   });
   await endTurn();
-  await waitFor(() => rowOf(stub, 'a1b2c3d4e')?.steps === 22, { label: 'the step count was published' });
+  // The runner publishes progress on a trailing 2 s throttle of its own, so
+  // the wait is for the post itself, not a poll against a short limit.
+  const published = await stub.waitForCall(
+    (call) => call.routePath === '/api/background-tasks' && call.body?.tasks?.some((task) => task.taskId === 'a1b2c3d4e' && task.steps === 22),
+    { label: 'a background-tasks post whose agent row carries steps 22' },
+  );
+  assert.equal(published.method, 'POST');
   const row = rowOf(stub, 'a1b2c3d4e');
+  assert.equal(row.steps, 22, 'the newest set still carries the step count');
   assert.equal('outputPath' in row, false);
   assert.equal('outputKind' in row, false);
 

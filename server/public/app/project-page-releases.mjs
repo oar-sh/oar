@@ -75,6 +75,8 @@ export const RELEASES_CSS = `
   .project-release { position: relative; border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); }
   .project-release.is-released > .project-release-fold > .project-release-head { opacity: 0.85; }
   .project-release-head { display: flex; align-items: center; flex-wrap: wrap; gap: calc(6px * var(--ui-scale)); cursor: pointer; }
+  /* A head that drags (project-release-order.mjs): a finger still scrolls the page up and down. */
+  .project-release-head[data-release-drag="on"] { touch-action: pan-y; }
   .project-release.has-menu > .project-release-fold > .project-release-head { margin-right: calc(36px * var(--ui-scale)); }
   .project-release-tools { padding: calc(5px * var(--ui-scale)) calc(6px * var(--ui-scale)) 0 0; }
   .project-release-key, .project-slice-release { font-family: var(--font-mono, monospace); font-size: var(--fs-meta-sm); }
@@ -95,7 +97,9 @@ export const RELEASES_CSS = `
   .project-release-milestones { display: flex; flex-direction: column; gap: calc(6px * var(--ui-scale)); margin-top: calc(6px * var(--ui-scale)); }
   .project-release-singles { margin-top: calc(6px * var(--ui-scale)); border: 1px dashed var(--border); border-radius: calc(8px * var(--ui-scale)); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); }
   .project-release-singles-head { display: flex; cursor: pointer; font-weight: 600; font-size: var(--fs-meta-sm); }
-  .project-release-add { margin-top: calc(6px * var(--ui-scale)); background: none; border: 1px dashed var(--border); border-radius: calc(6px * var(--ui-scale)); color: var(--muted); padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer; }
+  .project-releases-head { display: flex; align-items: center; justify-content: space-between; gap: calc(8px * var(--ui-scale)); margin-bottom: calc(4px * var(--ui-scale)); }
+  .project-releases-head .project-releases-title { margin: 0; }
+  .project-release-add { flex: none; background: none; border: 1px dashed var(--border); border-radius: calc(6px * var(--ui-scale)); color: var(--muted); padding: calc(2px * var(--ui-scale)) calc(8px * var(--ui-scale)); font-size: var(--fs-meta-sm); cursor: pointer; }
   .project-release-add:hover { border-color: var(--accent); color: var(--accent); }
   .project-slice-release { padding: 0 calc(5px * var(--ui-scale)); border: 1px dashed var(--border); border-radius: 999px; font-size: var(--fs-meta-xs); color: var(--muted); white-space: nowrap; }
   /* A slice worked on under another group: greyed in its milestone, with that group's key. */

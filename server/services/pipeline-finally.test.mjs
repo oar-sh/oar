@@ -275,6 +275,21 @@ test('stop while the finally segment runs cuts it short: the step fails, its han
   assert.equal(read.run.error.finally.error.code, 'stopped_by_control');
 });
 
+test('a stop that cuts short a finally step with failure.skip fails it stopped_by_control, never skipped; the run ends stopped', async () => {
+  const h = setup([TIDY.replace('failure: { retries: 2 }', 'failure: { skip: true, retries: 0 }')]);
+  const runId = await h.start();
+  await h.finish('build', { x: 'built' });
+  await h.control(runId, 'stop');
+  assert.equal(h.read(runId).run.waitReason, 'stopped: running finally segment tidy');
+  await h.control(runId, 'stop');
+  const read = h.read(runId);
+  assert.deepEqual(h.states(runId), ['build#1:succeeded', 'deploy#1:cancelled', 'tidy#1:failed']);
+  assert.equal(read.run.state, 'failed');
+  assert.equal(read.run.error.code, 'stopped');
+  assert.equal(read.run.error.finally.state, 'failed');
+  assert.equal(read.run.error.finally.error.code, 'stopped_by_control');
+});
+
 test('Stop run on the finally step\'s stall card works while the run ends, whether the card came up before or after the cancel', async () => {
   // Raised after the cancel.
   const h = setup();

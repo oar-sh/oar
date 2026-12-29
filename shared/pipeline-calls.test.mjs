@@ -8,6 +8,7 @@ import {
   callKeys,
   callPortProblems,
   callProblems,
+  callInputValue,
   callsAdded,
   checkPipelineOutputs,
   isCallProblem,
@@ -150,6 +151,33 @@ test('call ports: missing, draft and silent children, declared outputs, bad and 
     `${CALL_PROBLEMS.outputUnknown} segments.after.inputs.text`,
     `${CALL_PROBLEMS.outputType} segments.after.inputs.n`,
   ]);
+});
+
+test('call input values: a finite number into text is its text, "true"/"false" into a boolean the boolean; nothing else changes', () => {
+  const textPort = { name: 't', type: 'text' };
+  const boolPort = { name: 'b', type: 'boolean' };
+  assert.equal(callInputValue(textPort, 42), '42');
+  assert.equal(callInputValue(textPort, -1.5), '-1.5');
+  assert.equal(callInputValue(boolPort, 'true'), true);
+  assert.equal(callInputValue(boolPort, 'false'), false);
+  for (const value of [Number.NaN, Number.POSITIVE_INFINITY, { a: 1 }, ['a'], true]) assert.equal(callInputValue(textPort, value), value);
+  for (const value of ['yes', 'True', ' true', 1]) assert.equal(callInputValue(boolPort, value), value);
+  assert.equal(callInputValue({ name: 'n', type: 'number' }, '3'), '3');
+});
+
+test('call ports: a caller\'s number into a text input and "true"/"false" into a boolean fit; other text, objects and lists do not', () => {
+  const child = { ...CHILD, inputs: [...CHILD.inputs, { name: 'on', type: 'boolean', required: false }] };
+  const lookup = lookupOf(heads({ child: { model: child } }));
+  assert.deepEqual(callPortProblems(caller({ inputs: { topic: { value: 42 }, on: { value: 'true' } } }), { lookup, helpers }), []);
+  assert.deepEqual(callPortProblems(caller({ inputs: { topic: 7, on: 'false' } }), { lookup, helpers }), []);
+  const yes = callPortProblems(caller({ inputs: { topic: 'cats', on: { value: 'yes' } } }), { lookup, helpers });
+  assert.deepEqual(codes(yes), [`${CALL_PROBLEMS.inputType} segments.call.inputs.on`]);
+  assert.match(yes[0].message, /expected true or false, got string/);
+  for (const value of [{ a: 1 }, ['a']]) {
+    const refused = callPortProblems(caller({ inputs: { topic: { value } } }), { lookup, helpers });
+    assert.deepEqual(codes(refused), [`${CALL_PROBLEMS.inputType} segments.call.inputs.topic`], JSON.stringify(value));
+    assert.match(refused[0].message, /expected text, got/);
+  }
 });
 
 test('call ports: a pipeline on another relay is refused, by its key or by a relay on the segment', () => {

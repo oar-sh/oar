@@ -10,6 +10,8 @@ import {
   formatTokenCount,
   formatTokenSplit,
   tokenSectionNote,
+  tokenTwin,
+  totalTokens,
 } from './plan-usage-tokens.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 
@@ -252,4 +254,43 @@ test('a merged row keeps "—" where neither id reported a field, and the figure
     ['GPT-5.5', 'in 30 · out 3 · cache w — · cache r 10'],
     ['Mini', 'in 3 · out 1 · cache w 4 · cache r 0'],
   ]);
+});
+
+test('appendTokenSections: a money chart arrives with its token twin, and a card of several paths names both after the path', () => {
+  const { service, book } = setup();
+  book('claude', [{ model: 'claude-opus-5-5', inputTokens: 4, outputTokens: 1, cacheWriteTokens: 2, cacheReadTokens: 3, costUsd: 0.5 }]);
+  book('claude-api', [{ model: 'claude-opus-5-5', inputTokens: 40, outputTokens: 10, cacheWriteTokens: 20, cacheReadTokens: 30, costUsd: 0.25 }]);
+  const cards = [{ provider: 'claude', details: [] }];
+  appendTokenSections(cards, (options) => service.readPeriods(options));
+  const daily = cards[0].charts.find((chart) => chart.id === 'claude-daily-spend-30d');
+  assert.deepEqual([daily.unit, daily.items.at(-1).values], ['usd', { 'model:claude-opus-5-5': 0.5 }]);
+  assert.deepEqual(
+    [daily.tokens.id, daily.tokens.label, daily.tokens.unit, daily.tokens.windowDays, daily.tokens.items.length, daily.tokens.items.at(-1).label, daily.tokens.items.at(-1).values],
+    ['claude-daily-tokens-30d', 'Daily tokens, last 30 days', 'tokens', 30, 30, 'Nov 2', { 'model:claude-opus-5-5': 10 }],
+  );
+  const paths = [{ provider: 'claude', details: [] }];
+  appendTokenSections(paths, (options) => service.readPeriods(options), {
+    pathsFor: () => [{ provider: 'claude', label: 'path A' }, { provider: 'claude-api', label: 'path B' }],
+  });
+  const labels = (id) => {
+    const chart = paths[0].charts.find((entry) => entry.id === id);
+    return [chart.label, chart.tokens.label, chart.tokens.items.at(-1).values['model:claude-opus-5-5']];
+  };
+  assert.deepEqual(labels('claude-daily-spend-7d'), ['Daily use at API prices, last 7 days — path A', 'Daily tokens, last 7 days — path A', 10]);
+  assert.deepEqual(labels('claude-api-spend-shares-7d'), ['Where the money goes, last 7 days — path B', 'Where the tokens go, last 7 days — path B', 100]);
+});
+
+test('a money figure\'s token twin: the four kinds together, and none for an unknown count', () => {
+  assert.equal(totalTokens({ inputTokens: 1000, outputTokens: 200, cacheWriteTokens: 40, cacheReadTokens: 3000 }), 4240);
+  // A kind nobody reported is left out; no kind at all is unknown, not zero.
+  assert.equal(totalTokens({ inputTokens: 1000, outputTokens: null, cacheReadTokens: 0 }), 1000);
+  assert.equal(totalTokens({ inputTokens: 0 }), 0);
+  for (const none of [null, undefined, {}, { inputTokens: null, outputTokens: undefined }]) assert.equal(totalTokens(none), null);
+
+  assert.deepEqual(tokenTwin(4240), { value: '4.2k tokens' });
+  assert.deepEqual(tokenTwin(0), { value: '0 tokens' });
+  assert.deepEqual(tokenTwin(1_500_000, 'since 2026-11-01'), { value: '1.5M tokens', hint: 'since 2026-11-01' });
+  assert.deepEqual(tokenTwin(12, ''), { value: '12 tokens' });
+  // Unknown: no twin, so the figure stays in money.
+  for (const unknown of [null, undefined, Number.NaN, -1, 'many']) assert.equal(tokenTwin(unknown), null);
 });

@@ -83,6 +83,16 @@ export function peerPipelineRef(remoteRequest, body, inbound) {
  * (ctx.bootstrapOnly, the pipeline executors): the session as the bootstrap
  * made it, no prompt sent.
  */
+/**
+ * A relay that knows planOnly echoes it; an older one created the session
+ * without the lock (in the mode asked for): what the agent is told, or null.
+ */
+export function planOnlyWarningOf(planOnly, bootstrap, where, mode) {
+  return planOnly && bootstrap?.planOnly !== true
+    ? `The session was created WITHOUT the plan-only lock: ${where} ignored planOnly (its OAR is older and does not take it). It started in ${mode || 'its default'} mode, but agents can switch it to another mode. Tell the user.`
+    : null;
+}
+
 export function bootstrapOnlyAnswer(bootstrap, { session, provider, model, mode, effort, note }) {
   return {
     session,

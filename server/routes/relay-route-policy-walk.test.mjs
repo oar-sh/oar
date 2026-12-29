@@ -52,6 +52,7 @@ import { registerBrowserLinkRoutes } from './browser-link-routes.mjs';
 import { registerBotRoutes } from './bot-routes.mjs';
 import { registerTelegramWebhookRoutes } from './telegram-webhook-routes.mjs';
 import { registerStorageHoldRoutes } from './storage-hold-routes.mjs';
+import { registerRelayMaintenanceHoldRoutes } from './relay-maintenance-hold-routes.mjs';
 
 // The router walk (agent auth §10, test 5): every API route the relay
 // registers behind `auth` is in the route policy, every listed route still
@@ -60,6 +61,7 @@ import { registerStorageHoldRoutes } from './storage-hold-routes.mjs';
 // The same order and set of modules the runtime registers (server-runtime.mjs).
 const REGISTRARS = [
   registerStorageHoldRoutes,
+  registerRelayMaintenanceHoldRoutes,
   registerMessagesRoutes,
   registerAgentSdkRoutes,
   registerSessionsRoutes,

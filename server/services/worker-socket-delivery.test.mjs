@@ -140,3 +140,16 @@ test('a delivery carries the session\'s tool selection next to its other setting
   const before = await deliverOnce({ toolsJson: '' });
   assert.deepEqual(before.settings.sessionTools, allOn, 'a session from before the selection: every tool on');
 });
+
+test('a maintenance hold pauses the delivery to every session until it ends', async () => {
+  let hold = { since: '2030-01-01T02:00:00.000Z', phase: 'waiting', by: { pipeline: 'night-maintenance', run: 7 } };
+  const runtimeState = { relayPaused: false, relayShutdownQueued: false, maintenanceHold: () => hold };
+  const { delivery } = harness({ runtimeState });
+  for (const sessionId of ['session-1', 'session-2']) {
+    assert.deepEqual(await delivery.requestSessionWorkerSocketDelivery({ sessionId, pid: 41 }), { message: null, paused: true, reason: 'relay_maintenance_hold' });
+  }
+  // The hold ended: the gate after it answers again.
+  hold = null;
+  runtimeState.tunnelState = { blocking: true };
+  assert.equal((await delivery.requestSessionWorkerSocketDelivery({ sessionId: 'session-1', pid: 41 })).reason, 'ssh_tunnel_required');
+});

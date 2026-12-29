@@ -886,7 +886,7 @@ test('create_session refuses an argument it does not take and lists its argument
   assert.equal(refused.ok, false);
   assert.equal(refused.code, REMOTE_RELAY_ERROR_CODES.invalidInput);
   assert.match(refused.error, /^create_session does not take: groupId, scope, session\./);
-  assert.match(refused.error, /Its arguments: relay, text, provider, model, cwd, repo, branch, mode, effort, title, group, wait_seconds, planOnly, tools, images, image, project, slice, project_relay\./);
+  assert.match(refused.error, /Its arguments: relay, text, provider, model, cwd, repo, branch, mode, effort, title, group, wait_seconds, planOnly, tools, images, image, project, slice, milestone, project_relay\./);
   assert.match(refused.error, /Nothing was created\./);
   // The refusal comes first, before any other check of the call.
   assert.equal(validateRemoteRelayToolInput({ action: 'create_session', relay: 'this', bogus: 1 }).error.startsWith('create_session does not take: bogus'), true);
@@ -965,7 +965,7 @@ test('update_session: a full-permission write action on one session, with the se
   assert.equal(isRemoteRelayWriteAction('update_session'), true);
   assert.equal(remoteRelayPermissionAllows('prompt', 'update_session'), false);
   assert.equal(remoteRelayPermissionAllows('full', 'update_session'), true);
-  assert.deepEqual([...REMOTE_RELAY_SESSION_SETTINGS], ['model', 'effort', 'mode', 'auto_compact_window', 'title', 'group', 'thinking_enabled', 'thinking_display', 'cwd', 'planOnly', 'tools', 'image', 'project', 'slice', 'keepAwake']);
+  assert.deepEqual([...REMOTE_RELAY_SESSION_SETTINGS], ['model', 'effort', 'mode', 'auto_compact_window', 'title', 'group', 'thinking_enabled', 'thinking_display', 'cwd', 'planOnly', 'tools', 'image', 'project', 'slice', 'milestone', 'keepAwake']);
   assert.deepEqual([...REMOTE_RELAY_ACTION_ARGUMENTS.update_session], ['session', ...REMOTE_RELAY_SESSION_SETTINGS, 'project_relay']);
   const parsed = validateRemoteRelayToolInput({
     action: 'update_session', relay: 'this', session: ' conv-a ', model: ' claude-opus-5 ', effort: 'HIGH', mode: 'Plan',
@@ -1002,14 +1002,22 @@ test('update_session: group takes an id or name, and "none" or null take the ses
   assert.equal(REMOTE_RELAY_NO_GROUP, 'none');
 });
 
-test('project and slice: a key or id each; update_session alone clears with null or "none", and a slice needs its project', () => {
+test('project and slice: a key or id each; update_session clears with null or "none", create_session takes "none" for no project, and a slice needs its project', () => {
   const create = (extra) => validateRemoteRelayToolInput({ action: 'create_session', relay: 'this', text: 'Do the docs pass', ...extra });
   const update = (extra) => validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', ...extra });
   const made = create({ project: ' alpha ', slice: 'slc_1' });
   assert.equal(made.ok, true, made.error);
   assert.deepEqual([made.args.project, made.args.slice], ['alpha', 'slc_1']);
   assert.match(create({ slice: 's1' }).error, /slice needs project/);
-  assert.match(create({ project: REMOTE_RELAY_NO_PROJECT }).error, /clears a session's project with update_session/);
+  // "none" on create_session: no project, the calling session's neither. Left out (or null): not named.
+  const bare = create({ project: ' None ' });
+  assert.equal(bare.ok, true, bare.error);
+  assert.equal(bare.args.project, null);
+  assert.equal(REMOTE_RELAY_NO_PROJECT, 'none');
+  assert.equal('project' in create({}).args, false);
+  assert.equal('project' in create({ project: null }).args, false);
+  assert.match(create({ project: 'none', slice: 's1' }).error, /slice cannot be set while project clears/);
+  assert.match(create({ project: 'none', project_relay: 'relay-b' }).error, /project_relay needs project/);
   assert.match(create({ project: 7 }).error, /project must be text/);
   assert.match(create({ project: 'p'.repeat(201) }).error, /longer than 200 characters/);
   assert.equal('project' in create({ project: '  ' }).args, false);
@@ -1019,6 +1027,25 @@ test('project and slice: a key or id each; update_session alone clears with null
   assert.equal(update({ slice: 's2' }).args.slice, 's2', 'the session\'s own project');
   assert.match(update({ project: null, slice: 's2' }).error, /slice cannot be set while project clears/);
   assert.match(update({ slice: ['s2'] }).error, /slice must be text/);
+});
+
+test('milestone on create_session and update_session: a key or id, in place of a slice, with its project', () => {
+  const create = (extra) => validateRemoteRelayToolInput({ action: 'create_session', relay: 'this', text: 'Lead the milestone', ...extra });
+  const update = (extra) => validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', ...extra });
+  assert.ok(REMOTE_RELAY_ACTION_ARGUMENTS.create_session.includes('milestone'));
+  assert.ok(REMOTE_RELAY_ACTION_ARGUMENTS.update_session.includes('milestone'));
+  const made = create({ project: 'alpha', milestone: ' m1 ' });
+  assert.equal(made.ok, true, made.error);
+  assert.deepEqual([made.args.project, made.args.milestone, 'slice' in made.args], ['alpha', 'm1', false]);
+  assert.match(create({ milestone: 'm1' }).error, /milestone needs project/);
+  assert.match(create({ project: 'alpha', slice: 's1', milestone: 'm1' }).error, /milestone and slice cannot both be set/);
+  assert.match(create({ project: 'none', milestone: 'm1' }).error, /milestone cannot be set while project clears/);
+  assert.match(create({ project: 'alpha', milestone: 7 }).error, /milestone must be text/);
+  assert.equal('milestone' in create({ project: 'alpha', milestone: '  ' }).args, false);
+  assert.equal(update({ milestone: 'mst_1' }).args.milestone, 'mst_1', 'the session\'s own project');
+  assert.match(update({ slice: 's1', milestone: 'm1' }).error, /milestone and slice cannot both be set/);
+  assert.match(update({ project: null, milestone: 'm1' }).error, /milestone cannot be set while project clears/);
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /milestone/);
 });
 
 test('update_session: auto_compact_window, thinking and mode are checked for their shape', () => {
@@ -1054,7 +1081,7 @@ test('update_session: auto_compact_window, thinking and mode are checked for the
 test('update_session refuses an argument it does not take, the owner-only switch with a word on why', () => {
   const refused = validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', model: 'x', text: 'go' });
   assert.equal(refused.ok, false);
-  assert.match(refused.error, /^update_session does not take: text\. Its arguments: relay, session, model, effort, mode, auto_compact_window, title, group, thinking_enabled, thinking_display, cwd, planOnly, tools, image, project, slice, keepAwake, project_relay\. Nothing was changed\.$/);
+  assert.match(refused.error, /^update_session does not take: text\. Its arguments: relay, session, model, effort, mode, auto_compact_window, title, group, thinking_enabled, thinking_display, cwd, planOnly, tools, image, project, slice, milestone, keepAwake, project_relay\. Nothing was changed\.$/);
   const owner = validateRemoteRelayToolInput({ action: 'update_session', relay: 'this', session: 'conv-a', may_create_sessions: true });
   assert.equal(owner.ok, false);
   assert.match(owner.error, /does not take: may_create_sessions\..*the owner's setting alone/);

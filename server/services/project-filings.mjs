@@ -32,6 +32,13 @@
  * the groups this relay has. Group sessions belong to no slice: a read of
  * one slice has none.
  *
+ * A session whose link is inherited and not yet answered for by the
+ * project's relay (pending-link.mjs, pendingLinkSql) is in none of
+ * the lists, and neither are its cards: not as a ref'd session, not as a
+ * group's, and a group it started is not named by its title. Every caller
+ * gets the lists so; the read for a paired relay
+ * (project-activity.mjs) is one of them.
+ *
  * A paired relay's session files its cards on that relay: they are read
  * there. Never throws on a database without the tables: the lists are empty.
  * A project that moves to another relay takes this relay's filings along:
@@ -43,11 +50,14 @@ import { hasProjectFilings } from '../migrations/0047-project-filings.mjs';
 import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
 import { PROJECT_USAGE_TURNS_TABLE } from '../migrations/0050-project-usage.mjs';
 import { UNREPORTED_BACKGROUND_TASK_ID } from './session-activity-tracker.mjs';
+import { pendingLinkSql } from './pending-link.mjs';
 
 export const PROJECT_FILINGS_LIST_MAX = 500;
 // Attached groups read at most per call.
 export const PROJECT_FILINGS_GROUPS_MAX = 200;
 const TITLE_MAX = 200;
+// Compactions followed back from a session at most.
+const ROOT_CHAIN_MAX = 64;
 
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
 const clipTitle = (value) => {
@@ -120,6 +130,26 @@ export function createProjectFilings({ db, selfRelayId = () => '', tracker = () 
       return '';
     }
   }
+  // The root of a session's compaction chain (itself when it was never compacted).
+  let parentSql;
+  function rootOf(id) {
+    try {
+      if (parentSql === undefined) parentSql = hasColumn(db, 'conversations', 'compacted_from') ? db.prepare('SELECT compacted_from FROM conversations WHERE id = ?') : null;
+      if (!parentSql) return id;
+      const seen = new Set([id]);
+      let at = id;
+      while (seen.size < ROOT_CHAIN_MAX) {
+        const before = text(parentSql.get(at)?.compacted_from);
+        if (!before || seen.has(before)) break;
+        seen.add(before);
+        at = before;
+      }
+      return at;
+    } catch {
+      return id;
+    }
+  }
+
   function prepare() {
     if (sql) return sql;
     const refs = hasProjectRefColumn(db);
@@ -132,15 +162,16 @@ export function createProjectFilings({ db, selfRelayId = () => '', tracker = () 
         SELECT id, title, status, group_id FROM conversations
         WHERE group_id IN (SELECT value FROM json_each(?)) AND status <> 'deleted' AND archived = 0
           ${compacted ? `AND (compacted_into IS NULL OR compacted_into = '')` : ''}
-          ${refs ? `AND (${refField('projectId')} IS NULL OR (${refField('homeRelayId')} = ? AND ${refField('projectId')} = ?))` : ''}
+          ${refs ? `AND (${refField('projectId')} IS NULL OR (${refField('homeRelayId')} = ? AND ${refField('projectId')} = ?)) AND NOT ${pendingLinkSql('project_ref_json')}` : ''}
         ORDER BY updated_at DESC, id LIMIT ${PROJECT_FILINGS_LIST_MAX}`) : null,
       groupNames: tableExists(db, 'conversation_groups') ? db.prepare(`
-        SELECT g.id, COALESCE(NULLIF(TRIM(g.name), ''), (SELECT c.title FROM conversations c WHERE c.id = g.parent_conversation_id)) AS name
+        SELECT g.id, COALESCE(NULLIF(TRIM(g.name), ''), (SELECT c.title FROM conversations c WHERE c.id = g.parent_conversation_id${refs ? ` AND NOT ${pendingLinkSql('c.project_ref_json')}` : ''})) AS name
         FROM conversation_groups g WHERE g.id IN (SELECT value FROM json_each(?))`) : null,
       sessions: refs ? db.prepare(`
         SELECT id, title, status, archived, ${refField('sliceId')} AS slice_id, ${refField('unverified')} AS unverified
         FROM conversations
         WHERE ${refField('homeRelayId')} = ? AND ${refField('projectId')} = ? AND status <> 'deleted'
+          AND NOT ${pendingLinkSql('project_ref_json')}
           AND (? IS NULL OR ${refField('sliceId')} = ?)
         ORDER BY updated_at DESC LIMIT ${PROJECT_FILINGS_LIST_MAX}`) : null,
       cards: filings ? db.prepare(`
@@ -151,7 +182,8 @@ export function createProjectFilings({ db, selfRelayId = () => '', tracker = () 
           LEFT JOIN relay_asks a ON f.card_kind = 'ask' AND a.id = f.card_id
           LEFT JOIN relay_questions q ON f.card_kind = 'question' AND q.id = f.card_id
           LEFT JOIN relay_boards b ON f.card_kind = 'board' AND b.id = f.card_id
-        WHERE f.home_relay_id = ? AND f.project_id = ? AND (? IS NULL OR f.slice_id = ?)
+        WHERE f.home_relay_id = ? AND f.project_id = ? AND (? IS NULL OR f.slice_id = ?)${refs ? `
+          AND NOT EXISTS (SELECT 1 FROM conversations held WHERE held.id = f.conversation_id AND ${pendingLinkSql('held.project_ref_json')})` : ''}
         ORDER BY f.filed_at DESC, f.card_id LIMIT ${PROJECT_FILINGS_LIST_MAX}`) : null,
       verifications: tableExists(db, 'project_verifications') ? db.prepare(`
         SELECT id, slice_id, state, created_at, decided_at FROM project_verifications
@@ -217,6 +249,9 @@ export function createProjectFilings({ db, selfRelayId = () => '', tracker = () 
         session.working = Number(row?.working) === 1 || !!waiting;
         if (waiting) session.waitingOn = waiting;
         session.lastActivityAt = text(row?.updated_at) || null;
+        // The root of its compaction chain, where it is not the session itself.
+        const rootId = rootOf(session.id);
+        if (rootId && rootId !== session.id) session.rootId = rootId;
       }
     }
     const cards = q.cards ? q.cards.all(home, project, slice, slice).map((row) => ({

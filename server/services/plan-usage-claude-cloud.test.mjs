@@ -90,6 +90,8 @@ test('the credit is a dollar meter whose date is its expiry', () => {
     resetKind: 'expiry',
     severity: null,
     note: null,
+    // Dollars the vendor reports: the page marks them as money in Tokens mode.
+    money: true,
   }]);
   assert.deepEqual(card.links, [
     { label: 'Claude usage settings', url: 'https://claude.ai/settings/usage' },
@@ -129,15 +131,15 @@ test('the relay’s own cloud spend is a meter and a section, labelled as report
   const section = card.details.find((entry) => entry.id === 'claude-cloud-spend');
   assert.match(section.note, /Not a billing statement/);
   assert.deepEqual(section.rows, [
-    { label: 'All cloud conversations', value: '$1.23', hint: '3 cloud conversations' },
-    { label: 'This conversation', value: '$0.18', hint: null },
+    { label: 'All cloud conversations', value: '$1.23', hint: '3 cloud conversations', money: true },
+    { label: 'This conversation', value: '$0.18', hint: null, money: true },
   ]);
 });
 
 test('the modal’s conversation row is there only for a cloud conversation', () => {
   const other = buildClaudeCloudPlanCard({ account: account(), spend: { totalUsd: 0.5, conversationCount: 1, conversation: null } });
   const section = other.details.find((entry) => entry.id === 'claude-cloud-spend');
-  assert.deepEqual(section.rows, [{ label: 'All cloud conversations', value: '$0.50', hint: '1 cloud conversation' }]);
+  assert.deepEqual(section.rows, [{ label: 'All cloud conversations', value: '$0.50', hint: '1 cloud conversation', money: true }]);
   assert.match(other.meters.find((meter) => meter.id === 'claude-cloud-spend').note, /^1 cloud conversation on this relay\./);
 
   const fresh = buildClaudeCloudPlanCard({ account: account(), spend: { totalUsd: 0, conversationCount: 1, conversation: { costUsd: null } } });
@@ -215,7 +217,13 @@ test('the latest cloud snapshot shows as session details under its own ids', () 
     ['claude-cloud-models', 'By model (latest cloud session report)'],
   ]);
   assert.deepEqual(card.details[0].rows, [
-    { label: 'Reported cost', value: '$0.21', hint: 'Anthropic’s reported cost, not a billing statement' },
+    {
+      label: 'Reported cost',
+      value: '$0.21',
+      hint: 'Anthropic’s reported cost, not a billing statement',
+      // Tokens mode: the session's four token kinds together.
+      tokens: { value: '46k tokens', hint: 'All models of the session, the four token kinds together' },
+    },
   ]);
   assert.equal(card.details[1].rows[0].label, 'claude-sonnet-5-5');
   assert.equal(card.details[1].rows[0].hint, 'in 5.2k · out 800 · cache r 40.0k');

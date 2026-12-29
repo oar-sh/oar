@@ -42,12 +42,15 @@ import {
   normalizeProjectKey,
   normalizeRepo,
   normalizeTargetBranch,
+  OWNER_ONLY_MOVE_TEXT,
+  ownerOnlyMove,
   readLineage,
   sliceTransitionRule,
 } from './project-service.mjs';
 import { sliceTargetBranch } from './project-slice-target.mjs';
 import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { pairedRelayKeys } from './project-usage.mjs';
+import { takeCallSnapshot } from './project-usage-snapshot.mjs';
 import { ownerOpsFor } from './project-owner-page.mjs';
 import {
   REMOTE_INBOUND_DISABLED_RESPONSE,
@@ -178,6 +181,15 @@ export function refusePeerOwnerStep(plan) {
   throw refused(PROJECT_ERRORS.ownerOnly, `${what} is the owner's alone: an agent of a paired relay never does it on the project's home, whatever rights its relay granted`, { step: ownerStep.step });
 }
 
+/**
+ * Refuses an agent's move of `slice` to `state` that the owner alone makes,
+ * with the service's code and words (PROJECT_OWNER_ONLY); nothing was done.
+ */
+export function refuseOwnerOnlyMove(slice, state) {
+  if (!state || !ownerOnlyMove(slice.state, state)) return;
+  throw refused(PROJECT_ERRORS.ownerOnly, OWNER_ONLY_MOVE_TEXT, { sliceId: slice.id, state: slice.state, ...(slice.version !== undefined ? { version: slice.version } : {}) });
+}
+
 /** The rights a plan's steps need, in a fixed order: [{ right, detail }]. */
 export function neededRights(plan) {
   const byRight = new Map();
@@ -219,9 +231,26 @@ export function proposeRuleAnswer(answer) {
  * A read action's answer from `service`, without `ok` and `relay`.
  * `warnings` (project-warnings.mjs) adds each list row's count and
  * read_project's warnings; `usage` (project-usage.mjs) read_project's usage,
- * with the kept answers of `paired` relays only (their keys, when known).
+ * with the kept answers of `paired` relays only (their keys, when known);
+ * `live` (project-live-activity.mjs) the sessions at work now, as
+ * `activity` per slice and milestone and `agentsActive` per milestone.
  */
-export function readAction(service, action, args, { importing = '', warnings = null, usage = null, paired = null } = {}) {
+export function readAction(service, action, args, { importing = '', warnings = null, usage = null, contributors = null, live = null, paired = null } = {}) {
+  // Each slice's contributors (project-contributors.mjs), from this relay's
+  // records and the paired relays' kept answers (those paired now, when known).
+  const withContributors = (view) => (live ? live.attach(worked(view)) : worked(view));
+  const worked = (view) => {
+    if (!contributors) return view;
+    let peers = [];
+    try {
+      peers = (usage?.keptPeers(view.project.id) || [])
+        .filter((entry) => !Array.isArray(paired) || paired.includes(entry.relayId))
+        .map((entry) => ({ relayId: entry.relayId, sessions: entry.usage.sessions }));
+    } catch {
+      peers = [];
+    }
+    return contributors.attach(view, { peers });
+  };
   if (action === 'list_projects') {
     const { projects, totals } = service.listProjects();
     return {
@@ -234,12 +263,12 @@ export function readAction(service, action, args, { importing = '', warnings = n
     if (args.slice) {
       const read = service.readProject(args.project, { historyLimit: 0 });
       readable(read, !!importing && read.project.id === importing);
-      return sliceRead(warnings ? warnings.attach(read) : read, args.slice);
+      return sliceRead(withContributors(warnings ? warnings.attach(read) : read), args.slice);
     }
     const compact = args.view === 'compact';
     const read = service.readProject(args.project, { historyLimit: compact ? 0 : HISTORY_SHOWN, ...(args.milestone ? { milestone: args.milestone } : {}) });
     readable(read, !!importing && read.project.id === importing);
-    const view = warnings ? warnings.attach(read) : read;
+    const view = withContributors(warnings ? warnings.attach(read) : read);
     if (compact) return compactRead(view, { states: args.states });
     // The usage of the whole project, its lines limited to the milestone asked for.
     const whole = args.milestone ? service.readProject(view.project.id, { historyLimit: 0 }) : read;
@@ -371,6 +400,8 @@ function compactSlice(slice) {
     version: slice.version,
     ...(claimed ? { claimer: { session: claimed.conversationId || null, relay: claimed.relayName || claimed.relayId || null } } : {}),
     ...(warningKinds.length ? { warnings: warningKinds } : {}),
+    // How many sessions worked on it (the full view lists them).
+    ...(Array.isArray(slice.contributors) && slice.contributors.length ? { contributors: slice.contributors.length } : {}),
     ...(slice.awaitingOwner ? { awaitingOwner: true } : {}),
     ...(slice.updatePending ? { updatePending: true } : {}),
     ...(isPlainObject(slice.merged) ? { merged: { commit: slice.merged.commit, branch: slice.merged.branch, check: slice.merged.check?.result || 'none' } } : {}),
@@ -980,7 +1011,7 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
         const answer = parts.service().proposeRule(actorFor(pairing, origin, []), validation.args.project, { text: validation.args.text });
         reply = { status: 200, body: { ok: true, relay: relayName, ...proposeRuleAnswer(answer) } };
       } else if (!write) {
-        const answer = readAction(parts.service(), action, validation.args, { warnings: parts.warnings?.(), usage: parts.usage?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null });
+        const answer = readAction(parts.service(), action, validation.args, { warnings: parts.warnings?.(), usage: parts.usage?.(), contributors: parts.contributors?.(), live: parts.live?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null });
         // The owner-page ops the asking relay's level allows here, so its
         // projects page shows only those.
         if (action === 'list_projects') answer.remoteAllowed = { ops: ownerOpsFor(pairing.entry) };
@@ -1013,6 +1044,11 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
         } catch {}
         reply = failure(500, REMOTE_RELAY_ERROR_CODES.internal, INTERNAL_TEXT, { relay: relayName, ...(write ? { details: { done } } : {}) });
       }
+    }
+    // The calling relay's usage of the project the call named, sent along
+    // (project-usage-snapshot.mjs): kept under that relay's own id only.
+    if (!extra && validation.ok) {
+      takeCallSnapshot({ usage: parts.usage?.(), service: parts.service(), relayId: pairing.relayId, args: validation.args, body, reply, ...(typeof parts.now === 'function' ? { now: parts.now } : {}), logger });
     }
     if (write) {
       try {

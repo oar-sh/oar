@@ -28,7 +28,10 @@
  *   (`script_exit`), a missing or unreadable result (`script_result`), a
  *   result path outside the cwd or the run directory (`script_result`), a
  *   start failure (`script_start`) and the timeout (`timeout`, the whole
- *   process tree killed) are failed attempts.
+ *   process tree killed) are failed attempts. A `script_exit` or `timeout`
+ *   message ends with the last of the script's stderr (stderrTail: at most
+ *   20 lines and 2000 characters, secrets replaced, control characters
+ *   out); stdout never goes there, and the log stays whole.
  * - processes: what a script starts ends with its step, a process whose
  *   parent has exited included: on POSIX its process group, on Windows its
  *   job object (pipeline-script-job.mjs), which also ends with this relay.
@@ -44,18 +47,33 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { StringDecoder } from 'node:string_decoder';
 
 import { FILE_PORT_TYPES, listItemPort } from '../../shared/pipeline-ports.mjs';
+import { stripSgr } from '../../shared/task-output-text.mjs';
 import { restoreSqliteTempEnv } from './database-file.mjs';
 import { PIPELINE_FILE_REFUSALS, inspectFile } from './pipeline-files.mjs';
 import { pipelineRealPathAsync, pipelineRootLabel, pipelineRootOf } from './pipeline-root.mjs';
 import { scriptsDirOf, writeScriptFiles } from './pipeline-script-files.mjs';
 import { startScriptJob } from './pipeline-script-job.mjs';
+import { readEnvProviderKeys, redactSecretsInText } from './worker-secret-redaction.mjs';
 
 export const SCRIPT_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 export const SCRIPT_RESULT_MAX_BYTES = 64 * 1024;
 export const SCRIPT_ARG_MAX_CHARS = 32 * 1024;
 export const SCRIPT_ARGS_MAX = 200;
+// The end of a failed script's stderr its step error carries: at most this
+// many lines and characters, and the whole message within the step error's
+// own bound (the engine keeps 2000 characters of it).
+export const STDERR_TAIL_MAX_LINES = 20;
+export const STDERR_TAIL_MAX_CHARS = 2000;
+export const SCRIPT_ERROR_MESSAGE_MAX = 2000;
+export const STDERR_TAIL_LABEL = '; its stderr ended with:\n';
+// What is held of stderr while the script runs: a fixed bound above the
+// tail's, so a secret cut at the tail's start is still whole in what is held.
+const STDERR_HELD_MAX_CHARS = 4 * STDERR_TAIL_MAX_CHARS;
+// The control characters a stderr tail loses: C0 (ESC and CR too) but tab and newline, DEL, C1.
+const STDERR_CONTROL_PATTERN = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
 
 // What a script inherits from the relay's environment: what a program needs
 // to find itself, its temp and home folders, the locale and the GPU. Nothing
@@ -379,6 +397,48 @@ async function readResult(file) {
 }
 
 /**
+ * The last of a script's stderr as it comes, held within a fixed bound.
+ * `text(secrets)` is its end for the step error: every secret replaced
+ * (redactSecretsInText), escape codes and control characters other than
+ * newline and tab taken out, at most STDERR_TAIL_MAX_LINES lines and
+ * STDERR_TAIL_MAX_CHARS characters; '' when nothing but blanks is left.
+ */
+export function stderrTail() {
+  const decoder = new StringDecoder('utf8');
+  let held = '';
+  const keep = (piece) => {
+    held += piece;
+    if (held.length > STDERR_HELD_MAX_CHARS) held = held.slice(-STDERR_HELD_MAX_CHARS);
+  };
+  return {
+    add(chunk) {
+      keep(typeof chunk === 'string' ? chunk : decoder.write(chunk));
+    },
+    text(secrets = []) {
+      keep(decoder.end());
+      // Secrets out of the text as it came (a secret escape codes cut in two included),
+      // then colour codes and each other control character out one by one (no printable
+      // character with them), then secrets out once more: what is kept is what was
+      // searched, so a secret a control character cut, joined again here, goes too.
+      const shown = stripSgr(redactSecretsInText(held, secrets)).replace(STDERR_CONTROL_PATTERN, '');
+      const clean = redactSecretsInText(shown, secrets);
+      const lines = clean.split('\n').map((line) => line.trimEnd());
+      while (lines.length && !lines.at(-1)) lines.pop();
+      const tail = lines.slice(-STDERR_TAIL_MAX_LINES).join('\n');
+      return tail.trim() ? tail.slice(-STDERR_TAIL_MAX_CHARS) : '';
+    },
+  };
+}
+
+// `message` with the end of the script's stderr after a fixed label, within
+// SCRIPT_ERROR_MESSAGE_MAX; `message` as it is when there is none.
+function withStderr(message, tail) {
+  if (!tail) return message;
+  const room = SCRIPT_ERROR_MESSAGE_MAX - message.length - STDERR_TAIL_LABEL.length;
+  return room > 0 ? `${message}${STDERR_TAIL_LABEL}${tail.slice(-room)}` : message;
+}
+
+/**
  * Starts a script. Resolves { ok: false, code, message } when it cannot start,
  * else { ok: true, pid, paths, done, kill(reason) } where `done` resolves the
  * end: { ok: true, outputs } or { ok: false, code, message }. `kill('cancelled')`
@@ -409,6 +469,9 @@ export async function startScript({
   onOutput = null,
   // Called with the child's pid right after a successful spawn, before anything is awaited.
   onSpawn = null,
+  // The secret values a failed script's stderr tail must not show (a list, or a function
+  // read at the end); the provider keys in the script's environment are added.
+  secrets = [],
   spawnImpl = nodeSpawn,
   platform = process.platform,
   // Windows: the job object the script's tree runs in (null: none).
@@ -497,8 +560,20 @@ export async function startScript({
     log.write(chunk);
     try { onOutput?.(chunk.length); } catch {}
   };
+  const errors = stderrTail();
   child.stdout?.on('data', heard);
   child.stderr?.on('data', heard);
+  child.stderr?.on('data', (chunk) => errors.add(chunk));
+  // A failure message with the stderr tail, scrubbed before it is kept; as it is when the secrets cannot be read.
+  const withReason = (message) => {
+    let given;
+    try {
+      given = typeof secrets === 'function' ? secrets() : secrets;
+    } catch {
+      return message;
+    }
+    return withStderr(message, errors.text([...(Array.isArray(given) ? given : []), ...readEnvProviderKeys(env)]));
+  };
 
   const done = new Promise((resolve) => {
     let startError = null;
@@ -510,10 +585,10 @@ export async function startScript({
       endLeftovers();
       const tail = startError ? `# could not start: ${startError.message}\n` : `# exit ${code === null ? `signal ${signal}` : code}${stopped ? ` (${stopped})` : ''}\n`;
       log.end(tail, async () => {
-        if (stopped === 'timeout') return resolve(failure('timeout', `the script ran past its ${Math.round(Number(timeoutMs) / 60_000) || 1} min timeout; its processes were ended`));
+        if (stopped === 'timeout') return resolve(failure('timeout', withReason(`the script ran past its ${Math.round(Number(timeoutMs) / 60_000) || 1} min timeout; its processes were ended`)));
         if (stopped) return resolve(failure('cancelled', 'the script was stopped'));
         if (startError) return resolve(failure('script_start', `the command could not start: ${startError.message}`));
-        if (code !== 0) return resolve(failure('script_exit', `the script exited with ${code === null ? `signal ${signal}` : `code ${code}`}`));
+        if (code !== 0) return resolve(failure('script_exit', withReason(`the script exited with ${code === null ? `signal ${signal}` : `code ${code}`}`)));
         const result = await readResult(paths.outputs);
         if (!result.ok) return resolve(result);
         try {

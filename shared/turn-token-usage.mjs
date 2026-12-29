@@ -17,7 +17,7 @@ export const TURN_TOKEN_FIELDS = Object.freeze([
   'reasoningTokens',
 ]);
 
-export const TURN_TOKEN_COST_SOURCES = Object.freeze(['claude-code', 'provider', 'oar-deepseek-table', 'oar-bridge-table', 'oar-gemini-table', 'subscription']);
+export const TURN_TOKEN_COST_SOURCES = Object.freeze(['claude-code', 'provider', 'oar-deepseek-table', 'oar-bridge-table', 'oar-gemini-table', 'oar-gemini-plan-estimate', 'subscription']);
 
 export const TURN_TOKEN_PROVIDERS = Object.freeze(['github', 'claude', 'claude-api', 'claude-cloud', 'deepseek', 'cursor', 'grok', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan']);
 

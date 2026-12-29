@@ -2130,7 +2130,7 @@ runtimeTimers.claudeApiCapClock.unref?.();
 const restartResumeService = createRestartResumeService({
   db,
   stmts,
-  isEnabled: getRestartResumeEnabled,
+  isEnabled: () => getRestartResumeEnabled() || storageHold.maintenance.afterReboot(),
   emit: (event, payload) => io.emit(event, payload),
   // The note is an ordinary pending message: the primer starts a stopped
   // worker, the socket service hands it to a running one.
@@ -2185,7 +2185,7 @@ const relayScheduleService = createRelayScheduleService({
   // A firing into another session is a prompt of the conversation that set
   // it: the agents' loop guard counts it (and holds it once it wants the user).
   admitFiring: (firing) => remoteRelayDispatcher.admitScheduledFiring(firing),
-  isHeld: storageHold.isHeld,
+  isHeld: storageHold.holdsNewWork,
   logger: console,
 });
 
@@ -2799,7 +2799,7 @@ app.use((req, _res, next) => {
 // What a session worker posts loses every key a provider saved in Settings
 // before any route stores, broadcasts or logs it (worker-secret-redaction.mjs).
 app.use(workerPostRedaction);
-storageHold.mount(app, { auth }); // new work answers 503 RELAY_STORAGE_HOLD while held; the check route
+storageHold.mount(app, { auth, shutdown: (reason) => shutdownRuntime(reason, { exitCode: RELAY_RESTART_EXIT_CODE }) }); // new work answers 503 RELAY_STORAGE_HOLD while held; the check route
 function isApiRequestPath(requestPath) {
   return /^\/api(?:\/|$)/.test(String(requestPath || ''));
 }
@@ -2915,7 +2915,7 @@ const runtimeState = {
   // the recycles in flight and done, who waits on what): a function, so a
   // route reads it when asked and needs no wiring of its own.
   workerRecycle: () => workerRecycleService.status(),
-  storageHold: () => storageHold.state(),
+  storageHold: () => storageHold.state(), maintenanceHold: () => storageHold.maintenance.state(),
   get cliOnline() { return cliOnline; },
   set cliOnline(value) { cliOnline = value; },
   get relayPaused() { return relayPaused; },
@@ -3015,9 +3015,9 @@ const {
   remoteRelayLoopbackClient,
 } = remoteRelayWiring;
 const projectParts = createProjectParts({ db, relayEvents: relayEventService, emit: (...a) => io.emit(...a),
-  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry, groupDeletes: groupDeleteHook, newItemsAt: getProjectPlacement, tracker: () => sessionActivityTracker });
+  selfRelayId: () => remoteRelayRegistry.instanceId(), relays: remoteRelayRegistry, groupDeletes: groupDeleteHook, newItemsAt: getProjectPlacement, tracker: () => sessionActivityTracker, eventLinks: relayEventLinkService });
 // Pipelines: the service, its run engine, the engine's bus and Settings → Pipeline folder (config `pipelineRoot`) (services/pipeline-parts.mjs).
-const pipelineParts = createPipelineParts({ db, isHeld: storageHold.isHeld, selfRelayId: () => remoteRelayRegistry.instanceId(), peekSelfRelayId: () => remoteRelayRegistry.instanceId({ create: false }), relayEvents: relayEventService,
+const pipelineParts = createPipelineParts({ db, isHeld: storageHold.holdsRun, maintenanceHold: storageHold.maintenance, relayActivity: () => ({ host: collectHostActivity({ request: true }), tasks: backgroundWorkView.backgroundTasks() }), selfRelayId: () => remoteRelayRegistry.instanceId(), peekSelfRelayId: () => remoteRelayRegistry.instanceId({ create: false }), relayEvents: relayEventService,
   relayAsks: () => relayAskService, tracker: () => sessionActivityTracker, emit: (...a) => io.emit(...a), mirrorRoot: () => workspaceRootPath || null, projects: () => projectParts, dataDir: DATA_DIR, config: () => config, configPath: CONFIG_PATH,
   onPipelinesChanged: (change) => io.emit(PIPELINES_CHANGED_EVENT, change), schedules: () => relayScheduleService, requestApproval: (request) => remoteRelayCallerContext.requestApproval(request), workspaceRoot: () => workspaceRootPath || '', relays: remoteRelayRegistry, relayClient: () => remoteRelayClient, logSecrets: () => [...readSavedProviderKeys({ readSetting: readAppSettingValue }), ...readEnvProviderKeys(process.env)], stmts, wake: () => { wakeSessionWorkerQueue('pipeline-step'); }, pipelineCalls: () => remoteRelayDispatcher?.pipelineCalls || null, imageSpend: openAIImageSpend, audioSpend: createOpenAIAudioSpendService({ tokenUsageService, readSetting: readAppSettingValue, db, emit: (event, payload) => io?.emit?.(event, payload) }), openAISettings: () => getOpenAIProviderSettings(), resolveSessionStateRoot, verifyGatewayToken: (token) => ownerSecretStore.verifyGatewayToken(token), mintGatewayToken: (id) => ownerSecretStore.mintGatewayToken(id), mintBridgeToken: (id, server) => ownerSecretStore.mintBridgeToken(id, server), verifyBridgeToken: (token) => ownerSecretStore.verifyBridgeToken(token) });
 // The linked Chrome extensions (services/browser-link-service.mjs, docs/browser-link.md).
@@ -3432,7 +3432,7 @@ const sharedRouteDeps = {
   windowsAutostartService,
   windowsBootAutostartService,
   pushDispatchService,
-  remoteRelayInbound,
+  remoteRelayInbound, usageRelayId: () => remoteRelayRegistry.instanceId({ create: false }),
   conversationGroups,
   shareRepository,
 };
@@ -3467,7 +3467,7 @@ registerRemoteRelayRoutes(app, {
 registerRelayEventRoutes(app, {
   auth,
   relayEventService,
-  remoteRelayInbound, storageHold,
+  remoteRelayInbound, storageHold, projects: projectParts,
 });
 registerRelayScheduleRoutes(app, {
   auth,
