@@ -38,6 +38,7 @@ import {
   toIsoTimestamp,
   toTrimmedString,
 } from './plan-usage-contract.mjs';
+import { fmtMoneyServer, fmtThousandsServer, tServer } from '../i18n.mjs';
 
 export const CURSOR_PROVIDER_ID = 'cursor';
 export const CURSOR_LABEL = 'Cursor';
@@ -54,6 +55,14 @@ export const POOL_LABELS = Object.freeze({
   [POOL_OTHER_MODELS]: 'Other Models',
   [POOL_UNCLASSIFIED]: 'Unclassified',
 });
+
+/** A pool's label in `locale` (POOL_LABELS has the English, kept for other modules). */
+export function cursorPoolLabel(pool, locale = 'en') {
+  if (pool === POOL_CURSOR_MODELS) return tServer(locale, 'planUsage.cursor.pool.cursorModels', 'Cursor Models');
+  if (pool === POOL_OTHER_MODELS) return tServer(locale, 'planUsage.cursor.pool.otherModels', 'Other Models');
+  if (pool === POOL_UNCLASSIFIED) return tServer(locale, 'planUsage.cursor.pool.unclassified', 'Unclassified');
+  return POOL_LABELS[pool];
+}
 
 export const DEFAULT_CURSOR_RESET_DAY = 1;
 
@@ -262,17 +271,16 @@ export function emptyCursorPoolTotals() {
   return totals;
 }
 
-function formatUsd(value) {
+function formatUsd(value, locale = 'en') {
   const numeric = roundCurrency(value);
-  return numeric === null ? null : `$${numeric.toFixed(2)}`;
+  return numeric === null ? null : fmtMoneyServer(locale, numeric, 'USD') ?? `$${numeric.toFixed(2)}`;
 }
 
-function formatTokens(value) {
+function formatTokens(value, locale = 'en') {
   const numeric = toFiniteNumber(value);
   if (numeric === null || numeric <= 0) return null;
   if (numeric < 1000) return String(Math.round(numeric));
-  if (numeric < 1_000_000) return `${(numeric / 1000).toFixed(1)}k`;
-  return `${(numeric / 1_000_000).toFixed(1)}M`;
+  return fmtThousandsServer(locale, numeric);
 }
 
 function poolTotals(totals, pool) {
@@ -304,14 +312,17 @@ export function buildCursorPlanCard({
   // explain an empty panel instead of silently showing $0.00 estimates; null
   // when the caller cannot tell.
   dashboardAuth = null,
+  // The device's UI locale for the card's own text.
+  locale = 'en',
 } = {}) {
+  const spendingLink = { label: tServer(locale, 'planUsage.cursor.spendingLink', 'Cursor Spending dashboard'), url: CURSOR_SPENDING_URL };
   if (!configured) {
     return buildUnavailableCard({
       provider: CURSOR_PROVIDER_ID,
       label: CURSOR_LABEL,
       status: STATUS_NOT_CONFIGURED,
-      message: 'Cursor is not enabled in provider settings.',
-      links: [{ label: 'Cursor Spending dashboard', url: CURSOR_SPENDING_URL }],
+      message: tServer(locale, 'planUsage.cursor.notEnabled', 'Cursor is not enabled in provider settings.'),
+      links: [spendingLink],
     });
   }
 
@@ -334,19 +345,19 @@ export function buildCursorPlanCard({
     if (toFiniteNumber(dashboard.totalPercentUsed) !== null) {
       meters.push(buildMeter({
         id: 'cursor-plan-total',
-        label: 'Plan usage (total)',
+        label: tServer(locale, 'planUsage.cursor.planTotal', 'Plan usage (total)'),
         unit: 'percent',
         utilization: dashboard.totalPercentUsed,
         resetAt,
         estimated: false,
         emphasis: 'primary',
-        note: 'Live from the Cursor dashboard.',
+        note: tServer(locale, 'planUsage.cursor.liveNote', 'Live from the Cursor dashboard.'),
       }));
     }
     if (toFiniteNumber(dashboard.autoPercentUsed) !== null) {
       meters.push(buildMeter({
         id: 'cursor-plan-auto',
-        label: 'Auto + Composer',
+        label: tServer(locale, 'planUsage.cursor.planAuto', 'Auto + Composer'),
         unit: 'percent',
         utilization: dashboard.autoPercentUsed,
         resetAt,
@@ -357,7 +368,7 @@ export function buildCursorPlanCard({
     if (toFiniteNumber(dashboard.apiPercentUsed) !== null) {
       meters.push(buildMeter({
         id: 'cursor-plan-api',
-        label: 'API',
+        label: tServer(locale, 'planUsage.cursor.planApi', 'API'),
         unit: 'percent',
         utilization: dashboard.apiPercentUsed,
         resetAt,
@@ -376,12 +387,12 @@ export function buildCursorPlanCard({
       if (entry.rawCostUsd <= 0) continue;
       meters.push(buildMeter({
         id: 'cursor-unclassified',
-        label: POOL_LABELS[pool],
+        label: cursorPoolLabel(pool, locale),
         unit: 'usd',
         used: entry.rawCostUsd,
         estimated: true,
         emphasis: 'secondary',
-        note: 'Router/auto or unrecognized models — Cursor does not disclose which pool served these.',
+        note: tServer(locale, 'planUsage.cursor.unclassifiedNote', 'Router/auto or unrecognized models — Cursor does not disclose which pool served these.'),
       }));
       continue;
     }
@@ -390,7 +401,7 @@ export function buildCursorPlanCard({
     if (hasLiveQuota && entry.rawCostUsd <= 0 && allowance === null) continue;
     meters.push(buildMeter({
       id: `cursor-${pool}`,
-      label: POOL_LABELS[pool],
+      label: cursorPoolLabel(pool, locale),
       unit: 'usd',
       used: entry.rawCostUsd,
       allowance,
@@ -398,7 +409,7 @@ export function buildCursorPlanCard({
       estimated: true,
       emphasis: hasLiveQuota ? 'secondary' : 'primary',
       note: allowance === null && !hasLiveQuota
-        ? 'Set this pool’s monthly allowance in Settings to track what is left.'
+        ? tServer(locale, 'planUsage.cursor.setAllowance', 'Set this pool’s monthly allowance in Settings to track what is left.')
         : null,
     }));
   }
@@ -409,21 +420,21 @@ export function buildCursorPlanCard({
     const entry = poolTotals(resolvedTotals, pool);
     if (!entry || (entry.rawCostUsd <= 0 && entry.totalTokens <= 0)) continue;
     perPoolRows.push({
-      label: POOL_LABELS[pool],
-      value: formatUsd(entry.rawCostUsd) ?? '$0.00',
+      label: cursorPoolLabel(pool, locale),
+      value: formatUsd(entry.rawCostUsd, locale) ?? formatUsd(0, locale),
       hint: [
-        formatTokens(entry.totalTokens) ? `${formatTokens(entry.totalTokens)} tokens` : null,
-        entry.chargedUsd > 0 ? `charged ${formatUsd(entry.chargedUsd)}` : 'charged $0.00',
+        formatTokens(entry.totalTokens, locale) ? tServer(locale, 'planUsage.cursor.poolTokens', '{tokens} tokens', { tokens: formatTokens(entry.totalTokens, locale) }) : null,
+        tServer(locale, 'planUsage.cursor.poolCharged', 'charged {amount}', { amount: formatUsd(entry.chargedUsd > 0 ? entry.chargedUsd : 0, locale) }),
       ].filter(Boolean).join(' · '),
     });
   }
   const poolSection = buildDetailSection({
     id: 'cursor-pools',
-    label: 'This cycle by pool',
+    label: tServer(locale, 'planUsage.cursor.byPool', 'This cycle by pool'),
     // rawCost is the undiscounted model price and is what the included pools
     // are measured against; chargedCents is what Cursor actually bills after
     // discounts, plan inclusion and BYOK, and is often $0.
-    note: 'Allowance consumption uses raw model cost; “charged” is what Cursor actually bills.',
+    note: tServer(locale, 'planUsage.cursor.byPoolNote', 'Allowance consumption uses raw model cost; “charged” is what Cursor actually bills.'),
     rows: perPoolRows,
   });
   if (poolSection) details.push(poolSection);
@@ -452,22 +463,26 @@ export function buildCursorPlanCard({
   });
 
   const totalRows = [
-    { label: 'Raw model cost', value: formatUsd(combined.rawCostUsd) ?? '$0.00' },
-    { label: 'Actually charged', value: formatUsd(combined.chargedUsd) ?? '$0.00', hint: 'Zero for plan-included, BYOK and credit-grant usage' },
+    { label: tServer(locale, 'planUsage.cursor.totals.rawCost', 'Raw model cost'), value: formatUsd(combined.rawCostUsd, locale) ?? formatUsd(0, locale) },
+    {
+      label: tServer(locale, 'planUsage.cursor.totals.charged', 'Actually charged'),
+      value: formatUsd(combined.chargedUsd, locale) ?? formatUsd(0, locale),
+      hint: tServer(locale, 'planUsage.cursor.totals.chargedHint', 'Zero for plan-included, BYOK and credit-grant usage'),
+    },
   ];
-  if (combined.runCount > 0) totalRows.push({ label: 'Runs', value: String(Math.round(combined.runCount)) });
+  if (combined.runCount > 0) totalRows.push({ label: tServer(locale, 'planUsage.cursor.totals.runs', 'Runs'), value: String(Math.round(combined.runCount)) });
   for (const [label, value] of [
-    ['Input tokens', combined.inputTokens],
-    ['Output tokens', combined.outputTokens],
-    ['Cache read', combined.cacheReadTokens],
-    ['Cache write', combined.cacheWriteTokens],
+    [tServer(locale, 'planUsage.cursor.totals.inputTokens', 'Input tokens'), combined.inputTokens],
+    [tServer(locale, 'planUsage.cursor.totals.outputTokens', 'Output tokens'), combined.outputTokens],
+    [tServer(locale, 'planUsage.cursor.totals.cacheRead', 'Cache read'), combined.cacheReadTokens],
+    [tServer(locale, 'planUsage.cursor.totals.cacheWrite', 'Cache write'), combined.cacheWriteTokens],
   ]) {
-    const formatted = formatTokens(value);
+    const formatted = formatTokens(value, locale);
     if (formatted) totalRows.push({ label, value: formatted });
   }
   const totalsSection = buildDetailSection({
     id: 'cursor-totals',
-    label: 'This cycle in total',
+    label: tServer(locale, 'planUsage.cursor.totals.title', 'This cycle in total'),
     rows: totalRows,
   });
   if (totalsSection) details.push(totalsSection);
@@ -478,26 +493,26 @@ export function buildCursorPlanCard({
     const limit = toFiniteNumber(dashboard.limitCents);
     if (includedSpend !== null) {
       planRows.push({
-        label: 'Included spend',
-        value: formatUsd(includedSpend / 100) ?? '$0.00',
-        hint: limit !== null ? `of ${formatUsd(limit / 100)} included` : null,
+        label: tServer(locale, 'planUsage.cursor.plan.included', 'Included spend'),
+        value: formatUsd(includedSpend / 100, locale) ?? formatUsd(0, locale),
+        hint: limit !== null ? tServer(locale, 'planUsage.cursor.plan.includedHint', 'of {amount} included', { amount: String(formatUsd(limit / 100, locale)) }) : null,
       });
     }
     const onDemandUsed = toFiniteNumber(dashboard.onDemand?.usedCents);
     if (onDemandUsed !== null) {
       const onDemandLimit = toFiniteNumber(dashboard.onDemand?.limitCents);
       planRows.push({
-        label: 'On-demand spend',
-        value: formatUsd(onDemandUsed / 100) ?? '$0.00',
-        hint: onDemandLimit !== null ? `cap ${formatUsd(onDemandLimit / 100)}` : null,
+        label: tServer(locale, 'planUsage.cursor.plan.onDemand', 'On-demand spend'),
+        value: formatUsd(onDemandUsed / 100, locale) ?? formatUsd(0, locale),
+        hint: onDemandLimit !== null ? tServer(locale, 'planUsage.cursor.plan.onDemandHint', 'cap {amount}', { amount: String(formatUsd(onDemandLimit / 100, locale)) }) : null,
       });
     }
     if (dashboard.displayMessage) {
-      planRows.push({ label: 'Cursor says', value: dashboard.displayMessage });
+      planRows.push({ label: tServer(locale, 'planUsage.cursor.plan.cursorSays', 'Cursor says'), value: dashboard.displayMessage });
     }
     const planSection = buildDetailSection({
       id: 'cursor-plan',
-      label: 'Plan (live)',
+      label: tServer(locale, 'planUsage.cursor.plan.title', 'Plan (live)'),
       rows: planRows,
     });
     if (planSection) details.push(planSection);
@@ -507,15 +522,15 @@ export function buildCursorPlanCard({
   const cycleEndsAt = (hasLiveQuota && dashboard.billingCycleEnd) || resolvedCycle.endsAt;
   const cycleSection = buildDetailSection({
     id: 'cursor-cycle',
-    label: 'Billing cycle',
+    label: tServer(locale, 'planUsage.cursor.cycle.title', 'Billing cycle'),
     rows: [
-      { label: 'Cycle started', value: cycleStartsAt.slice(0, 10) },
+      { label: tServer(locale, 'planUsage.cursor.cycle.started', 'Cycle started'), value: cycleStartsAt.slice(0, 10) },
       {
-        label: 'Resets',
+        label: tServer(locale, 'planUsage.cursor.cycle.resets', 'Resets'),
         value: cycleEndsAt.slice(0, 10),
         hint: hasLiveQuota && dashboard.billingCycleEnd
-          ? 'From the Cursor dashboard'
-          : `Day ${resolvedCycle.resetDay} of each month`,
+          ? tServer(locale, 'planUsage.cursor.cycle.fromDashboard', 'From the Cursor dashboard')
+          : tServer(locale, 'planUsage.cursor.cycle.resetDay', 'Day {day} of each month', { day: resolvedCycle.resetDay }),
       },
     ],
   });
@@ -526,30 +541,30 @@ export function buildCursorPlanCard({
   // card can only show locally reconstructed spend — which is $0.00 on a relay
   // that has not run a Cursor turn yet, and reads as "broken" unless we say so.
   if (!hasLiveQuota && dashboardAuth) {
-    const REJECTED_BY_SOURCE = {
-      ide: "Live plan bars unavailable — Cursor did not accept the session token from this machine's Cursor IDE login. Sign in to Cursor again in the IDE, or paste a token in Settings.",
-      env: 'Live plan bars unavailable — Cursor did not accept the CURSOR_SESSION_TOKEN from the relay environment. It has most likely expired; set a fresh value.',
-      manual: 'Live plan bars unavailable — Cursor did not accept the stored dashboard token. It has most likely expired; save a fresh one in Settings.',
+    const rejected = (source) => {
+      if (source === 'ide') return tServer(locale, 'planUsage.cursor.rejected.ide', "Live plan bars unavailable — Cursor did not accept the session token from this machine's Cursor IDE login. Sign in to Cursor again in the IDE, or paste a token in Settings.");
+      if (source === 'env') return tServer(locale, 'planUsage.cursor.rejected.env', 'Live plan bars unavailable — Cursor did not accept the CURSOR_SESSION_TOKEN from the relay environment. It has most likely expired; set a fresh value.');
+      return tServer(locale, 'planUsage.cursor.rejected.manual', 'Live plan bars unavailable — Cursor did not accept the stored dashboard token. It has most likely expired; save a fresh one in Settings.');
     };
     notes.push(dashboardAuth.configured === true
-      ? (REJECTED_BY_SOURCE[dashboardAuth.source] || REJECTED_BY_SOURCE.manual)
-      : 'Live plan bars need a Cursor dashboard token. This host has no Cursor IDE login to read one from — paste the WorkosCursorSessionToken cookie in Settings, or set CURSOR_SESSION_TOKEN on the relay.');
+      ? rejected(dashboardAuth.source)
+      : tServer(locale, 'planUsage.cursor.needsToken', 'Live plan bars need a Cursor dashboard token. This host has no Cursor IDE login to read one from — paste the WorkosCursorSessionToken cookie in Settings, or set CURSOR_SESSION_TOKEN on the relay.'));
   }
   if (!hasLiveQuota && settings.cursorModelsUsd === null && settings.otherModelsUsd === null) {
-    notes.push('No monthly allowance configured — showing spend only.');
+    notes.push(tServer(locale, 'planUsage.cursor.noAllowance', 'No monthly allowance configured — showing spend only.'));
   }
   if (unclassifiedSpend > 0) {
-    notes.push('Some spend could not be attributed to a pool.');
+    notes.push(tServer(locale, 'planUsage.cursor.unattributed', 'Some spend could not be attributed to a pool.'));
   }
   const explicitMessage = toTrimmedString(message);
 
   const planName = hasLiveQuota
     ? (dashboard.membershipType
       ? `Cursor ${dashboard.membershipType}`
-      : 'Cursor plan')
+      : tServer(locale, 'planUsage.cursor.planName', 'Cursor plan'))
     // Everything else on this card is locally reconstructed, so the plan name
     // says so rather than implying Cursor reported a tier.
-    : 'Manual allowance';
+    : tServer(locale, 'planUsage.cursor.manualAllowance', 'Manual allowance');
 
   return buildProviderCard({
     provider: CURSOR_PROVIDER_ID,
@@ -561,6 +576,6 @@ export function buildCursorPlanCard({
     message: [explicitMessage, ...notes].filter(Boolean).join(' ') || null,
     meters: meters.filter(Boolean),
     details,
-    links: [{ label: 'Cursor Spending dashboard', url: CURSOR_SPENDING_URL }],
+    links: [spendingLink],
   });
 }

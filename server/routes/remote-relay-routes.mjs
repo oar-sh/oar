@@ -21,6 +21,7 @@ import {
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { REMOTE_INBOUND_DISABLED_RESPONSE, readRemoteRelayRequest, remoteRelayInboundEnabled } from '../services/remote-relay-inbound.mjs';
 import { currentPeerPairing, principalOf } from '../services/relay-principal.mjs';
+import { createLocalRequestCheck, isCliOverLoopback } from '../services/request-boundary.mjs';
 import { createSessionToolGate } from '../services/session-tool-gate.mjs';
 import { REMOTE_RELAY_NOTIFY_ACTION } from '../../shared/remote-relay-notify.mjs';
 import { importRelayRefusal } from '../services/project-import.mjs';
@@ -47,6 +48,17 @@ export function stepTokenRefusal(req) {
   if (principalOf(req)?.kind !== 'step') return false;
   const relay = String(req?.body?.args?.relay ?? '').trim().replace(/^@/, '').toLowerCase();
   return req?.body?.action !== 'step_result' || !['', 'this', 'self'].includes(relay);
+}
+
+// A paired relay's address for `oar relays`: scheme, host and path alone,
+// never a user name, password, query or fragment an older entry kept.
+function plainAddressOf(url) {
+  try {
+    const parsed = new URL(String(url ?? ''));
+    return ['http:', 'https:'].includes(parsed.protocol) ? `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}` : '';
+  } catch {
+    return '';
+  }
 }
 
 function sendResult(res, result, fallbackStatus = 400) {
@@ -82,6 +94,8 @@ export function registerRemoteRelayRoutes(app, deps) {
     sessionToolRefusal = createSessionToolGate(db),
     // relay_tool notify (telegram-bot-notify.mjs): `{ call({ conversationId, args }) → Promise<{ status, body }> }`.
     botNotify = null,
+    // Straight over loopback (request-boundary.mjs): GET /api/remote-relays/local-list.
+    isTrulyLocalRequest = createLocalRequestCheck().isTrulyLocal,
   } = deps;
   // An import session's marker (session-project-ref.mjs): notify is refused there, as the dispatcher refuses its other actions.
   const projectRefs = db ? createSessionProjectRefs({ db, selfRelayId: () => registry?.instanceId?.() }) : null;
@@ -107,6 +121,23 @@ export function registerRemoteRelayRoutes(app, deps) {
       inbound: registry.listInboundPublic?.() || [],
       self: registry.selfPayload(),
     });
+  });
+
+  // `oar relays` (a tray reads `oar relays --json`): the cli agent token
+  // straight over loopback only; every other caller is refused, the person
+  // included (their list is GET /api/remote-relays). Built field by field:
+  // no token, key or secret of any relay.
+  app.get('/api/remote-relays/local-list', auth, (req, res) => {
+    if (!isCliOverLoopback(principalOf(req), req, { isTrulyLocal: isTrulyLocalRequest })) {
+      return res.status(403).json({ error: 'Only the oar command on this machine lists the paired relays here; the web UI has Settings → Relays.' });
+    }
+    const relays = (registry.listPublic() || []).filter((relay) => !relay?.inboundOnly).map((relay) => ({
+      name: String(relay?.name ?? ''),
+      url: plainAddressOf(relay?.url),
+      online: relay?.lastStatus === 'online',
+      lastSeenAt: typeof relay?.lastSeenAt === 'string' ? relay.lastSeenAt : null,
+    }));
+    res.json({ relays });
   });
 
   // Workers ask at start whether to register the relay_tool at all:

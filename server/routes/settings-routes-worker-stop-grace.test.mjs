@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
@@ -75,7 +76,7 @@ test('the setting reads and labels', () => {
   assert.equal(readWorkerStopGraceSetting('garbage'), 3_000);
   assert.equal(readWorkerStopGraceSetting('99999'), 30_000);
   assert.equal(normalizeWorkerStopGraceMs(1234.6), 1235);
-  assert.equal(formatWorkerStopGraceLabel(0), 'None');
-  assert.equal(formatWorkerStopGraceLabel(3_000), '3 s');
-  assert.equal(formatWorkerStopGraceLabel(2_500), '2.5 s');
+  assert.equal(formatWorkerStopGraceLabel(0), tEn('bots.stopGrace.none'));
+  assert.equal(formatWorkerStopGraceLabel(3_000), tEn('bots.stopGrace.seconds', { seconds: 3 }));
+  assert.equal(formatWorkerStopGraceLabel(2_500), tEn('bots.stopGrace.seconds', { seconds: '2.5' }));
 });

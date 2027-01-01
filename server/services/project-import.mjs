@@ -170,6 +170,7 @@ export function createProjectImportTool({
     if (plan.steps.length + (claimed ? 1 : 0) > 0 && changesOf(projectId) >= IMPORT_WRITE_CAP) {
       fail(PROJECT_ERRORS.importFull, `this import made its ${IMPORT_WRITE_CAP} tracker changes; the draft stays as it is: finish with update_project propose`, { projectId, cap: IMPORT_WRITE_CAP });
     }
+    if (action === 'update_slice' && text(args.repo)) fail(PROJECT_ERRORS.invalid, 'an import books no external evidence (repo); leave it out', { field: 'repo' });
     let commitCheck = null;
     if (action === 'update_slice' && claimed) {
       const slice = findSliceIn(view, args.slice);

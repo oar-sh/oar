@@ -1,0 +1,7 @@
+{
+  "serverCommon.approval.agentRight": "Agent right",
+  "serverCommon.approval.loopGuard": "Loop guard",
+  "serverCommon.approval.newSession": "New session",
+  "serverCommon.approval.sessionSettings": "Session settings",
+  "serverCommon.approval.startSessions": "Start sessions"
+}

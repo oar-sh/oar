@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 // Minimal DOM stand-in (same pattern as background-tasks-view.test.mjs): the
 // header button, the summary modal's parts and the toast, by id; the bubbles
@@ -169,7 +171,7 @@ test('an empty list says so and offers no Unhide all', () => {
   assert.match(html, /No hidden messages\./);
   assert.doesNotMatch(html, /data-hidden-unhide-all/);
   assert.equal(hiddenCountLabel(0), '');
-  assert.equal(hiddenCountLabel(2), '2 hidden from shared viewers');
+  assert.equal(hiddenCountLabel(2), tEn('journal.hidden.count', { count: 2 }));
 });
 
 test('the header button shows only with hidden messages, and carries their count', () => {
@@ -181,7 +183,7 @@ test('the header button shows only with hidden messages, and carries their count
   setConversationHiddenMessages('conv-a', [hidden('msg-1'), hidden('msg-2')]);
   assert.equal(headerButton.hidden, false);
   assert.equal(countEl.textContent, '2');
-  assert.equal(headerButton.getAttribute('aria-label'), 'Hidden from shared viewers (2)');
+  assert.equal(headerButton.getAttribute('aria-label'), tEn('journal.hidden.buttonCount', { count: 2 }));
   assert.deepEqual(syncedHiddenSets.at(-1), ['msg-1', 'msg-2']);
   assert.equal(isMessageHiddenFromShares('conv-a', 'msg-2'), true);
   assert.equal(isMessageHiddenFromShares('conv-a', 'msg-9'), false);
@@ -219,8 +221,8 @@ test('an unchanged list does not redraw the open modal (it arrives with every po
   setConversationHiddenMessages('conv-a', [hidden('msg-1')]);
   openHiddenMessagesModal();
   assert.equal(summaryModalState.kind, HIDDEN_MESSAGES_MODAL_KIND);
-  assert.equal(el('summary-modal-title').textContent, '🙈 Hidden messages');
-  assert.equal(el('summary-modal-subtitle').textContent, '1 hidden from shared viewers');
+  assert.equal(el('summary-modal-title').textContent, `🙈 ${tEn('journal.hidden.title')}`);
+  assert.equal(el('summary-modal-subtitle').textContent, tEn('journal.hidden.count', { count: 1 }));
 
   el('summary-modal-body').innerHTML = 'untouched';
   setConversationHiddenMessages('conv-a', [hidden('msg-1')]);
@@ -251,7 +253,7 @@ test('Unhide in a row sends the change and applies the answer; the list stays op
   assert.doesNotMatch(el('summary-modal-body').innerHTML, /data-hidden-jump="msg-1"/);
   assert.equal(summaryModalState.kind, HIDDEN_MESSAGES_MODAL_KIND);
   assert.equal(countEl.textContent, '1');
-  assert.equal(el('relay-toast').textContent, 'Message visible to shared viewers.');
+  assert.equal(el('relay-toast').textContent, tEn('journal.hidden.unhidden'));
 });
 
 test('a refused Unhide keeps the row and shows the relay\'s reason', async () => {
@@ -300,7 +302,7 @@ test('Unhide all confirmed: one request, the list empties, the button goes', asy
   assert.equal(fetchCalls[0].method, 'POST');
   assert.equal(headerButton.hidden, true);
   assert.match(el('summary-modal-body').innerHTML, /No hidden messages\./);
-  assert.equal(el('relay-toast').textContent, '2 messages visible to shared viewers.');
+  assert.equal(el('relay-toast').textContent, tEn('journal.hidden.visibleCount', { count: 2 }));
 });
 
 test('Unhide all with a running turn unhides the rest and names the one that stayed', async () => {
@@ -322,7 +324,25 @@ test('Unhide all with a running turn unhides the rest and names the one that sta
 
   assert.equal(countEl.textContent, '1');
   assert.deepEqual(getConversationHiddenMessages('conv-a').map((item) => item.messageId), ['msg-2']);
-  assert.equal(el('relay-toast').textContent, '1 message unhidden. Still hidden until its turn finishes: “Deploying the report builder now”.');
+  assert.equal(el('relay-toast').textContent, `${tEn('journal.hidden.unhiddenCount', { count: 1 })} ${tEn('journal.hidden.stillHidden', { names: '“Deploying the report builder now”' })}`);
+});
+
+test('the messages that stayed hidden are joined with the locale\'s list separator (common.sep.list)', async (t) => {
+  setActiveLocale('ja', { 'common.sep.list': '{a}、{b}', 'common.sep.label': '{label}：{value}' });
+  t.after(() => setActiveLocale('en'));
+  resetPage();
+  openConversation('conv-a');
+  const stay = [hidden('msg-1', { preview: 'First' }), hidden('msg-2', { preview: 'Second' })];
+  setConversationHiddenMessages('conv-a', stay);
+  fetchHandler = json(200, {
+    ok: true,
+    unhidden: [],
+    skipped: [{ messageId: 'msg-1', reason: 'active-turn' }, { messageId: 'msg-2', reason: 'active-turn' }],
+    hiddenMessages: stay,
+    hiddenMessagesRevision: 2000000000001,
+  });
+  await unhideAllHiddenMessages('conv-a');
+  assert.equal(el('relay-toast').textContent, tEn('journal.hidden.stillHidden', { names: '“First”、“Second”' }));
 });
 
 test('a row jumps like a pin row: the list closes and the page scrolls there', async () => {

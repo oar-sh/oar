@@ -1,5 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
+
+// The menu's English, read from the catalog: a bot's line and its entries.
+const st = (bot, ...parts) => tEn('bots.menu.botState', { bot, state: parts.map((key) => tEn(key)).join(', ') });
+const entry = (key) => (bot) => (bot ? tEn(`bots.menu.${key}Named`, { bot }) : tEn(`bots.menu.${key}`));
+const L = Object.fromEntries(['isDefault', 'makeDefault', 'modeAll', 'modeAgent', 'unlink', 'link'].map((key) => [key, entry(key)]));
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -63,15 +69,15 @@ test('botLinkState and the second menu\'s line', () => {
   assert.deepEqual(botLinkState(linked, 'conv-2'), { linked: true, isDefault: false, mode: 'all' });
   assert.deepEqual(botLinkState(linked, 'conv-3'), { linked: false, isDefault: false, mode: 'all' });
   assert.deepEqual(botLinkState({}, 'conv-1'), { linked: false, isDefault: false, mode: 'all' });
-  assert.equal(describeBotForConversation(linked, 'conv-1'), 'Phone: linked, default session');
-  assert.equal(describeBotForConversation(linked, 'conv-2'), 'Phone: linked');
-  assert.equal(describeBotForConversation({ id: 'bot_x', username: 'x_bot' }, 'conv-2'), '@x_bot: not linked');
+  assert.equal(describeBotForConversation(linked, 'conv-1'), st('Phone', 'bots.menu.linked', 'bots.menu.defaultSession'));
+  assert.equal(describeBotForConversation(linked, 'conv-2'), st('Phone', 'bots.menu.linked'));
+  assert.equal(describeBotForConversation({ id: 'bot_x', username: 'x_bot' }, 'conv-2'), st('@x_bot', 'bots.menu.notLinked'));
   // Skip while archived: a link it keeps says so; no link, nothing to skip.
-  assert.equal(describeBotForConversation(linked, 'conv-1', { archived: true }), 'Phone: linked, default session, skipped while archived');
-  assert.equal(describeBotForConversation(linked, 'conv-2', { archived: true }), 'Phone: linked, skipped while archived');
-  assert.equal(describeBotForConversation(linked, 'conv-3', { archived: true }), 'Phone: not linked');
-  assert.deepEqual(labels(botEntries(linked, { id: 'conv-1', archived: true }, () => {})), ['Default session of bot “Phone” (skipped while archived)', 'Let the agent decide for bot “Phone”', 'Unlink from bot “Phone”']);
-  assert.deepEqual(labels(botListMenuItems([linked], { id: 'conv-2', archived: true }, () => {})), ['Phone: linked, skipped while archived', 'Make default for bot', 'Let the agent decide for bot', 'Unlink from bot']);
+  assert.equal(describeBotForConversation(linked, 'conv-1', { archived: true }), st('Phone', 'bots.menu.linked', 'bots.menu.defaultSession', 'bots.menu.skippedArchived'));
+  assert.equal(describeBotForConversation(linked, 'conv-2', { archived: true }), st('Phone', 'bots.menu.linked', 'bots.menu.skippedArchived'));
+  assert.equal(describeBotForConversation(linked, 'conv-3', { archived: true }), st('Phone', 'bots.menu.notLinked'));
+  assert.deepEqual(labels(botEntries(linked, { id: 'conv-1', archived: true }, () => {})), [`${L.isDefault('Phone')} ${tEn('bots.menu.skippedArchivedNote')}`, L.modeAgent('Phone'), L.unlink('Phone')]);
+  assert.deepEqual(labels(botListMenuItems([linked], { id: 'conv-2', archived: true }, () => {})), [st('Phone', 'bots.menu.linked', 'bots.menu.skippedArchived'), L.makeDefault(), L.modeAgent(), L.unlink()]);
 });
 
 test('botEntries: link; default note or make default; unlink; archived conversations are not linked', () => {
@@ -80,17 +86,17 @@ test('botEntries: link; default note or make default; unlink; archived conversat
   const b = bot('bot_a', 'Phone', [{ conversationId: 'conv-1', isDefault: true }, { conversationId: 'conv-2', isDefault: false }]);
 
   const notLinked = botEntries(b, { id: 'conv-3' }, act);
-  assert.deepEqual(labels(notLinked), ['Link to bot “Phone”']);
+  assert.deepEqual(labels(notLinked), [L.link('Phone')]);
   notLinked[0].onSelect();
   assert.deepEqual(botEntries(b, { id: 'conv-3', archived: true }, act), []);
 
   const isDefault = botEntries(b, { id: 'conv-1' }, act);
-  assert.deepEqual(labels(isDefault), ['Default session of bot “Phone”', 'Let the agent decide for bot “Phone”', 'Unlink from bot “Phone”']);
+  assert.deepEqual(labels(isDefault), [L.isDefault('Phone'), L.modeAgent('Phone'), L.unlink('Phone')]);
   assert.equal(isDefault[0].note, true);
   isDefault[2].onSelect();
 
   const other = botEntries(b, { id: 'conv-2' }, act, { named: false });
-  assert.deepEqual(labels(other), ['Make default for bot', 'Let the agent decide for bot', 'Unlink from bot']);
+  assert.deepEqual(labels(other), [L.makeDefault(), L.modeAgent(), L.unlink()]);
   assert.equal(other[0].disabled, false);
   other[0].onSelect();
   assert.equal(botEntries(b, { id: 'conv-2', archived: true }, act)[0].disabled, true);
@@ -103,7 +109,7 @@ test('rowMenuBotEntries: none without bots, one bot inline, several behind "Tele
   const openList = () => { opened += 1; };
   assert.deepEqual(rowMenuBotEntries([], { id: 'conv-1' }, { act, openList }), []);
   assert.deepEqual(rowMenuBotEntries(null, { id: 'conv-1' }, { act, openList }), []);
-  assert.deepEqual(labels(rowMenuBotEntries([bot('bot_a', 'Phone')], { id: 'conv-1' }, { act, openList })), ['Link to bot “Phone”', '—']);
+  assert.deepEqual(labels(rowMenuBotEntries([bot('bot_a', 'Phone')], { id: 'conv-1' }, { act, openList })), [L.link('Phone'), '—']);
   // An archived conversation with one bot it is not linked to: nothing, not a lone separator.
   assert.deepEqual(rowMenuBotEntries([bot('bot_a', 'Phone')], { id: 'conv-1', archived: true }, { act, openList }), []);
   const several = rowMenuBotEntries([bot('bot_a', 'Phone'), bot('bot_b', 'Tablet')], { id: 'conv-1' }, { act, openList });
@@ -120,11 +126,11 @@ test('botListMenuItems: per bot its line and its entries, separated', () => {
     bot('bot_c', 'Watch'),
   ], { id: 'conv-1' }, () => {});
   assert.deepEqual(labels(items), [
-    'Phone: linked, default session', 'Let the agent decide for bot', 'Unlink from bot',
+    st('Phone', 'bots.menu.linked', 'bots.menu.defaultSession'), L.modeAgent(), L.unlink(),
     '—',
-    'Tablet: linked', 'Make default for bot', 'Let the agent decide for bot', 'Unlink from bot',
+    st('Tablet', 'bots.menu.linked'), L.makeDefault(), L.modeAgent(), L.unlink(),
     '—',
-    'Watch: not linked', 'Link to bot',
+    st('Watch', 'bots.menu.notLinked'), L.link(),
   ]);
 });
 
@@ -167,11 +173,11 @@ test('the factory: row entries after a read; a link changes the next menu; failu
   await settle();
   assert.deepEqual(state.calls, ['GET /api/bots']);
   const row = instance.rowItems('conv-1', { id: 'conv-1' });
-  assert.deepEqual(labels(row), ['Link to bot “Phone”', '—']);
+  assert.deepEqual(labels(row), [L.link('Phone'), '—']);
   row[0].onSelect();
   await settle();
   assert.equal(state.calls.at(-1), 'POST /api/bots/bot_a/sessions/conv-1');
-  assert.deepEqual(labels(instance.rowItems('conv-1', { id: 'conv-1' })), ['Default session of bot “Phone”', 'Let the agent decide for bot “Phone”', 'Unlink from bot “Phone”', '—']);
+  assert.deepEqual(labels(instance.rowItems('conv-1', { id: 'conv-1' })), [L.isDefault('Phone'), L.modeAgent('Phone'), L.unlink('Phone'), '—']);
 
   // Fresh enough: no second read inside REFRESH_AFTER_MS; after it one.
   const reads = () => state.calls.filter((c) => c === 'GET /api/bots').length;
@@ -205,7 +211,7 @@ test('a read that started before a link and answers after it does not undo the l
   // The read answers with the list as the relay had it before the link.
   held[0]({ bots: [bot('bot_a', 'Phone')] });
   await read;
-  assert.deepEqual(labels(instance.rowItems('conv-1', { id: 'conv-1' })), ['Default session of bot “Phone”', 'Let the agent decide for bot “Phone”', 'Unlink from bot “Phone”', '—']);
+  assert.deepEqual(labels(instance.rowItems('conv-1', { id: 'conv-1' })), [L.isDefault('Phone'), L.modeAgent('Phone'), L.unlink('Phone'), '—']);
 
   // A read that starts after the link still lands.
   const next = instance.refresh();
@@ -225,10 +231,10 @@ test('several bots: the second menu opens where the pointer went down, read fres
   await settle();
   await settle();
   const opened = state.menus.at(-1);
-  assert.deepEqual([opened.x, opened.y, opened.options.label], [120, 340, 'Telegram bots']);
+  assert.deepEqual([opened.x, opened.y, opened.options.label], [120, 340, tEn('bots.menu.title')]);
   assert.deepEqual(labels(opened.items), [
-    'Phone: linked, default session', 'Let the agent decide for bot', 'Unlink from bot', '—',
-    'Tablet: linked, default session', 'Let the agent decide for bot', 'Unlink from bot',
+    st('Phone', 'bots.menu.linked', 'bots.menu.defaultSession'), L.modeAgent(), L.unlink(), '—',
+    st('Tablet', 'bots.menu.linked', 'bots.menu.defaultSession'), L.modeAgent(), L.unlink(),
   ]);
   opened.items.at(-1).onSelect();
   await settle();
@@ -240,7 +246,7 @@ test('the ︙ path: hidden without bots or a conversation; opens under its trigg
   await instance.refresh();
   assert.deepEqual(instance.actionsEntry('conv-1'), { id: BOT_ACTIONS_MENU_ENTRY_ID, label: BOT_SESSIONS_MENU_LABEL, hidden: true });
   assert.equal(await instance.openAtElement('conv-1', null), null);
-  assert.deepEqual(state.notices, ['This relay has no Telegram bots; add one in Settings → Bots.']);
+  assert.deepEqual(state.notices, [tEn('bots.menu.noBots')]);
 
   state.bots = [bot('bot_a', 'Phone')];
   await instance.refresh();
@@ -251,7 +257,7 @@ test('the ︙ path: hidden without bots or a conversation; opens under its trigg
   const opened = state.menus.at(-1);
   assert.deepEqual([opened.x, opened.y], [300, 52]);
   // conv-old is archived (getConversation): the bot is listed, not offered.
-  assert.deepEqual(labels(opened.items), ['Phone: not linked']);
+  assert.deepEqual(labels(opened.items), [st('Phone', 'bots.menu.notLinked')]);
 });
 
 test('the ︙ entry in the markup: after "Session group…", hidden until decided', () => {
@@ -310,8 +316,8 @@ test('the ︙ entry: kept in step with the conversation, the bots and the menu o
   await settle();
   await settle();
   const opened = state.menus.at(-1);
-  assert.deepEqual([opened.x, opened.y, opened.options.label], [200, 44, 'Telegram bots']);
-  assert.deepEqual(labels(opened.items), ['Phone: not linked', 'Link to bot']);
+  assert.deepEqual([opened.x, opened.y, opened.options.label], [200, 44, tEn('bots.menu.title')]);
+  assert.deepEqual(labels(opened.items), [st('Phone', 'bots.menu.notLinked'), L.link()]);
 
   // Missing markup: nothing is wired.
   assert.equal(menu.wireBotActionsMenu(instance, { documentRef: new JSDOM('<p></p>').window.document }), null);
@@ -342,7 +348,7 @@ test('the app instance: wired on load without a read; the first menu reads the r
   await settle();
   await settle();
   assert.equal(botReads(), 1);
-  assert.deepEqual(labels(menu.botSessionMenuItems('conv-1', { id: 'conv-1' })), ['Default session of bot “Phone”', 'Let the agent decide for bot “Phone”', 'Unlink from bot “Phone”', '—']);
+  assert.deepEqual(labels(menu.botSessionMenuItems('conv-1', { id: 'conv-1' })), [L.isDefault('Phone'), L.modeAgent('Phone'), L.unlink('Phone'), '—']);
   assert.equal(menu.botActionsMenuEntry('conv-1').hidden, false);
   // The app's ︙ entry is wired; with no conversation open it stays hidden.
   const entry = document.getElementById(BOT_ACTIONS_MENU_ENTRY_ID);
@@ -356,9 +362,9 @@ test('the mode entry: agent decides or every reply, by the link\'s mode; the lin
   const act = (kind, b) => calls.push(`${kind}:${b.id}`);
   const b = bot('bot_a', 'Phone', [{ conversationId: 'conv-1', isDefault: true, mode: 'agent' }, { conversationId: 'conv-2', isDefault: false, mode: 'all' }]);
   assert.equal(botLinkState(b, 'conv-1').mode, 'agent');
-  assert.equal(describeBotForConversation(b, 'conv-1'), 'Phone: linked, default session, agent decides');
+  assert.equal(describeBotForConversation(b, 'conv-1'), st('Phone', 'bots.menu.linked', 'bots.menu.defaultSession', 'bots.menu.agentDecides'));
   const agent = botEntries(b, { id: 'conv-1' }, act);
-  assert.deepEqual(labels(agent), ['Default session of bot “Phone”', 'Send every reply to bot “Phone”', 'Unlink from bot “Phone”']);
+  assert.deepEqual(labels(agent), [L.isDefault('Phone'), L.modeAll('Phone'), L.unlink('Phone')]);
   agent[1].onSelect();
   botEntries(b, { id: 'conv-2' }, act)[1].onSelect();
   assert.deepEqual(calls, ['mode-all:bot_a', 'mode-agent:bot_a']);

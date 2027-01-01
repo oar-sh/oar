@@ -9,12 +9,16 @@ import {
   renderSummaryModalContent,
   setSummaryModalLoading,
 } from './store.js';
-import { apiFetchOrThrow } from './api-client.js';
+import { apiFetchOrThrow, errorText } from './api-client.js';
 import { openSettingsModal } from './settings-modal.js';
 import { aboutMenuLabel, buildAboutModalHtml } from './about-view.mjs';
+import { t } from './i18n-core.mjs';
 
 const ABOUT_KIND = 'about';
-const ABOUT_TITLE = 'About OAR';
+
+function aboutTitle() {
+  return t('general.about.title', 'About OAR');
+}
 
 /** The entry carries the running version; /api/status brings it on load. */
 export function syncAboutMenuLabel(version = getUpdateState()?.runningVersion) {
@@ -36,10 +40,10 @@ function bindAboutModalActions() {
 
 async function loadAboutAndRender() {
   const about = await apiFetchOrThrow('/api/about');
-  if (!about) throw new Error('The relay is not reachable right now.');
+  if (!about) throw new Error(t('general.about.unreachable', 'The relay is not reachable right now.'));
   renderSummaryModalContent({
-    title: ABOUT_TITLE,
-    subtitle: about.version ? `Version ${about.version}` : '',
+    title: aboutTitle(),
+    subtitle: about.version ? t('general.about.versionSubtitle', 'Version {version}', { version: about.version }) : '',
     bodyHtml: buildAboutModalHtml(about),
     refresh: loadAboutAndRender,
     kind: ABOUT_KIND,
@@ -50,9 +54,9 @@ async function loadAboutAndRender() {
 
 export async function showAbout() {
   openSummaryModal({
-    title: ABOUT_TITLE,
-    subtitle: 'Loading…',
-    bodyHtml: '<div class="summary-loading">Reading the relay…</div>',
+    title: aboutTitle(),
+    subtitle: t('common.status.loading', 'Loading…'),
+    bodyHtml: `<div class="summary-loading">${escHtml(t('general.about.reading', 'Reading the relay…'))}</div>`,
     refresh: loadAboutAndRender,
     kind: ABOUT_KIND,
   });
@@ -61,9 +65,9 @@ export async function showAbout() {
     await loadAboutAndRender();
   } catch (error) {
     renderSummaryModalContent({
-      title: ABOUT_TITLE,
-      subtitle: 'Unable to load',
-      bodyHtml: `<div class="summary-error">${escHtml(error?.message || 'Unknown error')}</div>`,
+      title: aboutTitle(),
+      subtitle: t('general.about.loadFailed', 'Unable to load'),
+      bodyHtml: `<div class="summary-error">${escHtml(errorText(error) || t('general.about.unknownError', 'Unknown error'))}</div>`,
       refresh: loadAboutAndRender,
       kind: ABOUT_KIND,
     });

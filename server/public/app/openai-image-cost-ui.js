@@ -2,7 +2,9 @@
 // OPENAI_IMAGE_USAGE_PATH, then live through OPENAI_IMAGE_USAGE_EVENT), the
 // banner of an image chat, the chat menu's cost line, the image cap section
 // of Settings → Providers → OpenAI API, and the image presets the composer and
-// that section share. The wording is openai-image-spend.mjs's.
+// that section share. The wording is openai-image-spend.mjs's. A Qwen Image
+// chat's banner and cost line show the Qwen state (the answer's `qwen`, live
+// through QWEN_IMAGE_USAGE_EVENT) against Qwen's own cap, never OpenAI's.
 
 import {
   deleteOpenAIImagePreset,
@@ -10,6 +12,8 @@ import {
   loadOpenAIImageUsage,
   updateOpenAIImageSpendSettings,
 } from './api-client.js';
+import { t, tp } from './i18n-core.mjs';
+import { imageSpendForProvider } from './image-provider-ui.mjs';
 import {
   describeImagePreset,
   imageCapInputText,
@@ -20,15 +24,24 @@ import {
   normalizeImagePresets,
   normalizeImageSpendState,
   parseImageCapInput,
-  formatOpenAIImageUsd,
+  formatImageMoney,
+  imagePresetLabel,
 } from './openai-image-spend.mjs';
 
 let spendState = null;
 let spendLoadedAt = 0;
 let spendRefresh = null;
 const spendListeners = new Set();
-// Whether the chat on screen is an image chat (the banner shows only there).
+// Whether the chat on screen is an image chat (the banner shows only there),
+// and whose ('openai' or 'qwen').
 let bannerImageChat = false;
+let bannerProvider = 'openai';
+// Each provider's socket events counted: a GET answer read before the
+// newest event of a provider keeps that provider's live state instead of its
+// own older copy. A Qwen event before any state is known waits here.
+let openAIEventSeq = 0;
+let qwenEventSeq = 0;
+let pendingQwen = null;
 
 let presets = normalizeImagePresets(null);
 let presetsLoaded = false;
@@ -66,13 +79,31 @@ export function onOpenAIImageSpendChange(listener) {
   return () => spendListeners.delete(listener);
 }
 
-/** A state from the relay (the GET, the socket event): kept and shown. */
-export function applyOpenAIImageSpendState(raw) {
+/**
+ * A state from the relay (the GET, the socket event): kept and shown.
+ * `seen` ({ openai, qwen }): the event counts when the GET that brought it
+ * was sent; a provider with a newer event since keeps its live state.
+ */
+export function applyOpenAIImageSpendState(raw, { seen = null } = {}) {
   const state = normalizeImageSpendState(raw);
   if (!state) return spendState;
+  if (!seen) openAIEventSeq += 1;
   // The day's state; a chat's cost belongs to the request that asked for it.
   delete state.conversation;
-  spendState = state;
+  delete state.qwen?.conversation;
+  let next = state;
+  if (seen && spendState && seen.openai !== openAIEventSeq) {
+    // An OpenAI event came after the GET was sent: its figures are newer.
+    next = { ...spendState, ...(state.qwen ? { qwen: state.qwen } : {}) };
+  }
+  if (seen && seen.qwen !== qwenEventSeq && (spendState?.qwen || pendingQwen)) {
+    next = { ...next, qwen: spendState?.qwen || pendingQwen };
+  } else if (!next.qwen && (spendState?.qwen || pendingQwen)) {
+    // The OpenAI event carries no Qwen state: the last one known stays.
+    next = { ...next, qwen: spendState?.qwen || pendingQwen };
+  }
+  pendingQwen = null;
+  spendState = next;
   spendLoadedAt = Date.now();
   renderSpendBanner();
   renderSpendSettings();
@@ -80,12 +111,36 @@ export function applyOpenAIImageSpendState(raw) {
   return spendState;
 }
 
+/**
+ * A Qwen spend state from the relay (its own socket event): kept as the
+ * state's `qwen` and shown. Before any state is known it is held and joins
+ * the first one.
+ */
+export function applyQwenImageSpendState(raw) {
+  const qwen = normalizeImageSpendState(raw);
+  if (!qwen) return spendState;
+  qwenEventSeq += 1;
+  delete qwen.conversation;
+  delete qwen.qwen;
+  if (!spendState) {
+    pendingQwen = qwen;
+    return spendState;
+  }
+  spendState = { ...spendState, qwen };
+  renderSpendBanner();
+  notify(spendListeners, spendState);
+  return spendState;
+}
+
+const eventCounts = () => ({ openai: openAIEventSeq, qwen: qwenEventSeq });
+
 /** Reads the state again (serialised); the state, or null when the relay has none. */
 export async function refreshOpenAIImageSpendState() {
   if (spendRefresh) return spendRefresh;
   spendRefresh = (async () => {
+    const seen = eventCounts();
     const answer = await loadOpenAIImageUsage();
-    return answer ? applyOpenAIImageSpendState(answer) : null;
+    return answer ? applyOpenAIImageSpendState(answer, { seen }) : null;
   })();
   try {
     return await spendRefresh;
@@ -103,7 +158,7 @@ function refreshSpendIfStale() {
 function renderSpendBanner() {
   const banner = el('openai-image-spend-banner');
   if (!banner) return;
-  const content = bannerImageChat ? imageSpendBanner(spendState) : null;
+  const content = bannerImageChat ? imageSpendBanner(imageSpendForProvider(spendState, bannerProvider), { provider: bannerProvider }) : null;
   if (!content) {
     banner.hidden = true;
     banner.textContent = '';
@@ -116,9 +171,10 @@ function renderSpendBanner() {
   banner.hidden = false;
 }
 
-/** The chat on screen (or the composer's model) is an image chat, or not. */
-export function syncOpenAIImageSpendBanner({ imageChat = false } = {}) {
+/** The chat on screen (or the composer's model) is an image chat of `provider` ('openai', 'qwen'), or not. */
+export function syncOpenAIImageSpendBanner({ imageChat = false, provider = 'openai' } = {}) {
   bannerImageChat = imageChat === true;
+  bannerProvider = String(provider || '').trim().toLowerCase() === 'qwen' ? 'qwen' : 'openai';
   if (bannerImageChat) refreshSpendIfStale();
   renderSpendBanner();
 }
@@ -129,10 +185,10 @@ let chatCostRequest = 0;
 
 /**
  * Fills the chat menu's "OpenAI images: USD … in this chat" line for an
- * image chat (asked from the relay each time the menu opens); hidden for
- * any other chat.
+ * image chat (asked from the relay each time the menu opens), "Qwen
+ * images: …" for a Qwen chat; hidden for any other chat.
  */
-export async function syncChatMenuImageCost({ conversationId = '', imageChat = false } = {}) {
+export async function syncChatMenuImageCost({ conversationId = '', imageChat = false, provider = 'openai' } = {}) {
   const row = el('chat-menu-image-cost');
   const value = el('chat-menu-image-cost-value');
   if (!row || !value) return;
@@ -142,19 +198,26 @@ export async function syncChatMenuImageCost({ conversationId = '', imageChat = f
     row.hidden = true;
     return;
   }
+  const qwen = String(provider || '').trim().toLowerCase() === 'qwen';
+  const loading = qwen ? t('images.chatCost.qwenLoading', 'Qwen images: …') : t('images.chatCost.openaiLoading', 'OpenAI images: …');
+  const unavailable = () => (qwen
+    ? t('images.chatCost.qwenUnavailable', 'Qwen images: cost not available')
+    : t('images.chatCost.openaiUnavailable', 'OpenAI images: cost not available'));
   row.hidden = false;
-  value.textContent = 'OpenAI images: …';
+  value.textContent = loading;
+  const seen = eventCounts();
   const answer = await loadOpenAIImageUsage({ conversationId: id });
   if (request !== chatCostRequest) return;
-  const state = normalizeImageSpendState(answer);
+  const state = imageSpendForProvider(normalizeImageSpendState(answer), qwen ? 'qwen' : 'openai');
   if (!state) {
-    value.textContent = 'OpenAI images: cost not available';
+    value.textContent = unavailable();
+    if (answer) applyOpenAIImageSpendState(answer, { seen });
     return;
   }
   value.textContent = state.conversation
-    ? imageChatCostText(state.conversation)
-    : 'OpenAI images: cost not available';
-  applyOpenAIImageSpendState(answer);
+    ? imageChatCostText(state.conversation, { provider: qwen ? 'qwen' : 'openai' })
+    : unavailable();
+  applyOpenAIImageSpendState(answer, { seen });
 }
 
 // ---- Settings → Providers → OpenAI API: the cap ----------------------------------
@@ -183,7 +246,7 @@ function setSpendControlsDisabled(disabled) {
 function renderSpendSettings() {
   const line = el('openai-image-spend-line');
   if (line) {
-    line.textContent = spendState ? imageSpendSettingsLine(spendState) : 'Today\'s image spend is not known yet.';
+    line.textContent = spendState ? imageSpendSettingsLine(spendState) : t('images.spend.unknownImage', 'Today\'s image spend is not known yet.');
     line.dataset.state = spendState?.reached && !spendState?.allowedToday ? 'error' : (spendState?.warning ? 'warning' : 'saved');
   }
   const buttons = imageSpendOverrideButtons(spendState || settingsSpend);
@@ -245,7 +308,7 @@ async function runSpendUpdate(patch, successText) {
     if (status) status.textContent = successText;
   } catch (error) {
     // A paired relay's request (403) and a refused amount say why.
-    showSpendError(error?.message || 'Could not update the image cap.');
+    showSpendError(error?.message || t('images.imageCap.updateFailed', 'Could not update the image cap.'));
   } finally {
     spendSettingsInFlight = false;
     setSpendControlsDisabled(false);
@@ -265,7 +328,9 @@ export async function saveOpenAIImageCap() {
   if (input) input.dataset.invalid = '';
   await runSpendUpdate(
     { imageDailyCapUsd: parsed.capUsd },
-    parsed.capUsd > 0 ? `Daily image cap saved: ${formatOpenAIImageUsd(parsed.capUsd)}.` : 'Daily image cap off: image turns are not stopped by spend.',
+    parsed.capUsd > 0
+      ? t('images.imageCap.saved', 'Daily image cap saved: {amount}.', { amount: formatImageMoney(parsed.capUsd) })
+      : t('images.imageCap.off', 'Daily image cap off: image turns are not stopped by spend.'),
   );
   capInputDirty = false;
 }
@@ -273,7 +338,9 @@ export async function saveOpenAIImageCap() {
 export async function setOpenAIImagesAllowedToday(allowed) {
   await runSpendUpdate(
     { allowImagesToday: allowed === true },
-    allowed === true ? 'Image turns are allowed past the cap until the end of the relay\'s day.' : 'Image turns stop at the cap again.',
+    allowed === true
+      ? t('images.imageCap.allowed', 'Image turns are allowed past the cap until the end of the relay\'s day.')
+      : t('images.imageCap.stopped', 'Image turns stop at the cap again.'),
   );
 }
 
@@ -358,7 +425,7 @@ function renderSettingsPresets() {
     const text = document.createElement('span');
     text.className = 'openai-image-preset-text';
     const name = document.createElement('strong');
-    name.textContent = preset.name;
+    name.textContent = imagePresetLabel(preset);
     const details = document.createElement('span');
     details.className = 'openai-image-preset-details';
     details.textContent = describeImagePreset(preset);
@@ -367,16 +434,16 @@ function renderSettingsPresets() {
     if (preset.builtIn) {
       const tag = document.createElement('span');
       tag.className = 'openai-image-preset-tag';
-      tag.textContent = 'built-in';
+      tag.textContent = t('images.presets.builtIn', 'built-in');
       item.append(tag);
     } else {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'summary-btn';
-      button.textContent = 'Delete';
+      button.textContent = t('common.action.delete', 'Delete');
       button.dataset.imagePresetDelete = preset.name;
       button.dataset.testid = 'openai-image-preset-delete';
-      button.setAttribute('aria-label', `Delete the preset ${preset.name}`);
+      button.setAttribute('aria-label', t('images.presets.deleteLabel', 'Delete the preset {name}', { name: preset.name }));
       item.append(button);
     }
     return item;
@@ -385,15 +452,18 @@ function renderSettingsPresets() {
   const note = el('openai-image-presets-note');
   if (note) {
     note.textContent = own
-      ? `${own} own preset${own === 1 ? '' : 's'}. Save more from an image chat's ⚙ settings (Save as preset…).`
-      : 'No own presets yet: save one from an image chat\'s ⚙ settings (Save as preset…).';
+      ? tp('images.presets.ownCount', {
+        one: '{count} own preset. Save more from an image chat\'s ⚙ settings (Save as preset…).',
+        other: '{count} own presets. Save more from an image chat\'s ⚙ settings (Save as preset…).',
+      }, { count: own })
+      : t('images.presets.none', 'No own presets yet: save one from an image chat\'s ⚙ settings (Save as preset…).');
   }
 }
 
 async function removeOwnImagePreset(name) {
   const preset = presets.find((entry) => entry.name === name && !entry.builtIn);
   if (!preset) return;
-  if (!confirm(`Delete the image preset "${preset.name}"?`)) return;
+  if (!confirm(t('images.presets.confirmDelete', 'Delete the image preset "{name}"?', { name: preset.name }))) return;
   const error = el('openai-image-presets-error');
   if (error) {
     error.textContent = '';
@@ -404,7 +474,7 @@ async function removeOwnImagePreset(name) {
     if (answer) applyOpenAIImagePresets(answer);
   } catch (failure) {
     if (error) {
-      error.textContent = failure?.message || 'Could not delete the preset.';
+      error.textContent = failure?.message || t('images.presets.deleteFailed', 'Could not delete the preset.');
       error.hidden = false;
     }
   }
@@ -416,6 +486,10 @@ export function __resetOpenAIImageCostUiForTests() {
   spendRefresh = null;
   spendListeners.clear();
   bannerImageChat = false;
+  bannerProvider = 'openai';
+  openAIEventSeq = 0;
+  qwenEventSeq = 0;
+  pendingQwen = null;
   presets = normalizeImagePresets(null);
   presetsLoaded = false;
   presetsRefresh = null;

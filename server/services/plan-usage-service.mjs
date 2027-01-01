@@ -856,8 +856,13 @@ export function createPlanUsageService({ db, now = () => new Date(), dbg = () =>
    * whole response.
    */
   function buildReport({
+    // The device's UI locale for the cards' own text (the route matched it).
+    locale = 'en',
     copilotSummary = null,
     copilotError = null,
+    // The quota error's code and raw reason, when OAR words it itself (a missing GitHub token).
+    copilotErrorCode = null,
+    copilotErrorReason = '',
     copilotStale = false,
     // When the quota answer is an earlier one served again (the modal asked
     // for another provider live), the time it was really read.
@@ -917,15 +922,19 @@ export function createPlanUsageService({ db, now = () => new Date(), dbg = () =>
     const providers = [
       copilotConfigured !== false
         ? buildCopilotPlanCard({
+          locale,
           summary: copilotSummary,
           billing: copilotBilling,
           workerUsage: copilotWorkerSnapshot?.payload || null,
           error: copilotError,
+          errorCode: copilotErrorCode,
+          errorReason: copilotErrorReason,
           capturedAt: copilotCapturedAt || generatedAt,
           stale: copilotStale === true,
         })
         : null,
       buildClaudePlanCard({
+        locale,
         usage: claudeSnapshot?.payload || null,
         capturedAt: claudeSnapshot?.capturedAt || null,
         configured: claudeConfigured !== false,
@@ -942,6 +951,7 @@ export function createPlanUsageService({ db, now = () => new Date(), dbg = () =>
       // to the Claude card because both are the same account.
       claudeCloudConfigured === true
         ? buildClaudeCloudPlanCard({
+          locale,
           account: claudeAccount,
           spend: readClaudeCloudSpend({ conversationId }),
           usage: claudeCloudSnapshot?.payload || null,
@@ -952,6 +962,7 @@ export function createPlanUsageService({ db, now = () => new Date(), dbg = () =>
       // Opt-in too, and next to the Claude cards: the same models on a key.
       claudeApiCard || null,
       buildCursorPlanCard({
+        locale,
         totals: cursorCycle.totals,
         allowances,
         cycle: cursorCycle.cycle,
@@ -966,6 +977,7 @@ export function createPlanUsageService({ db, now = () => new Date(), dbg = () =>
     // (unlike Claude/Cursor which show a not-configured placeholder).
     if (grokConfigured === true) {
       providers.push(buildGrokPlanCard({
+        locale,
         usage: grokSnapshot?.payload || null,
         cycleTotals: grokCycle.totals,
         allowances: grokSettings,
@@ -998,6 +1010,7 @@ export function createPlanUsageService({ db, now = () => new Date(), dbg = () =>
       ].map((row) => String(row?.day || '')).filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(value)).sort()[0] || null;
       const since = [ninetyDaysAgo, monthStart, firstActualDay].filter(Boolean).sort()[0];
       providers.push(buildDeepSeekPlanCard({
+        locale,
         balance: deepseekBalance,
         balanceReferences: recordDeepSeekBalance(deepseekBalance),
         totals: readDeepSeekUsageTotals(),

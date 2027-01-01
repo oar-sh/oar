@@ -93,6 +93,8 @@ import { migratePipelineOrgGroups } from './migrations/0089-pipeline-org-groups.
 import { migratePipelineOrgAgentChanges } from './migrations/0090-pipeline-org-agent-changes.mjs';
 import { STEP_SESSIONS_MCP_OFF_VERSION, migrateStepSessionsMcpOff, needsStepSessionsMcpOff } from './migrations/0091-step-sessions-mcp-off.mjs';
 import { migrateMcpServerOwnerGate } from './migrations/0092-mcp-server-owner-gate.mjs';
+import { migrateProjectBackfills } from './migrations/0094-project-backfills.mjs';
+import { migratePipelineHookRunTokens } from './migrations/0096-pipeline-hook-run-tokens.mjs';
 import { noteCopilotSwitchMigrationFailed } from './services/copilot-settings-service.mjs';
 import { migrateImageConversationSchema } from './repositories/image-conversation-repository.mjs';
 
@@ -104,7 +106,7 @@ const DEFAULT_RELAY_MODE = 'agent';
 // stamps it into the database header (PRAGMA user_version), so an older OAR
 // can tell that a newer one has written the database. 0 is a database no
 // stamping OAR has opened yet.
-export const SCHEMA_VERSION = 92;
+export const SCHEMA_VERSION = 96;
 
 export function readSchemaVersion(db) {
   return Number(db.pragma('user_version', { simple: true })) || 0;
@@ -1584,6 +1586,22 @@ try {
   migrateMcpServerOwnerGate(db);
 } catch (error) {
   console.warn(`[mcp] migration 0092 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Pending backfills of projects. Without the table an agent's backfill is
+// refused (PROJECT_INVALID); everything else works as before.
+try {
+  migrateProjectBackfills(db);
+} catch (error) {
+  console.warn(`[projects] migration 0094 failed; retrying on next boot: ${error?.message || error}`);
+}
+
+// Run tokens of webhook runs (hashed). Without the table a webhook call still
+// starts its run; its answer carries no run token.
+try {
+  migratePipelineHookRunTokens(db);
+} catch (error) {
+  console.warn(`[pipelines] migration 0096 failed; retrying on next boot: ${error?.message || error}`);
 }
 
 const conversationColumns = db.prepare(`PRAGMA table_info(conversations)`).all().map((c) => c.name);

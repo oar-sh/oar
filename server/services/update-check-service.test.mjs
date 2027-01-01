@@ -93,6 +93,32 @@ test('a beta running version follows the beta channel', async () => {
   assert.equal(snapshot.version, '0.9.1-beta.3');
 });
 
+test('a stable relay is never offered a release candidate, even one the stable entry names', async () => {
+  for (const stable of ['0.9.2-RC1', '0.9.2-rc.1', '0.9.2-RC10']) {
+    const store = settingsStore();
+    const service = createService(store, { fetchImpl: async () => manifestResponse({ stable }) });
+    const snapshot = await service.checkNow();
+    assert.equal(snapshot.channel, 'stable');
+    assert.equal(snapshot.available, false, stable);
+    assert.equal(snapshot.version, null, stable);
+  }
+  // A result stored before this check still is not offered.
+  const store = settingsStore({ update_check_result: JSON.stringify({ version: '0.9.2-RC1' }) });
+  assert.equal(createService(store).getSnapshot().available, false);
+});
+
+test('a release-candidate relay follows the rc channel, then the stable release', async () => {
+  const rc = createService(settingsStore(), {
+    runningVersion: '0.9.2-RC2',
+    fetchImpl: async () => ({ ...manifestResponse(), json: async () => ({ schemaVersion: 1, channels: { stable: { version: '0.9.1' }, rc: { version: '0.9.2-RC10' } } }) }),
+  });
+  const snapshot = await rc.checkNow();
+  assert.equal(snapshot.channel, 'rc');
+  assert.equal(snapshot.version, '0.9.2-RC10', 'RC10 is newer than RC2');
+  const final = createService(settingsStore(), { runningVersion: '0.9.2-rc.1', fetchImpl: async () => manifestResponse({ stable: '0.9.2' }) });
+  assert.equal((await final.checkNow()).version, '0.9.2');
+});
+
 test('network failures, HTTP errors, and garbage are all silent', async () => {
   const store = settingsStore();
   for (const fetchImpl of [

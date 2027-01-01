@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // "Check for new models" in Settings › General › Models: the markup starts at
 // the relay's defaults (on, every 24 h) until its value loads, and keeps them
@@ -60,12 +61,13 @@ test('the section sits in Settings › General after Turns and tasks, at the rel
   const section = document.getElementById('settings-section-models');
   assert.ok(section.closest('#settings-panel-general'), 'in the General tab');
   assert.equal(section.previousElementSibling.id, 'settings-section-turns');
-  assert.equal(document.getElementById('settings-section-models-title').textContent, 'Models');
+  assert.equal(document.getElementById('settings-section-models-title').textContent, tEn('shell.settings.general.models'));
   assert.equal(toggle().checked, true);
-  assert.match(document.querySelector('label[for="model-refresh-auto-toggle"]').textContent, /Check for new models/);
+  assert.match(document.querySelector('label[for="model-refresh-auto-toggle"]').textContent, new RegExp(escapeRe(tEn('shell.settings.general.checkNewModels'))));
   assert.equal(interval().value, '24');
   assert.deepEqual([...interval().options].map((option) => [option.value, option.textContent]), [
-    ['6', 'Every 6 h'], ['12', 'Every 12 h'], ['24', 'Every 24 h'], ['72', 'Every 3 days'], ['168', 'Every 7 days'],
+    ...[6, 12, 24].map((count) => [String(count), tEn('newChat.models.everyHours', { count })]),
+    ...[3, 7].map((count) => [String(count * 24), tEn('newChat.models.everyDays', { count })]),
   ]);
   assert.ok(section.contains(document.getElementById('model-refresh-providers')));
 });
@@ -78,14 +80,14 @@ test('the defaults stay while the setting loads and after the load fails', async
   assert.equal(typeof failLoad, 'function', 'the load is in flight');
   assert.equal(toggle().checked, true);
   // No answer yet: the provider list says so, it does not claim there is none.
-  assert.equal(providersText(), 'Loading…');
+  assert.equal(providersText(), tEn('common.status.loading'));
   failLoad(new Error('relay unreachable'));
   await refreshed;
   assert.equal(toggle().checked, true);
   assert.equal(interval().value, '24');
   assert.equal(interval().disabled, false);
-  assert.match(providersText(), /^Could not load the providers: The relay could not be reached \(relay unreachable\)\.$/);
-  assert.doesNotMatch(providersText(), /No provider is switched on/);
+  assert.equal(providersText(), tEn('settings.modelRefresh.loadFailed', { error: tEn('api.unreachable.reason', { reason: 'relay unreachable' }) }));
+  assert.doesNotMatch(providersText(), new RegExp(escapeRe(tEn('settings.modelRefresh.noProvider'))));
   assert.equal(providerRows().length, 0);
 });
 
@@ -94,10 +96,10 @@ test('a refused read shows the relay\'s reason; a retry shows "Loading…" again
   let release = null;
   t.mock.method(globalThis, 'fetch', () => new Promise((resolve) => { release = resolve; }));
   const refreshed = refreshModelRefreshSettings();
-  assert.equal(providersText(), 'Loading…', 'the earlier failure gives way to the new read');
+  assert.equal(providersText(), tEn('common.status.loading'), 'the earlier failure gives way to the new read');
   release(jsonResponse({ error: 'Settings store unavailable' }, 503));
   await refreshed;
-  assert.equal(providersText(), 'Could not load the providers: Settings store unavailable');
+  assert.equal(providersText(), tEn('settings.modelRefresh.loadFailed', { error: 'Settings store unavailable' }));
 });
 
 test('a loaded answer lands on the switch, the interval and one row per provider', async (t) => {
@@ -108,14 +110,14 @@ test('a loaded answer lands on the switch, the interval and one row per provider
   await refreshModelRefreshSettings();
   assert.equal(toggle().checked, true);
   assert.equal(interval().value, '12');
-  assert.deepEqual(providerRows().map((row) => row.querySelector('label span').textContent), ['Check Cursor', 'Check Grok', 'Check DeepSeek']);
+  assert.deepEqual(providerRows().map((row) => row.querySelector('label span').textContent), ['Cursor', 'Grok', 'DeepSeek'].map((provider) => tEn('settings.modelRefresh.checkProvider', { provider })));
   assert.equal(providerBox('cursor').checked, true);
   assert.equal(providerBox('grok').checked, false, 'an excluded provider is unticked');
   assert.equal(providerBox('deepseek').checked, true);
   const lastOf = (id) => providerBox(id).closest('.settings-row').querySelector('.model-refresh-provider-last').textContent;
-  assert.equal(lastOf('cursor'), 'Last checked 3 h ago');
-  assert.equal(lastOf('grok'), 'Not checked yet');
-  assert.equal(lastOf('deepseek'), 'Last check failed 1 h ago: HTTP 503');
+  assert.equal(lastOf('cursor'), tEn('newChat.models.lastChecked', { when: tEn('newChat.models.hoursAgo', { count: 3 }) }));
+  assert.equal(lastOf('grok'), tEn('newChat.models.notChecked'));
+  assert.equal(lastOf('deepseek'), tEn('newChat.models.lastCheckFailedWhy', { when: tEn('newChat.models.hoursAgo', { count: 1 }), error: 'HTTP 503' }));
   // Each label names its box.
   for (const row of providerRows()) {
     assert.equal(row.querySelector('label').htmlFor, row.querySelector('input').id);
@@ -127,9 +129,9 @@ test('a later failed read keeps the providers it had under the reason', async (t
   t.mock.method(globalThis, 'fetch', async () => jsonResponse({ error: 'Busy' }, 500));
   await refreshModelRefreshSettings();
   const list = document.getElementById('model-refresh-providers');
-  assert.equal(list.firstElementChild.textContent, 'Could not load the providers: Busy');
+  assert.equal(list.firstElementChild.textContent, tEn('settings.modelRefresh.loadFailed', { error: 'Busy' }));
   assert.deepEqual(providerRows().map((row) => row.querySelector('input').dataset.modelRefreshProvider), ['cursor', 'grok', 'deepseek']);
-  assert.doesNotMatch(list.textContent, /No provider is switched on/);
+  assert.doesNotMatch(list.textContent, new RegExp(escapeRe(tEn('settings.modelRefresh.noProvider'))));
 });
 
 test('an enabled provider that is not set up says so, and its box still edits the list', async (t) => {
@@ -152,20 +154,20 @@ test('an enabled provider that is not set up says so, and its box still edits th
   });
   await refreshModelRefreshSettings();
   const lastOf = (id) => providerBox(id).closest('.settings-row').querySelector('.model-refresh-provider-last').textContent;
-  assert.equal(lastOf('cursor'), 'Not set up');
-  assert.equal(lastOf('grok'), 'Not checked yet');
+  assert.equal(lastOf('cursor'), tEn('settings.modelRefresh.notSetUp'));
+  assert.equal(lastOf('grok'), tEn('newChat.models.notChecked'));
   assert.equal(providerBox('cursor').checked, true);
   assert.equal(providerBox('cursor').disabled, false);
   await updateModelRefreshProviderSetting('cursor', false);
   assert.deepEqual(posts.at(-1), { excluded: ['cursor'] });
   assert.equal(providerBox('cursor').checked, false);
-  assert.equal(lastOf('cursor'), 'Not set up');
+  assert.equal(lastOf('cursor'), tEn('settings.modelRefresh.notSetUp'));
 });
 
 test('"No provider is switched on" only from an answer that lists none', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => jsonResponse(answer({ providers: [] })));
   await refreshModelRefreshSettings();
-  assert.equal(providersText(), 'No provider is switched on.');
+  assert.equal(providersText(), tEn('settings.modelRefresh.noProvider'));
   assert.equal(providerRows().length, 0);
 });
 

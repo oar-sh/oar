@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // preview-cards.mjs builds real DOM nodes (never innerHTML — a preview label is
 // agent-supplied text), so it gets a real document rather than element stubs.
@@ -132,16 +133,16 @@ test('Copy link writes the public URL to the clipboard', async () => {
   copy.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(clipboardWrites, [`https://preview.example.com/test_${TOKEN_A}/`]);
-  assert.equal(copy.textContent, 'Copied');
+  assert.equal(copy.textContent, tEn('common.status.copied'));
 });
 
 test('the online badge tracks health, and an unprobed preview shows none', () => {
   const online = buildPreviewRow(preview({ online: true }));
-  assert.equal(online.querySelector('.preview-badge').textContent, 'online');
+  assert.equal(online.querySelector('.preview-badge').textContent, tEn('commands.cards.online'));
   assert.equal(online.classList.contains('preview-row-offline'), false);
 
   const offline = buildPreviewRow(preview({ online: false }));
-  assert.equal(offline.querySelector('.preview-badge').textContent, 'offline');
+  assert.equal(offline.querySelector('.preview-badge').textContent, tEn('commands.cards.offline'));
   assert.equal(offline.classList.contains('preview-row-offline'), true);
   assert.match(offline.querySelector('.preview-detail').textContent, /dev server not responding/);
 
@@ -201,7 +202,7 @@ test('a transcript card for a live preview links; a closed one badges instead', 
   const closed = buildTranscriptPreviewCard(preview());
   assert.equal(closed.classList.contains('msg-preview-card-closed'), true);
   assert.equal(closed.querySelector('.preview-open'), null);
-  assert.equal(closed.querySelector('.preview-badge').textContent, 'closed');
+  assert.equal(closed.querySelector('.preview-badge').textContent, tEn('commands.cards.closed'));
   assert.equal(closed.querySelector('.preview-label').textContent, 'web app');
 
   assert.equal(buildTranscriptPreviewCard(null), null);
@@ -274,7 +275,7 @@ test('a shared transcript card without token or link renders a note, never a lin
   const card = buildTranscriptPreviewCard({ label: 'web app', mode: 'port', redacted: true });
   assert.ok(card.classList.contains('msg-preview-card-redacted'));
   assert.equal(card.querySelector('.preview-label').textContent, 'web app');
-  assert.equal(card.querySelector('.preview-detail').textContent, 'preview link not shared');
+  assert.equal(card.querySelector('.preview-detail').textContent, tEn('commands.cards.notShared'));
   assert.equal(card.querySelector('a'), null);
   assert.equal(card.querySelector('button'), null);
   assert.ok(!card.textContent.includes('test_'));

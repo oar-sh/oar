@@ -4,7 +4,8 @@
 // cap (POST /api/settings/openai: audioDailyCapUsd, allowAudioToday).
 
 import { updateOpenAIAudioSpendSettings } from './api-client.js';
-import { normalizeImageSpendState, spendSettingsLineText } from './openai-image-spend.mjs';
+import { t } from './i18n-core.mjs';
+import { formatImageMoney, normalizeImageSpendState, spendSettingsLineText } from './openai-image-spend.mjs';
 
 const el = (id) => (typeof document === 'undefined' ? null : document.getElementById(id));
 let allowedToday = false;
@@ -20,7 +21,7 @@ function show(id, message) {
 
 function renderAllow() {
   const button = el('openai-audio-allow-today-btn');
-  if (button) button.textContent = allowedToday ? 'Stop allowing' : 'Allow past the cap for today';
+  if (button) button.textContent = allowedToday ? t('common.action.stopAllowing', 'Stop allowing') : t('images.cap.allowPast', 'Allow past the cap for today');
 }
 
 /** The audio spend state (the settings answer's audioSpendToday, or the audio_usage_updated event): the line under the cap. */
@@ -54,7 +55,7 @@ async function update(patch, done) {
     if (result) applyOpenAIAudioCapSettings(result);
     show('openai-audio-spend-status', done);
   } catch (error) {
-    show('openai-audio-spend-error', error?.message || 'Could not update the audio cap.');
+    show('openai-audio-spend-error', error?.message || t('images.audioCap.updateFailed', 'Could not update the audio cap.'));
   } finally {
     busy = false;
   }
@@ -65,12 +66,14 @@ function save() {
   const value = Number(String(input?.value ?? '').trim());
   // A positive cap below a cent would round to 0, which is no cap.
   if (input?.validity?.badInput || !Number.isFinite(value) || value < 0 || value > 10000 || (value > 0 && value < 0.01)) {
-    show('openai-audio-spend-error', 'Enter a number of US dollars: 0 (no cap), or 0.01 to 10000.');
+    show('openai-audio-spend-error', t('images.audioCap.invalid', 'Enter a number of US dollars: 0 (no cap), or 0.01 to 10000.'));
     input?.focus?.();
     return;
   }
   const cap = Math.round(value * 100) / 100;
-  void update({ audioDailyCapUsd: cap }, cap > 0 ? `Daily audio cap saved: USD ${cap.toFixed(2)}.` : 'Daily audio cap off: audio steps are not stopped by spend.');
+  void update({ audioDailyCapUsd: cap }, cap > 0
+    ? t('images.audioCap.saved', 'Daily audio cap saved: {amount}.', { amount: formatImageMoney(cap) })
+    : t('images.audioCap.off', 'Daily audio cap off: audio steps are not stopped by spend.'));
 }
 
 function bind() {
@@ -81,6 +84,8 @@ function bind() {
   el('openai-audio-cap-save-btn')?.addEventListener('click', save);
   el('openai-audio-allow-today-btn')?.addEventListener('click', () => {
     const allow = !allowedToday;
-    void update({ allowAudioToday: allow }, allow ? 'Audio steps are allowed past the cap until the end of the relay\'s day.' : 'Audio steps stop at the cap again.');
+    void update({ allowAudioToday: allow }, allow
+      ? t('images.audioCap.allowed', 'Audio steps are allowed past the cap until the end of the relay\'s day.')
+      : t('images.audioCap.stopped', 'Audio steps stop at the cap again.'));
   });
 }

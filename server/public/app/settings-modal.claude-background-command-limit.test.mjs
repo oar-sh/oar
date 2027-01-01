@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // "Claude background command limit" in Settings › Providers › Claude: a loaded
 // value and its bounds land on the slider, dragging updates the label, and
@@ -36,7 +37,7 @@ test('the slider sits in the Claude provider panel with a help text about new se
   assert.ok(slider().closest('#settings-provider-panel-claude'), 'in the Claude provider panel');
   assert.equal(slider().value, '120');
   assert.equal(label().textContent, '2 h');
-  assert.match(document.querySelector('label[for="claude-background-command-limit-slider"]').textContent, /Claude background command limit/);
+  assert.match(document.querySelector('label[for="claude-background-command-limit-slider"]').textContent, new RegExp(escapeRe(tEn('shell.settings.claude.claudeBackgroundCommandLimit'))));
   assert.match(slider().nextElementSibling.textContent, /Applies to Claude sessions started after you save/);
 });
 

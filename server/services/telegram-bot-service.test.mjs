@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
@@ -625,9 +626,15 @@ test('flags: the defaults, a change kept with the rest, and wrong keys or values
   assert.deepEqual(ctx.service.get(id).flags, { ...BOT_FLAG_DEFAULTS });
   assert.equal(BOT_FLAG_DEFAULTS.forwardUrgent, true);
   let view = ctx.service.update(id, { flags: { forwardAllAsks: true } });
-  assert.deepEqual(view.flags, { forwardUrgent: true, forwardAllAsks: true, forwardErrors: false, skipWhileUiOpen: false });
+  assert.deepEqual(view.flags, { forwardUrgent: true, forwardAllAsks: true, forwardApprovals: false, forwardErrors: false, skipWhileUiOpen: false });
   view = ctx.service.update(id, { flags: { forwardUrgent: false, skipWhileUiOpen: true } });
-  assert.deepEqual(view.flags, { forwardUrgent: false, forwardAllAsks: true, forwardErrors: false, skipWhileUiOpen: true });
+  assert.deepEqual(view.flags, { forwardUrgent: false, forwardAllAsks: true, forwardApprovals: false, forwardErrors: false, skipWhileUiOpen: true });
+  assert.equal(BOT_FLAG_DEFAULTS.forwardApprovals, false, 'approval cards off by default');
+  view = ctx.service.update(id, { flags: { forwardApprovals: true } });
+  assert.equal(view.flags.forwardApprovals, true);
+  assert.equal(view.flags.forwardAllAsks, true, 'the rest kept');
+  assert.throws(() => ctx.service.update(id, { flags: { forwardApprovals: 'on' } }), { status: 400, code: 'BOT_FLAGS_INVALID' });
+  assert.throws(() => ctx.service.update(id, { flags: { forwardApprovals: 1 } }), { status: 400, code: 'BOT_FLAGS_INVALID' });
   assert.throws(() => ctx.service.update(id, { flags: { sendEverything: true } }), { status: 400, code: 'BOT_FLAGS_INVALID' });
   assert.throws(() => ctx.service.update(id, { flags: { forwardErrors: 'yes' } }), { status: 400, code: 'BOT_FLAGS_INVALID' });
   assert.throws(() => ctx.service.update(id, { flags: [true] }), { status: 400, code: 'BOT_FLAGS_INVALID' });
@@ -706,11 +713,11 @@ test('token replacement: two at once for one bot, the second is refused while th
 
 // ── Fixes to the BOT-2/BOT-3 code (the BOT-3 check) ─────────────────────────
 
-test('the linked reply\'s constant is written with a space before its string', async () => {
+test('the linked reply is the catalog\'s text, in the bot\'s language', async () => {
   const fs = await import('node:fs');
   const source = fs.readFileSync(new URL('./telegram-bot-service.mjs', import.meta.url), 'utf8');
-  assert.match(source, /export const LINKED_REPLY_TEXT = '/);
-  assert.equal(LINKED_REPLY_TEXT.startsWith('This chat is now linked'), true);
+  assert.match(source, /tServer\(locale, 'telegram\.linked', '/);
+  assert.equal(LINKED_REPLY_TEXT, tEn('telegram.linked'));
 });
 
 test('a round by hand in flight: the live poll started meanwhile waits for it, never two getUpdates at once', async () => {

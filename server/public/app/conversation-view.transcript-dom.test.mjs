@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn, escapeRe } from './i18n-test-helper.mjs';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 
@@ -180,7 +181,7 @@ test('reload: a steer cut off by Stop renders a marker with Resend, never mergin
   assert.match(row('a2').textContent, /Stopped with the turn — not answered/);
   const resend = row('a2').querySelector('[data-action="resend-stopped-steer"]');
   assert.ok(resend, 'the marker offers Resend');
-  assert.equal(resend.textContent, 'Resend');
+  assert.equal(resend.textContent, tEn('transcript.resend.button'));
   assert.ok(!row('u3').classList.contains('msg-steered'));
   assert.equal(messagesEl.querySelectorAll('[data-action="resend-stopped-steer"]').length, 1, 'only the stopped marker offers it');
 });
@@ -206,7 +207,7 @@ test('reload: a message answered on a continuation row shows a muted marker, and
   assert.ok(!row('a2').classList.contains('msg-folded'), 'not a steer marker');
   assert.ok(!row('u2').classList.contains('msg-steered'), 'the message was not steered');
   assert.ok(!row('c1').classList.contains('msg-steered-continuation'));
-  assert.match(row('c1').textContent, /background continuation/, 'the reply carries the badge the marker names');
+  assert.match(row('c1').textContent, new RegExp(escapeRe(tEn('transcript.message.continuation'))), 'the reply carries the badge the marker names');
   assert.equal(row('a2').querySelector('[data-action="resend-stopped-steer"]'), null);
   assert.ok(!row('u3').classList.contains('msg-steered'));
 });
@@ -258,7 +259,7 @@ test('Resend re-sends the original text and attachment references once, however 
   post.resolve({ conversationId: conv, messageId: posts[0].body.messageId });
   await settle();
   await settle();
-  assert.equal(button().textContent, 'Resent');
+  assert.equal(button().textContent, tEn('transcript.resend.sent'));
   assert.equal(button().disabled, true);
   button().click();
   await settle();
@@ -286,7 +287,7 @@ test('a failed Resend removes its bubble and can be tried again', async () => {
   assert.deepEqual(rowIds(), [userId, markerId], 'the optimistic bubble is gone');
   const button = row(markerId).querySelector('[data-action="resend-stopped-steer"]');
   assert.equal(button.disabled, false);
-  assert.equal(button.textContent, 'Resend');
+  assert.equal(button.textContent, tEn('transcript.resend.button'));
 });
 
 function renderStoppedPair(conv, { text = 'cut off by Stop', attachments = [], markerExtra = {} } = {}) {
@@ -334,7 +335,7 @@ test('a marker the relay reports as resent renders Resent, disabled, from the da
   resetView();
   const conv = openConversation();
   const { button } = renderStoppedPair(conv, { markerExtra: { resentAs: 'msg-resent-elsewhere' } });
-  assert.equal(button().textContent, 'Resent');
+  assert.equal(button().textContent, tEn('transcript.resend.sent'));
   assert.equal(button().disabled, true);
 });
 
@@ -348,7 +349,7 @@ test('an unrelated recent message with the same text does not lock Resend', asyn
   await settle();
   await settle();
   assert.equal(button().disabled, false);
-  assert.equal(button().textContent, 'Resend');
+  assert.equal(button().textContent, tEn('transcript.resend.button'));
   assert.match(toastText(), /not resent/i);
 });
 
@@ -361,7 +362,7 @@ test('a Resend the relay already has from another device settles as Resent', asy
   button().click();
   await settle();
   await settle();
-  assert.equal(button().textContent, 'Resent');
+  assert.equal(button().textContent, tEn('transcript.resend.sent'));
   assert.deepEqual(rowIds(), [userId, markerId], 'no stray optimistic bubble');
 });
 
@@ -394,12 +395,12 @@ test('a cancelled or failed Resend gives the Resend button back', async () => {
     button().click();
     await settle();
     await settle();
-    assert.equal(button().textContent, 'Resent');
+    assert.equal(button().textContent, tEn('transcript.resend.sent'));
     const resentId = messagePosts()[0].body.messageId;
     view.applyConversationTurnStatus({ conversationId: conv, messageId: uid('unrelated'), status });
-    assert.equal(button().textContent, 'Resent', `an unrelated ${status} status changes nothing`);
+    assert.equal(button().textContent, tEn('transcript.resend.sent'), `an unrelated ${status} status changes nothing`);
     view.applyConversationTurnStatus({ conversationId: conv, messageId: resentId, status });
-    assert.equal(button().textContent, 'Resend', `${status}: available again`);
+    assert.equal(button().textContent, tEn('transcript.resend.button'), `${status}: available again`);
     assert.equal(button().disabled, false);
   }
 });
@@ -420,11 +421,11 @@ test('a payload that carries the Resend but no resentAs overrides the page\'s Re
   ];
   // A poll that predates the Resend: the page's Resent stands.
   view.renderMessages([...base, { id: uid('a'), role: 'assistant', text: 'older reply', timestamp: at(1) }], false, { conversationId: conv });
-  assert.equal(button().textContent, 'Resent');
+  assert.equal(button().textContent, tEn('transcript.resend.sent'));
   // A payload that has the Resend and still no resentAs: it was cancelled or
   // failed elsewhere — the data wins.
   view.renderMessages([...base, { id: resentId, role: 'user', text: 'cut off by Stop', timestamp: at(20) }], false, { conversationId: conv });
-  assert.equal(button().textContent, 'Resend');
+  assert.equal(button().textContent, tEn('transcript.resend.button'));
   assert.equal(button().disabled, false);
   store.clearPendingUserMessage(resentId);
 });
@@ -737,9 +738,9 @@ test('while a question card holds steering the button reads Queue, and sending i
   input.value = 'after the card';
   view.syncComposerButtonState();
   const button = document.getElementById('send-btn');
-  assert.equal(button.textContent, 'Queue');
+  assert.equal(button.textContent, tEn('composer.queue'));
   assert.equal(button.disabled, false);
-  assert.match(button.title, /after you answer the question/i);
+  assert.equal(button.title, tEn('composer.hold.question'));
 
   const post = pendingSendHarness(conv);
   const sending = view.sendMessage();
@@ -754,7 +755,7 @@ test('while a question card holds steering the button reads Queue, and sending i
   store.relayQuestions.delete('rq-dom');
   input.value = 'steer now';
   view.syncComposerButtonState();
-  assert.equal(button.textContent, 'Steer', 'the hold ends: back to Steer');
+  assert.equal(button.textContent, tEn('composer.steer'), 'the hold ends: back to Steer');
   view.applyConversationTurnStatus({ conversationId: conv, messageId: 'u1', status: 'done' });
   input.value = '';
 });
@@ -906,19 +907,19 @@ test('a running compaction draws its line above the live bubble; the reply relab
   fire('relay_activity', { conversationId: conv, messageId, text: 'Compacting context…', metadata: { kind: 'compact_boundary', state: 'pending' } });
   const [line] = compactLines();
   assert.ok(line, 'the pending line is up');
-  assert.equal(line.textContent, 'Compacting context…');
+  assert.equal(line.textContent, tEn('tasks.compact.pending'));
   assert.ok(line.classList.contains('is-pending'));
   assert.equal(line.querySelectorAll('.dots span').length, 3, 'with the animated dots');
   assert.equal(line.dataset.separatorKey, `compact:${messageId}`);
   assert.equal(line.nextElementSibling, liveBubble(), 'directly above the live bubble');
   assert.equal(compactingNote().hidden, false);
-  assert.equal(compactingNote().textContent, 'Compacting the conversation…');
+  assert.equal(compactingNote().textContent, tEn('transcript.thinking.compacting'));
   assert.equal(liveBubble().querySelector('.thinking-activity-item'), null, 'never live prose');
 
   // The boundary lands while the turn still runs: the same line, final label.
   fire('relay_activity', { conversationId: conv, messageId, text: 'Context compacted', metadata: { kind: 'compact_boundary', preTokens: 120000, postTokens: 40000 } });
   assert.deepEqual(compactLines(), [line]);
-  assert.equal(line.textContent, 'Context compacted · 120k → 40k tokens');
+  assert.equal(line.textContent, tEn('tasks.compact.both', { pre: '120k', post: '40k' }));
   assert.equal(compactingNote().hidden, true);
   assert.equal(liveBubble().querySelector('.thinking-activity-item'), null, 'never live prose');
 
@@ -940,7 +941,7 @@ test('a running compaction draws its line above the live bubble; the reply relab
   });
   await flushMicrotasks();
   assert.deepEqual(compactLines(), [line], 'the same node, not a second line');
-  assert.equal(line.textContent, 'Context compacted · 120k → 40k tokens');
+  assert.equal(line.textContent, tEn('tasks.compact.both', { pre: '120k', post: '40k' }));
   assert.equal(line.classList.contains('is-pending'), false);
   assert.equal(line.nextElementSibling, row(replyId));
   assert.equal(row(replyId).querySelector('.msg-activity'), null, 'neither step shows as prose');
@@ -1025,19 +1026,19 @@ test('the composer reads Steer exactly when the conversation\'s worker advertise
   };
 
   // The Copilot SDK worker opted in on its heartbeat.
-  assert.equal(labelFor('github', { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1', supported: true, cancellableIds: [] }), 'Steer');
+  assert.equal(labelFor('github', { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1', supported: true, cancellableIds: [] }), tEn('composer.steer'));
   // A worker that never advertises (the extension path, or an older
   // snapshot): strictly serial, so the message queues behind the turn.
-  assert.equal(labelFor('github', { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1' }), 'Queue');
-  assert.equal(labelFor('github', null), 'Queue');
+  assert.equal(labelFor('github', { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1' }), tEn('composer.queue'));
+  assert.equal(labelFor('github', null), tEn('composer.queue'));
   // The provider name alone no longer decides: a Claude conversation steers
   // because its worker advertises it, like any other.
-  assert.equal(labelFor('claude', { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1', supported: true }), 'Steer');
-  assert.equal(labelFor('claude', { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1' }), 'Queue');
-  assert.equal(labelFor('claude', null), 'Queue');
+  assert.equal(labelFor('claude', { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1', supported: true }), tEn('composer.steer'));
+  assert.equal(labelFor('claude', { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1' }), tEn('composer.queue'));
+  assert.equal(labelFor('claude', null), tEn('composer.queue'));
   // The advertised gate still honours the worker's holds like Claude's does.
-  assert.equal(labelFor('github', { turnActive: true, canSteer: false, holdReason: 'compaction', messageId: 'u1', supported: true, cancellableIds: [] }), 'Queue');
-  assert.match(lastTitle, /compact/i);
+  assert.equal(labelFor('github', { turnActive: true, canSteer: false, holdReason: 'compaction', messageId: 'u1', supported: true, cancellableIds: [] }), tEn('composer.queue'));
+  assert.equal(lastTitle, tEn('composer.hold.compaction'));
   input.value = '';
 });
 
@@ -1055,14 +1056,14 @@ test('a broadcast steering snapshot flips the composer to Steer without waiting 
   view.applyConversationTurnStatus({ conversationId: conv, messageId: 'u1', status: 'processing' });
   input.value = 'a thought mid-turn';
   view.syncComposerButtonState();
-  assert.equal(button.textContent, 'Queue');
+  assert.equal(button.textContent, tEn('composer.queue'));
 
   const refreshesBefore = sessionWorkerStatusRefreshes;
   fire('session_worker_steering', {
     sdkSessionId,
     steering: { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1', supported: true, cancellableIds: [] },
   });
-  assert.equal(button.textContent, 'Steer', 'the label follows the broadcast, no poll in between');
+  assert.equal(button.textContent, tEn('composer.steer'), 'the label follows the broadcast, no poll in between');
   assert.equal(sessionWorkerStatusRefreshes, refreshesBefore, 'a known worker is patched, not re-fetched');
 
   // A hold arrives the same way.
@@ -1070,8 +1071,8 @@ test('a broadcast steering snapshot flips the composer to Steer without waiting 
     sdkSessionId,
     steering: { turnActive: true, canSteer: false, holdReason: 'compaction', messageId: 'u1', supported: true, cancellableIds: [] },
   });
-  assert.equal(button.textContent, 'Queue');
-  assert.match(button.title, /compact/i);
+  assert.equal(button.textContent, tEn('composer.queue'));
+  assert.equal(button.title, tEn('composer.hold.compaction'));
 
   // A worker the client has not seen yet: the whole status is fetched instead.
   fire('session_worker_steering', {
@@ -1097,7 +1098,7 @@ test('a pushed row the worker lists as cancellable keeps Cancel; the set is re-s
   view.applyConversationTurnStatus({ conversationId: conv, messageId: 'u1', status: 'processing' });
 
   assert.ok(cancelButtonOf('u2'), 'the un-steerable row renders Cancel');
-  assert.equal(cancelButtonOf('u2').textContent, 'Cancel');
+  assert.equal(cancelButtonOf('u2').textContent, tEn('common.action.cancel'));
   assert.equal(cancelButtonOf('u1'), null, 'the live turn has no Cancel (Stop lives on the live bubble)');
   assert.equal(cancelButtonOf('u3'), null, 'a processing row the worker does not list has none');
 
@@ -1107,7 +1108,7 @@ test('a pushed row the worker lists as cancellable keeps Cancel; the set is re-s
   view.syncCancellableSteerButtons();
   assert.equal(cancelButtonOf('u2'), null);
   assert.ok(cancelButtonOf('u3'));
-  assert.equal(cancelButtonOf('u3').textContent, 'Cancel');
+  assert.equal(cancelButtonOf('u3').textContent, tEn('common.action.cancel'));
 
   // A repeat of the same payload is not a change.
   assert.equal(setWorkerSteering(sdkSessionId, { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1', supported: true, cancellableIds: ['u3'] }), false);
@@ -1149,7 +1150,7 @@ test('cancelling a pushed row: cancel-requested keeps "Cancelling…" until the 
   await flushMicrotasks();
   const cancelPost = fetchLog.find((entry) => entry.method === 'POST' && entry.url.endsWith('/cancel-queued-turn'));
   assert.equal(cancelPost?.body?.messageId, 'u2', 'the existing cancel-queued route is reused');
-  assert.equal(cancelButtonOf('u2').textContent, 'Cancelling…');
+  assert.equal(cancelButtonOf('u2').textContent, tEn('transcript.queued.cancelling'));
   assert.equal(cancelButtonOf('u2').disabled, true);
 
   // The worker pulled it out of the runtime: the relay's message_status
@@ -1184,20 +1185,20 @@ test('cancelling a pushed row: the 20 s fallback hands the control back when nei
   cancelButtonOf('u3').click();
   await flushMicrotasks();
   await flushMicrotasks();
-  assert.equal(cancelButtonOf('u2').textContent, 'Cancelling…');
-  assert.equal(cancelButtonOf('u3').textContent, 'Cancelling…');
+  assert.equal(cancelButtonOf('u2').textContent, tEn('transcript.queued.cancelling'));
+  assert.equal(cancelButtonOf('u3').textContent, tEn('transcript.queued.cancelling'));
 
   // Meanwhile the worker consumed u3 (dropped from the set) but still lists
   // u2. The sync leaves both alone while their un-steer is unanswered.
   setWorkerSteering(sdkSessionId, { turnActive: true, canSteer: true, holdReason: null, messageId: 'u1', supported: true, cancellableIds: ['u2'] });
   view.syncCancellableSteerButtons();
-  assert.equal(cancelButtonOf('u2').textContent, 'Cancelling…');
-  assert.equal(cancelButtonOf('u3').textContent, 'Cancelling…');
+  assert.equal(cancelButtonOf('u2').textContent, tEn('transcript.queued.cancelling'));
+  assert.equal(cancelButtonOf('u3').textContent, tEn('transcript.queued.cancelling'));
 
   t.mock.timers.tick(19_999);
-  assert.equal(cancelButtonOf('u2').textContent, 'Cancelling…', 'not yet');
+  assert.equal(cancelButtonOf('u2').textContent, tEn('transcript.queued.cancelling'), 'not yet');
   t.mock.timers.tick(1);
-  assert.equal(cancelButtonOf('u2').textContent, 'Cancel', 'still listed: the control is handed back');
+  assert.equal(cancelButtonOf('u2').textContent, tEn('common.action.cancel'), 'still listed: the control is handed back');
   assert.equal(cancelButtonOf('u2').disabled, false);
   assert.equal(cancelButtonOf('u3'), null, 'no longer listed: the control is gone');
   t.mock.timers.reset();
@@ -1208,7 +1209,7 @@ test('cancelling a pushed row: the 20 s fallback hands the control back when nei
   await flushMicrotasks();
   await flushMicrotasks();
   assert.equal(fetchLog.filter((entry) => entry.url.endsWith('/cancel-queued-turn')).length, 1);
-  assert.equal(cancelButtonOf('u2').textContent, 'Cancelling…');
+  assert.equal(cancelButtonOf('u2').textContent, tEn('transcript.queued.cancelling'));
   fire('message_status', { conversationId: conv, messageId: 'u2', status: 'cancelled' });
   assert.equal(cancelButtonOf('u2'), null);
   view.applyConversationTurnStatus({ conversationId: conv, messageId: 'u1', status: 'done' });
@@ -1232,7 +1233,7 @@ test('the summary modal runs its leave handler on close and on a different kind,
 
   store.openSummaryModal({ title: 'Context usage', bodyHtml: '<p>three</p>', kind: 'context' });
   store.setSummaryModalLeaveHandler('context', () => calls.push('replaced'));
-  store.openSummaryModal({ title: 'Stop this turn?', bodyHtml: '<p>confirm</p>', kind: 'stop-turn' });
+  store.openSummaryModal({ title: tEn('transcript.stopTurn.title'), bodyHtml: '<p>confirm</p>', kind: 'stop-turn' });
   assert.deepEqual(calls, ['left', 'replaced'], 'another modal taking over is a leave');
   store.closeSummaryModal();
   assert.deepEqual(calls, ['left', 'replaced']);
@@ -1446,8 +1447,8 @@ test('the grouped tool count leaves out the "earlier lines omitted" row', () => 
     ...Array.from({ length: 5 }, (_, i) => ({ text: `Tool (view): widget-${i}.js`, subagentRunId: null, turnSeq: 40 + i })),
   ];
   const html = view.renderActivityMarkup(rows);
-  assert.match(html, /🔧 Tool activity \(5\)/);
-  assert.match(html, /… 30 earlier tool lines omitted/, 'the row itself is still listed');
+  assert.match(html, new RegExp(escapeRe(`🔧 ${tEn('transcript.activity.summary', { count: 5 })}`)));
+  assert.match(html, new RegExp(escapeRe(tEn('transcript.activity.omitted', { count: 30 }))), 'the row itself is still listed');
 });
 
 test('toggling the stream view keeps the reader where they were', async () => {
@@ -1472,5 +1473,36 @@ test('toggling the stream view keeps the reader where they were', async () => {
     delete messagesEl.scrollTop;
     localStorage.removeItem(STREAM_KEY);
     conversationPayloadCache.forget(conv);
+  }
+});
+
+test('the draft-length notice keeps the en-US grouping in an English UI on a de-DE browser; a de UI groups its own way', async () => {
+  const { MAX_DRAFT_TEXT_LENGTH } = await import('./conversation-draft-sync.mjs');
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const input = document.getElementById('msg-input');
+  const toast = document.getElementById('relay-toast');
+  const noticeFor = (locale, browserLocale) => {
+    setActiveLocale(locale, {}, browserLocale);
+    input.value = '';
+    view.syncComposerAfterUserEdit();
+    input.value = 'x'.repeat(MAX_DRAFT_TEXT_LENGTH + 1);
+    view.syncComposerAfterUserEdit();
+    return toast.textContent;
+  };
+  const saved = fetchHandler;
+  fetchHandler = async () => ({});
+  try {
+    const english = tEn('transcript.draft.tooLong', { count: MAX_DRAFT_TEXT_LENGTH.toLocaleString('en-US') });
+    assert.ok(noticeFor('en', 'de-DE').includes(english), 'English UI, de-DE browser: as in RC3');
+    assert.ok(noticeFor('en', 'en-US').includes(english));
+    // No de catalog here: the words stay English, the number is grouped the de way.
+    const german = new Intl.NumberFormat('de-DE').format(MAX_DRAFT_TEXT_LENGTH);
+    assert.notEqual(german, MAX_DRAFT_TEXT_LENGTH.toLocaleString('en-US'));
+    assert.ok(noticeFor('de', 'de-DE').includes(tEn('transcript.draft.tooLong', { count: german })), 'de UI');
+  } finally {
+    setActiveLocale('en');
+    input.value = '';
+    view.syncComposerAfterUserEdit();
+    fetchHandler = saved;
   }
 });

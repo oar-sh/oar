@@ -51,6 +51,7 @@ import {
 import { isCopilotProviderType } from '../services/copilot-settings-service.mjs';
 import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 import { codexBillingSwitchOf } from '../services/codex-billing-switch-service.mjs';
+import { tServer } from '../i18n.mjs';
 
 /**
  * A folder's attribution override update: `{ path, attributionMode }` with
@@ -809,8 +810,8 @@ export function registerConversationReadRoutes(app, deps, shared) {
             : result.reason === 'tombstoned'
               ? { statusCode: 404, code: 'not-found', message: 'Conversation not found' }
               : result.reason === 'importer-closing'
-                ? { statusCode: 503, code: 'shutting-down', message: 'Relay is shutting down' }
-                : { statusCode: 409, code: 'refresh-in-progress', message: 'Conversation history refresh is already in progress' };
+                ? { statusCode: 503, code: 'shutting-down', message: tServer('en', 'errors.shuttingDown', 'Relay is shutting down') }
+                : { statusCode: 409, code: 'refresh-in-progress', message: tServer('en', 'errors.refreshInProgress', 'Conversation history refresh is already in progress') };
         const error = new Error(skip.message);
         error.statusCode = skip.statusCode;
         error.code = skip.code;

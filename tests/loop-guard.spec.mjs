@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { createFakeWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -157,13 +158,13 @@ test.describe.serial("the loop guard as a relay setting", () => {
     const input = page.locator("#agent-sessions-loop-guard-input");
     await expect(input).toBeEnabled();
     await expect(input).toHaveValue("30");
-    await expect(page.locator("#agent-sessions-loop-guard-value")).toHaveText("Ask after 30 prompts");
+    await expect(page.locator("#agent-sessions-loop-guard-value")).toHaveText(tEn('claude.loopGuard.askAfter', { count: 30 }));
     await expect(page.locator("#agent-sessions-loop-guard-off")).toBeHidden();
 
     await input.fill("10");
     await input.press("Tab");
-    await expect(page.locator("#agent-sessions-status")).toHaveText("The loop guard asks after 10 prompts between agents.");
-    await expect(page.locator("#agent-sessions-loop-guard-value")).toHaveText("Ask after 10 prompts");
+    await expect(page.locator("#agent-sessions-status")).toHaveText(tEn('claude.loopGuard.saved', { count: 10 }));
+    await expect(page.locator("#agent-sessions-loop-guard-value")).toHaveText(tEn('claude.loopGuard.askAfter', { count: 10 }));
 
     await page.reload();
     await waitForSignIn(page);
@@ -205,15 +206,15 @@ test.describe.serial("the loop guard as a relay setting", () => {
     await page.evaluate(() => window.openSettingsModal("relays"));
     const offList = page.locator("#agent-sessions-loop-guard-off");
     await expect(offList).toBeVisible();
-    await expect(offList).toContainText(`Loop guard off for: ${leadTitle}`);
+    await expect(offList).toContainText(tEn('claude.loopGuard.offFor', { title: leadTitle }));
 
     // The 12th through the 30th: no card.
     await sendWithoutCard(lead, target, 19, "free");
 
     // Revoke in the settings: the count ran on, so the next prompt asks again.
-    await offList.getByRole("button", { name: "Revoke" }).click();
+    await offList.getByRole("button", { name: tEn('claude.right.revoke') }).click();
     await expect(offList).toBeHidden();
-    await expect(page.locator("#agent-sessions-status")).toHaveText("The loop guard asks in that session again.");
+    await expect(page.locator("#agent-sessions-status")).toHaveText(tEn('claude.loopGuard.revoked'));
     expect((await api("/api/settings/agent-sessions")).payload.loopGuard.off).toEqual([]);
     const asked = await sendExpectingCard(lead, target, "after revoke");
     // Back on the off-list for the restart below.
@@ -237,7 +238,7 @@ test.describe.serial("the loop guard as a relay setting", () => {
     const creating = tool(lead4, "create_session", { relay: "this", text: "collect the numbers and report back", title: "loop lane", wait_seconds: 0 });
     // The once-per-conversation card for starting sessions here.
     const startCard = await waitForCard(lead4);
-    expect(startCard.context.header).toBe("Agent sessions");
+    expect(startCard.context.header).toBe("Agent sessions"); // i18n-ignore: card data from the server, English
     expect((await answerCard(startCard, "Allow")).status).toBe(200);
     const created = await creating;
     expect(created.status, JSON.stringify(created.payload)).toBe(200);

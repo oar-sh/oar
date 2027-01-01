@@ -14,19 +14,27 @@
 // socket event of shared/relay-asks.mjs is kept here, and
 // projects-view.test.mjs asserts it matches.
 
+import { fmtDate, t, tp } from './i18n-core.mjs';
 import { dropOrderKeepingPlaces } from './project-page-drag.mjs';
 
 export const PROJECTS_CHANGED_EVENT = 'projects_changed';
 
-const STATE_TEXT = Object.freeze({ draft: 'Draft', active: 'Active', paused: 'Paused', done: 'Done' });
+const STATE_TEXT = Object.freeze({
+  draft: t('projects.state.draft', 'Draft'),
+  active: t('projects.state.active', 'Active'),
+  paused: t('projects.state.paused', 'Paused'),
+  done: t('projects.state.done', 'Done'),
+});
 // A paired relay's state as Settings → Relays words it (remote-relays-settings.js).
 const RELAY_STATUS_TEXT = Object.freeze({
-  online: 'Online',
-  offline: 'Offline',
-  unauthorized: 'Token not accepted',
-  error: 'Error',
-  unknown: 'Not checked yet',
+  online: t('common.status.online', 'Online'),
+  offline: t('common.status.offline', 'Offline'),
+  unauthorized: t('projects.relay.unauthorized', 'Token not accepted'),
+  error: t('common.status.error', 'Error'),
+  unknown: t('projects.relay.unknown', 'Not checked yet'),
 });
+const THIS_RELAY = t('projects.relay.thisRelay', 'This relay');
+const PAIRED_RELAY = t('projects.relay.paired', 'Paired relay');
 
 function toText(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -36,9 +44,7 @@ function count(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
-function plural(n, one, many) {
-  return `${n} ${n === 1 ? one : many}`;
-}
+const verifiedOf = (verified, total) => t('projects.progress.verifiedOf', '{verified} of {total} verified', { verified, total });
 
 /** An http(s) address to open a relay's page at, or ''. */
 export function openThereUrl(url) {
@@ -228,7 +234,11 @@ export const ORDER_MODES = Object.freeze(['manual', 'name-asc', 'name-desc']);
 /** The ids kept per section, and the sections kept; the least recently written sections go first. */
 export const PROJECT_ORDER_MAX_IDS = 1000;
 export const PROJECT_ORDER_MAX_SECTIONS = 50;
-const ORDER_MODE_TEXT = Object.freeze({ manual: 'Manual', 'name-asc': 'A–Z', 'name-desc': 'Z–A' });
+const ORDER_MODE_TEXT = Object.freeze({
+  manual: t('projects.order.manual', 'Manual'),
+  'name-asc': t('projects.order.nameAsc', 'A–Z'),
+  'name-desc': t('projects.order.nameDesc', 'Z–A'),
+});
 const nameCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
 
 function idList(value) {
@@ -360,15 +370,15 @@ export function formatPausedUntil(value) {
   const text = toText(value);
   const date = new Date(text);
   if (!text || Number.isNaN(date.getTime())) return text;
-  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return fmtDate(date, 'dateTime');
 }
 
 /** "Paused until …", "Active", …; archived ones say so. */
 export function projectStateText(project, { formatDate = formatPausedUntil } = {}) {
   const state = toText(project?.state);
-  let text = STATE_TEXT[state] || 'Unknown state';
-  if (state === 'paused' && toText(project?.pausedUntil)) text = `Paused until ${formatDate(project.pausedUntil)}`;
-  return project?.archived === true ? `${text} · archived` : text;
+  let text = STATE_TEXT[state] || t('projects.state.unknown', 'Unknown state');
+  if (state === 'paused' && toText(project?.pausedUntil)) text = t('projects.state.pausedUntil', 'Paused until {date}', { date: formatDate(project.pausedUntil) });
+  return project?.archived === true ? t('projects.state.archived', '{state} · archived', { state: text }) : text;
 }
 
 /** The bar and its words, or null (a draft, or none given). */
@@ -380,7 +390,8 @@ export function progressView(progress) {
     verified,
     total,
     percent: total > 0 ? Math.min(100, Math.round((verified / total) * 100)) : 0,
-    label: toText(progress.label) || (total === 0 ? 'no slices' : `${verified} of ${total} verified`),
+    // Built here in the UI language; the relay's English label (for agents) only when no counts came.
+    label: progress.total == null && toText(progress.label) ? toText(progress.label) : (total === 0 ? t('projects.progress.noSlices', 'no slices') : verifiedOf(verified, total)),
   };
 }
 
@@ -395,9 +406,9 @@ function rowModel(project, options) {
     milestone: milestone ? (toText(milestone.title) || toText(milestone.key)) : '',
     progress: progressView(project?.progress),
     // The service's count of verified slices whose commit check still runs.
-    pendingText: pending ? plural(pending, 'commit check pending', 'commit checks pending') : '',
+    pendingText: pending ? tp('projects.row.pendingChecks', { one: '{count} commit check pending', other: '{count} commit checks pending' }, { count: pending }) : '',
     // The relay's count of the project's warnings (read the page for which).
-    warningsText: count(project?.warnings) ? plural(count(project.warnings), 'warning', 'warnings') : '',
+    warningsText: count(project?.warnings) ? tp('projects.row.warnings', { one: '{count} warning', other: '{count} warnings' }, { count: count(project.warnings) }) : '',
   };
 }
 
@@ -410,7 +421,7 @@ export function relayStatusView(relay, { formatSeen = formatPausedUntil } = {}) 
   const raw = toText(relay?.status).toLowerCase();
   const status = Object.hasOwn(RELAY_STATUS_TEXT, raw) ? raw : 'unknown';
   const seen = toText(relay?.lastSeenAt);
-  const seenText = status !== 'online' && seen ? `last seen ${formatSeen(seen)}` : '';
+  const seenText = status !== 'online' && seen ? t('projects.relay.lastSeen', 'last seen {date}', { date: formatSeen(seen) }) : '';
   return { status, text: seenText ? `${RELAY_STATUS_TEXT[status]} · ${seenText}` : RELAY_STATUS_TEXT[status], seenText };
 }
 
@@ -421,12 +432,12 @@ export function relayStatusView(relay, { formatSeen = formatPausedUntil } = {}) 
  * only. `loading` before the first answer, `failed` when it failed.
  */
 export function projectsModel({ relays = [], loading = false, failed = '', formatDate, formatSeen, order = null } = {}) {
-  if (loading) return { message: 'Loading projects…', sections: [] };
-  if (failed) return { message: `Projects could not be loaded: ${failed}`, sections: [] };
+  if (loading) return { message: t('projects.list.loading', 'Loading projects…'), sections: [] };
+  if (failed) return { message: t('projects.list.failed', 'Projects could not be loaded: {error}', { error: failed }), sections: [] };
   const mode = ORDER_MODES.includes(order?.mode) ? order.mode : 'manual';
   const sections = (Array.isArray(relays) ? relays : []).map((relay) => {
     const self = relay?.self === true;
-    const name = toText(relay?.name) || (self ? 'This relay' : 'Paired relay');
+    const name = toText(relay?.name) || (self ? THIS_RELAY : PAIRED_RELAY);
     const status = self ? null : relayStatusView(relay, { formatSeen });
     // A paired relay at tracker level 4 or more: its rows open their page
     // here (read from it), "Open there" beside.
@@ -441,7 +452,12 @@ export function projectsModel({ relays = [], loading = false, failed = '', forma
     const rows = orderRows(listed, order?.sections?.[orderKey]?.ids, mode);
     let problem = '';
     // Not reachable: when it was seen last, when known.
-    if (relay?.reachable === false) problem = `Not reachable${toText(relay.error) ? `: ${toText(relay.error)}` : ''}${status?.seenText ? ` · ${status.seenText}` : ''}`;
+    if (relay?.reachable === false) {
+      problem = toText(relay.error)
+        ? t('projects.relay.unreachableWhy', 'Not reachable: {error}', { error: toText(relay.error) })
+        : t('projects.relay.unreachable', 'Not reachable');
+      if (status?.seenText) problem = `${problem} · ${status.seenText}`;
+    }
     else if (toText(relay?.error)) problem = toText(relay.error);
     else if (toText(relay?.note)) problem = toText(relay.note);
     const totals = relay?.totals && typeof relay.totals === 'object' ? relay.totals : null;
@@ -454,9 +470,9 @@ export function projectsModel({ relays = [], loading = false, failed = '', forma
       // The relay itself, while no row of it links there.
       url: self || rows.length ? '' : openThereUrl(relay?.url),
       rows,
-      totalsText: totals && count(totals.total) ? `${count(totals.verified)} of ${count(totals.total)} verified` : '',
+      totalsText: totals && count(totals.total) ? verifiedOf(count(totals.verified), count(totals.total)) : '',
       problem,
-      emptyText: problem || rows.length ? '' : (self ? 'No projects on this relay yet.' : 'No projects there.'),
+      emptyText: problem || rows.length ? '' : (self ? t('projects.list.emptyHere', 'No projects on this relay yet.') : t('projects.list.emptyThere', 'No projects there.')),
     };
   });
   return { message: '', sections, mode };
@@ -470,7 +486,7 @@ function el(doc, tag, className, text) {
 }
 
 function openThereLink(doc, href, label) {
-  const link = el(doc, 'a', 'projects-open-there', 'Open there');
+  const link = el(doc, 'a', 'projects-open-there', t('common.action.openThere', 'Open there'));
   link.href = href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
@@ -495,20 +511,26 @@ function renderRow(doc, row, { readOnly, focusProjectId, movable }) {
   const head = el(doc, 'div', 'project-row-head');
   head.append(el(doc, 'span', 'project-name', row.name), el(doc, 'span', 'project-state', row.stateText));
   if (row.home) {
-    head.append(el(doc, 'span', 'project-home', `Home: ${row.home}`));
-    item.title = row.openRelayId ? `${row.name} is homed on ${row.home}; its page opens here, read from there.` : `${row.name} is homed on ${row.home}; edits open there.`;
+    head.append(el(doc, 'span', 'project-home', t('projects.row.home', 'Home: {relay}', { relay: row.home })));
+    item.title = row.openRelayId
+      ? t('projects.row.homedRead', '{name} is homed on {relay}; its page opens here, read from there.', { name: row.name, relay: row.home })
+      : t('projects.row.homedEdit', '{name} is homed on {relay}; edits open there.', { name: row.name, relay: row.home });
   }
-  if (row.url) head.append(openThereLink(doc, row.url, row.home ? `Open ${row.name} on ${row.home}, its home, to edit it` : `Open ${row.name} there`));
+  if (row.url) {
+    head.append(openThereLink(doc, row.url, row.home
+      ? t('projects.row.openHome', 'Open {name} on {relay}, its home, to edit it', { name: row.name, relay: row.home })
+      : t('projects.row.openNamed', 'Open {name} there', { name: row.name })));
+  }
   if (movable) {
     const menu = el(doc, 'button', 'project-row-menu', '⋮');
     menu.type = 'button';
     menu.setAttribute('aria-haspopup', 'menu');
-    menu.setAttribute('aria-label', `Move ${row.name}`);
-    menu.title = 'Move…';
+    menu.setAttribute('aria-label', t('projects.row.moveNamed', 'Move {name}', { name: row.name }));
+    menu.title = t('projects.row.move', 'Move…');
     head.append(menu);
   }
   item.append(head);
-  if (row.milestone) item.append(el(doc, 'div', 'project-milestone', `Milestone: ${row.milestone}`));
+  if (row.milestone) item.append(el(doc, 'div', 'project-milestone', t('projects.row.milestone', 'Milestone: {milestone}', { milestone: row.milestone })));
   if (row.progress) {
     const line = el(doc, 'div', 'project-progress');
     const bar = el(doc, 'div', 'project-bar');
@@ -541,17 +563,17 @@ export function renderProjects(doc, { relays = [], loading = false, failed = '',
   const root = el(doc, 'div', 'projects-view');
   const bar = el(doc, 'div', 'projects-toolbar');
   const mode = ORDER_MODES.includes(order?.mode) ? order.mode : 'manual';
-  const toggle = el(doc, 'button', 'chat-title-action-btn projects-order-toggle',`Order: ${orderModeText(mode)}`);
+  const toggle = el(doc, 'button', 'chat-title-action-btn projects-order-toggle', t('projects.order.button', 'Order: {mode}', { mode: orderModeText(mode) }));
   toggle.type = 'button';
   toggle.dataset.projectsOrder = mode;
-  toggle.setAttribute('aria-label', `Project order: ${orderModeText(mode)}. Change to ${orderModeText(nextOrderMode(mode))}.`);
+  toggle.setAttribute('aria-label', t('projects.order.label', 'Project order: {mode}. Change to {next}.', { mode: orderModeText(mode), next: orderModeText(nextOrderMode(mode)) }));
   bar.append(toggle);
   const label = el(doc, 'label', 'projects-archived-toggle');
   const box = doc.createElement('input');
   box.type = 'checkbox';
   box.checked = showArchived === true;
   box.dataset.projectsArchived = '1';
-  label.append(box, doc.createTextNode(' Show archived (this relay)'));
+  label.append(box, doc.createTextNode(` ${t('projects.list.showArchived', 'Show archived (this relay)')}`));
   bar.append(label);
   root.append(bar);
   // Where a move is announced ("Moved … to position 3 of 7").
@@ -580,7 +602,7 @@ export function renderProjects(doc, { relays = [], loading = false, failed = '',
       head.append(state);
     }
     if (section.totalsText) head.append(el(doc, 'span', 'projects-section-totals', section.totalsText));
-    if (section.url) head.append(openThereLink(doc, section.url, `Open ${section.name}`));
+    if (section.url) head.append(openThereLink(doc, section.url, t('projects.list.openRelay', 'Open {name}', { name: section.name })));
     node.append(head);
     if (section.problem) node.append(el(doc, 'p', 'projects-problem', section.problem));
     if (section.emptyText) node.append(el(doc, 'p', 'projects-empty', section.emptyText));
@@ -614,7 +636,9 @@ function remoteLineOf(link) {
   return { homeRelayId: toText(link.homeRelayId), homeName: toText(link.homeName), remote: true, ...(link.greyed === true ? { greyed: true } : {}) };
 }
 
-const remoteLineText = (link) => (link.greyed === true ? 'its relay is not paired' : `on ${toText(link.homeName) || 'a paired relay'}`);
+const remoteLineText = (link) => (link.greyed === true
+  ? t('projects.line.notPaired', 'its relay is not paired')
+  : t('projects.line.on', 'on {relay}', { relay: toText(link.homeName) || t('projects.line.aPairedRelay', 'a paired relay') }));
 
 /**
  * groupId → { projects: [{ id, name }] in the order they were attached,
@@ -688,7 +712,7 @@ export function attachChoices(selfRelay, groupId, relays = []) {
     if (!relay || relay.self === true || !relayId || relay.reachable === false) continue;
     const ops = Array.isArray(relay.remoteAllowed?.ops) ? relay.remoteAllowed.ops : [];
     if (!(Number(relay.projectsLevel) >= REMOTE_ATTACH_LEVEL) || !ops.includes('group.attach')) continue;
-    const relayName = toText(relay.name) || 'Paired relay';
+    const relayName = toText(relay.name) || PAIRED_RELAY;
     for (const project of Array.isArray(relay.projects) ? relay.projects : []) {
       const projectId = toText(project?.id);
       if (!projectId || project.archived === true || project.state === 'draft' || linked.has(`${relayId} ${projectId}`)) continue;
@@ -708,7 +732,9 @@ export function renderGroupProjectLine(doc, groupId, line) {
     link.dataset.homeRelayId = toText(line.homeRelayId);
     link.dataset.homeName = toText(line.homeName);
   }
-  link.title = `${line.name} · ${line.text}${line.more ? ` (and ${plural(line.more, 'more project', 'more projects')})` : ''}`;
+  link.title = line.more
+    ? tp('projects.line.titleMore', { one: '{name} · {text} (and {count} more project)', other: '{name} · {text} (and {count} more projects)' }, { name: line.name, text: line.text, count: line.more })
+    : `${line.name} · ${line.text}`;
   link.append(el(doc, 'span', 'conv-project-name', line.name), el(doc, 'span', `conv-project-label${line.remote ? ' conv-project-home' : ''}`, line.text));
   if (line.progress) {
     const bar = el(doc, 'span', 'conv-project-bar');

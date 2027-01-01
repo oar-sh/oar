@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -91,7 +92,7 @@ async function openRelaysSettings(browser, layout) {
 const levelRadio = (page, level) => page.locator(`#agent-sessions-rights-levels input[name="agent-right-level-groups"][value="${level}"]`);
 // Every right in Settings starts at Ask; the groups right is the one these tests change.
 const LEVELS_ASK = { groups: "ask", projects: "ask", slices: "ask", milestones: "ask", pipelines: "ask" };
-const groupsChoice = (page, text) => page.getByRole("radiogroup", { name: "Create session groups" }).locator(".agent-sessions-right-choice", { hasText: text });
+const groupsChoice = (page, text) => page.getByRole("radiogroup", { name: tEn('claude.right.groups') }).locator(".agent-sessions-right-choice", { hasText: text });
 
 test.describe.serial("agent rights in Settings → Agent sessions", () => {
   test.describe.configure({ timeout: 180_000 });
@@ -121,16 +122,16 @@ test.describe.serial("agent rights in Settings → Agent sessions", () => {
 
     const { context, page } = await openRelaysSettings(browser, "desktop");
     const rights = page.locator("#agent-sessions-rights");
-    await expect(rights).toContainText("Agent rights");
-    await expect(page.locator("#agent-right-label-groups")).toHaveText("Create session groups");
-    await expect(rights).toContainText("Always allow: every agent on this relay may create session groups and place sessions in them without asking.");
-    await expect(page.getByRole("radiogroup", { name: "Create session groups" })).toBeVisible();
+    await expect(rights).toContainText(tEn("shell.settings.relays.agentRights"));
+    await expect(page.locator("#agent-right-label-groups")).toHaveText(tEn('claude.right.groups'));
+    await expect(rights).toContainText(tEn('claude.right.alwaysHelp', { help: tEn('claude.right.groupsHelp') }));
+    await expect(page.getByRole("radiogroup", { name: tEn('claude.right.groups') })).toBeVisible();
     await expect(levelRadio(page, "ask")).toBeChecked();
     await expect(levelRadio(page, "always")).not.toBeChecked();
     await expect(page.locator("#agent-sessions-rights-grants")).toBeHidden();
 
     await levelRadio(page, "always").check();
-    await expect(page.locator("#agent-sessions-status")).toHaveText("Create session groups: always allowed. Every agent on this relay may do it without asking.");
+    await expect(page.locator("#agent-sessions-status")).toHaveText(tEn('claude.right.savedAlways', { right: tEn('claude.right.groups') }));
     expect((await api("/api/settings/agent-sessions")).payload.rights.levels).toEqual({ ...LEVELS_ASK, groups: "always" });
 
     await page.reload();
@@ -157,13 +158,13 @@ test.describe.serial("agent rights in Settings → Agent sessions", () => {
     const { context, page } = await openRelaysSettings(browser, "desktop");
     const list = page.locator("#agent-sessions-rights-grants");
     await expect(list).toBeVisible();
-    await expect(list).toContainText(`Create session groups allowed for: ${leadTitle}`);
+    await expect(list).toContainText(tEn('claude.right.allowedFor', { right: tEn('claude.right.groups'), title: leadTitle }));
     // The level is still Ask: the grant is the session's own.
     await expect(levelRadio(page, "ask")).toBeChecked();
 
-    await list.getByRole("button", { name: /^Revoke/ }).click();
+    await list.getByRole("button", { name: new RegExp(`^${escapeRe(tEn('claude.right.revoke'))}`) }).click();
     await expect(list).toBeHidden();
-    await expect(page.locator("#agent-sessions-status")).toHaveText("Create session groups: that session asks again.");
+    await expect(page.locator("#agent-sessions-status")).toHaveText(tEn('claude.right.revoked', { right: tEn('claude.right.groups') }));
     expect((await api("/api/settings/agent-sessions")).payload.rights.grants).toEqual([]);
     await context.close();
   });
@@ -180,7 +181,7 @@ test.describe.serial("agent rights in Settings → Agent sessions", () => {
     const rights = page.locator("#agent-sessions-rights");
     await rights.scrollIntoViewIfNeeded();
     const list = page.locator("#agent-sessions-rights-grants");
-    await expect(list).toContainText(`Create session groups allowed for: ${leadTitle}`);
+    await expect(list).toContainText(tEn('claude.right.allowedFor', { right: tEn('claude.right.groups'), title: leadTitle }));
 
     // Nothing runs past the panel's right edge.
     const overflow = await page.evaluate(() => {
@@ -193,23 +194,23 @@ test.describe.serial("agent rights in Settings → Agent sessions", () => {
 
     // The choices and Revoke are big enough to tap.
     for (const target of [
-      groupsChoice(page, "Ask"),
-      groupsChoice(page, "Always allow"),
-      list.getByRole("button", { name: /^Revoke/ }),
+      groupsChoice(page, tEn('claude.right.ask')),
+      groupsChoice(page, tEn('claude.right.always')),
+      list.getByRole("button", { name: new RegExp(`^${escapeRe(tEn('claude.right.revoke'))}`) }),
     ]) {
       const box = await target.boundingBox();
       expect(box, "drawn").toBeTruthy();
       expect(box.height).toBeGreaterThanOrEqual(FLOOR);
     }
 
-    await groupsChoice(page, "Always allow").tap();
+    await groupsChoice(page, tEn('claude.right.always')).tap();
     await expect(levelRadio(page, "always")).toBeChecked();
-    await expect(page.locator("#agent-sessions-status")).toHaveText("Create session groups: always allowed. Every agent on this relay may do it without asking.");
-    await groupsChoice(page, "Ask").tap();
+    await expect(page.locator("#agent-sessions-status")).toHaveText(tEn('claude.right.savedAlways', { right: tEn('claude.right.groups') }));
+    await groupsChoice(page, tEn('claude.right.ask')).tap();
     await expect(levelRadio(page, "ask")).toBeChecked();
     expect((await api("/api/settings/agent-sessions")).payload.rights.levels).toEqual(LEVELS_ASK);
 
-    await list.getByRole("button", { name: /^Revoke/ }).tap();
+    await list.getByRole("button", { name: new RegExp(`^${escapeRe(tEn('claude.right.revoke'))}`) }).tap();
     await expect(list).toBeHidden();
     expect((await api("/api/settings/agent-sessions")).payload.rights.grants).toEqual([]);
     await context.close();

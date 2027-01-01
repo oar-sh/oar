@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // Projects opens again at the project whose page was open last in this
 // browser: a link still wins, one that is gone, archived, moved or another
@@ -262,7 +263,7 @@ test('a link to a project that is not here forgets the kept one too, and still s
   await ui.openProjectFromAddress(address('http://localhost/?project=p-gone'));
   await wait();
   assert.deepEqual(shown(), { active: true, list: true, page: '' });
-  assert.match(toast(), /That project is not on this relay\./);
+  assert.match(toast(), new RegExp(escapeRe(tEn('projects.link.notHere'))));
   assert.equal(kept(), null);
   await leave();
 });

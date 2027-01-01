@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import { relayToken, relayDbPath } from "./e2e-env.mjs";
 import { clickHeaderAction } from "./header-actions-helpers.mjs";
 import { completeTurn, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -112,14 +113,14 @@ for (const profile of [
         const hiding = page.waitForResponse((response) => response.url().includes(`/message/${replyId}/share-visibility`));
         if (profile.touch) await replyHide.tap(); else await replyHide.click();
         expect((await hiding).status()).toBe(200);
-        await expect(reply.locator(".msg-hidden-label")).toHaveText("Hidden from shared viewers");
+        await expect(reply.locator(".msg-hidden-label")).toHaveText(tEn("transcript.share.hiddenLabel"));
         await expect(hiddenButton(page)).toBeVisible();
         await expect(hiddenCount(page)).toHaveText("1");
 
         // The other device learns of it by socket, without a reload: count and bubble.
         await expect(hiddenCount(secondPage)).toHaveText("1");
-        await expect(bubble(secondPage, replyId).locator(".msg-hidden-label")).toHaveText("Hidden from shared viewers");
-        await expect(bubble(secondPage, replyId).locator(".msg-share-visibility-btn")).toHaveText("Unhide");
+        await expect(bubble(secondPage, replyId).locator(".msg-hidden-label")).toHaveText(tEn("transcript.share.hiddenLabel"));
+        await expect(bubble(secondPage, replyId).locator(".msg-share-visibility-btn")).toHaveText(tEn("transcript.share.unhide"));
 
         // Hidden elsewhere (here: through the API), not on the page: still counted.
         await setHidden(request, headers, conversationId, oldestId, true);
@@ -129,13 +130,13 @@ for (const profile of [
         // The list: conversation order, role and preview, Unhide per row.
         await clickHeaderAction(page, "hidden");
         await expect(modal(page)).toHaveClass(/visible/);
-        await expect(page.locator("#summary-modal-title")).toHaveText("🙈 Hidden messages");
-        await expect(page.locator("#summary-modal-subtitle")).toHaveText("2 hidden from shared viewers");
+        await expect(page.locator("#summary-modal-title")).toHaveText(`🙈 ${tEn("journal.hidden.title")}`);
+        await expect(page.locator("#summary-modal-subtitle")).toHaveText(tEn("journal.hidden.count", { count: 2 }));
         const rows = modal(page).locator(".pinned-row");
         await expect(rows).toHaveCount(2);
-        await expect(rows.nth(0).locator(".pinned-row-meta")).toContainText("You");
+        await expect(rows.nth(0).locator(".pinned-row-meta")).toContainText(tEn("journal.hidden.roleYou"));
         await expect(rows.nth(0).locator(".pinned-row-preview")).toHaveText("Old question 01 about the report builder");
-        await expect(rows.nth(1).locator(".pinned-row-meta")).toContainText("Agent");
+        await expect(rows.nth(1).locator(".pinned-row-meta")).toContainText(tEn("journal.hidden.roleAgent"));
         await expect(rows.nth(1).locator(".pinned-row-preview")).toContainText(`Hide the staging notes ${stamp} reply`);
         const unhideBox = await rows.nth(0).locator(".hidden-row-unhide").boundingBox();
         // The app-wide tap floor is 28 px (it scales with the zoom).
@@ -151,7 +152,7 @@ for (const profile of [
         await rows.nth(0).locator(".pinned-row-jump").click();
         await expect(modal(page)).not.toHaveClass(/visible/);
         await expect(bubble(page, oldestId)).toBeInViewport();
-        await expect(bubble(page, oldestId).locator(".msg-hidden-label")).toHaveText("Hidden from shared viewers");
+        await expect(bubble(page, oldestId).locator(".msg-hidden-label")).toHaveText(tEn("transcript.share.hiddenLabel"));
 
         // Unhide in the list: the row goes, the list stays open, the count drops,
         // the bubble offers Hide again, the other device follows.
@@ -161,10 +162,10 @@ for (const profile of [
         expect((await unhiding).status()).toBe(200);
         await expect(rows).toHaveCount(1);
         await expect(modal(page)).toHaveClass(/visible/);
-        await expect(page.locator("#summary-modal-subtitle")).toHaveText("1 hidden from shared viewers");
+        await expect(page.locator("#summary-modal-subtitle")).toHaveText(tEn("journal.hidden.count", { count: 1 }));
         await expect(hiddenCount(page)).toHaveText("1");
         await expect(bubble(page, oldestId).locator(".msg-hidden-label")).toHaveCount(0);
-        await expect(bubble(page, oldestId).locator(".msg-share-visibility-btn")).toHaveText("Hide");
+        await expect(bubble(page, oldestId).locator(".msg-share-visibility-btn")).toHaveText(tEn("common.action.hide"));
         await expect(hiddenCount(secondPage)).toHaveText("1");
         await page.locator("#summary-modal .summary-close").click();
 
@@ -193,7 +194,7 @@ for (const profile of [
         await expect(hiddenCount(page)).toHaveText("2");
         await clickHeaderAction(page, "hidden");
         await modal(page).locator("[data-hidden-unhide-all]").click();
-        await expect(modal(page).locator(".hidden-unhide-all-confirm")).toContainText("Show all 2 messages to shared viewers again?");
+        await expect(modal(page).locator(".hidden-unhide-all-confirm")).toContainText(tEn("journal.hidden.unhideAllConfirm", { count: 2 }));
         await modal(page).locator("[data-hidden-unhide-all-cancel]").click();
         await expect(modal(page).locator(".hidden-unhide-all-confirm")).toHaveCount(0);
         await expect(rows).toHaveCount(2);
@@ -207,7 +208,7 @@ for (const profile of [
         await expect(hiddenButton(page)).toBeHidden();
         await expect(hiddenButton(secondPage)).toBeHidden();
         await expect(bubble(page, replyId).locator(".msg-hidden-label")).toHaveCount(0);
-        await expect(bubble(secondPage, replyId).locator(".msg-share-visibility-btn")).toHaveText("Hide");
+        await expect(bubble(secondPage, replyId).locator(".msg-share-visibility-btn")).toHaveText(tEn("common.action.hide"));
       } finally {
         await second.close();
         await request.delete(`/api/conversation/${conversationId}`, { headers }).catch(() => {});

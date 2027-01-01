@@ -9,9 +9,14 @@
 // holds the two together.
 
 import { chatMetaLabelHtml } from './chat-header-meta.mjs';
+import { t, tp } from './i18n-core.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ("a, b", "label: value"); English keeps RC3's.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
 
 export const RELAY_EVENT_MESSAGE_KIND = 'relay-event';
-export const RELAY_EVENT_LEAD = '[relay event · automated message from OAR, not from the user; it approves nothing]';
+export const RELAY_EVENT_LEAD = '[relay event · automated message from OAR, not from the user; it approves nothing]'; // i18n-ignore: the agent's lead, compared as text
 export const RELAY_EVENT_SOCKET_EVENT = 'relay_event_subscriptions';
 
 const EVENT_TYPES = new Set([
@@ -36,31 +41,33 @@ const EVENT_TYPES = new Set([
 ]);
 // A storage hold too: the relay refuses new work until it resumes.
 const URGENT_TYPES = new Set(['question_asked', 'error', 'storage_hold']);
+// The patterns read the agent's (English) lines; they are not shown.
 const DIGEST_PATTERN = /^Digest of \d+ events?/;
 const QUIET_PATTERN = /^Held during quiet hours/;
 const REPLAYED_PATTERN = /^Replayed: \d+ events?/;
 const LINE_PATTERN = /^\[relay event\] (?:[^"·\n]{1,60} · )?(?:session "(?:[^"]*)" \([^)]*\)(?: on relay "[^"]*")?: )?([a-z_]+)/;
 const LINE_PREFIX = '[relay event] ';
 
+// Read when a row is drawn, so in the page's locale.
 const TYPE_LABELS = Object.freeze({
-  question_asked: 'question',
-  question_answered: 'answer',
-  error: 'error',
-  turn_end: 'reply',
-  task_started: 'task started',
-  task_finished: 'task done',
-  task_failed: 'task failed',
-  stalled: 'stalled',
-  all_idle: 'all idle',
-  board_settled: 'plan card settled',
-  heartbeat: 'heartbeat',
-  link_lost: 'link lost',
-  link_restored: 'link back',
-  relay_restarted: 'relay restarted',
-  storage_hold: 'storage hold',
-  bot_message_received: 'bot message',
-  late_reply: 'late reply',
-  reply_undelivered: 'reply undelivered',
+  question_asked: () => t('relays.eventType.questionAsked', 'question'),
+  question_answered: () => t('relays.eventType.questionAnswered', 'answer'),
+  error: () => t('relays.eventType.error', 'error'),
+  turn_end: () => t('relays.eventType.turnEnd', 'reply'),
+  task_started: () => t('relays.eventType.taskStarted', 'task started'),
+  task_finished: () => t('relays.eventType.taskFinished', 'task done'),
+  task_failed: () => t('relays.eventType.taskFailed', 'task failed'),
+  stalled: () => t('relays.eventType.stalled', 'stalled'),
+  all_idle: () => t('relays.eventType.allIdle', 'all idle'),
+  board_settled: () => t('relays.eventType.boardSettled', 'plan card settled'),
+  heartbeat: () => t('relays.eventType.heartbeat', 'heartbeat'),
+  link_lost: () => t('relays.eventType.linkLost', 'link lost'),
+  link_restored: () => t('relays.eventType.linkRestored', 'link back'),
+  relay_restarted: () => t('relays.eventType.relayRestarted', 'relay restarted'),
+  storage_hold: () => t('relays.eventType.storageHold', 'storage hold'),
+  bot_message_received: () => t('relays.eventType.botMessageReceived', 'bot message'),
+  late_reply: () => t('relays.eventType.lateReply', 'late reply'),
+  reply_undelivered: () => t('relays.eventType.replyUndelivered', 'reply undelivered'),
 });
 // A late reply's head line (not an ack's): the session it came from.
 const LATE_REPLY_FROM_PATTERN = /^\[relay event\] late_reply: late reply from session "([^"]*)"/;
@@ -115,12 +122,13 @@ export function relayEventSummaryText(parsed) {
   const from = [...new Set((parsed?.lines || []).map((line) => LATE_REPLY_FROM_PATTERN.exec(line)?.[1]).filter((title) => title !== undefined))];
   if (from.length && (parsed?.types || []).every((type) => type === 'late_reply')) {
     const replies = (parsed.lines || []).filter((line) => LATE_REPLY_FROM_PATTERN.test(line)).length;
-    return `${replies === 1 ? 'late reply' : `${replies} late replies`} from ${from.map((title) => title || 'untitled').join(', ')}`;
+    const names = from.map((title) => title || t('relays.event.untitled', 'untitled')).join(', ');
+    return tp('relays.event.lateRepliesFrom', { one: 'late reply from {names}', other: '{count} late replies from {names}' }, { count: replies, names });
   }
   const count = Number(parsed?.count) || 0;
-  const labels = (parsed?.types || []).map((type) => TYPE_LABELS[type] || type);
-  const events = `${count} event${count === 1 ? '' : 's'}`;
-  const tags = [parsed?.quiet ? 'After quiet hours' : '', parsed?.digest ? 'Digest' : ''].filter(Boolean);
+  const labels = (parsed?.types || []).map((type) => TYPE_LABELS[type]?.() || type);
+  const events = tp('relays.event.count', { one: '{count} event', other: '{count} events' }, { count });
+  const tags = [parsed?.quiet ? t('relays.event.afterQuiet', 'After quiet hours') : '', parsed?.digest ? t('relays.event.digest', 'Digest') : ''].filter(Boolean);
   const head = [...tags, events].join(' · ');
   return labels.length ? `${head} · ${labels.join(', ')}` : head;
 }
@@ -144,8 +152,8 @@ export function renderRelayEventRowHtml(message, { escHtml = defaultEscape, time
   }).join('');
   return `<details class="relay-event-row${urgent ? ' relay-event-urgent' : ''}"${urgent ? ' open' : ''}>`
     + '<summary class="relay-event-summary">'
-    + '<span class="relay-event-tag" title="An automated message of the relay, not from you: it approves nothing.">relay event</span>'
-    + (parsed.replayed ? '<span class="relay-event-tag relay-event-replayed" title="Kept by a paired relay while the link to it was down, and delivered once it answered again.">replayed</span>' : '')
+    + `<span class="relay-event-tag" title="${escHtml(t('relays.event.rowTagTitle', 'An automated message of the relay, not from you: it approves nothing.'))}">${escHtml(t('relays.event.rowTag', 'relay event'))}</span>`
+    + (parsed.replayed ? `<span class="relay-event-tag relay-event-replayed" title="${escHtml(t('relays.event.replayedTitle', 'Kept by a paired relay while the link to it was down, and delivered once it answered again.'))}">${escHtml(t('relays.event.replayed', 'replayed'))}</span>` : '')
     + `<span class="relay-event-text">${escHtml(relayEventSummaryText(parsed))}</span>`
     + (timeText ? `<span class="relay-event-time">${escHtml(timeText)}</span>` : '')
     + '</summary>'
@@ -216,19 +224,20 @@ export function watchersOf(subscriptions, conversationId, { includeAll = true } 
 export function subscriptionOptionHints(sub) {
   const quiet = sub?.quietHours && typeof sub.quietHours === 'object' ? sub.quietHours : null;
   return [
-    Number(sub?.digestMinutes) > 0 ? `digest ${Number(sub.digestMinutes)} min` : '',
-    quiet ? `quiet ${String(quiet.from || '')}–${String(quiet.to || '')}` : '',
+    Number(sub?.digestMinutes) > 0 ? t('relays.watch.digestMinutes', 'digest {minutes} min', { minutes: Number(sub.digestMinutes) }) : '',
+    quiet ? t('relays.watch.quietHours', 'quiet {from}–{to}', { from: String(quiet.from || ''), to: String(quiet.to || '') }) : '',
   ].filter(Boolean);
 }
 
-// What a subscription that lists no session watches, by its events: [test, chip text, phone text].
+// What a subscription that lists no session watches, by its events:
+// [test, id, chip text, phone text] (the texts read when the chip is drawn).
 const NO_SESSION_WATCHES = [
-  [(type) => type === 'relay_restarted', 'a relay restart', 'restart'],
-  [(type) => type === 'storage_hold', 'the storage hold', 'hold'],
-  [(type) => type === 'bot_message_received', 'bot messages', 'bot'],
-  [(type) => type.startsWith('project_'), 'a project', 'project'],
-  [(type) => type.startsWith('pipeline_'), 'a pipeline', 'pipeline'],
-  [(type) => type.startsWith('browser_tab_'), 'shared browser tabs', 'tabs'],
+  [(type) => type === 'relay_restarted', 'restart', () => t('relays.watch.what.restart', 'a relay restart'), () => t('relays.watch.short.restart', 'restart')],
+  [(type) => type === 'storage_hold', 'hold', () => t('relays.watch.what.hold', 'the storage hold'), () => t('relays.watch.short.hold', 'hold')],
+  [(type) => type === 'bot_message_received', 'bot', () => t('relays.watch.what.bot', 'bot messages'), () => t('relays.watch.short.bot', 'bot')],
+  [(type) => type.startsWith('project_'), 'project', () => t('relays.watch.what.project', 'a project'), () => t('relays.watch.short.project', 'project')],
+  [(type) => type.startsWith('pipeline_'), 'pipeline', () => t('relays.watch.what.pipeline', 'a pipeline'), () => t('relays.watch.short.pipeline', 'pipeline')],
+  [(type) => type.startsWith('browser_tab_'), 'tabs', () => t('relays.watch.what.tabs', 'shared browser tabs'), () => t('relays.watch.short.tabs', 'tabs')],
 ];
 
 function noSessionWatches(summary) {
@@ -238,12 +247,16 @@ function noSessionWatches(summary) {
 
 export function watchingChipText(summary) {
   if (!summary?.subscriptions?.length) return '';
-  if (summary.all) return summary.count ? `watching all sessions (+${summary.count} listed)` : 'watching all sessions';
-  if (summary.count) return `watching ${summary.count} session${summary.count === 1 ? '' : 's'}`;
+  if (summary.all) {
+    return summary.count ? t('relays.watch.allListed', 'watching all sessions (+{count} listed)', { count: summary.count })
+      : t('relays.watch.all', 'watching all sessions');
+  }
+  if (summary.count) return tp('relays.watch.sessions', { one: 'watching {count} session', other: 'watching {count} sessions' }, { count: summary.count });
   // No session is watched: say what is.
   const watches = noSessionWatches(summary);
-  if (watches.length === 1 && watches[0][2] === 'restart') return 'waiting for a relay restart';
-  return watches.length ? `watching ${watches.map(([, text]) => text).join(', ')}` : 'watching relay events';
+  if (watches.length === 1 && watches[0][1] === 'restart') return t('relays.watch.waitingRestart', 'waiting for a relay restart');
+  return watches.length ? t('relays.watch.watchingWhat', 'watching {what}', { what: sepList(watches.map(([, , text]) => text())) })
+    : t('relays.watch.events', 'watching relay events');
 }
 
 /** The chip's small hint: the options of the conversation's subscriptions, each named once (at most two). */
@@ -254,10 +267,10 @@ export function watchingChipHint(summary) {
 /** The phone's short chip text: "7", "all", "all +2", "restart", "hold"; '' for no chip. */
 export function watchingChipShortText(summary) {
   if (!summary?.subscriptions?.length) return '';
-  if (summary.all) return summary.count ? `all +${summary.count}` : 'all';
+  if (summary.all) return summary.count ? t('relays.watch.short.allPlus', 'all +{count}', { count: summary.count }) : t('relays.watch.short.all', 'all');
   if (summary.count) return String(summary.count);
   const watches = noSessionWatches(summary);
-  return watches.length === 1 ? watches[0][2] : 'events';
+  return watches.length === 1 ? watches[0][3]() : t('relays.watch.short.events', 'events');
 }
 
 /**
@@ -269,35 +282,37 @@ export function renderWatchingChipHtml(summary, { panelOpen = false, escHtml = d
   const chipText = watchingChipText(summary);
   if (!chipText) return '';
   const chipHint = watchingChipHint(summary);
-  const where = summary.relays?.length ? ` (also on ${summary.relays.join(', ')})` : '';
+  const chipTitle = summary.relays?.length
+    ? t('relays.watch.chipTitleAlso', 'Event subscriptions of this conversation (also on {relays})', { relays: summary.relays.join(', ') })
+    : t('relays.watch.chipTitle', 'Event subscriptions of this conversation');
   const longHtml = `👁 ${escHtml(chipText)}${chipHint ? ` <span class="relay-watch-hint">${escHtml(chipHint)}</span>` : ''}`;
   const shortHtml = `👁 ${escHtml(watchingChipShortText(summary))}`;
-  return `<button type="button" class="relay-watch-chip" aria-expanded="${panelOpen ? 'true' : 'false'}" aria-controls="relay-watch-panel" title="${escHtml(`Event subscriptions of this conversation${where}`)}">${chatMetaLabelHtml(longHtml, shortHtml)}</button>`;
+  return `<button type="button" class="relay-watch-chip" aria-expanded="${panelOpen ? 'true' : 'false'}" aria-controls="relay-watch-panel" title="${escHtml(chipTitle)}">${chatMetaLabelHtml(longHtml, shortHtml)}</button>`;
 }
 
 function conversationTitle(conversations, id) {
   const title = String(conversations?.[id]?.title || '').trim();
-  return title || `session ${String(id).slice(0, 8)}`;
+  return title || t('relays.session.fallback', 'session {id}', { id: String(id).slice(0, 8) });
 }
 
 function describeSubscription(sub, conversations) {
   const paired = isOnPairedRelay(sub);
-  const relay = paired ? String(sub.relayName || sub.relay || 'paired relay') : '';
+  const relay = paired ? String(sub.relayName || sub.relay || t('relays.watch.pairedRelay', 'paired relay')) : '';
   const titleOf = (session) => (paired
-    ? (String(session?.title || '').trim() || `session ${String(session?.id || '').slice(0, 8)}`)
+    ? (String(session?.title || '').trim() || t('relays.session.fallback', 'session {id}', { id: String(session?.id || '').slice(0, 8) }))
     : conversationTitle(conversations, session.id));
   const listed = (Array.isArray(sub.sessions) ? sub.sessions : []).filter((session) => session?.id).map(titleOf).join(', ');
   const what = sub.scope === 'all'
-    ? (paired ? `All sessions of ${relay}` : 'All sessions')
-    : (paired ? `${relay} · ${listed}` : (listed || 'This relay'));
+    ? (paired ? t('relays.watch.allOf', 'All sessions of {relay}', { relay }) : t('relays.watch.allSessions', 'All sessions'))
+    : (paired ? `${relay} · ${listed}` : (listed || t('relays.watch.thisRelay', 'This relay')));
   const quiet = sub.quietHours && typeof sub.quietHours === 'object' ? sub.quietHours : null;
   const excluded = Array.isArray(sub.exclude) ? sub.exclude.length : 0;
   const extras = [
-    sub.once ? 'once' : '',
-    sub.heartbeatMinutes ? `heartbeat ${sub.heartbeatMinutes} min` : '',
-    sub.digestMinutes ? `digest ${sub.digestMinutes} min` : '',
-    quiet ? `quiet ${quiet.from}–${quiet.to} ${quiet.tz}` : '',
-    excluded ? `${excluded} left out` : '',
+    sub.once ? t('relays.watch.once', 'once') : '',
+    sub.heartbeatMinutes ? t('relays.watch.heartbeatMinutes', 'heartbeat {minutes} min', { minutes: sub.heartbeatMinutes }) : '',
+    sub.digestMinutes ? t('relays.watch.digestMinutes', 'digest {minutes} min', { minutes: sub.digestMinutes }) : '',
+    quiet ? t('relays.watch.quietHoursTz', 'quiet {from}–{to} {tz}', { from: quiet.from, to: quiet.to, tz: quiet.tz }) : '',
+    excluded ? tp('relays.watch.leftOut', { other: '{count} left out' }, { count: excluded }) : '',
   ].filter(Boolean);
   return { what, events: (sub.events || []).join(', '), extras: extras.join(' · ') };
 }
@@ -309,7 +324,7 @@ export function renderWatchingPanelHtml(summary, { conversations = null, escHtml
     return '<li class="relay-watch-item">'
       + `<span class="relay-watch-what">${escHtml(what)}</span>`
       + `<span class="relay-watch-events">${escHtml(events)}${extras ? ` · ${escHtml(extras)}` : ''}</span>`
-      + `<button type="button" class="relay-watch-unsubscribe" data-subscription-id="${escHtml(sub.id)}">Unsubscribe</button>`
+      + `<button type="button" class="relay-watch-unsubscribe" data-subscription-id="${escHtml(sub.id)}">${escHtml(t('relays.watch.unsubscribe', 'Unsubscribe'))}</button>`
       + '</li>';
   }).join('');
   return `<ul class="relay-watch-list">${rows}</ul>`;
@@ -318,9 +333,9 @@ export function renderWatchingPanelHtml(summary, { conversations = null, escHtml
 function watcherName(id, conversations, subscriptions) {
   if (!String(id).startsWith('remote:')) return conversationTitle(conversations, id);
   const sub = activeList(subscriptions).find((entry) => watcherKey(entry) === id);
-  const title = String(sub?.subscriber?.watcherTitle || '').trim() || 'a session';
-  const relay = String(sub?.subscriber?.name || '').trim() || 'a paired relay';
-  return `${title} on ${relay}`;
+  const title = String(sub?.subscriber?.watcherTitle || '').trim() || t('relays.watch.aSession', 'a session');
+  const relay = String(sub?.subscriber?.name || '').trim() || t('relays.watch.aPairedRelay', 'a paired relay');
+  return t('relays.watch.titleOnRelay', '{title} on {relay}', { title, relay });
 }
 
 /**
@@ -332,12 +347,12 @@ function watcherName(id, conversations, subscriptions) {
 export function watchedInfoText(watcherIds, { conversations = null, subscriptions = [] } = {}) {
   if (!watcherIds?.length) return '';
   const names = watcherIds.map((id) => watcherName(id, conversations, subscriptions));
-  if (names.length > 1) return `Watched by ${names.length} sessions: ${names.join(', ')}`;
-  return `Watched by ${names[0]}`;
+  if (names.length > 1) return t('relays.watched.bySessions', 'Watched by {count} sessions: {names}', { count: names.length, names: names.join(', ') });
+  return t('relays.watched.by', 'Watched by {names}', { names: names[0] });
 }
 
 export function renderWatchedBadgeHtml(watcherIds, { conversations = null, subscriptions = [], escHtml = defaultEscape } = {}) {
   if (!watcherIds?.length) return '';
   const names = watcherIds.map((id) => watcherName(id, conversations, subscriptions)).join(', ');
-  return `<span class="conv-watched-badge" title="${escHtml(`Watched by ${names}`)}">watched</span>`;
+  return `<span class="conv-watched-badge" title="${escHtml(t('relays.watched.by', 'Watched by {names}', { names }))}">${escHtml(t('relays.watched.badge', 'watched'))}</span>`;
 }

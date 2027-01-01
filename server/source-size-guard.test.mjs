@@ -66,7 +66,9 @@ const CEILINGS = new Map([
   // -2: the stale sweep's interval comes with the sweep's import (services/relay-stall-clock.mjs keeps it), and the sweep takes it from there.
   // -2: the relay's own Copilot clients (the session import, the model discovery) share one client factory that gives their CLI the system TEMP back.
   // -17: the relay-question body sanitizers moved to services/relay-question-context.mjs (-25), and Gemini on the Google AI plan joined the binding chain, the model, the settings service, About, shutdown and compaction (+8).
-  ['server/server-runtime.mjs', 4416],
+  // -29: the ready banner's data moved to services/relay-tunnels.mjs (buildReadyBannerData), with the full tunnel host and LAN address.
+  // -3: the Copilot billing denial read returns the stored fields by spread, with the new errorCode.
+  ['server/server-runtime.mjs', 4384],
   // -36: Select Models keeps no default model on; Grok's model save went.
   // +6: the Pipelines view (its import, open entry and view wiring).
   // -8: the preference write keeps its picks in conversation-preferences.mjs.
@@ -86,9 +88,11 @@ const CEILINGS = new Map([
   // (-27); the DeepSeek peak bar's minute tick, started and stopped with the usage modal (+4).
   // -79: the usage modal's kept report, its merge and the freshness rule moved to
   // plan-usage-cache.mjs.
-  ['server/public/app/bootstrap.js', 6240],
+  // -6: the i18n pass through t() (+23); Select Models' save of the Claude SDK,
+  // Cursor, Grok, DeepSeek, Claude API and OpenAI tabs goes through one helper (-29).
+  ['server/public/app/bootstrap.js', 6234],
   // -10: the rail's resize observer moved to transcript-rail.mjs.
-  ['server/public/app/conversation-view.js', 5262],
+  ['server/public/app/conversation-view.js', 5251],
   // -9: the BYOK session options and the switch's rebuild decision moved to
   // copilot-byok-provider.mjs (resolveByokSession, byokRebuildReason).
   // -2: the SDK generation went (1.0.113 or later only); the session options
@@ -97,7 +101,7 @@ const CEILINGS = new Map([
   // -8: a reply the relay cannot store is kept by the finished-turn store,
   // which took over the reply's own retry. -34: the continuation
   // registration's retry went to continuation-registration.mjs.
-  ['server/copilot-worker/copilot-sdk-session-process.mjs', 5137],
+  ['server/copilot-worker/copilot-sdk-session-process.mjs', 5092],
   // +6 for the local-relay branch of mapRemoteError.
   // -346: relay_info and its catalogue shaping moved to remote-relay-info.mjs
   // (after relay_info's summary had taken it to 4697).
@@ -141,7 +145,12 @@ const CEILINGS = new Map([
   // -2: an inherited project link's settle with its paired home starts once
   // the session exists (+2; the logic is in session-project-inherit.mjs);
   // the plan-only warning's words moved to remote-relay-session-create.mjs (-4).
-  ['server/services/remote-relay-dispatcher.mjs', 3613],
+  // -5: a nested create_session is refused before the caller's context, the
+  // target's reads and any card; the rule moved to remote-relay-session-create.mjs.
+  // -17: Qwen Image over relay_tool; the per-provider image checks, the
+  // version gate's words and the send-time cap refusal moved to
+  // remote-relay-image-contract.mjs and remote-relay-image-cap.mjs.
+  ['server/services/remote-relay-dispatcher.mjs', 3586],
   // -9: the quiet-turn watchdog went to claude-quiet-turn.mjs with what it grew
   // by (ending a silent turn, the bound on an interrupt the CLI ignores);
   // what is left here is its wiring.
@@ -151,7 +160,7 @@ const CEILINGS = new Map([
   // -12: the tool selection's respawn (+22) went with the window respawn to
   // claude-delivery-respawn.mjs (-34): the decision, the delivery's record,
   // its one-time note and the resume choice.
-  ['server/claude-worker/claude-session-process.mjs', 4554],
+  ['server/claude-worker/claude-session-process.mjs', 4531],
   // -8: the 🔥 toggle's DOM sync went to active-window-slider.mjs with the
   // window slider; what is left here is its wiring.
   // -28: the Claude API refusal note moved to project-import-ui.js, with New
@@ -174,10 +183,7 @@ const CEILINGS = new Map([
   // +8), and its last stale-open check is the stillWanted it already had (-7).
   // -15: New Chat's payload loads moved to new-chat-payloads.mjs (-19), and
   // Gemini on the Google AI plan joined the picker's and readiness's inputs (+4).
-  ['server/public/app/journal-view.js', 3557],
-  // -6: the explorer's upload UI lives in explorer-upload-view.js (+6 to hook
-  // it up), and the inline editors' markup moved to explorer-inline-edit-html.js (-12).
-  ['server/public/app/attachments-view.js', 3261],
+  ['server/public/app/journal-view.js', 3534],
 ]);
 
 const SOURCE_DIRS = ['server/', 'shared/', 'bin/'];

@@ -20,7 +20,7 @@ globalThis.addEventListener = window.addEventListener.bind(window);
 globalThis.removeEventListener = window.removeEventListener.bind(window);
 Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true, writable: true });
 
-const PIPELINE = { id: 'ppl_1', key: 'demo-sync', title: 'Demo sync', version: 1, text: '---\npipeline: demo-sync\n---\n', model: null, errors: [], problems: [], state: 'draft', paused: false, pausedBy: [] };
+const PIPELINE = { id: 'ppl_1', key: 'demo-sync', title: 'Demo sync', version: 1, text: '---\npipeline: demo-sync\n---\n', model: null, errors: [], problems: [], state: 'draft', paused: false, pausedBy: [] }; // i18n-ignore: pipeline state value as data
 let answerList = null;
 const listAnswered = new Promise((resolve) => { answerList = resolve; });
 const json = (body) => ({ ok: true, status: 200, json: async () => body });

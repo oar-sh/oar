@@ -19,21 +19,24 @@
 
 import { apiFetch, readableServerError } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
-import { createCoalescedRefresh, formatInboxAge } from './inbox-view.mjs';
+import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
 import { closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
   claimHolderText, closeBlockText, dependencyKeysOf, dependencyKeysText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
   MILESTONE_FILTER_POPOVER_ID, pageSearch, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
   releaseDialogNode, releaseNote, reopenDialogNode, keyList, releaseCloseDialogNode, releaseGroupDialogNode, releaseMembersDialogNode, releaseMenuItems, releaseNotesDialogNode, sliceReleaseGroupDialogNode, dismissWarningDialogNode, searchHidesSlice, setFoldAllButton, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSlicesUnfolded,
-  writeSliceUnfolded,
+  writeSliceUnfolded, readReleaseFilter, writeReleaseFilter, verifyDialogNode, agoText,
 } from './project-page-view.mjs';
+import { releaseFilter, releaseGroupsOfSlice } from './project-page-filter.mjs';
 import { projectThereUrl } from './projects-view.mjs';
 import { bindProjectPageDrag, milestoneDropOrder, sliceDropOrder } from './project-page-drag.mjs';
 import { milestoneListOf, singlesFoldId, withListOrder } from './project-page-releases.mjs';
-import { createReleaseOrder, RELEASE_MOVE_DOWN, RELEASE_MOVE_UP, withReleaseMoves } from './project-release-order.mjs';
+import { createReleaseOrder, RELEASE_MOVE_DOWN, RELEASE_MOVE_UP, releaseOrderSorted, withReleaseMoves } from './project-release-order.mjs';
 import { closeSettingsDialog, openSettingsDialog, pageSettings, refreshSettingsDialog, settingsAct, settingsDialogIn } from './project-settings-ui.js';
 import { projectImportAnswerRefusal, projectImportAnswerRequest } from './project-import-view.mjs';
+import { selectUsageTab, usageModalBody, usageModalModel, usageModalNode, usageTabKey } from './project-usage-modal.mjs';
+import { fmtDate, t, tp } from './i18n-core.mjs';
 
 const CHANGE_DEBOUNCE_MS = 400;
 // Answers that mean the card is not what the page shows any more.
@@ -50,16 +53,22 @@ const MOVE_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_SLICE_NOT_FOUND',
 // An id the address bar would resolve as a path step (`/api/projects/..` is
 // `/api/`): never asked for, it is no project of this relay.
 const PATH_STEP_IDS = new Set(['.', '..']);
-const NOT_HERE_TEXT = 'That project is not on this relay.';
+const NOT_HERE_TEXT = t('project.page.notHere', 'That project is not on this relay.');
 const CHECK_TEXT = Object.freeze({
-  ok: 'Checked: the commit is on the target branch.',
-  not_on_target: 'Checked: the commit is not on the target branch.',
-  missing: 'Checked: the commit is not in the checkout.',
-  pending: 'Not checked yet: the checkout could not say. Try again later.',
-  none: 'There is no commit to check.',
+  ok: t('project.checkAgain.ok', 'Checked: the commit is on the target branch.'),
+  not_on_target: t('project.checkAgain.notOnTarget', 'Checked: the commit is not on the target branch.'),
+  missing: t('project.checkAgain.missing', 'Checked: the commit is not in the checkout.'),
+  pending: t('project.checkAgain.pending', 'Not checked yet: the checkout could not say. Try again later.'),
+  none: t('project.checkAgain.none', 'There is no commit to check.'),
 });
 // "Check again" answered by an older relay that knows no slice target.
-const CHECK_OTHER_BRANCH_TEXT = 'The relay that made the check runs an older OAR and did not check this slice\'s branch. Nothing was stored.';
+const CHECK_OTHER_BRANCH_TEXT = t('project.checkAgain.otherBranch', 'The relay that made the check runs an older OAR and did not check this slice\'s branch. Nothing was stored.');
+// The page's refusals when the relay gave no words of its own.
+const TRY_AGAIN_TEXT = () => t('project.notice.tryAgain', 'That did not go through. Try again.');
+const PROJECT_CHANGED_TEXT = () => t('project.notice.projectChanged', 'The project changed meanwhile.');
+const KEY_RULE_TEXT = () => t('project.notice.keyRule', 'The key is letters, digits, ., - and _.');
+const NEED_TITLE_TEXT = () => t('project.notice.needTitle', 'Give it a title.');
+const THE_SLICE_TEXT = () => t('project.notice.theSlice', 'The slice');
 
 let projectId = '';
 let page = null;
@@ -79,6 +88,10 @@ let hostBound = false;
 // finds shows open.
 let filterMode = null;
 let shownAnyway = new Set();
+// Its release groups the same way: as chosen on this page (null: as this
+// browser keeps it), and the groups shown anyway because a slice in one was asked for.
+let releaseMode = null;
+let shownReleases = new Set();
 let searchText = '';
 let searchFolds = null;
 // The page funnel's popover while it is open, beside the page in its host.
@@ -189,7 +202,7 @@ export function renderProjectPageInto(host) {
     }
   }
   const next = renderProjectPage(document, offline && page ? { ...page, readOnlyReason: 'home_offline' } : page, {
-    lastSeen, failed, openThere, settings: pageSettings, unfolded, filterMode: filterModeNow(), shownAnyway, search: searchText, filterOpen: !!filterPopover,
+    lastSeen, failed, openThere, settings: pageSettings, unfolded, filterMode: filterModeNow(), shownAnyway, releaseMode: releaseModeNow(), shownReleases, search: searchText, filterOpen: !!filterPopover,
     sliceFilters: sliceFiltersNow(), shownSlices, milestoneFilterOpen: milestoneFilter?.milestoneId || '', ...remoteView(),
   });
   // What lives beside the page (the funnel's popover, the settings dialog)
@@ -250,6 +263,11 @@ function filterModeNow() {
   return filterMode ?? readFilterMode(storage(), relayIdOf(page), storeIdOf(page));
 }
 
+// Which release groups the funnel shows: the same.
+function releaseModeNow() {
+  return releaseMode ?? readReleaseFilter(storage(), relayIdOf(page), storeIdOf(page));
+}
+
 // Back and Refresh stay pinned; once the page has scrolled under them, an edge.
 const scrollWatched = new WeakSet();
 function markScrolled(host) {
@@ -291,6 +309,7 @@ const remoteUrl = (id, rest = '') => `/api/projects/remote/${encodeURIComponent(
 const REMOTE_OPS = Object.freeze([
   ['POST', /^\/slices\/([^/]+)\/check-again$/, 'slice.check_again', 'sliceId'],
   ['POST', /^\/slices\/([^/]+)\/reopen$/, 'slice.reopen', 'sliceId'],
+  ['POST', /^\/slices\/([^/]+)\/verify$/, 'slice.verify', 'sliceId'],
   ['POST', /^\/slices\/([^/]+)\/move$/, 'slice.move', 'sliceId'],
   ['POST', /^\/slices\/([^/]+)\/warnings\/(?:dismiss|undismiss)$/, 'slice.warning_dismiss', 'sliceId'],
   ['PATCH', /^\/slices\/([^/]+)$/, 'slice.change', 'sliceId'],
@@ -318,7 +337,7 @@ export function remoteOpOf(method, rest) {
 
 // The ⋮ menus' entries and the owner op each needs.
 const MILESTONE_MENU_OPS = Object.freeze({ rename: 'milestone.change', reopen: 'milestone.reopen', park: 'milestone.park', unpark: 'milestone.unpark', 'add-slice': 'slice.add' });
-const SLICE_MENU_OPS = Object.freeze({ edit: 'slice.change', reopen: 'slice.reopen', move: 'slice.move', release: 'slice.change', drop: 'slice.change', restore: 'slice.change', 'release-group': 'release.members' });
+const SLICE_MENU_OPS = Object.freeze({ edit: 'slice.change', reopen: 'slice.reopen', verify: 'slice.verify', move: 'slice.move', release: 'slice.change', drop: 'slice.change', restore: 'slice.change', 'release-group': 'release.members' });
 
 // The ops the home allows this relay; none while it is offline. Null: this relay's own page.
 function allowedOps() {
@@ -328,7 +347,7 @@ function allowedOps() {
 
 function homeLabel(details = null) {
   const home = (Array.isArray(page?.activity) ? page.activity : []).find((relay) => relay?.home === true);
-  return String(details?.relayName || page?.home?.name || home?.name || homeName || '').trim() || 'the home relay';
+  return String(details?.relayName || page?.home?.name || home?.name || homeName || '').trim() || t('project.relay.home', 'the home relay');
 }
 
 // The project's page on its home.
@@ -337,10 +356,11 @@ const homePageUrl = () => projectThereUrl(page?.home?.url, storeIdOf(page));
 // "Home relay A offline, last seen 5 min ago; shown as of 14:05." When it
 // was last seen is this relay's own reading, so it goes by this clock.
 function offlineText() {
-  const seen = offline?.lastSeenAt ? formatInboxAge(offline.lastSeenAt, Date.now()) : '';
-  const seenText = seen ? `, last seen ${seen === 'just now' ? 'just now' : `${seen} ago`}` : '';
-  const time = shownAt ? new Date(shownAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  return `Home relay ${offline?.name || homeLabel()} offline${seenText}${time ? `; shown as of ${time}` : ''}.`;
+  const seen = offline?.lastSeenAt ? agoText(offline.lastSeenAt, Date.now()) : '';
+  const time = shownAt ? fmtDate(shownAt, { hour: '2-digit', minute: '2-digit' }) : '';
+  const relay = offline?.name || homeLabel();
+  const line = seen ? t('project.offline.seen', 'Home relay {relay} offline, last seen {ago}', { relay, ago: seen }) : t('project.offline.line', 'Home relay {relay} offline', { relay });
+  return time ? t('project.offline.shownAsOf', '{line}; shown as of {time}.', { line, time }) : t('project.offline.lineEnd', '{line}.', { line });
 }
 
 // What a paired relay's page draws beside the page's own options.
@@ -368,11 +388,11 @@ async function pageCall(id, rest, { method, body = null }) {
   if (!homeRelayId) return request(projectUrl(id, rest), { method, body });
   const call = remoteOpOf(method, rest);
   if (!call || !allowedOps().has(call.op)) {
-    return { ok: false, response: null, refusal: `That is done on ${homeLabel()}.`, code: 'PROJECT_REMOTE_NOT_ALLOWED', details: null, status: 0 };
+    return { ok: false, response: null, refusal: t('project.remote.doneOnHome', 'That is done on {relay}.', { relay: homeLabel() }), code: 'PROJECT_REMOTE_NOT_ALLOWED', details: null, status: 0 };
   }
   const result = await request(remoteUrl(id, '/write'), { method: 'POST', body: { op: call.op, params: call.params, body: body || {} } });
   if (!result.ok && result.code === 'PROJECT_HOME_OFFLINE' && result.details?.outcome === 'unknown') {
-    result.refusal = `The change may have reached ${homeLabel(result.details)}; reading the page again.`;
+    result.refusal = t('project.remote.mayHaveReached', 'The change may have reached {relay}; reading the page again.', { relay: homeLabel(result.details) });
   }
   return result;
 }
@@ -485,7 +505,7 @@ async function load() {
     }
   } else if (!page || result.code) {
     page = null;
-    failed = readableServerError(result.refusal) || 'no answer from this relay';
+    failed = readableServerError(result.refusal) || t('project.page.noAnswer', 'no answer from this relay');
     offline = null;
     // A moved project keeps its id: its page on the relay it went to. A
     // paired relay's that this relay cannot show: its page on its home.
@@ -510,6 +530,7 @@ function closeOpenDialogs() {
   closeReopen();
   closeMove();
   closeForm();
+  closeUsage();
   closeContextMenu();
 }
 
@@ -556,6 +577,8 @@ function resetFilter() {
   closeSettingsDialog({ focus: false });
   filterMode = null;
   shownAnyway = new Set();
+  releaseMode = null;
+  shownReleases = new Set();
   searchText = '';
   searchFolds = null;
   sliceSearches = new Map();
@@ -577,6 +600,7 @@ export function closeProjectPage() {
   closeReopen();
   closeMove();
   closeForm();
+  closeUsage();
   closeContextMenu();
   return true;
 }
@@ -603,14 +627,17 @@ export function noteProjectPageCards() {
 
 /**
  * Socket (message_status): a turn of one of this relay's sessions on the page
- * started, queued or ended, so what is active now may have changed. Reloads
- * from this relay only; a paired relay's sessions follow on Refresh.
+ * started, queued or ended, so what is active now may have changed: a
+ * session linked to it, or one that claimed one of its in-progress slices
+ * (`claimers`). Reloads from this relay only; a paired relay's sessions
+ * follow on Refresh.
  */
 export function noteProjectPageTurn(conversationId) {
   const id = String(conversationId || '').trim();
   if (!projectId || !id || !Array.isArray(page?.activity)) return false;
   const self = page.activity.find((relay) => relay?.self === true);
-  if (!Array.isArray(self?.sessions) || !self.sessions.some((session) => session?.id === id)) return false;
+  const linked = Array.isArray(self?.sessions) && self.sessions.some((session) => session?.id === id);
+  if (!linked && !(Array.isArray(self?.claimers) && self.claimers.includes(id))) return false;
   noteChange();
   return true;
 }
@@ -618,12 +645,12 @@ export function noteProjectPageTurn(conversationId) {
 async function checkAgain(data) {
   const result = await pageCall(data.projectId || projectId, `/slices/${encodeURIComponent(data.sliceId || '')}/check-again`, { method: 'POST', body: {} });
   if (!result.ok) {
-    showTransientRelayNotice(readableServerError(result.refusal) || 'The check did not run. Try again.', 6000);
+    showTransientRelayNotice(readableServerError(result.refusal) || t('project.checkAgain.failed', 'The check did not run. Try again.'), 6000);
     if (MOVE_CODES.has(result.code)) await reload();
     return;
   }
   const answer = result.response || {};
-  const text = answer.otherBranch ? CHECK_OTHER_BRANCH_TEXT : answer.superseded ? 'Checked, but the slice changed meanwhile.' : (CHECK_TEXT[answer.result] || 'Checked.');
+  const text = answer.otherBranch ? CHECK_OTHER_BRANCH_TEXT : answer.superseded ? t('project.checkAgain.superseded', 'Checked, but the slice changed meanwhile.') : (CHECK_TEXT[answer.result] || t('project.checkAgain.checked', 'Checked.'));
   showTransientRelayNotice(text, 6000);
   await reload();
 }
@@ -631,13 +658,13 @@ async function checkAgain(data) {
 async function answerVerification(card, data, decision) {
   const note = String(card?.querySelector('.inbox-answer-text')?.value || '').trim();
   if (decision === 'reject' && !note) {
-    showTransientRelayNotice('Say in the note why you reject it.');
+    showTransientRelayNotice(t('project.verification.rejectWhy', 'Say in the note why you reject it.'));
     return;
   }
   const body = { decision, note, version: data.version === undefined ? null : Number(data.version) };
   const result = await pageCall(data.projectId || (homeRelayId ? projectId : ''), `/verifications/${encodeURIComponent(data.itemId || '')}/answer`, { method: 'POST', body });
   if (!result.ok) {
-    showTransientRelayNotice(readableServerError(result.refusal) || 'The answer did not go through. Try again.');
+    showTransientRelayNotice(readableServerError(result.refusal) || t('project.verification.failed', 'The answer did not go through. Try again.'));
     // Decided meanwhile, or the slice changed: show it as it is now.
     if (VERIFY_STALE_CODES.has(result.code)) await reload();
     return;
@@ -679,15 +706,14 @@ function focusAfterReopen(sliceId, opener) {
 export function reopenToldText(told) {
   const list = Array.isArray(told) ? told : [];
   const count = (outcome) => list.filter((entry) => entry?.outcome === outcome).length;
-  const sessions = (n) => `${n} session${n === 1 ? '' : 's'}`;
   const here = count('told');
   const pending = count('pending');
   const gone = list.filter((entry) => entry?.outcome === 'skipped' && entry?.reason !== 'same_session').length;
   const parts = [];
-  if (here) parts.push(`${sessions(here)} told`);
-  if (pending) parts.push(`${sessions(pending)} on a paired relay being told`);
-  if (gone) parts.push(`${sessions(gone)} archived or gone, not told`);
-  return parts.length ? `Reopened: ${parts.join('; ')}.` : 'Reopened. No agent session worked on it, so none was told.';
+  if (here) parts.push(tp('project.reopen.told', { one: '{count} session told', other: '{count} sessions told' }, { count: here }));
+  if (pending) parts.push(tp('project.reopen.toldPending', { one: '{count} session on a paired relay being told', other: '{count} sessions on a paired relay being told' }, { count: pending }));
+  if (gone) parts.push(tp('project.reopen.toldGone', { one: '{count} session archived or gone, not told', other: '{count} sessions archived or gone, not told' }, { count: gone }));
+  return parts.length ? t('project.reopen.toldLine', 'Reopened: {parts}.', { parts: parts.join('; ') }) : t('project.reopen.toldNone', 'Reopened. No agent session worked on it, so none was told.');
 }
 
 function openReopen(opener) {
@@ -715,7 +741,7 @@ function openReopen(opener) {
     if (submit.disabled) return;
     const reason = note.value.trim();
     if (!reason) {
-      say('Say why you reopen it.');
+      say(t('project.reopen.why', 'Say why you reopen it.'));
       note.focus();
       return;
     }
@@ -727,13 +753,13 @@ function openReopen(opener) {
       const rest = `/slices/${encodeURIComponent(data.sliceId || '')}/reopen`;
       const result = await pageCall(data.projectId || projectId, rest, { method: 'POST', body: { state, note: reason, version } });
       if (!result.ok && !REOPEN_STALE_CODES.has(result.code)) {
-        say(readableServerError(result.refusal) || 'The reopen did not go through. Try again.');
+        say(readableServerError(result.refusal) || t('project.reopen.failed', 'The reopen did not go through. Try again.'));
         return;
       }
       // Drawn as it is now before the dialog closes, so focus lands on the new page.
       await reload();
       closeReopen();
-      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The slice changed meanwhile.', 6000);
+      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || t('project.notice.sliceChanged', 'The slice changed meanwhile.'), 6000);
       else showTransientRelayNotice(reopenToldText(result.response?.told), 6000);
     } finally {
       submit.disabled = false;
@@ -773,7 +799,8 @@ export function openSliceReopen(sliceId) {
 /**
  * A slice asked for (by its id or key) that the page funnel leaves out: a
  * search that hides it is cleared, and a milestone its choice leaves out is
- * shown anyway, until a choice is made again or the page closes. One its
+ * shown anyway, until a choice is made again or the page closes; so is a
+ * release group its Releases choice leaves out. One its
  * milestone's funnel leaves out is shown anyway too, until that funnel's
  * states are chosen again or the page closes. True when it was hidden and is
  * drawn now.
@@ -800,6 +827,13 @@ export function revealProjectPageSlice(slice) {
     shownSlices.add(sliceId);
     shown = true;
   }
+  // The release group it is shown in, when the funnel's Releases leave it out.
+  const groupsOut = releaseFilter(releaseGroupsOfPage(), { mode: releaseModeNow(), shownAnyway: shownReleases }).hidden;
+  for (const groupId of releaseGroupsOfSlice(releaseGroupsOfPage(), page.milestones, milestoneId, wanted)) {
+    if (!groupsOut.has(groupId)) continue;
+    shownReleases.add(groupId);
+    shown = true;
+  }
   if (!shown) return false;
   paint();
   searchFolds = searchText.trim() ? searchFolds : null;
@@ -813,9 +847,21 @@ export function revealProjectPageSlice(slice) {
 // goes back to the funnel.
 
 const pageFunnel = () => document.querySelector('.project-page [data-page-action="page-filter"]');
+const SEARCH_PLACEHOLDER = () => t('project.filter.searchPlaceholder', 'Key, title or owner');
 
 function filterOptions() {
   return finishedFilter(page?.milestones, { mode: filterModeNow() }).options;
+}
+
+// The Releases section, while the project has release groups.
+const RELEASE_MODE_NAME = 'project-page-release-mode';
+const releaseGroupsOfPage = () => (Array.isArray(page?.releaseGroups) ? page.releaseGroups : []);
+// The groups the funnel leaves out now; a group's Move up and Move down pass them.
+function hiddenReleaseIds() {
+  return releaseFilter(releaseGroupsOfPage(), { mode: releaseModeNow(), shownAnyway: shownReleases }).hidden;
+}
+function releaseOptions() {
+  return releaseFilter(releaseGroupsOfPage(), { mode: releaseModeNow() }).options;
 }
 
 // Under the funnel, its right edge at the funnel's but never past the screen's
@@ -841,7 +887,8 @@ function placeUnder(popover, funnel) {
 
 // After a repaint: the choices and counts as the page has them now.
 function syncPageFilter() {
-  updateFilterPopover(filterPopover, filterOptions());
+  updateFilterPopover(filterPopover, filterOptions(), 'project-page-filter-mode');
+  updateFilterPopover(filterPopover, releaseOptions(), RELEASE_MODE_NAME);
   placePageFilter();
 }
 
@@ -851,18 +898,21 @@ function openPageFilter(funnel) {
   closeMilestoneFilter();
   const popover = filterPopoverNode(document, {
     id: PAGE_FILTER_POPOVER_ID,
-    label: 'Filter milestones',
-    searchLabel: 'Search milestones and slices',
-    placeholder: 'Key, title or owner',
+    label: t('project.filter.milestonesLabel', 'Filter milestones'),
+    searchLabel: t('project.filter.searchPage', 'Search milestones and slices'),
+    placeholder: SEARCH_PLACEHOLDER(),
     search: searchText,
     name: 'project-page-filter-mode',
-    legend: 'Milestones',
+    legend: t('project.filter.milestonesLegend', 'Milestones'),
     options: filterOptions(),
+    sections: releaseGroupsOfPage().length ? [{ name: RELEASE_MODE_NAME, legend: t('project.filter.releasesLegend', 'Releases'), options: releaseOptions() }] : [],
   });
   const field = popover.querySelector('.project-filter-search');
   field.addEventListener('input', () => setSearch(field.value));
   popover.addEventListener('change', (event) => {
-    if (event.target?.name === 'project-page-filter-mode' && event.target.checked) setFilterMode(event.target.value);
+    if (!event.target?.checked) return;
+    if (event.target.name === 'project-page-filter-mode') setFilterMode(event.target.value);
+    else if (event.target.name === RELEASE_MODE_NAME) setReleaseMode(event.target.value);
   });
   popover.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
@@ -907,6 +957,15 @@ function setFilterMode(mode) {
   filterMode = mode;
   shownAnyway = new Set();
   writeFilterMode(storage(), relayIdOf(page), storeIdOf(page), mode);
+  paint();
+}
+
+// Its choice of release groups: kept beside it; the groups shown anyway go back to the rule.
+function setReleaseMode(mode) {
+  if (!page) return;
+  releaseMode = mode;
+  shownReleases = new Set();
+  writeReleaseFilter(storage(), relayIdOf(page), storeIdOf(page), mode);
   paint();
 }
 
@@ -956,15 +1015,15 @@ function openMilestoneFilter(funnel) {
   const title = String(milestone.title || milestone.key || '').trim();
   const node = filterPopoverNode(document, {
     id: MILESTONE_FILTER_POPOVER_ID,
-    label: `Filter the slices of ${title || 'the milestone'}`,
-    searchLabel: 'Search slices',
-    placeholder: 'Key, title or owner',
+    label: t('project.filter.slicesOf', 'Filter the slices of {milestone}', { milestone: title || t('project.milestoneDialog.theMilestone', 'the milestone') }),
+    searchLabel: t('project.filter.searchSlices', 'Search slices'),
+    placeholder: SEARCH_PLACEHOLDER(),
     search: sliceSearches.get(id) || '',
     type: 'checkbox',
     name: 'project-milestone-filter-state',
-    legend: 'Slice states',
+    legend: t('project.filter.sliceStates', 'Slice states'),
     options: milestoneFilterOptions(id),
-    actions: [{ id: 'all', label: 'All' }, { id: 'none', label: 'None' }],
+    actions: [{ id: 'all', label: t('project.filter.all', 'All') }, { id: 'none', label: t('project.filter.none', 'None') }],
   });
   const field = node.querySelector('.project-filter-search');
   field.addEventListener('input', () => setSliceSearch(id, field.value));
@@ -1138,7 +1197,7 @@ function openMove(opener) {
       const rest = `/slices/${encodeURIComponent(data.sliceId || '')}/move`;
       const result = await pageCall(data.projectId || projectId, rest, { method: 'POST', body });
       if (!result.ok && !MOVE_STALE_CODES.has(result.code)) {
-        say(readableServerError(result.refusal) || 'The move did not go through. Try again.');
+        say(readableServerError(result.refusal) || t('project.move.failed', 'The move did not go through. Try again.'));
         return;
       }
       if (result.ok) {
@@ -1150,7 +1209,7 @@ function openMove(opener) {
       // Drawn where it went now: a single slice of a group opens that group's folds.
       if (moved) showFoldsAround(data.sliceId || '', target.id);
       closeMove();
-      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The project changed meanwhile.', 6000);
+      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || PROJECT_CHANGED_TEXT(), 6000);
     } finally {
       submit.disabled = false;
     }
@@ -1191,12 +1250,17 @@ function focusBack(find, opener) {
 // What a refused close names: the open slices the answer lists.
 function closeRefusalText(result) {
   const open = Array.isArray(result.details?.open) ? result.details.open : [];
-  if (open.length) return `Not closed: ${closeBlockText('open', open)}`;
-  if (Array.isArray(result.details?.awaitingOwner) && result.details.awaitingOwner.length) return 'Not closed: a verification waits on you.';
-  return readableServerError(result.refusal) || 'The project changed meanwhile.';
+  if (open.length) return t('project.milestone.notClosed', 'Not closed: {why}', { why: closeBlockText('open', open) });
+  if (Array.isArray(result.details?.awaitingOwner) && result.details.awaitingOwner.length) return t('project.milestone.notClosedWaits', 'Not closed: a verification waits on you.');
+  return readableServerError(result.refusal) || PROJECT_CHANGED_TEXT();
 }
 
-const STEP_DONE_TEXT = Object.freeze({ close: 'Milestone closed.', reopen: 'Milestone reopened.', park: 'Milestone parked: it counts nowhere until unparked.', unpark: 'Milestone unparked.' });
+const STEP_DONE_TEXT = Object.freeze({
+  close: t('project.milestone.closedNotice', 'Milestone closed.'),
+  reopen: t('project.milestone.reopenedNotice', 'Milestone reopened.'),
+  park: t('project.milestone.parkedNotice', 'Milestone parked: it counts nowhere until unparked.'),
+  unpark: t('project.milestone.unparkedNotice', 'Milestone unparked.'),
+});
 
 async function milestoneStep(milestoneId, step, opener) {
   const milestone = rawMilestone(milestoneId);
@@ -1205,12 +1269,13 @@ async function milestoneStep(milestoneId, step, opener) {
   const result = await pageCall(projectId, rest, { method: 'POST', body: { version: versionOf(milestone.version) } });
   if (result.ok) {
     const pending = Array.isArray(result.response?.pendingChecks) ? result.response.pendingChecks.length : 0;
-    const extra = step === 'close' && pending ? ` ${pending === 1 ? 'One commit check is' : `${pending} commit checks are`} still pending.` : '';
+    const extra = step === 'close' && pending
+      ? ` ${tp('project.milestone.checksPending', { one: 'One commit check is still pending.', other: '{count} commit checks are still pending.' }, { count: pending })}` : '';
     showTransientRelayNotice(`${STEP_DONE_TEXT[step]}${extra}`, 6000);
   } else if (result.code === 'PROJECT_MILESTONE_NOT_DONE') {
     showTransientRelayNotice(closeRefusalText(result), 8000);
   } else {
-    showTransientRelayNotice(readableServerError(result.refusal) || 'That did not go through. Try again.', 6000);
+    showTransientRelayNotice(readableServerError(result.refusal) || TRY_AGAIN_TEXT(), 6000);
   }
   if (result.ok || OWNER_STALE_CODES.has(result.code)) await reload();
   focusBack(() => milestoneMenuOf(milestoneId), opener);
@@ -1230,7 +1295,7 @@ function openMilestoneMenu(opener) {
     return milestoneStep(milestoneId, id, opener);
   };
   openMenuUnder(opener, entries, run, {
-    label: `Milestone ${milestone.title || milestone.key || ''}`.trim(),
+    label: t('project.milestone.menuLabel', 'Milestone {milestone}', { milestone: milestone.title || milestone.key || '' }).trim(),
     focus: () => focusBack(() => milestoneMenuOf(milestoneId), opener),
   });
 }
@@ -1241,7 +1306,7 @@ function remoteMenu(entries, ops) {
   const allowed = allowedOps();
   if (!allowed) return entries;
   return entries.flatMap((entry) => {
-    if (entry.id === 'close') return homePageUrl() ? [{ id: 'close-there', label: `Close: do this on ${homeLabel()}` }] : [];
+    if (entry.id === 'close') return homePageUrl() ? [{ id: 'close-there', label: t('project.milestoneMenu.closeThere', 'Close: do this on {relay}', { relay: homeLabel() }) }] : [];
     return allowed.has(ops[entry.id]) ? [entry] : [];
   });
 }
@@ -1314,8 +1379,11 @@ function releaseMenuOf(releaseId) {
 
 // The groups' order (project-release-order.mjs): a head dropped, Move up and Move down.
 // Release groups are the home's alone: on a paired relay's page neither moves one.
+// Sorted by version (the home's Settings → General → Projects) neither moves one either.
+const releasesSorted = () => releaseOrderSorted(page?.releaseOrder);
 const releaseOrder = createReleaseOrder({
-  mayMove: () => !homeRelayId,
+  mayMove: () => !homeRelayId && !releasesSorted(),
+  hiddenIds: () => hiddenReleaseIds(),
   getPage: () => page,
   setPage: (next) => { page = next; },
   openId: () => projectId,
@@ -1345,7 +1413,7 @@ function releaseCloseRefusalText(result) {
   const said = readableServerError(result.refusal);
   if (said) return said;
   const open = Array.isArray(result.details?.open) ? result.details.open.map((slice) => String(slice?.key || slice?.id || '')).filter(Boolean) : [];
-  return open.length ? `Not closed: not merged or dropped yet: ${open.join(', ')}.` : 'That did not go through. Try again.';
+  return open.length ? t('project.releases.notClosed', 'Not closed: not merged or dropped yet: {keys}.', { keys: open.join(', ') }) : TRY_AGAIN_TEXT();
 }
 
 // Add release group (no id) or Change one: what changed goes.
@@ -1357,7 +1425,7 @@ function openReleaseGroupDialog(opener, releaseId = '') {
       const key = values.key === undefined ? undefined : String(values.key).trim();
       const title = String(values.title || '').trim();
       const goal = String(values.goal || '').trim();
-      if (key !== undefined && !KEY_RULE.test(key)) return void say('The key is letters, digits, ., - and _.', 'key');
+      if (key !== undefined && !KEY_RULE.test(key)) return void say(KEY_RULE_TEXT(), 'key');
       if (!group) return pageCall(projectId, '/releases', { method: 'POST', body: { key, title, goal, version: versionOf(page?.project?.version) } });
       const changes = {};
       if (key !== undefined && key !== String(group.key || '')) changes.key = key;
@@ -1388,7 +1456,10 @@ function openReleaseMembers(opener, releaseId) {
       for (const kind of ['milestones', 'slices']) {
         const typed = keyList(values[kind]);
         const unknown = typed.keys.filter((key) => !known[kind].has(key));
-        if (unknown.length) return void say(`No ${kind === 'milestones' ? 'milestone' : 'slice'} ${unknown.join(', ')} in this project.`, kind);
+        if (unknown.length) {
+          const keys = unknown.join(', ');
+          return void say(kind === 'milestones' ? t('project.releases.noMilestone', 'No milestone {keys} in this project.', { keys }) : t('project.releases.noSlice', 'No slice {keys} in this project.', { keys }), kind);
+        }
         const added = typed.keys.filter((key) => !before[kind].includes(key));
         const removed = before[kind].filter((key) => !typed.keys.includes(key));
         if (added.length) add[kind] = added;
@@ -1413,14 +1484,14 @@ function openReleaseClose(opener, releaseId) {
       const commit = String(values.commit || '').trim();
       const tag = String(values.tag || '').trim();
       const notes = String(values.notes || '');
-      if (!releaseVersion) return void say('Give the release version.', 'releaseVersion');
-      if (!commit) return void say('Name the commit it ships.', 'commit');
+      if (!releaseVersion) return void say(t('project.closeDialog.needVersion', 'Give the release version.'), 'releaseVersion');
+      if (!commit) return void say(t('project.closeDialog.needCommit', 'Name the commit it ships.'), 'commit');
       const body = { releaseVersion, commit, ...(tag ? { tag } : {}), notes, version: versionOf(group.version) };
       const result = await pageCall(projectId, releasePath(releaseId, '/close'), { method: 'POST', body });
       if (!result.ok && result.code === 'PROJECT_RELEASE_NOT_DONE') return void say(releaseCloseRefusalText(result));
       return result;
     },
-    done: () => showTransientRelayNotice(`Released ${String(group.key || 'the group')}.`, 6000),
+    done: () => showTransientRelayNotice(t('project.releases.releasedNotice', 'Released {group}.', { group: String(group.key || t('project.releases.theGroup', 'the group')) }), 6000),
     focus: () => focusBack(() => releaseMenuOf(releaseId), opener),
   });
 }
@@ -1443,12 +1514,12 @@ async function releaseStep(releaseId, step, opener) {
   const group = rawRelease(releaseId);
   if (!group) return;
   const key = String(group.key || '');
-  if (step === 'delete' && !window.confirm(`Delete the release group ${key}? Its milestones and slices stay.`)) return;
+  if (step === 'delete' && !window.confirm(t('project.releases.deleteConfirm', 'Delete the release group {group}? Its milestones and slices stay.', { group: key }))) return;
   const result = step === 'delete'
     ? await pageCall(projectId, releasePath(releaseId), { method: 'DELETE', body: { version: versionOf(group.version) } })
     : await pageCall(projectId, releasePath(releaseId, '/reopen'), { method: 'POST', body: { version: versionOf(group.version) } });
-  if (result.ok) showTransientRelayNotice(step === 'delete' ? `Release group ${key} deleted.` : `Release ${key} reopened.`, 6000);
-  else showTransientRelayNotice(readableServerError(result.refusal) || 'That did not go through. Try again.', 8000);
+  if (result.ok) showTransientRelayNotice(step === 'delete' ? t('project.releases.deletedNotice', 'Release group {group} deleted.', { group: key }) : t('project.releases.reopenedNotice', 'Release {group} reopened.', { group: key }), 6000);
+  else showTransientRelayNotice(readableServerError(result.refusal) || TRY_AGAIN_TEXT(), 8000);
   if (result.ok || OWNER_STALE_CODES.has(result.code)) await reload();
   focusBack(() => releaseMenuOf(releaseId) || document.querySelector('.project-page [data-page-action="add-release"]'), opener);
 }
@@ -1465,8 +1536,8 @@ function openReleaseMenu(opener) {
     if (id === RELEASE_MOVE_UP || id === RELEASE_MOVE_DOWN) return Promise.resolve(releaseOrder.step(releaseId, id)).then(() => focusBack(() => releaseMenuOf(releaseId), opener));
     return releaseStep(releaseId, id, opener);
   };
-  openMenuUnder(opener, withReleaseMoves(releaseMenuItems(group), rawReleases().map((each) => String(each?.id || '')), releaseId), run, {
-    label: `Release group ${group.key || ''}`.trim(),
+  openMenuUnder(opener, withReleaseMoves(releaseMenuItems(group), releasesSorted() ? [] : rawReleases().map((each) => String(each?.id || '')), releaseId, hiddenReleaseIds()), run, {
+    label: t('project.releases.menuLabel', 'Release group {group}', { group: group.key || '' }).trim(),
     focus: () => focusBack(() => releaseMenuOf(releaseId), opener),
   });
 }
@@ -1500,13 +1571,13 @@ function rawSlice(sliceId) {
   return null;
 }
 
-// A slice's ⋮ menu: Edit, Reopen, Move, Release claim, Drop, Restore (sliceMenuItems).
+// A slice's ⋮ menu: Edit, Reopen, Mark verified, Move, Release claim, Drop, Restore (sliceMenuItems).
 function openSliceMenu(opener) {
   const sliceId = opener.dataset.sliceId || '';
   const slice = rawSlice(sliceId);
   if (!slice) return;
   const releaseGroup = rawReleases().some((group) => group?.state === 'open' || String(group?.id || '') === String(slice.releaseGroupId || ''));
-  const entries = remoteMenu(sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0, claimed: !!claimHolderText(slice.claimed), releaseGroup }), SLICE_MENU_OPS);
+  const entries = remoteMenu(sliceMenuItems({ state: slice.state, move: moveTargets(page, sliceId).length > 0, claimed: !!claimHolderText(slice.claimed), releaseGroup, verify: true }), SLICE_MENU_OPS);
   const run = (id) => {
     // Reopen and Move open from the ⋮ (it carries what they read) as drawn now.
     const from = sliceMenuOf(sliceId) || opener;
@@ -1515,12 +1586,13 @@ function openSliceMenu(opener) {
     if (id === 'release-group') return openSliceReleaseGroup(from, sliceId);
     if (id === 'edit') return openSliceDialog(from, { sliceId });
     if (id === 'release') return openReleaseDialog(from, sliceId);
+    if (id === 'verify') return openVerifyDialog(from, sliceId);
     if (id === 'drop') return openDropDialog(from, sliceId);
     if (id === 'restore') return restoreSlice(sliceId, from);
     return null;
   };
   openMenuUnder(opener, entries, run, {
-    label: `Slice ${slice.key || slice.title || ''}`.trim(),
+    label: t('project.slice.menuLabel', 'Slice {slice}', { slice: slice.key || slice.title || '' }).trim(),
     focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
   });
 }
@@ -1535,8 +1607,8 @@ async function restoreSlice(sliceId, opener) {
   const slice = rawSlice(sliceId);
   if (!slice) return;
   const result = await changeSlice(sliceId, { state: 'planned', version: versionOf(slice.version) });
-  if (result.ok) showTransientRelayNotice(`${slice.key || 'The slice'} is planned again.`, 6000);
-  else showTransientRelayNotice(readableServerError(result.refusal) || 'That did not go through. Try again.', 6000);
+  if (result.ok) showTransientRelayNotice(t('project.slice.plannedAgain', '{slice} is planned again.', { slice: slice.key || THE_SLICE_TEXT() }), 6000);
+  else showTransientRelayNotice(readableServerError(result.refusal) || TRY_AGAIN_TEXT(), 6000);
   if (result.ok || OWNER_STALE_CODES.has(result.code)) await reload();
   focusBack(() => sliceMenuOf(sliceId), opener);
 }
@@ -1554,10 +1626,10 @@ function openSliceDialog(opener, { sliceId = '', milestoneId = '' } = {}) {
     send: async (values, say) => {
       const title = String(values.title || '').trim();
       const notes = String(values.notes || '');
-      if (!title) return void say('Give it a title.', 'title');
+      if (!title) return void say(NEED_TITLE_TEXT(), 'title');
       if (!slice) {
         const key = String(values.key || '').trim();
-        if (!KEY_RULE.test(key)) return void say('The key is letters, digits, ., - and _.', 'key');
+        if (!KEY_RULE.test(key)) return void say(KEY_RULE_TEXT(), 'key');
         const body = { milestone: milestoneId, key, title, notes, state: values.state || 'planned', milestoneVersion: versionOf(milestone.version) };
         return pageCall(projectId, '/slices', { method: 'POST', body });
       }
@@ -1603,7 +1675,7 @@ function openRemoveLink(opener) {
   const next = order[at + 1] ?? order[at - 1] ?? null;
   openForm(removeLinkDialogNode(document, { linkText: data.linkText, sliceKey: rawSlice(sliceId)?.key }), {
     send: () => pageCall(data.projectId || projectId, `/links/${linkId}`, { method: 'DELETE' }),
-    done: () => showTransientRelayNotice('Link removed.', 4000),
+    done: () => showTransientRelayNotice(t('project.notice.linkRemoved', 'Link removed.'), 4000),
     focus: () => focusBack(() => {
       const still = removes();
       return still.find((node) => Number(node.dataset.linkId) === linkId) || still.find((node) => Number(node.dataset.linkId) === next) || sliceMenuOf(sliceId);
@@ -1628,13 +1700,13 @@ function openDismissWarning(opener) {
   openForm(dismissWarningDialogNode(document, { sliceKey: slice?.key, warningText: warning?.text }), {
     send: async (values, say) => {
       const note = String(values.note || '').trim();
-      if (!note) return void say('Say why you dismiss it.', 'note');
+      if (!note) return void say(t('project.notice.dismissWhy', 'Say why you dismiss it.'), 'note');
       const mode = values.mode === 'confirmed' ? 'confirmed' : 'dismissed';
       // The commit the page shows: another one since answers a conflict, and the page reloads.
       const commit = String((slice?.state === 'verified' ? slice?.verified?.commit : slice?.implemented?.commit) || '');
       return pageCall(data.projectId || projectId, `/slices/${encodeURIComponent(sliceId)}/warnings/dismiss`, { method: 'POST', body: { kind, mode, note, commit } });
     },
-    done: () => showTransientRelayNotice('Warning dismissed for this commit.', 4000),
+    done: () => showTransientRelayNotice(t('project.notice.warningDismissed', 'Warning dismissed for this commit.'), 4000),
     focus: () => focusBack(() => warningButtonOf('warning-undismiss', sliceId, kind) || sliceMenuOf(sliceId), opener),
   });
 }
@@ -1645,9 +1717,9 @@ async function undoDismissal(data) {
   // The commit of the dismissal the page shows: another one since is a conflict.
   const commit = String((Array.isArray(rawSlice(sliceId)?.dismissedWarnings) ? rawSlice(sliceId).dismissedWarnings : []).find((item) => item?.kind === data.kind)?.commit || '');
   const result = await pageCall(data.projectId || projectId, `/slices/${encodeURIComponent(sliceId)}/warnings/undismiss`, { method: 'POST', body: { kind: data.kind || '', commit, undo: true } });
-  if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The undo did not go through. Try again.', 6000);
+  if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || t('project.notice.undoFailed', 'The undo did not go through. Try again.'), 6000);
   await reload();
-  if (result.ok) showTransientRelayNotice('Dismissal undone.', 4000);
+  if (result.ok) showTransientRelayNotice(t('project.notice.dismissalUndone', 'Dismissal undone.'), 4000);
 }
 
 // Drop: asks why (the history keeps it), then planned/ready/… → dropped.
@@ -1657,7 +1729,7 @@ function openDropDialog(opener, sliceId) {
   openForm(dropDialogNode(document, { sliceKey: slice.key }), {
     send: async (values, say) => {
       const note = String(values.note || '').trim();
-      if (!note) return void say('Say why you drop it.', 'note');
+      if (!note) return void say(t('project.notice.dropWhy', 'Say why you drop it.'), 'note');
       return changeSlice(sliceId, { state: 'dropped', note, version: versionOf(slice.version) });
     },
     focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
@@ -1672,7 +1744,46 @@ function openReleaseDialog(opener, sliceId) {
   if (!slice) return;
   openForm(releaseDialogNode(document, { sliceKey: slice.key, holder: claimHolderText(slice.claimed) }), {
     send: (values) => changeSlice(sliceId, { state: 'ready', note: releaseNote(values.note), version: versionOf(slice.version) }),
-    done: () => showTransientRelayNotice(`${slice.key || 'The slice'} is ready again; its claim is released.`, 6000),
+    done: () => showTransientRelayNotice(t('project.notice.claimReleased', '{slice} is ready again; its claim is released.', { slice: slice.key || THE_SLICE_TEXT() }), 6000),
+    focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
+  });
+}
+
+// Mark verified…: the owner's own verify, with an optional note and the
+// commit (the implemented one, editable). One no implementer handed in
+// (in progress, ready) is confirmed first. A failed commit check is said
+// in the dialog, whose button then reads "Verify anyway": sent again with
+// force, once; a changed commit is checked afresh.
+function openVerifyDialog(opener, sliceId) {
+  const slice = rawSlice(sliceId);
+  if (!slice) return;
+  const key = slice.key || t('project.dialog.theSlice', 'the slice');
+  if (slice.state !== 'implemented' && !window.confirm(t('project.verifyDialog.confirmByHand', 'No implementer handed in {slice}. Mark it verified by hand?', { slice: key }))) return;
+  const dialog = verifyDialogNode(document, { sliceKey: slice.key, state: slice.state, commit: slice.implemented?.commit || '', repo: !!page.project?.repo });
+  const submit = dialog.querySelector('.project-reopen-submit');
+  let failed = '';
+  dialog.querySelector('[name="commit"]')?.addEventListener('input', () => {
+    failed = '';
+    submit.textContent = t('project.verifyDialog.submit', 'Mark verified');
+  });
+  openForm(dialog, {
+    send: async (values, say) => {
+      const commit = String(values.commit || '').trim();
+      const force = !!failed && failed === commit;
+      const result = await pageCall(projectId, `/slices/${encodeURIComponent(sliceId)}/verify`, {
+        method: 'POST',
+        body: { note: String(values.note || '').trim(), ...(commit ? { commit } : {}), ...(force ? { force: true } : {}), version: versionOf(slice.version) },
+      });
+      if (!result.ok && result.code === 'PROJECT_COMMIT_CHECK_FAILED' && !force) {
+        failed = commit;
+        submit.textContent = t('project.verifyDialog.anyway', 'Verify anyway');
+        const evidence = String(result.details?.check?.evidence || '').trim();
+        return void say(evidence ? t('project.verifyDialog.checkFailedWhy', 'The commit check failed: {evidence}. Verify anyway, or Cancel.', { evidence })
+          : t('project.verifyDialog.checkFailed', 'The commit check failed. Verify anyway, or Cancel.'));
+      }
+      return result;
+    },
+    done: () => showTransientRelayNotice(t('project.notice.verified', '{slice} is verified.', { slice: slice.key || THE_SLICE_TEXT() }), 6000),
     focus: () => focusBack(() => sliceMenuOf(sliceId), opener),
   });
 }
@@ -1685,6 +1796,47 @@ function closeForm() {
   if (!formDialog) return;
   if (formDialog.open && typeof formDialog.close === 'function') formDialog.close();
   else formDialog.dispatchEvent(new window.Event('close'));
+}
+
+// The 📈 modal: the project's usage, read (with `usage=1`) only when it opens.
+let usageDialog = null;
+
+function closeUsage() {
+  if (!usageDialog) return;
+  if (usageDialog.open && typeof usageDialog.close === 'function') usageDialog.close();
+  else usageDialog.dispatchEvent(new window.Event('close'));
+}
+
+async function openUsage(target) {
+  if (usageDialog || !projectId) return null;
+  const id = projectId;
+  const projectName = page?.project?.name || page?.project?.key || '';
+  const dialog = usageModalNode(document, { projectName });
+  usageDialog = dialog;
+  dialog.addEventListener('close', () => {
+    if (usageDialog !== dialog) return;
+    usageDialog = null;
+    dialog.remove();
+    // The page may have been drawn again meanwhile: its 📈 as it is now.
+    (target?.isConnected ? target : document.querySelector('.project-page [data-page-action="usage"]'))?.focus?.();
+  });
+  dialog.addEventListener('click', (event) => {
+    const node = event.target instanceof Element ? event.target : null;
+    if (node?.closest('.project-usage-close')) return closeUsage();
+    const tab = node?.closest('[data-usage-tab]');
+    if (tab) selectUsageTab(dialog, tab.dataset.usageTab);
+  });
+  dialog.addEventListener('keydown', (event) => usageTabKey(dialog, event));
+  document.body.append(dialog);
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+  const result = await request(homeRelayId ? remoteUrl(id, '?usage=1') : projectUrl(id, '?usage=1'));
+  if (usageDialog !== dialog) return null;
+  const body = result.ok
+    ? usageModalBody(document, { model: usageModalModel(result.response) })
+    : usageModalBody(document, { text: readableServerError(result.refusal) || t('project.notice.usageFailed', 'The usage did not load. Try again.') });
+  dialog.querySelector('.project-usage-body')?.replaceWith(body);
+  return null;
 }
 
 /**
@@ -1728,14 +1880,14 @@ function openForm(dialog, { send, done = () => {}, focus = () => {} }) {
       if (result === undefined) return;
       if (result === null) return closeForm();
       if (!result.ok && !OWNER_STALE_CODES.has(result.code)) {
-        say(readableServerError(result.refusal) || 'That did not go through. Try again.');
+        say(readableServerError(result.refusal) || TRY_AGAIN_TEXT());
         return;
       }
       if (result.ok) done(result);
       // Drawn as it is now before the dialog closes, so focus lands on the new page.
       await reload();
       closeForm();
-      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The project changed meanwhile.', 6000);
+      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || PROJECT_CHANGED_TEXT(), 6000);
     } finally {
       submit.disabled = false;
     }
@@ -1761,8 +1913,8 @@ function openMilestoneDialog(opener, milestoneId = '') {
       const title = String(values.title || '').trim();
       const goal = String(values.goal || '').trim();
       const key = values.key === undefined ? undefined : String(values.key).trim();
-      if (!title) return void say('Give it a title.', 'title');
-      if (key !== undefined && !KEY_RULE.test(key)) return void say('The key is letters, digits, ., - and _.', 'key');
+      if (!title) return void say(NEED_TITLE_TEXT(), 'title');
+      if (key !== undefined && !KEY_RULE.test(key)) return void say(KEY_RULE_TEXT(), 'key');
       if (!milestone) {
         const body = { key, title, goal, version: versionOf(page?.project?.version) };
         return pageCall(projectId, '/milestones', { method: 'POST', body });
@@ -1836,7 +1988,7 @@ async function answerImport(data, decision, back) {
   const answer = projectImportAnswerRequest(data.projectId || id, decision);
   if (!answer) return;
   const key = String(data.key || '').trim();
-  const ask = `Discard the draft ${key || 'project'}? It is deleted with its milestones and slices.`;
+  const ask = t('project.import.discardConfirm', 'Discard the draft {project}? It is deleted with its milestones and slices.', { project: key || t('project.import.project', 'project') });
   if (decision === 'discard' && !window.confirm(ask)) return;
   const result = await request(answer.url, { method: 'POST', body: answer.body });
   if (!result.ok) showTransientRelayNotice(projectImportAnswerRefusal(result), 6000);
@@ -1853,6 +2005,7 @@ async function act(target, { back }) {
   const action = data.pageAction || '';
   if (action === 'back') return back();
   if (action === 'refresh') return reload({ paired: true });
+  if (action === 'usage') return openUsage(target);
   if (action === 'open' || data.inboxAction === 'open') return data.sessionId ? window.openConversation?.(data.sessionId) : null;
   if (action === 'milestone-menu') return menuShutBy(target) ? null : openMilestoneMenu(target);
   if (action === 'slice-menu') return menuShutBy(target) ? null : openSliceMenu(target);
@@ -1884,7 +2037,7 @@ async function act(target, { back }) {
     else if (action === 'older') {
       const id = projectId;
       const result = await loadOlder(id, Number(data.before));
-      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || 'The older changes did not load.');
+      if (!result.ok) showTransientRelayNotice(readableServerError(result.refusal) || t('project.changes.olderFailed', 'The older changes did not load.'));
       paint();
     } else if (data.inboxAction === 'verify' || data.inboxAction === 'reject') await answerVerification(card, data, data.inboxAction);
   } finally {
@@ -1960,7 +2113,7 @@ async function sendOrder(rest, body, staleText) {
   const result = await pageCall(id, rest, { method: 'POST', body });
   if (id !== projectId) return result;
   if (!result.ok) {
-    const text = result.code === 'PROJECT_CONFLICT' ? staleText : (readableServerError(result.refusal) || 'The new order did not go through. Try again.');
+    const text = result.code === 'PROJECT_CONFLICT' ? staleText : (readableServerError(result.refusal) || t('project.notice.orderFailed', 'The new order did not go through. Try again.'));
     showTransientRelayNotice(text, 6000);
   }
   await reload();
@@ -1986,7 +2139,7 @@ function dropRow(drop) {
     const byId = new Map(slices.map((slice) => [idOf(slice), slice]));
     page = { ...page, milestones: page.milestones.map((item) => (item === milestone ? { ...item, slices: order.map((sliceId) => byId.get(sliceId)) } : item)) };
     paint();
-    return sendOrder(`/milestones/${encodeURIComponent(idOf(milestone))}/slices/order`,{ version: versionOf(milestone.version), order }, 'The milestone changed meanwhile.');
+    return sendOrder(`/milestones/${encodeURIComponent(idOf(milestone))}/slices/order`,{ version: versionOf(milestone.version), order }, t('project.notice.milestoneChanged', 'The milestone changed meanwhile.'));
   }
   // A milestone moves among its own list's: its release group's, or the ones in no group.
   const shown = new Set(drop.shown || []);
@@ -1999,7 +2152,7 @@ function dropRow(drop) {
   const byId = new Map(page.milestones.map((milestone) => [idOf(milestone), milestone]));
   page = { ...page, milestones: order.map((milestoneId) => byId.get(milestoneId)) };
   paint();
-  return sendOrder('/milestones/order',{ version: versionOf(page.project?.version), order }, 'The project changed meanwhile.');
+  return sendOrder('/milestones/order',{ version: versionOf(page.project?.version), order }, PROJECT_CHANGED_TEXT());
 }
 
 /** The page's buttons inside `host` (the transcript); `back()` shows the list again. */

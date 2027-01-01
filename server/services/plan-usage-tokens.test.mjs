@@ -14,8 +14,21 @@ import {
   totalTokens,
 } from './plan-usage-tokens.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // Counts are made up.
+
+// The split value's text for four counts (as formatTokenCount writes them).
+const split = (input, output, cacheWrite, cacheRead) => [
+  tEn('planUsage.tokens.short.input', { count: input }),
+  tEn('planUsage.tokens.short.output', { count: output }),
+  tEn('planUsage.tokens.short.cacheWrite', { count: cacheWrite }),
+  tEn('planUsage.tokens.short.cacheRead', { count: cacheRead }),
+].join(' · ');
+const cacheShare = (percent) => tEn('planUsage.tokens.cacheShare', { percent });
+const modelHint = (today, allTime) => tEn('planUsage.tokens.modelHint', { today, allTime });
+const since = (day) => tEn('planUsage.tokens.countingSince', { day });
+const chartLabel = (nameKey, days, path) => `${tEn('planUsage.tokenCharts.windowLabel', { name: tEn(nameKey), days })} — ${path}`;
 
 function setup({ at = '2026-11-02T10:00:00.000Z' } = {}) {
   const db = new Database(':memory:');
@@ -53,9 +66,9 @@ test('token counts: "—" for unknown, then k, M and B; 0 stays 0', () => {
 });
 
 test('the split value, worst case included, stays within the agent card\'s 120 characters', () => {
-  assert.equal(formatTokenSplit({ inputTokens: 1_200_000, outputTokens: 340_000, cacheWriteTokens: null, cacheReadTokens: 45_300_000 }), 'in 1.2M · out 340k · cache w — · cache r 45.3M');
+  assert.equal(formatTokenSplit({ inputTokens: 1_200_000, outputTokens: 340_000, cacheWriteTokens: null, cacheReadTokens: 45_300_000 }), split('1.2M', '340k', '—', '45.3M'));
   const worst = formatTokenSplit({ inputTokens: 999_900_000_000, outputTokens: 999_900_000_000, cacheWriteTokens: 999_900_000_000, cacheReadTokens: 999_900_000_000 });
-  assert.equal(worst, 'in 999.9B · out 999.9B · cache w 999.9B · cache r 999.9B');
+  assert.equal(worst, split('999.9B', '999.9B', '999.9B', '999.9B'));
   assert.ok(worst.length < 120);
 });
 
@@ -66,18 +79,18 @@ test('two sections per group: the periods, then the models this month', () => {
   book('cursor', [{ model: 'composer-2', inputTokens: 1_000, outputTokens: 50, cacheWriteTokens: 0, cacheReadTokens: 3_000 }, { model: 'gpt-5.5', inputTokens: 5, outputTokens: 5, cacheWriteTokens: 0, cacheReadTokens: 0 }]);
   const [periods, byModel] = buildTokenSections(groupOf(service, 'cursor'));
   assert.equal(periods.id, 'cursor-token-usage');
-  assert.equal(periods.label, 'Tokens');
+  assert.equal(periods.label, tEn('planUsage.tokens.section'));
   assert.deepEqual(periods.rows.map((row) => [row.label, row.value, row.hint]), [
-    ['Today', 'in 1k · out 55 · cache w 0 · cache r 3k', '75% of input from the cache'],
-    ['This month', 'in 1k · out 55 · cache w 0 · cache r 3k', '75% of input from the cache'],
-    ['All time', 'in 1.1k · out 65 · cache w 0 · cache r 3.3k', '75% of input from the cache'],
+    [tEn('planUsage.tokens.period.today'), split('1k', '55', '0', '3k'), cacheShare(75)],
+    [tEn('planUsage.tokens.period.month'), split('1k', '55', '0', '3k'), cacheShare(75)],
+    [tEn('planUsage.tokens.period.allTime'), split('1.1k', '65', '0', '3.3k'), cacheShare(75)],
   ]);
-  assert.equal(periods.note, 'Counting since Oct 20, 2026.');
+  assert.equal(periods.note, since('Oct 20, 2026'));
   assert.equal(byModel.id, 'cursor-token-usage-by-model');
-  assert.equal(byModel.label, 'Tokens by model, this month');
+  assert.equal(byModel.label, tEn('planUsage.tokens.byModel'));
   assert.deepEqual(byModel.rows.map((row) => [row.label, row.value, row.hint]), [
-    ['composer-2', 'in 1k · out 50 · cache w 0 · cache r 3k', 'today 4k · all time 4.5k'],
-    ['gpt-5.5', 'in 5 · out 5 · cache w 0 · cache r 0', 'today 10 · all time 10'],
+    ['composer-2', split('1k', '50', '0', '3k'), modelHint('4k', '4.5k')],
+    ['gpt-5.5', split('5', '5', '0', '0'), modelHint('10', '10')],
   ]);
 });
 
@@ -86,7 +99,7 @@ test('an empty period says so; a model idle this month has no row', () => {
   book('grok', [{ model: 'grok-5', inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }]);
   clock.ms = Date.parse('2026-11-02T10:00:00.000Z');
   const sections = buildTokenSections(groupOf(service, 'grok'));
-  assert.deepEqual(sections[0].rows.map((row) => row.value).slice(0, 2), ['no turns', 'no turns']);
+  assert.deepEqual(sections[0].rows.map((row) => row.value).slice(0, 2), [tEn('planUsage.tokens.noTurns'), tEn('planUsage.tokens.noTurns')]);
   // Nothing this month: the by-model section has no rows and is left out.
   assert.equal(sections.length, 1);
 });
@@ -97,10 +110,10 @@ test('a field nobody reported is "—", and the note names who does not report i
   const group = groupOf(service, 'github', 'byok-openai');
   const [periods, byModel] = buildTokenSections(group);
   assert.equal(periods.id, 'github-token-usage-byok-openai');
-  assert.equal(periods.label, 'Tokens — own OpenAI key');
-  assert.equal(byModel.label, 'Tokens by model, this month — own OpenAI key');
-  assert.equal(periods.rows[0].value, 'in 100 · out 10 · cache w — · cache r 50');
-  assert.equal(periods.note, 'OpenAI does not report cache writes. Counting since Nov 2, 2026.');
+  assert.equal(periods.label, tEn('planUsage.tokens.sectionOwnKey', { key: 'OpenAI' }));
+  assert.equal(byModel.label, tEn('planUsage.tokens.byModelOwnKey', { key: 'OpenAI' }));
+  assert.equal(periods.rows[0].value, split('100', '10', '—', '50'));
+  assert.equal(periods.note, `${tEn('planUsage.tokens.notReported.cacheWrite', { who: 'OpenAI' })} ${since('Nov 2, 2026')}`);
 });
 
 test('a field some turns left out is summed where reported, and the note says so', () => {
@@ -110,7 +123,7 @@ test('a field some turns left out is summed where reported, and the note says so
   // One day row, so the day sum hides the gap; a second model shows it.
   book('grok', [{ model: 'grok-5-mini', inputTokens: 3, outputTokens: 1, cacheReadTokens: 0 }]);
   const note = tokenSectionNote(groupOf(service, 'grok'));
-  assert.equal(note, 'Cache writes not reported for some turns. Counting since Nov 2, 2026.');
+  assert.equal(note, `${tEn('planUsage.tokens.partly.cacheWrite')} ${since('Nov 2, 2026')}`);
 });
 
 test('Claude API and DeepSeek: the backfill note dates from the first counted turn; since is the first copied day', () => {
@@ -118,13 +131,13 @@ test('Claude API and DeepSeek: the backfill note dates from the first counted tu
   backfill('claude-api', '2026-09-14', 'claude-sonnet-5-5', 500);
   book('claude-api', [{ model: 'claude-sonnet-5-5', inputTokens: 10, outputTokens: 1, cacheWriteTokens: 4, cacheReadTokens: 20 }]);
   const group = groupOf(service, 'claude-api');
-  assert.equal(tokenSectionNote(group), 'Before Nov 2, 2026, input includes cache writes. Counting since Sep 14, 2026.');
+  assert.equal(tokenSectionNote(group), `${tEn('planUsage.tokens.backfillBefore', { day: 'Nov 2, 2026' })} ${since('Sep 14, 2026')}`);
   // Copied days alone: no turn yet.
   const only = setup();
   only.backfill('deepseek', '2026-10-30', 'deepseek-flash', 40);
   const [periods] = buildTokenSections(groupOf(only.service, 'deepseek'));
-  assert.equal(periods.rows[2].value, 'in 40 · out 10 · cache w — · cache r 100');
-  assert.equal(periods.note, 'On the days copied from before the upgrade, input includes cache writes. Counting since Oct 30, 2026.');
+  assert.equal(periods.rows[2].value, split('40', '10', '—', '100'));
+  assert.equal(periods.note, `${tEn('planUsage.tokens.backfillDays')} ${since('Oct 30, 2026')}`);
 });
 
 test('the backfill note never shows on another tab', () => {
@@ -228,12 +241,12 @@ test('ids with one name are one row: tokens added up, the ids in its title, sort
   const label = (model) => (model.startsWith('claude-opus-5-5') ? 'Claude Opus 5.5' : model === 'claude-haiku-4-5' ? 'Claude Haiku 4.5' : null);
   const [, byModel] = buildTokenSections(groupOf(service, 'claude'), { modelLabel: label });
   assert.deepEqual(byModel.rows, [
-    { label: 'Claude Haiku 4.5', value: 'in 1 · out 1 · cache w 0 · cache r 0', hint: 'today 2 · all time 2' },
+    { label: 'Claude Haiku 4.5', value: split('1', '1', '0', '0'), hint: modelHint('2', '2') },
     {
       label: 'Claude Opus 5.5',
-      value: 'in 150 · out 15 · cache w 25 · cache r 400',
-      hint: 'today 590 · all time 1.7k',
-      title: 'Model ids: claude-opus-5-5, claude-opus-5-5-20260601',
+      value: split('150', '15', '25', '400'),
+      hint: modelHint('590', '1.7k'),
+      title: tEn('planUsage.tokens.modelIds', { ids: 'claude-opus-5-5, claude-opus-5-5-20260601' }),
     },
   ]);
 });
@@ -248,11 +261,11 @@ test('a merged row keeps "—" where neither id reported a field, and the figure
   const label = (model) => (model.startsWith('gpt-5.5') ? 'GPT-5.5' : null);
   const [, byModel] = buildTokenSections(groupOf(service, 'github'), { modelLabel: label });
   assert.equal(byModel.rows.length, 1);
-  assert.equal(byModel.rows[0].value, 'in 33 · out 4 · cache w 4 · cache r 10');
+  assert.equal(byModel.rows[0].value, split('33', '4', '4', '10'));
   const noWrites = buildTokenSections(groupOf(service, 'github'), { modelLabel: (model) => (model === 'gpt-5.5-mini' ? 'Mini' : 'GPT-5.5') })[1];
   assert.deepEqual(noWrites.rows.map((row) => [row.label, row.value]), [
-    ['GPT-5.5', 'in 30 · out 3 · cache w — · cache r 10'],
-    ['Mini', 'in 3 · out 1 · cache w 4 · cache r 0'],
+    ['GPT-5.5', split('30', '3', '—', '10')],
+    ['Mini', split('3', '1', '4', '0')],
   ]);
 });
 
@@ -266,7 +279,7 @@ test('appendTokenSections: a money chart arrives with its token twin, and a card
   assert.deepEqual([daily.unit, daily.items.at(-1).values], ['usd', { 'model:claude-opus-5-5': 0.5 }]);
   assert.deepEqual(
     [daily.tokens.id, daily.tokens.label, daily.tokens.unit, daily.tokens.windowDays, daily.tokens.items.length, daily.tokens.items.at(-1).label, daily.tokens.items.at(-1).values],
-    ['claude-daily-tokens-30d', 'Daily tokens, last 30 days', 'tokens', 30, 30, 'Nov 2', { 'model:claude-opus-5-5': 10 }],
+    ['claude-daily-tokens-30d', tEn('planUsage.tokenCharts.windowLabel', { name: tEn('planUsage.tokenCharts.name.dailyTokens'), days: 30 }), 'tokens', 30, 30, 'Nov 2', { 'model:claude-opus-5-5': 10 }],
   );
   const paths = [{ provider: 'claude', details: [] }];
   appendTokenSections(paths, (options) => service.readPeriods(options), {
@@ -276,8 +289,8 @@ test('appendTokenSections: a money chart arrives with its token twin, and a card
     const chart = paths[0].charts.find((entry) => entry.id === id);
     return [chart.label, chart.tokens.label, chart.tokens.items.at(-1).values['model:claude-opus-5-5']];
   };
-  assert.deepEqual(labels('claude-daily-spend-7d'), ['Daily use at API prices, last 7 days — path A', 'Daily tokens, last 7 days — path A', 10]);
-  assert.deepEqual(labels('claude-api-spend-shares-7d'), ['Where the money goes, last 7 days — path B', 'Where the tokens go, last 7 days — path B', 100]);
+  assert.deepEqual(labels('claude-daily-spend-7d'), [chartLabel('planUsage.tokenCharts.name.dailyApi', 7, 'path A'), chartLabel('planUsage.tokenCharts.name.dailyTokens', 7, 'path A'), 10]);
+  assert.deepEqual(labels('claude-api-spend-shares-7d'), [chartLabel('planUsage.tokenCharts.name.moneyShares', 7, 'path B'), chartLabel('planUsage.tokenCharts.name.tokenShares', 7, 'path B'), 100]);
 });
 
 test('a money figure\'s token twin: the four kinds together, and none for an unknown count', () => {
@@ -287,10 +300,37 @@ test('a money figure\'s token twin: the four kinds together, and none for an unk
   assert.equal(totalTokens({ inputTokens: 0 }), 0);
   for (const none of [null, undefined, {}, { inputTokens: null, outputTokens: undefined }]) assert.equal(totalTokens(none), null);
 
-  assert.deepEqual(tokenTwin(4240), { value: '4.2k tokens' });
-  assert.deepEqual(tokenTwin(0), { value: '0 tokens' });
-  assert.deepEqual(tokenTwin(1_500_000, 'since 2026-11-01'), { value: '1.5M tokens', hint: 'since 2026-11-01' });
-  assert.deepEqual(tokenTwin(12, ''), { value: '12 tokens' });
+  assert.deepEqual(tokenTwin(4240), { value: tEn('planUsage.tokens.twinCount', { count: 0, shown: '4.2k' }) });
+  assert.deepEqual(tokenTwin(0), { value: tEn('planUsage.tokens.twinCount', { count: 0, shown: '0' }) });
+  assert.deepEqual(tokenTwin(1_500_000, 'since 2026-11-01'), { value: tEn('planUsage.tokens.twinCount', { count: 0, shown: '1.5M' }), hint: 'since 2026-11-01' });
+  assert.deepEqual(tokenTwin(12, ''), { value: tEn('planUsage.tokens.twinCount', { count: 0, shown: '12' }) });
   // Unknown: no twin, so the figure stays in money.
   for (const unknown of [null, undefined, Number.NaN, -1, 'many']) assert.equal(tokenTwin(unknown), null);
+});
+
+test('the Tokens sections and charts thread the locale: en and no locale agree, pt falls back to English', () => {
+  const { service, book } = setup();
+  book('github', [{ model: 'gpt-5.5', inputTokens: 100, outputTokens: 10, cacheReadTokens: 50 }], { billing: 'byok-openai' });
+  book('claude', [{ model: 'claude-opus-5-5', inputTokens: 4, outputTokens: 1, cacheWriteTokens: 2, cacheReadTokens: 3, costUsd: 0.5 }]);
+  const build = (options) => {
+    const cards = [{ provider: 'github', details: [] }, { provider: 'claude', details: [] }];
+    return appendTokenSections(cards, (read) => service.readPeriods(read), options);
+  };
+  const plain = build(undefined);
+  assert.ok(plain[0].details.length && plain[1].charts.length);
+  assert.deepEqual(build({ locale: 'en' }), plain);
+  assert.deepEqual(build({ locale: 'pt' }), plain);
+  assert.deepEqual(tokenTwin(4240, null, 'pt'), tokenTwin(4240));
+  assert.equal(formatTokenSplit({ inputTokens: 1 }, 'pt'), formatTokenSplit({ inputTokens: 1 }));
+  // A locale the app speaks writes its own dates and numbers, even where the words are still English.
+  const german = JSON.stringify(build({ locale: 'de' }));
+  assert.ok(german.includes('2. Nov. 2026') && !german.includes('Nov 2, 2026'));
+  // Counts too: English keeps "1.5M" and "4.2k", German writes its compact form.
+  assert.equal(formatTokenCount(1_500_000), '1.5M');
+  assert.equal(formatTokenCount(2_000_000_000), '2B');
+  assert.equal(formatTokenCount(1_500_000, 'de'), '1,5\u00a0Mio.');
+  assert.equal(formatTokenCount(999, 'de'), '999');
+  assert.equal(formatTokenCount(null, 'de'), '—');
+  assert.ok(tokenTwin(1_500_000, null, 'de').value.startsWith('1,5\u00a0Mio.'));
+  assert.ok(formatTokenSplit({ inputTokens: 1_500_000 }, 'de').includes('1,5\u00a0Mio.'));
 });

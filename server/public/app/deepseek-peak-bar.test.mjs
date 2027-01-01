@@ -12,9 +12,21 @@ import {
   stopDeepSeekPeakBarTick,
   updateDeepSeekPeakBars,
 } from './deepseek-peak-bar.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
+
+// The page's texts, from the catalog (the waits and clock times are data).
+// A wait as formatPeakWait writes it ('2h 15m'), each part from the catalog.
+const WAIT_UNITS = { d: 'providers.deepseek.waitDays', h: 'providers.deepseek.waitHours', m: 'providers.deepseek.waitMinutes' };
+const wait = (text) => text.split(' ').map((part) => tEn(WAIT_UNITS[part.slice(-1)], { count: Number(part.slice(0, -1)) })).join(' ');
+const offPeakIn = (wait) => tEn('providers.deepseek.untilOffPeak', { wait });
+const peakIn = (wait) => tEn('providers.deepseek.untilPeak', { wait });
+const windowsOf = (list, last) => tEn('providers.deepseek.listAnd', { list, last });
+const peakNowAlt = (subtitle, windows) => `${tEn('providers.deepseek.peakNowAlt', { subtitle })} ${tEn('providers.deepseek.peakHoursToday', { windows })}`;
+const offPeakNowNoHoursAlt = (subtitle) => `${tEn('providers.deepseek.offPeakNowAlt', { subtitle })} ${tEn('providers.deepseek.noPeakHoursToday')}`;
 
 /** The card's `peak` as the relay builds its schedule around `at`. */
 function peakAround(at) {
@@ -82,10 +94,10 @@ test('the marker\'s place and the wait at a fixed clock, during peak, off-peak a
   const peak = deepseekPeakBarModel(peakAround('2026-10-21T07:45:00.000Z'), { now: new Date('2026-10-21T07:45:00.000Z'), timeZone: 'UTC' });
   assert.equal(peak.period, 'peak');
   assert.equal(peak.marker, 32.292);
-  assert.equal(peak.subtitle, '2h 15m until off-peak');
+  assert.equal(peak.subtitle, offPeakIn(wait('2h 15m')));
   assert.equal(iso(peak.nextSwitchAt), '2026-10-21T10:00:00.000Z');
-  assert.equal(peak.windowsText, '01:00–04:00 and 06:00–10:00');
-  assert.equal(peak.altText, 'Peak prices now, 2h 15m until off-peak. Peak hours today in your time zone: 01:00–04:00 and 06:00–10:00.');
+  assert.equal(peak.windowsText, windowsOf('01:00–04:00', '06:00–10:00'));
+  assert.equal(peak.altText, peakNowAlt(offPeakIn(wait('2h 15m')), windowsOf('01:00–04:00', '06:00–10:00')));
   assert.deepEqual(peak.segments.map((segment) => [segment.left, segment.width, segment.peak]), [
     [0, 4.167, false],
     [4.167, 12.5, true],
@@ -100,29 +112,29 @@ test('the marker\'s place and the wait at a fixed clock, during peak, off-peak a
   // The same instant in Tokyo (UTC+9): 16:45 of a day with the windows at 10:00 and 15:00.
   const tokyo = deepseekPeakBarModel(peakAround('2026-10-21T07:45:00.000Z'), { now: new Date('2026-10-21T07:45:00.000Z'), timeZone: 'Asia/Tokyo' });
   assert.equal(tokyo.marker, 69.792);
-  assert.equal(tokyo.subtitle, '2h 15m until off-peak');
-  assert.equal(tokyo.windowsText, '10:00–13:00 and 15:00–19:00');
+  assert.equal(tokyo.subtitle, offPeakIn(wait('2h 15m')));
+  assert.equal(tokyo.windowsText, windowsOf('10:00–13:00', '15:00–19:00'));
 
   // Off-peak after the day's last window: the next switch is tomorrow's first.
   const evening = deepseekPeakBarModel(peakAround('2026-10-21T12:00:00.000Z'), { now: new Date('2026-10-21T12:00:00.000Z'), timeZone: 'UTC' });
   assert.equal(evening.period, 'off-peak');
   assert.equal(evening.marker, 50);
-  assert.equal(evening.subtitle, '13h until peak');
+  assert.equal(evening.subtitle, peakIn(wait('13h')));
 
   // Saturday: one off-peak stretch, and the wait reaches Monday 01:00 UTC.
   const saturday = deepseekPeakBarModel(peakAround('2026-10-24T12:00:00.000Z'), { now: new Date('2026-10-24T12:00:00.000Z'), timeZone: 'UTC' });
   assert.equal(saturday.period, 'off-peak');
   assert.deepEqual(saturday.segments.map((segment) => [segment.left, segment.width, segment.peak]), [[0, 100, false]]);
-  assert.equal(saturday.subtitle, '1d 13h until peak');
-  assert.equal(saturday.altText, 'Off-peak prices now, 1d 13h until peak. No peak hours today in your time zone.');
+  assert.equal(saturday.subtitle, peakIn(wait('1d 13h')));
+  assert.equal(saturday.altText, offPeakNowNoHoursAlt(peakIn(wait('1d 13h'))));
   // Friday evening: the same Monday.
   const friday = deepseekPeakBarModel(peakAround('2026-10-23T18:30:00.000Z'), { now: new Date('2026-10-23T18:30:00.000Z'), timeZone: 'UTC' });
-  assert.equal(friday.subtitle, '2d 6h 30m until peak');
+  assert.equal(friday.subtitle, peakIn(wait('2d 6h 30m')));
   assert.equal(iso(friday.nextSwitchAt), '2026-10-26T01:00:00.000Z');
 
   // A window that ends at the local midnight reads 24:00 (UTC-10: 06:00–10:00 UTC is 20:00–24:00).
   const honolulu = deepseekPeakBarModel(peakAround('2026-10-21T07:45:00.000Z'), { now: new Date('2026-10-21T07:45:00.000Z'), timeZone: 'Pacific/Honolulu' });
-  assert.equal(honolulu.windowsText, '15:00–18:00 and 20:00–24:00');
+  assert.equal(honolulu.windowsText, windowsOf('15:00–18:00', '20:00–24:00'));
 
   // On the 23-hour day the marker is measured against 23 hours.
   const short = deepseekPeakBarModel(peakAround('2027-03-14T16:30:00.000Z'), { now: new Date('2027-03-14T16:30:00.000Z'), timeZone: 'America/New_York' });
@@ -131,13 +143,13 @@ test('the marker\'s place and the wait at a fixed clock, during peak, off-peak a
 });
 
 test('the wait is in whole minutes, rounded up', () => {
-  assert.equal(formatPeakWait(1), '1m');
-  assert.equal(formatPeakWait(60_000), '1m');
-  assert.equal(formatPeakWait(60_001), '2m');
-  assert.equal(formatPeakWait(HOUR_MS), '1h');
-  assert.equal(formatPeakWait(2 * HOUR_MS + 15 * 60_000), '2h 15m');
-  assert.equal(formatPeakWait(DAY_MS), '1d');
-  assert.equal(formatPeakWait(2 * DAY_MS + 5 * 60_000), '2d 5m');
+  assert.equal(formatPeakWait(1), wait('1m'));
+  assert.equal(formatPeakWait(60_000), wait('1m'));
+  assert.equal(formatPeakWait(60_001), wait('2m'));
+  assert.equal(formatPeakWait(HOUR_MS), wait('1h'));
+  assert.equal(formatPeakWait(2 * HOUR_MS + 15 * 60_000), wait('2h 15m'));
+  assert.equal(formatPeakWait(DAY_MS), wait('1d'));
+  assert.equal(formatPeakWait(2 * DAY_MS + 5 * 60_000), wait('2d 5m'));
 });
 
 test('no bar from a schedule that does not cover the day, names no later switch or is not one', () => {
@@ -164,8 +176,8 @@ test('no bar from a schedule that does not cover the day, names no later switch 
 test('the bar\'s HTML: segments, the marker, the wait and a text for a reader who cannot see it', () => {
   const html = renderDeepSeekPeakBarHtml(peakAround('2026-10-21T07:45:00.000Z'), { now: new Date('2026-10-21T07:45:00.000Z'), timeZone: 'UTC' });
   assert.match(html, /^<div class="plan-usage-peak" data-deepseek-peak-bar data-peak-period="peak" data-peak-schedule="\{&quot;from&quot;:/);
-  assert.match(html, /<span class="plan-usage-peak-title">Peak prices now<\/span><span class="plan-usage-peak-subtitle" data-peak-subtitle>2h 15m until off-peak<\/span>/);
-  assert.match(html, /<div class="plan-usage-peak-track" role="img" aria-label="Peak prices now, 2h 15m until off-peak\. Peak hours today in your time zone: 01:00–04:00 and 06:00–10:00\.">/);
+  assert.ok(html.includes(`<span class="plan-usage-peak-title">${tEn('providers.deepseek.peakNow')}</span><span class="plan-usage-peak-subtitle" data-peak-subtitle>${offPeakIn(wait('2h 15m'))}</span>`));
+  assert.ok(html.includes(`<div class="plan-usage-peak-track" role="img" aria-label="${peakNowAlt(offPeakIn(wait('2h 15m')), windowsOf('01:00–04:00', '06:00–10:00'))}">`));
   assert.equal(html.match(/class="plan-usage-peak-seg plan-usage-peak-seg-peak" data-peak="peak"/g).length, 2);
   assert.equal(html.match(/class="plan-usage-peak-seg" data-peak="off-peak"/g).length, 3);
   assert.match(html, /<span class="plan-usage-peak-seg plan-usage-peak-seg-peak" data-peak="peak" style="left:25%;width:16\.667%"><\/span>/);
@@ -173,7 +185,7 @@ test('the bar\'s HTML: segments, the marker, the wait and a text for a reader wh
   assert.match(html, /<div class="plan-usage-peak-scale" aria-hidden="true"><span class="plan-usage-peak-tick" style="left:0%">00<\/span>/);
   const weekend = renderDeepSeekPeakBarHtml(peakAround('2026-10-24T12:00:00.000Z'), { now: new Date('2026-10-24T12:00:00.000Z'), timeZone: 'UTC' });
   assert.match(weekend, /data-peak-period="off-peak"/);
-  assert.match(weekend, /Off-peak prices now<\/span><span class="plan-usage-peak-subtitle" data-peak-subtitle>1d 13h until peak</);
+  assert.ok(weekend.includes(`${tEn('providers.deepseek.offPeakNow')}</span><span class="plan-usage-peak-subtitle" data-peak-subtitle>${peakIn(wait('1d 13h'))}<`));
   assert.equal(weekend.includes('plan-usage-peak-seg-peak" data-peak'), false);
 });
 
@@ -208,7 +220,7 @@ test('the minute tick moves the marker and the wait, and stops when the modal is
     clearTimeout: (id) => { cleared.push(id); },
   };
   const root = fakeRoot(renderDeepSeekPeakBarHtml(peakAround('2026-10-21T07:45:00.000Z'), { now: now(), timeZone: 'UTC' }));
-  assert.match(root.elements[0].html, /data-peak-subtitle>2h 15m until off-peak</);
+  assert.match(root.elements[0].html, new RegExp(escapeRe(`data-peak-subtitle>${offPeakIn(wait('2h 15m'))}<`)));
   startDeepSeekPeakBarTick(() => root, options);
   // The first redraw is at the next full minute.
   assert.equal(timers.length, 1);
@@ -216,7 +228,7 @@ test('the minute tick moves the marker and the wait, and stops when the modal is
 
   clock = Date.parse('2026-10-21T08:00:00.050Z');
   timers[0].run();
-  assert.match(root.elements[0].html, /data-peak-subtitle>2h until off-peak</);
+  assert.match(root.elements[0].html, new RegExp(escapeRe(`data-peak-subtitle>${offPeakIn(wait('2h'))}<`)));
   assert.match(root.elements[0].html, /data-peak-marker style="left:33\.333%"/);
   assert.equal(timers.length, 2);
   assert.equal(timers[1].delay, 60_000);
@@ -225,7 +237,7 @@ test('the minute tick moves the marker and the wait, and stops when the modal is
   clock = Date.parse('2026-10-21T10:00:00.000Z');
   timers[1].run();
   assert.match(root.elements[0].html, /data-peak-period="off-peak"/);
-  assert.match(root.elements[0].html, /data-peak-subtitle>15h until peak</);
+  assert.match(root.elements[0].html, new RegExp(escapeRe(`data-peak-subtitle>${peakIn(wait('15h'))}<`)));
   assert.equal(timers.length, 3);
 
   // Leaving the modal clears the pending timer; a late firing does nothing.
@@ -233,7 +245,7 @@ test('the minute tick moves the marker and the wait, and stops when the modal is
   assert.deepEqual(cleared, [3]);
   clock = Date.parse('2026-10-21T11:00:00.000Z');
   timers[2].run();
-  assert.match(root.elements[0].html, /data-peak-subtitle>15h until peak</);
+  assert.match(root.elements[0].html, new RegExp(escapeRe(`data-peak-subtitle>${peakIn(wait('15h'))}<`)));
   assert.equal(timers.length, 3);
   stopDeepSeekPeakBarTick();
   assert.deepEqual(cleared, [3]);
@@ -325,4 +337,21 @@ test('eachMinute rides the tick: it runs with the bars and keeps the tick going 
   assert.deepEqual(cleared, [4]);
   timers[3].run();
   assert.equal(runs, 1);
+});
+
+test('three peak windows join through common.sep.list before "and", as RC3 wrote them', (t) => {
+  // A made-up day in UTC with three peak hours; the next switch is the next day.
+  const schedule = {
+    from: '2026-10-20T00:00:00.000Z',
+    to: '2026-10-23T00:00:00.000Z',
+    peakAtStart: false,
+    switches: ['01', '02', '05', '06', '09', '10'].map((hour) => `2026-10-21T${hour}:00:00.000Z`).concat('2026-10-22T01:00:00.000Z'),
+  };
+  const model = (now) => deepseekPeakBarModel({ schedule }, { now: new Date(now), timeZone: 'UTC' });
+  const list = (a, b) => tEn('common.sep.list', { a, b });
+  assert.equal(model('2026-10-21T12:00:00.000Z').windowsText, windowsOf(list('01:00–02:00', '05:00–06:00'), '09:00–10:00'));
+  assert.equal(list('a', 'b'), 'a, b');
+  t.after(() => setActiveLocale('en'));
+  setActiveLocale('ja', { 'common.sep.list': '{a}、{b}', 'providers.deepseek.listAnd': '{list}、{last}' });
+  assert.equal(model('2026-10-21T12:00:00.000Z').windowsText, '01:00–02:00、05:00–06:00、09:00–10:00');
 });

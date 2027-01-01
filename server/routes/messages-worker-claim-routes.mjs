@@ -638,6 +638,7 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
     settleRelaySubagentAbortControlsForQueueMessage,
     emitSessionWorkerTelemetry,
     staleAttemptLog,
+    bind,
   } = shared;
 
   // Copilot switched off: a Copilot row is failed at the claim with its note
@@ -690,7 +691,7 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
   // CLI has taken when no response carries the mark (a turn the user stopped,
   // a turn handed off mid-reply). Consumed rows are at-most-once: recovery
   // fails them terminally instead of re-running them.
-  app.post('/api/queue-consumed', auth, (req, res) => {
+  app.post('/api/queue-consumed', auth, bind, (req, res) => {
     touchCli();
     const requesterSessionId = normalizeSessionWorkerId(readBridgeIdentity(req)?.sessionId);
     if (!requesterSessionId) return res.status(403).json({ error: 'Worker identity required' });
@@ -721,7 +722,7 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
   // ends exactly like a pending cancel: deleted, its open cards cancelled, no
   // assistant row, `message_status: cancelled`. Fenced like /api/queue-consumed:
   // only the row's owner, on the row's current attempt, may settle it.
-  app.post('/api/queue-cancelled', auth, (req, res) => {
+  app.post('/api/queue-cancelled', auth, bind, (req, res) => {
     touchCli();
     const requesterSessionId = normalizeSessionWorkerId(readBridgeIdentity(req)?.sessionId);
     if (!requesterSessionId) return res.status(403).json({ error: 'Worker identity required' });
@@ -786,7 +787,7 @@ export function registerMessagesWorkerClaimRoutes(app, deps, shared) {
     return normalizeWorkerKind(stated) || null;
   }
 
-  app.get('/api/pending', auth, async (req, res) => {
+  app.get('/api/pending', auth, bind, async (req, res) => {
     touchCli();
     const requester = readBridgeIdentity(req);
     const requesterSessionId = normalizeSessionWorkerId(requester?.sessionId);
@@ -1027,11 +1028,12 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
     imagePreviews,
     imageTurnRequeueStop,
     failConsumedQueueRow,
+    bind,
   } = shared;
   const turnStarts = turnStartLedgerFor(db);
 
   // POST /api/requeue — relay re-queues a message it failed to process
-  app.post('/api/requeue', auth, (req, res) => {
+  app.post('/api/requeue', auth, bind, (req, res) => {
     const { messageId } = req.body;
     const q = stmts.findQById.get(messageId);
     const terminalFailure = resolveTerminalFailurePayload(req.body);
@@ -1169,7 +1171,8 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
       return res.json({ ok: true, terminal: true, code: MAY_HAVE_RUN_STABLE_CODE });
     }
     const handBackClass = String(req.body?.class || '').trim();
-    if (q && q.status === 'processing' && (handBackClass === 'steering-held' || handBackClass === 'kind-mismatch')) {
+    const endsTurnIdle = handBackClass === 'kind-mismatch' || handBackClass === 'model-switch';
+    if (q && q.status === 'processing' && (handBackClass === 'steering-held' || endsTurnIdle)) {
       // The worker refused to push the message because its live turn is
       // holding steering (an open question card, a compaction, an adoption).
       // Not a failure: no retry increment, no backoff, and the owner is kept —
@@ -1179,7 +1182,12 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
       // billing; back to pending (re-stamped to the chat's billing by the
       // queue trigger) for the worker the billing swap brings up. That worker
       // runs no turn now and is marked idle; a steering-held worker's live
-      // turn goes on.
+      // turn goes on. `model-switch`: the first turn of a Claude resume on
+      // another model failed before any output, and the worker runs the row
+      // once more in a fresh CLI (claude-model-switch-resume.mjs). That run is
+      // the relay's own change of course, not a retry of the message: it
+      // counts against no retry limit, so the run the worker notes is the run
+      // the row gets.
       const result = db.prepare(`
         UPDATE queue
         SET status = 'pending', processing_at = NULL, attempt_id = NULL, next_attempt_at = NULL, owner_lease_expires_at = NULL
@@ -1188,7 +1196,7 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
       if (result.changes > 0) {
         settleRelayAbortControlsForQueueMessage(messageId, { ok: false, error: 'queue-requeued' });
         settleRelaySubagentAbortControlsForQueueMessage(messageId, { ok: false, error: 'queue-requeued' });
-        if (handBackClass === 'kind-mismatch') markOwnerIdle();
+        if (endsTurnIdle) markOwnerIdle();
         io.emit('message_status', { messageId, conversationId: q.conversation_id, status: 'pending' });
         console.log(`[${ts()}] REQUEUED  ${messageId?.slice(0,8)} class=${handBackClass} retry=${Number(q.retry_count || 0)}`);
       }

@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { attemptOf, bootstrapConversation, createFakeWorker, respondAsWorker, settleFakeWorkers } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -220,14 +221,14 @@ for (const [name, device] of Object.entries(DEVICES)) {
         await expect(fold).toHaveCount(1);
         await expect(badge).toHaveText("3");
         await relay.dequeue(prompt.messageId);
-        await expect(fold.locator(".agent-exchange-status")).toHaveText("working…");
+        await expect(fold.locator(".agent-exchange-status")).toHaveText(tEn("journal.agentExchange.working"));
         await expect(page.locator("#thinking-indicator")).toHaveCount(1);
         await expect(badge).toHaveText("4");
         await relay.answer(prompt.messageId, "Totals: 42 rows, 3 sheets.");
-        await expect(fold.locator(".agent-exchange-status")).toHaveText("answered below");
+        await expect(fold.locator(".agent-exchange-status")).toHaveText(tEn("journal.agentExchange.replied"));
         await page.waitForTimeout(300);
         await expect(badge).toHaveText("4");
-        await expect(button).toHaveAttribute("aria-label", "Jump to the latest message (4 new)");
+        await expect(button).toHaveAttribute("aria-label", tEn("tasks.jump.labelCount", { count: 4 }));
         await settleAfterTurn(page);
 
         // Two to three screens away the click scrolls smoothly: right after

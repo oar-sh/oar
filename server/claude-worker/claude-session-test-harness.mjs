@@ -11,6 +11,8 @@ import { createClaudeSessionRunner } from './claude-session-process.mjs';
 // Keeps the tests off the real `~/.claude/projects`; transcript relocation has
 // its own suite in claude-transcript-relocator.test.mjs.
 export const noopRelocate = () => ({ status: 'skipped' });
+// The same for the transcript a resume reads (claude-model-switch-resume.mjs).
+export const noTranscript = () => [];
 
 export const tick = (ms = 5) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -284,6 +286,7 @@ export function makeRunner({ stub, startImpl, ...overrides }) {
     // A folder that exists on every host: the runner checks it before a spawn.
     cwd: os.tmpdir(),
     relocateTranscriptImpl: noopRelocate,
+    readTranscriptImpl: noTranscript,
     startClaudeSessionImpl: startImpl,
     continuationRetryDelayMs: 10,
     // A stub route that fails is a relay that refuses, at once; the outage

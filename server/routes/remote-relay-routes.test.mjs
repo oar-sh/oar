@@ -86,7 +86,7 @@ function identity(overrides = {}) {
   };
 }
 
-function setup({ dispatcher = null, probeAnswers = {}, repository = null, getConversation = null, db = null, botNotify = null } = {}) {
+function setup({ dispatcher = null, probeAnswers = {}, repository = null, getConversation = null, db = null, botNotify = null, isTrulyLocalRequest = null } = {}) {
   const values = new Map([
     [REMOTE_RELAY_SETTING_KEYS.instanceId, JSON.stringify(OWN_ID)],
   ]);
@@ -120,7 +120,7 @@ function setup({ dispatcher = null, probeAnswers = {}, repository = null, getCon
   const app = createMockApp();
   const auth = (_req, _res, next) => next();
   const remoteRelayInbound = { listRelays: () => [], inboundEnabled: () => true };
-  registerRemoteRelayRoutes(app, { auth, registry, pairing, dispatcher, remoteRelayInbound, ...(db ? { db } : {}), ...(botNotify ? { botNotify } : {}) });
+  registerRemoteRelayRoutes(app, { auth, registry, pairing, dispatcher, remoteRelayInbound, ...(db ? { db } : {}), ...(botNotify ? { botNotify } : {}), ...(isTrulyLocalRequest ? { isTrulyLocalRequest } : {}) });
   const route = (key) => {
     const handlers = app.routes.get(key);
     assert.ok(handlers, `${key} is registered`);
@@ -144,6 +144,7 @@ test('every route is behind auth and static paths come before /:id', () => {
     'GET /api/remote-pipelines/file-content',
     'GET /api/remote-relays',
     'GET /api/remote-relays/inflight',
+    'GET /api/remote-relays/local-list',
     'GET /api/remote-relays/peer-key/check',
     'GET /api/remote-relays/summary',
     'GET /api/settings/agent-sessions',
@@ -251,7 +252,7 @@ test('GET /api/relay/identity describes this relay', async () => {
     version: '0.9.4',
     platform: 'win32',
     publicUrl: null,
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 7, browser: 1, pipelineScripts: 1 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, qwenImages: 1, peerKeys: true, inboundKeys: true, projects: 9, browser: 1, pipelineScripts: 1 },
     capabilities: { answerLink: true },
     storageHold: null,
   });
@@ -276,6 +277,61 @@ test('GET /api/remote-relays lists public entries and the self block, never a to
   // (GET /api/relay/identity above, what other relays read, has no such field).
   assert.equal(response.body.self.defaultName, 'devbox');
   assertNoToken(response);
+});
+
+// `oar relays`: the oar command over loopback only; the web UI (and the
+// owner token) have GET /api/remote-relays. Name, address and online state,
+// nothing a token could hide in.
+test('GET /api/remote-relays/local-list answers the oar command over loopback only, with no token', async () => {
+  const loopback = (req) => req.socket?.remoteAddress === '127.0.0.1' && !req.headers['cf-ray'];
+  const { route, registry } = setup({ isTrulyLocalRequest: loopback });
+  registry.add({ name: 'linux-test', url: 'https://relay-b.example.test', token: CUSTOM_TOKEN, lastStatus: 'online' });
+  registry.add({ name: 'lan-test', url: 'http://192.168.10.20:3333', lastStatus: 'offline' });
+  registry.upsertInboundHolder({ relayId: 'relay-c-0003', name: 'mac-test', protocol: 2 });
+  const local = { remoteAddress: '127.0.0.1' };
+  const call = (principal, { socket = local, headers = {} } = {}) => callRoute(route('GET /api/remote-relays/local-list'), tagPrincipal({ headers, socket }, principal));
+
+  const cli = await call({ kind: 'agent', agentKind: 'c' });
+  assert.equal(cli.statusCode, 200);
+  assert.deepEqual(cli.body.relays.map(({ name, url, online }) => ({ name, url, online })), [
+    { name: 'linux-test', url: 'https://relay-b.example.test', online: true },
+    { name: 'lan-test', url: 'http://192.168.10.20:3333', online: false },
+  ]);
+  for (const relay of cli.body.relays) assert.deepEqual(Object.keys(relay).sort(), ['lastSeenAt', 'name', 'online', 'url']);
+  assertNoToken(cli);
+
+  const refusals = [
+    ['a browser', { kind: 'browser' }],
+    ['the owner token', { kind: 'owner' }],
+    ['a session agent', { kind: 'agent', agentKind: 's', conversationId: 'c-1' }],
+  ];
+  for (const [who, principal] of refusals) {
+    const refused = await call(principal);
+    assert.equal(refused.statusCode, 403, who);
+    assert.equal(refused.body.relays, undefined, who);
+  }
+  const fromAfar = await call({ kind: 'agent', agentKind: 'c' }, { socket: { remoteAddress: '192.168.7.31' } });
+  assert.equal(fromAfar.statusCode, 403, 'the cli kind from another machine');
+  for (const header of ['x-forwarded-for', 'forwarded', 'x-real-ip', 'x-forwarded-proto', 'cf-ray']) {
+    const proxied = await call({ kind: 'agent', agentKind: 'c' }, { headers: { [header]: 'x' } });
+    assert.equal(proxied.statusCode, 403, `through a proxy (${header})`);
+  }
+});
+
+test('GET /api/remote-relays/local-list never shows a user name, password, query or fragment an older entry kept', async () => {
+  const loopback = (req) => req.socket?.remoteAddress === '127.0.0.1';
+  const { route, registry, values } = setup({ isTrulyLocalRequest: loopback });
+  registry.add({ name: 'linux-test', url: 'https://relay-b.example.test/base', lastStatus: 'online' });
+  // Stored before the address policy refused user info.
+  const stored = JSON.parse(values.get(REMOTE_RELAY_SETTING_KEYS.relays));
+  stored[0].url = 'https://user:made-up-secret@relay-b.example.test/base/?token=made-up#frag';
+  values.set(REMOTE_RELAY_SETTING_KEYS.relays, JSON.stringify(stored));
+  const listed = await callRoute(route('GET /api/remote-relays/local-list'), tagPrincipal({ headers: {}, socket: { remoteAddress: '127.0.0.1' } }, { kind: 'agent', agentKind: 'c' }));
+  assert.equal(listed.statusCode, 200);
+  assert.deepEqual(listed.body.relays.map((relay) => relay.url), ['https://relay-b.example.test/base']);
+  assert.doesNotMatch(JSON.stringify(listed.body), /made-up|user|frag/);
+  // And a new entry with user info is refused.
+  assert.throws(() => registry.add({ name: 'lan-test', url: 'https://user:pass@relay-c.example.test' }), /No user name or password/);
 });
 
 test('GET /api/remote-relays/summary counts remotes and online ones', async () => {

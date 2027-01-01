@@ -305,6 +305,19 @@ export function applyClaudeCloudProviderEnvironment(env = {}, {
 }
 
 /**
+ * The image-only worker (server/image-worker/): a Qwen Image chat's rows go
+ * to the relay's image routes. It runs no agent and gets no key: the relay
+ * holds the provider key and makes the call itself.
+ */
+export function applyImageWorkerEnvironment(env = {}, { enabled = false } = {}) {
+  const next = { ...env };
+  if (resolveWorkerKind(next) === 'image') delete next.COPILOT_WEB_RELAY_WORKER_KIND;
+  if (!enabled) return next;
+  next.COPILOT_WEB_RELAY_WORKER_KIND = 'image';
+  return next;
+}
+
+/**
  * DeepSeek: the Claude worker's runner against DeepSeek's Anthropic-compatible
  * endpoint (server/deepseek-worker/). The key travels as DEEPSEEK_API_KEY,
  * through the secret file under tmux, and becomes the CLI's bearer token
@@ -454,6 +467,10 @@ export function isClaudeCloudWorkerEnvironment(env = {}) {
   return resolveWorkerKind(env) === 'claude-cloud';
 }
 
+export function isImageWorkerEnvironment(env = {}) {
+  return resolveWorkerKind(env) === 'image';
+}
+
 export function isDeepSeekWorkerEnvironment(env = {}) {
   return resolveWorkerKind(env) === 'deepseek';
 }
@@ -506,6 +523,16 @@ export function resolveClaudeCloudWorkerScriptPath(env = {}) {
   return path.join(process.cwd(), 'server', 'claude-cloud-worker', 'claude-cloud-session-worker.mjs');
 }
 
+export function resolveImageWorkerScriptPath(env = {}) {
+  const explicit = normalizeText(env?.COPILOT_WEB_RELAY_IMAGE_WORKER_PATH);
+  if (explicit) return explicit;
+  const repoRoot = normalizeText(env?.COPILOT_WEB_RELAY_ROOT);
+  if (repoRoot) return path.join(repoRoot, 'server', 'image-worker', 'image-session-worker.mjs');
+  const serverDir = normalizeText(env?.COPILOT_WEB_RELAY_SERVER_DIR);
+  if (serverDir) return path.join(serverDir, 'image-worker', 'image-session-worker.mjs');
+  return path.join(process.cwd(), 'server', 'image-worker', 'image-session-worker.mjs');
+}
+
 export function resolveDeepSeekWorkerScriptPath(env = {}) {
   const explicit = normalizeText(env?.COPILOT_WEB_RELAY_DEEPSEEK_WORKER_PATH);
   if (explicit) return explicit;
@@ -539,7 +566,8 @@ export function resolveCopilotSdkWorkerScriptPath(env = {}) {
 // The workers: every kind runs as a plain Node process (no pseudo-TTY).
 // `copilot-sdk` serves the `github` and `openai` providers. `claude-cloud` is
 // a provider of its own: its worker follows a session in Anthropic's cloud
-// and runs no CLI.
+// and runs no CLI. `image` serves `qwen`: its rows run on the relay's image
+// routes, and it runs no CLI and no agent SDK either.
 export const NODE_WORKER_DESCRIPTORS = Object.freeze({
   claude: Object.freeze({ resolveScriptPath: resolveClaudeWorkerScriptPath, windowsTitle: 'Claude Worker' }),
   cursor: Object.freeze({ resolveScriptPath: resolveCursorWorkerScriptPath, windowsTitle: 'Cursor Worker' }),
@@ -553,6 +581,7 @@ export const NODE_WORKER_DESCRIPTORS = Object.freeze({
     windowsTitle: 'Copilot SDK Worker',
   }),
   deepseek: Object.freeze({ resolveScriptPath: resolveDeepSeekWorkerScriptPath, windowsTitle: 'DeepSeek Worker' }),
+  image: Object.freeze({ resolveScriptPath: resolveImageWorkerScriptPath, windowsTitle: 'Image Worker' }),
   'claude-api': Object.freeze({
     resolveScriptPath: resolveClaudeApiWorkerScriptPath,
     windowsTitle: 'Claude API Worker',

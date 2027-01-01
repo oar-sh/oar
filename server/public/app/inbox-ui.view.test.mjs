@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // The Inbox's filters, Groups picker and folds against the real index.html:
 // what a click changes, what localStorage keeps, and what a refresh keeps.
@@ -99,7 +100,7 @@ test('Unanswered and This relay: a click narrows the list and is kept', async ()
 
 test('Groups: a ticked group narrows the list; the picker stays open across a redraw', async () => {
   const summary = messages.querySelector('details.inbox-groups-picker > summary');
-  assert.equal(summary.textContent, 'Groups ▾');
+  assert.equal(summary.textContent, tEn('inbox.filter.groups'));
   messages.querySelector('details.inbox-groups-picker').open = true;
   await wait();
   const box = [...messages.querySelectorAll('input[data-inbox-group-key]')].find((node) => node.dataset.inboxGroupKey === 'self\ngrp-storage');
@@ -176,7 +177,7 @@ test('"Show cards from archived sessions": off at first; ticked, the Inbox loads
   const box = () => messages.querySelector('input[data-inbox-archived]');
   const badge = () => document.getElementById('inbox-count').textContent;
   assert.equal(box().checked, false);
-  assert.equal(box().closest('label').textContent, 'Show cards from archived sessions');
+  assert.equal(box().closest('label').textContent, tEn('inbox.filter.archived'));
   const countBefore = badge();
   box().checked = true;
   box().dispatchEvent(new window.Event('change', { bubbles: true }));
@@ -187,11 +188,11 @@ test('"Show cards from archived sessions": off at first; ticked, the Inbox loads
   assert.equal(box().checked, true);
   const pendingCard = messages.querySelector('.inbox-item[data-item-id="x1"]');
   assert.ok(pendingCard, 'the kept card shows');
-  assert.equal(pendingCard.querySelector('.inbox-item-archived').textContent, 'archived session');
+  assert.equal(pendingCard.querySelector('.inbox-item-archived').textContent, tEn('inbox.card.archivedSession'));
   assert.ok(pendingCard.querySelector('[data-inbox-action="choice"]'), 'and can be answered');
-  assert.match(pendingCard.querySelector('.inbox-item-note').textContent, /session is archived/);
+  assert.match(pendingCard.querySelector('.inbox-item-note').textContent, new RegExp(escapeRe(tEn('inbox.ask.archivedNote'))));
   const closedCard = messages.querySelector('.inbox-item[data-item-id="x2"]');
-  assert.equal(closedCard.querySelector('.inbox-item-outcome').textContent, 'Withdrawn when its session was archived');
+  assert.equal(closedCard.querySelector('.inbox-item-outcome').textContent, tEn('inbox.outcome.withdrawnArchived'));
   assert.equal(closedCard.querySelector('[data-inbox-action="choice"], .inbox-answer'), null, 'read-only');
   assert.equal(badge(), countBefore, 'the badge counts no archived session\'s card');
   assert.equal(ui.getInboxWaitingConversationIds().has('conv-old'), false);
@@ -219,8 +220,8 @@ test('the archive warning: no card, the archive\'s own confirmation asks; cards,
     const asked = ui.askAboutOpenCards('conv-busy', { title: 'Busy lane', confirmation, orAsk: () => { throw new Error('not asked'); } });
     await wait();
     const body = document.getElementById('summary-modal-body');
-    assert.match(body.textContent, /This session has 2 unanswered cards in the Inbox\./);
-    if (confirmation) assert.match(body.textContent, /Its process is still active/);
+    assert.ok(body.textContent.includes(tEn('sidebar.archive.cardsMessage', { count: 2 })), body.textContent);
+    if (confirmation) assert.ok(body.textContent.includes(tEn('sidebar.archive.activeMessage')), body.textContent);
     body.querySelector(selector).click();
     return asked;
   };

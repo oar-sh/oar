@@ -1,5 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
+
+// The panel's English, read from the catalog.
+const tools = (count) => tEn('bots.task.toolCalls', { count });
+const using = (tool) => tEn('bots.task.usingTool', { tool });
+const agents = (count) => tEn('bots.workflow.agents', { count });
+const FINISHED = tEn('bots.workflow.finished');
+const running = (count) => tEn('bots.panel.running', { count });
+const finished = (count) => tEn('bots.panel.finished', { count });
+const done = (count) => tEn('bots.panel.done', { count });
+const previews = (count) => tEn('bots.panel.previews', { count });
+const compact = (minutes, seconds) => tEn('bots.duration.minSecCompact', { minutes, seconds });
 import { readFileSync } from 'node:fs';
 
 // Minimal DOM stand-in (same pattern as conversation-view.thoughts.test.mjs):
@@ -182,7 +194,7 @@ test('workflow tree renders logs, phase groups, and two-line agent rows from a d
   assert.equal(collectByClass(doneRow, 'bg-task-agent-label')[0].textContent, 'review:logic');
   assert.equal(
     collectByClass(doneRow, 'bg-task-agent-meta')[0].textContent,
-    'Sonnet 5 · 62.2k tok · 27 tools · 4m20s',
+    `Sonnet 5 · 62.2k tok · ${tools(27)} · ${compact(4, 20)}`,
   );
   // Null tokens/tools/duration are simply omitted, and queued renders ○.
   const queuedRow = agentRows[2];
@@ -205,7 +217,7 @@ test('the running agent shows its last tool as a muted activity segment on the m
   const runningRow = agentRows[1];
   assert.equal(collectByClass(runningRow, 'bg-task-agent-state')[0].textContent, '◐');
   assert.ok(collectByClass(runningRow, 'bg-task-agent-state-running').length, 'running icon gets the spinner class');
-  assert.equal(collectByClass(runningRow, 'bg-task-agent-activity')[0].textContent, '— using Read');
+  assert.equal(collectByClass(runningRow, 'bg-task-agent-activity')[0].textContent, `— ${using('Read')}`);
   const runningLabel = collectByClass(runningRow, 'bg-task-agent-label')[0];
   assert.equal(
     collectByClass(runningLabel, 'bg-task-agent-activity').length,
@@ -218,7 +230,7 @@ test('the running agent shows its last tool as a muted activity segment on the m
     collectByClass(runningMeta, 'bg-task-agent-activity').length,
     'the activity is the always-visible metrics line\'s last segment',
   );
-  assert.equal(runningMeta.textContent, 'Sonnet 5 · 39.1k tok · 17 tools · 1m59s — using Read');
+  assert.equal(runningMeta.textContent, `Sonnet 5 · 39.1k tok · ${tools(17)} · ${compact(1, 59)} — ${using('Read')}`);
   assert.equal(collectByClass(agentRows[0], 'bg-task-agent-activity').length, 0, 'done agents show no activity');
 });
 
@@ -235,7 +247,7 @@ test('a running agent with no metrics still gets a metrics line carrying just th
   }));
   const meta = collectByClass(container, 'bg-task-agent-meta')[0];
   assert.ok(meta, 'the metrics line exists solely to carry the activity');
-  assert.equal(meta.textContent, '— using Bash');
+  assert.equal(meta.textContent, `— ${using('Bash')}`);
 });
 
 test('ungrouped agents land last under no header, and agentsOmitted renders a trailing line', () => {
@@ -258,7 +270,7 @@ test('ungrouped agents land last under no header, and agentsOmitted renders a tr
     'bg-task-tree-omitted',
   ]);
   assert.match(collectByClass(container, 'bg-task-tree-agent')[1].textContent, /stray-agent/);
-  assert.equal(collectByClass(container, 'bg-task-tree-omitted')[0].textContent, '+3 more agents');
+  assert.equal(collectByClass(container, 'bg-task-tree-omitted')[0].textContent, tEn('bots.workflow.moreAgents', { count: 3 }));
 });
 
 test('workflow rows get a chevron and default to an expanded, populated tree while running', () => {
@@ -380,7 +392,7 @@ test('model labels humanize full ids and capitalize bare spawn aliases', () => {
 test('the detail line prefers the tool call, then the summary, then the bare tool name', () => {
   assert.deepEqual(taskActivityText({ lastToolCall: 'Tool (Bash): npm test', summary: 's', lastToolName: 'Bash' }), { text: '🔧 Tool (Bash): npm test', toolCall: true });
   assert.deepEqual(taskActivityText({ summary: 'reading files', lastToolName: 'Read' }), { text: 'reading files', toolCall: false });
-  assert.deepEqual(taskActivityText({ lastToolName: 'Read' }), { text: 'using Read', toolCall: false });
+  assert.deepEqual(taskActivityText({ lastToolName: 'Read' }), { text: using('Read'), toolCall: false });
   assert.deepEqual(taskActivityText({}), { text: '', toolCall: false });
 });
 
@@ -389,10 +401,10 @@ test('the detail line prefers the tool call, then the summary, then the bare too
 
 test('formatTaskTokens covers the raw, k, and M tiers', () => {
   assert.equal(formatTaskTokens(0), '');
-  assert.equal(formatTaskTokens(812), '812 tok');
-  assert.equal(formatTaskTokens(62_208), '62.2k tok');
-  assert.equal(formatTaskTokens(321_498), '321k tok');
-  assert.equal(formatTaskTokens(1_160_000), '1.2M tok');
+  assert.equal(formatTaskTokens(812), tEn('tasks.tokens', { count: 812 }));
+  assert.equal(formatTaskTokens(62_208), tEn('tasks.tokensK', { count: '62.2' }));
+  assert.equal(formatTaskTokens(321_498), tEn('tasks.tokensK', { count: 321 }));
+  assert.equal(formatTaskTokens(1_160_000), tEn('tasks.tokensM', { count: '1.2' }));
   assert.equal(formatTaskTokens('junk'), '');
 });
 
@@ -405,21 +417,21 @@ test('workflowRunCardTitle joins the present fields and omits the absent ones', 
       totalTokens: 1_160_000,
       durationMs: 28 * 60_000,
     }),
-    '🧩 Finished background task — review-shared-modules · 20 agents · 1.2M tok · 28m',
+    `🧩 ${FINISHED} — review-shared-modules · ${agents(20)} · 1.2M tok · ${tEn('bots.duration.minutes', { minutes: 28 })}`,
   );
   assert.equal(
     workflowRunCardTitle({ status: 'completed', agentCount: 1 }),
-    '🧩 Finished background task — 1 agent',
+    `🧩 ${FINISHED} — ${agents(1)}`,
   );
-  assert.equal(workflowRunCardTitle({}), '🧩 Finished background task');
+  assert.equal(workflowRunCardTitle({}), `🧩 ${FINISHED}`);
 });
 
 test('workflowRunCardTitle surfaces a non-completed outcome', () => {
   assert.equal(
     workflowRunCardTitle({ workflowName: 'review', status: 'failed', agentCount: 3 }),
-    '🧩 Finished background task (failed) — review · 3 agents',
+    `🧩 ${FINISHED} (failed) — review · ${agents(3)}`,
   );
-  assert.match(workflowRunCardTitle({ status: 'stopped' }), /^🧩 Finished background task \(stopped\)/);
+  assert.match(workflowRunCardTitle({ status: 'stopped' }), new RegExp(`^🧩 ${escapeRe(FINISHED)} \\(stopped\\)`));
 });
 
 test('workflowRunCardTitle maps a still-running-ish buffered status to (unconfirmed)', () => {
@@ -429,7 +441,7 @@ test('workflowRunCardTitle maps a still-running-ish buffered status to (unconfir
   for (const status of ['running', 'pending', 'queued', ' Running ']) {
     assert.equal(
       workflowRunCardTitle({ workflowName: 'review', status, agentCount: 2 }),
-      '🧩 Finished background task (unconfirmed) — review · 2 agents',
+      `🧩 ${FINISHED} (${tEn('bots.workflow.unconfirmed')}) — review · ${agents(2)}`,
       `status "${status}" renders as (unconfirmed)`,
     );
   }
@@ -448,7 +460,7 @@ test('buildWorkflowRunCard renders a collapsed details card that carries the ful
   assert.equal(summary.tagName, 'SUMMARY');
   assert.equal(
     summary.textContent,
-    '🧩 Finished background task — code-review · 3 agents · 321k tok · 15m',
+    `🧩 ${FINISHED} — code-review · ${agents(3)} · 321k tok · ${tEn('bots.duration.minutes', { minutes: 15 })}`,
   );
   assert.match(tree.className, /bg-task-tree/);
   // The unfolding body is the SAME tree the live panel renders.
@@ -501,7 +513,7 @@ test('a non-stoppable task (Copilot detached shell) renders without a Stop butto
   // Exactly one Stop button: the stoppable task's. The detached shell has none
   // (the Copilot runtime offers no host-side shell stop).
   assert.equal((listEl.innerHTML.match(/bg-task-stop/g) || []).length, 1);
-  assert.match(listEl.innerHTML, /data-task-id="bash-2"[^>]*>Stop</);
+  assert.match(listEl.innerHTML, new RegExp(`data-task-id="bash-2"[^>]*>${escapeRe(tEn('common.action.stop'))}<`));
 });
 
 // ─── Task console rows ───────────────────────────────────────────────────────
@@ -572,13 +584,13 @@ test('ended rows stay dimmed with ✓/✘, no Stop, a dismiss ×, and still open
   });
   const failed = rowHtml('ended-fail');
   assert.match(failed, /class="bg-task-row bg-task-row-ended"/);
-  assert.match(failed, /<span class="bg-task-outcome bg-task-outcome-fail" title="failed, exit code 1">✘<\/span>/);
-  assert.match(failed, /<span class="bg-task-elapsed">1m 5s<\/span>/);
+  assert.ok(failed.includes(`<span class="bg-task-outcome bg-task-outcome-fail" title="${tEn('tasks.outcome.failedExit', { code: 1 })}">✘</span>`));
+  assert.match(failed, new RegExp(`<span class="bg-task-elapsed">${escapeRe(tEn('bots.duration.minSec', { minutes: 1, seconds: 5 }))}</span>`));
   assert.match(failed, /data-task-console="ended-fail"/, 'still opens');
   assert.doesNotMatch(failed, /bg-task-stop/);
   assert.match(failed, /<button type="button" class="bg-task-dismiss" data-task-id="ended-fail"/);
   assert.match(rowHtml('ended-ok'), /bg-task-outcome-ok[^>]*>✓</);
-  assert.match(summaryEl.innerHTML, /1 background task running · 2 finished$/);
+  assert.ok(summaryEl.innerHTML.endsWith(`${running(1)} · ${finished(2)}`));
   assert.deepEqual(findBackgroundTask('conv-ended', 'ended-fail')?.ended, true);
   assert.deepEqual(findBackgroundTask('conv-ended', 'live-1')?.ended, false);
 
@@ -586,26 +598,26 @@ test('ended rows stay dimmed with ✓/✘, no Stop, a dismiss ×, and still open
   setConversationBackgroundTasks('conv-ended', []);
   assert.match(listEl.innerHTML, /ended-fail/);
   assert.equal(panelEl.hidden, false, 'the panel stays up for ended rows');
-  assert.match(summaryEl.innerHTML, /^2 finished$/, 'no spinner without a live task');
+  assert.equal(summaryEl.innerHTML, finished(2), 'no spinner without a live task');
 
   dismissEndedBackgroundTask('ended-fail');
   assert.doesNotMatch(listEl.innerHTML, /ended-fail/);
-  assert.match(summaryEl.innerHTML, /^1 finished$/);
+  assert.equal(summaryEl.innerHTML, finished(1));
   setConversationEndedBackgroundTasks('conv-ended', []);
   assert.equal(panelEl.hidden, true);
 });
 
 test('the panel summary counts only live tasks as running', () => {
-  assert.equal(panelSummaryText(2, 0, 1), '2 background tasks running · 1 finished');
-  assert.equal(panelSummaryText(1, 1, 0), '1 background task running · 1 preview');
-  assert.equal(panelSummaryText(0, 0, 3), '3 finished');
+  assert.equal(panelSummaryText(2, 0, 1), `${running(2)} · ${finished(1)}`);
+  assert.equal(panelSummaryText(1, 1, 0), `${running(1)} · ${previews(1)}`);
+  assert.equal(panelSummaryText(0, 0, 3), finished(3));
 });
 
 test('the chip short form: "🤖 2 · 1 done · 2 previews"', () => {
-  assert.equal(panelChipShortText(2, 2, 0), '🤖 2 · 2 previews');
-  assert.equal(panelChipShortText(2, 2, 1), '🤖 2 · 1 done · 2 previews');
-  assert.equal(panelChipShortText(0, 1, 0), '1 preview');
-  assert.equal(panelChipShortText(0, 0, 3), '3 done');
+  assert.equal(panelChipShortText(2, 2, 0), `🤖 2 · ${previews(2)}`);
+  assert.equal(panelChipShortText(2, 2, 1), `🤖 2 · ${done(1)} · ${previews(2)}`);
+  assert.equal(panelChipShortText(0, 1, 0), previews(1));
+  assert.equal(panelChipShortText(0, 0, 3), done(3));
   assert.equal(panelChipShortText(0, 0, 0), '');
 });
 
@@ -625,10 +637,10 @@ test('the chip in the label row shows with tasks, previews or ended rows, and go
   ]);
   assert.equal(chipEl.hidden, false);
   assert.match(chipEl.innerHTML, /^<span class="bg-task-spinner" aria-hidden="true"><\/span> /, 'a spinner while tasks run');
-  assert.match(chipEl.innerHTML, /<span class="bg-chip-full">🤖 <span class="bg-chip-long">2 background tasks running<\/span><\/span>/, '"🤖 " and the summary');
+  assert.match(chipEl.innerHTML, new RegExp(`<span class="bg-chip-full">🤖 <span class="bg-chip-long">${escapeRe(running(2))}</span></span>`), '"🤖 " and the summary');
   assert.match(chipEl.innerHTML, /<span class="bg-chip-short">🤖 2<\/span>/);
-  assert.equal(chipEl.getAttribute('title'), 'Background tasks: 2 background tasks running');
-  assert.equal(chipEl.getAttribute('aria-label'), 'Background tasks: 2 background tasks running');
+  assert.equal(chipEl.getAttribute('title'), tEn('bots.panel.chipLabel', { summary: running(2) }));
+  assert.equal(chipEl.getAttribute('aria-label'), tEn('bots.panel.chipLabel', { summary: running(2) }));
 
   // Only ended rows: no spinner, still a chip.
   setConversationBackgroundTasks('conv-chip', [], {
@@ -636,7 +648,7 @@ test('the chip in the label row shows with tasks, previews or ended rows, and go
   });
   assert.equal(chipEl.hidden, false);
   assert.doesNotMatch(chipEl.innerHTML, /bg-task-spinner/);
-  assert.match(chipEl.innerHTML, /<span class="bg-chip-full">🤖 <span class="bg-chip-long">1 finished<\/span><\/span><span class="bg-chip-short">1 done<\/span>/);
+  assert.match(chipEl.innerHTML, new RegExp(`<span class="bg-chip-full">🤖 <span class="bg-chip-long">${escapeRe(finished(1))}</span></span><span class="bg-chip-short">${escapeRe(done(1))}</span>`));
 
   setConversationEndedBackgroundTasks('conv-chip', []);
   assert.equal(chipEl.hidden, true);
@@ -651,17 +663,17 @@ test('health brings the stall hint (amber at the threshold) and the runner chip'
     { taskId: 'quiet', taskType: 'local_bash', description: 'long build', startedAt: now - 3_600_000, health: { lastOutputAt: now - 4 * 60_000 } },
     { taskId: 'tests', taskType: 'local_bash', description: 'test run', startedAt: now },
   ]);
-  assert.match(rowHtml('quiet'), /<span class="bg-task-stall">no output for 4 min<\/span>/, 'below the default 10 min: muted');
+  assert.ok(rowHtml('quiet').includes(`<span class="bg-task-stall">${tEn('tasks.stall.quiet', { minutes: 4 })}</span>`), 'below the default 10 min: muted');
   assert.match(rowHtml('tests'), /<span class="bg-task-stall" hidden><\/span>/, 'no health yet: hidden holder');
 
   setConversationTaskStallMinutes('conv-health', 3);
-  assert.match(rowHtml('quiet'), /<span class="bg-task-stall bg-task-stall-warn">no output for 4 min<\/span>/);
+  assert.ok(rowHtml('quiet').includes(`<span class="bg-task-stall bg-task-stall-warn">${tEn('tasks.stall.quiet', { minutes: 4 })}</span>`));
 
   setConversationTaskHealth('conv-health', { tests: { lastOutputAt: now, counts: { passed: 412, failed: 2, skipped: 0 }, runner: 'vitest' } });
-  assert.match(rowHtml('tests'), /<span class="bg-task-chip bg-task-chip-fail" title="vitest: 412 passed, 2 failed">✓ 412 ✘ 2<\/span>/);
+  assert.ok(rowHtml('tests').includes(`<span class="bg-task-chip bg-task-chip-fail" title="vitest: ${tEn('tasks.chip.passed', { count: 412 })}, ${tEn('tasks.chip.failed', { count: 2 })}">✓ 412 ✘ 2</span>`));
   assert.match(rowHtml('quiet'), /bg-task-stall-warn/, 'health of one task leaves the other alone');
   setConversationTaskHealth('conv-health', { tests: { lastOutputAt: now, counts: { passed: 414, failed: 0 } } });
-  assert.match(rowHtml('tests'), /<span class="bg-task-chip" title="414 passed, 0 failed">✓ 414<\/span>/);
+  assert.ok(rowHtml('tests').includes(`<span class="bg-task-chip" title="${tEn('tasks.chip.passed', { count: 414 })}, ${tEn('tasks.chip.failed', { count: 0 })}">✓ 414</span>`));
 });
 
 test('sub-agent rows show their steps, from the worker or the run record', () => {

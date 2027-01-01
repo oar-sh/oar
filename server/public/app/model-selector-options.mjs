@@ -1,4 +1,7 @@
 import { tokenLabel } from './context-tier-options.mjs';
+import { t } from './i18n-core.mjs';
+
+const messagePlaceholder = (provider) => t('newChat.models.messagePlaceholder', 'Message {provider}…', { provider });
 
 /**
  * The composer placeholder, decided by the MODEL FAMILY of the current
@@ -12,24 +15,24 @@ export function composerPlaceholderFor({ modelId = '', providerType = '' } = {})
   const provider = String(providerType || '').trim().toLowerCase();
   const id = String(modelId || '').trim().toLowerCase().replace(/\[[^\]]*\]$/, '');
   const providerFallback = () => {
-    if (provider === 'claude' || provider === 'claude-api' || provider === 'claude-cloud') return 'Message Claude…';
-    if (provider === 'grok') return 'Message Grok…';
-    if (provider === 'openai' || provider === 'openai-byok' || provider === 'openai-api' || provider === 'openai-codex') return 'Message OpenAI…';
-    if (provider === 'codex-plan') return 'Message Codex…';
-    if (provider === 'cursor') return 'Message Cursor…';
-    if (provider === 'deepseek') return 'Message DeepSeek…';
-    if (provider === 'gemini-plan' || provider === 'gemini') return 'Message Gemini…';
-    if (provider === 'github') return 'Message Copilot…';
-    return 'Send a message…';
+    if (provider === 'claude' || provider === 'claude-api' || provider === 'claude-cloud') return messagePlaceholder('Claude');
+    if (provider === 'grok') return messagePlaceholder('Grok');
+    if (provider === 'openai' || provider === 'openai-byok' || provider === 'openai-api' || provider === 'openai-codex') return messagePlaceholder('OpenAI');
+    if (provider === 'codex-plan') return messagePlaceholder('Codex');
+    if (provider === 'cursor') return messagePlaceholder('Cursor');
+    if (provider === 'deepseek') return messagePlaceholder('DeepSeek');
+    if (provider === 'gemini-plan' || provider === 'gemini') return messagePlaceholder('Gemini');
+    if (provider === 'github') return messagePlaceholder('Copilot');
+    return t('common.placeholder.sendMessage', 'Send a message…');
   };
   if (!id || id === 'auto') return providerFallback();
-  if (id.startsWith('claude-')) return 'Message Claude…';
-  if (id.startsWith('grok-')) return 'Message Grok…';
-  if (id.startsWith('deepseek-')) return 'Message DeepSeek…';
-  if (id.startsWith('gpt-')) return 'Message GPT…';
-  if (id.startsWith('gemini-')) return 'Message Gemini…';
+  if (id.startsWith('claude-')) return messagePlaceholder('Claude');
+  if (id.startsWith('grok-')) return messagePlaceholder('Grok');
+  if (id.startsWith('deepseek-')) return messagePlaceholder('DeepSeek');
+  if (id.startsWith('gpt-')) return messagePlaceholder('GPT');
+  if (id.startsWith('gemini-')) return messagePlaceholder('Gemini');
   // Composer is Cursor's house model family.
-  if (id.startsWith('composer-')) return 'Message Cursor…';
+  if (id.startsWith('composer-')) return messagePlaceholder('Cursor');
   return providerFallback();
 }
 
@@ -132,7 +135,7 @@ export function catalogOrderFor(modelId = '', metadataByModel = {}) {
 // the compact humanized id; variant ids keep their "(effort)" tail.
 export function catalogModelLabel(modelId = '', metadataByModel = {}, { autoValue = 'auto' } = {}) {
   const value = String(modelId || '').trim();
-  if (value.toLowerCase() === String(autoValue || 'auto').trim().toLowerCase()) return 'Auto';
+  if (value.toLowerCase() === String(autoValue || 'auto').trim().toLowerCase()) return t('newChat.models.auto', 'Auto');
   const { baseModelId, reasoningEffort } = splitModelVariantId(value);
   if (!baseModelId) return value;
   const displayName = String(modelMetadataFor(value, metadataByModel)?.displayName || '').trim();

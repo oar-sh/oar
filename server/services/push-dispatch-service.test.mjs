@@ -14,6 +14,8 @@ import {
 } from './push-dispatch-service.mjs';
 import { PUSH_SUBSCRIPTIONS_SCHEMA } from '../migrations/0003-push-subscriptions.mjs';
 import { questionCardHeadLabel } from '../public/app/conversation-provider-indicator.mjs';
+import { tServer } from '../i18n.mjs';
+import { escapeRe, tEn } from '../public/app/i18n-test-helper.mjs';
 
 function makeDb() {
   const db = new Database(':memory:');
@@ -105,8 +107,8 @@ const RENDER_EVENT = {
 
 test('render: generic body and no title by default', () => {
   const payload = renderPushNotification(RENDER_EVENT, normalizePushPreferences(null));
-  assert.equal(payload.title, 'An agent needs your input');
-  assert.equal(payload.body, 'The agent asked a question.');
+  assert.equal(payload.title, tEn('push.question.title'));
+  assert.equal(payload.body, tEn('push.question.generic'));
   assert.equal(payload.data.type, 'question');
   assert.equal(payload.data.questionId, 'q-1');
   assert.ok(payload.tag.includes('question'));
@@ -117,8 +119,8 @@ test('render: conversation title is appended when includeTitle is on', () => {
   const payload = renderPushNotification(RENDER_EVENT, {
     content: { includeTitle: true, preview: 'none' },
   });
-  assert.equal(payload.title, 'An agent needs your input — Fix the login flow');
-  assert.equal(payload.body, 'The agent asked a question.');
+  assert.equal(payload.title, `${tEn('push.question.title')} — Fix the login flow`);
+  assert.equal(payload.body, tEn('push.question.generic'));
 });
 
 test('render: truncated preview honors previewChars and adds an ellipsis', () => {
@@ -153,7 +155,7 @@ test('render: title and full preview combine', () => {
   const payload = renderPushNotification(RENDER_EVENT, {
     content: { includeTitle: true, preview: 'full' },
   });
-  assert.equal(payload.title, 'An agent needs your input — Fix the login flow');
+  assert.equal(payload.title, `${tEn('push.question.title')} — Fix the login flow`);
   assert.equal(payload.body, RENDER_EVENT.body);
 });
 
@@ -162,7 +164,7 @@ test('render: cliOffline keeps its fixed body regardless of preview mode', () =>
     { type: 'cliOffline', body: 'should be ignored' },
     { content: { preview: 'full' } },
   );
-  assert.equal(payload.body, 'The relay lost its connection to the CLI host.');
+  assert.equal(payload.body, tEn('push.cliOffline.generic'));
 });
 
 test('render: distinct tags per event so notifications stack', () => {
@@ -174,15 +176,15 @@ test('render: distinct tags per event so notifications stack', () => {
 test('render: a question names the provider that asks, or no provider at all', () => {
   const prefs = normalizePushPreferences(null);
   for (const [providerName, title] of [
-    ['Claude', 'Claude needs your input'],
-    ['Cursor', 'Cursor needs your input'],
-    ['Copilot', 'Copilot needs your input'],
-    [null, 'An agent needs your input'],
+    ['Claude', tEn('push.question.providerTitle', { name: 'Claude' })],
+    ['Cursor', tEn('push.question.providerTitle', { name: 'Cursor' })],
+    ['Copilot', tEn('push.question.providerTitle', { name: 'Copilot' })],
+    [null, tEn('push.question.title')],
   ]) {
     assert.equal(renderPushNotification({ ...RENDER_EVENT, providerName }, prefs).title, title);
   }
   const titled = renderPushNotification({ ...RENDER_EVENT, providerName: 'Grok' }, { content: { includeTitle: true } });
-  assert.equal(titled.title, 'Grok needs your input — Fix the login flow');
+  assert.equal(titled.title, `${tEn('push.question.providerTitle', { name: 'Grok' })} — Fix the login flow`);
   // The tag names the relay, not one provider.
   assert.match(renderPushNotification(RENDER_EVENT, prefs).tag, /^oar-question-q-1$/);
 });
@@ -288,7 +290,7 @@ test('a queued relay restart that waited its maximum pushes its own text, on by 
   subscribeDevice(service, { deviceId: 'defaults' });
   await service.notifyRelayRestart({ body: 'The queued relay restart has waited 30 min for 1 session. Restart now, keep waiting or cancel it.' });
   assert.equal(sends.length, 1);
-  assert.equal(sends[0].title, 'Relay restart waiting');
+  assert.equal(sends[0].title, tEn('push.relayRestart.title'));
   assert.match(sends[0].body, /waited 30 min for 1 session/);
   assert.equal(sends[0].data.type, 'relayRestart');
 });
@@ -328,11 +330,11 @@ test('the same event renders differently per device content preferences', async 
   await service.dispatch({ type: 'question', conversationId: 'conv-1', body: 'Which database should I use?' });
 
   const generic = payloads.get('https://push.example/generic');
-  assert.equal(generic.title, 'An agent needs your input');
-  assert.equal(generic.body, 'The agent asked a question.');
+  assert.equal(generic.title, tEn('push.question.title'));
+  assert.equal(generic.body, tEn('push.question.generic'));
 
   const full = payloads.get('https://push.example/full');
-  assert.equal(full.title, 'An agent needs your input — Refactor auth');
+  assert.equal(full.title, `${tEn('push.question.title')} — Refactor auth`);
   assert.equal(full.body, 'Which database should I use?');
 });
 
@@ -606,10 +608,10 @@ test('a question push names the conversation\'s provider, and stays neutral with
     await service.notifyQuestion({ id: `q-${conversationId}`, conversationId, prompt: 'Which one?', choices: [] });
   }
   assert.deepEqual(titles, [
-    'Claude needs your input',
-    'Claude Cloud needs your input',
-    'Copilot needs your input',
-    'An agent needs your input',
+    tEn('push.question.providerTitle', { name: 'Claude' }),
+    tEn('push.question.providerTitle', { name: 'Claude Cloud' }),
+    tEn('push.question.providerTitle', { name: 'Copilot' }),
+    tEn('push.question.title'),
   ]);
 });
 
@@ -629,7 +631,7 @@ test('a question push names each provider as its question card does', async () =
   }
   assert.deepEqual(
     titles,
-    providers.map((provider) => questionCardHeadLabel({ runtimeProviderType: provider }).replace(/ question$/, ' needs your input')),
+    providers.map((provider) => tEn('push.question.providerTitle', { name: questionCardHeadLabel({ runtimeProviderType: provider }).replace(/ question$/, '') })),
   );
 });
 
@@ -712,7 +714,7 @@ test('a paired relay\'s card is titled by that relay; an approval\'s body is its
     type: 'question', relayName: 'relay-b', remoteKind: 'approval', summary: 'New session requested by \'Lead\': Docs pass',
     data: { url: 'https://relay-b.example.test/?conv=conv-1', remoteRelayId: 'r-b', tag: 'remote-r-b-q1', questionId: 'q1', choices: ['Allow', 'Deny'] },
   }, normalizePushPreferences({ content: { preview: 'full' } }));
-  assert.equal(approval.title, 'Approval waiting on relay "relay-b"');
+  assert.equal(approval.title, tEn('push.remote.approvalTitle', { relay: 'relay-b' }));
   assert.equal(approval.body, 'New session requested by \'Lead\': Docs pass');
   assert.equal(approval.tag, 'oar-question-remote-r-b-q1');
   assert.equal('questionId' in approval.data, false);
@@ -721,8 +723,8 @@ test('a paired relay\'s card is titled by that relay; an approval\'s body is its
 
   const question = { type: 'question', relayName: 'relay-b', remoteKind: 'ask_user', body: 'Which theme should the docs use?', data: { tag: 'remote-r-b-q2' } };
   const hidden = renderPushNotification(question, normalizePushPreferences({}));
-  assert.equal(hidden.title, 'A question waits on relay "relay-b"');
-  assert.equal(hidden.body, 'The agent asked a question.', 'the question text goes through the preview preference');
+  assert.equal(hidden.title, tEn('push.remote.questionTitle', { relay: 'relay-b' }));
+  assert.equal(hidden.body, tEn('push.question.generic'), 'the question text goes through the preview preference');
   assert.equal(renderPushNotification(question, normalizePushPreferences({ content: { preview: 'truncated', previewChars: 20 } })).body, 'Which theme should t…');
 });
 
@@ -731,10 +733,10 @@ test('an approval\'s push body follows the preview preference: its summary when 
   assert.equal(renderPushNotification(event, normalizePushPreferences({ content: { preview: 'full' } })).body, 'New session requested by \'Lead\': Docs pass, claude-sonnet-5');
   assert.equal(renderPushNotification(event, normalizePushPreferences({ content: { preview: 'truncated', previewChars: 24 } })).body, 'New session requested by…');
   const off = renderPushNotification(event, normalizePushPreferences({ content: { preview: 'none' } }));
-  assert.equal(off.body, 'New session · the session waits', 'no session title against the device\'s setting');
-  assert.equal(renderPushNotification({ ...event, variant: 'loop_guard' }, normalizePushPreferences({})).body, 'Loop guard · the session waits');
-  assert.equal(renderPushNotification({ ...event, variant: 'something_new' }, normalizePushPreferences({})).body, 'An Allow / Deny card waits there.');
-  assert.equal(renderPushNotification({ ...event, variant: null, summary: null }, normalizePushPreferences({ content: { preview: 'full' } })).body, 'An Allow / Deny card waits there.');
+  assert.equal(off.body, tEn('push.remote.sessionWaits', { kind: tEn('serverCommon.approval.newSession') }), 'no session title against the device\'s setting');
+  assert.equal(renderPushNotification({ ...event, variant: 'loop_guard' }, normalizePushPreferences({})).body, tEn('push.remote.sessionWaits', { kind: tEn('serverCommon.approval.loopGuard') }));
+  assert.equal(renderPushNotification({ ...event, variant: 'something_new' }, normalizePushPreferences({})).body, tEn('push.remote.genericApproval'));
+  assert.equal(renderPushNotification({ ...event, variant: null, summary: null }, normalizePushPreferences({ content: { preview: 'full' } })).body, tEn('push.remote.genericApproval'));
 });
 
 test('notifyRemoteCard pushes through the questions toggle and the active-device rule, with the link to the session there', async () => {
@@ -750,7 +752,7 @@ test('notifyRemoteCard pushes through the questions toggle and the active-device
   const item = { id: 'q1', kind: 'approval', session: { id: 'conv-1', title: 'Lead' }, question: '', variant: 'loop_guard', summary: 'Loop guard: 30 prompts by \'Lead\'' };
   assert.deepEqual(await service.notifyRemoteCard({ relay, item }), { outcome: 'dispatched', sent: 1, failed: 0 });
   assert.equal(sent.length, 1, 'the device with questions off gets none');
-  assert.equal(sent[0].title, 'Approval waiting on relay "relay-b" — Lead');
+  assert.equal(sent[0].title, `${tEn('push.remote.approvalTitle', { relay: 'relay-b' })} — Lead`);
   assert.equal(sent[0].body, 'Loop guard: 30 prompts by \'Lead\'');
   assert.deepEqual(sent[0].data, { url: 'https://relay-b.example.test/?conv=conv-1', remoteRelayId: 'r-b', tag: 'remote-r-b-q1', type: 'question' });
   assert.equal(service.questionNotice('q1'), null, 'another relay\'s card is not in this relay\'s ledger');
@@ -783,7 +785,7 @@ test('every send has a 30 s timeout; a send that timed out counts as missed, so 
 test('a variant that is no listed one gets no label, whatever its name', () => {
   for (const variant of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
     const payload = renderPushNotification({ type: 'question', relayName: 'relay-b', remoteKind: 'approval', variant, summary: 'S', data: {} }, normalizePushPreferences({}));
-    assert.equal(payload.body, 'An Allow / Deny card waits there.', variant);
+    assert.equal(payload.body, tEn('push.remote.genericApproval'), variant);
   }
 });
 
@@ -814,8 +816,8 @@ test('newSignIn: on by default, past the active-device suppression, started befo
   assert.equal(result.outcome, 'dispatched');
   const { payload } = sent[0];
   assert.equal(payload.tag, NEW_SIGNIN_TAG);
-  assert.equal(payload.title, 'New browser signed in');
-  assert.match(payload.body, /^Firefox on Linux, 198\.51\.100\.7, via the terminal\./);
+  assert.equal(payload.title, tEn('push.newSignIn.title'));
+  assert.ok(payload.body.startsWith(`Firefox on Linux, 198.51.100.7, via ${tEn('push.signIn.viaTerminal')}.`), payload.body);
   assert.deepEqual(payload.data, { noticeId: 'signin-abc', count: 1, quiet: false, open: '?settings=security', signOutSessionId: 'bs_new', type: 'newSignIn' });
 });
 
@@ -828,9 +830,19 @@ test('newSignIn via browser_link: "Browser linked", opens Settings → Browser l
   assert.equal(result.outcome, 'dispatched');
   const { payload } = sent[0];
   assert.equal(payload.tag, NEW_SIGNIN_TAG);
-  assert.equal(payload.title, 'Browser linked');
-  assert.match(payload.body, /^Chrome on Linux, 127\.0\.0\.1 was linked to this relay\. .*Settings → Browser link/);
+  assert.equal(payload.title, tEn('push.browserLinked.title'));
+  assert.equal(payload.body, tEn('push.browserLinked.body', { who: 'Chrome on Linux, 127.0.0.1' }));
   assert.deepEqual(payload.data, { noticeId: 'signin-bl', count: 1, quiet: false, open: '?settings=browser-link', type: 'newSignIn' });
+});
+
+test('newSignIn in ja: the browser and address joined by the locale\'s list separator (common.sep.list)', async () => {
+  const db = makeDb();
+  const { sent, webpush } = recordingWebpush();
+  const { service } = makeService(db, { webpush });
+  subscribeDevice(service, { deviceId: 'phone', preferences: { locale: 'ja' } });
+  await service.notifyNewSignIn({ noticeId: 'signin-ja', label: 'Chrome on Linux', address: '127.0.0.1', via: 'browser_link' });
+  const { payload } = sent[0];
+  assert.equal(payload.body, tServer('ja', 'push.browserLinked.body', tEn('push.browserLinked.body'), { who: 'Chrome on Linux、127.0.0.1' }));
 });
 
 test('newSignIn: never to a device with no live session but the new one', async () => {
@@ -884,8 +896,8 @@ test('newSignIn: coalesced per 5 minutes under one tag; later ones replace it qu
     [NEW_SIGNIN_TAG, 2, true],
     [NEW_SIGNIN_TAG, 3, true],
   ]);
-  assert.equal(sent[2].payload.title, '3 new browsers signed in');
-  assert.match(sent[2].payload.body, /Latest: Edge on Windows, via the terminal/);
+  assert.equal(sent[2].payload.title, tEn('push.signIn.manyTitle', { count: 3 }));
+  assert.match(sent[2].payload.body, new RegExp(escapeRe(`Edge on Windows, via ${tEn('push.signIn.viaTerminal')}`)));
   assert.equal(sent[2].payload.data.signOutSessionId, undefined, 'no single session to sign out');
   clock.now += NEW_SIGNIN_COALESCE_MS;
   await service.notifyNewSignIn({ sessionId: 'bs_d', via: 'token' });

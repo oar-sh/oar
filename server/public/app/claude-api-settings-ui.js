@@ -9,6 +9,7 @@
 import { loadClaudeApiSettings, refreshModelVariantCatalog, updateClaudeApiSettings } from './api-client.js';
 import { selectSettingsTab } from './settings-tabs.js';
 import { showTransientRelayNotice } from './store.js';
+import { t } from './i18n-core.mjs';
 
 export const CLAUDE_API_BILLING_URL = 'https://platform.claude.com/settings/billing';
 export const CLAUDE_API_LIMITS_URL = 'https://platform.claude.com/settings/limits';
@@ -72,7 +73,7 @@ export function parseClaudeApiCapInput(text) {
   const value = String(text ?? '').trim();
   if (!value) return { ok: true, capUsd: null };
   if (!/^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(value) || !(Number(value) > 0)) {
-    return { ok: false, error: 'The monthly cap must be an amount of US dollars above 0 with at most two decimals, or empty for no cap.' };
+    return { ok: false, error: t('claude.api.capInvalid', 'The monthly cap must be an amount of US dollars above 0 with at most two decimals, or empty for no cap.') };
   }
   return { ok: true, capUsd: Number(value) };
 }
@@ -96,18 +97,18 @@ export function claudeApiSettingsStatus(settings = {}) {
   // Anthropic refused the key when it was saved or its models refreshed: the
   // key stays saved, and the tab says why it does not work yet.
   if (settings.configured === true && settings.discoveryError?.error) {
-    return { text: `API key saved, but Anthropic refused it: ${settings.discoveryError.error}`, state: 'error' };
+    return { text: t('claude.api.keyRefused', 'API key saved, but Anthropic refused it: {error}', { error: settings.discoveryError.error }), state: 'error' };
   }
   if (settings.configured === true && settings.enabled === true) {
     return {
-      text: 'API key saved. Claude API is on: pick it in New Chat, or switch a Claude chat to the API key.',
+      text: t('claude.api.statusOn', 'API key saved. Claude API is on: pick it in New Chat, or switch a Claude chat to the API key.'),
       state: 'active',
     };
   }
   if (settings.configured === true) {
-    return { text: 'API key saved, Claude API is off. Switch it on to offer it in New Chat.', state: 'saved' };
+    return { text: t('claude.api.statusOff', 'API key saved, Claude API is off. Switch it on to offer it in New Chat.'), state: 'saved' };
   }
-  return { text: 'No API key saved. Claude chats run on the relay host\'s Claude login.', state: 'unconfigured' };
+  return { text: t('claude.api.statusNone', 'No API key saved. Claude chats run on the relay host\'s Claude login.'), state: 'unconfigured' };
 }
 
 export function claudeApiSettingsState() {
@@ -147,9 +148,10 @@ export function applyClaudeApiSettingsState(settings = {}, { resetInputs = false
   if (keyInput && !keepInputs) {
     // Never filled from the relay: it has no key to give back.
     keyInput.value = '';
-    keyInput.placeholder = state.configured ? 'Saved API key (enter to replace)' : 'Claude Console API key…';
+    keyInput.placeholder = state.configured ? t('claude.api.keySaved', 'Saved API key (enter to replace)') : t('claude.api.keyPlaceholder', 'Claude Console API key…');
   }
   const capInput = element('claude-api-monthly-cap-input');
+  if (capInput) capInput.placeholder = t('common.choice.noCap', 'No cap');
   if (capInput && !keepInputs) {
     capInput.value = claudeApiCapInputText(state.monthlyCapUsd);
     showCapError('');
@@ -167,7 +169,7 @@ export function applyClaudeApiSettingsState(settings = {}, { resetInputs = false
   const modelsNote = element('claude-api-models-status');
   if (modelsNote) {
     modelsNote.textContent = state.configured && !state.discovered
-      ? 'Not listed by Anthropic yet: the Claude tab\'s models stand in until the key\'s list is read.'
+      ? t('claude.api.modelsPending', 'Not listed by Anthropic yet: the Claude tab\'s models stand in until the key\'s list is read.')
       : '';
     modelsNote.hidden = !modelsNote.textContent;
   }
@@ -194,7 +196,7 @@ export async function syncClaudeApiSettingsInputs() {
   const status = element('claude-api-settings-status');
   const settings = await refreshClaudeApiSettingsState();
   if (!settings && status) {
-    status.textContent = 'Unable to load Claude API settings.';
+    status.textContent = t('claude.api.loadFailed', 'Unable to load Claude API settings.');
     status.dataset.state = 'error';
   }
 }
@@ -225,7 +227,7 @@ async function runUpdate(payload, { successText, failureText, resetInputs = fals
 export async function saveClaudeApiSettings() {
   const apiKey = String(element('claude-api-key-input')?.value || '').trim();
   if (!apiKey && !state.configured) {
-    alert('Enter an API key from the Claude Console.');
+    alert(t('claude.api.keyMissing', 'Enter an API key from the Claude Console.'));
     return;
   }
   const capInput = element('claude-api-monthly-cap-input');
@@ -243,8 +245,8 @@ export async function saveClaudeApiSettings() {
     monthlyCapUsd: cap.capUsd,
     enabled: state.configured ? state.enabled : true,
   }, {
-    successText: 'Claude API settings saved.',
-    failureText: 'Failed to save Claude API settings.',
+    successText: t('claude.api.saved', 'Claude API settings saved.'),
+    failureText: t('claude.api.saveFailed', 'Failed to save Claude API settings.'),
     resetInputs: true,
   });
 }
@@ -252,21 +254,21 @@ export async function saveClaudeApiSettings() {
 export async function toggleClaudeApiProvider(enabled) {
   if (enabled && !state.configured) {
     applyClaudeApiSettingsState(state);
-    alert('Save an API key from the Claude Console before switching Claude API on.');
+    alert(t('claude.api.keyFirst', 'Save an API key from the Claude Console before switching Claude API on.'));
     return;
   }
   await runUpdate({ enabled: enabled === true }, {
-    successText: (result) => (result.enabled ? 'Claude API switched on.' : 'Claude API switched off.'),
-    failureText: 'Failed to update the Claude API provider.',
+    successText: (result) => (result.enabled ? t('claude.api.switchedOn', 'Claude API switched on.') : t('claude.api.switchedOff', 'Claude API switched off.')),
+    failureText: t('claude.api.toggleFailed', 'Failed to update the Claude API provider.'),
   });
 }
 
 export async function removeClaudeApiSettings() {
   if (!state.configured) return;
-  if (!confirm('Remove the saved Claude API key?')) return;
+  if (!confirm(t('claude.api.removeConfirm', 'Remove the saved Claude API key?'))) return;
   await runUpdate({ remove: true }, {
-    successText: 'Claude API key removed.',
-    failureText: 'Failed to remove the Claude API key.',
+    successText: t('claude.api.removed', 'Claude API key removed.'),
+    failureText: t('claude.api.removeFailed', 'Failed to remove the Claude API key.'),
     resetInputs: true,
   });
 }
@@ -284,16 +286,16 @@ export async function refreshClaudeApiModels() {
       state = {
         ...state,
         discoveryError: discovery.ok === false && discovery.stale !== true
-          ? { error: discovery.error || 'Claude API model discovery failed', code: discovery.code || null }
+          ? { error: discovery.error || t('claude.api.discoveryFailed', 'Claude API model discovery failed'), code: discovery.code || null }
           : (discovery.ok === true ? null : state.discoveryError),
       };
     }
     if (!refreshed) {
-      showTransientRelayNotice('Could not refresh the models.', 6000);
+      showTransientRelayNotice(t('claude.api.refreshFailed', 'Could not refresh the models.'), 6000);
     } else if (discovery && discovery.ok === false && !discovery.skipped) {
-      showTransientRelayNotice(`Claude API model discovery failed. The stored models were kept: ${discovery.error || 'unknown error'}`, 8000);
+      showTransientRelayNotice(t('claude.api.discoveryKept', 'Claude API model discovery failed. The stored models were kept: {error}', { error: discovery.error || t('common.error.unknown', 'unknown error') }), 8000);
     } else {
-      showTransientRelayNotice('Claude API models refreshed.', 4000);
+      showTransientRelayNotice(t('claude.api.refreshed', 'Claude API models refreshed.'), 4000);
     }
   } finally {
     updateInFlight = false;

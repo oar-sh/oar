@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -116,7 +117,7 @@ test('the OpenAI tab\'s native section mounts Claude\'s SDK and the OpenAI SDK i
   applyAgentSdkState(snapshot({ openai: { ...sdk('openai'), label: 'OpenAI SDK', pinned: '7.69.0' } }));
   assert.equal(partOf('agent-sdk-openai-native-openai-row', 'label').textContent, 'OpenAI SDK');
   assert.equal(partOf('agent-sdk-openai-native-openai-row', 'status').textContent, 'Not installed · pinned 7.69.0 · none installed');
-  assert.deepEqual(visibleButtons('agent-sdk-openai-native-openai-row'), ['Install']);
+  assert.deepEqual(visibleButtons('agent-sdk-openai-native-openai-row'), [tEn('common.action.install')]);
 });
 
 test('the Codex tab has its own install row for the Codex engine OpenAI API shares, named Codex there; Install from it installs that one', async () => {
@@ -127,21 +128,21 @@ test('the Codex tab has its own install row for the Codex engine OpenAI API shar
   const signIn = document.getElementById('codex-plan-signin');
   assert.ok(row(id).compareDocumentPosition(signIn) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
   fresh();
-  applyAgentSdkState(snapshot({ codex: { ...sdk('codex'), label: 'Codex engine', pinned: '0.174.0' } }));
+  applyAgentSdkState(snapshot({ codex: { ...sdk('codex'), label: tEn('claude.sdk.codexEngine'), pinned: '0.174.0' } }));
   assert.equal(partOf(id, 'label').textContent, 'Codex');
-  assert.equal(partOf('agent-sdk-openai-codex-row', 'label').textContent, 'Codex engine');
+  assert.equal(partOf('agent-sdk-openai-codex-row', 'label').textContent, tEn('claude.sdk.codexEngine'));
   for (const mount of [id, 'agent-sdk-openai-codex-row']) {
     assert.equal(partOf(mount, 'status').textContent, 'Not installed · pinned 0.174.0 · none installed', mount);
-    assert.deepEqual(visibleButtons(mount), ['Install'], mount);
+    assert.deepEqual(visibleButtons(mount), [tEn('common.action.install')], mount);
   }
-  answer = () => ({ status: 200, body: snapshot({ codex: { ...sdk('codex'), label: 'Codex engine', state: 'installing', active: true } }) });
+  answer = () => ({ status: 200, body: snapshot({ codex: { ...sdk('codex'), label: tEn('claude.sdk.codexEngine'), state: 'installing', active: true } }) });
   button(id, 'install').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   const install = requests.find((request) => request.method === 'POST');
   assert.ok(install, 'an install request');
   assert.match(install.url, /\/api\/agent-sdks\/install$/);
   assert.equal(install.body?.sdk ?? install.body?.id, 'codex', JSON.stringify(install.body));
-  assert.deepEqual(visibleButtons(id), ['Cancel']);
+  assert.deepEqual(visibleButtons(id), [tEn('common.action.cancel')]);
 });
 
 test('a missing SDK offers Install in every tab it is mounted in', () => {
@@ -151,7 +152,7 @@ test('a missing SDK offers Install in every tab it is mounted in', () => {
     assert.equal(partOf(id, 'label').textContent, 'Claude Agent SDK', id);
     assert.equal(partOf(id, 'status').textContent, 'Not installed · pinned 0.3.10 · none installed', id);
     assert.equal(partOf(id, 'status').dataset.state, 'unconfigured');
-    assert.deepEqual(visibleButtons(id), ['Install'], id);
+    assert.deepEqual(visibleButtons(id), [tEn('common.action.install')], id);
     assert.equal(button(id, 'install').disabled, false);
     assert.equal(partOf(id, 'log-details').hidden, true);
     assert.equal(partOf(id, 'note').hidden, true);
@@ -165,10 +166,10 @@ test('installing streams the log, redrawn as logSeq moves, with Cancel', () => {
   applyAgentSdkState(snapshot({ claude: sdk('claude', { state: 'installing', active: true, canInstall: false, startedAt, log: 'added 12 packages\n', logSeq: 3 }) }));
   const id = 'agent-sdk-claude-api-row';
   assert.equal(partOf(id, 'status').textContent, 'Installing… · pinned 0.3.10 · none installed');
-  assert.deepEqual(visibleButtons(id), ['Cancel']);
+  assert.deepEqual(visibleButtons(id), [tEn('common.action.cancel')]);
   assert.equal(button(id, 'cancel').disabled, false, 'Cancel does not need canInstall');
   assert.equal(partOf(id, 'log-details').hidden, false);
-  assert.equal(partOf(id, 'log-summary').textContent, 'Running · install log');
+  assert.equal(partOf(id, 'log-summary').textContent, tEn('claude.sdk.logSummary', { state: tEn('claude.sdk.logRunning') }));
   assert.equal(partOf(id, 'log').textContent, 'added 12 packages\n');
 
   applyAgentSdkState(snapshot({ claude: sdk('claude', { state: 'installing', startedAt, log: 'added 12 packages\nadded 40 packages\n', logSeq: 4 }) }));
@@ -191,10 +192,10 @@ test('ready offers Reinstall; a settled install is not reopened by its own start
   const id = 'agent-sdk-claude-row';
   assert.equal(partOf(id, 'status').textContent, 'Installed · pinned 0.3.10 · installed 0.3.10');
   assert.equal(partOf(id, 'status').dataset.state, 'active');
-  assert.deepEqual(visibleButtons(id), ['Reinstall']);
-  assert.equal(partOf(id, 'log-summary').textContent, 'Finished · install log');
+  assert.deepEqual(visibleButtons(id), [tEn('claude.sdk.reinstall')]);
+  assert.equal(partOf(id, 'log-summary').textContent, tEn('claude.sdk.logSummary', { state: tEn('claude.sdk.logFinished') }));
   applyAgentSdkState(snapshot({ claude: sdk('claude', { state: 'installing', startedAt, log: 'done\n', logSeq: 9 }) }));
-  assert.deepEqual(visibleButtons(id), ['Reinstall']);
+  assert.deepEqual(visibleButtons(id), [tEn('claude.sdk.reinstall')]);
 });
 
 test('a failure shows the error, the next automatic retry and Retry, and opens its log once', () => {
@@ -217,9 +218,9 @@ test('a failure shows the error, the next automatic retry and Retry, and opens i
   assert.equal(partOf(id, 'note').hidden, false);
   assert.match(partOf(id, 'note').textContent, /^No connection to the npm registry\. .* Next automatic retry at .+\.$/);
   assert.equal(partOf(id, 'note').dataset.state, 'error');
-  assert.deepEqual(visibleButtons(id), ['Retry']);
+  assert.deepEqual(visibleButtons(id), [tEn('common.action.retry')]);
   assert.equal(partOf(id, 'log-details').open, true);
-  assert.equal(partOf(id, 'log-summary').textContent, 'Failed · install log');
+  assert.equal(partOf(id, 'log-summary').textContent, tEn('claude.sdk.logSummary', { state: tEn('claude.sdk.logFailed') }));
 
   partOf(id, 'log-details').open = false;
   applyAgentSdkState(snapshot({ claude: { ...failed } }));
@@ -232,7 +233,7 @@ test('a cancelled install is not shown as a failure', () => {
   const id = 'agent-sdk-cursor-row';
   assert.equal(partOf(id, 'status').dataset.state, 'unconfigured');
   assert.equal(partOf(id, 'note').dataset.state, '');
-  assert.equal(partOf(id, 'log-summary').textContent, 'Cancelled · install log');
+  assert.equal(partOf(id, 'log-summary').textContent, tEn('claude.sdk.logSummary', { state: tEn('claude.sdk.logCancelled') }));
   assert.equal(partOf(id, 'log-details').open, false);
 });
 
@@ -262,10 +263,10 @@ test('a failed Reinstall says so, while the row stays ready on the folder it kep
     assert.equal(partOf(id, 'status').textContent, 'Installed · pinned 0.3.10 · installed 0.3.10', id);
     assert.equal(partOf(id, 'status').dataset.state, 'active', id);
     assert.equal(partOf(id, 'note').hidden, false, id);
-    assert.equal(partOf(id, 'note').textContent, `Reinstall failed: npm error 407 Proxy Authentication Required. ${dir} stays in use.`, id);
+    assert.equal(partOf(id, 'note').textContent, tEn('claude.sdk.reinstallFailed', { reason: 'npm error 407 Proxy Authentication Required', folder: dir }), id);
     assert.equal(partOf(id, 'note').dataset.state, 'error', id);
-    assert.deepEqual(visibleButtons(id), ['Reinstall'], id);
-    assert.equal(partOf(id, 'log-summary').textContent, 'Failed · install log', id);
+    assert.deepEqual(visibleButtons(id), [tEn('claude.sdk.reinstall')], id);
+    assert.equal(partOf(id, 'log-summary').textContent, tEn('claude.sdk.logSummary', { state: tEn('claude.sdk.logFailed') }), id);
     assert.equal(partOf(id, 'log-details').open, true, id);
   }
 
@@ -298,9 +299,9 @@ test('the Windows helper row shows only where koffi can exist, and offers no Rei
   applyAgentSdkState(snapshot({}, WINDOWS));
   assert.equal(row('agent-sdk-koffi-row').hidden, false, 'Windows');
   assert.equal(partOf('agent-sdk-koffi-row', 'label').textContent, 'Windows helper (koffi)');
-  assert.deepEqual(visibleButtons('agent-sdk-koffi-row'), ['Install']);
+  assert.deepEqual(visibleButtons('agent-sdk-koffi-row'), [tEn('common.action.install')]);
   applyAgentSdkState(snapshot({ koffi: sdk('koffi', { state: 'error', error: 'npm exited with code 1' }) }, WINDOWS));
-  assert.deepEqual(visibleButtons('agent-sdk-koffi-row'), ['Retry']);
+  assert.deepEqual(visibleButtons('agent-sdk-koffi-row'), [tEn('common.action.retry')]);
   applyAgentSdkState(snapshot({ koffi: sdk('koffi', { state: 'ready', installed: '2.9.1' }) }, WINDOWS));
   assert.deepEqual(visibleButtons('agent-sdk-koffi-row'), []);
 
@@ -325,7 +326,7 @@ test('relay output is written as text, never as markup', () => {
 });
 
 test('the pure helpers', () => {
-  assert.equal(agentSdkStatusText(null), 'Checking…');
+  assert.equal(agentSdkStatusText(null), tEn('common.status.checking'));
   assert.deepEqual(agentSdkActions(null), []);
   assert.deepEqual(agentSdkActions(sdk('claude', { state: 'ready' }), { reinstall: false }), []);
   assert.equal(agentSdkNoteText(sdk('claude', { state: 'error', error: 'boom', retryAt: 'not a date' })), 'boom');
@@ -343,14 +344,14 @@ test('the status read draws the rows and feeds provider readiness', async () => 
   readiness.updateProviderReadinessInputs({ openai: { enabled: false }, claude: { enabled: true }, cursor: { enabled: false }, grok: { enabled: false }, catalog: { source: 'bootstrap-seed' } });
   const answerNow = readiness.getProviderReadiness();
   assert.deepEqual(answerNow.ready, []);
-  assert.equal(answerNow.reasons.claude.text, 'Claude Agent SDK install failed: npm exited with code 1');
+  assert.equal(answerNow.reasons.claude.text, tEn('settingsPickers.sdk.installFailedWith', { sdk: 'Claude Agent SDK', error: 'npm exited with code 1' }));
 });
 
 test('a failed status read says so on the rows, and keeps what was known', async () => {
   fresh();
   answer = () => ({ status: 503, body: { error: 'Agent SDKs are unavailable on this relay' } });
   await refreshAgentSdkRows();
-  assert.equal(partOf('agent-sdk-cursor-row', 'status').textContent, 'Unable to load the SDK status.');
+  assert.equal(partOf('agent-sdk-cursor-row', 'status').textContent, tEn('claude.sdk.loadFailed'));
   assert.equal(partOf('agent-sdk-cursor-row', 'status').dataset.state, 'error');
 
   applyAgentSdkState(snapshot());
@@ -366,7 +367,7 @@ test('Install, Reinstall and Cancel post the SDK id and draw the answer', async 
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(requests.at(-1), { url: '/api/agent-sdks/install', method: 'POST', body: { sdk: 'cursor', reinstall: false } });
-  assert.deepEqual(visibleButtons('agent-sdk-cursor-row'), ['Cancel']);
+  assert.deepEqual(visibleButtons('agent-sdk-cursor-row'), [tEn('common.action.cancel')]);
 
   answer = () => ({ status: 200, body: { ok: true, ...snapshot() } });
   await runAgentSdkAction('cursor', 'cancel');
@@ -395,4 +396,55 @@ test('a refused request shows the relay\'s words on that row until the next tran
 
   applyAgentSdkState(snapshot({ claude: sdk('claude', { state: 'installing', startedAt: '2026-04-01T11:00:00.000Z' }) }));
   assert.equal(partOf('agent-sdk-claude-row', 'status').textContent, 'Installing… · pinned 0.3.10 · none installed');
+});
+
+test('the retry time reads as RC3 did: hour and minute, in en-US and de-DE', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const retryAt = '2026-04-01T10:06:00.000Z';
+  const options = { hour: '2-digit', minute: '2-digit' };
+  try {
+    for (const [app, intl] of [['en', 'en-US'], ['de', 'de-DE']]) {
+      setActiveLocale(app);
+      const time = new Date(retryAt).toLocaleTimeString(intl, options);
+      assert.ok(agentSdkNoteText(sdk('claude', { state: 'error', error: 'boom', retryAt })).endsWith(` ${tEn('claude.sdk.nextRetry', { time })}`), intl);
+    }
+  } finally {
+    setActiveLocale('en');
+  }
+});
+
+test('the Codex engine and Windows helper rows take their keyed names by row id; the server labels are the same English', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const { getAgentSdkDescriptor } = await import('../../services/agent-sdk-paths.mjs');
+  assert.equal(getAgentSdkDescriptor('codex').label, tEn('claude.sdk.codexEngine'));
+  assert.equal(getAgentSdkDescriptor('koffi').label, tEn('claude.sdk.windowsHelperNamed', { name: 'koffi' }));
+  const state = () => snapshot({ codex: { ...sdk('codex'), label: tEn('claude.sdk.codexEngine') }, koffi: sdk('koffi') }, WINDOWS);
+  try {
+    fresh();
+    applyAgentSdkState(state());
+    assert.equal(partOf('agent-sdk-koffi-row', 'label').textContent, tEn('claude.sdk.windowsHelperNamed', { name: 'koffi' }));
+    assert.equal(partOf('agent-sdk-openai-codex-row', 'label').textContent, tEn('claude.sdk.codexEngine'));
+    setActiveLocale('de', { 'claude.sdk.codexEngine': 'Codex-Engine (Test)', 'claude.sdk.windowsHelperNamed': 'Windows-Hilfe ({name}) (Test)' });
+    fresh();
+    applyAgentSdkState(state());
+    assert.equal(partOf('agent-sdk-koffi-row', 'label').textContent, 'Windows-Hilfe (koffi) (Test)');
+    assert.equal(partOf('agent-sdk-openai-codex-row', 'label').textContent, 'Codex-Engine (Test)');
+    assert.equal(partOf('agent-sdk-codex-plan-row', 'label').textContent, 'Codex', 'the tab still names its own row');
+    assert.equal(partOf('agent-sdk-claude-row', 'label').textContent, 'Claude Agent SDK', 'product names stay');
+  } finally {
+    setActiveLocale('en');
+  }
+});
+
+test('"cli spawns disabled" is worded by its code; an error without one shows as it came', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const off = sdk('claude', { state: 'error', error: tEn('claude.sdk.spawnsDisabled'), errorCode: 'CLI_SPAWNS_DISABLED', kind: 'other' });
+  try {
+    assert.equal(agentSdkNoteText(off), tEn('claude.sdk.spawnsDisabled'));
+    setActiveLocale('de', { 'claude.sdk.spawnsDisabled': 'CLI-Starts abgeschaltet (Test)' });
+    assert.equal(agentSdkNoteText(off), 'CLI-Starts abgeschaltet (Test)');
+    assert.equal(agentSdkNoteText(sdk('claude', { state: 'error', error: 'npm exited with code 1' })), 'npm exited with code 1');
+  } finally {
+    setActiveLocale('en');
+  }
 });

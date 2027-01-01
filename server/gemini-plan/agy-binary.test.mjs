@@ -562,7 +562,32 @@ test('ensureAgyPinnedCopy on Windows marks the copy read-only for the relay user
   assert.throws(() => ensureAgyPinnedCopy(verified, tempDir(), { ...opts(), userSid: 'dev' }), /no user SID/);
 });
 
-test('real Windows pinned copy: read-only, accepted by the gate, reused, and repaired when tampered', { skip: !windows || !KEY }, () => {
+/** The DACL of `target` as SDDL, read the way the gate reads it (icacls /save). */
+function savedDacl(target) {
+  const out = path.join(tempDir(), 'acl.txt');
+  icacls(target, '/save', out);
+  return parseIcaclsSave(fs.readFileSync(out));
+}
+
+/**
+ * Whether this process gets past a folder's DACL. An elevated process whose
+ * backup and restore privileges are turned on (a shell can start its children
+ * so) is let through any DACL by an open with backup intent, which Node asks
+ * for on every open: there the ACL is all a test can check, not the refusal.
+ */
+function passesDacls() {
+  const dir = path.join(tempDir(), 'read-only');
+  fs.mkdirSync(dir);
+  icacls(dir, '/inheritance:r', '/grant:r', `*${defaultWindowsUserSid()}:(RX)`);
+  try {
+    fs.writeFileSync(path.join(dir, 'probe'), 'x');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test('real Windows pinned copy: read-only, accepted by the gate, reused, and repaired when tampered', { skip: !windows || !KEY }, (t) => {
   const { file, allowList } = fakeAgy();
   const dataDir = tempDir();
   const hashCache = createAgyHashCache();
@@ -570,12 +595,20 @@ test('real Windows pinned copy: read-only, accepted by the gate, reused, and rep
   assert.equal(result.ok, true, result.message);
   assert.equal(result.command, path.join(dataDir, 'gemini-plan', 'bin', `9.9.9-${KEY}`, 'agy.exe'));
   assert.equal(checkAgyPermissions(result.command), null);
-  // The read-only attribute is set, and the relay user can neither write nor delete the copy.
+  // The read-only attribute is set; file and folder grant the relay user read and execute alone, nothing inherited.
   const attrib = spawnSync('attrib', [result.command], { windowsHide: true, encoding: 'utf8' }).stdout;
   assert.match(attrib.slice(0, attrib.indexOf(result.command)), /\bR\b/, attrib);
+  const readExecuteOnly = `D:PAI(A;;0x1200a9;;;${defaultWindowsUserSid()})`;
+  assert.equal(savedDacl(result.command), readExecuteOnly);
+  assert.equal(savedDacl(path.dirname(result.command)), readExecuteOnly);
   assert.throws(() => fs.writeFileSync(result.command, 'evil'), /EPERM|EACCES/);
-  assert.throws(() => fs.rmSync(result.command), /EPERM|EACCES/);
-  assert.throws(() => fs.writeFileSync(path.join(path.dirname(result.command), 'planted.dll'), 'x'), /EPERM|EACCES/);
+  // So the relay user can neither delete the copy nor put a file beside it.
+  if (passesDacls()) {
+    t.diagnostic('this process gets past DACLs (backup and restore privileges on): delete and plant are checked by the ACL above only');
+  } else {
+    assert.throws(() => fs.rmSync(result.command), /EPERM|EACCES/);
+    assert.throws(() => fs.writeFileSync(path.join(path.dirname(result.command), 'planted.dll'), 'x'), /EPERM|EACCES/);
+  }
   assert.equal(verifyAgyFile(result.command, { allowList, hashCache }).ok, true);
   assert.equal(resolveAgyBinary({ settingPath: file, allowList, hashCache, pinCopy: true, dataDir }).command, result.command);
   // Tampered by its owner (who may always rewrite the ACL): replaced from the verified install.

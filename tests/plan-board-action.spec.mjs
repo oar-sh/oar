@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { attemptOf, createFakeWorker, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 
 // No turn a fake worker still holds outlives this file.
@@ -32,7 +33,7 @@ test("a plan board action queues its follow-up message", async ({ page, request 
         conversationId,
         mode: "plan",
         boardType: "plan_ready",
-        title: "Plan ready for review",
+        title: "Plan ready for review", // i18n-ignore: board title the fixture sends
         body: "1. Rename the module\n2. Update the imports",
         actions: [
           { id: "autopilot", label: "Implement in autopilot", mode: "autopilot" },
@@ -62,12 +63,12 @@ test("a plan board action queues its follow-up message", async ({ page, request 
     await expect(reply.locator(".msg-bubble .relay-board-inline")).toHaveCount(1);
     await expect(page.locator(".relay-board-inline")).toHaveCount(1);
     await expect(page.locator(".relay-board-container")).toHaveCount(0);
-    await expect(board.getByRole("button", { name: "Implement in autopilot" })).toBeVisible();
+    await expect(board.getByRole("button", { name: tEn('cards.plan.autopilot') })).toBeVisible();
     await expect(page.locator("#mode-select")).toHaveValue("plan");
 
     // The buttons work from inside the bubble, and the choice stays on show.
     const acting = page.waitForResponse((response) => response.url().includes(`/api/relay-board/${boardId}/action`));
-    await board.getByRole("button", { name: "Implement in autopilot" }).click();
+    await board.getByRole("button", { name: tEn('cards.plan.autopilot') }).click();
     const acted = await acting;
     expect(acted.status()).toBe(200);
     followUpId = String((await acted.json())?.queuedMessageId || "");
@@ -115,7 +116,7 @@ test("a reply that is the plan shows it once, with the buttons below", async ({ 
         conversationId,
         mode: "plan",
         boardType: "plan_ready",
-        title: "Plan ready for review",
+        title: "Plan ready for review", // i18n-ignore: board title the fixture sends
         body: plan,
         actions: [{ id: "autopilot", label: "Implement in autopilot", mode: "autopilot" }],
       },
@@ -130,7 +131,7 @@ test("a reply that is the plan shows it once, with the buttons below", async ({ 
     const reply = page.locator(`.msg.assistant[data-source-message-id="${messageId}"] .msg-bubble`);
     await expect(reply.locator(".relay-board-inline")).toHaveCount(1);
     await expect(reply.locator(".relay-board-inline .relay-board-body")).toHaveCount(0);
-    await expect(reply.getByRole("button", { name: "Implement in autopilot" })).toBeVisible();
+    await expect(reply.getByRole("button", { name: tEn('cards.plan.autopilot') })).toBeVisible();
     await expect(reply.getByText(`Split the parser ${stamp}`)).toHaveCount(1);
     await page.screenshot({ path: "/tmp/oar-plan-board-in-reply.png" });
   } finally {
@@ -165,7 +166,7 @@ async function planCard(request, headers, { stamp, planOnly = false, actions = n
       conversationId,
       mode: "plan",
       boardType: "plan_ready",
-      title: "Plan ready for review",
+      title: "Plan ready for review", // i18n-ignore: board title the fixture sends
       body: `1. Rename the module ${stamp}\n2. Update the imports`,
       // Stored as a card from before "Approve plan" existed.
       actions: actions || [
@@ -204,9 +205,9 @@ test("\"Approve plan\" on a card: its line runs in agent mode once, and the sess
     await openConversation(page, token, conversationId);
     const board = page.locator(`.relay-board-inline[data-board-id="${card.boardId}"]`);
     // A card stored before the button existed gets it, first.
-    await expect(board.locator("button").first()).toHaveText("Approve plan");
+    await expect(board.locator("button").first()).toHaveText(tEn('cards.plan.approveOnly'));
     const acting = page.waitForResponse((response) => response.url().includes(`/api/relay-board/${card.boardId}/action`));
-    await board.getByRole("button", { name: "Approve plan" }).click();
+    await board.getByRole("button", { name: tEn('cards.plan.approveOnly') }).click();
     const acted = await acting;
     expect(acted.status()).toBe(200);
     const followUpId = String((await acted.json())?.queuedMessageId || "");
@@ -244,22 +245,22 @@ test("a plan-only session's card recommends \"Approve plan\" and asks before lea
     conversationId = card.conversationId;
     await openConversation(page, token, conversationId);
     const board = page.locator(`.relay-board-inline[data-board-id="${card.boardId}"]`);
-    await expect(board.locator(".relay-board-action-recommended")).toHaveText("Approve plan");
+    await expect(board.locator(".relay-board-action-recommended")).toHaveText(tEn('cards.plan.approveOnly'));
     // The mode select says plan-only.
     await expect(page.locator("#mode-select")).toHaveAttribute("data-plan-only", "true");
 
     const questions = [];
     page.once("dialog", async (dialog) => { questions.push(dialog.message()); await dialog.dismiss(); });
-    await board.getByRole("button", { name: "Implement in autopilot" }).click();
+    await board.getByRole("button", { name: tEn('cards.plan.autopilot') }).click();
     await expect.poll(() => questions.length).toBe(1);
     expect(questions[0]).toBe("This session is plan-only. Implement in autopilot leaves plan mode. Go on?");
     // Cancelled: nothing settled, nothing queued.
-    await expect(board.getByRole("button", { name: "Implement in autopilot" })).toBeEnabled();
+    await expect(board.getByRole("button", { name: tEn('cards.plan.autopilot') })).toBeEnabled();
     expect((await (await request.get(`/api/relay-board/${card.boardId}`, { headers })).json()).board.status).toBe("pending");
 
     page.once("dialog", async (dialog) => { questions.push(dialog.message()); await dialog.accept(); });
     const acting = page.waitForResponse((response) => response.url().includes(`/api/relay-board/${card.boardId}/action`));
-    await board.getByRole("button", { name: "Stop here and prompt myself" }).click();
+    await board.getByRole("button", { name: tEn('cards.plan.interactive') }).click();
     expect((await acting).status()).toBe(200);
     expect(questions[1]).toBe("This session is plan-only. Stop here and prompt myself leaves plan mode. Go on?");
     await expect(board.locator(".relay-board-outcome")).toHaveText("Chosen: Stop here and prompt myself");
@@ -291,7 +292,7 @@ test("a card settled elsewhere while its question is open queues nothing more", 
     });
     // The page's own request (the API call above is not the page's).
     const acting = page.waitForResponse((response) => response.url().includes(`/api/relay-board/${card.boardId}/action`));
-    await board.getByRole("button", { name: "Implement in autopilot" }).click();
+    await board.getByRole("button", { name: tEn('cards.plan.autopilot') }).click();
     expect((await acting).status()).toBe(409);
     await expect(board.locator(".relay-board-outcome")).toHaveText("Chosen: Approve plan");
     expect(dialogs).toEqual(["confirm"]);
@@ -327,12 +328,12 @@ test("the Inbox lists a plan card and answers it", async ({ page, request }) => 
     await expect.poll(reachable).toBe(true);
     await button.click();    const item = page.locator(`.inbox-item.inbox-plan[data-item-id="${card.boardId}"]`);
     await expect(item).toBeVisible();
-    await expect(item.locator(".inbox-item-kind")).toHaveText("Plan · ready for review");
+    await expect(item.locator(".inbox-item-kind")).toHaveText(tEn("inbox.plan.label"));
     await expect(item.locator("details.inbox-plan-body")).not.toHaveAttribute("open", "");
     await item.locator("details.inbox-plan-body summary").click();
     await expect(item.locator(".inbox-plan-text")).toContainText(`Rename the module ${stamp}`);
     const acting = page.waitForResponse((response) => response.url().includes(`/api/relay-board/${card.boardId}/action`));
-    await item.getByRole("button", { name: "Approve plan" }).click();
+    await item.getByRole("button", { name: tEn('cards.plan.approveOnly') }).click();
     expect((await acting).status()).toBe(200);
     const settled = page.locator(`.inbox-item.inbox-plan[data-item-id="${card.boardId}"]`);
     await expect(settled.locator(".inbox-item-outcome")).toHaveText("Chosen: Approve plan");

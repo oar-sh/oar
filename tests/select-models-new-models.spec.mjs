@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
+import { tEn } from "./i18n-en.mjs";
 
 import { FAKE_ANTHROPIC_KEY, FAKE_ANTHROPIC_MODEL_PAGES, startFakeAnthropicApi } from "./fake-anthropic-api.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
@@ -126,7 +127,7 @@ test.describe("Select Models: new models", () => {
     await loadApp(page);
     await openMenu(page);
     await expect(page.locator("#chat-menu-select-models-dot")).toBeVisible();
-    await expect(page.locator("#chat-menu-select-models")).toHaveAttribute("aria-label", "Select Models (new models)");
+    await expect(page.locator("#chat-menu-select-models")).toHaveAttribute("aria-label", tEn("app.menu.selectModelsNew"));
     await page.keyboard.press("Escape");
     await expect(page.locator("#chat-actions-menu")).toBeHidden();
 
@@ -134,16 +135,16 @@ test.describe("Select Models: new models", () => {
     const toggle = page.locator('.model-auto-enable-toggle[data-auto-enable-tab="claude-api"]');
     await expect(toggle).toBeVisible();
     await expect(toggle).toBeChecked();
-    await expect(page.locator(".model-auto-enable-row")).toContainText("Turn new models on automatically");
+    await expect(page.locator(".model-auto-enable-row")).toContainText(tEn("newChat.models.autoEnableTitle"));
 
     await expect(page.locator(`.model-variant-checkbox[data-claude-api-model="${ADDED_ON}"]`)).toBeChecked();
-    await expect(rowOf(page, ADDED_ON).locator(".model-reasoning-chip-new")).toHaveText("New");
+    await expect(rowOf(page, ADDED_ON).locator(".model-reasoning-chip-new")).toHaveText(tEn("newChat.models.newTag"));
     await expect(rowOf(page, "claude-opus-5-5").locator(".model-reasoning-chip-new")).toHaveCount(0);
 
     // Seen on the relay; this modal keeps its tag until it is opened again.
     await expect.poll(async () => (await call("GET", "/api/models")).unseenNewModelCount).toBe(0);
     expect((await claudeApiBlock()).unseen).not.toContain(ADDED_ON);
-    await expect(rowOf(page, ADDED_ON).locator(".model-reasoning-chip-new")).toHaveText("New");
+    await expect(rowOf(page, ADDED_ON).locator(".model-reasoning-chip-new")).toHaveText(tEn("newChat.models.newTag"));
 
     await page.evaluate(() => window.closeSummaryModal());
     await openMenu(page);
@@ -176,7 +177,7 @@ test.describe("Select Models: new models", () => {
     expect(block.enabledModels).not.toContain(ADDED_OFF);
 
     const toast = page.locator("#relay-toast");
-    await expect(toast).toContainText("1 new Claude API model (off)");
+    await expect(toast).toContainText(tEn("newChat.models.newModelsOff", { count: 1, provider: "Claude API" }));
     const seen = page.waitForResponse((response) => response.url().endsWith("/api/model-variants/seen")
       && response.request().method() === "POST");
     await toast.locator(".relay-toast-action").click();
@@ -184,7 +185,7 @@ test.describe("Select Models: new models", () => {
     await expect(page.locator('[data-model-provider-tab="claude-api"]')).toHaveClass(/active/);
     await expect(page.locator('.model-auto-enable-toggle[data-auto-enable-tab="claude-api"]')).not.toBeChecked();
     await expect(page.locator(`.model-variant-checkbox[data-claude-api-model="${ADDED_OFF}"]`)).not.toBeChecked();
-    await expect(rowOf(page, ADDED_OFF).locator(".model-reasoning-chip-new")).toHaveText("New");
+    await expect(rowOf(page, ADDED_OFF).locator(".model-reasoning-chip-new")).toHaveText(tEn("newChat.models.newTag"));
     await expect(rowOf(page, ADDED_ON).locator(".model-reasoning-chip-new")).toHaveCount(0);
   });
 
@@ -203,7 +204,7 @@ test.describe("Select Models: new models", () => {
     // models_updated carries the count: the open page shows the dot as it is.
     await openMenu(page);
     await expect(page.locator("#chat-menu-select-models-dot")).toBeVisible();
-    await expect(page.locator("#chat-menu-select-models")).toHaveAttribute("aria-label", "Select Models (new models)");
+    await expect(page.locator("#chat-menu-select-models")).toHaveAttribute("aria-label", tEn("app.menu.selectModelsNew"));
     await page.keyboard.press("Escape");
   });
 

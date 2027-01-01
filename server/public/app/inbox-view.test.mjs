@@ -68,6 +68,8 @@ import { PIPELINE_ORG_NOTICE_KIND, pipelineOrgNoticeText } from '../../services/
 import { SAME_NAME_CARD_PAIRS_MAX, SAME_NAME_KIND } from '../../services/project-same-name-scan.mjs';
 import { PROJECT_LIMITS } from '../../services/project-service.mjs';
 import { MCP_AGENT_CHANGE_KIND } from '../../services/mcp-agent-change-card.mjs';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 const NOW = Date.parse('2026-03-02T12:00:00.000Z');
 const doc = new JSDOM('<!doctype html><body></body>').window.document;
@@ -75,6 +77,11 @@ const minutesAgo = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
 
 const SELF = { id: 'self', name: 'bench-relay', self: true, reachable: true };
 const LAB = { id: 'r-lab', name: 'lab-relay', url: 'https://relay-b.example.test', reachable: true };
+// A section's counts, "3 waiting · 2 answered", the parts that are not zero (inbox-sections.mjs).
+const countsText = (waiting, answered) => [
+  waiting ? tEn('inbox.sections.waiting', { count: waiting }) : '',
+  answered ? tEn('inbox.sections.answered', { count: answered }) : '',
+].filter(Boolean).join(' · ');
 
 function ask(id, extra = {}) {
   return {
@@ -106,7 +113,7 @@ test('HTML in an agent\'s detail, question, options and recommendation is shown 
   }), { relay: SELF, now: NOW });
   assert.equal(card.querySelector('.inbox-item-question').textContent, '<b>Ship</b> it?');
   assert.equal(card.querySelector('.inbox-item-detail-text').textContent, '<img src=x onerror="alert(1)">\n<script>alert(2)</script>\n[link](https://evil.example)');
-  assert.equal(card.querySelector('.inbox-item-recommendation').textContent, 'Recommended: <a href="https://evil.example">trust me</a>');
+  assert.equal(card.querySelector('.inbox-item-recommendation').textContent, tEn('inbox.ask.recommended', { recommendation: '<a href="https://evil.example">trust me</a>' }));
   assert.equal(card.querySelectorAll('img, script, b, i').length, 0, 'nothing of it became markup');
   // The http(s) addresses in it are links (linkify.mjs); the markup around them is not.
   assert.deepEqual([...card.querySelectorAll('a')].map((link) => [link.textContent, link.getAttribute('href'), link.getAttributeNames().sort().join(' ')]), [
@@ -121,14 +128,14 @@ test('the recommended option is marked; Answer and Dismiss carry what they act o
   const card = buildAskCard(doc, ask('a1', { options: ['Postgres', 'SQLite'], recommendation: 'SQLite', urgency: 'now' }), { relay: LAB, now: NOW });
   const recommended = card.querySelector('.inbox-choice.recommended');
   assert.equal(recommended.dataset.choice, 'SQLite');
-  assert.equal(recommended.getAttribute('aria-label'), 'SQLite (recommended)');
+  assert.equal(recommended.getAttribute('aria-label'), tEn('inbox.ask.recommendedOption', { option: 'SQLite' }));
   assert.equal(card.querySelector('.inbox-item-recommendation'), null, 'an option needs no extra line');
-  assert.equal(card.querySelector('.inbox-item-urgent').textContent, 'urgent');
+  assert.equal(card.querySelector('.inbox-item-urgent').textContent, tEn('inbox.card.urgent'));
   assert.deepEqual({ ...card.querySelector('.inbox-answer').dataset }, { relayId: 'r-lab', itemId: 'a1', inboxAction: 'answer' });
   assert.equal(card.querySelector('.inbox-dismiss').dataset.inboxAction, 'dismiss');
   assert.equal(card.querySelector('.inbox-open-there').href, 'https://relay-b.example.test/?conv=conv-a1');
   const answered = buildAskCard(doc, ask('a2', { status: 'answered', answer: 'SQLite', choice: 'SQLite', answeredVia: 'lab-relay' }), { relay: SELF, now: NOW });
-  assert.equal(answered.querySelector('.inbox-item-outcome').textContent, 'Answered: SQLite (from lab-relay)');
+  assert.equal(answered.querySelector('.inbox-item-outcome').textContent, tEn('inbox.outcome.answeredVia', { answer: 'SQLite', via: 'lab-relay' }));
   assert.equal(answered.querySelector('button.inbox-answer'), null);
 });
 
@@ -153,8 +160,8 @@ test('a switch-off card: Turn on again answers it; Show diff opens the change on
 
 test('in its session the card says it does not block, and names who asked on its behalf', () => {
   const card = buildAskCard(doc, ask('a1', { onBehalf: true, askedBy: { conversationId: 'conv-lead', title: 'Lead' } }), { relay: SELF, mode: 'session', now: NOW });
-  assert.match(card.querySelector('.inbox-item-kind').textContent, /does not block this session/);
-  assert.equal(card.querySelector('.inbox-item-asker').textContent, 'asked by Lead');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.ask.labelSession'));
+  assert.equal(card.querySelector('.inbox-item-asker').textContent, tEn('inbox.card.askedBy', { who: 'Lead' }));
   assert.equal(card.querySelector('.inbox-open-session'), null, 'no link to the session it is in');
 });
 
@@ -168,7 +175,7 @@ test('sections: per relay, pending newest first, answered in the last day under 
       { id: 'card-1', kind: 'ask_user', session: { id: 'conv-y', title: 'Waiting', startedBy: 'owner' }, question: 'Theme?', options: ['Light'], status: 'pending', createdAt: minutesAgo(10) },
     ] },
     { ...LAB, items: [ask('there', { createdAt: minutesAgo(1) })] },
-    { id: 'r-gone', name: 'gone-relay', reachable: false, error: 'offline', items: [] },
+    { id: 'r-gone', name: 'gone-relay', reachable: false, error: 'connection refused', items: [] },
   ];
   const [self, lab, gone] = inboxSections(relays, { now: NOW });
   assert.deepEqual(self.pending.map((item) => item.id), ['new', 'card-1', 'old']);
@@ -181,8 +188,8 @@ test('sections: per relay, pending newest first, answered in the last day under 
   assert.equal(inboxFilterMatches({ session: {} }, 'mine'), true, 'unknown counts as the owner\'s');
 
   const root = renderInbox(doc, { relays, now: NOW });
-  assert.deepEqual([...root.querySelectorAll('.inbox-relay-name')].map((node) => node.textContent), ['bench-relay (this relay)', 'lab-relay', 'gone-relay']);
-  assert.equal(root.querySelector('.inbox-relay[data-relay-id="r-gone"] .inbox-relay-unreachable').textContent, 'Not reachable: offline');
+  assert.deepEqual([...root.querySelectorAll('.inbox-relay-name')].map((node) => node.textContent), [tEn('inbox.relay.thisRelay', { name: 'bench-relay' }), 'lab-relay', 'gone-relay']);
+  assert.equal(root.querySelector('.inbox-relay[data-relay-id="r-gone"] .inbox-relay-unreachable').textContent, tEn('inbox.relay.unreachableError', { error: 'connection refused' }));
   // A relay added one way shares no Inbox by design: its note, nothing alarming.
   const withOneWay = renderInbox(doc, { relays: [...relays, { id: 'r-one', name: 'one-way-relay', reachable: true, oneWay: true, note: 'Added one way: use Re-pair.', items: [] }], now: NOW });
   const oneWay = withOneWay.querySelector('.inbox-relay[data-relay-id="r-one"]');
@@ -220,7 +227,7 @@ test('a card of no session says so and has nothing to open; its choices answer i
   const gate = ask('g1', { session: { id: '', title: null }, question: 'Pipeline gated, run 1: approve — Ship the release?', options: ['Ship it', 'Hold'] });
   const root = renderInbox(doc, { relays: [{ ...SELF, items: [gate] }], now: NOW });
   const card = root.querySelector('[data-item-id="g1"]');
-  assert.equal(card.querySelector('.inbox-item-session').textContent, 'Not in a session');
+  assert.equal(card.querySelector('.inbox-item-session').textContent, tEn('inbox.card.notInSession'));
   assert.equal(card.querySelector('.inbox-open-session, .inbox-open-session-button, .inbox-open-there'), null);
   assert.deepEqual([...card.querySelectorAll('.inbox-choice')].map((node) => node.dataset.choice), ['Ship it', 'Hold']);
 });
@@ -257,10 +264,10 @@ test('a refresh asked for while one runs runs once more after it, never twice at
 });
 
 test('ages and session links', () => {
-  assert.equal(formatInboxAge(minutesAgo(0), NOW), 'just now');
-  assert.equal(formatInboxAge(minutesAgo(7), NOW), '7 min');
-  assert.equal(formatInboxAge(minutesAgo(180), NOW), '3 h');
-  assert.equal(formatInboxAge(minutesAgo(60 * 72), NOW), '3 d');
+  assert.equal(formatInboxAge(minutesAgo(0), NOW), tEn('common.time.justNow'));
+  assert.equal(formatInboxAge(minutesAgo(7), NOW), tEn('inbox.age.minutes', { count: 7 }));
+  assert.equal(formatInboxAge(minutesAgo(180), NOW), tEn('inbox.age.hours', { count: 3 }));
+  assert.equal(formatInboxAge(minutesAgo(60 * 72), NOW), tEn('inbox.age.days', { count: 3 }));
   assert.equal(formatInboxAge('nope', NOW), '');
   assert.equal(inboxSessionUrl('https://relay-b.example.test/', 'conv 1'), 'https://relay-b.example.test/?conv=conv%201');
   assert.equal(inboxSessionUrl('javascript:alert(1)', 'x'), '', 'only http(s) addresses');
@@ -273,7 +280,7 @@ function plan(id, extra = {}) {
     id,
     kind: 'plan',
     session: { id: `conv-${id}`, title: `Session ${id}`, startedBy: 'agent' },
-    title: 'Plan ready for review',
+    title: 'Parser plan',
     body: '1. Split <b>the</b> parser\n2. Move the tests',
     actions: [
       { id: 'approve_only', label: 'Approve plan' },
@@ -292,7 +299,7 @@ function plan(id, extra = {}) {
 test('a plan card: its head, the plan folded and shown literally, and the card\'s own buttons', () => {
   const card = buildPlanItem(doc, plan('p1'), { relay: SELF, now: NOW });
   assert.equal(card.dataset.kind, 'plan');
-  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Plan · ready for review');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.plan.label'));
   assert.equal(card.querySelector('.inbox-open-session').textContent, 'Session p1');
   const details = card.querySelector('details.inbox-plan-body');
   assert.equal(details.open, false, 'the plan is folded');
@@ -347,8 +354,8 @@ test('the badge: the urgent count while an urgent ask waits, else every pending 
 
 test('in the 📓 panel a card says it is for you, opens its Details and says how it closed', () => {
   const pending = buildAskCard(doc, ask('a1', { detail: 'Two lines\nof context', urgency: 'now', options: ['Left', 'Right'] }), { relay: { id: 'self', self: true }, mode: 'panel', now: NOW });
-  assert.equal(pending.querySelector('.inbox-item-kind').textContent, 'Question for you');
-  assert.equal(pending.querySelector('.inbox-item-urgent').textContent, 'urgent');
+  assert.equal(pending.querySelector('.inbox-item-kind').textContent, tEn('inbox.ask.labelPanel'));
+  assert.equal(pending.querySelector('.inbox-item-urgent').textContent, tEn('inbox.card.urgent'));
   assert.equal(pending.querySelector('details.inbox-item-detail').open, true);
   assert.equal(pending.querySelector('.inbox-item-session'), null);
   assert.equal(pending.querySelectorAll('.inbox-choice').length, 2);
@@ -358,14 +365,14 @@ test('in the 📓 panel a card says it is for you, opens its Details and says ho
     assert.equal(card.querySelector('button'), null, 'a closed card has no buttons');
     return card.querySelector('.inbox-item-outcome')?.textContent;
   };
-  assert.equal(outcome({ status: 'answered', choice: 'Right', answer: 'Right' }), 'Answered: Right');
-  assert.equal(outcome({ status: 'answered', answer: '\nFirst line\nsecond line' }), 'Answered: First line');
-  assert.equal(outcome({ status: 'dismissed' }), 'Dismissed');
-  assert.equal(outcome({ status: 'withdrawn' }), 'Withdrawn');
-  assert.equal(outcome({ status: 'cancelled' }), 'Cancelled');
+  assert.equal(outcome({ status: 'answered', choice: 'Right', answer: 'Right' }), tEn('inbox.outcome.answered', { answer: 'Right' }));
+  assert.equal(outcome({ status: 'answered', answer: '\nFirst line\nsecond line' }), tEn('inbox.outcome.answered', { answer: 'First line' }));
+  assert.equal(outcome({ status: 'dismissed' }), tEn('inbox.outcome.dismissed'));
+  assert.equal(outcome({ status: 'withdrawn' }), tEn('inbox.outcome.withdrawn'));
+  assert.equal(outcome({ status: 'cancelled' }), tEn('inbox.outcome.cancelled'));
   // The Inbox and the session card keep their wording.
   const inbox = buildAskCard(doc, ask('a3', { detail: 'x' }), { relay: SELF, now: NOW });
-  assert.equal(inbox.querySelector('.inbox-item-kind').textContent, 'Question');
+  assert.equal(inbox.querySelector('.inbox-item-kind').textContent, tEn('inbox.kind.question'));
   assert.equal(inbox.querySelector('details.inbox-item-detail').open, false);
   assert.equal(buildAskCard(doc, ask('a4', { status: 'cancelled' }), { relay: SELF, now: NOW }).querySelector('.inbox-item-outcome'), null);
 });
@@ -447,18 +454,18 @@ test('a paired relay\'s approval says what it is about; one from a relay without
   const unknown = { ...approval, id: 'card-8', variant: 'something_new', summary: 'Something new requested by \'Lead\'' };
   const root = renderInbox(doc, { relays: [{ ...SELF, items: [] }, { ...LAB, items: [approval, old, loop, unknown, { ...approval, id: 'card-9', variant: 'constructor' }] }], now: NOW });
   const card = (id) => root.querySelector(`[data-item-id="${id}"]`);
-  assert.equal(card('card-5').querySelector('.inbox-item-kind').textContent, 'New session · the session waits');
+  assert.equal(card('card-5').querySelector('.inbox-item-kind').textContent, tEn('inbox.card.sessionWaits', { kind: tEn('inbox.approval.createSession') }));
   const summary = card('card-5').querySelector('.inbox-item-summary');
-  assert.equal(summary.textContent, 'lab-relay · New session requested by \'Lead <b>x</b>\': Docs pass, claude-sonnet-5');
+  assert.equal(summary.textContent, tEn('inbox.card.relaySummary', { relay: 'lab-relay', summary: approval.summary }));
   assert.equal(summary.querySelector('b'), null, 'plain text, never markup');
   assert.equal(card('card-5').querySelector('.inbox-open-there-button').href, 'https://relay-b.example.test/?conv=conv-z');
   assert.equal(card('card-5').querySelectorAll('button[data-inbox-action]').length, 0);
-  assert.equal(card('card-6').querySelector('.inbox-item-kind').textContent, 'Approval · the session waits');
-  assert.equal(card('card-6').querySelector('.inbox-item-question').textContent, 'An Allow / Deny card on that relay.');
+  assert.equal(card('card-6').querySelector('.inbox-item-kind').textContent, tEn('inbox.card.sessionWaits', { kind: tEn('inbox.kind.approval') }));
+  assert.equal(card('card-6').querySelector('.inbox-item-question').textContent, tEn('inbox.card.allowDenyThere'));
   assert.equal(card('card-6').querySelector('.inbox-item-summary'), null);
-  assert.equal(card('card-7').querySelector('.inbox-item-kind').textContent, 'Loop guard · the session waits');
-  assert.equal(card('card-8').querySelector('.inbox-item-kind').textContent, 'Approval · the session waits');
-  assert.equal(card('card-9').querySelector('.inbox-item-kind').textContent, 'Approval · the session waits', 'no inherited name passes for a variant');
+  assert.equal(card('card-7').querySelector('.inbox-item-kind').textContent, tEn('inbox.card.sessionWaits', { kind: tEn('inbox.approval.loopGuard') }));
+  assert.equal(card('card-8').querySelector('.inbox-item-kind').textContent, tEn('inbox.card.sessionWaits', { kind: tEn('inbox.kind.approval') }));
+  assert.equal(card('card-9').querySelector('.inbox-item-kind').textContent, tEn('inbox.card.sessionWaits', { kind: tEn('inbox.kind.approval') }), 'no inherited name passes for a variant');
 });
 
 test('a paired relay\'s ask is read-only here with "Open there"; the switch brings the answer buttons back', () => {
@@ -477,19 +484,19 @@ test('a paired relay\'s ask is read-only here with "Open there"; the switch brin
   assert.equal(far.querySelectorAll('button[data-inbox-action]').length, 0, 'no answer, choice or dismiss button');
   assert.equal(far.querySelector('.inbox-answer-text'), null, 'no answer field');
   const open = far.querySelector('.inbox-open-there-button');
-  assert.equal(open.textContent, 'Open there');
+  assert.equal(open.textContent, tEn('common.action.openThere'));
   assert.equal(open.href, 'https://relay-b.example.test/?conv=conv-far');
   assert.equal(open.target, '_blank');
   assert.equal(open.rel, 'noopener noreferrer');
-  assert.equal(open.title, 'Answer it on lab-relay');
+  assert.equal(open.title, tEn('inbox.remote.answerItOn', { relay: 'lab-relay' }));
   // Settled: what came of it, nothing to open for.
   const done = root.querySelector('[data-item-id="far-done"]');
   assert.equal(done.querySelector('.inbox-open-there-button'), null);
-  assert.equal(done.querySelector('.inbox-item-outcome').textContent, 'Answered: Ship');
+  assert.equal(done.querySelector('.inbox-item-outcome').textContent, tEn('inbox.outcome.answered', { answer: 'Ship' }));
   // A relay that gave no address: a note instead of a link.
   const blind = root.querySelector('[data-item-id="blind"]');
   assert.equal(blind.querySelector('.inbox-open-there-button'), null);
-  assert.equal(blind.querySelector('.inbox-item-note').textContent, 'Answer it on that relay.');
+  assert.equal(blind.querySelector('.inbox-item-note').textContent, tEn('inbox.remote.answerOnThatRelay'));
   // This relay's own ask keeps its buttons.
   const mine = root.querySelector('[data-item-id="mine"]');
   assert.deepEqual([...mine.querySelectorAll('.inbox-choice')].map((node) => node.dataset.choice), ['Yes', 'No']);
@@ -510,7 +517,7 @@ test('a paired relay\'s ask is read-only here with "Open there"; the switch brin
   assert.deepEqual({ ...farAgain.querySelector('.inbox-answer').dataset }, { relayId: 'r-lab', itemId: 'far', inboxAction: 'answer' });
   assert.equal(farAgain.querySelector('.inbox-open-there-button'), null);
   const link = farAgain.querySelector('.inbox-open-there-link');
-  assert.equal(link.textContent, 'Open there');
+  assert.equal(link.textContent, tEn('common.action.openThere'));
   assert.equal(link.href, 'https://relay-b.example.test/?conv=conv-far');
   assert.equal(link.rel, 'noopener noreferrer');
   // Without the switch the same items stay read-only.
@@ -533,10 +540,10 @@ test('a paired relay\'s refused claim is one notice in this relay\'s Inbox: what
   const root = renderInbox(doc, { relays, now: NOW });
   const card = root.querySelector('.inbox-relay-notice');
   assert.ok(card);
-  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Relay notice');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.kind.relayNotice'));
   assert.equal(card.querySelector('.inbox-item-question').textContent, notice.question);
   assert.equal(card.querySelector('[data-inbox-action="relay-settings"]').dataset.relayEntryId, 'rr-1');
-  assert.equal(card.querySelector('[data-inbox-action="relay-notice-dismiss"]').textContent, 'Dismiss');
+  assert.equal(card.querySelector('[data-inbox-action="relay-notice-dismiss"]').textContent, tEn('common.action.dismiss'));
 });
 
 test('projects with the same name on paired relays: one card here, the pairs as text, the count of the rest, Dismiss only', () => {
@@ -566,18 +573,18 @@ test('projects with the same name on paired relays: one card here, the pairs as 
   const card = root.querySelector('.inbox-same-name');
   assert.ok(card);
   assert.equal(card.dataset.kind, INBOX_SAME_NAME_KIND);
-  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Same name');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.kind.sameName'));
   assert.equal(card.querySelector('.inbox-item-question').textContent, item.question);
   const lines = [...card.querySelectorAll('.inbox-same-name-pair')].map((node) => node.textContent);
   assert.equal(lines.length, 20, 'at most 20 pairs show');
-  assert.equal(lines[0], 'walnut "<img src=x onerror=alert(1)>" here, WALNUT "Walnut" on <b>relay B</b>');
-  assert.equal(lines[1], 'cedar "Cedar" here, cedar-b on a paired relay');
-  assert.equal(lines[2], 'p2 "Project 2" here, p2 on relay B');
+  assert.equal(lines[0], tEn('inbox.sameName.pair', { here: 'walnut "<img src=x onerror=alert(1)>"', there: 'WALNUT "Walnut"', relay: '<b>relay B</b>' }));
+  assert.equal(lines[1], tEn('inbox.sameName.pair', { here: 'cedar "Cedar"', there: 'cedar-b', relay: tEn('inbox.card.aPairedRelay') }));
+  assert.equal(lines[2], tEn('inbox.sameName.pair', { here: 'p2 "Project 2"', there: 'p2', relay: 'relay B' }));
   assert.equal(card.querySelector('img, b, a'), null, 'names stay text');
-  assert.equal(card.querySelector('.inbox-same-name-more').textContent, 'and 7 more');
+  assert.equal(card.querySelector('.inbox-same-name-more').textContent, tEn('inbox.card.andMore', { count: 7 }));
   assert.equal(card.querySelector('.inbox-item-detail').textContent, item.detail);
   const buttons = [...card.querySelectorAll('button[data-inbox-action]')];
-  assert.deepEqual(buttons.map((node) => node.textContent), ['Dismiss'], 'no merge, rename or move button');
+  assert.deepEqual(buttons.map((node) => node.textContent), [tEn('common.action.dismiss')], 'no merge, rename or move button');
   assert.deepEqual({ ...buttons[0].dataset }, { relayId: 'self', itemId: 'project-same-name', inboxAction: 'same-name-dismiss' });
 
   // No Dismiss on a card not pending or not this relay's; no "more" line without a rest.
@@ -587,7 +594,7 @@ test('projects with the same name on paired relays: one card here, the pairs as 
   assert.equal(there.querySelector('.inbox-same-name-more'), null);
 
   const folded = buildFoldedItem(doc, item, { relay: SELF, now: NOW });
-  assert.equal(folded.querySelector('.inbox-item-kind').textContent, 'Same name');
+  assert.equal(folded.querySelector('.inbox-item-kind').textContent, tEn('inbox.kind.sameName'));
   assert.equal(inboxItemLine(item), item.question);
 });
 
@@ -622,14 +629,14 @@ test('a paired relay with answerLink: option buttons that open it there, "answer
   assert.deepEqual({ ...buttons[1].dataset }, {
     inboxAction: 'answer-there', relayId: 'r-lab', itemId: 'ask_far001', option: '1', url: 'https://relay-b.example.test/?answer=ask_far001&option=1',
   });
-  assert.equal(card.querySelector('.inbox-answer-there-hint').textContent, 'answers on lab-relay');
-  assert.equal(card.querySelector('.inbox-open-there-button').textContent, 'Open there');
+  assert.equal(card.querySelector('.inbox-answer-there-hint').textContent, tEn('inbox.remote.answersOn', { relay: 'lab-relay' }));
+  assert.equal(card.querySelector('.inbox-open-there-button').textContent, tEn('common.action.openThere'));
   assert.equal(card.querySelector('.inbox-answer-text'), null, 'nothing is typed here');
   assert.equal(card.querySelectorAll('[data-inbox-action="choice"], [data-inbox-action="answer"]').length, 0, 'nothing answered through the pairing');
   // The same relay without the capability (an older version): "Open there" only.
   const old = renderInbox(doc, { relays: [{ ...LAB, items: relays[0].items }], now: NOW });
   assert.equal(old.querySelectorAll('[data-inbox-action="answer-there"]').length, 0);
-  assert.equal(old.querySelector('.inbox-open-there-button').textContent, 'Open there');
+  assert.equal(old.querySelector('.inbox-open-there-button').textContent, tEn('common.action.openThere'));
 });
 
 test('popup buttons: plain ask_user cards and approvals yes; plan, structured and multi-select cards keep "Open there"', () => {
@@ -640,15 +647,15 @@ test('popup buttons: plain ask_user cards and approvals yes; plan, structured an
   const approval = buildCardItem(doc, { id: 'q-appr', kind: 'approval', session: { id: 'conv-1', title: 'S' }, question: '', summary: 'start a session', status: 'pending', createdAt: minutesAgo(1) }, { relay: LAB_LINK, now: NOW });
   const one = [...approval.querySelectorAll('[data-inbox-action="answer-there"]')];
   assert.equal(one.length, 1);
-  assert.equal(one[0].textContent, 'Answer there');
+  assert.equal(one[0].textContent, tEn('inbox.remote.answerThere'));
   assert.equal(one[0].dataset.option, undefined);
   assert.equal(one[0].dataset.url, 'https://relay-b.example.test/?answer=q-appr');
   for (const extra of [{ structured: true }, { multiSelect: true }]) {
     const node = buildCardItem(doc, card('q-x', extra), { relay: LAB_LINK, now: NOW });
     assert.equal(node.querySelectorAll('[data-inbox-action="answer-there"]').length, 0, JSON.stringify(extra));
-    assert.equal(node.querySelector('.inbox-open-there-button').textContent, 'Open there');
+    assert.equal(node.querySelector('.inbox-open-there-button').textContent, tEn('common.action.openThere'));
   }
-  const plan = buildPlanItem(doc, { id: 'b-1', kind: 'plan', title: 'Plan', session: { id: 'conv-1', title: 'S' }, status: 'pending', createdAt: minutesAgo(1) }, { relay: LAB_LINK, now: NOW });
+  const plan = buildPlanItem(doc, { id: 'b-1', kind: 'plan', title: 'Cache plan', session: { id: 'conv-1', title: 'S' }, status: 'pending', createdAt: minutesAgo(1) }, { relay: LAB_LINK, now: NOW });
   assert.equal(plan.querySelectorAll('[data-inbox-action="answer-there"]').length, 0);
   // The rule itself.
   assert.equal(canAnswerThere(card('q-1'), LAB_LINK), true);
@@ -693,7 +700,7 @@ test('Unanswered drops what closed; This relay keeps this relay alone; a plain s
   // Rendered: the chips say whether they are on.
   const root = renderInbox(doc, { relays, filter: { unanswered: true, thisRelay: true }, now: NOW });
   const chips = [...root.querySelectorAll('.inbox-filter-chip[data-inbox-view]')];
-  assert.deepEqual(chips.map((chip) => [chip.textContent, chip.getAttribute('aria-pressed')]), [['Unanswered', 'true'], ['This relay', 'true']]);
+  assert.deepEqual(chips.map((chip) => [chip.textContent, chip.getAttribute('aria-pressed')]), [[tEn('inbox.filter.unanswered'), 'true'], [tEn('inbox.filter.thisRelay'), 'true']]);
   assert.equal(root.querySelector('.inbox-relay[data-relay-id="r-lab"]'), null);
   assert.equal(root.querySelector('.inbox-divider'), null);
   // Only this relay listed: no "This relay" to press.
@@ -706,7 +713,7 @@ test('group sub-sections: by name, "No group" last, each with its own answered p
   assert.deepEqual(self.groups.map((group) => [group.name, group.pending.map((item) => item.id), group.closed.map((item) => item.id)]), [
     ['docs pass', ['d1'], []],
     ['Storage work', ['s1'], ['s2']],
-    ['No group', ['n1'], []],
+    [tEn('inbox.sections.noGroup'), ['n1'], []],
   ]);
   assert.deepEqual(self.groups.map((group) => group.key), ['self\ngrp-docs', 'self\ngrp-storage', 'self\n']);
   assert.equal(lab.groups.length, 1);
@@ -716,9 +723,9 @@ test('group sub-sections: by name, "No group" last, each with its own answered p
     node.querySelector('h3 .inbox-group-name').textContent,
     node.querySelector('.inbox-section-count').textContent,
     node.querySelector('.inbox-section-fold').getAttribute('aria-expanded'),
-  ]), [['docs pass', '1 waiting'], ['Storage work', '1 waiting · 1 answered'], ['No group', '1 waiting']].map((row) => [...row, 'true']));
-  assert.equal(here.querySelector('.inbox-group[data-group-id="grp-storage"] .inbox-divider').textContent, 'Answered in the last day');
-  assert.equal(here.querySelector('.inbox-relay-heading .inbox-section-count').textContent, '3 waiting · 1 answered');
+  ]), [['docs pass', countsText(1, 0)], ['Storage work', countsText(1, 1)], [tEn('inbox.sections.noGroup'), countsText(1, 0)]].map((row) => [...row, 'true']));
+  assert.equal(here.querySelector('.inbox-group[data-group-id="grp-storage"] .inbox-divider').textContent, tEn('inbox.divider.lastDay'));
+  assert.equal(here.querySelector('.inbox-relay-heading .inbox-section-count').textContent, countsText(3, 1));
   // The paired relay's items are all in one bucket: no sub-heading.
   const there = root.querySelector('.inbox-relay[data-relay-id="r-lab"]');
   assert.equal(there.querySelector('.inbox-group, h3'), null);
@@ -733,7 +740,7 @@ test('the Groups picker lists the groups with items, a paired relay\'s named wit
   const relays = groupedRelays();
   relays[1].items.push(ask('l3', inGroup({ id: 'grp-far', name: 'Night jobs' })));
   const choices = inboxGroupChoices(relays, { now: NOW });
-  assert.deepEqual(choices.map((choice) => choice.label), ['docs pass', 'Storage work', 'No group', 'Night jobs · lab-relay', 'No group · lab-relay']);
+  assert.deepEqual(choices.map((choice) => choice.label), ['docs pass', 'Storage work', tEn('inbox.sections.noGroup'), 'Night jobs · lab-relay', `${tEn('inbox.sections.noGroup')} · lab-relay`]);
   const picked = inboxSections(relays, { filter: { groups: ['self\ngrp-storage', 'r-lab\ngrp-far', 'self\ngrp-gone'] }, now: NOW });
   assert.deepEqual(picked.map((section) => [...section.pending, ...section.closed].map((item) => item.id)), [['s1', 's2'], ['l3']]);
   // Only stale keys: no group filter at all.
@@ -741,10 +748,10 @@ test('the Groups picker lists the groups with items, a paired relay\'s named wit
   const root = renderInbox(doc, { relays, filter: { groups: ['self\ngrp-storage'], groupsOpen: true }, now: NOW });
   const picker = root.querySelector('details.inbox-groups-picker');
   assert.equal(picker.open, true);
-  assert.equal(picker.querySelector('summary').textContent, 'Groups (1) ▾');
+  assert.equal(picker.querySelector('summary').textContent, tEn('inbox.filter.groupsPicked', { count: 1 }));
   const boxes = [...picker.querySelectorAll('input[type="checkbox"]')];
   assert.deepEqual(boxes.map((box) => [box.dataset.inboxGroupKey, box.checked]), choices.map((choice) => [choice.key, choice.key === 'self\ngrp-storage']));
-  assert.equal(picker.querySelector('[role="group"]').getAttribute('aria-label'), 'Show these groups');
+  assert.equal(picker.querySelector('[role="group"]').getAttribute('aria-label'), tEn('inbox.filter.groupsLabel'));
   // Nothing grouped anywhere: no picker.
   assert.equal(renderInbox(doc, { relays: [{ ...SELF, items: [ask('a1')] }], now: NOW }).querySelector('.inbox-groups-picker'), null);
 });
@@ -752,11 +759,11 @@ test('the Groups picker lists the groups with items, a paired relay\'s named wit
 test('empty states: a filter that hides everything says so; this relay\'s section stays', () => {
   const relays = [{ ...SELF, items: [ask('a1', { status: 'answered', answeredAt: minutesAgo(5) })] }, { ...LAB, items: [ask('l1', { status: 'answered', answeredAt: minutesAgo(5) })] }];
   const root = renderInbox(doc, { relays, filter: { unanswered: true }, now: NOW });
-  assert.equal(root.querySelector('.inbox-relay[data-relay-id="self"] .inbox-empty').textContent, 'Nothing matches this filter.');
+  assert.equal(root.querySelector('.inbox-relay[data-relay-id="self"] .inbox-empty').textContent, tEn('inbox.empty.noMatch'));
   assert.equal(root.querySelector('.inbox-relay[data-relay-id="r-lab"]'), null, 'a paired section a filter empties is hidden');
   assert.equal(root.querySelectorAll('.inbox-empty').length, 1);
   const none = renderInbox(doc, { relays: [{ ...SELF, items: [] }, relays[1]], filter: { unanswered: true }, now: NOW });
-  assert.deepEqual([...none.querySelectorAll('.inbox-empty')].map((node) => node.textContent), ['Nothing waits for you here.', 'Nothing matches this filter.']);
+  assert.deepEqual([...none.querySelectorAll('.inbox-empty')].map((node) => node.textContent), [tEn('inbox.empty.nothing'), tEn('inbox.empty.noMatch')]);
 });
 
 test('a "No group" tick filters nothing once no real group is listed, and a paired relay whose waiting item a filter hides says so', () => {
@@ -765,7 +772,7 @@ test('a "No group" tick filters nothing once no real group is listed, and a pair
   // Picked while a real group was listed: the paired relay's ask is hidden, and its section says so.
   const narrowed = renderInbox(doc, { relays, filter: { groups: ['self\n'] }, now: NOW });
   assert.ok(narrowed.querySelector('.inbox-groups-picker'), 'the picker is there to undo it');
-  assert.equal(narrowed.querySelector('.inbox-relay[data-relay-id="r-lab"] .inbox-empty').textContent, 'Nothing matches this filter.');
+  assert.equal(narrowed.querySelector('.inbox-relay[data-relay-id="r-lab"] .inbox-empty').textContent, tEn('inbox.empty.noMatch'));
   // The grouped item closed and aged out: no real group, no picker, so the tick filters nothing.
   const aged = [{ ...SELF, items: [ask('s2')] }, relays[1]];
   assert.deepEqual(inboxSections(aged, { filter: { groups: ['self\n'] }, now: NOW }).map((section) => section.pending.map((item) => item.id)), [['s2'], ['l1']]);
@@ -783,14 +790,14 @@ test('a folded card is one button row: kind, urgent, age, the question\'s first 
   const row = card.querySelector('button.inbox-item-unfold');
   assert.equal(row.getAttribute('aria-expanded'), 'false');
   assert.equal(row.dataset.inboxView, 'unfold-item');
-  assert.deepEqual([...row.querySelectorAll('.inbox-fold-part')].map((node) => node.textContent), ['Question', 'urgent', '7 min', 'Which cache?', 'Session a1']);
+  assert.deepEqual([...row.querySelectorAll('.inbox-fold-part')].map((node) => node.textContent), [tEn('inbox.kind.question'), tEn('inbox.card.urgent'), tEn('inbox.age.minutes', { count: 7 }), 'Which cache?', 'Session a1']);
   assert.equal(card.querySelectorAll('button').length, 1);
   assert.equal(card.querySelector('[data-inbox-action], textarea'), null);
   // Unfolded: the whole card, a chevron first in its head.
   const open = buildInboxCard(doc, item, { relay: SELF, now: NOW });
   const fold = open.querySelector('.inbox-item-head > button.inbox-item-fold:first-child');
   assert.equal(fold.getAttribute('aria-expanded'), 'true');
-  assert.equal(fold.getAttribute('aria-label'), 'Fold this question');
+  assert.equal(fold.getAttribute('aria-label'), tEn('inbox.fold.thisQuestion'));
   assert.ok(open.querySelector('.inbox-answer'));
   // The 📓 panel's names no session; a plan card says Plan and its title.
   assert.equal(buildFoldedItem(doc, item, { relay: SELF, mode: 'panel', now: NOW }).querySelector('.inbox-item-line-session'), null);
@@ -806,16 +813,16 @@ test('folds in the Inbox: folded cards and sections by key; ➖ while one is ope
   const half = renderInbox(doc, { relays, filter: { foldedItems: ['self\ns1', 'r-lab\nl1'] }, now: NOW });
   assert.deepEqual([...half.querySelectorAll('.inbox-item.is-folded')].map((node) => `${node.dataset.relayId}\n${node.dataset.itemId}`).sort(), ['r-lab\nl1', 'self\ns1']);
   const foldAll = half.querySelector('.inbox-filter .inbox-fold-all');
-  assert.deepEqual([foldAll.textContent, foldAll.getAttribute('aria-label'), foldAll.disabled], ['➖', 'Fold all questions', false]);
+  assert.deepEqual([foldAll.textContent, foldAll.getAttribute('aria-label'), foldAll.disabled], ['➖', tEn('inbox.fold.all'), false]);
   const folded = renderInbox(doc, { relays, filter: { foldedItems: all }, now: NOW });
   const unfold = folded.querySelector('.inbox-fold-all');
-  assert.deepEqual([unfold.textContent, unfold.getAttribute('aria-label'), unfold.title], ['➕', 'Unfold all questions', 'Unfold all questions']);
+  assert.deepEqual([unfold.textContent, unfold.getAttribute('aria-label'), unfold.title], ['➕', tEn('inbox.fold.unfoldAll'), tEn('inbox.fold.unfoldAll')]);
   // A folded relay section and a folded group: their heading and counts only.
   const sections = renderInbox(doc, { relays, filter: { foldedSections: ['r-lab', 'self\ngrp-storage'] }, now: NOW });
   const lab = sections.querySelector('.inbox-relay[data-relay-id="r-lab"]');
   assert.equal(lab.querySelector('.inbox-item'), null);
   assert.equal(lab.querySelector('.inbox-section-fold').getAttribute('aria-expanded'), 'false');
-  assert.equal(lab.querySelector('.inbox-section-count').textContent, '1 waiting · 1 answered');
+  assert.equal(lab.querySelector('.inbox-section-count').textContent, countsText(1, 1));
   assert.equal(lab.querySelector('.inbox-relay-name').textContent, 'lab-relay');
   const storage = sections.querySelector('.inbox-group[data-group-id="grp-storage"]');
   assert.equal(storage.querySelector('.inbox-item'), null);
@@ -861,24 +868,24 @@ test('the kind is the server\'s', () => {
 test('a verification here: project, slice, who asked, the evidence open, a note field, Verify and Reject with the slice version', () => {
   const card = buildVerificationItem(doc, verification('vrf_1'), { relay: SELF, now: NOW });
   assert.deepEqual({ ...card.dataset }, { itemId: 'vrf_1', kind: 'owner_verify', relayId: 'self', status: 'pending' });
-  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Verify · waits on you');
-  assert.equal(card.querySelector('.inbox-item-header').textContent, 'Project Cache rollout');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.verify.label'));
+  assert.equal(card.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: 'Cache rollout' }));
   assert.equal(card.querySelector('.inbox-item-question').textContent, 'parser · Split the parser');
   assert.equal(card.querySelector('.inbox-open-session').textContent, 'Checker');
   const evidence = card.querySelector('details.inbox-verify-evidence');
   assert.equal(evidence.open, true);
   assert.equal(evidence.querySelector('pre').textContent, 'All tests pass.\nSee the log.');
-  assert.equal(evidence.querySelector('.inbox-verify-commit').textContent, 'Commit abc1234');
-  assert.equal(evidence.querySelector('.inbox-verify-check').textContent, 'Commit check: reachable');
+  assert.equal(evidence.querySelector('.inbox-verify-commit').textContent, tEn('inbox.verify.commit', { commit: 'abc1234' }));
+  assert.equal(evidence.querySelector('.inbox-verify-check').textContent, tEn('inbox.verify.check', { result: 'reachable' }));
   assert.ok(card.querySelector('textarea.inbox-answer-text'));
   const buttons = [...card.querySelectorAll('button[data-inbox-action]')].filter((node) => node.dataset.inboxAction !== 'open');
-  assert.deepEqual(buttons.map((node) => node.textContent), ['Verify', 'Reject']);
+  assert.deepEqual(buttons.map((node) => node.textContent), [tEn('inbox.verify.accept'), tEn('inbox.verify.reject')]);
   assert.deepEqual({ ...buttons[0].dataset }, { relayId: 'self', itemId: 'vrf_1', projectId: 'prj_cache', version: '4', inboxAction: 'verify' });
   assert.equal(buttons[1].dataset.inboxAction, 'reject');
   // One asked from a paired relay: named by its relay, no session to open.
   const far = buildVerificationItem(doc, verification('vrf_2', { session: { id: '', title: 'lab-relay' }, requestedBy: { relayName: 'lab-relay' } }), { relay: SELF, now: NOW });
   assert.equal(far.querySelector('.inbox-open-session'), null);
-  assert.equal(far.querySelector('.inbox-item-asker').textContent, 'asked by an agent on lab-relay');
+  assert.equal(far.querySelector('.inbox-item-asker').textContent, tEn('inbox.verify.askedByAgentOn', { relay: 'lab-relay' }));
 });
 
 test('the agent\'s note, commit and check are text: markup and markdown are shown as they came, and clipped', () => {
@@ -890,8 +897,8 @@ test('the agent\'s note, commit and check are text: markup and markdown are show
   const text = card.querySelector('details.inbox-verify-evidence pre').textContent;
   assert.ok(text.startsWith(note));
   assert.equal(text.length, 4_000);
-  assert.equal(card.querySelector('.inbox-verify-commit').textContent, `Commit ${`<b>c</b>${'c'.repeat(300)}`.slice(0, 200)}`);
-  assert.ok(card.querySelector('.inbox-verify-check').textContent.startsWith('Commit check: <i>ok</i> (rrr'));
+  assert.equal(card.querySelector('.inbox-verify-commit').textContent, tEn('inbox.verify.commit', { commit: `<b>c</b>${'c'.repeat(300)}`.slice(0, 200) }));
+  assert.ok(card.querySelector('.inbox-verify-check').textContent.startsWith(`${tEn('inbox.verify.checkReason', { result: '<i>ok</i>', reason: '\u0000' }).split('\u0000')[0]}rrr`));
   assert.ok(card.querySelector('.inbox-verify-check').textContent.length < 430);
 });
 
@@ -908,7 +915,7 @@ test('a paired relay\'s verification is read-only here: what it is about and "Op
   assert.equal(card.querySelector('textarea'), null);
   assert.equal(card.querySelector('details'), null, 'no evidence came');
   const open = card.querySelector('.inbox-open-there-button');
-  assert.equal(open.textContent, 'Open there');
+  assert.equal(open.textContent, tEn('common.action.openThere'));
   assert.equal(open.href, 'https://relay-b.example.test/');
   assert.equal(canAnswerThere(remote, LAB), false);
   assert.equal(inboxPendingCount([{ ...LAB, items: [remote] }]), 1);
@@ -922,7 +929,7 @@ test('a pending commit check counts in the badge and folds to a "Commit check" r
   };
   assert.equal(inboxBadge([{ ...SELF, items: [item] }]).pending, 1);
   const folded = buildInboxCard(doc, item, { relay: SELF, now: NOW, folded: true });
-  assert.equal(folded.querySelector('.inbox-fold-part').textContent, 'Commit check');
+  assert.equal(folded.querySelector('.inbox-fold-part').textContent, tEn('inbox.kind.commitCheck'));
   assert.equal(folded.querySelector('[data-inbox-action]'), null);
   const open = buildInboxCard(doc, item, { relay: SELF, now: NOW });
   assert.ok(open.classList.contains('inbox-commit-pending'));
@@ -935,14 +942,14 @@ test('a verification counts in the badge and folds to a "Verify" row; once decid
   const relays = [{ ...SELF, items: [verification('vrf_4')] }];
   assert.equal(inboxBadge(relays).pending, 1);
   const folded = buildInboxCard(doc, verification('vrf_4'), { relay: SELF, now: NOW, folded: true });
-  assert.equal(folded.querySelector('.inbox-fold-part').textContent, 'Verify');
+  assert.equal(folded.querySelector('.inbox-fold-part').textContent, tEn('inbox.kind.verify'));
   assert.equal(folded.querySelector('[data-inbox-action], textarea'), null);
   const root = renderInbox(doc, { relays, now: NOW });
   assert.equal(root.querySelectorAll('.inbox-verify').length, 1);
   assert.equal(root.querySelector('.inbox-empty'), null);
   const empty = renderInbox(doc, { relays: [{ ...SELF, items: [] }], now: NOW });
   assert.equal(empty.querySelector('.inbox-verify'), null);
-  assert.equal(empty.querySelector('.inbox-empty').textContent, 'Nothing waits for you here.');
+  assert.equal(empty.querySelector('.inbox-empty').textContent, tEn('inbox.empty.nothing'));
 });
 
 test('a project a paired relay moves here: what and from where as text, a reason field, Accept and Refuse; nothing to answer for a paired relay', () => {
@@ -962,13 +969,13 @@ test('a project a paired relay moves here: what and from where as text, a reason
   const card = buildProjectMoveItem(doc, item, { relay: SELF, now: NOW });
   assert.deepEqual({ ...card.dataset }, { itemId: 'mov_walnut', kind: 'project_move', relayId: 'self', status: 'pending' });
   assert.equal(card.querySelector('img'), null);
-  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Move · waits on you');
-  assert.equal(card.querySelector('.inbox-item-header').textContent, `Project ${hostile.slice(0, 120)}`);
-  assert.equal(card.querySelector('.inbox-item-question').textContent, 'is moving here from lab-relay (key walnut). It lands here only when you accept.');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.move.label'));
+  assert.equal(card.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: hostile.slice(0, 120) }));
+  assert.equal(card.querySelector('.inbox-item-question').textContent, tEn('inbox.move.questionKey', { from: 'lab-relay', key: 'walnut' }));
   const field = card.querySelector('textarea.inbox-answer-text');
   assert.equal(field.maxLength, MOVE_NOTE_CHARS);
   assert.deepEqual([...card.querySelectorAll('button[data-inbox-action]')].map((node) => [node.textContent, node.dataset.inboxAction, node.dataset.itemId]),
-    [['Accept', 'move-accept', 'mov_walnut'], ['Refuse', 'move-refuse', 'mov_walnut']]);
+    [[tEn('inbox.move.accept'), 'move-accept', 'mov_walnut'], [tEn('inbox.move.refuse'), 'move-refuse', 'mov_walnut']]);
   assert.equal(canAnswerThere(item, { ...LAB, answerLink: true }), false);
   assert.equal(buildProjectMoveItem(doc, item, { relay: LAB, now: NOW }).querySelector('button'), null);
   assert.ok(buildInboxCard(doc, item, { relay: SELF, now: NOW }).classList.contains('inbox-move'));
@@ -998,16 +1005,16 @@ test('a proposed standing rule: the rule as text, who proposed it, Add, Edit and
   const item = ruleItem();
   const card = buildRuleProposalItem(doc, item, { relay: SELF, now: NOW });
   assert.deepEqual({ ...card.dataset }, { itemId: 'rpr_walnut01', kind: 'rule_proposal', relayId: 'self', status: 'pending' });
-  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Rule · waits on you');
-  assert.equal(card.querySelector('.inbox-item-header').textContent, 'Project Walnut');
-  assert.equal(card.querySelector('.inbox-item-question').textContent, 'Add a standing rule to Walnut?');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.rule.label'));
+  assert.equal(card.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: 'Walnut' }));
+  assert.equal(card.querySelector('.inbox-item-question').textContent, tEn('inbox.rule.question', { name: 'Walnut' }));
   assert.equal(card.querySelector('.inbox-rule-text').textContent, 'Run the tests before a commit.');
-  assert.equal(card.querySelector('.inbox-item-session').textContent, 'Proposed by Docs pass on this relay');
+  assert.equal(card.querySelector('.inbox-item-session').textContent, tEn('inbox.card.proposedByHere', { session: 'Docs pass' }));
   assert.equal(card.querySelector('.inbox-open-session').dataset.sessionId, 'conv-rule');
   assert.deepEqual([...card.querySelectorAll('.inbox-rule-actions button')].map((node) => [node.textContent, node.dataset.inboxAction, node.dataset.itemId, node.dataset.projectId]), [
-    ['Add', 'rule-add', 'rpr_walnut01', 'prj_walnut'],
-    ['Edit and add', 'rule-edit', 'rpr_walnut01', 'prj_walnut'],
-    ['Dismiss', 'rule-dismiss', 'rpr_walnut01', 'prj_walnut'],
+    [tEn('common.action.add'), 'rule-add', 'rpr_walnut01', 'prj_walnut'],
+    [tEn('inbox.rule.editAndAdd'), 'rule-edit', 'rpr_walnut01', 'prj_walnut'],
+    [tEn('common.action.dismiss'), 'rule-dismiss', 'rpr_walnut01', 'prj_walnut'],
   ]);
   // "Edit and add": a box with the rule, at most 1,000 characters, folded until asked for.
   const edit = card.querySelector('.inbox-rule-edit');
@@ -1015,7 +1022,7 @@ test('a proposed standing rule: the rule as text, who proposed it, Add, Edit and
   const field = edit.querySelector('textarea.inbox-answer-text');
   assert.equal(field.maxLength, 1000);
   assert.equal(field.value, 'Run the tests before a commit.');
-  assert.deepEqual([...edit.querySelectorAll('button')].map((node) => [node.textContent, node.dataset.inboxAction]), [['Add', 'rule-edit-add'], ['Cancel', 'rule-edit-cancel']]);
+  assert.deepEqual([...edit.querySelectorAll('button')].map((node) => [node.textContent, node.dataset.inboxAction]), [[tEn('common.action.add'), 'rule-edit-add'], [tEn('common.action.cancel'), 'rule-edit-cancel']]);
   assert.equal(setRuleEditing(card, true), field);
   assert.equal(edit.hidden, false);
   assert.equal(card.querySelector('.inbox-rule-actions').style.display, 'none');
@@ -1024,7 +1031,7 @@ test('a proposed standing rule: the rule as text, who proposed it, Add, Edit and
   assert.equal(card.querySelector('.inbox-rule-actions').style.display, '');
   // Proposed by a session of a paired relay: its relay's name, no link.
   const far = buildRuleProposalItem(doc, ruleItem({ session: { id: '', title: 'lab-relay', startedBy: 'agent' }, proposedBy: { relayId: 'relay-lab', relayName: 'lab-relay', conversationId: 'c-far' } }), { relay: SELF, now: NOW });
-  assert.equal(far.querySelector('.inbox-item-session').textContent, 'Proposed by a session on lab-relay');
+  assert.equal(far.querySelector('.inbox-item-session').textContent, tEn('inbox.rule.proposedOn', { relay: 'lab-relay' }));
   assert.equal(far.querySelector('.inbox-open-session'), null);
   // Only this relay's Inbox answers it; never in a popup there.
   assert.equal(canAnswerThere(item, { ...LAB, answerLink: true }), false);
@@ -1034,35 +1041,51 @@ test('a proposed standing rule: the rule as text, who proposed it, Add, Edit and
   assert.equal(inboxItemLine(item), 'Add a standing rule to Walnut?');
 });
 
+// The counter's texts, the limit of 1,000 written as the page writes it.
+const ruleCount = (count) => tEn('inbox.rule.count', { count, max: '1,000' });
+const ruleLeft = (left) => tEn('inbox.rule.countNear', { left, max: '1,000' });
+const ruleAtLimit = tEn('inbox.rule.countAt', { max: '1,000' });
+
+test('the rule counter: an English UI keeps 1,000 in a de-DE browser, a German UI groups it as 1.000', () => {
+  try {
+    setActiveLocale('en', {}, 'de-DE');
+    assert.equal(ruleEditCount(1000).text, ruleCount('1,000'));
+    setActiveLocale('de', {}, 'de-DE');
+    assert.match(ruleEditCount(1000).text, /^1\.000 \/ 1\.000 /);
+  } finally {
+    setActiveLocale('en');
+  }
+});
+
 test('the rule\'s edit box: a visible label, a counter of 1,000 read out only near it and at it, the warning colour at it; Dismiss is not greyed out', () => {
-  assert.deepEqual(ruleEditCount(0), { text: '0 / 1,000 characters', band: 'under', live: '' });
+  assert.deepEqual(ruleEditCount(0), { text: ruleCount('0'), band: 'under', live: '' });
   assert.deepEqual(ruleEditCount(899).band, 'under');
-  assert.deepEqual(ruleEditCount(900), { text: '900 / 1,000 characters', band: 'near', live: '100 characters left of 1,000.' });
-  assert.deepEqual(ruleEditCount(1000), { text: '1,000 / 1,000 characters', band: 'at', live: 'The limit is 1,000 characters.' });
+  assert.deepEqual(ruleEditCount(900), { text: ruleCount('900'), band: 'near', live: ruleLeft('100') });
+  assert.deepEqual(ruleEditCount(1000), { text: ruleCount('1,000'), band: 'at', live: ruleAtLimit });
   const card = buildRuleProposalItem(doc, ruleItem(), { relay: SELF, now: NOW });
   const field = card.querySelector('.inbox-rule-edit textarea');
   // The label holds the box, so it names it, and it is shown.
   const label = field.closest('label');
   assert.ok(label);
   assert.equal(label.querySelector('.inbox-rule-edit-label').textContent, RULE_EDIT_LABEL);
-  assert.equal(RULE_EDIT_LABEL, 'The rule as you add it');
+  assert.equal(RULE_EDIT_LABEL, tEn('inbox.rule.editLabel'));
   const shown = card.querySelector('.inbox-rule-count');
   const live = card.querySelector('.inbox-rule-live');
   assert.equal(shown.getAttribute('aria-hidden'), 'true');
   assert.equal(live.getAttribute('aria-live'), 'polite');
-  assert.deepEqual([shown.textContent, shown.dataset.band, live.textContent], ['30 / 1,000 characters', 'under', '']);
+  assert.deepEqual([shown.textContent, shown.dataset.band, live.textContent], [ruleCount('30'), 'under', '']);
   const type = (value) => {
     field.value = value;
     field.dispatchEvent(new doc.defaultView.Event('input', { bubbles: true }));
     return [shown.textContent, shown.dataset.band, live.textContent];
   };
-  assert.deepEqual(type('a'.repeat(950)), ['950 / 1,000 characters', 'near', '50 characters left of 1,000.']);
-  assert.deepEqual(type('a'.repeat(1000)), ['1,000 / 1,000 characters', 'at', 'The limit is 1,000 characters.']);
-  assert.deepEqual(type('Short.'), ['6 / 1,000 characters', 'under', '']);
+  assert.deepEqual(type('a'.repeat(950)), [ruleCount('950'), 'near', ruleLeft('50')]);
+  assert.deepEqual(type('a'.repeat(1000)), [ruleCount('1,000'), 'at', ruleAtLimit]);
+  assert.deepEqual(type('Short.'), [ruleCount('6'), 'under', '']);
   // A value set without typing (a kept draft, Cancel) is counted when the box opens.
   field.value = 'a'.repeat(12);
   setRuleEditing(card, true);
-  assert.equal(shown.textContent, '12 / 1,000 characters');
+  assert.equal(shown.textContent, ruleCount('12'));
   // The look: once in the document's head; Dismiss in the text colour, the counter in the warning colour at the limit.
   assert.equal(doc.querySelectorAll('style#inbox-rule-style').length, 1);
   buildRuleProposalItem(doc, ruleItem(), { relay: SELF, now: NOW });
@@ -1077,7 +1100,7 @@ test('a proposed rule is an agent\'s text: HTML and script stay plain text, noth
   assert.equal(card.querySelector('img, script, b, i'), null);
   assert.equal(card.querySelector('.inbox-rule-text').textContent, hostile);
   assert.equal(card.querySelector('.inbox-rule-edit textarea').value, hostile);
-  assert.equal(card.querySelector('.inbox-item-header').textContent, 'Project <b>Walnut</b>');
+  assert.equal(card.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: '<b>Walnut</b>' }));
   assert.equal(globalThis.ran, undefined);
 });
 
@@ -1106,7 +1129,7 @@ test('a proposed rule loses its control and bidi characters before it shows', ()
   const card = buildRuleProposalItem(doc, ruleItem({ text: bidi, projectName: 'Wal\u202Enut' }), { relay: SELF, now: NOW });
   assert.equal(card.querySelector('.inbox-rule-text').textContent, 'Never delete the logs.');
   assert.equal(card.querySelector('.inbox-rule-edit textarea').value, 'Never delete the logs.');
-  assert.equal(card.querySelector('.inbox-item-header').textContent, 'Project Walnut');
+  assert.equal(card.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: 'Walnut' }));
   // Line breaks stay; at most 1,000 characters.
   assert.equal(ruleProposalText('One.\r\nTwo.'), 'One.\nTwo.');
   assert.equal(ruleProposalText('x'.repeat(1200)).length, 1000);
@@ -1139,25 +1162,25 @@ test('a proposed repository: the URL and branch as text, never a link, the line 
   const item = repoItem();
   const card = buildRepoProposalItem(doc, item, { relay: SELF, now: NOW });
   assert.deepEqual({ ...card.dataset }, { itemId: 'rpo_walnut01', kind: 'repo_proposal', relayId: 'self', status: 'pending', current: 'null' });
-  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Repository · waits on you');
-  assert.equal(card.querySelector('.inbox-item-header').textContent, 'Project Walnut');
-  assert.equal(card.querySelector('p.inbox-item-question').textContent, 'Use this repository for Walnut?');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.repo.label'));
+  assert.equal(card.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: 'Walnut' }));
+  assert.equal(card.querySelector('p.inbox-item-question').textContent, tEn('inbox.repo.question', { name: 'Walnut' }));
   assert.equal(card.querySelector('.inbox-repo-url').textContent, 'https://example.com/walnut.git');
   assert.equal(card.querySelector('.inbox-repo-branch').textContent, 'main');
   assert.equal(card.querySelector('a'), null, 'no link anywhere on the card');
-  assert.equal(card.querySelector('.inbox-repo-current').textContent, 'Now: no repository set. Commit checks use only the confirmed line.');
-  assert.equal(card.querySelector('.inbox-item-session').textContent, 'Proposed by Setup pass on this relay');
+  assert.equal(card.querySelector('.inbox-repo-current').textContent, tEn('inbox.repo.current', { line: tEn('inbox.repo.noneSet') }));
+  assert.equal(card.querySelector('.inbox-item-session').textContent, tEn('inbox.card.proposedByHere', { session: 'Setup pass' }));
   assert.deepEqual([...card.querySelectorAll('.inbox-repo-actions button')].map((node) => [node.textContent, node.dataset.inboxAction, node.dataset.itemId, node.dataset.projectId]), [
-    ['Confirm', 'repo-confirm', 'rpo_walnut01', 'prj_walnut'],
-    ['Edit', 'repo-edit', 'rpo_walnut01', 'prj_walnut'],
-    ['Dismiss', 'repo-dismiss', 'rpo_walnut01', 'prj_walnut'],
+    [tEn('common.action.confirm'), 'repo-confirm', 'rpo_walnut01', 'prj_walnut'],
+    [tEn('common.action.edit'), 'repo-edit', 'rpo_walnut01', 'prj_walnut'],
+    [tEn('common.action.dismiss'), 'repo-dismiss', 'rpo_walnut01', 'prj_walnut'],
   ]);
   // Edit: the URL and the branch in two fields, folded until asked for.
   const edit = card.querySelector('.inbox-repo-edit');
   assert.equal(edit.hidden, true);
   const fields = [...edit.querySelectorAll('input.inbox-repo-field')];
   assert.deepEqual(fields.map((node) => [node.name, node.value, node.maxLength]), [['url', 'https://example.com/walnut.git', REPO_URL_CHARS], ['branch', 'main', REPO_BRANCH_CHARS]]);
-  assert.deepEqual([...edit.querySelectorAll('button')].map((node) => [node.textContent, node.dataset.inboxAction]), [['Confirm', 'repo-edit-confirm'], ['Cancel', 'repo-edit-cancel']]);
+  assert.deepEqual([...edit.querySelectorAll('button')].map((node) => [node.textContent, node.dataset.inboxAction]), [[tEn('common.action.confirm'), 'repo-edit-confirm'], [tEn('common.action.cancel'), 'repo-edit-cancel']]);
   assert.equal(setRepoEditing(card, true), fields[0]);
   assert.equal(edit.hidden, false);
   assert.equal(card.querySelector('.inbox-repo-actions').style.display, 'none');
@@ -1165,11 +1188,11 @@ test('a proposed repository: the URL and branch as text, never a link, the line 
   assert.equal(edit.hidden, true);
   // The confirmed line the card replaces, kept for the answer.
   const now = buildRepoProposalItem(doc, repoItem({ current: { url: 'https://example.com/old.git', branch: 'dev' } }), { relay: SELF, now: NOW });
-  assert.equal(now.querySelector('.inbox-repo-current').textContent, 'Now: https://example.com/old.git on dev. Commit checks use only the confirmed line.');
+  assert.equal(now.querySelector('.inbox-repo-current').textContent, tEn('inbox.repo.current', { line: tEn('inbox.repo.urlOnBranch', { url: 'https://example.com/old.git', branch: 'dev' }) }));
   assert.deepEqual(JSON.parse(now.dataset.current), { url: 'https://example.com/old.git', branch: 'dev' });
   // Proposed by an agent of a paired relay: its relay's name, no session link.
   const far = buildRepoProposalItem(doc, repoItem({ session: { id: '', title: null, startedBy: 'agent' }, proposedByText: 'an agent on lab-relay' }), { relay: SELF, now: NOW });
-  assert.equal(far.querySelector('.inbox-item-session').textContent, 'Proposed by an agent on lab-relay');
+  assert.equal(far.querySelector('.inbox-item-session').textContent, tEn('inbox.repo.proposedBy', { who: 'an agent on lab-relay' }));
   assert.equal(far.querySelector('.inbox-open-session'), null);
   // Only this relay's Inbox answers it.
   assert.equal(canAnswerThere(item, { ...LAB, answerLink: true }), false);
@@ -1200,9 +1223,9 @@ test('a Pipelines card: what agents changed, one line each as text, Undo and OK 
   assert.deepEqual([...card.querySelectorAll('li')].map((node) => node.textContent), ['new group "<b>Reports</b>"', 'demo-sync → "<b>Reports</b>"', 'demo-sync: +nightly −old']);
   assert.equal(card.querySelector('b'), null, 'names stay text');
   assert.deepEqual([...card.querySelectorAll('button[data-inbox-action]')].map((node) => [node.textContent, node.dataset.inboxAction, node.dataset.itemId]),
-    [['Undo', 'pipeline-org-undo', 'pc_1'], ['OK', 'pipeline-org-ok', 'pc_1']]);
+    [[tEn('common.action.undo'), 'pipeline-org-undo', 'pc_1'], [tEn('inbox.pipelineOrg.ok'), 'pipeline-org-ok', 'pc_1']]);
   assert.equal(buildPipelineOrgItem(doc, item, { relay: LAB, now: NOW }).querySelector('button'), null);
-  assert.equal(buildFoldedItem(doc, item, { relay: SELF, now: NOW }).querySelector('.inbox-item-kind').textContent, 'Pipelines');
+  assert.equal(buildFoldedItem(doc, item, { relay: SELF, now: NOW }).querySelector('.inbox-item-kind').textContent, tEn('inbox.kind.pipelines'));
 });
 
 function mcpChange(extra = {}) {
@@ -1223,22 +1246,29 @@ function mcpChange(extra = {}) {
 test('an MCP change notice: the kind matches the server\'s; what changed is folded; text stays text', () => {
   assert.equal(INBOX_MCP_CHANGE_KIND, MCP_AGENT_CHANGE_KIND);
   const card = buildMcpChangeItem(doc, mcpChange(), { relay: SELF, now: NOW });
-  assert.match(card.textContent, /MCP change/);
+  assert.match(card.textContent, new RegExp(escapeRe(tEn('inbox.kind.mcpChange'))));
   assert.equal(card.querySelector('.inbox-item-question').textContent, '<b>Demo</b> session changed the MCP server docs.');
   assert.equal(card.querySelector('b'), null);
   assert.deepEqual([...card.querySelectorAll('.inbox-mcp-change-line')].map((line) => line.textContent), [
-    'url: https://old.example.com/mcp → https://mcp.example.com/mcp',
-    'auth: — → {"header":"Authorization","scheme":"bearer","secret":"DOCS_TOKEN"}',
+    tEn('common.sep.label', { label: 'url', value: 'https://old.example.com/mcp → https://mcp.example.com/mcp' }),
+    tEn('common.sep.label', { label: 'auth', value: '— → {"header":"Authorization","scheme":"bearer","secret":"DOCS_TOKEN"}' }),
   ]);
   assert.deepEqual([...card.querySelectorAll('button')].map((b) => [b.textContent, b.dataset.inboxAction, b.dataset.itemId]), [
-    ['Open MCP servers', 'mcp-change-settings', 'mac_1'],
-    ['Dismiss', 'mcp-change-dismiss', 'mac_1'],
+    [tEn('inbox.mcp.openSettings'), 'mcp-change-settings', 'mac_1'],
+    [tEn('common.action.dismiss'), 'mcp-change-dismiss', 'mac_1'],
   ]);
   assert.equal(buildMcpChangeItem(doc, mcpChange(), { relay: LAB, now: NOW }).querySelectorAll('button').length, 0);
   assert.equal(canAnswerThere(mcpChange(), { ...LAB, answerLink: true }), false);
 });
 
 test('an accept notice lists the tool names it added, changed and removed', () => {
-  assert.deepEqual(mcpChangeDiffLines(mcpChange({ action: 'accept', diff: { added: ['fetch', 'search'], changed: [], removed: ['old'] } })), ['added: fetch, search', 'removed: old']);
+  assert.deepEqual(mcpChangeDiffLines(mcpChange({ action: 'accept', diff: { added: ['fetch', 'search'], changed: [], removed: ['old'] } })), [tEn('inbox.mcp.added', { tools: tEn('common.sep.list', { a: 'fetch', b: 'search' }) }), tEn('inbox.mcp.removed', { tools: 'old' })]);
   assert.deepEqual(mcpChangeDiffLines(mcpChange({ diff: null })), []);
+});
+
+test('the diff lines use the locale\'s list and label separators (common.sep.list, common.sep.label)', (t) => {
+  setActiveLocale('ja', { 'common.sep.list': '{a}、{b}', 'common.sep.label': '{label}：{value}' });
+  t.after(() => setActiveLocale('en'));
+  assert.deepEqual(mcpChangeDiffLines(mcpChange({ action: 'accept', diff: { added: ['fetch', 'search'] } })), [tEn('inbox.mcp.added', { tools: 'fetch、search' })]);
+  assert.deepEqual(mcpChangeDiffLines(mcpChange({ diff: { enabled: { old: false, new: true }, timeoutMs: 5000 } })), ['enabled：false → true', 'timeoutMs：5000']);
 });

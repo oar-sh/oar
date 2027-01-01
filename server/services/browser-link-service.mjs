@@ -48,6 +48,7 @@ import {
 } from '../../shared/browser-link-protocol.mjs';
 import { BROWSER_LINKS_TABLE } from '../migrations/0051-browser-links.mjs';
 import { browserTabEventOf } from './browser-tab-events.mjs';
+import { tServer } from '../i18n.mjs';
 
 /**
  * @typedef {object} BrowserLinkTab
@@ -395,7 +396,7 @@ export function createBrowserLinkService({
     if (!codes.consume(code)) {
       const after = lockout.recordFailure(LOCKOUT_KEY, code);
       if (!after.ok) return lockedAnswer(after.retryAfterSeconds);
-      return { ok: false, status: 401, code: 'BROWSER_LINK_CODE_INVALID', error: 'The pairing code is wrong, used or expired. Make a new one in Settings → Browser link.' };
+      return { ok: false, status: 401, code: 'BROWSER_LINK_CODE_INVALID', error: tServer('en', 'errors.browserLinkCodeInvalid', 'The pairing code is wrong, used or expired. Make a new one in Settings → Browser link.') };
     }
     const userAgent = capped(input?.userAgent, USER_AGENT_MAX);
     const label = capped(input?.label, LABEL_MAX) || browserLinkLabelFromUserAgent(userAgent);
@@ -410,7 +411,7 @@ export function createBrowserLinkService({
       })();
     } catch (error) {
       logger?.warn?.(`[browser-link] the link could not be stored: ${error?.message || error}`);
-      return { ok: false, status: 503, code: 'BROWSER_LINK_UNAVAILABLE', error: 'The link could not be stored; see the relay log.' };
+      return { ok: false, status: 503, code: 'BROWSER_LINK_UNAVAILABLE', error: tServer('en', 'errors.browserLinkUnavailable', 'The link could not be stored; see the relay log.') };
     }
     for (const id of replaced) dropSocket(id, BROWSER_LINK_CLOSE_CODES.unauthorized, 'replaced by a new pairing');
     logger?.log?.(`[browser-link] browser linked: ${linkId} (${label})${replaced.length ? `, replacing ${replaced.join(', ')}` : ''}.`);

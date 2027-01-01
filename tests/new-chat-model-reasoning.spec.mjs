@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import Database from "better-sqlite3";
 import { relayDbPath, relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { composerControl, selectComposerOption } from "./composer-settings-helpers.mjs";
 
 // Golden regression for the reported bug: New Chat -> Cursor -> grok-4.5 ->
@@ -128,7 +129,7 @@ test.describe("New Chat model and reasoning survive into the composer", () => {
     await startConversation(page, { provider: "github", model: "auto" });
     await expect(page.locator("#model-select")).toHaveValue("auto");
     // Auto on an unlocked/Copilot chat keeps the historical placeholder.
-    await expect(page.locator("#msg-input")).toHaveAttribute("placeholder", "Message Copilot…");
+    await expect(page.locator("#msg-input")).toHaveAttribute("placeholder", tEn("newChat.models.messagePlaceholder", { provider: "Copilot" }));
 
     const conversationId = await startCursorGrokConversation(page);
     expect(bootstrapResponse?.selectedModel).toBe("grok-4.5");
@@ -140,7 +141,7 @@ test.describe("New Chat model and reasoning survive into the composer", () => {
     await expect(page.locator("#reasoning-effort-select")).toHaveValue("high");
     // The placeholder follows the model family — grok-4.5 through the Cursor
     // runtime still reads Grok (docs/plans/dynamic-composer-placeholder.md).
-    await expect(page.locator("#msg-input")).toHaveAttribute("placeholder", "Message Grok…");
+    await expect(page.locator("#msg-input")).toHaveAttribute("placeholder", tEn("newChat.models.messagePlaceholder", { provider: "Grok" }));
 
     const stored = await request.get(`/api/conversation/${encodeURIComponent(conversationId)}`, { headers });
     expect(stored.ok()).toBeTruthy();
@@ -281,7 +282,7 @@ test.describe("New Chat offers Ultracode only on xhigh-capable Claude models", (
 
     const reasoning = page.locator("#new-conversation-reasoning-select");
     const ultracode = reasoning.locator("option[value='ultracode']");
-    await expect(ultracode).toHaveText("Ultracode");
+    await expect(ultracode).toHaveText(tEn("settingsPickers.effort.ultracode"));
     await expect(reasoning.locator("option").last()).toHaveAttribute("value", "ultracode");
     // The expensive top rung must never be the silent default.
     await expect(reasoning).toHaveValue("low");
@@ -364,7 +365,7 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     await page.locator("#new-conversation-model-select").selectOption("claude-opus-5");
     // The Claude provider's ladder, Ultracode included and never preselected.
     const reasoning = page.locator("#new-conversation-reasoning-select");
-    await expect(reasoning.locator("option[value='ultracode']")).toHaveText("Ultracode");
+    await expect(reasoning.locator("option[value='ultracode']")).toHaveText(tEn("settingsPickers.effort.ultracode"));
     await expect(reasoning).not.toHaveValue("ultracode");
     await reasoning.selectOption("high");
 
@@ -377,15 +378,15 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     await expect(item).toHaveCount(1);
     await expect(item.locator('.conv-provider-indicator[data-provider="claude-api"]')).toHaveText("Claude API");
 
-    await expect(page.locator("#model-lock-note")).toHaveText("🔒 Session locked to Claude API models.");
+    await expect(page.locator("#model-lock-note")).toHaveText(`🔒 ${tEn("sidebar.provider.locked", { provider: "Claude API" })}`);
     await expect(page.locator("#model-lock-note")).toHaveAttribute("data-provider", "claude-api");
-    await expect(page.locator("#msg-input")).toHaveAttribute("placeholder", "Message Claude…");
+    await expect(page.locator("#msg-input")).toHaveAttribute("placeholder", tEn("newChat.models.messagePlaceholder", { provider: "Claude" }));
     await expect(page.locator("#model-select")).toHaveValue("claude-opus-5");
     await expect(page.locator("#reasoning-effort-select")).toHaveValue("high");
 
     // The billing word at the end of the composer's label, in the key's colour.
     const pill = page.locator('#composer-settings-label [data-field="billing"]');
-    await expect(pill).toHaveText("API");
+    await expect(pill).toHaveText(tEn("composer.billing.api"));
     await expect(pill).toHaveAttribute("data-billing", "claude-api");
     await expect(page.locator("#composer-settings-label")).toContainText("🔒");
 
@@ -399,8 +400,8 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     // To the subscription: the chat, its note, its billing word and its toggle follow.
     await toggle.locator('[data-billing="claude"]').click();
     await expect(toggle.locator('[data-billing="claude"]')).toHaveAttribute("aria-pressed", "true");
-    await expect(pill).toHaveText("Code");
-    await expect(page.locator("#model-lock-note")).toHaveText("🔒 Session locked to Claude SDK models.");
+    await expect(pill).toHaveText(tEn("composer.billing.code"));
+    await expect(page.locator("#model-lock-note")).toHaveText(`🔒 ${tEn("sidebar.provider.locked", { provider: "Claude SDK" })}`);
     await expect(page.locator("#model-lock-note")).toHaveAttribute("data-provider", "claude");
     await expect(item.locator('.conv-provider-indicator[data-provider="claude"]')).toHaveText("Claude");
     await expect(page.locator(".msg.assistant", { hasText: "runs on the Claude subscription from the next turn" })).toHaveCount(1);
@@ -409,7 +410,7 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     await toggle.locator('[data-billing="claude-api"]').click();
     await expect(toggle.locator('[data-billing="claude-api"]')).toHaveAttribute("aria-pressed", "true");
     await expect(toggle.locator(".claude-billing-status")).toContainText("no prompt cache and costs more");
-    await expect(page.locator("#model-lock-note")).toHaveText("🔒 Session locked to Claude API models.");
+    await expect(page.locator("#model-lock-note")).toHaveText(`🔒 ${tEn("sidebar.provider.locked", { provider: "Claude API" })}`);
   });
 
   test("a Claude chat on the subscription offers the key only while Claude API is on", async ({ page, request }) => {
@@ -422,8 +423,8 @@ test.describe("New Chat starts a Claude API chat, and its composer switches bill
     await expect.poll(() => bootstrapResponse !== null).toBe(true);
     expect(bootstrapResponse?.selectedProviderType).toBe("claude");
     const pill = page.locator('#composer-settings-label [data-field="billing"]');
-    await expect(pill).toHaveText("Code");
-    await expect(pill).toHaveAttribute("title", "Billing: Claude subscription");
+    await expect(pill).toHaveText(tEn("composer.billing.code"));
+    await expect(pill).toHaveAttribute("title", tEn("composer.billing.codeTitle"));
     // A tight label stacks the model over "effort · mode · Code"; a wide one keeps one line.
     const lineTops = () => page.evaluate(() => {
       const top = (selector) => document.querySelector(`#composer-settings-label ${selector}`).getBoundingClientRect().top;

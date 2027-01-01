@@ -1,5 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
+
+const minAgo = (count) => tEn('common.ago.round.min', { count });
+const hAgo = (count) => tEn('common.ago.round.h', { count });
+const SET_CHANGED_USED = [
+  tEn('security.secrets.set', { when: hAgo(2) }),
+  tEn('security.secrets.changed', { when: minAgo(5) }),
+  tEn('security.secrets.lastUsed', { when: minAgo(1) }),
+].join(' · ');
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -89,7 +98,7 @@ test('the section sits in the Security panel with its controls', () => {
 });
 
 test('the name and value fields have their visible names as labels', () => {
-  assert.deepEqual([...el('secrets-name-input').labels].map((label) => label.textContent), ['Name']);
+  assert.deepEqual([...el('secrets-name-input').labels].map((label) => label.textContent), [tEn('shell.settings.security.name')]);
   assert.deepEqual([...el('secrets-value-input').labels].map((label) => label.textContent), ['Value']);
   assert.deepEqual([...el('secrets-description-input').labels].map((label) => label.textContent), ['Description']);
   assert.equal(el('secrets-description-input').maxLength, 200);
@@ -98,19 +107,19 @@ test('the name and value fields have their visible names as labels', () => {
 });
 
 test('pure helpers: the form check and a row line', () => {
-  assert.equal(settings.secretFormProblem('', 'x'), 'Enter a name.');
-  const badName = 'A name is a capital letter, then up to 63 capital letters, digits or _.';
+  assert.equal(settings.secretFormProblem('', 'x'), tEn('security.secrets.enterName'));
+  const badName = tEn('security.secrets.namePattern');
   assert.equal(settings.secretFormProblem('api_token', 'x'), badName);
   assert.equal(settings.secretFormProblem('A'.repeat(65), 'x'), badName);
-  assert.equal(settings.secretFormProblem('API_TOKEN', ''), 'Enter a value.');
-  assert.equal(settings.secretFormProblem('API_TOKEN', 'x'.repeat(8193)), 'A value is 8192 characters at most.');
+  assert.equal(settings.secretFormProblem('API_TOKEN', ''), tEn('security.secrets.enterValue'));
+  assert.equal(settings.secretFormProblem('API_TOKEN', 'x'.repeat(8193)), tEn('security.secrets.valueTooLong', { max: 8192 }));
   assert.equal(settings.secretFormProblem('API_TOKEN', 'x'.repeat(8192)), '');
   assert.equal(settings.secretDescriptionProblem('d'.repeat(200)), '');
-  assert.equal(settings.secretDescriptionProblem('d'.repeat(201)), 'A description is 200 characters at most.');
+  assert.equal(settings.secretDescriptionProblem('d'.repeat(201)), tEn('security.secrets.descriptionTooLong', { max: 200 }));
   // One value for both: two iso() calls a millisecond apart would read as a change.
   const setAt = iso(120);
-  assert.equal(settings.describeSecret({ createdAt: setAt, updatedAt: setAt, lastUsedAt: null }), 'set 2 h ago · not used yet');
-  assert.equal(settings.describeSecret({ createdAt: iso(120), updatedAt: iso(5), lastUsedAt: iso(1) }), 'set 2 h ago · changed 5 min ago · last used 1 min ago');
+  assert.equal(settings.describeSecret({ createdAt: setAt, updatedAt: setAt, lastUsedAt: null }), `${tEn('security.secrets.set', { when: hAgo(2) })} · ${tEn('security.secrets.notUsed')}`);
+  assert.equal(settings.describeSecret({ createdAt: iso(120), updatedAt: iso(5), lastUsedAt: iso(1) }), SET_CHANGED_USED);
 });
 
 test('the list shows names, a description (a muted dash when empty) and times, never a value', async () => {
@@ -120,7 +129,7 @@ test('the list shows names, a description (a muted dash when empty) and times, n
   assert.equal(rows()[0].dataset.secretName, 'API_TOKEN');
   assert.deepEqual(
     [...rows()[0].querySelectorAll('.security-session-name, .security-session-meta, button')].map((node) => node.textContent),
-    ['API_TOKEN', '—', 'set 2 h ago · changed 5 min ago · last used 1 min ago', 'Delete'],
+    ['API_TOKEN', '—', SET_CHANGED_USED, tEn('common.action.delete')],
   );
   assert.equal(rows()[0].querySelector('.secret-description').dataset.empty, 'true');
   assert.doesNotMatch(el('secrets-section').textContent, /stored-elsewhere/);
@@ -142,12 +151,12 @@ test('saving sends the value once with PUT and empties both fields; the page nev
   assert.equal(rows()[1].querySelector('.secret-description').textContent, '—');
   assert.equal(el('secrets-value-input').value, '');
   assert.equal(el('secrets-name-input').value, '');
-  assert.equal(el('secrets-form-status').textContent, 'HOOK_KEY was set.');
+  assert.equal(el('secrets-form-status').textContent, tEn('security.secrets.wasSet', { name: 'HOOK_KEY' }));
   assert.deepEqual(rows().map((row) => row.dataset.secretName), ['API_TOKEN', 'HOOK_KEY']);
   assert.ok(!document.body.innerHTML.includes(VALUE));
 
   assert.equal(await settings.saveSecret('HOOK_KEY', 'another-fake-value'), true);
-  assert.equal(el('secrets-form-status').textContent, 'HOOK_KEY was replaced.');
+  assert.equal(el('secrets-form-status').textContent, tEn('security.secrets.replaced', { name: 'HOOK_KEY' }));
 });
 
 test('a description typed in the form goes with the value; an empty one is not sent, so a replace keeps it', async () => {
@@ -171,7 +180,7 @@ test('a description typed in the form goes with the value; an empty one is not s
   requests.length = 0;
   assert.equal(await settings.saveSecret('CHAT_BOT', 'another-fake-value', 'd'.repeat(201)), false);
   assert.equal(requests.length, 0);
-  assert.equal(el('secrets-form-status').textContent, 'A description is 200 characters at most.');
+  assert.equal(el('secrets-form-status').textContent, tEn('security.secrets.descriptionTooLong', { max: 200 }));
 });
 
 test('a description is edited in place: Enter saves without the value, Escape keeps it, empty clears it', async () => {
@@ -185,7 +194,7 @@ test('a description is edited in place: Enter saves without the value, Escape ke
   let input = row().querySelector('.secret-description-input');
   assert.ok(input);
   assert.equal(input.value, '');
-  assert.equal(input.getAttribute('aria-label'), 'Description of API_TOKEN');
+  assert.equal(input.getAttribute('aria-label'), tEn('security.secrets.descriptionOf', { name: 'API_TOKEN' }));
   requests.length = 0;
   input.value = 'Build bot, platform B';
   key(input, 'Enter');
@@ -259,10 +268,10 @@ test('an agent-made secret reads who made it and has no tick; an owner-made one 
   settings.resetSecretsSettingsForTest();
   await settings.refreshSecretsSection();
   const byName = (name) => rows().find((row) => row.dataset.secretName === name);
-  assert.equal(byName('AGENT_TOKEN').querySelector('.security-session-meta').textContent, 'made by agent "Demo session" · set 10 min ago · not used yet');
+  assert.equal(byName('AGENT_TOKEN').querySelector('.security-session-meta').textContent, [tEn('security.secrets.madeByAgent', { title: 'Demo session' }), tEn('security.secrets.set', { when: minAgo(10) }), tEn('security.secrets.notUsed')].join(' · '));
   assert.equal(byName('AGENT_TOKEN').querySelector('.secret-replace-input'), null);
   const tick = byName('OWNER_TOKEN').querySelector('.secret-replace-input');
-  assert.equal(byName('OWNER_TOKEN').querySelector('.secret-replace').textContent, ' agents may replace');
+  assert.equal(byName('OWNER_TOKEN').querySelector('.secret-replace').textContent, ` ${tEn('security.secrets.agentsMayReplace')}`);
   assert.equal(tick.checked, false);
   requests.length = 0;
   tick.checked = true;
@@ -271,7 +280,7 @@ test('an agent-made secret reads who made it and has no tick; an owner-made one 
   assert.deepEqual(requests, [{ method: 'PUT', path: '/api/settings/secrets/OWNER_TOKEN', body: { agentsMayReplace: true } }]);
   assert.equal(byName('OWNER_TOKEN').querySelector('.secret-replace-input').checked, true);
   assert.equal(settings.describeSecretMaker({ madeBy: { kind: 'owner' } }), '');
-  assert.equal(settings.describeSecretMaker({ madeBy: { kind: 'agent', title: '' } }), 'made by an agent session');
+  assert.equal(settings.describeSecretMaker({ madeBy: { kind: 'agent', title: '' } }), tEn('security.secrets.madeByAgentSession'));
   assert.equal(el('secrets-list').textContent.includes('stored-elsewhere'), false);
   store.delete('AGENT_TOKEN');
   store.delete('OWNER_TOKEN');

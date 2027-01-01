@@ -28,8 +28,16 @@ import {
   parseSystemdVersion,
   npmSpawnSpec,
   resolveNpmInvocation,
+  fetchPairedRelays,
   generateAuthToken,
+  JSON_RELAY_STATE,
+  jsonOutput,
+  linuxAutostartMode,
+  loopbackSignInLink,
+  openInBrowser,
+  pairedRelayLines,
   parseCliArgs,
+  plainTunnelBase,
   primaryLanAddress,
   relayUrl,
   renderDoctorReport,
@@ -567,6 +575,127 @@ test('an unknown command or option is an error, never a launch', () => {
   assert.match(parseCliArgs(['service', 'enable']).error, /Unexpected argument: enable/);
   assert.match(parseCliArgs(['start', '--', 'x']).error, /takes no "--" part/);
   assert.match(parseCliArgs(['constructor']).error, /Unknown command/);
+});
+
+// The tray's channel (`--json`): on the commands that have it, nowhere else.
+test('--json goes with status, url, relays and autostart only', () => {
+  assert.deepEqual(parseCliArgs(['status', '--json']), { command: 'status', args: ['--json'] });
+  assert.deepEqual(parseCliArgs(['url', '--sign-in', '--json']), { command: 'url', args: ['--sign-in', '--json'] });
+  assert.deepEqual(parseCliArgs(['open', '--sign-in', '--target', 'add-relay', '--json']), { command: 'open', args: ['--sign-in', '--target', 'add-relay', '--json'] });
+  assert.deepEqual(parseCliArgs(['url', '--sign-in', '--target=add-relay']), { command: 'url', args: ['--sign-in', '--target=add-relay'] });
+  assert.match(parseCliArgs(['status', '--target', 'add-relay']).error, /Unknown option for oar status: --target/);
+  assert.deepEqual(parseCliArgs(['relays', '--json']), { command: 'relays', args: ['--json'] });
+  assert.deepEqual(parseCliArgs(['relays']), { command: 'relays', args: [] });
+  assert.deepEqual(parseCliArgs(['autostart', 'status', '--json']), { command: 'autostart', args: ['status', '--json'] });
+  assert.match(parseCliArgs(['stop', '--json']).error, /Unknown option for oar stop: --json/);
+  assert.match(parseCliArgs(['relays', '--frobnicate']).error, /Unknown option for oar relays: --frobnicate/);
+  assert.match(parseCliArgs(['status', '--jsn']).error, /Unknown option for oar status: --jsn/);
+  const usage = usageText();
+  for (const line of ['oar url [--sign-in] [--json]', 'oar relays [--json]', '--json: one JSON object (state, url, version, pid, autostart)', 'status --json: { mode }']) assert.ok(usage.includes(line), line);
+});
+
+test('jsonOutput: nothing but the one JSON line on stdout, errors still on stderr', () => {
+  const out = [];
+  const err = [];
+  const ctx = { argv: ['--json'], logger: { log: (line) => out.push(line), warn: (line) => out.push(line), error: (line) => err.push(line) } };
+  const json = jsonOutput(ctx);
+  ctx.logger.log('[oar] a human line');
+  ctx.logger.warn('[oar] a warning');
+  ctx.logger.error('[oar] an error');
+  json.print({ state: 'running', url: 'http://localhost:4100/' });
+  assert.deepEqual(out, ['{"state":"running","url":"http://localhost:4100/"}']);
+  assert.deepEqual(err, ['[oar] an error']);
+  const plain = { argv: [], logger: { log() {} } };
+  assert.equal(jsonOutput(plain), null);
+});
+
+test('the JSON state names and the Linux autostart mode', () => {
+  assert.deepEqual({ ...JSON_RELAY_STATE }, { running: 'running', stopped: 'stopped', taken: 'port_taken', unconfigured: 'not_set_up', 'not answering': 'not_answering' });
+  assert.equal(linuxAutostartMode('active', 'yes'), 'boot');
+  assert.equal(linuxAutostartMode('installed', 'yes'), 'boot');
+  assert.equal(linuxAutostartMode('active', 'no'), 'signin');
+  assert.equal(linuxAutostartMode('installed', ''), 'signin');
+  for (const state of ['none', 'other', 'unavailable']) assert.equal(linuxAutostartMode(state, 'yes'), 'off', state);
+});
+
+test('fetchPairedRelays keeps name, url, online and lastSeenAt only; a refusal and no answer apart', async () => {
+  const calls = [];
+  const answer = (response) => async (url, options) => { calls.push({ url, auth: options.headers.Authorization }); return response; };
+  const listed = await fetchPairedRelays({
+    port: 4100,
+    token: 'made-up-cli-token',
+    fetchImpl: answer({ ok: true, status: 200, json: async () => ({ relays: [{ name: 'relay-a', url: 'https://relay-a.example.test', online: true, token: 'x'.repeat(40), lastSeenAt: '2026-01-02T03:04:05.000Z' }, { name: 'relay-b', url: 'http://192.168.10.20:3333', online: 'yes' }] }) }),
+  });
+  assert.deepEqual(listed, { relays: [
+    { name: 'relay-a', url: 'https://relay-a.example.test', online: true, lastSeenAt: '2026-01-02T03:04:05.000Z' },
+    { name: 'relay-b', url: 'http://192.168.10.20:3333', online: false, lastSeenAt: null },
+  ] });
+  assert.deepEqual(calls, [{ url: 'http://localhost:4100/api/remote-relays/local-list', auth: 'Bearer made-up-cli-token' }]);
+  assert.deepEqual(await fetchPairedRelays({ port: 4100, token: 't', fetchImpl: answer({ ok: false, status: 403 }) }), { error: 'refused' });
+  assert.deepEqual(await fetchPairedRelays({ port: 4100, token: 't', fetchImpl: answer({ ok: false, status: 404 }) }), { error: 'refused' });
+  assert.deepEqual(await fetchPairedRelays({ port: 4100, token: 't', fetchImpl: answer({ ok: false, status: 500 }) }), { error: 'no-answer' });
+  assert.deepEqual(await fetchPairedRelays({ port: 4100, token: 't', fetchImpl: answer({ ok: true, status: 200, json: async () => ({}) }) }), { error: 'no-answer' });
+  assert.deepEqual(await fetchPairedRelays({ port: 4100, token: 't', fetchImpl: async () => { throw new Error('connect ECONNREFUSED'); } }), { error: 'no-answer' });
+});
+
+test('plainTunnelBase: the tunnel address without credentials, query or fragment', () => {
+  assert.equal(plainTunnelBase('https://relay.example.com/'), 'https://relay.example.com/');
+  assert.equal(plainTunnelBase('https://relay.example.com/base/'), 'https://relay.example.com/base/');
+  assert.equal(plainTunnelBase('https://relay.example.com/?token=made-up'), 'https://relay.example.com/');
+  assert.equal(plainTunnelBase('https://relay.example.com/?signin=oarc1_made-up#x'), 'https://relay.example.com/');
+  assert.equal(plainTunnelBase('https://user:pass@relay.example.com/'), 'https://relay.example.com/');
+  for (const none of [null, '', 'not a url', 'javascript:alert(1)']) assert.equal(plainTunnelBase(none), null, String(none));
+});
+
+test('loopbackSignInLink: http on this machine\'s loopback and the given port, the code encoded; else null', () => {
+  assert.equal(loopbackSignInLink(4100, 'oarc1_a+b/c'), 'http://localhost:4100/?signin=oarc1_a%2Bb%2Fc');
+  assert.equal(loopbackSignInLink(4100, 'x', { host: '127.0.0.1' }), 'http://127.0.0.1:4100/?signin=x');
+  assert.equal(loopbackSignInLink(4100, 'x', { host: '[::1]' }), 'http://[::1]:4100/?signin=x');
+  for (const host of ['192.168.7.20', 'relay.example.com', 'user@localhost', 'localhost.example.com']) assert.equal(loopbackSignInLink(4100, 'x', { host }), null, host);
+  for (const port of [0, 70000, NaN, '4100']) assert.equal(loopbackSignInLink(port, 'x'), null, String(port));
+  assert.equal(loopbackSignInLink(4100, ''), null);
+});
+
+test('openInBrowser: the handler of each platform, an argument list without a shell; an error code only on a failure', async () => {
+  const calls = [];
+  const starting = (command, args, options) => {
+    calls.push([command, args, options]);
+    const child = { handlers: {}, once(event, handler) { this.handlers[event] = handler; return this; }, unref() {} };
+    setImmediate(() => child.handlers.spawn?.());
+    return child;
+  };
+  const link = 'http://localhost:4100/?signin=made-up';
+  assert.deepEqual(await openInBrowser(link, { platform: 'win32', spawnImpl: starting }), { opened: true });
+  assert.deepEqual(await openInBrowser(link, { platform: 'linux', spawnImpl: starting }), { opened: true });
+  assert.deepEqual(await openInBrowser(link, { platform: 'darwin', spawnImpl: starting }), { opened: true });
+  assert.deepEqual(calls.map(([command, args]) => [command, args]), [
+    ['rundll32', ['url.dll,FileProtocolHandler', link]],
+    ['xdg-open', [link]],
+    ['open', [link]],
+  ]);
+  for (const [, , options] of calls) assert.deepEqual(options, { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
+
+  const failing = (code) => (command, args) => {
+    const child = { handlers: {}, once(event, handler) { this.handlers[event] = handler; return this; } };
+    setImmediate(() => child.handlers.error?.(Object.assign(new Error(`spawn ${command} ${args.join(' ')}`), { code, path: command, spawnargs: args })));
+    return child;
+  };
+  assert.deepEqual(await openInBrowser(link, { platform: 'linux', spawnImpl: failing('ENOENT') }), { opened: false, error: 'ENOENT' });
+  assert.deepEqual(await openInBrowser(link, { platform: 'linux', spawnImpl: failing(`bad ${link}`) }), { opened: false, error: 'OPEN_FAILED' });
+  const throwing = () => { throw Object.assign(new Error(link), { code: 'EACCES' }); };
+  assert.deepEqual(await openInBrowser(link, { platform: 'linux', spawnImpl: throwing }), { opened: false, error: 'EACCES' });
+  assert.deepEqual(await openInBrowser(link, { platform: 'linux', spawnImpl: () => ({}) }), { opened: false, error: 'OPEN_FAILED' });
+});
+
+test('pairedRelayLines: one line per relay, or how to pair one', () => {
+  assert.deepEqual(pairedRelayLines([]), ['[oar] No paired relays. Pair one in the web UI: Settings → Relays.']);
+  assert.deepEqual(pairedRelayLines([
+    { name: 'relay-a', url: 'https://relay-a.example.test', online: true, lastSeenAt: null },
+    { name: '', url: 'http://192.168.10.20:3333', online: false, lastSeenAt: '2026-01-02T03:04:05.000Z' },
+  ]), [
+    '[oar] relay-a  https://relay-a.example.test  online',
+    '[oar] (no name)  http://192.168.10.20:3333  offline, last seen 2026-01-02T03:04:05.000Z',
+  ]);
 });
 
 test('the usage names every command', () => {

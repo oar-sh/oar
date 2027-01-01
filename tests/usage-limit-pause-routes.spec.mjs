@@ -149,7 +149,7 @@ test("a paused turn holds one follow-up through a message sent meanwhile, and Re
     await page.waitForLoadState("networkidle");
     const banner = page.locator("#usage-limit-banner");
     await expect(banner).toBeVisible();
-    await expect(banner).toContainText("5-hour limit");
+    await expect(banner).toContainText("5-hour limit"); // i18n-ignore: shared/claude-usage-limit.mjs's own window label, not planUsage text
     await expect(page.locator(".msg.assistant").last()).toContainText("Paused");
 
     // A message sent during the pause is an ordinary message: it is delivered

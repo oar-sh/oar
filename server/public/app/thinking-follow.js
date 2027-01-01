@@ -6,15 +6,16 @@
 // disarms the mode; typing in the composer does not. The mode is remembered
 // per conversation for the life of the page.
 
+import { escapeHtml, t } from './i18n-core.mjs';
 import { isChatInteractionHeld } from './selection-guard.mjs';
 
 export const THINKING_FOLLOW_MODES = Object.freeze(['thoughts', 'stream', 'tools']);
 export const THINKING_FOLLOW_BOTTOM_GAP_PX = 16;
 
 const FOLLOW_BUTTONS = Object.freeze([
-  { mode: 'thoughts', icon: '💭', title: 'Follow the thoughts' },
-  { mode: 'stream', icon: '📃', title: 'Follow the streamed answer' },
-  { mode: 'tools', icon: '🛠️', title: 'Follow the tool list' },
+  { mode: 'thoughts', icon: '💭', get title() { return t('tasks.follow.thoughts', 'Follow the thoughts'); } },
+  { mode: 'stream', icon: '📃', get title() { return t('tasks.follow.stream', 'Follow the streamed answer'); } },
+  { mode: 'tools', icon: '🛠️', get title() { return t('tasks.follow.tools', 'Follow the tool list'); } },
 ]);
 
 const TARGET_SELECTORS = Object.freeze({
@@ -86,9 +87,9 @@ export function renderThinkingFollowButtonsHtml(mode = null) {
   const active = normalizeMode(mode);
   const buttons = FOLLOW_BUTTONS.map(({ mode: value, icon, title }) => {
     const pressed = active === value;
-    return `<button type="button" class="thinking-follow-btn${pressed ? ' active' : ''}" data-action="follow-thinking" data-follow="${value}" aria-pressed="${pressed ? 'true' : 'false'}" title="${title}" aria-label="${title}">${icon}</button>`;
+    return `<button type="button" class="thinking-follow-btn${pressed ? ' active' : ''}" data-action="follow-thinking" data-follow="${value}" aria-pressed="${pressed ? 'true' : 'false'}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}">${icon}</button>`;
   }).join('');
-  return `<div class="thinking-follow-group" role="group" aria-label="Follow the live reply">${buttons}</div>`;
+  return `<div class="thinking-follow-group" role="group" aria-label="${escapeHtml(t('tasks.follow.group', 'Follow the live reply'))}">${buttons}</div>`;
 }
 
 /** Update aria-pressed/active on an existing group without rebuilding it. */

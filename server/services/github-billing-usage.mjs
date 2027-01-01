@@ -12,6 +12,8 @@
  * Scope is personal only — no organization or enterprise probing.
  */
 
+import { tServer } from '../i18n.mjs';
+
 const API_ROOT = 'https://api.github.com';
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -42,12 +44,43 @@ async function getJson(url, token, fetchImpl) {
   }
 }
 
+// The failures OAR words itself, by the code each result carries next to its
+// English `error` (which stays English: logs, agents, the API). The usage card
+// words them in the device's locale (billingErrorText); any other error, such
+// as GitHub's own answer to a request, passes through as it came.
+export const BILLING_ERROR_CODES = Object.freeze({
+  FORBIDDEN: 'BILLING_FORBIDDEN',
+  NO_REPORT: 'BILLING_NO_REPORT',
+  NOT_AUTHORIZED: 'BILLING_NOT_AUTHORIZED',
+  NO_USERNAME: 'BILLING_NO_USERNAME',
+  NO_USAGE: 'BILLING_NO_USAGE',
+  UNAVAILABLE: 'BILLING_UNAVAILABLE',
+});
+
+/** The text of a billing failure's code in `locale`; '' for any other code. */
+export function billingErrorText(locale, code) {
+  switch (code) {
+    case BILLING_ERROR_CODES.FORBIDDEN: return tServer(locale, 'planUsage.copilot.billing.errorForbidden', 'the token lacks billing permissions (a classic PAT with the manage_billing scope is required)');
+    case BILLING_ERROR_CODES.NO_REPORT: return tServer(locale, 'planUsage.copilot.billing.errorNoReport', 'no billing report is available for this account');
+    case BILLING_ERROR_CODES.NOT_AUTHORIZED: return tServer(locale, 'planUsage.copilot.billing.errorNotAuthorized', 'the token is not authorized for billing data');
+    case BILLING_ERROR_CODES.NO_USERNAME: return tServer(locale, 'planUsage.copilot.billing.errorNoUsername', 'could not resolve the GitHub username');
+    case BILLING_ERROR_CODES.NO_USAGE: return tServer(locale, 'planUsage.copilot.billing.errorNoUsage', 'no billed usage reported for this period');
+    case BILLING_ERROR_CODES.UNAVAILABLE: return tServer(locale, 'planUsage.copilot.billing.errorUnavailable', 'billing usage is unavailable');
+    default: return '';
+  }
+}
+
+/** `{ error, errorCode }`: the English text and its code (null: GitHub's own text). */
+function coded(code) {
+  return { error: billingErrorText('en', code), errorCode: code };
+}
+
 function describeFailure(error) {
   const status = Number(error?.status);
-  if (status === 403) return 'the token lacks billing permissions (a classic PAT with the manage_billing scope is required)';
-  if (status === 404) return 'no billing report is available for this account';
-  if (status === 401) return 'the token is not authorized for billing data';
-  return String(error?.message || error || 'unknown error');
+  if (status === 403) return coded(BILLING_ERROR_CODES.FORBIDDEN);
+  if (status === 404) return coded(BILLING_ERROR_CODES.NO_REPORT);
+  if (status === 401) return coded(BILLING_ERROR_CODES.NOT_AUTHORIZED);
+  return { error: String(error?.message || error || 'unknown error'), errorCode: null };
 }
 
 /**
@@ -61,8 +94,9 @@ function isAccessFailure(error) {
 }
 
 /**
- * @returns {Promise<{items: object[], timePeriod: object|null, scope: string|null, error: string|null, denied: boolean}>}
- *   `denied` means every candidate refused on access grounds — worth caching.
+ * @returns {Promise<{items: object[], timePeriod: object|null, scope: string|null, error: string|null, errorCode?: string|null, denied: boolean}>}
+ *   `denied` means every candidate refused on access grounds — worth caching;
+ *   `errorCode` one of BILLING_ERROR_CODES, or null for a text as it came.
  */
 export async function fetchPersonalBillingUsage({
   token,
@@ -84,11 +118,11 @@ export async function fetchPersonalBillingUsage({
       const user = await getJson(`${API_ROOT}/user`, authToken, fetchImpl);
       username = String(user?.login || '').trim();
     } catch (error) {
-      return { items: [], timePeriod: null, scope: null, error: describeFailure(error), denied: isAccessFailure(error) };
+      return { items: [], timePeriod: null, scope: null, ...describeFailure(error), denied: isAccessFailure(error) };
     }
   }
   if (!username) {
-    return { items: [], timePeriod: null, scope: null, error: 'could not resolve the GitHub username', denied: false };
+    return { items: [], timePeriod: null, scope: null, ...coded(BILLING_ERROR_CODES.NO_USERNAME), denied: false };
   }
 
   const reference = now();
@@ -104,6 +138,7 @@ export async function fetchPersonalBillingUsage({
   ];
 
   let lastError = null;
+  let lastCode = null;
   // Only an all-access-failure verdict is cacheable: an endpoint that answered
   // with an empty period simply has no usage yet and will have some later.
   let denied = true;
@@ -113,7 +148,7 @@ export async function fetchPersonalBillingUsage({
       const items = Array.isArray(payload?.usageItems) ? payload.usageItems : [];
       denied = false;
       if (!items.length) {
-        lastError = lastError || 'no billed usage reported for this period';
+        if (!lastError) ({ error: lastError, errorCode: lastCode } = coded(BILLING_ERROR_CODES.NO_USAGE));
         continue;
       }
       return {
@@ -125,9 +160,10 @@ export async function fetchPersonalBillingUsage({
       };
     } catch (error) {
       if (!isAccessFailure(error)) denied = false;
-      lastError = describeFailure(error);
+      ({ error: lastError, errorCode: lastCode } = describeFailure(error));
     }
   }
 
-  return { items: [], timePeriod: null, scope: username, error: lastError || 'billing usage is unavailable', denied };
+  if (!lastError) ({ error: lastError, errorCode: lastCode } = coded(BILLING_ERROR_CODES.UNAVAILABLE));
+  return { items: [], timePeriod: null, scope: username, error: lastError, errorCode: lastCode, denied };
 }

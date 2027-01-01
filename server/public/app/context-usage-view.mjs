@@ -12,6 +12,7 @@ import {
   parseAutoCompactWindow,
 } from './auto-compact-window-options.mjs';
 import { thinkingControlFor } from './claude-thinking-options.mjs';
+import { fmtDate, fmtPercentText, t, tHtml } from './i18n-core.mjs';
 
 // The SDK labels categories with names, not CSS. Anything unmapped falls back
 // to a neutral swatch rather than rendering an invalid color.
@@ -68,7 +69,7 @@ export function formatCompactTokens(value) {
 export function formatUsagePercent(value, { digits = 1 } = {}) {
   const n = toNullableNumber(value);
   if (n === null) return '—';
-  return `${n.toFixed(digits)}%`;
+  return fmtPercentText(n, { digits, useGrouping: false });
 }
 
 function renderBarSegments(categories, maxTokens) {
@@ -78,7 +79,7 @@ function renderBarSegments(categories, maxTokens) {
     .map((category) => {
       const percent = toNullableNumber(category.percent);
       if (percent === null || percent <= 0) return '';
-      return `<span class="ctx-usage-bar-seg" style="width:${percent}%;background:${categoryColor(category.color)}" title="${escapeHtml(category.name)}"></span>`;
+      return `<span class="ctx-usage-bar-seg" style="width:${percent}%;background:${categoryColor(category.color)}" title="${escapeHtml(category.name)}"></span>`; // i18n-ignore: markup, the name is the runtime's
     })
     .join('');
 }
@@ -87,14 +88,15 @@ function renderBarSegments(categories, maxTokens) {
 // kinds added server-side before this file learns about them.
 const ESTIMATE_NOTES = Object.freeze({
   'assistant-output-lower-bound':
-    'Estimated lower bound — this runtime does not report a full breakdown.',
+    () => t('media.usage.estimateLowerBound', 'Estimated lower bound — this runtime does not report a full breakdown.'),
   'cursor-per-call-average':
-    'Estimated from the turn’s aggregate token usage — the Cursor runtime does not report context occupancy directly.',
+    () => t('media.usage.estimateCursor', 'Estimated from the turn’s aggregate token usage — the Cursor runtime does not report context occupancy directly.'),
 });
-const DEFAULT_ESTIMATE_NOTE = 'Estimated — this runtime does not report context occupancy directly.';
 
 function estimateNoteText(estimateKind) {
-  return ESTIMATE_NOTES[String(estimateKind || '').trim()] || DEFAULT_ESTIMATE_NOTE;
+  const kind = String(estimateKind || '').trim();
+  if (Object.hasOwn(ESTIMATE_NOTES, kind)) return ESTIMATE_NOTES[kind]();
+  return t('media.usage.estimate', 'Estimated — this runtime does not report context occupancy directly.');
 }
 
 function formatCapturedAt(value) {
@@ -102,13 +104,14 @@ function formatCapturedAt(value) {
   if (!raw) return '';
   const stamp = new Date(raw);
   if (Number.isNaN(stamp.getTime())) return '';
-  return stamp.toLocaleString();
+  // The fields toLocaleString() shows: numeric date, time with seconds.
+  return fmtDate(stamp, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
 }
 
 function renderRow({ name, tokens, percent, color, muted = false }) {
   const swatch = color === null
     ? '<span class="ctx-usage-swatch ctx-usage-swatch-empty"></span>'
-    : `<span class="ctx-usage-swatch" style="background:${categoryColor(color)}"></span>`;
+    : `<span class="ctx-usage-swatch" style="background:${categoryColor(color)}"></span>`; // i18n-ignore: markup
   return `
     <tr class="${muted ? 'ctx-usage-row-muted' : ''}">
       <td class="ctx-usage-cat">${swatch}${escapeHtml(name)}</td>
@@ -122,27 +125,28 @@ function renderRow({ name, tokens, percent, color, muted = false }) {
 // sources are rendered verbatim rather than dropped, so a new CLI vocabulary
 // still tells the user something.
 const AUTOCOMPACT_SOURCE_LABELS = Object.freeze({
-  auto: 'auto (model-tuned)',
-  'model-default': 'model default',
-  settings: 'from settings',
-  env: 'from CLAUDE_CODE_AUTO_COMPACT_WINDOW',
-  clientdata: 'from client data',
+  auto: () => t('media.autocompact.source.auto', 'auto (model-tuned)'),
+  'model-default': () => t('media.autocompact.source.modelDefault', 'model default'),
+  settings: () => t('media.autocompact.source.settings', 'from settings'),
+  env: () => t('media.autocompact.source.env', 'from {name}', { name: 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' }),
+  clientdata: () => t('media.autocompact.source.clientData', 'from client data'),
 });
 
 function autocompactSourceLabel(source) {
   const key = String(source || '').trim();
   if (!key) return '';
-  return AUTOCOMPACT_SOURCE_LABELS[key.toLowerCase()] || key;
+  const known = key.toLowerCase();
+  return Object.hasOwn(AUTOCOMPACT_SOURCE_LABELS, known) ? AUTOCOMPACT_SOURCE_LABELS[known]() : key;
 }
 
 // The slider's notes. The window is read by the CLI only when it starts, so
 // a new value takes effect through one session restart before a message, as
 // soon as nothing is running.
 export const AUTO_COMPACT_NOTE_TEXT = Object.freeze({
-  compactNext: 'The conversation will be compacted on the next message.',
-  afterTurn: 'Applies after the current turn.',
-  afterBackground: 'Applies when background work has finished.',
-  nextMessage: 'Applies on the next message (the session restarts once).',
+  get compactNext() { return t('media.autocompact.compactNext', 'The conversation will be compacted on the next message.'); },
+  get afterTurn() { return t('media.autocompact.afterTurn', 'Applies after the current turn.'); },
+  get afterBackground() { return t('media.autocompact.afterBackground', 'Applies when background work has finished.'); },
+  get nextMessage() { return t('media.autocompact.nextMessage', 'Applies on the next message (the session restarts once).'); },
 });
 
 function normalizeDeferred(value) {
@@ -248,23 +252,27 @@ export function renderAutoCompactControlHtml({
 
   const threshold = toNullableNumber(autoCompactThreshold);
   const sourceLabel = autocompactSourceLabel(autocompactSource);
+  const compactsAt = toNullableNumber(maxTokens) === null
+    ? tHtml('media.autocompact.compactsAt', 'compacts at {threshold} tokens', { threshold: formatCompactTokens(threshold) })
+    : tHtml('media.autocompact.compactsAtOf', 'compacts at {threshold} of {max} tokens', {
+      threshold: formatCompactTokens(threshold),
+      max: formatCompactTokens(maxTokens),
+    });
   const effective = threshold === null
-    ? '<span class="ctx-autocompact-muted">— (known after the first turn)</span>'
-    : `compacts at ${escapeHtml(formatCompactTokens(threshold))}${toNullableNumber(maxTokens) === null
-      ? ''
-      : ` of ${escapeHtml(formatCompactTokens(maxTokens))}`} tokens${sourceLabel ? ` · ${escapeHtml(sourceLabel)}` : ''}`;
+    ? `<span class="ctx-autocompact-muted">— ${tHtml('media.autocompact.unknown', '(known after the first turn)')}</span>`
+    : `${compactsAt}${sourceLabel ? ` · ${escapeHtml(sourceLabel)}` : ''}`;
 
   // No toggle by design: the window is the only thing this control owns. Only
   // an explicit `false` from a real snapshot renders the note — unknown stays
   // silent rather than contradicting the "known after the first turn" line.
   const disabledNote = isAutoCompactEnabled === false
-    ? '<div class="ctx-autocompact-note">Auto-compact is disabled for this session.</div>'
+    ? `<div class="ctx-autocompact-note">${tHtml('media.autocompact.disabled', 'Auto-compact is disabled for this session.')}</div>`
     : '';
 
   return `
     <div class="ctx-autocompact">
       <div class="ctx-autocompact-row">
-        <label for="ctx-autocompact-slider">Auto-compact window:</label>
+        <label for="ctx-autocompact-slider">${tHtml('media.autocompact.windowLabel', 'Auto-compact window:')}</label>
         <b id="ctx-autocompact-value">${escapeHtml(formatAutoCompactWindowLabel(window))}</b>
       </div>
       <input
@@ -275,9 +283,9 @@ export function renderAutoCompactControlHtml({
         max="${AUTO_COMPACT_WINDOW_STOPS.length - 1}"
         step="1"
         value="${index}"
-        aria-label="Auto-compact window"
+        aria-label="${escapeHtml(t('media.autocompact.window', 'Auto-compact window'))}"
       >
-      <div class="ctx-autocompact-effective">Effective: ${effective}</div>
+      <div class="ctx-autocompact-effective">${tHtml('media.autocompact.effective', 'Effective:')} ${effective}</div>
       ${disabledNote}
       <div id="ctx-autocompact-notes" class="ctx-autocompact-notes">${notesHtml}</div>
     </div>
@@ -287,13 +295,16 @@ export function renderAutoCompactControlHtml({
 // Wire value ↔ segmented-button value. Two states per axis: the relay's
 // defaults are On + Summarized, and an unset conversation reads back as those,
 // so a third "host default" button could not be stored distinctly from unset.
+// Labels are functions, so each reads the active language.
+const onLabel = () => t('common.choice.on', 'On');
+const offLabel = () => t('common.choice.off', 'Off');
 const THINKING_ENABLED_CHOICES = Object.freeze([
-  { key: 'on', label: 'On' },
-  { key: 'off', label: 'Off' },
+  { key: 'on', label: onLabel },
+  { key: 'off', label: offLabel },
 ]);
 const THINKING_DISPLAY_CHOICES = Object.freeze([
-  { key: 'summarized', label: 'Summarized' },
-  { key: 'omitted', label: 'Hidden' },
+  { key: 'summarized', label: () => t('media.thinking.summarized', 'Summarized') },
+  { key: 'omitted', label: () => t('media.thinking.hidden', 'Hidden') },
 ]);
 
 /** Anything but an explicit off is on — the relay default. */
@@ -313,7 +324,7 @@ function renderThinkingButtons(axis, choices, activeKey) {
           data-thinking-axis="${axis}"
           data-thinking-value="${key}"
           aria-pressed="${key === activeKey ? 'true' : 'false'}"
-        >${escapeHtml(label)}</button>`).join('');
+        >${escapeHtml(label())}</button>`).join('');
 }
 
 /**
@@ -338,19 +349,19 @@ export function renderThinkingControlHtml({ thinkingEnabled = true, thinkingDisp
     : 'summarized';
   const enabledRow = control.toggle ? `
       <div class="ctx-thinking-row">
-        <span class="ctx-thinking-label">Thinking:</span>
-        <div class="ctx-thinking-group" role="group" aria-label="Thinking">
+        <span class="ctx-thinking-label">${tHtml('media.thinking.label', 'Thinking:')}</span>
+        <div class="ctx-thinking-group" role="group" aria-label="${escapeHtml(t('media.thinking.group', 'Thinking'))}">
 ${renderThinkingButtons('enabled', THINKING_ENABLED_CHOICES, enabledKey)}
         </div>
       </div>` : '';
   const note = control.toggle
-    ? 'Defaults are On and Summarized. Text changes and turning thinking on apply on the next message; turning it off applies to the next CLI session. Hiding the text does not reduce thinking or cost — it only keeps it out of the transcript.'
-    : 'Default is Summarized. The model reasons either way; Hidden leaves its thoughts out of the transcript from the next message on.';
+    ? tHtml('media.thinking.noteToggle', 'Defaults are On and Summarized. Text changes and turning thinking on apply on the next message; turning it off applies to the next CLI session. Hiding the text does not reduce thinking or cost — it only keeps it out of the transcript.')
+    : tHtml('media.thinking.noteText', 'Default is Summarized. The model reasons either way; Hidden leaves its thoughts out of the transcript from the next message on.');
   return `
     <div class="ctx-thinking">${enabledRow}
       <div class="ctx-thinking-row">
-        <span class="ctx-thinking-label">Thinking text:</span>
-        <div class="ctx-thinking-group" role="group" aria-label="Thinking text">
+        <span class="ctx-thinking-label">${tHtml('media.thinking.textLabel', 'Thinking text:')}</span>
+        <div class="ctx-thinking-group" role="group" aria-label="${escapeHtml(t('media.thinking.textGroup', 'Thinking text'))}">
 ${renderThinkingButtons('display', THINKING_DISPLAY_CHOICES, displayKey)}
         </div>
       </div>
@@ -360,8 +371,8 @@ ${renderThinkingButtons('display', THINKING_DISPLAY_CHOICES, displayKey)}
 }
 
 const THOUGHTS_EXPANDED_CHOICES = Object.freeze([
-  { key: 'on', label: 'Expanded' },
-  { key: 'off', label: 'Collapsed' },
+  { key: 'on', label: () => t('media.thoughts.expanded', 'Expanded') },
+  { key: 'off', label: () => t('media.thoughts.collapsed', 'Collapsed') },
 ]);
 
 /**
@@ -379,23 +390,23 @@ export function renderThoughtsPreferenceHtml({ expanded = true } = {}) {
             class="ctx-thoughts-btn${key === activeKey ? ' is-active' : ''}"
             data-thoughts-expanded="${key}"
             aria-pressed="${key === activeKey ? 'true' : 'false'}"
-          >${escapeHtml(label)}</button>`).join('');
+          >${escapeHtml(label())}</button>`).join('');
   return `
     <div class="ctx-thinking ctx-thoughts">
       <div class="ctx-thinking-row">
-        <span class="ctx-thinking-label">💭 Thoughts</span>
-        <div class="ctx-thinking-group" role="group" aria-label="Thoughts while an agent works">
+        <span class="ctx-thinking-label">💭 ${tHtml('media.thoughts.label', 'Thoughts')}</span>
+        <div class="ctx-thinking-group" role="group" aria-label="${escapeHtml(t('media.thoughts.group', 'Thoughts while an agent works'))}">
 ${buttons}
         </div>
       </div>
-      <div class="ctx-thinking-note">Whether thoughts open while an agent works, in sub-agent bubbles and in the sub-agent viewer. A thought you fold or open by hand stays that way. Saved in this browser.</div>
+      <div class="ctx-thinking-note">${tHtml('media.thoughts.note', 'Whether thoughts open while an agent works, in sub-agent bubbles and in the sub-agent viewer. A thought you fold or open by hand stays that way. Saved in this browser.')}</div>
     </div>
   `;
 }
 
 const STREAM_VIEW_CHOICES = Object.freeze([
-  { key: 'on', label: 'On' },
-  { key: 'off', label: 'Off' },
+  { key: 'on', label: onLabel },
+  { key: 'off', label: offLabel },
 ]);
 
 /**
@@ -413,16 +424,16 @@ export function renderStreamViewPreferenceHtml({ on = false } = {}) {
             class="ctx-thoughts-btn ctx-stream-view-btn${key === activeKey ? ' is-active' : ''}"
             data-stream-view="${key}"
             aria-pressed="${key === activeKey ? 'true' : 'false'}"
-          >${escapeHtml(label)}</button>`).join('');
+          >${escapeHtml(label())}</button>`).join('');
   return `
     <div class="ctx-thinking ctx-stream-view">
       <div class="ctx-thinking-row">
-        <span class="ctx-thinking-label">🧵 Stream view</span>
-        <div class="ctx-thinking-group" role="group" aria-label="Stream view">
+        <span class="ctx-thinking-label">🧵 ${tHtml('media.streamView.label', 'Stream view')}</span>
+        <div class="ctx-thinking-group" role="group" aria-label="${escapeHtml(t('media.streamView.group', 'Stream view'))}">
 ${buttons}
         </div>
       </div>
-      <div class="ctx-thinking-note">Thoughts, tool calls and the reply of a turn as one list in the order they happened. Turns recorded before this version keep the grouped layout. Saved in this browser.</div>
+      <div class="ctx-thinking-note">${tHtml('media.streamView.note', 'Thoughts, tool calls and the reply of a turn as one list in the order they happened. Turns recorded before this version keep the grouped layout. Saved in this browser.')}</div>
     </div>
   `;
 }
@@ -437,9 +448,9 @@ export function renderAgentSessionsControlHtml({ conversationId = '', mayCreateS
     <div class="ctx-agent-sessions">
       <label class="ctx-agent-sessions-row">
         <input type="checkbox" id="ctx-may-create-sessions" data-conversation-id="${escapeHtml(conversationId)}"${mayCreateSessions === true ? ' checked' : ''}>
-        <span>Agents in this conversation may start sessions (even though an agent started it)</span>
+        <span>${tHtml('media.agentSessions.label', 'Agents in this conversation may start sessions (even though an agent started it)')}</span>
       </label>
-      <div class="ctx-thinking-note">An agent started this session, so its agents cannot start sessions of their own unless you allow it here. The limit of sessions at work, your Allow for the first one and the relay's "Agents may start and use sessions" setting still apply.</div>
+      <div class="ctx-thinking-note">${tHtml('media.agentSessions.note', 'An agent started this session, so its agents cannot start sessions of their own unless you allow it here. The limit of sessions at work, your Allow for the first one and the relay\'s "Agents may start and use sessions" setting still apply.')}</div>
     </div>
   `;
 }
@@ -456,9 +467,9 @@ export function renderPlanOnlyControlHtml({ conversationId = '', planOnly = fals
     <div class="ctx-agent-sessions ctx-plan-only">
       <label class="ctx-agent-sessions-row">
         <input type="checkbox" id="ctx-plan-only" data-conversation-id="${escapeHtml(conversationId)}"${planOnly === true ? ' checked' : ''}>
-        <span>Plan only: agents can't take this session out of plan mode</span>
+        <span>${tHtml('media.planOnly.label', 'Plan only: agents can\'t take this session out of plan mode')}</span>
       </label>
-      <div class="ctx-thinking-note">While this is on, an agent's message or settings change that names another mode is refused; you can still change the mode yourself. "Approve plan" runs one turn with write access and the session plans again after it. Agents may switch it off.</div>
+      <div class="ctx-thinking-note">${tHtml('media.planOnly.note', 'While this is on, an agent\'s message or settings change that names another mode is refused; you can still change the mode yourself. "Approve plan" runs one turn with write access and the session plans again after it. Agents may switch it off.')}</div>
     </div>
   `;
 }
@@ -480,11 +491,11 @@ function formatModelLimit(value) {
 export function formatCompactionWindowHeadline({ totalTokens, maxTokens, modelContextLimit = null } = {}) {
   if (toNullableNumber(totalTokens) === null || toNullableNumber(maxTokens) === null) return '';
   const parts = [
-    `${formatCompactTokens(totalTokens)} used`,
-    `compaction window ${formatCompactTokens(maxTokens)}`,
+    t('media.usage.used', '{tokens} used', { tokens: formatCompactTokens(totalTokens) }),
+    t('media.usage.compactionWindow', 'compaction window {tokens}', { tokens: formatCompactTokens(maxTokens) }),
   ];
   if (toNullableNumber(modelContextLimit) !== null && Number(modelContextLimit) > 0) {
-    parts.push(`model limit ${formatModelLimit(modelContextLimit)}`);
+    parts.push(t('media.usage.modelLimit', 'model limit {tokens}', { tokens: formatModelLimit(modelContextLimit) }));
   }
   return parts.join(' · ');
 }
@@ -511,13 +522,17 @@ export function renderContextUsageHtml(usage, { compactionWindow = false, modelC
         maxTokens: usage.maxTokens,
         modelContextLimit,
       })
-      : `${formatCompactTokens(usage.totalTokens)} / ${formatCompactTokens(usage.maxTokens)} tokens (${formatUsagePercent(usage.percentage, { digits: 0 })})`;
+      : t('media.usage.headline', '{used} / {max} tokens ({percent})', {
+        used: formatCompactTokens(usage.totalTokens),
+        max: formatCompactTokens(usage.maxTokens),
+        percent: formatUsagePercent(usage.percentage, { digits: 0 }),
+      });
   }
 
   const rows = categories.map((category) => renderRow(category)).join('');
   const freeRow = toNullableNumber(usage.freeTokens) !== null
     ? renderRow({
-      name: 'Free space',
+      name: t('media.usage.free', 'Free space'),
       tokens: usage.freeTokens,
       percent: usage.freePercent,
       color: null,
@@ -529,7 +544,7 @@ export function renderContextUsageHtml(usage, { compactionWindow = false, modelC
   // subtracted out.
   const bufferRow = toNullableNumber(usage.bufferTokens) !== null && Number(usage.bufferTokens) > 0
     ? renderRow({
-      name: 'Auto-compact reserve',
+      name: t('media.usage.reserve', 'Auto-compact reserve'),
       tokens: usage.bufferTokens,
       percent: usage.bufferPercent,
       color: null,
@@ -541,14 +556,16 @@ export function renderContextUsageHtml(usage, { compactionWindow = false, modelC
   // totalTokens, so the category rows legitimately sum higher than the
   // headline. Without this the table reads as an arithmetic error.
   const deferredNote = categories.some((category) => category.isDeferred === true)
-    ? '<div class="ctx-usage-note">Deferred tools are listed but not loaded, so they are not counted in the total.</div>'
+    ? `<div class="ctx-usage-note">${tHtml('media.usage.deferred', 'Deferred tools are listed but not loaded, so they are not counted in the total.')}</div>`
     : '';
 
   const estimateNote = usage.isEstimate
     ? `<div class="ctx-usage-note">${escapeHtml(estimateNoteText(usage.estimateKind))}</div>`
     : '';
   const capturedNote = formatCapturedAt(usage.capturedAt)
-    ? `<div class="ctx-usage-note">As of the last completed turn (${escapeHtml(formatCapturedAt(usage.capturedAt))}${usage.model ? ` on ${escapeHtml(usage.model)}` : ''}).</div>`
+    ? `<div class="ctx-usage-note">${usage.model
+      ? tHtml('media.usage.asOfOn', 'As of the last completed turn ({time} on {model}).', { time: formatCapturedAt(usage.capturedAt), model: usage.model })
+      : tHtml('media.usage.asOf', 'As of the last completed turn ({time}).', { time: formatCapturedAt(usage.capturedAt) })}</div>`
     : '';
 
   return `
@@ -561,7 +578,7 @@ export function renderContextUsageHtml(usage, { compactionWindow = false, modelC
       ${capturedNote}
       <table class="ctx-usage-table">
         <thead>
-          <tr><th>Category</th><th class="ctx-usage-num">Tokens</th><th class="ctx-usage-num">Usage</th></tr>
+          <tr><th>${tHtml('media.usage.category', 'Category')}</th><th class="ctx-usage-num">${tHtml('media.usage.tokens', 'Tokens')}</th><th class="ctx-usage-num">${tHtml('media.usage.usage', 'Usage')}</th></tr>
         </thead>
         <tbody>${rows}${freeRow}${bufferRow}</tbody>
       </table>

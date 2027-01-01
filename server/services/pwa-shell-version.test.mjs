@@ -7,10 +7,10 @@ import path from 'node:path';
 import { computePwaShellVersion, formatPwaVersionTimestamp, shouldIncludeInPwaVersion } from './pwa-shell-version.mjs';
 
 test('the shell is index.html, the worker, the manifest, the icons and the app folder\'s code', () => {
-  for (const file of ['index.html', 'sw.js', 'manifest.webmanifest', 'app-icon.svg', 'app-icon-light-maskable-512.png', 'favicon.ico', 'app/store.js', 'app/a.mjs', 'app/b.css', 'app/c.html', '/index.html', 'app\\store.js']) {
+  for (const file of ['index.html', 'sw.js', 'manifest.webmanifest', 'app-icon.svg', 'app-icon-light-maskable-512.png', 'favicon.ico', 'app/store.js', 'app/a.mjs', 'app/b.css', 'app/c.html', '/index.html', 'app\\store.js', 'app/i18n/dist/de.json', 'app/i18n/dist/zh-tw.json']) {
     assert.equal(shouldIncludeInPwaVersion(file), true, file);
   }
-  for (const file of ['', '.hidden/index.html', 'notes.txt', 'app/data.json', 'other/store.js', 'app-icon.webp']) {
+  for (const file of ['', '.hidden/index.html', 'notes.txt', 'app/data.json', 'other/store.js', 'app-icon.webp', 'app/i18n/general/de.json', 'app/i18n/general/en.json', 'app/i18n/dist/notes.txt']) {
     assert.equal(shouldIncludeInPwaVersion(file), false, file);
   }
 });

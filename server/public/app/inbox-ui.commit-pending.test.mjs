@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // Verified slices whose commit check stays pending, as their project's card
 // in the Inbox against the real index.html: Check again posts the project
@@ -80,12 +81,12 @@ test('the card lists the slices with why each is pending, counts the rest, and o
   const own = card();
   assert.ok(own, 'the card is drawn');
   assert.equal(own.dataset.kind, 'commit_pending');
-  assert.match(own.querySelector('.inbox-item-kind').textContent, /^Commit check · waits on you$/);
-  assert.equal(own.querySelector('.inbox-item-header').textContent, 'Project Walnut');
+  assert.equal(own.querySelector('.inbox-item-kind').textContent, tEn('inbox.commitPending.label'));
+  assert.equal(own.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: 'Walnut' }));
   assert.equal(own.querySelector('.inbox-item-question').textContent, 'Commit check still pending on 3 verified slices');
-  assert.equal(row('parser').querySelector('.inbox-commit-pending-name').textContent, 'parser · Split the parser (pending: ref_missing)');
-  assert.deepEqual([...row('parser').querySelectorAll('button')].map((node) => [node.textContent, node.disabled]), [['Check again', false], ['Reopen', false]]);
-  assert.equal(own.querySelector('.inbox-commit-pending-more').textContent, 'and 1 more');
+  assert.equal(row('parser').querySelector('.inbox-commit-pending-name').textContent, tEn('inbox.commitPending.sliceReason', { name: 'parser · Split the parser', reason: 'ref_missing' }));
+  assert.deepEqual([...row('parser').querySelectorAll('button')].map((node) => [node.textContent, node.disabled]), [[tEn('inbox.commitPending.checkAgain'), false], [tEn('common.action.reopen'), false]]);
+  assert.equal(own.querySelector('.inbox-commit-pending-more').textContent, tEn('inbox.card.andMore', { count: 1 }));
   assert.equal(own.querySelector('.inbox-answer-text'), null, 'nothing to type, nothing that dismisses it');
 });
 
@@ -107,20 +108,20 @@ test('Check again posts the project page\'s route, says what it answered and rel
   row('parser').querySelector('.inbox-commit-pending-check').click();
   await settle();
   assert.deepEqual(posts, [{ path: checkPath, body: {} }]);
-  assert.match(notice(), /Not checked yet: the checkout could not say/);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.checkAgain.pending'))));
   assert.ok(inboxReads > reads, 'the Inbox reloads');
   assert.equal(row('lexer').querySelector('.inbox-commit-pending-check').disabled, true, 'the off button stays off after a redraw');
 
   checkAnswer = () => ({ status: 200, body: { ok: true, result: 'ok', checkedAt: minutesAgo(0) } });
   row('parser').querySelector('.inbox-commit-pending-check').click();
   await settle();
-  assert.match(notice(), /Checked: the commit is on the target branch\./);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.checkAgain.ok'))));
 
   // An older relay that made the check knows no slice target: another branch was checked.
   checkAnswer = () => ({ status: 200, body: { ok: true, result: 'ok', applied: false, otherBranch: true, checkedAt: minutesAgo(0) } });
   row('parser').querySelector('.inbox-commit-pending-check').click();
   await settle();
-  assert.match(notice(), /runs an older OAR and did not check this slice's branch\. Nothing was stored\./);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.checkAgain.otherBranch'))));
 
   checkAnswer = () => ({ status: 410, body: { error: 'the re-check of that slice ran its week and ended', code: 'PROJECT_RECHECK_EXPIRED' } });
   row('parser').querySelector('.inbox-commit-pending-check').click();
@@ -142,7 +143,7 @@ test('Reopen opens the project\'s page at the slice\'s Reopen dialog; a slice th
   row('lexer').querySelector('.inbox-commit-pending-reopen').click();
   await settle();
   assert.deepEqual(reopened, ['slc_parser', 'slc_lexer']);
-  assert.match(notice(), /lexer shows no Reopen now/);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.commitPending.noReopen', { slice: 'lexer' }))));
 });
 
 test('a paired relay\'s card lists its slices and only opens there', async () => {

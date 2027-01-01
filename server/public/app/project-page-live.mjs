@@ -8,6 +8,11 @@
 
 import { inboxSessionUrl } from './inbox-view.mjs';
 import { openThereUrl } from './projects-view.mjs';
+import { t, tp } from './i18n-core.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ("a, b", "label: value"); English keeps RC3's.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
 
 function toText(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -28,10 +33,10 @@ function el(doc, tag, className, text) {
   return node;
 }
 
-export const ACTIVE_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Active now' });
-export const RUNNING_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Work running' });
-export const VERIFYING_MARK = Object.freeze({ className: 'project-activity-spinner', label: 'Being verified' });
-export const DONE_MARK = Object.freeze({ className: 'project-activity-done', label: 'Done', text: '✓' });
+export const ACTIVE_MARK = Object.freeze({ className: 'project-activity-spinner', label: t('project.mark.active', 'Active now') });
+export const RUNNING_MARK = Object.freeze({ className: 'project-activity-spinner', label: t('project.mark.running', 'Work running') });
+export const VERIFYING_MARK = Object.freeze({ className: 'project-activity-spinner', label: t('project.mark.verifying', 'Being verified') });
+export const DONE_MARK = Object.freeze({ className: 'project-activity-done', label: t('project.mark.done', 'Done'), text: '✓' });
 
 // The slot keeps its width with a mark in it or none: nothing moves when one comes or goes.
 export function activitySlot(doc, mark) {
@@ -45,9 +50,19 @@ export function activitySlot(doc, mark) {
   return slot;
 }
 
-export const LIVE_STATE_TEXT = Object.freeze({ working: 'working', waiting: 'waiting on a card', stale: 'no news' });
-const ROLE_TEXT = Object.freeze({ implementer: 'implementing', checker: 'checking', gate: 'gate', orchestrator: 'orchestrating', helper: 'helping' });
-const STALE_TITLE = 'No news from this session for over 2 minutes.';
+export const LIVE_STATE_TEXT = Object.freeze({
+  working: t('project.live.working', 'working'),
+  waiting: t('project.live.waiting', 'waiting on a card'),
+  stale: t('project.live.stale', 'no news'),
+});
+const ROLE_TEXT = Object.freeze({
+  implementer: t('project.live.implementing', 'implementing'),
+  checker: t('project.live.checking', 'checking'),
+  gate: t('project.live.gate', 'gate'),
+  orchestrator: t('project.live.orchestrating', 'orchestrating'),
+  helper: t('project.live.helping', 'helping'),
+});
+const STALE_TITLE = t('project.live.staleTitle', 'No news from this session for over 2 minutes.');
 
 /**
  * Where the sessions of an entry's relay open, from the page's relays
@@ -72,9 +87,9 @@ export function liveWhere(activity, home) {
     const session = toText(entry?.session);
     // `here`: a session of the project's home, which is this relay unless the page is a paired relay's.
     const atHome = entry?.here === true;
-    if ((selfId && relayId === selfId) || (atHome && !paired)) return { relay: 'this relay', sessionId: session, url: '' };
+    if ((selfId && relayId === selfId) || (atHome && !paired)) return { relay: t('project.relay.this', 'this relay'), sessionId: session, url: '' };
     const known = relays.get(relayId);
-    const relay = toText(entry?.relay) || known?.name || (atHome ? toText(obj(home).name) || 'the home relay' : 'another relay');
+    const relay = toText(entry?.relay) || known?.name || (atHome ? toText(obj(home).name) || t('project.relay.home', 'the home relay') : t('project.relay.another', 'another relay'));
     const url = known?.url || (atHome ? homeUrl : '');
     return { relay, sessionId: '', url: url && session ? inboxSessionUrl(url, session) : '' };
   };
@@ -90,7 +105,7 @@ export function liveModel(activity, where = liveWhere([], null)) {
     const at = where(entry);
     const step = toText(entry.step);
     const role = toText(entry.role);
-    const doing = step ? `step ${step}` : (ROLE_TEXT[role] || role || ROLE_TEXT.helper);
+    const doing = step ? t('project.live.step', 'step {step}', { step }) : (ROLE_TEXT[role] || role || ROLE_TEXT.helper);
     const model = toText(entry.model);
     chips.push({
       id: toText(entry.session),
@@ -108,14 +123,15 @@ export function liveCountText(chips) {
   const parts = Object.keys(LIVE_STATE_TEXT)
     .map((state) => [chips.filter((chip) => chip.state === state).length, LIVE_STATE_TEXT[state]])
     .filter(([count]) => count > 0)
-    .map(([count, text]) => `${count} ${text}`);
-  return `${chips.length} agents: ${parts.join(', ')}`;
+    .map(([count, text]) => t('project.live.countState', '{count} {state}', { count, state: text }));
+  // Always several chips here, so always "agents" in English.
+  return t('project.live.countText', '{count} agents: {states}', { count: chips.length, states: sepList(parts) });
 }
 
 /** "1 agent active", "3 agents active", or '' for none. */
 export function agentsActiveText(count) {
   if (!Number.isSafeInteger(count) || count <= 0) return '';
-  return `${count} ${count === 1 ? 'agent' : 'agents'} active`;
+  return tp('project.live.agentsActive', { one: '{count} agent active', other: '{count} agents active' }, { count });
 }
 
 function chipNode(doc, chip) {

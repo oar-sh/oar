@@ -6,6 +6,7 @@
 // (routes/pipeline-trigger-routes.mjs).
 
 import { readRunInputs, renderRunForm, renderTriggersTab, runResultText } from './pipeline-triggers-view.mjs';
+import { t } from './i18n-core.mjs';
 
 export function createPipelineTriggerActions({ request, pipelineUrl, editor, renderNow, confirm = (text) => globalThis.confirm?.(text), origin = () => globalThis.location?.origin || '', doc = () => globalThis.document }) {
   const ports = () => (Array.isArray(editor()?.model?.inputs) ? editor().model.inputs : []);
@@ -80,9 +81,9 @@ export function createPipelineTriggerActions({ request, pipelineUrl, editor, ren
         if (open.triggers) open.triggers.secret = null;
         renderNow();
       } else if ((node = hit('[data-pipeline-hook-rotate]'))) {
-        void hookAction('POST', `/hooks/${encodeURIComponent(node.dataset.pipelineHookRotate)}/rotate`, {}, { ask: 'Make a new secret for this hook? Callers with the old one get 401 from now on.' });
+        void hookAction('POST', `/hooks/${encodeURIComponent(node.dataset.pipelineHookRotate)}/rotate`, {}, { ask: t('pipelines.triggers.confirmRotate', 'Make a new secret for this hook? Callers with the old one get 401 from now on.') });
       } else if ((node = hit('[data-pipeline-hook-delete]'))) {
-        void hookAction('DELETE', `/hooks/${encodeURIComponent(node.dataset.pipelineHookDelete)}`, undefined, { ask: 'Delete this hook? Its calls get 401 from now on.' });
+        void hookAction('DELETE', `/hooks/${encodeURIComponent(node.dataset.pipelineHookDelete)}`, undefined, { ask: t('pipelines.triggers.confirmDelete', 'Delete this hook? Its calls get 401 from now on.') });
       } else {
         return false;
       }

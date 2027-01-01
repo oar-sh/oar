@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 import { normalizePwaAppName } from '../../shared/pwa-app-name.mjs';
+import { createAppSettings } from '../services/app-settings.mjs';
 
 function createMockApp() {
   const routes = new Map();
@@ -116,6 +117,7 @@ function registerPwaAppNameRoutes(store) {
     resolveSessionStateRoot: () => null,
     getPwaAppName: store.getPwaAppName,
     setPwaAppName: store.setPwaAppName,
+    ...(store.setUiLocaleLast ? { setUiLocaleLast: store.setUiLocaleLast } : {}),
   });
   return { app, auth };
 }
@@ -204,4 +206,42 @@ test('a storage failure surfaces as 500', async () => {
     body: { appName: 'Anything' },
   });
   assert.equal(response.statusCode, 500);
+});
+
+// The locale of the device in use (app/i18n.mjs posts it): the real setting
+// over a settings table in memory.
+test('POST /api/settings/ui-locale stores a supported locale and refuses others', async () => {
+  const values = new Map();
+  const settings = createAppSettings({
+    readAppSettingValue: (key) => values.get(key) ?? '',
+    stmts: { upsertAppSetting: { run: (key, value) => values.set(key, value) }, deleteAppSetting: { run: (key) => values.delete(key) } },
+    getSubagentRecordRetention: () => null,
+    getRemoteRelayRegistry: () => null,
+  });
+  const { app, auth } = registerPwaAppNameRoutes({ ...createPwaAppNameStore(), setUiLocaleLast: settings.setUiLocaleLast });
+  const handlers = app.routes.get('POST /api/settings/ui-locale');
+  assert.equal(handlers[0], auth);
+  const saved = await callRoute(handlers, { body: { locale: 'zh-tw' } });
+  assert.equal(saved.statusCode, 200);
+  assert.deepEqual(saved.body, { locale: 'zh-TW' });
+  assert.equal(values.get('ui_locale_last'), 'zh-TW');
+  assert.equal(settings.getUiLocaleLast(), 'zh-TW');
+  for (const locale of ['klingon', '', 'en-XA', null]) {
+    const refused = await callRoute(handlers, { body: { locale } });
+    assert.equal(refused.statusCode, 400, String(locale));
+  }
+  assert.equal(settings.getUiLocaleLast(), 'zh-TW');
+  assert.equal((await callRoute(handlers, { body: { locale: 'en' } })).body.locale, 'en');
+  assert.equal(values.get('ui_locale_last'), 'en');
+});
+
+// SRV-PUSH: the device's id goes along, so its push subscriptions take the locale.
+test('POST /api/settings/ui-locale hands the device id to the setting', async () => {
+  const calls = [];
+  const { app } = registerPwaAppNameRoutes({ ...createPwaAppNameStore(), setUiLocaleLast: (locale, options) => { calls.push([locale, options]); return { ok: true, locale: 'de' }; } });
+  const handlers = app.routes.get('POST /api/settings/ui-locale');
+  await callRoute(handlers, { body: { locale: 'de', deviceId: 'device-a' } });
+  await callRoute(handlers, { body: { locale: 'de', deviceId: 42 } });
+  await callRoute(handlers, { body: { locale: 'de' } });
+  assert.deepEqual(calls, [['de', { deviceId: 'device-a' }], ['de', { deviceId: '' }], ['de', { deviceId: '' }]]);
 });

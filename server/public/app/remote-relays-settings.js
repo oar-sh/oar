@@ -8,6 +8,7 @@ import {
   addRemoteRelay,
   checkRemoteRelay,
   confirmRemoteRelayIdentity,
+  errorText,
   loadRemoteRelaySettings,
   removeRemoteRelay,
   renewRemoteRelayKey,
@@ -28,20 +29,27 @@ import { REMOTE_RELAY_PERMISSIONS, normalizeRemoteRelayPermission } from './remo
 import { currentPwaAppName, isPwaAppNameSaveInFlight, syncPwaAppNameInput } from './pwa-install.js';
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
 import { relayPageUrl, relaySettingsUrl, sameHostOtherPort } from './remote-relay-links.mjs';
+import { t, tp } from './i18n-core.mjs';
 
+// Getters: each read gives the text in the page's locale.
 export const REMOTE_RELAY_PERMISSION_LABELS = Object.freeze({
-  read: 'Read only',
-  prompt: 'Read and prompt',
-  full: 'Full',
+  get read() { return t('relays.permission.read', 'Read only'); },
+  get prompt() { return t('relays.permission.prompt', 'Read and prompt'); },
+  get full() { return t('relays.permission.full', 'Full'); },
 });
 
 const STATUS_LABELS = Object.freeze({
-  online: 'Online',
-  offline: 'Offline',
-  unauthorized: 'Token not accepted',
-  error: 'Error',
-  unknown: 'Not checked yet',
+  get online() { return t('common.status.online', 'Online'); },
+  get offline() { return t('common.status.offline', 'Offline'); },
+  get unauthorized() { return t('relays.status.unauthorized', 'Token not accepted'); },
+  get error() { return t('common.status.error', 'Error'); },
+  get unknown() { return t('relays.status.unknown', 'Not checked yet'); },
 });
+
+/** Sentences joined by a space, the empty ones left out. */
+function sentences(...parts) {
+  return parts.map((part) => String(part || '').trim()).filter(Boolean).join(' ');
+}
 
 // Fired by pwa-install.js when the relay name (the PWA app name) changes.
 export const RELAY_NAME_CHANGED_EVENT = 'oar:relay-name-changed';
@@ -74,16 +82,16 @@ function el(id) {
 
 /** "just now", "5 min ago", "3 h ago", "2 d ago"; "never" without a time. */
 export function formatRelativeTime(value, now = Date.now()) {
-  if (!value) return 'never';
+  if (!value) return t('relays.time.never', 'never');
   const at = Date.parse(String(value));
-  if (!Number.isFinite(at)) return 'unknown';
+  if (!Number.isFinite(at)) return t('relays.time.unknown', 'unknown');
   const seconds = Math.max(0, Math.round((now - at) / 1000));
-  if (seconds < 45) return 'just now';
+  if (seconds < 45) return t('common.time.justNow', 'just now');
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 60) return tp('relays.ago.minutes', { other: '{count} min ago' }, { count: minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  return `${Math.round(hours / 24)} d ago`;
+  if (hours < 24) return tp('relays.ago.hours', { other: '{count} h ago' }, { count: hours });
+  return tp('relays.ago.days', { other: '{count} d ago' }, { count: Math.round(hours / 24) });
 }
 
 function isLoopbackHost(hostname) {
@@ -111,33 +119,37 @@ export function browserSelfUrl(location = window.location, basePath = BASE) {
  */
 export function describeAddRemoteRelayResult(result, { pairBack = true, usedToken = false } = {}) {
   if (!result) {
-    return { state: 'error', text: 'This relay is not reachable right now. Try again in a moment.', added: false, showToken: false };
+    return { state: 'error', text: t('relays.unreachable', 'This relay is not reachable right now. Try again in a moment.'), added: false, showToken: false };
   }
   if (result.needsToken) {
     return {
       state: 'needs-token',
       text: usedToken
-        ? 'The other relay did not accept that token either. Check it and press Add again.'
-        : 'The other relay did not accept this relay\'s token. Paste the other relay\'s token and press Add again.',
+        ? t('relays.add.tokenRefusedAgain', 'The other relay did not accept that token either. Check it and press Add again.')
+        : t('relays.add.tokenRefused', 'The other relay did not accept this relay\'s token. Paste the other relay\'s token and press Add again.'),
       added: false,
       showToken: true,
     };
   }
   if (result.ok) {
-    const name = String(result.relay?.name || '').trim() || 'the relay';
+    const name = String(result.relay?.name || '').trim() || t('relays.add.theRelay', 'the relay');
+    // The relay's own warning, as it wrote it.
     const warning = String(result.warning || '').trim();
-    const suffix = warning ? ` ${warning}` : '';
-    const verb = result.updated === true ? 'Updated' : 'Added';
+    const updated = result.updated === true;
+    const done = updated ? t('relays.add.updated', 'Updated {name}.', { name }) : t('relays.add.added', 'Added {name}.', { name });
+    const oneWay = updated ? t('relays.add.updatedOneWay', 'Updated {name} one way.', { name }) : t('relays.add.addedOneWay', 'Added {name} one way.', { name });
     if (result.pairedBack === true) {
       const keyed = result.keys?.ours?.ok === true && result.keys?.theirs?.ok === true;
-      const keys = keyed ? ' Both relays sign in to each other with keys of their own.' : '';
-      return { state: 'paired', text: `${verb} ${name}. It added this relay too.${keys}${suffix}`, added: true, showToken: false };
+      const keys = keyed ? t('relays.add.keysBothWays', 'Both relays sign in to each other with keys of their own.') : '';
+      return { state: 'paired', text: sentences(done, t('relays.add.addedBack', 'It added this relay too.'), keys, warning), added: true, showToken: false };
     }
     if (pairBack) {
-      const reason = String(result.pairBackError || '').trim() || 'the other relay did not confirm';
+      const reason = String(result.pairBackError || '').trim() || t('relays.add.notConfirmed', 'the other relay did not confirm');
       return {
         state: 'pair-failed',
-        text: `${verb} ${name}, but adding this relay there failed: ${reason}${suffix}`,
+        text: sentences(updated
+          ? t('relays.add.updatedPairFailed', 'Updated {name}, but adding this relay there failed: {reason}', { name, reason })
+          : t('relays.add.addedPairFailed', 'Added {name}, but adding this relay there failed: {reason}', { name, reason }), warning),
         added: true,
         showToken: false,
       };
@@ -147,7 +159,7 @@ export function describeAddRemoteRelayResult(result, { pairBack = true, usedToke
     if (result.oneWay === 'inbound-only') {
       return {
         state: 'added',
-        text: `${verb} ${name} one way. ${name} gave this relay a key of its own and lists it as inbound only: this relay's prompts arrive there verified, ${name} never calls this relay, and its token was not kept. To make the pairing two-way, add it again with "Also add this relay there".${suffix}`,
+        text: sentences(oneWay, t('relays.add.oneWayInbound', '{name} gave this relay a key of its own and lists it as inbound only: this relay\'s prompts arrive there verified, {name} never calls this relay, and its token was not kept. To make the pairing two-way, add it again with "Also add this relay there".', { name }), warning),
         added: true,
         showToken: false,
       };
@@ -156,7 +168,7 @@ export function describeAddRemoteRelayResult(result, { pairBack = true, usedToke
     if (result.oneWay === 'older') {
       return {
         state: 'added',
-        text: `${verb} ${name} one way. It runs an OAR older than 0.9.27, which gives no keys: this relay keeps ${name}'s token (which opens everything there) and its prompts arrive there as claimed. Update ${name} to 0.9.27 or later, then add it again.${suffix}`,
+        text: sentences(oneWay, t('relays.add.oneWayOlder', 'It runs an OAR older than 0.9.27, which gives no keys: this relay keeps {name}\'s token (which opens everything there) and its prompts arrive there as claimed. Update {name} to 0.9.27 or later, then add it again.', { name }), warning),
         added: true,
         showToken: false,
       };
@@ -164,19 +176,19 @@ export function describeAddRemoteRelayResult(result, { pairBack = true, usedToke
     if (result.keys?.theirs?.unlisted === true) {
       return {
         state: 'added',
-        text: `${verb} ${name} one way. Its OAR gives no inbound-only keys (older than 0.9.27) and it does not list this relay, so neither relay gets a key: this relay keeps ${name}'s token (which opens everything there), its prompts arrive there as claimed, and ${name}'s Inbox, asks and session watches are not available here. Re-pair on its row (or Add again with "Also add this relay there") switches both to keys.${suffix}`,
+        text: sentences(oneWay, t('relays.add.oneWayUnlisted', 'Its OAR gives no inbound-only keys (older than 0.9.27) and it does not list this relay, so neither relay gets a key: this relay keeps {name}\'s token (which opens everything there), its prompts arrive there as claimed, and {name}\'s Inbox, asks and session watches are not available here. Re-pair on its row (or Add again with "Also add this relay there") switches both to keys.', { name }), warning),
         added: true,
         showToken: false,
       };
     }
-    return { state: 'added', text: `${verb} ${name}.${suffix}`, added: true, showToken: false };
+    return { state: 'added', text: sentences(done, warning), added: true, showToken: false };
   }
   if (String(result.code || '').toUpperCase() === 'SELF') {
-    return { state: 'self', text: 'That address is this relay. Paste the address of another relay.', added: false, showToken: false };
+    return { state: 'self', text: t('relays.add.self', 'That address is this relay. Paste the address of another relay.'), added: false, showToken: false };
   }
   return {
     state: 'error',
-    text: String(result.error || '').trim() || 'Could not add the relay.',
+    text: String(result.error || '').trim() || t('relays.add.failed', 'Could not add the relay.'),
     added: false,
     showToken: false,
   };
@@ -205,51 +217,53 @@ export function describeAddRemoteRelayResult(result, { pairBack = true, usedToke
  * - waiting: a key is on its way (one health check, about a minute).
  */
 export function describeRelayPeerKey(relay, now = Date.now()) {
-  const name = String(relay?.name || relay?.host || 'that relay');
+  const name = String(relay?.name || relay?.host || t('relays.peer.thatRelay', 'that relay'));
   const key = relay?.peerKey && typeof relay.peerKey === 'object' ? relay.peerKey : null;
   const status = String(key?.status || (Number(relay?.protocol) >= 2 ? 'waiting' : 'older'));
-  const theirs = key?.theirKey ? 'this relay holds its key' : 'this relay holds no key from it yet';
+  const theirs = key?.theirKey ? t('relays.peer.holdsKey', 'this relay holds its key') : t('relays.peer.holdsNoKey', 'this relay holds no key from it yet');
   if (status === 'held') {
-    return { state: 'held', label: 'Identity changed', text: `Another relay identity answers at the address of ${name}. Its keys were revoked; confirm it is the relay you meant, then Re-pair.` };
+    return { state: 'held', label: t('relays.peer.heldLabel', 'Identity changed'), text: t('relays.peer.held', 'Another relay identity answers at the address of {name}. Its keys were revoked; confirm it is the relay you meant, then Re-pair.', { name }) };
   }
   if (key?.listedInboundOnly && key?.theirKey) {
     return {
       state: 'one-way',
-      label: 'One way',
-      text: `${name} lists this relay as inbound only. This relay signs in there with a key ${name} gave it, so its prompts arrive there verified, and it holds no token of ${name}'s; ${name} never calls this relay. To make the pairing two-way, add ${name} again from its pairing link with "Also add this relay there" on (Re-pair opens that).`,
+      label: t('relays.peer.oneWayLabel', 'One way'),
+      text: t('relays.peer.oneWayInbound', '{name} lists this relay as inbound only. This relay signs in there with a key {name} gave it, so its prompts arrive there verified, and it holds no token of {name}\'s; {name} never calls this relay. To make the pairing two-way, add {name} again from its pairing link with "Also add this relay there" on (Re-pair opens that).', { name }),
     };
   }
   if (key?.theirKeyState === 'unlisted') {
     return {
       state: 'one-way',
-      label: 'One way',
-      text: `Added one way to an OAR older than 0.9.27: ${name} does not list this relay, so it gives it no key. This relay calls it with its token (which opens everything there), and ${name} takes this relay's prompts as claimed; its Inbox, asks and session watches need a key. Re-pair adds this relay there and switches both to keys.`,
+      label: t('relays.peer.oneWayLabel', 'One way'),
+      text: t('relays.peer.oneWayUnlisted', 'Added one way to an OAR older than 0.9.27: {name} does not list this relay, so it gives it no key. This relay calls it with its token (which opens everything there), and {name} takes this relay\'s prompts as claimed; its Inbox, asks and session watches need a key. Re-pair adds this relay there and switches both to keys.', { name }),
     };
   }
   // Refused there for want of a key it takes: this relay can fix that only
   // by adding it again from its link.
   const why = {
-    revoked: `${name} refuses the key it gave this relay (revoked there, or it no longer lists this relay)`,
-    gone: `${name} no longer lists this relay, so it refuses this relay's key`,
-    required: `${name} takes calls from this relay only with the key it gave it, and this relay holds none it takes`,
+    revoked: () => t('relays.peer.whyRevoked', '{name} refuses the key it gave this relay (revoked there, or it no longer lists this relay)', { name }),
+    gone: () => t('relays.peer.whyGone', '{name} no longer lists this relay, so it refuses this relay\'s key', { name }),
+    required: () => t('relays.peer.whyRequired', '{name} takes calls from this relay only with the key it gave it, and this relay holds none it takes', { name }),
   }[key?.theirKeyState];
   if (why) {
-    return { state: 'relink', label: 'Re-add from link', text: `${why}. Re-add this relay from its link: Add a relay, paste ${name}'s pairing link (the entry is updated in place).` };
+    return { state: 'relink', label: t('relays.peer.relinkLabel', 'Re-add from link'), text: t('relays.peer.relink', '{why}. Re-add this relay from its link: Add a relay, paste {name}\'s pairing link (the entry is updated in place).', { why: why(), name }) };
   }
   if (status === 'revoked') {
-    return { state: 'revoked', label: 'Key revoked', text: `You revoked ${name}'s key. Its prompts arrive as claimed until you Renew the key or Re-pair.` };
+    return { state: 'revoked', label: t('relays.peer.revokedLabel', 'Key revoked'), text: t('relays.peer.revoked', 'You revoked {name}\'s key. Its prompts arrive as claimed until you Renew the key or Re-pair.', { name }) };
   }
   if (status === 'older') {
-    return { state: 'older', label: 'Old version', text: `${name} runs an OAR from before keys: its prompts arrive as claimed (unverified) and open nothing here. Update it to 0.9.27 or later, then Re-pair.` };
+    return { state: 'older', label: t('relays.peer.olderLabel', 'Old version'), text: t('relays.peer.older', '{name} runs an OAR from before keys: its prompts arrive as claimed (unverified) and open nothing here. Update it to 0.9.27 or later, then Re-pair.', { name }) };
   }
   if (status === 'active') {
-    const used = key?.lastUsedAt ? `, last used ${formatRelativeTime(key.lastUsedAt, now)}` : '';
-    return { state: 'keyed', label: 'Keyed', text: `${name} signs in here with its own key${used}; ${theirs}.` };
+    const text = key?.lastUsedAt
+      ? t('relays.peer.keyedUsed', '{name} signs in here with its own key, last used {when}; {theirs}.', { name, when: formatRelativeTime(key.lastUsedAt, now), theirs })
+      : t('relays.peer.keyed', '{name} signs in here with its own key; {theirs}.', { name, theirs });
+    return { state: 'keyed', label: t('relays.peer.keyedLabel', 'Keyed'), text };
   }
   if (relay?.tokenMode === 'custom' || key?.unconfirmed) {
-    return { state: 'legacy', label: 'Legacy token', text: `${name} has no confirmed key here yet: its prompts arrive as claimed (unverified). Re-pair to switch to keys.` };
+    return { state: 'legacy', label: t('relays.peer.legacyLabel', 'Legacy token'), text: t('relays.peer.legacy', '{name} has no confirmed key here yet: its prompts arrive as claimed (unverified). Re-pair to switch to keys.', { name }) };
   }
-  return { state: 'waiting', label: 'Waiting for key', text: `A key for ${name} is on its way (within about a minute). Until then its prompts arrive as claimed; ${theirs}.` };
+  return { state: 'waiting', label: t('relays.peer.waitingLabel', 'Waiting for key'), text: t('relays.peer.waiting', 'A key for {name} is on its way (within about a minute). Until then its prompts arrive as claimed; {theirs}.', { name, theirs }) };
 }
 
 /**
@@ -257,16 +271,16 @@ export function describeRelayPeerKey(relay, now = Date.now()) {
  * holds a key this relay gave it): `{ state: 'inbound-only', label, text }`.
  */
 export function describeInboundOnlyRelay(relay, now = Date.now()) {
-  const name = String(relay?.name || relay?.relayId || 'That relay');
+  const name = String(relay?.name || relay?.relayId || t('relays.inbound.thatRelay', 'That relay'));
   const key = relay?.peerKey && typeof relay.peerKey === 'object' ? relay.peerKey : null;
   let used;
-  if (key?.status === 'revoked') used = 'its key is revoked';
-  else if (key?.status === 'active') used = key.lastUsedAt ? `its key was last used ${formatRelativeTime(key.lastUsedAt, now)}` : 'its key works';
-  else used = 'its key was not used yet';
+  if (key?.status === 'revoked') used = t('relays.inbound.keyRevoked', 'its key is revoked');
+  else if (key?.status === 'active') used = key.lastUsedAt ? t('relays.inbound.keyLastUsed', 'its key was last used {when}', { when: formatRelativeTime(key.lastUsedAt, now) }) : t('relays.inbound.keyWorks', 'its key works');
+  else used = t('relays.inbound.keyUnused', 'its key was not used yet');
   return {
     state: 'inbound-only',
-    label: 'Inbound only',
-    text: `${name} added this relay one way and signs in here with a key this relay gave it (${used}); its prompts arrive verified. This relay never calls it: it has no address here. Remove revokes its key at once.`,
+    label: t('relays.inbound.label', 'Inbound only'),
+    text: t('relays.inbound.text', '{name} added this relay one way and signs in here with a key this relay gave it ({used}); its prompts arrive verified. This relay never calls it: it has no address here. Remove revokes its key at once.', { name, used }),
   };
 }
 
@@ -274,7 +288,7 @@ export function describeInboundOnlyRelay(relay, now = Date.now()) {
 export function refusedClaimsText(relay) {
   const count = Number(relay?.refusedClaims) || 0;
   if (count <= 0) return '';
-  return `${count} refused claim${count === 1 ? '' : 's'} since start`;
+  return tp('relays.refusedClaims', { one: '{count} refused claim since start', other: '{count} refused claims since start' }, { count });
 }
 
 /**
@@ -283,24 +297,24 @@ export function refusedClaimsText(relay) {
  * credential the other relay no longer takes).
  */
 export function describeRepairResult(result, relay) {
-  const name = String(relay?.name || relay?.host || 'the relay');
-  if (!result) return { state: 'error', text: 'This relay is not reachable right now. Try again in a moment.', openLink: false };
+  const name = String(relay?.name || relay?.host || t('relays.add.theRelay', 'the relay'));
+  if (!result) return { state: 'error', text: t('relays.unreachable', 'This relay is not reachable right now. Try again in a moment.'), openLink: false };
   if (result.ok) {
     const ours = result.keys?.ours?.ok === true;
     const theirs = result.keys?.theirs?.ok === true;
-    if (ours && theirs) return { state: 'paired', text: `Re-paired with ${name}: keys both ways.`, openLink: false };
-    if (ours || theirs) return { state: 'pair-failed', text: `Re-paired with ${name} one way; the other key follows within about a minute.`, openLink: false };
+    if (ours && theirs) return { state: 'paired', text: t('relays.repair.bothWays', 'Re-paired with {name}: keys both ways.', { name }), openLink: false };
+    if (ours || theirs) return { state: 'pair-failed', text: t('relays.repair.oneWay', 'Re-paired with {name} one way; the other key follows within about a minute.', { name }), openLink: false };
     // A one-way pairing whose pair-back failed (no public address here, say):
     // nothing is retried until that is fixed, so say why.
     if (result.pairedBack === false && String(result.pairBackError || '').trim()) {
-      return { state: 'pair-failed', text: `Could not add this relay to ${name}: ${String(result.pairBackError).trim()}. It stays one way until then.`, openLink: false };
+      return { state: 'pair-failed', text: t('relays.repair.pairBackFailed', 'Could not add this relay to {name}: {reason}. It stays one way until then.', { name, reason: String(result.pairBackError).trim() }), openLink: false };
     }
-    return { state: 'pair-failed', text: `${name} answered, but no key went through yet. It is retried within about a minute.`, openLink: false };
+    return { state: 'pair-failed', text: t('relays.repair.noKeyYet', '{name} answered, but no key went through yet. It is retried within about a minute.', { name }), openLink: false };
   }
   if (result.needsLink) {
-    return { state: 'needs-token', text: String(result.error || `Paste ${name}'s pairing link to re-pair.`), openLink: true };
+    return { state: 'needs-token', text: String(result.error || t('relays.repair.pasteLink', 'Paste {name}\'s pairing link to re-pair.', { name })), openLink: true };
   }
-  return { state: 'error', text: String(result.error || 'Re-pair failed.'), openLink: false };
+  return { state: 'error', text: String(result.error || t('relays.repair.failed', 'Re-pair failed.')), openLink: false };
 }
 
 // ─── This relay ──────────────────────────────────────────────────────────────
@@ -349,7 +363,7 @@ export async function saveRemoteRelayPublicUrl(rawValue) {
   if (relaySettings.loaded && publicUrlPending === null && value === (relaySettings.publicUrl || '')) return;
   publicUrlSaveInFlight = true;
   publicUrlPending = value;
-  setStatusLine('remote-relays-self-status', 'saved', 'Saving…');
+  setStatusLine('remote-relays-self-status', 'saved', t('relays.self.saving', 'Saving…'));
   renderSelfSection();
   let result = null;
   try {
@@ -363,11 +377,11 @@ export async function saveRemoteRelayPublicUrl(rawValue) {
     setStatusLine(
       'remote-relays-self-status',
       'active',
-      relaySettings.publicUrl ? `Other relays reach this one at ${relaySettings.publicUrl}.` : 'Public address cleared.',
+      relaySettings.publicUrl ? t('relays.self.reachAt', 'Other relays reach this one at {url}.', { url: relaySettings.publicUrl }) : t('relays.self.cleared', 'Public address cleared.'),
     );
   } else {
     // The typed value stays (publicUrlPending) so it can be fixed.
-    setStatusLine('remote-relays-self-status', 'error', result?.error || 'Failed to save the public address.');
+    setStatusLine('remote-relays-self-status', 'error', result?.error || t('relays.self.saveFailed', 'Failed to save the public address.'));
   }
   renderSelfSection();
 }
@@ -386,10 +400,10 @@ export async function toggleRemoteRelayInbound(checked) {
   if (result?.ok) {
     applyRelaySettingsPayload({ inboundEnabled: enabled, ...result });
     showTransientRelayNotice(relaySettings.inboundEnabled
-      ? 'Agents on other relays may send prompts here again.'
-      : 'Prompts from other relays\' agents are refused now.');
+      ? t('relays.self.inboundOn', 'Agents on other relays may send prompts here again.')
+      : t('relays.self.inboundOff', 'Prompts from other relays\' agents are refused now.'));
   } else {
-    alert(result?.error || 'Failed to update the setting.');
+    alert(result?.error || t('relays.self.updateFailed', 'Failed to update the setting.'));
   }
   renderSelfSection();
 }
@@ -408,7 +422,7 @@ function relayDetailText(relay) {
   if (host) parts.push(host);
   const version = String(relay?.version || '').trim();
   if (version) parts.push(`OAR ${version}`);
-  parts.push(relay?.lastSeenAt ? `seen ${formatRelativeTime(relay.lastSeenAt)}` : 'not reached yet');
+  parts.push(relay?.lastSeenAt ? t('relays.row.seen', 'seen {when}', { when: formatRelativeTime(relay.lastSeenAt) }) : t('relays.row.notReached', 'not reached yet'));
   return parts.join(' · ');
 }
 
@@ -446,8 +460,8 @@ function buildRelayRow(relay) {
   if (relay.addedBy === 'pairing') {
     const tag = document.createElement('span');
     tag.className = 'remote-relay-tag';
-    tag.textContent = 'Paired automatically';
-    tag.title = 'That relay added this one and asked to be added back.';
+    tag.textContent = t('relays.row.pairedAuto', 'Paired automatically');
+    tag.title = t('relays.row.pairedAutoTitle', 'That relay added this one and asked to be added back.');
     label.appendChild(document.createTextNode(' '));
     label.appendChild(tag);
   }
@@ -492,7 +506,7 @@ function buildRelayRow(relay) {
     const refusedLine = document.createElement('span');
     refusedLine.className = 'preview-warning remote-relay-refused';
     refusedLine.textContent = `⚠ ${refused}`;
-    refusedLine.title = 'Requests that claimed to be another relay, or claimed to be this one without its key. They were refused and logged.';
+    refusedLine.title = t('relays.row.refusedTitle', 'Requests that claimed to be another relay, or claimed to be this one without its key. They were refused and logged.');
     main.appendChild(refusedLine);
   }
   const repairNote = rowNotes.get(relay.id);
@@ -511,10 +525,10 @@ function buildRelayRow(relay) {
 
   const permissionLabel = document.createElement('label');
   permissionLabel.className = 'remote-relay-permission';
-  permissionLabel.appendChild(document.createTextNode('Agents may '));
+  permissionLabel.appendChild(document.createTextNode(`${t('relays.row.agentsMay', 'Agents may')} `));
   const select = document.createElement('select');
   select.className = 'remote-relay-permission-select';
-  select.setAttribute('aria-label', `What agents may do on ${name}`);
+  select.setAttribute('aria-label', t('relays.row.permissionAria', 'What agents may do on {name}', { name }));
   for (const permission of REMOTE_RELAY_PERMISSIONS) {
     const option = document.createElement('option');
     option.value = permission;
@@ -538,7 +552,7 @@ function buildRelayRow(relay) {
   const check = document.createElement('button');
   check.type = 'button';
   check.className = 'preview-copy remote-relay-check';
-  check.textContent = busy === 'check' ? 'Checking…' : 'Check';
+  check.textContent = busy === 'check' ? t('common.status.checking', 'Checking…') : t('relays.row.check', 'Check');
   check.disabled = !!busy;
   check.addEventListener('click', () => {
     void checkRemoteRelayRow(relay);
@@ -548,8 +562,8 @@ function buildRelayRow(relay) {
   const repair = document.createElement('button');
   repair.type = 'button';
   repair.className = 'preview-copy remote-relay-repair';
-  repair.textContent = busy === 'repair' ? 'Re-pairing…' : 'Re-pair';
-  repair.title = `Keys both ways with ${name}; for an older relay, paste its pairing link`;
+  repair.textContent = busy === 'repair' ? t('relays.row.repairing', 'Re-pairing…') : t('relays.row.repair', 'Re-pair');
+  repair.title = t('relays.row.repairTitle', 'Keys both ways with {name}; for an older relay, paste its pairing link', { name });
   repair.disabled = !!busy;
   repair.addEventListener('click', () => {
     void repairRemoteRelayRow(relay);
@@ -560,7 +574,7 @@ function buildRelayRow(relay) {
     const confirmButton = document.createElement('button');
     confirmButton.type = 'button';
     confirmButton.className = 'preview-copy remote-relay-confirm-identity';
-    confirmButton.textContent = 'Confirm';
+    confirmButton.textContent = t('relays.row.confirm', 'Confirm');
     confirmButton.disabled = !!busy;
     confirmButton.addEventListener('click', () => {
       void confirmRemoteRelayIdentityRow(relay);
@@ -571,7 +585,7 @@ function buildRelayRow(relay) {
     const renew = document.createElement('button');
     renew.type = 'button';
     renew.className = 'preview-copy remote-relay-renew';
-    renew.textContent = busy === 'renew' ? 'Renewing…' : 'Renew key';
+    renew.textContent = busy === 'renew' ? t('relays.row.renewing', 'Renewing…') : t('relays.row.renew', 'Renew key');
     renew.disabled = !!busy;
     renew.addEventListener('click', () => {
       void renewRemoteRelayKeyRow(relay);
@@ -582,7 +596,7 @@ function buildRelayRow(relay) {
     const revoke = document.createElement('button');
     revoke.type = 'button';
     revoke.className = 'preview-copy remote-relay-revoke';
-    revoke.textContent = 'Revoke key';
+    revoke.textContent = t('relays.row.revoke', 'Revoke key');
     revoke.disabled = !!busy;
     revoke.addEventListener('click', () => {
       void revokeRemoteRelayKeyRow(relay);
@@ -597,15 +611,15 @@ function buildRelayRow(relay) {
     open.href = url;
     open.target = '_blank';
     open.rel = 'noopener';
-    open.textContent = 'Open';
-    open.title = `Open ${name} in a new tab`;
+    open.textContent = t('relays.row.open', 'Open');
+    open.title = t('relays.row.openTitle', 'Open {name} in a new tab', { name });
     actions.appendChild(open);
   }
 
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'preview-close remote-relay-remove';
-  remove.textContent = busy === 'remove' ? 'Removing…' : 'Remove';
+  remove.textContent = busy === 'remove' ? t('relays.row.removing', 'Removing…') : t('common.action.remove', 'Remove');
   remove.disabled = !!busy;
   remove.addEventListener('click', () => {
     void removeRemoteRelayRow(relay);
@@ -628,19 +642,19 @@ export function relayIdPart(id) {
 function buildBrowserAccessToggle(relay, name, busy) {
   const label = document.createElement('label');
   label.className = 'remote-relay-browser-access';
-  label.title = `Agents on ${name} may use the browsers linked to this relay: the tabs you share, in the mode you give each`;
+  label.title = t('relays.row.browserTitle', 'Agents on {name} may use the browsers linked to this relay: the tabs you share, in the mode you give each', { name });
   const box = document.createElement('input');
   box.type = 'checkbox';
   box.className = 'remote-relay-browser-access-toggle';
   box.id = `remote-relay-browser-access-${relayIdPart(relay.id)}`;
   box.checked = relay.browserAccess === true;
   box.disabled = !!busy;
-  box.setAttribute('aria-label', `${name} may use my linked browsers`);
+  box.setAttribute('aria-label', t('relays.row.browserAria', '{name} may use my linked browsers', { name }));
   box.addEventListener('change', () => {
     void changeRemoteRelayBrowserAccess(relay, box.checked, box);
   });
   label.appendChild(box);
-  label.appendChild(document.createTextNode(' may use my linked browsers'));
+  label.appendChild(document.createTextNode(` ${t('relays.row.browserLabel', 'may use my linked browsers')}`));
   return label;
 }
 
@@ -651,7 +665,7 @@ function buildBrowserAccessToggle(relay, name, busy) {
  * ticks it; inbound-only rows too.
  */
 function pipelineScriptsToggleTitle(name) {
-  return `Pipelines on ${name} may run their script steps on this relay: a script step runs any command as this relay's user. It also needs permission "full" for ${name}.`;
+  return t('relays.row.scriptsTitle', 'Pipelines on {name} may run their script steps on this relay: a script step runs any command as this relay\'s user. It also needs permission "full" for {name}.', { name });
 }
 
 function buildPipelineScriptsToggle(relay, name, busy) {
@@ -664,12 +678,12 @@ function buildPipelineScriptsToggle(relay, name, busy) {
   box.id = `remote-relay-pipeline-scripts-${relayIdPart(relay.id)}`;
   box.checked = relay.pipelineScripts === true;
   box.disabled = !!busy;
-  box.setAttribute('aria-label', `run pipeline scripts for ${name}`);
+  box.setAttribute('aria-label', t('relays.row.scriptsAria', 'run pipeline scripts for {name}', { name }));
   box.addEventListener('change', () => {
     void changeRemoteRelayPipelineScripts(relay, box.checked, box);
   });
   label.appendChild(box);
-  label.appendChild(document.createTextNode(' run pipeline scripts for it'));
+  label.appendChild(document.createTextNode(` ${t('relays.row.scriptsLabel', 'run pipeline scripts for it')}`));
   return label;
 }
 
@@ -695,7 +709,8 @@ function buildInboundOnlyRow(relay) {
   const detail = document.createElement('span');
   detail.className = 'preview-detail remote-relay-detail';
   const version = String(relay.version || '').trim();
-  detail.textContent = [version ? `OAR ${version}` : '', relay.addedAt ? `added ${formatRelativeTime(relay.addedAt)}` : ''].filter(Boolean).join(' · ') || 'inbound only';
+  detail.textContent = [version ? `OAR ${version}` : '', relay.addedAt ? t('relays.row.added', 'added {when}', { when: formatRelativeTime(relay.addedAt) }) : ''].filter(Boolean).join(' · ')
+    || t('relays.row.inboundOnly', 'inbound only');
   main.appendChild(detail);
 
   const line = describeInboundOnlyRelay(relay);
@@ -728,8 +743,8 @@ function buildInboundOnlyRow(relay) {
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'preview-close remote-relay-remove';
-  remove.textContent = busy === 'remove' ? 'Removing…' : 'Remove';
-  remove.title = `Revoke ${name}'s key: it can no longer call this relay`;
+  remove.textContent = busy === 'remove' ? t('relays.row.removing', 'Removing…') : t('common.action.remove', 'Remove');
+  remove.title = t('relays.row.removeInboundTitle', 'Revoke {name}\'s key: it can no longer call this relay', { name });
   remove.disabled = !!busy;
   remove.addEventListener('click', () => {
     void removeRemoteRelayRow(relay);
@@ -769,15 +784,19 @@ function renderRelayList() {
   if (empty) {
     empty.hidden = relays.length + inbound.length > 0;
     empty.textContent = snapshot
-      ? 'No remote relays yet. Add one below.'
-      : (listLoadFailed ? 'Could not load the remote relays.' : 'Loading remote relays…');
+      ? t('relays.list.empty', 'No remote relays yet. Add one below.')
+      : (listLoadFailed ? t('relays.list.loadFailed', 'Could not load the remote relays.') : t('relays.list.loading', 'Loading remote relays…'));
   }
 }
 
 // ─── This browser on the paired relays (agent auth §13.2, 1b/1c) ─────────────
 
-export const BROWSER_CHECKLIST_NOTE = 'Each relay keeps its own sign-in; this page cannot see it.';
-export const SAME_HOST_WARNING = 'Same host as this page, another port: browsers keep one sign-in per host, so the two relays sign each other out here. Open one of them under another address (its tunnel, or 127.0.0.1 for the other on localhost).';
+export function browserChecklistNote() {
+  return t('relays.browsers.note', 'Each relay keeps its own sign-in; this page cannot see it.');
+}
+export function sameHostWarning() {
+  return t('relays.browsers.sameHost', 'Same host as this page, another port: browsers keep one sign-in per host, so the two relays sign each other out here. Open one of them under another address (its tunnel, or 127.0.0.1 for the other on localhost).');
+}
 
 /**
  * One row per paired relay with a usable address: its name, "Sign in there"
@@ -827,14 +846,14 @@ function renderBrowserChecklist() {
     name.textContent = entry.name;
     row.append(
       name,
-      checklistLink('remote-relays-browser-signin', 'Sign in there', entry.signIn, `Open ${entry.name} to sign this browser in there`),
-      checklistLink('remote-relays-browser-push', 'Turn on push there', entry.push, `Open ${entry.name}'s Notifications settings`),
+      checklistLink('remote-relays-browser-signin', t('relays.browsers.signIn', 'Sign in there'), entry.signIn, t('relays.browsers.signInTitle', 'Open {name} to sign this browser in there', { name: entry.name })),
+      checklistLink('remote-relays-browser-push', t('relays.browsers.push', 'Turn on push there'), entry.push, t('relays.browsers.pushTitle', 'Open {name}\'s Notifications settings', { name: entry.name })),
     );
     if (entry.sameHost) {
       const warning = document.createElement('div');
       warning.className = 'remote-relays-browser-warning';
       warning.setAttribute('role', 'note');
-      warning.textContent = SAME_HOST_WARNING;
+      warning.textContent = sameHostWarning();
       row.append(warning);
     }
     list.append(row);
@@ -866,10 +885,10 @@ async function changeRemoteRelayPermission(relay, value, select) {
     // Blur first so the deferred-render guard does not hold the new state back.
     select?.blur?.();
     upsertRemoteRelay(updated);
-    showTransientRelayNotice(`Agents may now use "${REMOTE_RELAY_PERMISSION_LABELS[next]}" on ${relay.name || relay.host}.`);
+    showTransientRelayNotice(t('relays.notice.permission', 'Agents may now use "{permission}" on {name}.', { permission: REMOTE_RELAY_PERMISSION_LABELS[next], name: relay.name || relay.host }));
   } else {
     if (select) select.value = previous;
-    alert(result?.error || 'Failed to change what agents may do there.');
+    alert(result?.error || t('relays.notice.permissionFailed', 'Failed to change what agents may do there.'));
   }
   renderRelayList();
 }
@@ -888,11 +907,11 @@ async function changeRemoteRelayBrowserAccess(relay, next, box) {
   if (result?.ok) {
     upsertRemoteRelay(result.relay && typeof result.relay === 'object' ? result.relay : { ...relay, browserAccess: next });
     showTransientRelayNotice(next
-      ? `Agents on ${relay.name || relay.host} may now use the browsers linked to this relay.`
-      : `Agents on ${relay.name || relay.host} may no longer use the browsers linked to this relay.`);
+      ? t('relays.notice.browserOn', 'Agents on {name} may now use the browsers linked to this relay.', { name: relay.name || relay.host })
+      : t('relays.notice.browserOff', 'Agents on {name} may no longer use the browsers linked to this relay.', { name: relay.name || relay.host }));
   } else {
     if (box) box.checked = !next;
-    alert(result?.error || 'Failed to change whether that relay may use your linked browsers.');
+    alert(result?.error || t('relays.notice.browserFailed', 'Failed to change whether that relay may use your linked browsers.'));
   }
   renderRelayList();
 }
@@ -911,11 +930,11 @@ async function changeRemoteRelayPipelineScripts(relay, next, box) {
   if (result?.ok) {
     upsertRemoteRelay(result.relay && typeof result.relay === 'object' ? result.relay : { ...relay, pipelineScripts: next });
     showTransientRelayNotice(next
-      ? `Pipelines on ${relay.name || relay.host} may now run script steps on this relay.`
-      : `Pipelines on ${relay.name || relay.host} may no longer run script steps on this relay.`);
+      ? t('relays.notice.scriptsOn', 'Pipelines on {name} may now run script steps on this relay.', { name: relay.name || relay.host })
+      : t('relays.notice.scriptsOff', 'Pipelines on {name} may no longer run script steps on this relay.', { name: relay.name || relay.host }));
   } else {
     if (box) box.checked = !next;
-    alert(result?.error || 'Failed to change whether that relay may run pipeline scripts here.');
+    alert(result?.error || t('relays.notice.scriptsFailed', 'Failed to change whether that relay may run pipeline scripts here.'));
   }
   renderRelayList();
 }
@@ -933,7 +952,7 @@ async function checkRemoteRelayRow(relay) {
   if (result?.relay && typeof result.relay === 'object') {
     upsertRemoteRelay(result.relay);
   } else if (!result?.ok) {
-    alert(result?.error || 'The check could not run.');
+    alert(result?.error || t('relays.notice.checkFailed', 'The check could not run.'));
   }
   renderRelayList();
 }
@@ -952,10 +971,14 @@ async function repairRemoteRelayRow(relay, { confirmIdentity = false } = {}) {
   if (result && result.needsConfirm && !confirmIdentity) {
     const found = result.identity || {};
     const what = [found.name, found.version ? `OAR ${found.version}` : ''].filter(Boolean).join(', ');
-    if (confirm(`Another relay identity answers at the address of ${relay.name || relay.host}${what ? ` (${what})` : ''}. Is it the relay you meant? Its keys are issued again.`)) {
+    const name = relay.name || relay.host;
+    const question = what
+      ? t('relays.repair.identityQuestionWhat', 'Another relay identity answers at the address of {name} ({what}). Is it the relay you meant? Its keys are issued again.', { name, what })
+      : t('relays.repair.identityQuestion', 'Another relay identity answers at the address of {name}. Is it the relay you meant? Its keys are issued again.', { name });
+    if (confirm(question)) {
       return repairRemoteRelayRow(relay, { confirmIdentity: true });
     }
-    rowNotes.set(relay.id, { state: 'error', text: 'Not re-paired: the identity change was not confirmed.' });
+    rowNotes.set(relay.id, { state: 'error', text: t('relays.repair.notConfirmed', 'Not re-paired: the identity change was not confirmed.') });
     renderRelayList();
     return;
   }
@@ -971,17 +994,17 @@ function openPairingLinkField(relay, text) {
   const urlInput = el('remote-relays-add-url-input');
   if (urlInput) urlInput.value = String(relay?.url || '');
   setTokenFieldVisible(true);
-  setStatusLine('remote-relays-add-status', 'needs-token', `${text} Paste its pairing link (or its token below) and press Add: the entry is updated in place.`);
+  setStatusLine('remote-relays-add-status', 'needs-token', sentences(text, t('relays.repair.pasteHint', 'Paste its pairing link (or its token below) and press Add: the entry is updated in place.')));
   urlInput?.scrollIntoView?.({ block: 'center' });
   urlInput?.focus?.();
 }
 
 async function confirmRemoteRelayIdentityRow(relay) {
   if (rowBusy.has(relay.id)) return;
-  if (!confirm(`Confirm that the relay now at the address of ${relay.name || relay.host} is the one you meant? Keys are issued again after Re-pair.`)) return;
+  if (!confirm(t('relays.confirmIdentity.question', 'Confirm that the relay now at the address of {name} is the one you meant? Keys are issued again after Re-pair.', { name: relay.name || relay.host }))) return;
   const result = await confirmRemoteRelayIdentity(relay.id);
   if (result?.relay) upsertRemoteRelay(result.relay);
-  else if (!result?.ok) alert(result?.error || 'Could not confirm.');
+  else if (!result?.ok) alert(result?.error || t('relays.confirmIdentity.failed', 'Could not confirm.'));
   renderRelayList();
 }
 
@@ -997,27 +1020,27 @@ async function renewRemoteRelayKeyRow(relay) {
   }
   if (result?.relay) upsertRemoteRelay(result.relay);
   rowNotes.set(relay.id, result?.ok
-    ? { state: 'paired', text: `A new key went to ${relay.name || relay.host}.` }
-    : { state: 'error', text: result?.error || 'The new key could not be delivered.' });
+    ? { state: 'paired', text: t('relays.renew.done', 'A new key went to {name}.', { name: relay.name || relay.host }) }
+    : { state: 'error', text: errorText(result) || t('relays.renew.failed', 'The new key could not be delivered.') });
   renderRelayList();
 }
 
 async function revokeRemoteRelayKeyRow(relay) {
   if (rowBusy.has(relay.id)) return;
-  const name = relay.name || relay.host || 'this relay';
-  if (!confirm(`Revoke ${name}'s key? Its requests are refused until you Renew the key or Re-pair, and its earlier prompts no longer open anything here.`)) return;
+  const name = relay.name || relay.host || t('relays.thisRelay', 'this relay');
+  if (!confirm(t('relays.revoke.question', 'Revoke {name}\'s key? Its requests are refused until you Renew the key or Re-pair, and its earlier prompts no longer open anything here.', { name }))) return;
   const result = await revokeRemoteRelayKey(relay.id);
   if (result?.relay) upsertRemoteRelay(result.relay);
-  else if (!result?.ok) alert(result?.error || 'Could not revoke the key.');
+  else if (!result?.ok) alert(result?.error || t('relays.revoke.failed', 'Could not revoke the key.'));
   renderRelayList();
 }
 
 async function removeRemoteRelayRow(relay) {
   if (rowBusy.has(relay.id)) return;
-  const name = relay.name || relay.host || 'this relay';
+  const name = relay.name || relay.host || t('relays.thisRelay', 'this relay');
   const confirmed = confirm(relay.inboundOnly === true
-    ? `Remove ${name}? Its key is revoked at once: ${name} can no longer call this relay. ${name} keeps its own entry for this relay; remove it there too.`
-    : `Remove ${name}? Agents here can no longer work on it. ${name} keeps its own entry for this relay; remove it there too to unpair both ways.`);
+    ? t('relays.remove.questionInbound', 'Remove {name}? Its key is revoked at once: {name} can no longer call this relay. {name} keeps its own entry for this relay; remove it there too.', { name })
+    : t('relays.remove.question', 'Remove {name}? Agents here can no longer work on it. {name} keeps its own entry for this relay; remove it there too to unpair both ways.', { name }));
   if (!confirmed) return;
   rowBusy.set(relay.id, 'remove');
   renderRelayList();
@@ -1029,9 +1052,9 @@ async function removeRemoteRelayRow(relay) {
   }
   if (result?.ok) {
     removeRemoteRelayFromSnapshot(relay.id);
-    showTransientRelayNotice(`Removed ${name}.`);
+    showTransientRelayNotice(t('relays.remove.done', 'Removed {name}.', { name }));
   } else {
-    alert(result?.error || 'Failed to remove the relay.');
+    alert(result?.error || t('relays.remove.failed', 'Failed to remove the relay.'));
   }
   renderRelayList();
 }
@@ -1085,7 +1108,7 @@ export async function addRemoteRelayFromForm() {
   const pairBackToggle = el('remote-relays-pair-back-toggle');
   const url = String(urlInput?.value || '').trim();
   if (!url) {
-    setStatusLine('remote-relays-add-status', 'error', 'Paste the other relay\'s web address first.');
+    setStatusLine('remote-relays-add-status', 'error', t('relays.add.urlMissing', 'Paste the other relay\'s web address first.'));
     urlInput?.focus?.();
     return null;
   }
@@ -1095,7 +1118,7 @@ export async function addRemoteRelayFromForm() {
 
   addInFlight = true;
   setAddControlsDisabled(true);
-  setStatusLine('remote-relays-add-status', 'working', 'Adding…');
+  setStatusLine('remote-relays-add-status', 'working', t('relays.add.adding', 'Adding…'));
   let result = null;
   try {
     result = await addRemoteRelay({ url, token, pairBack, selfUrl: browserSelfUrl() });
@@ -1138,7 +1161,7 @@ export async function refreshRemoteRelaysSection() {
   setStatusLine(
     'remote-relays-status',
     snapshot ? '' : 'error',
-    snapshot ? '' : 'Could not load the remote relays from this relay.',
+    snapshot ? '' : t('relays.list.loadFailedHere', 'Could not load the remote relays from this relay.'),
   );
   renderRemoteRelaysSection();
   return snapshot;

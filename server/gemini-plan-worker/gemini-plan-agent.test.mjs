@@ -1,7 +1,7 @@
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createGeminiPlanAgent, geminiPlanSessionExtra, headOfLongStderrLine } from './gemini-plan-agent.mjs';
+import { AGY_KILL_GRACE_MS, createGeminiPlanAgent, geminiPlanSessionExtra, headOfLongStderrLine } from './gemini-plan-agent.mjs';
 import { AcpClient } from '../grok-worker/acp-client.mjs';
 import { fakeAgyInstall, fakeAgySpawn, fakeLaunchOptions, makeScratch, readFakeLog, waitFor } from './gemini-plan-test-harness.mjs';
 
@@ -337,10 +337,18 @@ test('an agy that outlives its SIGTERM is killed hard after the grace', async (t
     return proc;
   };
   const agent = await createGeminiPlanAgent({ launchOptions: fakeLaunchOptions(), cwd: CWD, spawnImpl });
+  // The grace runs on a fake clock: the SIGKILL comes exactly when the real
+  // grace is over, never before it, however loaded the machine is.
+  assert.ok(AGY_KILL_GRACE_MS > 0);
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
   await agent.kill();
   assert.deepEqual(kills, ['SIGTERM']);
-  await waitFor(() => kills.length === 2, { label: 'SIGKILL', timeoutMs: 6_000 });
+  mock.timers.tick(AGY_KILL_GRACE_MS - 1);
+  assert.deepEqual(kills, ['SIGTERM']);
+  mock.timers.tick(1);
   assert.deepEqual(kills, ['SIGTERM', 'SIGKILL']);
+  mock.timers.reset();
 });
 
 test('an aborted start kills agy during session/load instead of waiting', async (t) => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The auth UI writes into markup that lives in index.html, so the smoke test
 // renders against the real file rather than a hand-rolled fixture: a renamed
@@ -52,13 +53,13 @@ globalThis.fetch = async () => ({
   json: async () => payload(LOGGED_IN_STATUS, { state: 'success' }),
 });
 
-const { applyClaudeAuthState } = await import('./claude-auth-ui.js');
+const { applyClaudeAuthState, openClaudeLogoutConfirmation } = await import('./claude-auth-ui.js');
 
 const el = (id) => document.getElementById(id);
 
 test('logged-in idle state shows the account row and hides the login area', () => {
   applyClaudeAuthState(payload(LOGGED_IN_STATUS, { state: 'idle' }, 1));
-  assert.equal(el('claude-auth-account').textContent, 'Account: user@example.com · Max plan');
+  assert.equal(el('claude-auth-account').textContent, tEn('claude.auth.accountPlan', { email: 'user@example.com', plan: tEn('claude.auth.plan', { name: 'Max' }) }));
   assert.equal(el('claude-auth-account').dataset.state, 'active');
   assert.equal(el('claude-auth-login-area').hidden, true);
   assert.equal(el('claude-auth-relogin-btn').disabled, false);
@@ -67,7 +68,7 @@ test('logged-in idle state shows the account row and hides the login area', () =
 
 test('logged-out state disables Logout', () => {
   applyClaudeAuthState(payload({ ok: true, loggedIn: false, error: null }, { state: 'idle' }));
-  assert.equal(el('claude-auth-account').textContent, 'Not logged in');
+  assert.equal(el('claude-auth-account').textContent, tEn('claude.auth.notLoggedIn'));
   assert.equal(el('claude-auth-logout-btn').disabled, true);
   assert.equal(el('claude-auth-relogin-btn').disabled, false);
 });
@@ -121,7 +122,7 @@ test('error keeps the area open, shows the reason and re-enables Relogin', () =>
 
 test('success reports the account in green and schedules the collapse', async () => {
   applyClaudeAuthState(payload(LOGGED_IN_STATUS, { state: 'success' }));
-  assert.equal(el('claude-auth-login-status').textContent, 'Logged in as user@example.com.');
+  assert.equal(el('claude-auth-login-status').textContent, tEn('claude.auth.loggedInAs', { email: 'user@example.com' }));
   assert.equal(el('claude-auth-login-status').dataset.state, 'active');
   assert.equal(el('claude-auth-login-area').hidden, false);
   assert.equal(el('claude-auth-relogin-btn').disabled, false);
@@ -135,4 +136,17 @@ test('an unknown login state degrades to idle instead of throwing', () => {
   assert.equal(el('claude-auth-login-area').hidden, true);
   applyClaudeAuthState(null);
   assert.equal(el('claude-auth-login-area').hidden, true);
+});
+
+test('the logout warning counts running workers in the singular and the plural', async () => {
+  const body = () => el('summary-modal-body').textContent;
+  for (const count of [1, 2]) {
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => payload(LOGGED_IN_STATUS, {}, count),
+    });
+    await openClaudeLogoutConfirmation();
+    assert.ok(body().includes(tEn('claude.auth.workersRunning', { count })), body());
+  }
 });

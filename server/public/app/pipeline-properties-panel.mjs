@@ -19,7 +19,8 @@
 // the table comes in as `schema` and the model helpers from
 // pipeline-model-edit.mjs.
 
-import { fieldHelp, segmentHelp } from './pipeline-help.mjs';
+import { t, tp } from './i18n-core.mjs';
+import { fieldHelp, fieldLabel, segmentHelp } from './pipeline-help.mjs';
 import { automaticLabel, SCRIPT_PROGRAM_LABELS, SCRIPT_PROGRAMS } from './pipeline-script-editor.mjs';
 import { fillPickerSelect, pipelineExecutorChoices, pipelineExecutorWithProvider, wordChoices } from './provider-model-picker.mjs';
 import {
@@ -36,6 +37,12 @@ import {
   segmentOutputPorts,
 } from './pipeline-model-edit.mjs';
 import { MODEL_BRIDGE_KINDS } from './model-bridge-kinds.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
+const sepClauses = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.clauses', '{a}; {b}', { a, b })) : '');
+const sepLabel = (label, value) => t('common.sep.label', '{label}: {value}', { label, value });
 
 // The same shape as REFERENCE_RE of shared/pipeline-ports.mjs: such a text is always a reference.
 const REFERENCE_RE = /^([A-Za-z0-9][A-Za-z0-9_-]*)\.([A-Za-z_][A-Za-z0-9_-]*)$/;
@@ -56,20 +63,40 @@ function el(doc, tag, className, text) {
   return node;
 }
 
-/** `timeout_minutes` → "Timeout minutes". */
-function humanize(key) {
-  const text = String(key).replace(/[_-]+/g, ' ').trim();
-  return text ? text[0].toUpperCase() + text.slice(1) : String(key);
+// A name and its note in one translated text ("{label} (unknown)", the name
+// given as NOTE_MARK): the text after the name is the note, in its own span.
+const NOTE_MARK = '\u0001';
+function withNote(doc, tag, className, name, text) {
+  const [before = '', after = ''] = String(text).split(NOTE_MARK);
+  const node = el(doc, tag, className, `${before}${name}`);
+  if (after) node.append(el(doc, 'span', 'pipeline-props-unknown', after));
+  return node;
 }
 
 function numberText(spec) {
-  const base = spec.integer ? 'a whole number' : 'a number';
+  const whole = Boolean(spec.integer);
   const { minimum: min, maximum: max } = spec;
-  if (min !== undefined && max !== undefined) return min === max ? `${min}` : `${base} from ${min} to ${max}`;
-  if (min !== undefined) return `${base}, ${min} or more`;
-  if (max !== undefined) return `${base}, at most ${max}`;
-  return base;
+  if (min !== undefined && max !== undefined) {
+    if (min === max) return `${min}`;
+    return whole
+      ? t('pipelineEditor.number.wholeRange', 'a whole number from {min} to {max}', { min, max })
+      : t('pipelineEditor.number.range', 'a number from {min} to {max}', { min, max });
+  }
+  if (min !== undefined) {
+    return whole
+      ? t('pipelineEditor.number.wholeMin', 'a whole number, {min} or more', { min })
+      : t('pipelineEditor.number.min', 'a number, {min} or more', { min });
+  }
+  if (max !== undefined) {
+    return whole
+      ? t('pipelineEditor.number.wholeMax', 'a whole number, at most {max}', { max })
+      : t('pipelineEditor.number.max', 'a number, at most {max}', { max });
+  }
+  return whole ? t('pipelineEditor.number.whole', 'a whole number') : t('pipelineEditor.number.any', 'a number');
 }
+
+/** "Must be <what numberText says>." */
+const mustBe = (spec) => t('pipelineEditor.number.mustBe', 'Must be {what}.', { what: numberText(spec) });
 
 function regexOf(pattern) {
   try {
@@ -81,26 +108,26 @@ function regexOf(pattern) {
 
 function hintOf(spec) {
   const out = [];
-  if (spec.required) out.push('required');
-  if (spec.default !== undefined) out.push(`default ${JSON.stringify(spec.default)}`);
+  if (spec.required) out.push(t('pipelineEditor.hint.required', 'required'));
+  if (spec.default !== undefined) out.push(t('pipelineEditor.hint.default', 'default {value}', { value: JSON.stringify(spec.default) }));
   switch (spec.kind) {
     case 'number':
       out.push(numberText(spec));
       break;
     case 'text':
-      if (spec.minLength === 1) out.push('not empty');
-      else if (spec.minLength > 1) out.push(`at least ${spec.minLength} characters`);
-      if (spec.maxLength !== undefined) out.push(`at most ${spec.maxLength} characters`);
-      if (spec.pattern !== undefined) out.push(`must match ${spec.pattern}`);
+      if (spec.minLength === 1) out.push(t('pipelineEditor.hint.notEmpty', 'not empty'));
+      else if (spec.minLength > 1) out.push(tp('pipelineEditor.hint.minLength', { other: 'at least {count} characters' }, { count: spec.minLength }));
+      if (spec.maxLength !== undefined) out.push(tp('pipelineEditor.hint.maxLength', { other: 'at most {count} characters' }, { count: spec.maxLength }));
+      if (spec.pattern !== undefined) out.push(t('pipelineEditor.hint.pattern', 'must match {pattern}', { pattern: spec.pattern }));
       break;
     case 'list':
-      if (['text', 'choice'].includes(spec.items?.kind)) out.push('one per line');
-      if (spec.items?.kind === 'choice') out.push(`each one of ${(spec.items.values || []).join(', ')}`);
-      if (spec.minItems !== undefined) out.push(`at least ${spec.minItems} ${spec.minItems === 1 ? 'entry' : 'entries'}`);
-      if (spec.unique) out.push('no repeats');
+      if (['text', 'choice'].includes(spec.items?.kind)) out.push(t('pipelineEditor.hint.onePerLine', 'one per line'));
+      if (spec.items?.kind === 'choice') out.push(t('pipelineEditor.hint.eachOneOf', 'each one of {values}', { values: sepList(spec.items.values || []) }));
+      if (spec.minItems !== undefined) out.push(tp('pipelineEditor.hint.minItems', { one: 'at least {count} entry', other: 'at least {count} entries' }, { count: spec.minItems }));
+      if (spec.unique) out.push(t('pipelineEditor.hint.unique', 'no repeats'));
       break;
     case 'argv':
-      out.push('one argument per line, the command first');
+      out.push(t('pipelineEditor.hint.argv', 'one argument per line, the command first'));
       break;
     case 'any':
     case 'schemas':
@@ -109,9 +136,15 @@ function hintOf(spec) {
     default:
       break;
   }
-  if (spec.placeholders) out.push('placeholders allowed');
-  return out.join('; ');
+  if (spec.placeholders) out.push(t('pipelineEditor.hint.placeholders', 'placeholders allowed'));
+  return sepClauses(out);
 }
+
+const notSet = () => t('pipelineEditor.value.notSet', '(not set)');
+const yesNo = () => [
+  { label: t('pipelineEditor.value.yes', 'yes'), value: true },
+  { label: t('pipelineEditor.value.no', 'no'), value: false },
+];
 
 const isTextList = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string');
 
@@ -186,7 +219,7 @@ function selectControl(doc, entries, current, onPick) {
   const keyOf = (value) => (value === undefined ? '' : typeof value === 'string' && value !== '' ? value : JSON.stringify(value));
   const list = [...entries];
   if (current !== undefined && !list.some((entry) => keyOf(entry.value) === keyOf(current))) {
-    list.push({ label: `${typeof current === 'string' ? current : JSON.stringify(current)} (unknown)`, value: current });
+    list.push({ label: t('pipelineEditor.value.unknown', '{value} (unknown)', { value: typeof current === 'string' ? current : JSON.stringify(current) }), value: current });
   }
   const select = el(doc, 'select', 'pipeline-props-select');
   for (const entry of list) {
@@ -214,7 +247,7 @@ function jsonControl(doc, value, { commit, say }) {
     try {
       parsed = JSON.parse(text);
     } catch (error) {
-      return say(`Not valid JSON: ${error?.message || error}`);
+      return say(t('pipelineEditor.json.invalid', 'Not valid JSON: {error}', { error: error?.message || error }));
     }
     return commit(parsed);
   });
@@ -223,19 +256,21 @@ function jsonControl(doc, value, { commit, say }) {
 
 function textProblem(spec, value) {
   if (spec.minLength !== undefined && [...value.trim()].length < spec.minLength) {
-    return spec.minLength === 1 ? 'Must not be empty.' : `At least ${spec.minLength} characters.`;
+    return spec.minLength === 1
+      ? t('pipelineEditor.text.notEmpty', 'Must not be empty.')
+      : tp('pipelineEditor.text.minLength', { other: 'At least {count} characters.' }, { count: spec.minLength });
   }
-  if (spec.maxLength !== undefined && [...value].length > spec.maxLength) return `At most ${spec.maxLength} characters.`;
-  if (spec.plainLine && value.includes('{{')) return 'Plain text only: no {{...}} placeholders.';
+  if (spec.maxLength !== undefined && [...value].length > spec.maxLength) return tp('pipelineEditor.text.maxLength', { other: 'At most {count} characters.' }, { count: spec.maxLength });
+  if (spec.plainLine && value.includes('{{')) return t('pipelineEditor.text.plainLine', 'Plain text only: no {example} placeholders.', { example: '{{...}}' });
   const pattern = spec.pattern === undefined ? null : regexOf(spec.pattern);
-  if (pattern && !pattern.test(value)) return `Must match ${spec.pattern}.`;
+  if (pattern && !pattern.test(value)) return t('pipelineEditor.text.pattern', 'Must match {pattern}.', { pattern: spec.pattern });
   return '';
 }
 
 function segmentChoices(ctx, spec) {
   const keys = isMap(ctx.model?.segments) ? Object.keys(ctx.model.segments) : [];
   return [
-    { label: '(not set)', value: undefined },
+    { label: notSet(), value: undefined },
     ...keys.map((key) => ({ label: key, value: key })),
     ...(spec.also || []).filter((word) => !keys.includes(word)).map((word) => ({ label: word, value: word })),
   ];
@@ -244,7 +279,7 @@ function segmentChoices(ctx, spec) {
 /** A wait_control gate's control: one of the switches the header declares. */
 function controlChoices(ctx) {
   const keys = isMap(ctx.model?.controls) ? Object.keys(ctx.model.controls) : [];
-  return [{ label: '(not set)', value: undefined }, ...keys.map((key) => ({ label: key, value: key }))];
+  return [{ label: notSet(), value: undefined }, ...keys.map((key) => ({ label: key, value: key }))];
 }
 
 /** The control of one value of `spec`; commit(value) when it changes, say(text) for a value that is not taken. */
@@ -283,10 +318,10 @@ function buildControl(ctx, spec, value, { commit, say }) {
         const text = String(input.value).trim();
         if (text === '') return commit(undefined);
         const number = Number(text);
-        if (!Number.isFinite(number)) return say(`Must be ${numberText(spec)}.`);
-        if (spec.integer && !Number.isInteger(number)) return say(`Must be ${numberText(spec)}.`);
+        if (!Number.isFinite(number)) return say(mustBe(spec));
+        if (spec.integer && !Number.isInteger(number)) return say(mustBe(spec));
         if ((spec.minimum !== undefined && number < spec.minimum) || (spec.maximum !== undefined && number > spec.maximum)) {
-          return say(`Must be ${numberText(spec)}.`);
+          return say(mustBe(spec));
         }
         return commit(number);
       });
@@ -294,13 +329,12 @@ function buildControl(ctx, spec, value, { commit, say }) {
     }
     case 'boolean':
       return selectControl(doc, [
-        { label: '(not set)', value: undefined },
-        { label: 'yes', value: true },
-        { label: 'no', value: false },
+        { label: notSet(), value: undefined },
+        ...yesNo(),
       ], value, commit);
     case 'choice':
       return selectControl(doc, [
-        { label: '(not set)', value: undefined },
+        { label: notSet(), value: undefined },
         ...(spec.values || []).map((choice) => ({ label: String(choice), value: choice })),
       ], value, commit);
     case 'segment':
@@ -317,16 +351,16 @@ function buildControl(ctx, spec, value, { commit, say }) {
         const entries = area.value.split('\n').map((line) => line.trim()).filter(Boolean);
         if (!entries.length) return commit(undefined);
         for (const entry of entries) {
-          if (items.kind === 'choice' && !(items.values || []).includes(entry)) return say(`${entry} is not one of ${(items.values || []).join(', ')}.`);
+          if (items.kind === 'choice' && !(items.values || []).includes(entry)) return say(t('pipelineEditor.list.notOneOf', '{entry} is not one of {values}.', { entry, values: sepList(items.values || []) }));
           if (items.kind === 'text') {
             const problem = textProblem(items, entry);
-            if (problem) return say(`${entry}: ${problem}`);
+            if (problem) return say(sepLabel(entry, problem));
           }
         }
-        if (spec.minItems !== undefined && entries.length < spec.minItems) return say(`At least ${spec.minItems} ${spec.minItems === 1 ? 'entry' : 'entries'}.`);
+        if (spec.minItems !== undefined && entries.length < spec.minItems) return say(tp('pipelineEditor.list.minItems', { one: 'At least {count} entry.', other: 'At least {count} entries.' }, { count: spec.minItems }));
         if (spec.unique) {
           const twice = entries.find((entry, index) => entries.indexOf(entry) !== index);
-          if (twice !== undefined) return say(`${twice} is listed twice.`);
+          if (twice !== undefined) return say(t('pipelineEditor.list.twice', '{entry} is listed twice.', { entry: twice }));
         }
         return commit(entries);
       });
@@ -341,7 +375,7 @@ function buildControl(ctx, spec, value, { commit, say }) {
         const lines = area.value.split('\n').map((line) => line.replace(/\r$/, ''));
         while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
         if (!lines.length) return commit(undefined);
-        if (!lines[0].trim()) return say('The first line must be the command.');
+        if (!lines[0].trim()) return say(t('pipelineEditor.argv.firstLine', 'The first line must be the command.'));
         return commit(lines);
       });
       return area;
@@ -365,10 +399,10 @@ const named = (value) => (typeof value === 'string' ? value.trim() : '');
 function fieldNote(ctx, { scope, key, parent }) {
   if (scope === 'executor' && key === 'auto_compact_window') {
     const provider = named(parent?.provider) || named(ctx.model?.executor?.provider);
-    return provider && !PIPELINE_WINDOW_PROVIDERS.includes(provider) ? { note: 'not supported by this provider', off: true } : null;
+    return provider && !PIPELINE_WINDOW_PROVIDERS.includes(provider) ? { note: t('pipelineEditor.note.windowUnsupported', 'not supported by this provider'), off: true } : null;
   }
   if (scope === 'run' && key === 'parallel' && hasPermanentExecutor(ctx.model)) {
-    return { note: 'Runs one at a time: an executor here is one permanent session.', off: false };
+    return { note: t('pipelineEditor.note.oneAtATime', 'Runs one at a time: an executor here is one permanent session.'), off: false };
   }
   return null;
 }
@@ -406,7 +440,7 @@ function pickerList(ctx, { scope, key, path, parent, value }) {
   });
   const notes = [lists[key].note];
   if (relay && !isLocalRelayWord(relay)) {
-    notes.push(`The list is this relay's; relay ${relay} may offer others.`);
+    notes.push(t('pipelineEditor.note.otherRelay', "The list is this relay's; relay {relay} may offer others.", { relay }));
   }
   // A provider picked here takes the model and effort along: one edit of
   // the executor map that also clears what the new provider does not list.
@@ -429,15 +463,16 @@ function renderField(ctx, { scope, key, spec, path, parent = null, fixed = [], u
   field.dataset.path = JSON.stringify(path);
   field.dataset.labelKey = `pipelines.property.${scope}.${key}`;
   field.dataset.kind = asJson ? 'json' : String(spec.kind);
-  const head = el(doc, nested ? 'legend' : 'label', 'pipeline-props-label', humanize(key));
-  if (unknown) head.append(el(doc, 'span', 'pipeline-props-unknown', ' (unknown)'));
+  const head = unknown
+    ? withNote(doc, nested ? 'legend' : 'label', 'pipeline-props-label', fieldLabel(key), t('pipelineEditor.field.labelUnknown', '{label} (unknown)', { label: NOTE_MARK }))
+    : el(doc, nested ? 'legend' : 'label', 'pipeline-props-label', fieldLabel(key));
   field.append(head);
   const help = unknown ? '' : fieldHelp(scope, key);
   if (help) field.append(el(doc, 'p', 'pipeline-props-help', help));
 
   const { node: message, say } = messageSlot(doc);
   const commit = (next) => {
-    if (next === undefined && spec.required) return say('Required.');
+    if (next === undefined && spec.required) return say(t('pipelineEditor.field.required', 'Required.'));
     say('');
     return ctx.change(path, next);
   };
@@ -480,7 +515,7 @@ function renderField(ctx, { scope, key, spec, path, parent = null, fixed = [], u
   if (picked?.note) field.append(el(doc, 'p', 'pipeline-props-note pipeline-props-picker-note', picked.note));
   // A picked field's list says what it takes; the text hint ("not empty") would only confuse.
   const hint = asJson && spec.kind !== 'any' && spec.kind !== 'schemas'
-    ? `JSON: the value is not of the kind this property takes (${spec.kind})`
+    ? t('pipelineEditor.field.wrongKind', 'JSON: the value is not of the kind this property takes ({kind})', { kind: spec.kind })
     : (picked ? '' : hintOf(spec));
   if (hint) field.append(el(doc, 'p', 'pipeline-props-hint', hint));
   const note = fieldNote(ctx, { scope, key, parent });
@@ -523,8 +558,9 @@ function renderMapRows(ctx, { spec, path, value, parent, say }) {
     const row = el(doc, 'div', 'pipeline-props-row');
     row.dataset.path = JSON.stringify(rowPath);
     const stray = allowed && !allowed.includes(key);
-    const name = el(doc, 'span', 'pipeline-props-row-key', key);
-    if (stray) name.append(el(doc, 'span', 'pipeline-props-unknown', ` (not among its ${spec.keysFrom})`));
+    const name = stray
+      ? withNote(doc, 'span', 'pipeline-props-row-key', key, t('pipelineEditor.map.keyStray', '{key} (not among its {list})', { key: NOTE_MARK, list: spec.keysFrom }))
+      : el(doc, 'span', 'pipeline-props-row-key', key);
     const { node: message, say: sayRow } = messageSlot(doc);
     const control = buildControl(ctx, valueSpec, map[key], {
       commit: (next) => {
@@ -535,20 +571,20 @@ function renderMapRows(ctx, { spec, path, value, parent, say }) {
     });
     row.append(name, control);
     if ((!allowed || stray) && Object.hasOwn(map, key)) {
-      addButton(ctx, row, 'Remove', 'pipeline-props-remove', () => ctx.change(rowPath, undefined));
+      addButton(ctx, row, t('common.action.remove', 'Remove'), 'pipeline-props-remove', () => ctx.change(rowPath, undefined));
     }
     row.append(message, problemBox(ctx, rowPath));
     box.append(row);
   }
 
   if (allowed && !allowed.length) {
-    box.append(el(doc, 'p', 'pipeline-props-note', `Give it ${spec.keysFrom} first; each gets a row here.`));
+    box.append(el(doc, 'p', 'pipeline-props-note', t('pipelineEditor.map.giveListFirst', 'Give it {list} first; each gets a row here.', { list: spec.keysFrom })));
   }
   if (!allowed && !ctx.readOnly) {
     const row = el(doc, 'div', 'pipeline-props-row pipeline-props-add');
     const keyInput = el(doc, 'input', 'pipeline-props-input pipeline-props-add-key');
     keyInput.type = 'text';
-    keyInput.placeholder = 'key';
+    keyInput.placeholder = t('pipelineEditor.map.keyPlaceholder', 'key');
     let pending;
     const control = buildControl(ctx, valueSpec, undefined, {
       commit: (next) => {
@@ -557,12 +593,12 @@ function renderMapRows(ctx, { spec, path, value, parent, say }) {
       },
       say,
     });
-    row.append(mini(doc, 'Key', keyInput), mini(doc, 'Value', control));
-    addButton(ctx, row, 'Add', 'pipeline-props-add-button', () => {
+    row.append(mini(doc, t('pipelineEditor.label.key', 'Key'), keyInput), mini(doc, t('pipelineEditor.label.value', 'Value'), control));
+    addButton(ctx, row, t('common.action.add', 'Add'), 'pipeline-props-add-button', () => {
       const key = keyInput.value.trim();
-      if (!key) return say('Name the key first.');
-      if (Object.hasOwn(map, key)) return say(`${key} is there already.`);
-      if (pending === undefined) return say('Give it a value first.');
+      if (!key) return say(t('pipelineEditor.map.nameKeyFirst', 'Name the key first.'));
+      if (Object.hasOwn(map, key)) return say(t('pipelineEditor.map.keyTaken', '{key} is there already.', { key }));
+      if (pending === undefined) return say(t('pipelineEditor.map.valueFirst', 'Give it a value first.'));
       say('');
       return ctx.change([...path, key], pending);
     });
@@ -599,10 +635,10 @@ function renderControls(ctx, { spec, path, value, say }) {
       sayRow('');
       return ctx.renameControl(key, next);
     });
-    row.append(mini(doc, 'Key', keyInput));
+    row.append(mini(doc, t('pipelineEditor.label.key', 'Key'), keyInput));
     if (isMap(control)) renderScope(ctx, row, { scope: 'control', holder: control, path: rowPath });
     else row.append(renderField(ctx, { scope: 'control', key, spec: { kind: 'any' }, path: rowPath, unknown: true }));
-    addButton(ctx, row, 'Remove', 'pipeline-props-remove', () => ctx.removeControl(key));
+    addButton(ctx, row, t('common.action.remove', 'Remove'), 'pipeline-props-remove', () => ctx.removeControl(key));
     row.append(message, problemBox(ctx, rowPath));
     box.append(row);
   }
@@ -611,14 +647,14 @@ function renderControls(ctx, { spec, path, value, say }) {
     const row = el(doc, 'div', 'pipeline-props-row pipeline-props-add');
     const keyInput = el(doc, 'input', 'pipeline-props-input pipeline-props-add-key');
     keyInput.type = 'text';
-    keyInput.placeholder = 'key, e.g. maintenance-window';
+    keyInput.placeholder = t('pipelineEditor.controls.keyPlaceholder', 'key, e.g. {example}', { example: 'maintenance-window' });
     const titleInput = el(doc, 'input', 'pipeline-props-input pipeline-props-add-title');
     titleInput.type = 'text';
-    titleInput.placeholder = 'Title, e.g. Maintenance window';
-    row.append(mini(doc, 'Key', keyInput), mini(doc, 'Title', titleInput));
-    addButton(ctx, row, 'Add switch', 'pipeline-props-add-button', () => {
+    titleInput.placeholder = t('pipelineEditor.controls.titlePlaceholder', 'Title, e.g. Maintenance window');
+    row.append(mini(doc, t('pipelineEditor.label.key', 'Key'), keyInput), mini(doc, t('common.label.title', 'Title'), titleInput));
+    addButton(ctx, row, t('pipelineEditor.controls.add', 'Add switch'), 'pipeline-props-add-button', () => {
       const key = keyInput.value.trim();
-      if (!key) return say('Name the key first.');
+      if (!key) return say(t('pipelineEditor.map.nameKeyFirst', 'Name the key first.'));
       const problem = controlKeyProblem(ctx.model, '', key);
       if (problem) return say(problem);
       say('');
@@ -650,7 +686,7 @@ function renderPorts(ctx, { path, value, fixed }) {
     const ul = el(doc, 'ul', 'pipeline-props-fixed');
     for (const port of fixed) {
       const type = portTypeText(port);
-      ul.append(el(doc, 'li', 'pipeline-props-fixed-port', `${port.name}${type ? ` (${type})` : ''}: always there`));
+      ul.append(el(doc, 'li', 'pipeline-props-fixed-port', t('pipelineEditor.ports.fixed', '{port}: always there', { port: `${port.name}${type ? ` (${type})` : ''}` })));
     }
     box.append(ul);
   }
@@ -679,21 +715,20 @@ function renderPorts(ctx, { path, value, fixed }) {
       name.value = typeof port.name === 'string' ? port.name : '';
       name.addEventListener('change', () => {
         const text = name.value.trim();
-        if (!PORT_NAME_RE.test(text)) return say('A port name: letters, digits, _ and -, starting with a letter or _.');
-        if (list.some((other, at) => at !== index && isMap(other) && other.name === text)) return say(`A port is named ${text} already.`);
+        if (!PORT_NAME_RE.test(text)) return say(t('pipelineEditor.ports.nameShape', 'A port name: letters, digits, _ and -, starting with a letter or _.'));
+        if (list.some((other, at) => at !== index && isMap(other) && other.name === text)) return say(t('pipelineEditor.ports.nameTaken', 'A port is named {name} already.', { name: text }));
         return commitPort(withKey('name', text));
       });
 
       const type = selectControl(doc, [
-        ...(port.type === undefined ? [{ label: '(no type)', value: undefined }] : []),
+        ...(port.type === undefined ? [{ label: t('pipelineEditor.ports.noType', '(no type)'), value: undefined }] : []),
         ...types.map((entry) => ({ label: entry, value: entry })),
       ], port.type, (next) => commitPort(withKey('type', next)));
       type.classList.add('pipeline-props-port-type');
 
       const required = selectControl(doc, [
-        { label: '(not set)', value: undefined },
-        { label: 'yes', value: true },
-        { label: 'no', value: false },
+        { label: notSet(), value: undefined },
+        ...yesNo(),
       ], typeof port.required === 'boolean' ? port.required : undefined, (next) => commitPort(withKey('required', next)));
       required.classList.add('pipeline-props-port-required');
 
@@ -707,7 +742,7 @@ function renderPorts(ctx, { path, value, fixed }) {
         try {
           return commitPort(withKey('default', JSON.parse(text)));
         } catch (error) {
-          return say(`Default: not valid JSON: ${error?.message || error}`);
+          return say(t('pipelineEditor.ports.defaultInvalid', 'Default: not valid JSON: {error}', { error: error?.message || error }));
         }
       });
 
@@ -718,7 +753,7 @@ function renderPorts(ctx, { path, value, fixed }) {
 
       const constraints = jsonControl(doc, port.constraints, {
         commit: (next) => {
-          if (next !== undefined && !isMap(next)) return say('Constraints are a map: { "name": value }.');
+          if (next !== undefined && !isMap(next)) return say(t('pipelineEditor.ports.constraintsMap', 'Constraints are a map: {example}.', { example: '{ "name": value }' }));
           return commitPort(withKey('constraints', next));
         },
         say,
@@ -726,21 +761,23 @@ function renderPorts(ctx, { path, value, fixed }) {
       constraints.classList.add('pipeline-props-port-constraints');
       const names = Object.keys(ctx.schema.portConstraints?.[port.type] || {});
       const constraintsHint = el(doc, 'span', 'pipeline-props-hint', names.length
-        ? `For ${port.type}: ${names.join(', ')}`
-        : (port.type ? `No constraints for ${port.type}` : 'Pick a type first'));
+        ? t('pipelineEditor.ports.constraintsFor', 'For {type}: {names}', { type: port.type, names: sepList(names) })
+        : (port.type
+          ? t('pipelineEditor.ports.noConstraints', 'No constraints for {type}', { type: port.type })
+          : t('pipelineEditor.ports.pickTypeFirst', 'Pick a type first')));
 
-      const constraintsBox = mini(doc, 'Constraints', constraints);
+      const constraintsBox = mini(doc, t('pipelineEditor.ports.constraints', 'Constraints'), constraints);
       constraintsBox.append(constraintsHint);
       row.append(
-        mini(doc, 'Name', name),
-        mini(doc, 'Type', type),
-        mini(doc, 'Required', required),
-        mini(doc, 'Default (JSON)', fallback),
-        mini(doc, 'Description', description),
+        mini(doc, t('common.label.name', 'Name'), name),
+        mini(doc, t('pipelineEditor.label.type', 'Type'), type),
+        mini(doc, t('pipelineEditor.ports.required', 'Required'), required),
+        mini(doc, t('pipelineEditor.ports.default', 'Default (JSON)'), fallback),
+        mini(doc, t('pipelineEditor.ports.description', 'Description'), description),
         constraintsBox,
       );
     }
-    addButton(ctx, row, 'Remove', 'pipeline-props-remove', () => {
+    addButton(ctx, row, t('common.action.remove', 'Remove'), 'pipeline-props-remove', () => {
       const rest = list.filter((_, at) => at !== index);
       ctx.change(path, rest.length ? rest : undefined);
     });
@@ -748,8 +785,8 @@ function renderPorts(ctx, { path, value, fixed }) {
     box.append(row);
   });
 
-  if (!list.length && !fixed.length) box.append(el(doc, 'p', 'pipeline-props-note', 'No ports.'));
-  addButton(ctx, box, 'Add port', 'pipeline-props-add-port', () => {
+  if (!list.length && !fixed.length) box.append(el(doc, 'p', 'pipeline-props-note', t('pipelineEditor.ports.none', 'No ports.')));
+  addButton(ctx, box, t('pipelineEditor.ports.add', 'Add port'), 'pipeline-props-add-port', () => {
     ctx.change(path, [...list, { name: freePortName(list), type: 'text' }]);
   });
   return box;
@@ -801,12 +838,12 @@ function renderWiring(ctx, { path, value }) {
     return text ? ` (${text})` : '';
   };
   const sources = [
-    { label: '(no source)', value: '' },
+    { label: t('pipelineEditor.wiring.noSource', '(no source)'), value: '' },
     ...pipelineInputPorts(model).map((port) => ({ label: `${INPUTS_NODE}.${port.name}${typed(port)}`, value: `${INPUTS_NODE}.${port.name}` })),
     ...Object.entries(segments)
       .filter(([key, segment]) => key !== own && isMap(segment))
       .flatMap(([key, segment]) => segmentOutputPorts(segment, schema).map((port) => ({ label: `${key}.${port.name}${typed(port)}`, value: `${key}.${port.name}` }))),
-    { label: 'value…', value: VALUE_SOURCE },
+    { label: t('pipelineEditor.wiring.value', 'value…'), value: VALUE_SOURCE },
   ];
 
   for (const port of segmentInputPorts({ inputs })) {
@@ -827,8 +864,8 @@ function renderWiring(ctx, { path, value }) {
     nameInput.addEventListener('change', () => {
       const text = nameInput.value.trim();
       if (text === name) return undefined;
-      if (!PORT_NAME_RE.test(text)) return say('An input name: letters, digits, _ and -, starting with a letter or _.');
-      if (Object.hasOwn(inputs, text)) return say(`An input is named ${text} already.`);
+      if (!PORT_NAME_RE.test(text)) return say(t('pipelineEditor.wiring.nameShape', 'An input name: letters, digits, _ and -, starting with a letter or _.'));
+      if (Object.hasOwn(inputs, text)) return say(t('pipelineEditor.wiring.nameTaken', 'An input is named {name} already.', { name: text }));
       say('');
       return ctx.change(path, Object.fromEntries(Object.entries(inputs).map(([key, entry]) => [key === name ? text : key, entry])));
     });
@@ -839,7 +876,7 @@ function renderWiring(ctx, { path, value }) {
     else if (source.kind === 'literal') current = VALUE_SOURCE;
     else if (isMap(raw) && typeof raw.from === 'string') current = raw.from;
     const options = [...sources];
-    if (current && !options.some((entry) => entry.value === current)) options.push({ label: `${current} (missing)`, value: current });
+    if (current && !options.some((entry) => entry.value === current)) options.push({ label: t('pipelineEditor.wiring.missing', '{source} (missing)', { source: current }), value: current });
     const select = el(doc, 'select', 'pipeline-props-select pipeline-props-wire-source');
     for (const entry of options) {
       const option = el(doc, 'option', '', entry.label);
@@ -851,9 +888,9 @@ function renderWiring(ctx, { path, value }) {
     const literal = el(doc, 'input', 'pipeline-props-input pipeline-props-wire-value');
     literal.type = 'text';
     literal.spellcheck = false;
-    literal.placeholder = 'JSON, e.g. "fast" or 3';
+    literal.placeholder = t('pipelineEditor.wiring.valuePlaceholder', 'JSON, e.g. "fast" or 3');
     literal.value = source.kind === 'literal' && source.value !== undefined ? JSON.stringify(source.value) : '';
-    const literalBox = mini(doc, 'Value (JSON)', literal);
+    const literalBox = mini(doc, t('pipelineEditor.wiring.valueJson', 'Value (JSON)'), literal);
     literalBox.hidden = current !== VALUE_SOURCE;
 
     select.addEventListener('change', () => {
@@ -867,30 +904,35 @@ function renderWiring(ctx, { path, value }) {
     });
     literal.addEventListener('change', () => {
       const text = literal.value.trim();
-      if (!text) return say('Give the value as JSON first.');
+      if (!text) return say(t('pipelineEditor.wiring.valueFirst', 'Give the value as JSON first.'));
       let parsed;
       try {
         parsed = JSON.parse(text);
       } catch (error) {
-        return say(`Not valid JSON: ${error?.message || error}`);
+        return say(t('pipelineEditor.json.invalid', 'Not valid JSON: {error}', { error: error?.message || error }));
       }
       return commitEntry(withSource(raw, { kind: 'literal', value: parsed }));
     });
 
     const type = selectControl(doc, [
-      { label: '(untyped)', value: undefined },
+      { label: t('pipelineEditor.wiring.untyped', '(untyped)'), value: undefined },
       ...types.map((entry) => ({ label: entry, value: entry })),
     ], isMap(raw) ? raw.type : undefined, (next) => commitEntry(withType(raw, next)));
     type.classList.add('pipeline-props-wire-type');
 
-    row.append(mini(doc, 'Input', nameInput), mini(doc, 'Source', select), literalBox, mini(doc, 'Type', type));
-    addButton(ctx, row, 'Remove', 'pipeline-props-remove', () => ctx.change(rowPath, undefined));
+    row.append(
+      mini(doc, t('pipelineEditor.wiring.input', 'Input'), nameInput),
+      mini(doc, t('pipelineEditor.wiring.source', 'Source'), select),
+      literalBox,
+      mini(doc, t('pipelineEditor.label.type', 'Type'), type),
+    );
+    addButton(ctx, row, t('common.action.remove', 'Remove'), 'pipeline-props-remove', () => ctx.change(rowPath, undefined));
     row.append(message, problemBox(ctx, rowPath));
     box.append(row);
   }
 
-  if (!Object.keys(inputs).length) box.append(el(doc, 'p', 'pipeline-props-note', 'No inputs. Draw a wire on the canvas, or add one here.'));
-  addButton(ctx, box, 'Add input', 'pipeline-props-add-input', () => {
+  if (!Object.keys(inputs).length) box.append(el(doc, 'p', 'pipeline-props-note', t('pipelineEditor.wiring.none', 'No inputs. Draw a wire on the canvas, or add one here.')));
+  addButton(ctx, box, t('pipelineEditor.wiring.add', 'Add input'), 'pipeline-props-add-input', () => {
     let name = 'in';
     for (let n = 2; Object.hasOwn(inputs, name); n += 1) name = `in${n}`;
     ctx.change([...path, name], { type: 'text' });
@@ -918,11 +960,15 @@ function renderScriptChoice(ctx, { key, segment, path, own }) {
   const stored = runsStoredScript(segment);
   const box = el(doc, 'fieldset', 'pipeline-props-field pipeline-props-script-choice');
   box.dataset.path = JSON.stringify([...path, 'script']);
-  box.append(el(doc, 'legend', 'pipeline-props-label', 'Runs'));
+  box.append(el(doc, 'legend', 'pipeline-props-label', t('pipelineEditor.script.runs', 'Runs')));
   const choice = el(doc, 'div', 'pipeline-props-radios');
   choice.setAttribute('role', 'radiogroup');
   const group = `pipeline-props-runs-${(nextId += 1)}`;
-  for (const [value, text] of [['script', 'Script of this pipeline'], ['command', 'Program on this relay']]) {
+  const runChoices = [
+    ['script', t('pipelineEditor.script.ofPipeline', 'Script of this pipeline')],
+    ['command', t('pipelineEditor.script.onRelay', 'Program on this relay')],
+  ];
+  for (const [value, text] of runChoices) {
     const radio = el(doc, 'input', '');
     radio.type = 'radio';
     radio.name = group;
@@ -955,20 +1001,20 @@ function renderStoredScript(ctx, { key, segment, path }) {
   const field = el(doc, 'div', 'pipeline-props-field');
   field.dataset.path = JSON.stringify([...path, 'script']);
   field.dataset.kind = 'script';
-  const head = el(doc, 'label', 'pipeline-props-label', 'Script');
+  const head = el(doc, 'label', 'pipeline-props-label', t('pipelineEditor.script.script', 'Script'));
   field.append(head);
   const names = ctx.scripts.map((entry) => named(entry?.name)).filter(Boolean);
   const current = typeof segment.script === 'string' ? segment.script : undefined;
   const select = selectControl(doc, [
-    { label: names.length ? '(choose a script)' : '(no scripts yet)', value: undefined },
+    { label: names.length ? t('pipelineEditor.script.choose', '(choose a script)') : t('pipelineEditor.script.noneYet', '(no scripts yet)'), value: undefined },
     ...names.map((name) => ({ label: name, value: name })),
   ], current, (next) => ctx.change([...path, 'script'], next));
   select.id = `pipeline-props-${(nextId += 1)}`;
   head.htmlFor = select.id;
   field.append(select);
   const buttons = el(doc, 'div', 'pipeline-props-head-row');
-  addButton(ctx, buttons, 'New script', 'pipeline-props-script-new', () => ctx.newScript(key));
-  const editButton = addButton(ctx, buttons, 'Edit script', 'pipeline-props-script-edit', () => ctx.editScript(current));
+  addButton(ctx, buttons, t('pipelineEditor.script.new', 'New script'), 'pipeline-props-script-new', () => ctx.newScript(key));
+  const editButton = addButton(ctx, buttons, t('pipelineEditor.script.edit', 'Edit script'), 'pipeline-props-script-edit', () => ctx.editScript(current));
   if (editButton && (!current || !names.includes(current))) editButton.disabled = true;
   if (buttons.childElementCount) field.append(buttons);
   field.append(problemBox(ctx, [...path, 'script']));
@@ -982,7 +1028,7 @@ function renderProgram(ctx, { segment, path, spec }) {
   const at = [...path, 'program'];
   field.dataset.path = JSON.stringify(at);
   field.dataset.kind = 'program';
-  const head = el(doc, 'label', 'pipeline-props-label', 'Program');
+  const head = el(doc, 'label', 'pipeline-props-label', t('pipelineEditor.script.program', 'Program'));
   field.append(head);
   const value = segment.program;
   const own = Array.isArray(value);
@@ -1002,9 +1048,9 @@ function renderProgram(ctx, { segment, path, spec }) {
   head.htmlFor = select.id;
   field.append(select);
   if (own) {
-    const list = buildControl(ctx, { kind: 'argv' }, value, { commit: (next) => (next === undefined ? say('Own needs the program on its first line.') : ctx.change(at, next)), say });
-    list.setAttribute('aria-label', 'Own program, one argument per line');
-    field.append(list, el(doc, 'p', 'pipeline-props-hint', 'one argument per line, the program first; the script and its arguments follow; placeholders allowed'));
+    const list = buildControl(ctx, { kind: 'argv' }, value, { commit: (next) => (next === undefined ? say(t('pipelineEditor.script.ownFirstLine', 'Own needs the program on its first line.')) : ctx.change(at, next)), say });
+    list.setAttribute('aria-label', t('pipelineEditor.script.ownLabel', 'Own program, one argument per line'));
+    field.append(list, el(doc, 'p', 'pipeline-props-hint', t('pipelineEditor.script.ownHint', 'one argument per line, the program first; the script and its arguments follow; placeholders allowed')));
   }
   field.append(message, problemBox(ctx, at));
   return field;
@@ -1027,7 +1073,7 @@ function renderSegment(ctx, root, key, { onRename, onDelete }) {
   const { doc, model, schema } = ctx;
   const segments = isMap(model.segments) ? model.segments : {};
   if (!Object.hasOwn(segments, key)) {
-    root.append(el(doc, 'p', 'pipeline-props-note', `There is no segment ${key}.`));
+    root.append(el(doc, 'p', 'pipeline-props-note', t('pipelineEditor.segment.missing', 'There is no segment {key}.', { key })));
     return;
   }
   const segment = segments[key];
@@ -1039,7 +1085,7 @@ function renderSegment(ctx, root, key, { onRename, onDelete }) {
   const keyInput = el(doc, 'input', 'pipeline-props-input pipeline-props-key');
   keyInput.type = 'text';
   keyInput.value = key;
-  keyInput.setAttribute('aria-label', 'Segment key');
+  keyInput.setAttribute('aria-label', t('pipelineEditor.segment.keyLabel', 'Segment key'));
   const { node: message, say } = messageSlot(doc);
   keyInput.addEventListener('change', () => {
     const next = keyInput.value.trim();
@@ -1049,10 +1095,12 @@ function renderSegment(ctx, root, key, { onRename, onDelete }) {
     say('');
     return typeof onRename === 'function' ? onRename(next) : undefined;
   });
-  line.append(mini(doc, 'Key', keyInput));
+  line.append(mini(doc, t('pipelineEditor.label.key', 'Key'), keyInput));
   const type = isMap(segment) ? segment.type : undefined;
-  line.append(el(doc, 'span', 'pipeline-props-type', `Type: ${type === undefined ? '(none)' : typeof type === 'string' ? type : JSON.stringify(type)}`));
-  addButton(ctx, line, 'Delete', 'pipeline-props-delete', () => {
+  line.append(el(doc, 'span', 'pipeline-props-type', t('pipelineEditor.segment.type', 'Type: {type}', {
+    type: type === undefined ? t('pipelineEditor.segment.noType', '(none)') : typeof type === 'string' ? type : JSON.stringify(type),
+  })));
+  addButton(ctx, line, t('common.action.delete', 'Delete'), 'pipeline-props-delete', () => {
     if (typeof onDelete === 'function') onDelete();
   });
   const typeHelp = segmentHelp(type);
@@ -1068,7 +1116,7 @@ function renderSegment(ctx, root, key, { onRename, onDelete }) {
   const common = schema.scopes?.segment?.properties || {};
   const typeScope = schema.segmentTypeProperties?.[type];
   const own = isMap(typeScope?.properties) ? typeScope.properties : {};
-  if (!typeScope) root.append(el(doc, 'p', 'pipeline-props-note', `Unknown segment type; its own properties are shown as JSON.`));
+  if (!typeScope) root.append(el(doc, 'p', 'pipeline-props-note', t('pipelineEditor.segment.unknownType', 'Unknown segment type; its own properties are shown as JSON.')));
   const fixed = Array.isArray(schema.implicitOutputs?.[type]) ? schema.implicitOutputs[type] : [];
   for (const [name, spec] of Object.entries(common)) {
     if (name === 'type') continue;
@@ -1090,7 +1138,7 @@ function renderSegment(ctx, root, key, { onRename, onDelete }) {
 
 function problemText(problem) {
   const message = typeof problem?.message === 'string' ? problem.message : String(problem?.code || 'problem');
-  return Number.isFinite(problem?.line) ? `line ${problem.line}: ${message}` : message;
+  return Number.isFinite(problem?.line) ? t('pipelineEditor.problem.atLine', 'line {line}: {message}', { line: problem.line, message }) : message;
 }
 
 function placeProblems(ctx, top, problems) {
@@ -1164,7 +1212,7 @@ export function renderPropertiesPanel(doc, {
     },
   };
   if (!isMap(model)) {
-    root.append(el(doc, 'p', 'pipeline-props-note', 'No model: fix the text first.'));
+    root.append(el(doc, 'p', 'pipeline-props-note', t('pipelineEditor.panel.noModel', 'No model: fix the text first.')));
   } else if (selection && selection.segment != null) {
     renderSegment(ctx, root, String(selection.segment), { onRename: readOnly ? null : onRename, onDelete: readOnly ? null : onDelete });
   } else {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn, escapeRe } from './i18n-test-helper.mjs';
 
 // Regression tests for the mid-await conversation-switch guards: every async
 // flow in conversation-view.js that touches the view after an await must bail
@@ -327,7 +328,7 @@ function resetSessionIndicators() {
   delete chatTitle.dataset.sdkSessionId;
   chatTitle.title = '';
   repoBrowserState.sessionRootPath = '';
-  repoBrowserState.sessionRootName = 'Session';
+  repoBrowserState.sessionRootName = 'Session'; // i18n-ignore: mirrors the store default
 }
 
 // The transcript container holds message bubbles AND full-width separator
@@ -673,7 +674,7 @@ test('share-visibility toggle happy path: unswitched flow reloads and re-renders
   assert.equal(messageRows().length, 2, 'the reloaded conversation is rendered');
   assert.match(
     messageRows()[0].innerHTML,
-    /Hidden from shared viewers/,
+    new RegExp(escapeRe(tEn('transcript.share.hiddenLabel'))),
     'the re-render reflects the new share visibility',
   );
 });
@@ -817,7 +818,7 @@ test('separators: a day row opens each local day and a compaction row sits befor
 
   assert.deepEqual(separatorLayout(), ['day', `msg:${dayOne.id}`, 'day', 'compact', `msg:${dayTwo.id}`]);
   const compactRow = separatorRows().find((node) => node.dataset.separatorKind === 'compact');
-  assert.match(compactRow.dataset.separatorLabel, /Context compacted · 120k → 30k tokens/);
+  assert.ok(compactRow.dataset.separatorLabel.includes(tEn('tasks.compact.both', { pre: '120k', post: '30k' })));
   // The promoted boundary is the break row, so it is not repeated as prose.
   assert.doesNotMatch(messageRows()[1].innerHTML, /Compacted the context/);
   assert.match(messageRows()[1].innerHTML, /Read foo\.txt/);
@@ -1022,11 +1023,42 @@ function renderAssistantWithQuota(percentRemaining) {
 }
 
 test('quota badge renders "0.0% left" for exactly 0% remaining', () => {
-  assert.match(renderAssistantWithQuota(0), /month 0\.0% left/);
+  assert.match(renderAssistantWithQuota(0), new RegExp(escapeRe(tEn('transcript.usage.monthLeft', { percent: '0.0' }))));
 });
 
 test('quota badge still renders positive percentages', () => {
-  assert.match(renderAssistantWithQuota(42.5), /month 42\.5% left/);
+  assert.match(renderAssistantWithQuota(42.5), new RegExp(escapeRe(tEn('transcript.usage.monthLeft', { percent: '42.5' }))));
+});
+
+test('quota badge and per-turn percent use the German decimal comma', async (t) => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  t.after(() => setActiveLocale('en'));
+  setActiveLocale('de', {}, 'de-DE');
+  const html = renderAssistantWithQuota(42.5);
+  assert.match(html, /42,5/);
+  assert.doesNotMatch(html, /42\.5/);
+});
+
+test('the message mode label keeps the raw id in English and reads the mode word in de; an unknown mode stays raw', async (t) => {
+  const { readFileSync } = await import('node:fs');
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const { messageModeText } = await import('./ask-user-view.js');
+  const modeLabel = (mode) => {
+    const convId = nextId('conv-mode');
+    conversations[convId] = { id: convId, title: 'M' };
+    setCurrentConv(convId);
+    view.renderMessages([makeMessage(nextId('msg-mode'), { role: 'assistant', mode })], false, { conversationId: convId });
+    return messageRows()[0].innerHTML.match(/<span class="msg-mode">([^<]*)<\/span>/)?.[1];
+  };
+  assert.equal(modeLabel('agent'), 'agent', 'English: the id as today');
+  assert.equal(messageModeText('plan'), 'plan');
+  t.after(() => setActiveLocale('en'));
+  const de = JSON.parse(readFileSync(new URL('./i18n/dist/de.json', import.meta.url), 'utf8'));
+  setActiveLocale('de', de, 'de-DE');
+  assert.equal(modeLabel('agent'), de['app.mode.agent']);
+  assert.equal(modeLabel('odd-mode'), 'odd-mode');
+  assert.equal(messageModeText('plan'), de['app.mode.plan'], 'the question card label (ask-user-view)');
+  assert.equal(messageModeText('odd-mode'), 'odd-mode');
 });
 
 test('quota badge hides when the plan data is null, missing, or NaN', () => {
@@ -1551,7 +1583,7 @@ test('draft sync: Restore is a swap that can be undone', async () => {
   await settle();
   assert.equal(getById('msg-input').value, 'phone text');
   const undo = latestToastAction();
-  assert.equal(undo.textContent, 'Undo', 'the restore offers its own reversal');
+  assert.equal(undo.textContent, tEn('common.action.undo'), 'the restore offers its own reversal');
   undo.listeners.click[0]();
   await settle();
   assert.equal(getById('msg-input').value, 'laptop text', 'Undo brings the winning edit back');

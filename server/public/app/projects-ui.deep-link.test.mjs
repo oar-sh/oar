@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // A link to a project's page (`?project=<id>`, a paired relay's "Open
 // there"): the app opens Projects at that page once it is up, the session
@@ -126,8 +127,8 @@ test('?project= with ?conv=: the page opens over the session, the address keeps 
 });
 
 test('an unknown or deleted project: the list, with a short note, not an error page', async () => {
-  const notHere = 'That project is not on this relay.';
-  for (const [id, note] of [['p-gone', notHere], ['p-binned', 'That project was deleted.'], ['.', notHere], ['..', notHere]]) {
+  const notHere = tEn('projects.link.notHere');
+  for (const [id, note] of [['p-gone', notHere], ['p-binned', tEn('projects.link.deleted')], ['.', notHere], ['..', notHere]]) {
     await ui.openProjectFromAddress(address(`http://localhost/?project=${id}`));
     await wait();
     assert.deepEqual(shown(), { active: true, list: true, page: '' }, id);

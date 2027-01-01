@@ -15,7 +15,8 @@
  * Nothing here needs a database write to go on: every part is tried on its
  * own and a failure is logged, never thrown.
  */
-import { RELAY_EVENT_STORAGE_HOLD_TYPE, storageHoldCauseText } from '../../shared/relay-events.mjs';
+import { RELAY_EVENT_STORAGE_HOLD_TYPE, storageHoldCauseParts } from '../../shared/relay-events.mjs';
+import { fmtNumberServer, normalizeUiLocale, tServer } from '../i18n.mjs';
 
 export const STORAGE_HOLD_SOCKET_EVENT = 'relay_storage_hold';
 export const STORAGE_HOLD_PUSH_GAP_MS = 15 * 60_000;
@@ -53,10 +54,36 @@ export function storageHoldDetail(state, hold, freeBytes = hold?.freeBytes) {
   };
 }
 
+// The cause in the person's language, the words of shared/relay-events.mjs
+// storageHoldCauseText (which the relay events agents read keep).
+const CAUSE_TEXT = Object.freeze({
+  'sqlite-full': (l) => tServer(l, 'usage.hold.cause.sqliteFull', 'database writes fail (SQLITE_FULL)'),
+  'sqlite-cantopen': (l) => tServer(l, 'usage.hold.cause.sqliteCantopen', 'the database cannot open a file (SQLITE_CANTOPEN)'),
+  'sqlite-ioerr': (l) => tServer(l, 'usage.hold.cause.sqliteIoerr', 'database writes fail with an I/O error (SQLITE_IOERR)'),
+  'low-space': (l) => tServer(l, 'usage.hold.cause.lowSpace', 'the disk with the database is nearly full'),
+  preflight: (l) => tServer(l, 'usage.hold.cause.preflight', 'the test write at the start failed'),
+});
+
+/** "the disk with the database has 12 MB free" or the cause's words, in `locale`. */
+export function storageHoldCausePushText(cause, freeBytes = null, locale = 'en') {
+  const parts = storageHoldCauseParts(cause, freeBytes);
+  if (parts.kind === 'freeMb') {
+    // English keeps the plain number, as the relay events say it.
+    const free = (normalizeUiLocale(locale) || 'en') === 'en' ? String(parts.free) : fmtNumberServer(locale, parts.free);
+    return tServer(locale, 'usage.hold.cause.freeMb', 'the disk with the database has {free} MB free', { free });
+  }
+  if (parts.kind === 'known' && Object.hasOwn(CAUSE_TEXT, parts.key)) return CAUSE_TEXT[parts.key](locale);
+  if (parts.kind === 'other') return tServer(locale, 'usage.hold.cause.other', 'storage error ({cause})', { cause: parts.short });
+  return tServer(locale, 'usage.hold.cause.unknown', 'storage error');
+}
+
 /** The push's title and body for a detail. */
-export function storageHoldPushText(detail) {
-  if (detail?.state === 'resumed') return { title: 'Relay resumed', body: 'The relay takes new work again.' };
-  return { title: 'Relay on hold', body: `Relay on hold: ${storageHoldCauseText(detail?.cause, detail?.freeBytes)}. Nothing new is accepted; reading works.` };
+export function storageHoldPushText(detail, locale = 'en') {
+  if (detail?.state === 'resumed') {
+    return { title: tServer(locale, 'push.storageHold.resumedTitle', 'Relay resumed'), body: tServer(locale, 'push.storageHold.resumedBody', 'The relay takes new work again.') };
+  }
+  const cause = storageHoldCausePushText(detail?.cause, detail?.freeBytes, locale);
+  return { title: tServer(locale, 'push.storageHold.title', 'Relay on hold'), body: tServer(locale, 'push.storageHold.body', 'Relay on hold: {cause}. Nothing new is accepted; reading works.', { cause }) };
 }
 
 /**
@@ -82,7 +109,8 @@ export function createStorageHoldSignals({ emit = () => {}, push = null, relayEv
 
   function send(detail) {
     try {
-      const sent = push?.notifyStorageHold?.({ ...storageHoldPushText(detail), state: detail.state });
+      // Worded per device, in its language (push-dispatch-service.mjs pushText).
+      const sent = push?.notifyStorageHold?.({ title: (l) => storageHoldPushText(detail, l).title, body: (l) => storageHoldPushText(detail, l).body, state: detail.state });
       if (sent && typeof sent.catch === 'function') sent.catch((error) => warn('the push', error));
     } catch (error) {
       warn('the push', error);

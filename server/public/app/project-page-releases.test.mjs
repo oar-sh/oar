@@ -7,6 +7,7 @@ import { createProjectPage } from '../../services/project-page.mjs';
 import { createProjectParts } from '../../services/project-tool.mjs';
 import { milestoneListOf, releaseNesting, singlesFoldId, withListOrder } from './project-page-releases.mjs';
 import { pageModel, renderProjectPage } from './project-page-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The project page nested by release group: each group a fold with its
 // milestones and its Single slices, a slice of another group greyed in its
@@ -109,13 +110,13 @@ test('the page: Releases holds each group as a fold (head: key, title, state, pr
   assert.deepEqual([...singles.querySelectorAll('li.project-slice')].map((row) => row.dataset.sliceId), ['slc_x1']);
   assert.ok(singles.querySelector('li.project-slice[data-slice-id="slc_x1"] [data-page-action="slice-menu"], li.project-slice[data-slice-id="slc_x1"] .project-slice-menu'));
   assert.equal(fold('rel_n').querySelector('.project-release-milestones'), null);
-  assert.equal(fold('rel_e').querySelector('.project-page-empty').textContent, 'Nothing in this group yet.');
+  assert.equal(fold('rel_e').querySelector('.project-page-empty').textContent, tEn('project.releases.empty'));
   // The ⋮ of a group beside its fold, not in its head.
   assert.equal(head.querySelector('[data-page-action="release-menu"]'), null);
   assert.ok(block.querySelector('li.project-release[data-release-id="rel_a"] > .project-release-tools [data-page-action="release-menu"]'));
   // Below: the heading, then the milestones in no group; none drawn twice.
   const title = block.querySelector(':scope > .project-ungrouped-title');
-  assert.equal(title.textContent, 'Milestones in no release group');
+  assert.equal(title.textContent, tEn('project.milestones.ungrouped'));
   const below = [...block.children].filter((node) => title.compareDocumentPosition(node) & 4).map((node) => (node.querySelector('.project-milestone-fold') || node).dataset.milestoneId);
   assert.deepEqual(below, ['mil_o']);
   assert.equal(block.querySelectorAll('.project-milestone-fold').length, 4);
@@ -219,4 +220,58 @@ test('the counts as the relay reads them: a milestone counts all its own slices,
   assert.equal(label(head(water)), '0 of 1 verified');
   assert.equal(label(head(later)), '0 of 1 verified');
   assert.equal(label(root.querySelector(`.project-milestone-fold[data-milestone-id="${data.milestones[0].id}"] > summary`)), '0 of 2 verified');
+});
+
+// ─── The page funnel's Releases ─────────────────────────────────────────────
+
+const shownGroups = (root) => [...root.querySelectorAll('.project-release-list > li.project-release')].map((row) => row.dataset.releaseId);
+const shownMilestones = (root) => [...root.querySelectorAll('[data-block="milestones"] .project-milestone-fold')].map((node) => node.dataset.milestoneId);
+const pageFunnel = (root) => root.querySelector('.project-page-toolbar [data-page-action="page-filter"]');
+
+test('the page funnel\'s Releases: Open leaves out the released group with its milestones, Released every open one with theirs and their Single slices; the milestones in no group stay; the funnel lit and counting the groups', () => {
+  const all = renderProjectPage(document, page());
+  assert.deepEqual(shownGroups(all), ['rel_s', 'rel_a', 'rel_n', 'rel_e'], 'All by default');
+  assert.equal(pageFunnel(all).classList.contains('is-filtered'), false);
+  assert.equal(pageFunnel(all).title, 'Filter: All');
+
+  const open = renderProjectPage(document, page(), { releaseMode: 'open' });
+  assert.deepEqual(shownGroups(open), ['rel_a', 'rel_n', 'rel_e']);
+  assert.deepEqual(shownMilestones(open), ['mil_b', 'mil_g', 'mil_o'], 'Old shed goes with its group, not into no group');
+  assert.equal(pageFunnel(open).classList.contains('is-filtered'), true);
+  assert.equal(pageFunnel(open).querySelector('.project-funnel-count').textContent, '1');
+  assert.equal(pageFunnel(open).title, 'Filter: All · Releases: Open · 1 release group hidden');
+  assert.equal(open.querySelector('.project-releases-empty'), null);
+
+  const released = renderProjectPage(document, page(), { releaseMode: 'released' });
+  assert.deepEqual(shownGroups(released), ['rel_s']);
+  assert.deepEqual(shownMilestones(released), ['mil_s', 'mil_o']);
+  assert.equal(released.querySelector('li.project-slice[data-slice-id="slc_t2"]'), null, 'a Single slice goes with its group');
+  assert.ok(released.querySelector('[data-elsewhere-slice-id="slc_x1"]'), 'a slice of no group\'s milestone keeps its greyed copy');
+  assert.equal(pageFunnel(released).querySelector('.project-funnel-count').textContent, '3');
+
+  // Both sections: the counts add up; the milestones' words are as they were.
+  const both = pageModel(page(), { filterMode: 'unfinished', releaseMode: 'open' }).blocks.milestones;
+  assert.equal(both.funnel.count, both.milestones.filter((m) => m.hidden).length + 1);
+  assert.match(both.funnel.title, /^Filter: Unfinished · Releases: Open · /);
+  assert.deepEqual([...both.releaseFilter.hidden], ['rel_s']);
+});
+
+test('the page funnel\'s Releases: a group asked for shows anyway; every group left out says so; with no group the choice lights nothing', () => {
+  const anyway = renderProjectPage(document, page(), { releaseMode: 'open', shownReleases: new Set(['rel_s']) });
+  assert.deepEqual(shownGroups(anyway), ['rel_s', 'rel_a', 'rel_n', 'rel_e']);
+  assert.equal(pageFunnel(anyway).querySelector('.project-funnel-count'), null, 'lit, nothing counted');
+
+  const none = page();
+  none.releaseGroups = none.releaseGroups.filter((group) => group.state === 'open');
+  const empty = renderProjectPage(document, none, { releaseMode: 'released' });
+  assert.deepEqual(shownGroups(empty), []);
+  assert.equal(empty.querySelector('.project-releases-empty').textContent, tEn('project.filter.noneReleased'));
+  const shed = page();
+  shed.releaseGroups = shed.releaseGroups.filter((group) => group.state === 'released');
+  assert.equal(renderProjectPage(document, shed, { releaseMode: 'open' }).querySelector('.project-releases-empty').textContent, tEn('project.filter.allReleasedHidden'));
+
+  const plain = renderProjectPage(document, page({ releaseGroups: [] }), { releaseMode: 'released' });
+  assert.equal(pageFunnel(plain).classList.contains('is-filtered'), false);
+  assert.equal(pageFunnel(plain).title, 'Filter: All');
+  assert.equal(plain.querySelector('.project-releases-empty'), null);
 });

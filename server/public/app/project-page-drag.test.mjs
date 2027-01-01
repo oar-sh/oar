@@ -248,7 +248,7 @@ test('a slice dropped on another milestone\'s list, or outside, lands nowhere; E
   const env = setup();
   const f2 = env.host.querySelector('li[data-slice-id="slc_f2"]').getBoundingClientRect();
   mouseDrag(env, env.sliceHead('r1'), 60, f2.top + 10);
-  assert.deepEqual(env.calls.drops, [], 'another milestone');
+  assert.deepEqual(env.calls.drops, [], 'another milestone'); // i18n-ignore: an assertion message, not a text on screen
   mouseDrag(env, env.sliceHead('r1'), 590, 60);
   assert.deepEqual(env.calls.drops, [], 'beside the list');
   const [x, y] = env.centre(env.sliceHead('r1'));

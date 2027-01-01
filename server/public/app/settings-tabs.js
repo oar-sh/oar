@@ -1,5 +1,6 @@
 import { keepSelectedTabInView, revealSelectedTabs, sortTabsByLabel, watchTabStripFades } from './tab-strip-fade.mjs';
 import { getProviderReadiness } from './provider-readiness.mjs';
+import { t } from './i18n-core.mjs';
 
 const SETTINGS_TAB_STORAGE_KEY = 'copilot_settings_tab';
 export const SETTINGS_TAB_SHOWN_EVENT = 'oar:settings-tab-shown';
@@ -12,7 +13,7 @@ export const SETTINGS_TABS = ['general', 'appearance', 'providers', 'tools', 'mc
 // The provider sub-tabs. The strip shows them A to Z by label
 // (sortProviderTabStrip), hidden ones in their place. A first-time visitor
 // lands on Copilot's while it is on, else on the first provider that is on.
-const SETTINGS_PROVIDER_TABS = ['copilot', 'openai', 'codex', 'claude', 'claude-api', 'claude-cloud', 'grok', 'cursor', 'deepseek', 'gemini'];
+const SETTINGS_PROVIDER_TABS = ['copilot', 'openai', 'codex', 'claude', 'claude-api', 'claude-cloud', 'grok', 'cursor', 'deepseek', 'gemini', 'qwen'];
 
 let settingsTabsBound = false;
 
@@ -186,7 +187,7 @@ export function revealSettingsTabs() {
  * A quiet dot on a top tab (agent auth §13.2, 3b: "Recommended" on Security
  * while a new relay token is recommended), or none. No count, no motion.
  */
-export function setSettingsTabDot(tab, on, label = 'Recommended') {
+export function setSettingsTabDot(tab, on, label = t('settingsPickers.tabDot.recommended', 'Recommended')) {
   const name = normalizeTab(tab, SETTINGS_TABS);
   const button = name ? document.querySelector(`#settings-modal [data-settings-tab="${name}"]`) : null;
   if (!button) return false;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Session groups in the sidebar, on the real index.html in JSDOM (harness as
 // in journal-view.archive.test.mjs): the head row with its fold button and
@@ -107,7 +108,7 @@ test('a group lists its head first with a fold button and a pill, the members in
   assert.equal(foldOf(GROUP).getAttribute('aria-expanded'), 'true');
   assert.equal(foldOf(GROUP).disabled, false);
   // The pill counts every row of the group, the head included.
-  assert.equal(head.querySelector('.conv-group-summary').textContent, '3 · 1 running');
+  assert.equal(head.querySelector('.conv-group-summary').textContent, `3 · ${tEn('sidebar.groupSummary.running', { count: 1 })}`);
   assert.ok(head.querySelector('.conv-group-summary').classList.contains('conv-group-summary-running'));
   const member = document.querySelector('[data-conversation-id="conv-tests"]');
   assert.ok(member.classList.contains('conv-group-member'));
@@ -123,7 +124,7 @@ test('a group lists its head first with a fold button and a pill, the members in
   // Its meta line says when its newest row was active and how many it has; no
   // pill while idle. The date reads in the reader's locale, so the expected
   // text comes from the same formatter.
-  assert.equal(hand.querySelector('.conv-meta-primary').textContent, `${store.fmtDate('2031-01-05T10:00:00.000Z')} · 1 session`);
+  assert.equal(hand.querySelector('.conv-meta-primary').textContent, `${store.fmtDate('2031-01-05T10:00:00.000Z')} · ${tEn('sidebar.groupSummary.sessions', { count: 1 })}`);
   assert.equal(hand.querySelector('.conv-group-summary'), null);
   assert.equal(document.querySelector('[data-conversation-id="conv-hand-1"]'), null);
 });
@@ -152,7 +153,7 @@ test('a waiting card in a folded member shows first on the head; its pill opens 
   store.relayQuestions.set('q-1', { id: 'q-1', conversationId: 'conv-tests', status: 'pending', prompt: 'Which branch?' });
   journal.renderConvList();
   const pill = headRow('conv-lead').querySelector('.conv-group-summary');
-  assert.equal(pill.textContent, '3 · 1 waiting for you, 1 running');
+  assert.equal(pill.textContent, `3 · ${tEn('common.sep.list', { a: tEn('sidebar.groupSummary.waiting', { count: 1 }), b: tEn('sidebar.groupSummary.running', { count: 1 }) })}`);
   assert.ok(pill.classList.contains('conv-group-summary-waiting'));
   assert.equal(pill.dataset.openWaiting, 'conv-tests');
   assert.deepEqual(listed(), ['conv-lead', 'conv-solo', `group:${HAND}`], 'still folded');
@@ -165,7 +166,7 @@ test('a waiting card in a folded member shows first on the head; its pill opens 
   assert.deepEqual(openedIds, ['conv-tests', 'conv-tests']);
   // "Stop all running" counts the waiting member: its turn is live.
   const items = menuOf(headRow('conv-lead'));
-  assert.deepEqual(items.find(([id]) => id === 'group-stop').slice(1), [false, 'Stop all running (2)']);
+  assert.deepEqual(items.find(([id]) => id === 'group-stop').slice(1), [false, tEn('journal.menu.stopAllCount', { count: 2 })]);
   store.relayQuestions.delete('q-1');
   window.openConversation = async () => {};
 });
@@ -178,7 +179,7 @@ test('a folded group still shows its open chat under the head; the fold button w
   const fold = foldOf(GROUP);
   assert.equal(fold.disabled, false);
   assert.equal(fold.getAttribute('aria-expanded'), 'false');
-  assert.equal(fold.getAttribute('aria-label'), 'Unfold group');
+  assert.equal(fold.getAttribute('aria-label'), tEn('journal.group.unfold'));
   click(fold);
   assert.deepEqual(listed(), ['conv-lead', 'conv-docs', 'conv-tests', 'conv-solo', `group:${HAND}`]);
   click(foldOf(GROUP));
@@ -196,12 +197,12 @@ test('the fold-all button folds every group while one is open, and unfolds them 
   const button = document.getElementById('conv-groups-fold-all');
   assert.equal(button.hidden, false);
   assert.equal(button.textContent, '➕');
-  assert.equal(button.getAttribute('aria-label'), 'Unfold all groups');
+  assert.equal(button.getAttribute('aria-label'), tEn('journal.group.unfoldAll'));
   click(button);
   assert.deepEqual(listed(), ['conv-lead', 'conv-docs', 'conv-tests', 'conv-solo', `group:${HAND}`, 'conv-hand-1']);
   assert.deepEqual(JSON.parse(localStorage.getItem('copilot_conv_group_folds')), { [GROUP]: 'open', [HAND]: 'open' });
   assert.equal(button.textContent, '➖');
-  assert.equal(button.getAttribute('aria-label'), 'Fold all groups');
+  assert.equal(button.getAttribute('aria-label'), tEn('journal.group.foldAll'));
   // One group open is enough for ➖.
   click(foldOf(HAND));
   assert.equal(button.textContent, '➖');
@@ -283,7 +284,7 @@ test('the row menus carry the group entries: the head its actions, a member leav
     'group-archive', 'group-stop', 'group-rename', 'group-dissolve', 'group-move', 'group-remove',
     'archive', 'delete',
   ]);
-  assert.deepEqual(menuOf(headRow('conv-lead')).find(([id]) => id === 'group-stop').slice(1), [false, 'Stop all running (1)'], 'one member runs');
+  assert.deepEqual(menuOf(headRow('conv-lead')).find(([id]) => id === 'group-stop').slice(1), [false, tEn('journal.menu.stopAllCount', { count: 1 })], 'one member runs');
   assert.deepEqual(menuOf(document.querySelector('[data-conversation-id="conv-solo"]')).map(([id]) => id), [
     'open', 'edit-title', 'stop-turn', 'kill-session', 'group-add', 'archive', 'delete',
   ]);
@@ -294,9 +295,9 @@ test('the row menus carry the group entries: the head its actions, a member leav
   assert.deepEqual(docsMenu.map(([id]) => id), [
     'open', 'edit-title', 'stop-turn', 'kill-session', 'group-move-up', 'group-move-down', 'group-move', 'group-remove', 'archive', 'delete',
   ]);
-  assert.deepEqual(docsMenu.filter(([id]) => id.startsWith('group-move-')).map(([, disabled, label]) => [label, disabled]), [['Move up', true], ['Move down', false]]);
+  assert.deepEqual(docsMenu.filter(([id]) => id.startsWith('group-move-')).map(([, disabled, label]) => [label, disabled]), [[tEn('journal.menu.moveUp'), true], [tEn('journal.menu.moveDown'), false]]);
   const testsMenu = menuOf(document.querySelector('[data-conversation-id="conv-tests"]'));
-  assert.deepEqual(testsMenu.filter(([id]) => id.startsWith('group-move-')).map(([, disabled, label]) => [label, disabled]), [['Move up', false], ['Move down', true]]);
+  assert.deepEqual(testsMenu.filter(([id]) => id.startsWith('group-move-')).map(([, disabled, label]) => [label, disabled]), [[tEn('journal.menu.moveUp'), false], [tEn('journal.menu.moveDown'), true]]);
 });
 
 test('Move up puts the member before the one above it, through the relay; the row flashes and the move is announced', async () => {
@@ -439,25 +440,25 @@ test('a fetched row is the truth and a gone worker ends its background work; the
   await journal.refreshConversations({ preservePagination: false });
   assert.equal(store.conversations['conv-docs'].backgroundTaskCount, 1);
   let items = menuOf(headRow('conv-lead'));
-  assert.deepEqual(items.find(([id]) => id === 'group-stop').slice(1), [false, 'Stop all running (1)'], 'background work counts');
+  assert.deepEqual(items.find(([id]) => id === 'group-stop').slice(1), [false, tEn('journal.menu.stopAllCount', { count: 1 })], 'background work counts');
   const docsWorking = () => document.querySelector('#conv-list [data-conversation-id="conv-docs"]').classList.contains('conv-working');
   assert.equal(docsWorking(), true, 'background work keeps the title bright');
   // The status poll answers without a worker for it: the work is gone with the worker.
   store.setSessionWorkerStatesFromStatusPayload({ workers: [] });
   journal.renderConvList();
   items = menuOf(headRow('conv-lead'));
-  assert.deepEqual(items.find(([id]) => id === 'group-stop').slice(1), [true, 'Stop all running (0)'], 'no live worker, no background work');
+  assert.deepEqual(items.find(([id]) => id === 'group-stop').slice(1), [true, tEn('journal.menu.stopAllCount', { count: 0 })], 'no live worker, no background work');
   assert.equal(docsWorking(), false);
   // A live worker brings it back.
   store.setSessionWorkerStatesFromStatusPayload({ workers: [{ sdkSessionId: 'conv-docs', status: 'ready' }] });
   journal.renderConvList();
-  assert.deepEqual(menuOf(headRow('conv-lead')).find(([id]) => id === 'group-stop').slice(1), [false, 'Stop all running (1)']);
+  assert.deepEqual(menuOf(headRow('conv-lead')).find(([id]) => id === 'group-stop').slice(1), [false, tEn('journal.menu.stopAllCount', { count: 1 })]);
   assert.equal(docsWorking(), true);
   // A reconnect fetches the list again: what the relay says replaces what the events left.
   rows[1].sessionState = 'idle';
   rows[1].sessionTasks = [];
   await journal.refreshLoadedConversations();
-  assert.deepEqual(menuOf(headRow('conv-lead')).find(([id]) => id === 'group-stop').slice(1), [true, 'Stop all running (0)']);
+  assert.deepEqual(menuOf(headRow('conv-lead')).find(([id]) => id === 'group-stop').slice(1), [true, tEn('journal.menu.stopAllCount', { count: 0 })]);
   assert.equal(docsWorking(), false);
   delete rows[1].activeTurn;
   delete rows[1].sessionState;
@@ -559,7 +560,7 @@ test('an owner\'s group an agent emptied shows as an empty group with its menu, 
     assert.ok(head, 'the kept group shows');
     assert.ok(head.classList.contains('conv-group-empty'));
     assert.equal(head.querySelector('.conv-title').textContent.trim(), 'Kept batch');
-    assert.equal(head.querySelector('.conv-meta-primary').textContent.trim(), '0 sessions');
+    assert.equal(head.querySelector('.conv-meta-primary').textContent.trim(), tEn('sidebar.groupSummary.sessions', { count: 0 }));
     assert.equal(head.querySelector('[data-group-fold]'), null, 'nothing to fold');
     // In the list like a group head (its place by time is the arranger's, tested there).
     assert.ok(listed().includes(`group:${KEPT}`));

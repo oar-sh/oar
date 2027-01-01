@@ -6,6 +6,7 @@
 // `relay_event_subscriptions`); the page loads it once at start.
 
 import { apiFetch } from './api-client.js';
+import { t } from './i18n-core.mjs';
 import { FONT_SCALE_CHANGE_EVENT, getUiScale } from './font-scaling.js';
 import { isOpeningGestureClick } from './tap-actions.js';
 import { conversations, currentConvId, escHtml, IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
@@ -90,7 +91,7 @@ async function unsubscribe(subscriptionId, button) {
   const response = await apiFetch(`/api/relay-events/subscriptions/${encodeURIComponent(subscriptionId)}`, { method: 'DELETE' });
   if (!response?.ok) {
     if (button) button.disabled = false;
-    showTransientRelayNotice?.('The subscription could not be ended. Try again in a moment.');
+    showTransientRelayNotice?.(t('relays.watch.unsubscribeFailed', 'The subscription could not be ended. Try again in a moment.'));
     return;
   }
   // The socket brings the new list; this page does not wait for it.

@@ -7,6 +7,7 @@
 // by the tests.
 
 import { IN_FLIGHT_ACTIVITY_LIMIT_PER_THREAD, LIVE_ACTIVITY_CAP } from './activity-replay-state.mjs';
+import { t } from './i18n-core.mjs';
 
 export const LIVE_ACTIVITY_CAP_STORAGE_KEY = 'copilot_live_activity_cap';
 export const LIVE_ACTIVITY_CAP_SLIDER_ID = 'live-activity-cap-slider';
@@ -57,8 +58,9 @@ export function sliderPositionForLiveActivityCap(cap) {
 
 export function formatLiveActivityCap(cap) {
   const value = Number(cap);
-  if (!Number.isFinite(value) || value <= 0) return 'No limit';
-  return `${clampToStep(value)} lines`;
+  if (!Number.isFinite(value) || value <= 0) return t('transcript.liveCap.noLimit', 'No limit');
+  // The slider never goes below 10, so there is no "1 line".
+  return t('transcript.liveCap.lines', '{count} lines', { count: clampToStep(value) });
 }
 
 function storage() {

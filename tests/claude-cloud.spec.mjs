@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { expect, test } from "@playwright/test";
+import { tEn } from "./i18n-en.mjs";
 
 import {
   FAKE_CLOUD_ENVIRONMENTS,
@@ -309,7 +310,7 @@ for (const profile of PROFILES) {
       await toggle.click();
       await expect(page.locator("#claude-cloud-settings-status")).toHaveAttribute("data-state", "active");
       await expect(toggle).toBeChecked();
-      await expect(page.locator("#claude-cloud-token")).toHaveText("Login: CLAUDE_CODE_OAUTH_TOKEN from the relay environment.");
+      await expect(page.locator("#claude-cloud-token")).toHaveText(tEn('claude.cloud.loginEnv', { variable: 'CLAUDE_CODE_OAUTH_TOKEN' }));
 
       const environmentSelect = page.locator("#claude-cloud-environment-select");
       await expect(environmentSelect).toBeEnabled();
@@ -391,7 +392,7 @@ for (const profile of PROFILES) {
       await repoInput.fill("https://gitlab.example.com/example-org/sample-repo");
       await confirm.click();
       await expect(error).toBeVisible();
-      await expect(error).toHaveText("Not a GitHub repository. Use owner/repo or a github.com URL.");
+      await expect(error).toHaveText(tEn('claude.cloud.notGithubRepo'));
       await expect(repoInput).toHaveAttribute("aria-invalid", "true");
       await expect(modal).toHaveClass(/visible/);
 
@@ -569,8 +570,17 @@ for (const profile of PROFILES) {
       await expect(page.locator("#thinking-stream")).toContainText(FAKE_CLOUD_SLOW_FIRST_LINE, { timeout: TURN_TIMEOUT });
       expect(fake.sessions().find((entry) => entry.id === cloudSessionId).workerStatus).toBe("running");
 
-      await page.locator('.thinking-bubble [data-action="stop-turn"]').click();
-      await page.locator('[data-stop-turn-confirm="1"]').click();
+      // The live bubble's Stop, once it is drawn for this turn and can be pressed.
+      const stop = page.locator('.thinking-bubble [data-action="stop-turn"]');
+      await expect(stop).toBeEnabled({ timeout: TURN_TIMEOUT });
+      await stop.click();
+      // The confirmation is a modal: its button is pressed once the modal is up.
+      await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
+      await expect(page.locator("#summary-modal")).toHaveAttribute("data-kind", "stop-turn");
+      const confirm = page.locator('#summary-modal-body [data-stop-turn-confirm="1"]');
+      await expect(confirm).toBeVisible();
+      await confirm.click();
+      await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
       await expect(page.locator(".thinking-bubble")).toHaveCount(0, { timeout: TURN_TIMEOUT });
 
       // The relay ends the row on its side; the interrupt is the worker's part
@@ -583,7 +593,7 @@ for (const profile of PROFILES) {
         .poll(() => fake.sessions().find((entry) => entry.id === cloudSessionId).workerStatus, { timeout: TURN_TIMEOUT })
         .toBe("idle");
       // The row ends as a stopped turn, as it does for every provider.
-      await expect(page.locator(".msg.assistant", { hasText: "This turn was stopped from the relay UI" })).toBeVisible();
+      await expect(page.locator(".msg.assistant", { hasText: "This turn was stopped from the relay UI" })).toBeVisible({ timeout: TURN_TIMEOUT });
     });
 
     test("a pushed branch becomes a link in the cloud line", async ({ page }) => {
@@ -616,7 +626,7 @@ for (const profile of PROFILES) {
         const banner = page.locator("#usage-limit-banner");
         await expect(banner).toBeVisible({ timeout: TURN_TIMEOUT });
         await expect(banner.locator(".usage-limit-text")).toContainText("Paused at the Claude 5-hour limit");
-        await expect(banner.locator("button")).toHaveText(["Resume now", "Cancel"]);
+        await expect(banner.locator("button")).toHaveText([tEn("usage.limit.resumeNow"), tEn("common.action.cancel")]);
         // The row ends with the relay's note, and the held follow-up is queued.
         await expect(page.locator(".msg.assistant", { hasText: "⏸ Paused: the Claude 5-hour limit is reached" }).last()).toBeVisible();
         const status = await relayApi("GET", "/api/status");
@@ -632,7 +642,7 @@ for (const profile of PROFILES) {
       await openConversation(page, conversationId);
       await clickHeaderAction(page, "usage");
       await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
-      await expect(page.locator("#summary-modal-title")).toHaveText("Plan usage");
+      await expect(page.locator("#summary-modal-title")).toHaveText(tEn("app.usage.planTitle"));
 
       const tab = page.locator('#summary-modal-body [data-usage-tab="claude-cloud"]');
       await expect(tab).toHaveText("Claude Cloud");
@@ -645,13 +655,17 @@ for (const profile of PROFILES) {
       const credit = card.locator('[data-meter-id="claude-cloud-credit-iguana_necktie"]');
       // The label as it reads on screen: in Cost mode its "money" mark (for
       // Tokens mode) is in the markup but hidden.
-      await expect(credit.locator(".plan-usage-meter-label")).toHaveText("Cloud sessions credit", { useInnerText: true });
-      await expect(credit.locator(".plan-usage-money-mark")).toBeHidden();
+      await expect(credit.locator(".plan-usage-meter-label")).toHaveText(tEn("planUsage.claudeCloud.bucket.cloudSessions"), { useInnerText: true });
+      // Present first: toBeHidden alone would pass with no mark at all.
+      const moneyMark = credit.locator(".plan-usage-money-mark");
+      await expect(moneyMark).toHaveCount(1);
+      await expect(moneyMark).toHaveAttribute("data-figure-unit", "tokens");
+      await expect(moneyMark).toBeHidden();
       await expect(credit.locator(".plan-usage-meter-pct")).toHaveText("15%");
       await expect(credit.locator(".plan-usage-meter-meta")).toContainText("$7.50 of $50.00 used · $42.50 left");
       await expect(credit.locator(".plan-usage-meter-meta")).toContainText("expires 2031-06-01");
       // And what this relay's cloud conversations have cost.
-      await expect(card.locator('[data-meter-id="claude-cloud-spend"] .plan-usage-meter-label')).toHaveText("Cloud spend (OAR sessions)", { useInnerText: true });
+      await expect(card.locator('[data-meter-id="claude-cloud-spend"] .plan-usage-meter-label')).toHaveText(tEn("planUsage.claudeCloud.spend.label"), { useInnerText: true });
 
       const usageReads = fake.requestsTo("GET", "/api/oauth/usage");
       expect(usageReads.length).toBeGreaterThan(0);
@@ -666,7 +680,7 @@ for (const profile of PROFILES) {
       await item.hover();
       await item.locator(".conv-delete").click();
 
-      await expect(page.locator("#chat-title")).toHaveText("Select or start a conversation", { timeout: TURN_TIMEOUT });
+      await expect(page.locator("#chat-title")).toHaveText(tEn("journal.header.none"), { timeout: TURN_TIMEOUT });
       await expect
         .poll(() => fake.requestsTo("POST", `/v1/code/sessions/${cloudSessionId}/archive`).length, { timeout: TURN_TIMEOUT })
         .toBe(1);

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -385,7 +386,8 @@ test('copilot update is offered for every install method; a copy the relay did n
     assert.equal(status.commands.update.targetDir, '~/.cache/copilot');
     assert.match(status.blockedReason, /npm, Homebrew or into a system folder/);
     assert.match(status.blockedReason, /copilot update writes only to your user cache/);
-    assert.match(status.hint, /To log in, run copilot once in a terminal/);
+    assert.equal(status.hint, tEn('errors.copilotCliLoginInTerminal'));
+    assert.equal(status.hintCode, 'COPILOT_CLI_LOGIN_IN_TERMINAL');
 
     npm.control.reply = () => null;
     startInstall(npm, 'copilot', 'update');

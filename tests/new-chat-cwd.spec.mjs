@@ -3,6 +3,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // New Chat modal: the working-directory picker.
 //
@@ -94,7 +95,7 @@ test.describe("New Chat modal CWD picker", () => {
     const cwdSelect = page.locator("#new-conversation-cwd-select");
     const optionTexts = await cwdSelect.locator("option").allTextContents();
     expect(optionTexts[0]).toMatch(/^Default/);
-    expect(optionTexts[optionTexts.length - 1]).toBe("Custom path…");
+    expect(optionTexts[optionTexts.length - 1]).toBe(tEn("journal.newChat.cwdCustom"));
     expect(optionTexts).toContain(tempDir);
     for (const recent of FAKE_RECENTS) {
       expect(optionTexts).toContain(recent);

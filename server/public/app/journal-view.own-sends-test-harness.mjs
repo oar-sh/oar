@@ -381,7 +381,7 @@ async function pageToEnd(ownId, flags, step) {
 let caseRequestsFrom = 0;
 
 const table = [];
-for (const post of ['out', 'echoed', 'answered', 'late', 'failed']) {
+for (const post of ['out', 'echoed', 'answered', 'late', 'failed']) { // i18n-ignore: the cases' ids
   for (const reply of ['none', 'before', 'under']) {
     for (const endRead of ['answers', 'fails']) {
       for (const away of [0, 7, 25]) {
@@ -409,7 +409,7 @@ for (const row of table.filter((entry) => entry.post === only)) {
     const around = hold(isRead('conv-kiln', { around: true }));
     if (endRead === 'fails') fail(isRead('conv-kiln', { around: false }));
     const postHeld = hold(isSend('conv-kiln'));
-    if (post === 'failed') fail(isSend('conv-kiln'), { status: 502, payload: { error: 'Gateway' }, stores: false });
+    if (post === 'failed') fail(isSend('conv-kiln'), { status: 502, payload: { error: 'Gateway' }, stores: false }); // i18n-ignore: the case id
     const opening = journal.openConversation('conv-kiln');
     await settle();
     // Stored after the open's first read, before the send.
@@ -421,7 +421,7 @@ for (const row of table.filter((entry) => entry.post === only)) {
     await opening;
     await settle();
     const ownId = sentIdOf(text);
-    const flags = { stored: post === 'echoed' || post === 'answered', failed: post === 'failed' };
+    const flags = { stored: post === 'echoed' || post === 'answered', failed: post === 'failed' }; // i18n-ignore: the case id
     const answerHeld = post === 'echoed' ? holdAnswer(isSend('conv-kiln')) : null;
     assert.equal(rowIds().at(-1), ownId, 'the row the open put back, last');
     if (before) assert.ok(rowIds().includes(before), 'the row stored while the chat opened is shown');
@@ -440,7 +440,7 @@ for (const row of table.filter((entry) => entry.post === only)) {
       await sending;
       await settle();
       // A worker takes it (no bubble of a queued message stays).
-      if (post !== 'failed') claim('conv-kiln', text);
+      if (post !== 'failed') claim('conv-kiln', text); // i18n-ignore: the case id
       await settle();
     };
     if (post !== 'out' && post !== 'late') await answer();

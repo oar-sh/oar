@@ -4,21 +4,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { applyBackgroundTasksToConversation, applyFetchedTurnStateToConversation, applyTurnStatusToConversation } from './conversation-turn-state.mjs';
-
-// journal-view.js touches window/document at module scope, so mergeConversationRecord
-// is exercised through its source rather than imported. The behaviour under test is
-// the reconciliation rule, so the function body is extracted and evaluated directly.
-function loadMergeConversationRecord() {
-  const source = fs.readFileSync(fileURLToPath(new URL('./journal-view.js', import.meta.url)), 'utf8');
-  const start = source.indexOf('function mergeConversationRecord(');
-  assert.notEqual(start, -1, 'expected to find mergeConversationRecord');
-  const end = source.indexOf('\nfunction upsertConversationRecord(', start);
-  assert.notEqual(end, -1, 'expected mergeConversationRecord to be followed by upsertConversationRecord');
-  // eslint-disable-next-line no-new-func
-  return new Function(`${source.slice(start, end)}; return mergeConversationRecord;`)();
-}
-
-const mergeConversationRecord = loadMergeConversationRecord();
+import { mergeConversationRecord } from './conversation-record-merge.mjs';
 
 test('a server record without an activeTurn verdict leaves optimistic state alone', () => {
   const merged = mergeConversationRecord(
@@ -57,6 +43,18 @@ test('merging is still a plain overlay for every other field', () => {
   );
   assert.equal(merged.title, 'New');
   assert.equal(merged.draftText, 'keep me');
+});
+
+test('a row read while the page still saves the draft keeps the page\'s draft', () => {
+  const page = { id: 'c1', title: 'Old', draftText: 'typed here', draftAttachments: [], draftUpdatedAt: '2026-01-02T00:00:00Z' };
+  const row = { id: 'c1', title: 'New', draftText: '', draftAttachments: [], draftUpdatedAt: '2026-01-01T00:00:00Z', draftUpdatedByClientId: 'client-b' };
+  const merged = mergeConversationRecord(page, row, { draftSaving: true });
+  assert.equal(merged.title, 'New');
+  assert.equal(merged.draftText, 'typed here');
+  assert.equal(merged.draftUpdatedAt, '2026-01-02T00:00:00Z');
+  assert.equal('draftUpdatedByClientId' in merged, false);
+  // Without a save in flight the relay's draft is the truth.
+  assert.equal(mergeConversationRecord(page, row).draftText, '');
 });
 
 test('the conversation list payload advertises activeTurn', () => {

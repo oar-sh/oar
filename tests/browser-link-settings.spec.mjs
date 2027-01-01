@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { tEn } from "./i18n-en.mjs";
 
 import { relayBaseUrl, relayToken } from "./e2e-env.mjs";
 
@@ -63,8 +64,8 @@ test("Settings → Browser link: a pairing code, a linked browser, Revoke", asyn
   const row = page.locator(`#browser-link-list .browser-link-row[data-link-id="${answer.linkId}"]`);
   await expect(row).toBeVisible();
   await expect(row).toContainText("Test browser");
-  await expect(row).toContainText(`Extension ${EXTENSION_ID}`);
-  await expect(row).toContainText("Not connected");
+  await expect(row).toContainText(tEn("general.browserLink.extension", { id: EXTENSION_ID }));
+  await expect(row).toContainText(tEn("general.browserLink.notConnected"));
   // The code was used: it left the page.
   await expect(page.locator("#browser-link-code")).toBeHidden();
 

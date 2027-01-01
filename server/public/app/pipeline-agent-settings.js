@@ -4,6 +4,7 @@
 
 import { IS_SHARED_VIEW } from './store.js';
 import { apiFetchOrThrow } from './api-client.js';
+import { t } from './i18n-core.mjs';
 
 const ROUTE = '/api/pipeline-organizer/settings';
 
@@ -29,9 +30,11 @@ export async function savePipelineAgentsOrganize(on) {
   show(null);
   try {
     const answer = await apiFetchOrThrow(ROUTE, { method: 'POST', body: JSON.stringify({ agentsMayOrganize: on === true }) });
-    show(answer?.agentsMayOrganize === true, answer?.agentsMayOrganize ? 'Agents may tag and group pipelines.' : 'Only you tag and group pipelines.');
+    show(answer?.agentsMayOrganize === true, answer?.agentsMayOrganize
+      ? t('pipelineEditor.organize.agentsMay', 'Agents may tag and group pipelines.')
+      : t('pipelineEditor.organize.onlyYou', 'Only you tag and group pipelines.'));
   } catch (error) {
-    show(on !== true, error?.message || 'The setting could not be saved.', true);
+    show(on !== true, error?.message || t('common.error.settingNotSaved', 'The setting could not be saved.'), true);
   }
 }
 
@@ -47,6 +50,6 @@ export async function refreshPipelineAgentsSection() {
   try {
     show((await apiFetchOrThrow(ROUTE))?.agentsMayOrganize === true);
   } catch (error) {
-    show(null, `Could not load the setting: ${error?.message || 'unknown error'}`, true);
+    show(null, t('common.error.settingNotLoaded', 'Could not load the setting: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }), true);
   }
 }

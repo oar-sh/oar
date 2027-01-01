@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 import {
   boardBodyShownInReply,
   boardOutcomeLine,
@@ -25,13 +27,13 @@ test('an empty board adds nothing to show', () => {
 
 test('the outcome names the action as its button did', () => {
   assert.equal(boardOutcomeLine({ status: 'pending', actions }), '');
-  assert.equal(boardOutcomeLine({ status: 'acted', selectedAction: 'autopilot', actions }), 'Chosen: Implement in autopilot');
-  assert.equal(boardOutcomeLine({ status: 'dismissed', selectedAction: 'exit_only', actions }), 'Chosen: Exit plan mode');
+  assert.equal(boardOutcomeLine({ status: 'acted', selectedAction: 'autopilot', actions }), tEn('relays.board.chosen', { label: 'Implement in autopilot' }));
+  assert.equal(boardOutcomeLine({ status: 'dismissed', selectedAction: 'exit_only', actions }), tEn('relays.board.chosen', { label: 'Exit plan mode' }));
   assert.equal(chosenActionLabel({ selectedAction: 'keep_planning', actions }), 'keep planning');
   // A card stored before "Approve plan" existed does not list it; the label
   // still reads as the button did.
-  assert.equal(boardOutcomeLine({ status: 'acted', selectedAction: 'approve_only', actions }), 'Chosen: Approve plan');
-  assert.equal(boardOutcomeLine({ status: 'dismissed', actions }), 'Dismissed');
+  assert.equal(boardOutcomeLine({ status: 'acted', selectedAction: 'approve_only', actions }), tEn('relays.board.chosen', { label: 'Approve plan' }));
+  assert.equal(boardOutcomeLine({ status: 'dismissed', actions }), tEn('relays.board.dismissed'));
 });
 
 test('the boards of a conversation come oldest first, each once', () => {

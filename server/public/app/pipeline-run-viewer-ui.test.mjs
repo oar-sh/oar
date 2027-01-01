@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 import { parsePipelineText } from '../../../shared/pipeline-format.mjs';
 import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { nodeSize } from './pipeline-canvas.mjs';
@@ -14,6 +16,7 @@ const { window } = new JSDOM('<!doctype html><body></body>');
 const doc = window.document;
 globalThis.Element ??= window.Element;
 const schema = JSON.parse(JSON.stringify(pipelineSchema()));
+const runRef = (pipeline, seq) => tEn('pipelines.runView.runRef', { pipeline, seq });
 
 const TEXT = (extra = '') => [
   '---',
@@ -32,10 +35,10 @@ const TEXT = (extra = '') => [
 const HEAD = { id: 'ppl_1', key: 'demo', version: 2, model: parsePipelineText(TEXT('  after:\n    type: agent\n    inputs: { board: design.board }')).model };
 const OLD_MODEL = parsePipelineText(TEXT()).model;
 
-const run = (seq, extra = {}) => ({ id: `run_${seq}`, pipelineId: 'ppl_1', pipelineKey: 'demo', seq, rev: 2, state: 'running', trigger: { kind: 'manual' }, inputs: { id: 'one' }, holds: [], ...extra });
+const run = (seq, extra = {}) => ({ id: `run_${seq}`, pipelineId: 'ppl_1', pipelineKey: 'demo', seq, rev: 2, state: 'running', trigger: { kind: 'manual' }, inputs: { id: 'one' }, holds: [], ...extra }); // i18n-ignore: state and hold values are data
 const step = (segment, attempt, state, extra = {}) => ({ id: `stp_${segment}_${attempt}`, runId: 'run_2', segment, itemKey: '', attempt, state, superseded: false, conversationId: `conv-${segment}`, inputs: { id: 'one' }, outputs: null, error: null, ...extra });
 
-function setup({ steps = [step('design', 1, 'running')], runRev = 2, more = {}, onPaint = null, confirm = () => true } = {}) {
+function setup({ steps = [step('design', 1, 'running')], runRev = 2, more = {}, onPaint = null, confirm = () => true } = {}) { // i18n-ignore: state and hold values are data
   const calls = [];
   const opened = [];
   const elsewhere = [];
@@ -43,7 +46,7 @@ function setup({ steps = [step('design', 1, 'running')], runRev = 2, more = {}, 
   const timers = { pending: [], setTimeout(fn) { this.pending.push(fn); return this.pending.length; }, clearTimeout() { this.pending.length = 0; } };
   const answers = {
     'GET /api/pipelines/ppl_1/runs': () => ({ runs: [run(2), run(1, { state: 'succeeded' })], nextBefore: 1 }),
-    'GET /api/pipelines/ppl_1/runs?before=1': () => ({ runs: [run(0, { state: 'failed' })], nextBefore: null }),
+    'GET /api/pipelines/ppl_1/runs?before=1': () => ({ runs: [run(0, { state: 'failed' })], nextBefore: null }), // i18n-ignore: state and hold values are data
     'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { rev: runRev }), steps }),
     'GET /api/pipelines/ppl_1/revisions/1': () => ({ revision: { rev: 1, text: TEXT() } }),
     'POST /api/pipelines/check': () => ({ model: OLD_MODEL }),
@@ -81,18 +84,18 @@ const TREE = {
   rootRunId: 'run_m3',
   truncated: false,
   runs: [
-    ref('run_m3', 'ppl_main', 'main', 3, 'running'),
-    ref('run_2', 'ppl_1', 'demo', 2, 'running', { parentRunId: 'run_m3', parentStepId: 'stp_call', depth: 1 }),
-    ref('run_s4', 'ppl_sub', 'sub', 4, 'queued', { parentRunId: 'run_2', parentStepId: 'stp_design_1', depth: 2 }),
+    ref('run_m3', 'ppl_main', 'main', 3, 'running'), // i18n-ignore: state and hold values are data
+    ref('run_2', 'ppl_1', 'demo', 2, 'running', { parentRunId: 'run_m3', parentStepId: 'stp_call', depth: 1 }), // i18n-ignore: state and hold values are data
+    ref('run_s4', 'ppl_sub', 'sub', 4, 'queued', { parentRunId: 'run_2', parentStepId: 'stp_design_1', depth: 2 }), // i18n-ignore: state and hold values are data
     ref('run_1', 'ppl_1', 'demo', 1, 'succeeded', { parentRunId: 'run_m3', parentStepId: 'stp_call_old', depth: 1 }),
   ],
 };
 const CHILD_ANSWERS = {
   'GET /api/pipelines/ppl_1/runs': () => ({
-    runs: [run(2, { parentRunId: 'run_m3', parentStepId: 'stp_call', parent: { runId: 'run_m3', seq: 3, pipelineId: 'ppl_main', pipelineKey: 'main', state: 'running', stepId: 'stp_call' } }), run(1, { state: 'succeeded' })],
+    runs: [run(2, { parentRunId: 'run_m3', parentStepId: 'stp_call', parent: { runId: 'run_m3', seq: 3, pipelineId: 'ppl_main', pipelineKey: 'main', state: 'running', stepId: 'stp_call' } }), run(1, { state: 'succeeded' })], // i18n-ignore: state and hold values are data
     nextBefore: null,
   }),
-  'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { parentRunId: 'run_m3', parentStepId: 'stp_call', rootRunId: 'run_m3', depth: 1 }), steps: [step('design', 1, 'running', { conversationId: null })], tree: TREE }),
+  'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { parentRunId: 'run_m3', parentStepId: 'stp_call', rootRunId: 'run_m3', depth: 1 }), steps: [step('design', 1, 'running', { conversationId: null })], tree: TREE }), // i18n-ignore: state and hold values are data
   'GET /api/pipelines/ppl_1/runs/run_1': () => ({ run: run(1, { state: 'succeeded' }), steps: [], tree: TREE }),
 };
 
@@ -102,7 +105,7 @@ test('a child run\'s row says whose child it is; its link opens the parent in th
   await t.settle();
   const host = t.draw();
   const link = host.querySelector('.pipeline-run-row[data-run-id="run_2"] [data-run-open-run]');
-  assert.equal(link.textContent, 'child of main run 3');
+  assert.equal(link.textContent, tEn('pipelines.runView.childOf', { run: runRef('main', 3) }));
   assert.equal(link.dataset.runOpenPipeline, 'ppl_main');
   assert.equal(host.querySelector('.pipeline-run-row[data-run-id="run_1"] [data-run-open-run]'), null, 'a run of its own has no parent link');
   assert.equal(t.viewer.handleKey({ target: link, key: 'Enter', preventDefault() {} }, HEAD), false, 'Enter on the link is the link\'s');
@@ -116,17 +119,17 @@ test('an open child run: its parent in the head, the call tree from the root, a 
   t.viewer.openRun('run_2', HEAD);
   await t.settle();
   let host = t.draw();
-  assert.equal(host.querySelector('.pipeline-run-head .pipeline-row-facts [data-run-open-run]').textContent, 'child of main run 3');
+  assert.equal(host.querySelector('.pipeline-run-head .pipeline-row-facts [data-run-open-run]').textContent, tEn('pipelines.runView.childOf', { run: runRef('main', 3) }));
   const tree = host.querySelector('.pipeline-run-head > .pipeline-run-values:last-child');
-  assert.equal(tree.querySelector('h3').textContent, 'Call tree');
-  assert.deepEqual([...tree.querySelectorAll('li')].map((item) => item.firstChild.textContent), ['main run 3', 'demo run 2 (this run)', 'sub run 4', 'demo run 1']);
-  assert.equal(tree.querySelector('li li li').firstChild.textContent, 'sub run 4', 'the grandchild sits under its parent');
+  assert.equal(tree.querySelector('h3').textContent, tEn('pipelines.runView.callTree'));
+  assert.deepEqual([...tree.querySelectorAll('li')].map((item) => item.firstChild.textContent), [runRef('main', 3), tEn('pipelines.runView.thisRun', { run: runRef('demo', 2) }), runRef('sub', 4), runRef('demo', 1)]);
+  assert.equal(tree.querySelector('li li li').firstChild.textContent, runRef('sub', 4), 'the grandchild sits under its parent');
 
   t.viewer.selectSegment('design');
   await t.settle();
   host = t.draw();
   const open = host.querySelector('.pipeline-step-detail [data-run-open-run]');
-  assert.equal(open.textContent, 'Open child run: sub run 4');
+  assert.equal(open.textContent, tEn('pipelines.step.openChildRun', { run: runRef('sub', 4) }));
   assert.doesNotMatch(host.querySelector('.pipeline-step-detail').textContent, /This step has no session/);
   assert.equal(t.click(host, '.pipeline-step-detail [data-run-open-run]'), true);
   assert.deepEqual(t.elsewhere, ['ppl_sub/run_s4']);
@@ -276,7 +279,7 @@ test('a held run is answered in its head: an option posts its choice, a typed an
   let gone = false;
   const t = setup({
     more: {
-      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: holds.length ? 'holding' : 'running', holds }), steps: [step('design', 1, 'held')] }),
+      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: holds.length ? 'holding' : 'running', holds }), steps: [step('design', 1, 'held')] }), // i18n-ignore: state and hold values are data
       'POST /api/pipelines/ppl_1/runs/run_2/holds/h1/answer': (body) => {
         posted.push(body);
         holds = [];
@@ -294,7 +297,7 @@ test('a held run is answered in its head: an option posts its choice, a typed an
   await t.settle();
   assert.deepEqual(posted, []);
   host = t.draw({ narrow: true });
-  assert.equal(host.querySelector('[data-hold-id="h1"] .pipelines-problem').textContent, 'Type an answer first.');
+  assert.equal(host.querySelector('[data-hold-id="h1"] .pipelines-problem').textContent, tEn('pipelines.runView.typeFirst'));
   // A typed answer, read from the page.
   doc.body.replaceChildren(host);
   host.querySelector('[data-run-hold-text="h1"]').value = 'looks good, ship it';
@@ -310,7 +313,7 @@ test('a held run is answered in its head: an option posts its choice, a typed an
   holds = [{ ...gate, id: 'h2' }];
   const u = setup({
     more: {
-      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: 'holding', holds: gone ? [] : holds }), steps: [step('design', 1, 'held')] }),
+      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: 'holding', holds: gone ? [] : holds }), steps: [step('design', 1, 'held')] }), // i18n-ignore: state and hold values are data
     },
   });
   u.viewer.openRun('run_2', HEAD);
@@ -330,7 +333,7 @@ test('a refresh while an answer is typed keeps the field\'s focus and caret (a p
   let live = false;
   let t = null;
   t = setup({
-    more: { 'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: 'holding', holds: [gate] }), steps: [step('design', 1, 'held')] }) },
+    more: { 'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: 'holding', holds: [gate] }), steps: [step('design', 1, 'held')] }) }, // i18n-ignore: state and hold values are data
     // As the editor does: the Runs tab drawn again in place of the old one.
     onPaint: () => { if (live) doc.body.replaceChildren(t.draw({ narrow: true })); },
   });
@@ -384,7 +387,7 @@ test('a run of a text without positions is laid out with the schema: tall cards 
     '',
   ].join('\n');
   const head = { ...HEAD, model: parsePipelineText(text).model };
-  const t = setup({ steps: [step('a', 1, 'running')] });
+  const t = setup({ steps: [step('a', 1, 'running')] }); // i18n-ignore: state and hold values are data
   t.viewer.openRun('run_2', head);
   await t.settle();
   doc.body.replaceChildren(t.viewer.body(doc, { pipeline: head, schema, view: { x: 0, y: 0, k: 1 } }));
@@ -407,14 +410,14 @@ test('the full run view names a maintainer gate\'s case by its step: the body ha
   const gateHead = { ...HEAD, model: parsePipelineText(TEXT('  gate:\n    type: maintainer_gate\n    inputs: { board: design.board }\n    options: [approve, redo]')).model };
   const gate = { id: 'h1', kind: 'step', stepId: 'stp_gate_1', cardId: null, cardDeferred: true, since: '2026-12-18T08:00:00.000Z' };
   const t = setup({
-    more: { 'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: 'holding', holds: [gate] }), steps: [step('design', 1, 'succeeded'), step('gate', 1, 'held')] }) },
+    more: { 'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state: 'holding', holds: [gate] }), steps: [step('design', 1, 'succeeded'), step('gate', 1, 'held')] }) }, // i18n-ignore: state and hold values are data
   });
   t.viewer.openRun('run_2', gateHead);
   await t.settle();
   const host = doc.createElement('div');
   host.append(t.viewer.body(doc, { pipeline: gateHead, schema, view: { x: 0, y: 0, k: 1 } }));
   assert.deepEqual([...host.querySelectorAll('.pipeline-case-line')].map((line) => line.textContent), [
-    'The maintainer answers the gate gate; the card comes to you if it gives up or runs out of time.',
+    tEn('pipelines.runView.caseGateNamed', { segment: 'gate' }),
   ]);
 });
 
@@ -426,10 +429,10 @@ test('the run head\'s controls: pause posts at once, stop and cancel ask first, 
   const t = setup({
     confirm: (question) => { asked.push(question); return yes; },
     more: {
-      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { holds }), steps: [step('design', 1, 'running')] }),
+      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { holds }), steps: [step('design', 1, 'running')] }), // i18n-ignore: state and hold values are data
       'POST /api/pipelines/ppl_1/runs/run_2/control': (body) => {
         posted.push(body);
-        if (body.action === 'pause') holds = [{ id: 'h9', kind: 'paused', pending: true }];
+        if (body.action === 'pause') holds = [{ id: 'h9', kind: 'paused', pending: true }]; // i18n-ignore: state and hold values are data
         return { ok: true, runId: 'run_2', action: body.action };
       },
     },
@@ -438,7 +441,7 @@ test('the run head\'s controls: pause posts at once, stop and cancel ask first, 
   await t.settle();
   let host = t.draw({ narrow: true });
   const shown = () => [...host.querySelectorAll('[data-run-control]')].map((node) => [node.dataset.runControl, node.textContent, node.disabled]);
-  assert.deepEqual(shown(), [['pause', 'Pause', false], ['stop', 'Stop', false], ['cancel', 'Cancel', false]]);
+  assert.deepEqual(shown(), [['pause', tEn('pipelines.shared.pause'), false], ['stop', tEn('common.action.stop'), false], ['cancel', tEn('common.action.cancel'), false]]);
   assert.equal(t.click(host, '[data-run-control="pause"]'), true);
   await t.settle();
   await t.settle();
@@ -460,14 +463,14 @@ test('the run head\'s controls: pause posts at once, stop and cancel ask first, 
   assert.deepEqual(posted, [{ action: 'pause' }, { action: 'cancel' }]);
   // A refusal: the relay's words under the buttons.
   const other = setup({
-    more: { 'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2), steps: [step('design', 1, 'running')] }) },
+    more: { 'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2), steps: [step('design', 1, 'running')] }) }, // i18n-ignore: state and hold values are data
   });
   other.viewer.openRun('run_2', HEAD);
   await other.settle();
   other.click(other.draw({ narrow: true }), '[data-run-control="pause"]');
   await other.settle();
   await other.settle();
-  assert.equal(other.draw({ narrow: true }).querySelector('.pipeline-run-controls .pipelines-problem').textContent, 'Refused: not here');
+  assert.equal(other.draw({ narrow: true }).querySelector('.pipeline-run-controls .pipelines-problem').textContent, tEn('pipelines.runView.controlRefused', { error: 'not here' }));
 });
 
 test('a failed step the run holds for gets Retry with its step; an ended run has no controls', async () => {
@@ -475,15 +478,15 @@ test('a failed step the run holds for gets Retry with its step; an ended run has
   let state = 'holding';
   const t = setup({
     more: {
-      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state, holds: state === 'holding' ? [{ id: 'h2', kind: 'failure', stepId: 'stp_design_1' }] : [] }), steps: [step('design', 1, 'failed')] }),
-      'POST /api/pipelines/ppl_1/runs/run_2/control': (body) => { posted.push(body); state = 'failed'; return { ok: true }; },
+      'GET /api/pipelines/ppl_1/runs/run_2': () => ({ run: run(2, { state, holds: state === 'holding' ? [{ id: 'h2', kind: 'failure', stepId: 'stp_design_1' }] : [] }), steps: [step('design', 1, 'failed')] }), // i18n-ignore: state and hold values are data
+      'POST /api/pipelines/ppl_1/runs/run_2/control': (body) => { posted.push(body); state = 'failed'; return { ok: true }; }, // i18n-ignore: state and hold values are data
     },
   });
   t.viewer.openRun('run_2', HEAD);
   await t.settle();
   let host = t.draw({ narrow: true });
   const retry = host.querySelector('[data-run-control="retry_step"]');
-  assert.equal(retry.textContent, 'Retry');
+  assert.equal(retry.textContent, tEn('common.action.retry'));
   assert.equal(retry.dataset.runControlStep, 'stp_design_1');
   t.click(host, '[data-run-control="retry_step"]');
   await t.settle();

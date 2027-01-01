@@ -628,8 +628,18 @@ export function createSessionProjectRefs({ db, selfRelayId, now = () => Date.now
     }
   }
 
+  // The keys of a project of this relay (and its slice) by their ids, or null: a person reads keys, never ids.
+  function keysOf(projectId, sliceId = null) {
+    try {
+      stmts();
+      return projects().sessionRefKeys(projectId, sliceId);
+    } catch {
+      return null;
+    }
+  }
+
   return {
-    available, selfRelayId: selfId, resolve, milestonePart, write, writeChecked, count, repoint, markVerified, read, settleInherited, pendingInherited, carryToCompacted, creatorLineage,
+    available, selfRelayId: selfId, resolve, keysOf, milestonePart, write, writeChecked, count, repoint, markVerified, read, settleInherited, pendingInherited, carryToCompacted, creatorLineage,
     writeImport, importerOf, clearImporter,
   };
 }

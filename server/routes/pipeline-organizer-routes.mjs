@@ -24,7 +24,8 @@
 //   GET|POST /api/pipeline-organizer/settings
 //                                   { sort?: name | last_run | last_change, agentsMayOrganize?: bool }
 //   POST /api/pipeline-organizer/agent-changes/:changeId
-//                                   { answer: undo | ok }: the Inbox notice holding that change
+//                                   { answer: undo | ok, lastChangeId? }: the Inbox notice holding
+//                                   that change, up to the card's newest change
 //
 // The overview reads all of it with GET /api/pipelines (`organizer`, and
 // `org` and `attention` per pipeline).
@@ -60,6 +61,6 @@ export function registerPipelineOrganizerRoutes(app, { auth, service, handle }) 
     if (agentsMayOrganize !== undefined) service().organizer.setAgentsMayOrganize(OWNER, agentsMayOrganize);
     return settings();
   }));
-  app.post(P.agentChange, auth, handle('agent changes', (req) => service().organizer.answerAgentChange(OWNER, req.params.changeId, bodyOf(req).answer)));
+  app.post(P.agentChange, auth, handle('agent changes', (req) => service().organizer.answerAgentChange(OWNER, req.params.changeId, bodyOf(req).answer, bodyOf(req).lastChangeId)));
   app.post(P.groups, auth, handle('pipeline groups', (req) => service().organizeGroups(OWNER, pick(bodyOf(req), ['create', 'rename', 'delete', 'collapse']))));
 }

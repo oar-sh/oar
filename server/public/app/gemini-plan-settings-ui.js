@@ -20,6 +20,11 @@ import {
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
 import { updateProviderReadinessInputs } from './provider-readiness.mjs';
 import { showTransientRelayNotice } from './store.js';
+import { t } from './i18n-core.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
 
 // The only hosts this section links for installing agy: Google's install page
 // and the official release page (fake installers have carried malware).
@@ -60,34 +65,39 @@ export function safeGoogleSignInLink(url) {
 
 /** The binary line: `{ text, state }`. */
 export function geminiPlanAgyStatus(agy = {}) {
-  const supported = Array.isArray(agy?.supported) && agy.supported.length ? agy.supported.join(', ') : '';
-  const supportedText = supported ? ` Supported: ${supported}.` : '';
+  const supported = Array.isArray(agy?.supported) && agy.supported.length ? sepList(agy.supported) : '';
+  const withSupported = (text) => (supported ? t('providers.geminiPlan.withSupported', '{text} Supported: {versions}.', { text, versions: supported }) : text);
   switch (agy?.state) {
-    case 'ok':
-      return { text: `agy ${agy.version || ''} found${agy.path ? ` at ${agy.path}` : ''} and verified.${agy.pinned ? ' Runs from the read-only pinned copy.' : ''}`.replace(/\s+/g, ' ').trim(), state: 'active' };
+    case 'ok': {
+      const found = agy.path
+        ? t('providers.geminiPlan.agyFoundAt', 'agy {version} found at {path} and verified.', { version: agy.version || '', path: agy.path })
+        : t('providers.geminiPlan.agyFound', 'agy {version} found and verified.', { version: agy.version || '' });
+      const text = agy.pinned ? t('providers.geminiPlan.foundPinned', '{found} Runs from the read-only pinned copy.', { found }) : found;
+      return { text: text.replace(/\s+/g, ' ').trim(), state: 'active' };
+    }
     case 'unsupported':
-      return { text: `${agy.message || 'This agy version is not supported.'}${supportedText}`, state: 'error' };
+      return { text: withSupported(agy.message || t('providers.geminiPlan.agyUnsupported', 'This agy version is not supported.')), state: 'error' };
     case 'hash':
     case 'writable':
     case 'not_executable':
-      return { text: agy.message || 'agy was found but refused.', state: 'error' };
+      return { text: agy.message || t('providers.geminiPlan.agyRefused', 'agy was found but refused.'), state: 'error' };
     case 'cpu_unsupported':
-      return { text: agy.message || 'agy was found, but it does not run on this processor (it needs CPU instructions this host lacks).', state: 'error' };
+      return { text: agy.message || t('providers.geminiPlan.agyCpuUnsupported', 'agy was found, but it does not run on this processor (it needs CPU instructions this host lacks).'), state: 'error' };
     default:
-      return { text: `agy is not installed on the relay host. Install it with Google's installer, then check again.${supportedText}`, state: 'unconfigured' };
+      return { text: withSupported(t('providers.geminiPlan.agyMissing', 'agy is not installed on the relay host. Install it with Google\'s installer, then check again.')), state: 'unconfigured' };
   }
 }
 
 /** The sign-in line: `{ text, state }`. */
 export function geminiPlanLoginStatus(settings = {}) {
-  if (settings?.agy?.state !== 'ok') return { text: 'Sign-in needs a verified agy.', state: 'unconfigured' };
+  if (settings?.agy?.state !== 'ok') return { text: t('providers.geminiPlan.loginNeedsAgy', 'Sign-in needs a verified agy.'), state: 'unconfigured' };
   switch (settings?.login?.state) {
     case 'signed_in':
-      return { text: 'Signed in to Google. agy keeps the login in its own store on the relay host; OAR never reads it.', state: 'active' };
+      return { text: t('providers.geminiPlan.loginSignedIn', 'Signed in to Google. agy keeps the login in its own store on the relay host; OAR never reads it.'), state: 'active' };
     case 'signed_out':
-      return { text: 'Not signed in. Sign in to use Gemini on your Google AI plan.', state: 'saved' };
+      return { text: t('providers.geminiPlan.loginSignedOut', 'Not signed in. Sign in to use Gemini on your Google AI plan.'), state: 'saved' };
     default:
-      return { text: 'Sign-in not checked yet.', state: 'unconfigured' };
+      return { text: t('providers.geminiPlan.loginUnchecked', 'Sign-in not checked yet.'), state: 'unconfigured' };
   }
 }
 
@@ -101,19 +111,19 @@ export function geminiPlanLoginView(flow = {}) {
   const view = { open: ACTIVE_FLOW_STATES.has(current) || current === 'error', link, canSend: Boolean(link), canRetry: false, poll: ACTIVE_FLOW_STATES.has(current), text: '' };
   switch (current) {
     case 'starting':
-      view.text = 'Starting the sign-in…';
+      view.text = t('providers.geminiPlan.flowStarting', 'Starting the sign-in…');
       break;
     case 'awaiting_code':
       view.text = link
-        ? 'Open the link, sign in with Google, then paste the code it shows, or the whole address your browser landed on.'
-        : 'agy offered a sign-in link that is not Google\'s; it is not shown. Get a new link.';
+        ? t('providers.geminiPlan.flowAwaitingCode', 'Open the link, sign in with Google, then paste the code it shows, or the whole address your browser landed on.')
+        : t('providers.geminiPlan.flowForeignLink', 'agy offered a sign-in link that is not Google\'s; it is not shown. Get a new link.');
       view.canRetry = true;
       break;
     case 'exchanging':
-      view.text = 'Code sent. Waiting for agy to finish the sign-in…';
+      view.text = t('providers.geminiPlan.flowExchanging', 'Code sent. Waiting for agy to finish the sign-in…');
       break;
     case 'error':
-      view.text = `The sign-in did not finish: ${flow?.error || 'unknown error'}`;
+      view.text = t('providers.geminiPlan.flowError', 'The sign-in did not finish: {error}', { error: flow?.error || t('common.error.unknown', 'unknown error') });
       view.canRetry = true;
       break;
     default:
@@ -224,7 +234,7 @@ export async function refreshGeminiPlanSettingsState({ probe = false } = {}) {
 /** Settings opened: the payload with the (cached) sign-in check. */
 export async function refreshGeminiPlanSection() {
   const settings = await refreshGeminiPlanSettingsState({ probe: true });
-  if (!settings) setText('gemini-plan-agy-status', 'Unable to load the Google AI plan settings.', 'error');
+  if (!settings) setText('gemini-plan-agy-status', t('providers.geminiPlan.loadFailed', 'Unable to load the Google AI plan settings.'), 'error');
 }
 
 async function run(action, { failure, success = '' } = {}) {
@@ -247,8 +257,8 @@ async function run(action, { failure, success = '' } = {}) {
 
 export async function toggleGeminiPlanProvider(enabled) {
   await run(() => updateGeminiPlanSettings({ enabled: enabled === true }), {
-    failure: 'Failed to switch the Google AI plan.',
-    success: enabled ? 'Gemini on the Google AI plan switched on.' : 'Gemini on the Google AI plan switched off.',
+    failure: t('providers.geminiPlan.toggleFailed', 'Failed to switch the Google AI plan.'),
+    success: enabled ? t('providers.geminiPlan.switchedOn', 'Gemini on the Google AI plan switched on.') : t('providers.geminiPlan.switchedOff', 'Gemini on the Google AI plan switched off.'),
   });
 }
 
@@ -256,19 +266,19 @@ export async function saveGeminiPlanSettings() {
   const agyPath = String(element('gemini-plan-agy-path-input')?.value || '').trim();
   const pinCopy = element('gemini-plan-pin-copy-toggle')?.checked === true;
   await run(() => updateGeminiPlanSettings({ agyPath, pinCopy }), {
-    failure: 'Failed to save the Google AI plan settings.',
-    success: 'Google AI plan settings saved.',
+    failure: t('providers.geminiPlan.saveFailed', 'Failed to save the Google AI plan settings.'),
+    success: t('providers.geminiPlan.saved', 'Google AI plan settings saved.'),
   });
 }
 
 export async function checkGeminiPlanSignInNow() {
-  await run(() => checkGeminiPlanSignIn(), { failure: 'Failed to check the Google sign-in.' });
+  await run(() => checkGeminiPlanSignIn(), { failure: t('providers.geminiPlan.checkFailed', 'Failed to check the Google sign-in.') });
 }
 
 export async function startGeminiPlanSignIn() {
   const code = element('gemini-plan-login-code');
   if (code) code.value = '';
-  await run(() => geminiPlanLoginStep('start'), { failure: 'The sign-in could not be started.' });
+  await run(() => geminiPlanLoginStep('start'), { failure: t('providers.geminiPlan.startFailed', 'The sign-in could not be started.') });
 }
 
 export async function sendGeminiPlanSignInCode() {
@@ -280,18 +290,18 @@ export async function sendGeminiPlanSignInCode() {
   }
   // The field is cleared at once: the page keeps no copy of the code.
   if (field) field.value = '';
-  await run(() => geminiPlanLoginStep('code', code), { failure: 'The code was not accepted.' });
+  await run(() => geminiPlanLoginStep('code', code), { failure: t('providers.geminiPlan.codeRejected', 'The code was not accepted.') });
 }
 
 export async function cancelGeminiPlanSignIn() {
   const field = element('gemini-plan-login-code');
   if (field) field.value = '';
-  await run(() => geminiPlanLoginStep('cancel'), { failure: 'The sign-in could not be cancelled.' });
+  await run(() => geminiPlanLoginStep('cancel'), { failure: t('providers.geminiPlan.cancelFailed', 'The sign-in could not be cancelled.') });
 }
 
 export async function signOutGeminiPlan() {
-  if (!confirm('Sign agy out of Google on the relay host?')) return;
-  await run(() => geminiPlanLoginStep('logout'), { failure: 'Sign-out failed.', success: 'Signed out of Google.' });
+  if (!confirm(t('providers.geminiPlan.signOutConfirm', 'Sign agy out of Google on the relay host?'))) return;
+  await run(() => geminiPlanLoginStep('logout'), { failure: t('providers.geminiPlan.signOutFailed', 'Sign-out failed.'), success: t('providers.geminiPlan.signedOut', 'Signed out of Google.') });
 }
 
 async function pollLogin() {

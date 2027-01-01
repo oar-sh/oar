@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 
 import { withRemotePromptHeader } from '../../../shared/remote-relay-contract.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Remote-relay pieces of the transcript, the sidebar and the composer, on the
 // app's REAL index.html (scripts not executed) with the real modules on top:
@@ -148,7 +149,7 @@ test('the sidebar marks conversations another relay created', () => {
   const remote = items.find((item) => item.querySelector('.conv-title').textContent.startsWith('report builder'));
   const local = items.find((item) => item.querySelector('.conv-title').textContent.startsWith('sidebar polish'));
   const button = remote.querySelector('.conv-meta button.conv-info-btn');
-  assert.equal(button.getAttribute('aria-label'), 'Details: started by an agent');
+  assert.equal(button.getAttribute('aria-label'), tEn('journal.rowInfo.details', { items: tEn('journal.rowInfo.startedByAgent') }));
   const menu = openInfoMenu(remote);
   const entry = menu.querySelector('[data-menu-item="origin"]');
   assert.equal(entry.textContent, 'Started by an agent on relay “win-test”');
@@ -345,9 +346,9 @@ test('an agent\'s prompt folds into one row and its reply stays as it is, like t
   assert.ok(fold, 'the row is the prompt node\'s own');
   assert.equal(row('fx-p1').firstElementChild, fold);
   assert.equal(fold.open, false);
-  assert.equal(fold.querySelector('.agent-exchange-text').textContent, 'note from win-test · report builder');
-  assert.equal(fold.querySelector('.agent-exchange-status').textContent, 'answered below');
-  assert.equal(fold.querySelector('summary').getAttribute('title'), 'note from win-test · report builder · answered below');
+  assert.equal(fold.querySelector('.agent-exchange-text').textContent, `${tEn('journal.agentExchange.noteFrom', { from: 'win-test' })} · report builder`);
+  assert.equal(fold.querySelector('.agent-exchange-status').textContent, tEn('journal.agentExchange.replied'));
+  assert.equal(fold.querySelector('summary').getAttribute('title'), `${tEn('journal.agentExchange.noteFrom', { from: 'win-test' })} · report builder · ${tEn('journal.agentExchange.replied')}`);
   assert.deepEqual(classesOf('fx-p1'), ['agent-exchange-head', 'agent-exchange-closed']);
   // The reply can carry a line for the user: no class of the fold reaches it.
   assert.deepEqual(classesOf('fx-a2'), []);
@@ -381,13 +382,13 @@ test('a running agent turn\'s live bubble and reply stay out of the fold, and a 
   view.renderMessages([
     { id: 'fx-p4', role: 'user', text: 'rerun the suite', origin: ORIGIN, timestamp: fxAt(4) },
   ], false, { conversationId: conv });
-  assert.equal(foldRow('fx-p4').querySelector('.agent-exchange-status').textContent, 'no reply yet');
+  assert.equal(foldRow('fx-p4').querySelector('.agent-exchange-status').textContent, tEn('journal.agentExchange.none'));
 
   view.showThinking('fx-p4', false);
   const bubble = document.getElementById('thinking-indicator');
   assert.equal(bubble.previousElementSibling, row('fx-p4'));
   assert.deepEqual(liveBubbleClasses(), []);
-  assert.equal(foldRow('fx-p4').querySelector('.agent-exchange-status').textContent, 'working…');
+  assert.equal(foldRow('fx-p4').querySelector('.agent-exchange-status').textContent, tEn('journal.agentExchange.working'));
 
   // The reply arrives the way the socket appends it: a failed turn's note
   // names its prompt only through the anchor.
@@ -420,7 +421,7 @@ test('an agent\'s prompt stays open while its turn works', async () => {
   view.showThinking('fx-p8', false);
   try {
     assert.equal(foldRow('fx-p8').open, true);
-    assert.equal(foldRow('fx-p8').querySelector('.agent-exchange-status').textContent, 'working…');
+    assert.equal(foldRow('fx-p8').querySelector('.agent-exchange-status').textContent, tEn('journal.agentExchange.working'));
     assert.deepEqual(classesOf('fx-p8'), ['agent-exchange-head']);
     // The pass opening it is not a choice of the user's: still open, and
     // still the pass's to close.
@@ -444,7 +445,7 @@ test('an agent\'s prompt folds by itself once it is replied to, and the reply sh
   // The reply lands before the opened row's toggle has fired.
   view.removeThinking();
   view.appendMessage({ role: 'assistant', text: 'the totals add up', timestamp: fxAt(9, 40) }, false, 'fx-a9', false, 'fx-p9');
-  assert.equal(foldRow('fx-p9').querySelector('.agent-exchange-status').textContent, 'answered below');
+  assert.equal(foldRow('fx-p9').querySelector('.agent-exchange-status').textContent, tEn('journal.agentExchange.replied'));
   assert.equal(foldRow('fx-p9').open, false);
   assert.deepEqual(classesOf('fx-p9'), ['agent-exchange-head', 'agent-exchange-closed']);
   assert.deepEqual(classesOf('fx-a9'), []);

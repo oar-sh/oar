@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // The Gemini (Google AI plan) usage card on an isolated relay: no meter, the
 // note that quota left is not reported over ACP, and "Check quota now",
@@ -41,8 +42,8 @@ test.describe("Gemini plan usage card", () => {
     const card = usage.providers.find((entry) => entry.provider === "gemini-plan");
     expect(card).toBeTruthy();
     expect(card.meters).toEqual([]);
-    expect(card.notes.map((note) => note.text)).toContain("Quota left is not reported over ACP; Plus has a weekly limit.");
-    expect(card.actions).toEqual([expect.objectContaining({ id: "gemini-plan-quota-check", label: "Check quota now" })]);
+    expect(card.notes.map((note) => note.text)).toContain(tEn("planUsage.geminiPlan.quotaNote"));
+    expect(card.actions).toEqual([expect.objectContaining({ id: "gemini-plan-quota-check", label: tEn("planUsage.geminiPlan.quotaCheck.label") })]);
 
     const checks = [];
     page.on("request", (req) => {
@@ -58,18 +59,18 @@ test.describe("Gemini plan usage card", () => {
     await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
 
     const tab = page.locator('[data-usage-tab="gemini-plan"]');
-    await expect(tab).toHaveText("Gemini plan");
+    await expect(tab).toHaveText(tEn("usage.tab.geminiPlan"));
     await tab.click();
     const panel = page.locator('[data-usage-panel="gemini-plan"]');
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText("Quota left is not reported over ACP; Plus has a weekly limit.");
+    await expect(panel).toContainText(tEn("planUsage.geminiPlan.quotaNote"));
     await expect(panel.locator("[data-meter-id]")).toHaveCount(0);
     const button = panel.locator('[data-usage-action="gemini-plan-quota-check"]');
-    await expect(button).toHaveText("Check quota now");
+    await expect(button).toHaveText(tEn("usage.action.checkQuota"));
     await expect(button).toHaveAttribute("title", /sends Google telemetry/);
 
     // Opening the card, switching tabs and Refresh check nothing.
-    const otherTab = page.locator("[data-usage-tab]").filter({ hasNotText: "Gemini plan" }).first();
+    const otherTab = page.locator("[data-usage-tab]").filter({ hasNotText: tEn("usage.tab.geminiPlan") }).first();
     await otherTab.click();
     await tab.click();
     await page.locator("#summary-modal-refresh").click();
@@ -83,7 +84,7 @@ test.describe("Gemini plan usage card", () => {
     await expect.poll(() => checks.length).toBe(1);
     const errorRow = page.locator('[data-usage-panel="gemini-plan"] [data-note-id="gemini-plan-quota-error"]');
     await expect(errorRow).toBeVisible();
-    await expect(errorRow).toContainText("Quota check");
+    await expect(errorRow).toContainText(tEn("planUsage.geminiPlan.quota.checkLabel"));
     await expect(errorRow).toContainText("failed");
     // The row is the fact (label, value, time); its title says that the check
     // failed and when. The reason is said once, in the "Why:" line of the card.
@@ -185,14 +186,14 @@ test.describe("Gemini plan usage card", () => {
     }
 
     // Tokens mode: the twin, as on the Claude tab; Cost mode back as before.
-    await panel.locator(".plan-usage-chart-unit label", { hasText: "Tokens" }).first().click();
+    await panel.locator(".plan-usage-chart-unit label", { hasText: tEn("usage.chart.unitTokens") }).first().click();
     await expect(unitRadio("tokens")).toBeChecked();
     await expect(shownLabels).toHaveText(["Daily tokens, last 30 days", "Where the tokens go, last 30 days"]);
     await setTheme("dark");
     await shot("gemini-plan-tokens-1280-dark.png");
     await page.setViewportSize({ width: 375, height: 812 });
     await expect(shownLabels).toHaveText(["Daily tokens, last 30 days", "Where the tokens go, last 30 days"]);
-    await panel.locator(".plan-usage-chart-unit label", { hasText: "Cost" }).first().click();
+    await panel.locator(".plan-usage-chart-unit label", { hasText: tEn("usage.chart.unitCost") }).first().click();
     await expect(shownLabels.first()).toHaveText("Daily use at API prices (estimate, unconfirmed), last 30 days");
     expect(await panel.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
     for (const theme of ["dark", "light"]) {

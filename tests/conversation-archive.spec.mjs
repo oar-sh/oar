@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { expect, test } from "@playwright/test";
+import { tEn, escapeRe } from "./i18n-en.mjs";
 import { relayDataDir, relayToken } from "./e2e-env.mjs";
 import { readRelaySecretsFile, relaySecretsPath } from "../server/services/owner-secret-store.mjs";
 import { mintAgentTokenWithKey } from "../shared/relay-credentials.mjs";
@@ -116,8 +117,8 @@ for (const profile of [
         // An archived chat that is opened cannot be sent to.
         await page.evaluate(async (id) => { await window.openConversation(id); }, second);
         await expect(page.locator("#send-btn")).toBeDisabled();
-        await expect(page.locator("#send-btn")).toHaveAttribute("title", /archived/);
-        await expect(page.locator("#chat-menu-archive")).toHaveText(/Unarchive conversation/);
+        await expect(page.locator("#send-btn")).toHaveAttribute("title", tEn("composer.archived"));
+        await expect(page.locator("#chat-menu-archive")).toHaveText(new RegExp(escapeRe(tEn("app.menu.unarchive"))));
       } finally {
         for (const id of [first, second]) {
           await request.delete(`/api/conversation/${id}`, { headers }).catch(() => {});

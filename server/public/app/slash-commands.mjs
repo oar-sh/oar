@@ -4,25 +4,28 @@
 // typo guard in sendMessage() asks matchesKnownCommand(). Adding a command is
 // one entry here plus its intercept in sendMessage.
 
+import { t } from './i18n-core.mjs';
+
+// Command names, usage lines and argument hints are syntax and stay as typed; descriptions are translated.
 export const SLASH_COMMANDS = [
   {
     name: 'compact',
-    description: 'Branch to a fresh conversation seeded with summary context',
+    description: t('commands.slash.compact', 'Branch to a fresh conversation seeded with summary context'),
     usage: '/compact',
     subcommands: [],
     argHints: [],
   },
   {
     name: 'preview',
-    description: 'Publish a port or folder on the public preview URL',
+    description: t('commands.slash.preview', 'Publish a port or folder on the public preview URL'),
     usage: '/preview <port|dir> [label]',
     subcommands: [
-      { name: 'list', description: 'List live previews' },
-      { name: 'close', description: 'Close a preview', dynamicArgs: 'previews' },
+      { name: 'list', description: t('commands.slash.previewList', 'List live previews') },
+      { name: 'close', description: t('commands.slash.previewClose', 'Close a preview'), dynamicArgs: 'previews' },
     ],
     argHints: [
-      { hint: '<port>', description: 'proxy an already-running dev server' },
-      { hint: '<dir>', description: 'serve a folder statically' },
+      { hint: '<port>', description: t('commands.slash.portHint', 'proxy an already-running dev server') },
+      { hint: '<dir>', description: t('commands.slash.dirHint', 'serve a folder statically') },
     ],
   },
 ];
@@ -66,7 +69,7 @@ export function evaluateUnknownCommandGuard(text, { slot = null, now = Date.now(
   }
   return {
     warn: true,
-    notice: `Unknown command ${value.split(/\s+/, 1)[0]} — press send again to send as text.`,
+    notice: t('commands.slash.unknown', 'Unknown command {command} — press send again to send as text.', { command: value.split(/\s+/, 1)[0] }),
     slot: { text: value, at: now },
   };
 }
@@ -125,7 +128,7 @@ function previewTokenItems(prefix, previews, conversationId) {
     display: entry.token.slice(0, 8),
     description: mine.includes(entry) || !entry.conversationId
       ? String(entry.label || '')
-      : `${entry.label || ''} · session ${String(entry.conversationId).slice(0, 8)}`,
+      : t('commands.slash.previewOfSession', '{label} · session {session}', { label: entry.label || '', session: String(entry.conversationId).slice(0, 8) }),
   }));
 }
 

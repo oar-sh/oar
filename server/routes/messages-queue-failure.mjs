@@ -130,6 +130,7 @@ export function createFailQueueMessage({
     const ownerSessionId = normalizeSessionWorkerId(queueRow?.owner_sdk_session_id);
     if (ownerSessionId && settleWorker) {
       if (markWorkerError) {
+        sessionWorkerSupervisor?.noteTurnFailed?.(ownerSessionId);
         sessionWorkerSupervisor?.markError?.(ownerSessionId, `queue-failed:${failureRecord?.code || failureRecord?.error || 'unknown'}`);
         emitSessionWorkerTelemetry('queue.message.failed', {
           sessionId: ownerSessionId,

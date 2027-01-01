@@ -5,9 +5,11 @@
 // through to a help line, never to the model.
 
 import { apiFetch } from './api-client.js';
+import { t } from './i18n-core.mjs';
 
-export const PREVIEW_COMMAND_HELP =
-  'Usage: /preview <port> [label] · /preview <dir> [label] · /preview list · /preview close [token-prefix]';
+export const PREVIEW_COMMAND_HELP = t('commands.preview.help', 'Usage: {usage}', {
+  usage: '/preview <port> [label] · /preview <dir> [label] · /preview list · /preview close [token-prefix]',
+});
 
 /**
  * Returns null when the text is not a /preview command at all (the composer
@@ -46,15 +48,20 @@ async function closeByPrefix(tokenPrefix, conversationId) {
     ? previews.filter((entry) => String(entry.token || '').startsWith(tokenPrefix))
     : previews;
   if (matches.length === 0) {
-    return { ok: false, notice: tokenPrefix ? `No preview matches "${tokenPrefix}".` : 'No live previews in this conversation.' };
+    return {
+      ok: false,
+      notice: tokenPrefix
+        ? t('commands.preview.noMatch', 'No preview matches "{prefix}".', { prefix: tokenPrefix })
+        : t('commands.preview.noneHere', 'No live previews in this conversation.'),
+    };
   }
   if (matches.length > 1) {
     const names = matches.map((entry) => `${entry.token.slice(0, 8)} (${entry.label})`).join(', ');
-    return { ok: false, notice: `Ambiguous — matches: ${names}. Use a longer prefix.` };
+    return { ok: false, notice: t('commands.preview.ambiguous', 'Ambiguous — matches: {names}. Use a longer prefix.', { names }) };
   }
   const closed = await apiFetch(`/api/previews/${encodeURIComponent(matches[0].token)}`, { method: 'DELETE' });
-  if (closed?.ok !== true) return { ok: false, notice: 'Close failed — the preview may already be gone.' };
-  return { ok: true, notice: `Preview closed: ${matches[0].label}` };
+  if (closed?.ok !== true) return { ok: false, notice: t('commands.preview.closeFailed', 'Close failed — the preview may already be gone.') };
+  return { ok: true, notice: t('commands.preview.closed', 'Preview closed: {label}', { label: matches[0].label }) };
 }
 
 /**
@@ -68,18 +75,20 @@ export async function runPreviewCommand(parsed, { conversationId = '' } = {}) {
   try {
     if (parsed.kind === 'list') {
       const listed = await apiFetch('/api/previews');
-      if (!listed) return { ok: false, notice: 'Could not reach the relay.' };
-      if (listed.enabled !== true) return { ok: false, notice: 'The preview lane is disabled on this relay.' };
+      if (!listed) return { ok: false, notice: t('commands.preview.unreachable', 'Could not reach the relay.') };
+      if (listed.enabled !== true) return { ok: false, notice: t('commands.preview.disabled', 'The preview lane is disabled on this relay.') };
       const previews = listed.previews || [];
-      if (!previews.length) return { ok: true, notice: 'No live previews.' };
+      if (!previews.length) return { ok: true, notice: t('commands.preview.none', 'No live previews.') };
       const lines = previews.map((entry) => {
         const target = entry.mode === 'static' ? entry.rootDir : `:${entry.targetPort}`;
+        const head = `${entry.token.slice(0, 8)} · ${entry.label} (${target})`;
         // Stored but not served until the relay could check it: no link.
         if (entry.unverified === true) {
-          return `${entry.token.slice(0, 8)} · ${entry.label} (${target}) — not served, could not be checked after the restart`;
+          return t('commands.preview.unverified', '{preview} — not served, could not be checked after the restart', { preview: head });
         }
-        const state = entry.online === false ? ' — offline' : '';
-        return `${entry.token.slice(0, 8)} · ${entry.label} (${target})${state} → ${entry.url}`;
+        return entry.online === false
+          ? t('commands.preview.offlineRow', '{preview} — offline → {url}', { preview: head, url: entry.url })
+          : `${head} → ${entry.url}`;
       });
       return { ok: true, notice: lines.join('\n') };
     }
@@ -98,15 +107,15 @@ export async function runPreviewCommand(parsed, { conversationId = '' } = {}) {
       // apiFetch swallows the response body on non-2xx, so the specific server
       // error (bad port, jail refusal, lane disabled) is not recoverable here;
       // point at the panel where the states are visible instead.
-      return { ok: false, notice: 'Preview failed — check the port/path, or whether the preview lane is enabled (Settings → Live previews).' };
+      return { ok: false, notice: t('commands.preview.failed', 'Preview failed — check the port/path, or whether the preview lane is enabled (Settings → Live previews).') };
     }
     return {
       ok: true,
       notice: created.existing === true
-        ? `Preview already published (same link): ${created.url}`
-        : `Preview published: ${created.url}`,
+        ? t('commands.preview.existing', 'Preview already published (same link): {url}', { url: created.url })
+        : t('commands.preview.published', 'Preview published: {url}', { url: created.url }),
     };
   } catch {
-    return { ok: false, notice: 'Preview command failed — could not reach the relay.' };
+    return { ok: false, notice: t('commands.preview.commandFailed', 'Preview command failed — could not reach the relay.') };
   }
 }

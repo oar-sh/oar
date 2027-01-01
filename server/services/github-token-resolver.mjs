@@ -9,6 +9,16 @@ import { restoreSqliteTempEnv } from './database-file.mjs';
 // to one spawn per modal open while still picking up a re-login promptly.
 export const GITHUB_TOKEN_CACHE_TTL_MS = 60_000;
 
+// The code a missing token's error carries. Its message stays English (logs,
+// agents); the usage card words it in the device's locale by this code.
+export const GITHUB_TOKEN_UNAVAILABLE = 'GITHUB_TOKEN_UNAVAILABLE';
+
+/** `{ errorCode, errorReason }` of a missing token's error (the reason as gh gave it), else `{}`. */
+export function githubTokenErrorFields(error) {
+  if (error?.code !== GITHUB_TOKEN_UNAVAILABLE) return {};
+  return { errorCode: GITHUB_TOKEN_UNAVAILABLE, errorReason: String(error.reason || '') };
+}
+
 /**
  * Resolve a GitHub token for quota/billing reads: an explicit environment
  * token wins, otherwise the CLI's own `gh auth token`.
@@ -36,7 +46,10 @@ export function createGitHubTokenResolver({ env = process.env, execFile = nodeEx
       githubTokenCache = null;
       const reason = String(stderr || stdout || '').trim();
       const reasonSuffix = reason ? ` (${reason})` : '';
-      cb(new Error(`GitHub token unavailable: run gh auth login or set GH_TOKEN/GITHUB_TOKEN${reasonSuffix}`));
+      const error = new Error(`GitHub token unavailable: run gh auth login or set GH_TOKEN/GITHUB_TOKEN${reasonSuffix}`);
+      error.code = GITHUB_TOKEN_UNAVAILABLE;
+      error.reason = reason;
+      cb(error);
     });
   };
 }

@@ -16,7 +16,14 @@ import {
   createClaudeApiCapWatch,
   createClaudeApiPlanUsage,
   createClaudeApiStopNoteLedger,
+  formatClaudeApiUsd,
 } from './plan-usage-claude-api.mjs';
+import { escapeRe, tEn } from '../public/app/i18n-test-helper.mjs';
+
+const NO_PRICE = tEn('planUsage.claudeApi.noPriceKnown');
+const incomplete = (cost) => tEn('planUsage.claudeApi.costIncomplete', { cost });
+const unpriced = (tokens) => tEn('planUsage.claudeApi.unpricedTokens', { tokens });
+const unpricedIncluded = (tokens) => tEn('planUsage.claudeApi.today.tokensHint', { tokens });
 
 // The Claude API card and its monthly cap, read from what the REAL booking
 // service writes into the REAL schema: today and this month are the relay's
@@ -193,9 +200,9 @@ test('a drop after resume (totals below the mark) books the run\'s tokens unpric
   });
   assert.equal(resumed.basis, 'run');
   const card = app.planUsage.buildCard();
-  assert.equal(noteOf(card, 'claude-api-spend-month').value, 'no price known');
-  assert.match(noteOf(card, 'claude-api-spend-month').text, /820 tokens had no known price/);
-  assert.match(meterOf(card, 'claude-api-monthly-cap').note, /Estimate incomplete/);
+  assert.equal(noteOf(card, 'claude-api-spend-month').value, NO_PRICE);
+  assert.ok(noteOf(card, 'claude-api-spend-month').text.includes(unpriced('820')));
+  assert.ok(meterOf(card, 'claude-api-monthly-cap').note.includes(tEn('planUsage.claudeApi.estimateIncomplete', { detail: unpriced('820') })));
   const cap = app.planUsage.getCapState();
   assert.equal(cap.reached, false);
   assert.equal(cap.incomplete, true);
@@ -204,7 +211,7 @@ test('a drop after resume (totals below the mark) books the run\'s tokens unpric
     runId: 'run-a', turnId: 't3', at: '2026-10-25T10:30:00.000Z',
     runCounts: [entry(SONNET, 1000, 200, 0.03)], sessionTotals: [entry(SONNET, 1200, 240, 0.12)],
   });
-  assert.equal(noteOf(app.planUsage.buildCard(), 'claude-api-spend-month').value, '$0.03 (estimate incomplete)');
+  assert.equal(noteOf(app.planUsage.buildCard(), 'claude-api-spend-month').value, incomplete('$0.03'));
 });
 
 test('costBasis unknown: tokens without a price, the model row says so, the priced ones still add up', () => {
@@ -214,10 +221,10 @@ test('costBasis unknown: tokens without a price, the model row says so, the pric
   const card = app.planUsage.buildCard();
   const byModel = card.details.find((section) => section.id === 'claude-api-spend-by-model');
   const rows = Object.fromEntries(byModel.rows.map((row) => [row.label, row]));
-  assert.equal(rows['claude-new-model'].value, 'no price known');
-  assert.match(rows['claude-new-model'].hint, /440 tokens had no known price/);
+  assert.equal(rows['claude-new-model'].value, NO_PRICE);
+  assert.ok(rows['claude-new-model'].hint.includes(unpriced('440')));
   assert.equal(rows['Claude Sonnet 5.5'].value, '$0.02');
-  assert.equal(noteOf(card, 'claude-api-spend-today').value, '$0.02 (estimate incomplete)');
+  assert.equal(noteOf(card, 'claude-api-spend-today').value, incomplete('$0.02'));
   // Nothing on the card counts turns (turn_count is per model row).
   assert.doesNotMatch(JSON.stringify(card), /\bturns? (today|this month|since)|\d+ turns?\b/);
 });
@@ -239,7 +246,7 @@ test('the cap: reached at the cap in cents, refusing with its figures; none set 
   // One episode at the cap: this local month and this cap.
   assert.equal(app.planUsage.getCapState().episode, '2026-10:0.5');
   const card = app.planUsage.buildCard();
-  assert.match(card.message, /reached the cap: new Claude API turns, agents' new Claude API sessions and switches to the API key are refused until Nov 1/);
+  assert.ok(card.message.includes(tEn('planUsage.claudeApi.capReached', { date: 'Nov 1' })));
   assert.equal(meterOf(card, 'claude-api-monthly-cap').utilization, 100);
   assert.equal(meterOf(card, 'claude-api-monthly-cap').resetAt, '2026-11-01T00:00:00.000Z');
   app.state.settings = { ...app.state.settings, monthlyCapUsd: null };
@@ -254,9 +261,9 @@ test('a cap whose totals cannot be read throws, so the seam fails closed', () =>
   // The card says it could not read the spend instead of showing $0.
   const card = app.planUsage.buildCard();
   assert.equal(card.status, 'unavailable');
-  assert.match(card.message, /could not be read/);
+  assert.match(card.message, new RegExp(`^${escapeRe(tEn('planUsage.claudeApi.spendUnreadError', { error: 'ERROR' })).replace('ERROR', '.+')} `));
   // With a cap set, it says what that means for the key.
-  assert.match(card.message, /While a monthly cap is set, new turns on the key are refused until it can be read\./);
+  assert.ok(card.message.endsWith(` ${tEn('planUsage.claudeApi.spendUnreadCap')}`));
   app.state.settings = { ...app.state.settings, monthlyCapUsd: null };
   assert.doesNotMatch(app.planUsage.buildCard().message, /refused/);
 });
@@ -268,13 +275,13 @@ test('the card: no card without a key and off; switched off keeps the month\'s f
   const card = app.planUsage.buildCard();
   assert.equal(card.provider, 'claude-api');
   assert.equal(card.label, 'Claude API');
-  assert.match(card.message, /switched off/);
+  assert.ok(card.message.includes(tEn('planUsage.claudeApi.switchedOff')));
   assert.equal(noteOf(card, 'claude-api-spend-today').value, '$1.25');
   assert.ok(card.links.some((link) => link.url === CLAUDE_API_CONSOLE_BILLING_URL));
-  assert.match(noteOf(card, 'claude-api-estimate').text, /subscriber API credit/);
+  assert.equal(noteOf(card, 'claude-api-estimate').text, tEn('planUsage.claudeApi.estimateNoteZone', { zone: 'UTC' }));
   // Console billing once, in the card's links: the estimate note has none.
   assert.equal(noteOf(card, 'claude-api-estimate').link ?? null, null);
-  assert.equal(card.links.filter((link) => link.label === 'Console billing').length, 1);
+  assert.equal(card.links.filter((link) => link.label === tEn('planUsage.claudeApi.consoleBillingLink')).length, 1);
   // The card's own tokens-by-model section is gone: the Tokens sections every
   // tab gets replace it (plan-usage-tokens.mjs), with cache writes apart.
   assert.equal(card.details.some((section) => section.id === 'claude-api-tokens-by-model'), false);
@@ -284,7 +291,7 @@ test('the card: no card without a key and off; switched off keeps the month\'s f
   assert.equal(app.planUsage.modelLabel('claude-new-model'), 'claude-new-model');
   assert.ok(card.details.some((section) => section.id === 'claude-api-spend-by-model'));
   const empty = setup().planUsage.buildCard();
-  assert.match(empty.message, /No turns on the Claude API key this month yet/);
+  assert.ok(empty.message.includes(tEn('planUsage.claudeApi.noTurnsYet')));
   assert.equal(noteOf(empty, 'claude-api-spend-month').value, '$0.00');
 });
 
@@ -292,12 +299,11 @@ test('the zone the card names is the one the booking keeps its days in', () => {
   const app = setup({ timeZone: 'Europe/Berlin' });
   assert.equal(app.usageService.timeZone, 'Europe/Berlin');
   const card = app.planUsage.buildCard();
-  assert.match(card.notes.find((note) => note.id === 'claude-api-estimate').text, /\(Europe\/Berlin\)/);
+  assert.equal(card.notes.find((note) => note.id === 'claude-api-estimate').text, tEn('planUsage.claudeApi.estimateNoteZone', { zone: 'Europe/Berlin' }));
   app.state.settings = { ...app.state.settings, monthlyCapUsd: 5 };
   const meter = app.planUsage.buildCard().meters.find((entry) => entry.id === 'claude-api-monthly-cap');
-  assert.match(meter.note, /since Oct 1 \(Europe\/Berlin\)/);
   // A turn's cost is booked when it ends: running turns can pass the cap.
-  assert.match(meter.note, /turns already running finish and can take the month past the cap/);
+  assert.equal(meter.note, tEn('planUsage.claudeApi.capNoteZone', { since: 'Oct 1', zone: 'Europe/Berlin' }));
 });
 
 test('the cap watch: the first check sets where it stands, then each flip either way is announced once', () => {
@@ -364,12 +370,13 @@ test('Tokens mode: today, this month and each model carry their tokens beside th
   assert.equal(noteOf(card, 'claude-api-spend-month').value, '$0.52');
   // Cache hits, cache misses and output together.
   assert.deepEqual(noteOf(card, 'claude-api-spend-today').tokens, { value: '1.2k tokens' });
-  assert.equal(noteOf(card, 'claude-api-spend-month').hint, 'since Oct 1');
-  assert.deepEqual(noteOf(card, 'claude-api-spend-month').tokens, { value: '44k tokens', hint: 'since Oct 1' });
+  const sinceOct1 = tEn('planUsage.claudeApi.since', { since: 'Oct 1' });
+  assert.equal(noteOf(card, 'claude-api-spend-month').hint, sinceOct1);
+  assert.deepEqual(noteOf(card, 'claude-api-spend-month').tokens, { value: '44k tokens', hint: sinceOct1 });
   const byModel = card.details.find((section) => section.id === 'claude-api-spend-by-model');
   assert.deepEqual(byModel.rows.map((row) => [row.label, row.value, row.hint, row.tokens]), [
-    ['Claude Sonnet 5.5', '$0.52', 'today $0.02', { value: '43.2k tokens', hint: 'today 1.2k tokens' }],
-    ['Claude Haiku 4.5', '$0.0010', 'nothing today', { value: '800 tokens', hint: 'nothing today' }],
+    ['Claude Sonnet 5.5', '$0.52', tEn('planUsage.claudeApi.byModel.today', { value: '$0.02' }), { value: '43.2k tokens', hint: tEn('planUsage.claudeApi.byModel.today', { value: '1.2k tokens' }) }],
+    ['Claude Haiku 4.5', '$0.0010', tEn('planUsage.claudeApi.byModel.nothingToday'), { value: '800 tokens', hint: tEn('planUsage.claudeApi.byModel.nothingToday') }],
   ]);
   for (const figure of [...card.notes, ...byModel.rows]) assert.equal(Boolean(figure.tokens) && figure.money === true, false, figure.label);
   assert.equal(meterOf(card, 'claude-api-monthly-cap').money, true);
@@ -378,8 +385,8 @@ test('Tokens mode: today, this month and each model carry their tokens beside th
   const unpriced = setup();
   unpriced.apiTurn('2026-10-25T10:00:00.000Z', 'claude-new-model', 400, 40, 0, { costUnknown: true });
   const today = noteOf(unpriced.planUsage.buildCard(), 'claude-api-spend-today');
-  assert.equal(today.value, 'no price known');
-  assert.deepEqual(today.tokens, { value: '440 tokens', hint: '440 tokens without a known price included' });
+  assert.equal(today.value, NO_PRICE);
+  assert.deepEqual(today.tokens, { value: '440 tokens', hint: unpricedIncluded('440') });
 });
 
 test('Tokens mode: today\'s hint says the unpriced tokens are in its total; Cost mode keeps "not in this figure"', () => {
@@ -387,7 +394,30 @@ test('Tokens mode: today\'s hint says the unpriced tokens are in its total; Cost
   app.apiTurn('2026-10-25T09:00:00.000Z', SONNET, 1000, 200, 0.02);
   app.apiTurn('2026-10-25T10:00:00.000Z', 'claude-new-model', 400, 40, 0, { costUnknown: true });
   const today = noteOf(app.planUsage.buildCard(), 'claude-api-spend-today');
-  assert.equal(today.hint, '440 tokens had no known price and are not in this figure');
-  assert.equal(today.text, 'Estimated spend today: $0.02 (estimate incomplete) (440 tokens had no known price and are not in this figure)');
-  assert.deepEqual(today.tokens, { value: '1.6k tokens', hint: '440 tokens without a known price included' });
+  assert.equal(today.hint, unpriced('440'));
+  assert.equal(today.text, tEn('planUsage.claudeApi.today.textIncomplete', { value: incomplete('$0.02'), detail: unpriced('440') }));
+  assert.deepEqual(today.tokens, { value: '1.6k tokens', hint: unpricedIncluded('440') });
+});
+
+test('the card follows the locale: en and no locale give the same text, a locale without a catalog falls back to English', () => {
+  const app = setup({ timeZone: 'Europe/Berlin', settings: { monthlyCapUsd: 0.5 } });
+  app.apiTurn('2026-10-25T09:00:00.000Z', SONNET, 1000, 200, 0.6);
+  app.apiTurn('2026-10-25T10:00:00.000Z', 'claude-new-model', 400, 40, 0, { costUnknown: true });
+  const plain = app.planUsage.buildCard();
+  assert.deepEqual(app.planUsage.buildCard({ locale: 'en' }), plain);
+  assert.deepEqual(app.planUsage.buildCard({ locale: 'pt' }), plain);
+  assert.equal(noteOf(plain, 'claude-api-spend-month').text, tEn('planUsage.claudeApi.month.textIncomplete', {
+    value: incomplete('$0.60'), since: 'Oct 1', detail: unpriced('440'),
+  }));
+  // The card without its spend, too.
+  const unread = { settings: { configured: true, enabled: true, monthlyCapUsd: 5 }, spend: null, error: 'disk gone' };
+  assert.deepEqual(buildClaudeApiPlanCard({ ...unread, locale: 'pt' }), buildClaudeApiPlanCard(unread));
+  assert.equal(buildClaudeApiPlanCard(unread).message, `${tEn('planUsage.claudeApi.spendUnreadError', { error: 'disk gone' })} ${tEn('planUsage.claudeApi.spendUnreadCap')}`);
+});
+
+test('Claude API money: English as before, another language in its own format with the same decimals', () => {
+  assert.equal(formatClaudeApiUsd(1.234), '$1.23');
+  assert.equal(formatClaudeApiUsd(0.0042), '$0.0042');
+  assert.equal(formatClaudeApiUsd(0.0042, 'fr'), '0,0042\u00a0$US');
+  assert.equal(formatClaudeApiUsd(1.234, 'ja'), '$1.23');
 });

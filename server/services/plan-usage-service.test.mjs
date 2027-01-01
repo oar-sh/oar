@@ -4,6 +4,13 @@ import Database from 'better-sqlite3';
 
 import { createPlanUsageService } from './plan-usage-service.mjs';
 import { deepseekStartingBalanceState } from './plan-usage-deepseek.mjs';
+import { buildCopilotPlanCard } from './plan-usage-copilot.mjs';
+import { BILLING_ERROR_CODES, billingErrorText } from './github-billing-usage.mjs';
+import { tServer } from '../i18n.mjs';
+import { GITHUB_TOKEN_UNAVAILABLE, createGitHubTokenResolver, githubTokenErrorFields } from './github-token-resolver.mjs';
+import { buildCursorPlanCard } from './plan-usage-cursor.mjs';
+import { buildCardNote, formatUtcHourRanges } from './plan-usage-contract.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 function makeService({ nowIso = '2026-08-08T12:00:00.000Z' } = {}) {
   const db = new Database(':memory:');
@@ -116,7 +123,7 @@ test('buildReport marks a stored Claude reading as stale rather than live', () =
   service.saveSnapshot('claude', {
     subscriptionType: 'max',
     rateLimitsAvailable: true,
-    windows: [{ id: 'five_hour', label: 'Current session (5 h)', emphasis: 'primary', utilization: 20, resetsAt: null }],
+    windows: [{ id: 'five_hour', label: 'Current session (5 h)', emphasis: 'primary', utilization: 20, resetsAt: null }], // i18n-ignore: fixture data
   });
   const claude = service.buildReport({ copilotSummary }).providers.find((card) => card.provider === 'claude');
   assert.equal(claude.stale, true);
@@ -199,7 +206,7 @@ test('live account usage makes the Claude card live instead of a stale snapshot'
   service.saveSnapshot('claude', {
     subscriptionType: 'max',
     rateLimitsAvailable: true,
-    windows: [{ id: 'five_hour', label: 'Current session (5 h)', emphasis: 'primary', utilization: 80, resetsAt: null }],
+    windows: [{ id: 'five_hour', label: 'Current session (5 h)', emphasis: 'primary', utilization: 80, resetsAt: null }], // i18n-ignore: fixture data
     session: { totalCostUsd: 0.4, modelUsage: [] },
   });
   const claude = service.buildReport({ copilotSummary, claudeAccount }).providers.find((card) => card.provider === 'claude');
@@ -248,8 +255,8 @@ test('the report carries the spend and the cost of the conversation the modal wa
   assert.equal(cloud.meters[1].used, 0.25);
   assert.deepEqual(cloud.details.map((section) => section.id), ['claude-cloud-spend', 'claude-cloud-session']);
   assert.deepEqual(cloud.details[0].rows, [
-    { label: 'All cloud conversations', value: '$0.25', hint: '2 cloud conversations', money: true },
-    { label: 'This conversation', value: '$0.18', hint: null, money: true },
+    { label: tEn('planUsage.claudeCloud.spend.allConversations'), value: '$0.25', hint: '2 cloud conversations', money: true },
+    { label: tEn('planUsage.claudeCloud.spend.thisConversation'), value: '$0.18', hint: null, money: true },
   ]);
 });
 
@@ -703,7 +710,7 @@ test('buildReport gives the DeepSeek card its balance bar, the daily and shares 
   ]);
   assert.deepEqual(daily.series, [{ key: 'deepseek-flash', label: 'DeepSeek Flash' }]);
   // The daily table reaches back to July 1 here, so the 30 days are complete.
-  assert.equal(daily.note, 'Estimated, by UTC day, from the turns of this relay.');
+  assert.equal(daily.note, tEn('planUsage.deepseek.chart.dailyEstimated'));
   // Misses only (4M over both sessions): the whole cost is cache misses, so the cache saved nothing.
   assert.deepEqual(first.charts[3].items, [{ key: 'deepseek-flash', label: 'DeepSeek Flash', values: { hit: 0, miss: 4, output: 0 } }]);
   assert.equal(first.charts[3].summary, null);
@@ -768,4 +775,155 @@ test('the Claude API card sits after the Claude cards and before Cursor; without
   const ids = service.buildReport({ copilotSummary, claudeCloudConfigured: true, claudeApiCard }).providers.map((card) => card.provider);
   assert.deepEqual(ids.slice(0, 5), ['github', 'claude', 'claude-cloud', 'claude-api', 'cursor']);
   assert.equal(service.buildReport({ copilotSummary }).providers.some((card) => card.provider === 'claude-api'), false);
+});
+
+test('buildReport threads the locale to the cards: en and no locale agree, pt falls back to English', () => {
+  const { service } = makeService();
+  const options = {
+    copilotSummary,
+    copilotBilling: { error: 'forbidden' },
+    cursorConfigured: true,
+    grokConfigured: true,
+    grokBillingFailure: { reason: 'timeout' },
+  };
+  const plain = service.buildReport(options);
+  assert.deepEqual(service.buildReport({ ...options, locale: 'en' }), plain);
+  assert.deepEqual(service.buildReport({ ...options, locale: 'pt' }), plain);
+  const copilot = plain.providers.find((card) => card.provider === 'github');
+  assert.equal(copilot.message, tEn('planUsage.copilot.billingUnavailable', { error: 'forbidden' }));
+  assert.equal(copilot.planName, 'copilot_pro');
+});
+
+test('buildCopilotPlanCard threads the locale: en and no locale agree, de falls back to English', () => {
+  const capturedAt = '2026-08-08T12:00:00.000Z';
+  const now = Date.parse(capturedAt);
+  const spec = {
+    summary: { ...copilotSummary, plan: 'individual_pro' },
+    billing: {
+      scope: 'user',
+      timePeriod: { year: 2026, month: 8 },
+      items: [{ product: 'copilot', model: 'gpt-5.5', netAmount: 1.5, grossAmount: 2, discountAmount: 0.5, netQuantity: 3 }, { netAmount: 0.25, quantity: 1 }],
+    },
+    workerUsage: { model: 'gpt-5.5', capturedAt: '2026-08-08T09:00:00.000Z', totalNanoAiu: 2_000_000_000, inputTokens: 10 },
+    capturedAt,
+    now,
+  };
+  const plain = buildCopilotPlanCard(spec);
+  assert.deepEqual(buildCopilotPlanCard({ ...spec, locale: 'en' }), plain);
+  assert.deepEqual(buildCopilotPlanCard({ ...spec, locale: 'pt' }), plain);
+  assert.equal(plain.planName, 'individual_pro');
+  assert.deepEqual(plain.meters.map((meter) => meter.label), [
+    tEn('planUsage.copilot.creditsLabel'),
+    tEn('planUsage.copilot.planQuota'),
+    tEn('planUsage.copilot.chatLabel'),
+  ]);
+  assert.equal(plain.meters[2].note, tEn('planUsage.copilot.chatIncluded'));
+  assert.deepEqual(plain.links, [{ label: tEn('planUsage.copilot.billingSettingsLink'), url: 'https://github.com/settings/billing' }]);
+  const products = plain.details.find((section) => section.id === 'copilot-billing-products');
+  assert.deepEqual(products.rows.map((row) => row.label), ['copilot', tEn('planUsage.copilot.otherProduct')]);
+  const worker = plain.details.find((section) => section.id === 'copilot-sdk-last-turn');
+  assert.equal(worker.note, `${tEn('planUsage.copilot.worker.model', { model: 'gpt-5.5' })} · ${tEn('planUsage.copilot.worker.asOf', { age: tEn('planUsage.ago.hours', { count: 3 }) })}`);
+  const unavailable = { error: null, capturedAt };
+  assert.deepEqual(buildCopilotPlanCard({ ...unavailable, locale: 'pt' }), buildCopilotPlanCard(unavailable));
+  assert.equal(buildCopilotPlanCard(unavailable).message, tEn('planUsage.copilot.quotaUnavailable'));
+});
+
+test('a missing GitHub token is worded by its code, the same English as its error message, gh\'s reason raw', async () => {
+  const resolve = createGitHubTokenResolver({ env: {}, execFile: (file, args, options, cb) => cb(new Error('exit 1'), '', 'no oauth token found for github.com') });
+  const tokenError = await new Promise((done) => resolve((error) => done(error)));
+  assert.equal(tokenError.code, GITHUB_TOKEN_UNAVAILABLE);
+  const fields = githubTokenErrorFields(tokenError);
+  assert.deepEqual(fields, { errorCode: GITHUB_TOKEN_UNAVAILABLE, errorReason: 'no oauth token found for github.com' });
+  assert.deepEqual(githubTokenErrorFields(new Error('Failed to fetch usage data')), {});
+
+  const worded = tEn('planUsage.copilot.tokenUnavailable', { reason: ' (no oauth token found for github.com)' });
+  assert.equal(worded, tokenError.message);
+  const capturedAt = '2026-08-08T12:00:00.000Z';
+  const quota = { summary: null, error: tokenError.message, ...fields, capturedAt };
+  assert.equal(buildCopilotPlanCard(quota).message, worded);
+  assert.deepEqual(buildCopilotPlanCard({ ...quota, locale: 'pt' }), buildCopilotPlanCard(quota));
+  const noReason = { summary: null, error: 'x', errorCode: GITHUB_TOKEN_UNAVAILABLE, errorReason: '', capturedAt };
+  assert.equal(buildCopilotPlanCard(noReason).message, tEn('planUsage.copilot.tokenUnavailable', { reason: '' }));
+
+  const billing = { items: [], timePeriod: null, scope: null, error: tokenError.message, ...fields };
+  const card = buildCopilotPlanCard({ summary: copilotSummary, billing, capturedAt });
+  assert.equal(card.message, tEn('planUsage.copilot.billingUnavailable', { error: worded }));
+  // Any other error is shown as it came.
+  const other = buildCopilotPlanCard({ summary: copilotSummary, billing: { ...billing, error: 'HTTP 502: bad gateway', errorCode: undefined }, capturedAt });
+  assert.equal(other.message, tEn('planUsage.copilot.billingUnavailable', { error: 'HTTP 502: bad gateway' }));
+});
+
+test('"Copilot is not set up" is worded in the card\'s locale, the relay\'s constant the same English', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../server-runtime.mjs', import.meta.url), 'utf8');
+  const constant = source.match(/^const COPILOT_NOT_SET_UP_TEXT = '([^'\n]*)';$/m)?.[1];
+  const english = tEn('planUsage.copilot.notSetUp');
+  assert.equal(constant, english, 'server-runtime.mjs keeps the same English for agents and the API');
+  const capturedAt = '2026-08-08T12:00:00.000Z';
+  const quota = (locale) => buildCopilotPlanCard({ summary: null, error: english, capturedAt, locale }).message;
+  const billing = (locale) => buildCopilotPlanCard({ summary: copilotSummary, billing: { items: [], timePeriod: null, scope: null, error: english }, capturedAt, locale }).message;
+  assert.equal(quota('en'), english);
+  assert.equal(billing('en'), tEn('planUsage.copilot.billingUnavailable', { error: english }));
+  const german = tServer('de', 'planUsage.copilot.notSetUp', english);
+  assert.equal(quota('de'), german);
+  assert.equal(billing('de'), tServer('de', 'planUsage.copilot.billingUnavailable', 'x', { error: german }));
+  assert.notEqual(billing('de'), billing('en'), 'de words the card');
+});
+
+test('a billing failure OAR words itself is worded by its code in the card\'s locale; GitHub\'s own text as it came', () => {
+  const capturedAt = '2026-08-08T12:00:00.000Z';
+  const code = BILLING_ERROR_CODES.FORBIDDEN;
+  const billing = { items: [], timePeriod: null, scope: 'octocat', error: billingErrorText('en', code), errorCode: code };
+  const card = (locale, value = billing) => buildCopilotPlanCard({ summary: copilotSummary, billing: value, capturedAt, locale });
+  assert.equal(card('en').message, tEn('planUsage.copilot.billingUnavailable', { error: tEn('planUsage.copilot.billing.errorForbidden') }));
+  assert.equal(tEn('planUsage.copilot.billing.errorForbidden'), billing.error, 'the English is the error as sent');
+  const german = card('de').message;
+  assert.equal(german, tServer('de', 'planUsage.copilot.billingUnavailable', 'x', { error: tServer('de', 'planUsage.copilot.billing.errorForbidden', tEn('planUsage.copilot.billing.errorForbidden')) }));
+  assert.notEqual(german, card('en').message, 'de words the card');
+  // The English error is not what de shows: a key, not the text, decides.
+  const renamed = card('de', { ...billing, error: 'stale text' }).message;
+  assert.equal(renamed, german);
+  const raw = card('de', { ...billing, error: 'HTTP 500: boom', errorCode: null }).message;
+  assert.equal(raw, tServer('de', 'planUsage.copilot.billingUnavailable', 'x', { error: 'HTTP 500: boom' }));
+});
+
+test('buildCursorPlanCard threads the locale: en and no locale agree, pt falls back to English', () => {
+  const totals = {
+    cursor: { rawCostCents: 250, chargedCents: 0, inputTokens: 1000, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 1050, runCount: 2 },
+    other: { rawCostCents: 0, chargedCents: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, runCount: 0 },
+    unclassified: { rawCostCents: 40, chargedCents: 40, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, totalTokens: 0, runCount: 1 },
+  };
+  const cycle = { key: '2026-08-01', startsAt: '2026-08-01T00:00:00.000Z', endsAt: '2026-09-01T00:00:00.000Z', resetDay: 1 };
+  const specs = [
+    { totals, cycle, capturedAt: '2026-08-08T12:00:00.000Z', dashboardAuth: { configured: true, source: 'ide' } },
+    { totals, cycle, dashboard: { totalPercentUsed: 40, autoPercentUsed: 10, apiPercentUsed: 30, includedSpendCents: 500, limitCents: 2000, onDemand: { usedCents: 0, limitCents: 1000 }, displayMessage: 'raw text', billingCycleStart: '2026-08-01T00:00:00.000Z', billingCycleEnd: '2026-09-01T00:00:00.000Z' } },
+    { configured: false },
+  ];
+  for (const spec of specs) {
+    const plain = buildCursorPlanCard(spec);
+    assert.deepEqual(buildCursorPlanCard({ ...spec, locale: 'en' }), plain);
+    assert.deepEqual(buildCursorPlanCard({ ...spec, locale: 'pt' }), plain);
+  }
+  const manual = buildCursorPlanCard(specs[0]);
+  assert.equal(manual.planName, tEn('planUsage.cursor.manualAllowance'));
+  assert.equal(manual.meters[0].label, tEn('planUsage.cursor.pool.cursorModels'));
+  const pools = manual.details.find((section) => section.id === 'cursor-pools');
+  assert.equal(pools.rows[0].hint, `${tEn('planUsage.cursor.poolTokens', { tokens: '1.1k' })} · ${tEn('planUsage.cursor.poolCharged', { amount: '$0.00' })}`);
+  assert.equal(manual.message, [
+    tEn('planUsage.cursor.rejected.ide'),
+    tEn('planUsage.cursor.noAllowance'),
+    tEn('planUsage.cursor.unattributed'),
+  ].join(' '));
+  const live = buildCursorPlanCard(specs[1]);
+  const plan = live.details.find((section) => section.id === 'cursor-plan');
+  assert.deepEqual(plan.rows.at(-1), { label: tEn('planUsage.cursor.plan.cursorSays'), value: 'raw text', hint: null });
+});
+
+test('the hours of a card note: the UTC wording in the locale, English without one', () => {
+  const ranges = [[1, 4], [6, 10]];
+  const utcText = formatUtcHourRanges(ranges);
+  assert.equal(utcText, tEn('planUsage.contract.hoursUtc', { hours: tEn('planUsage.contract.hoursList', { first: '01:00–04:00', last: '06:00–10:00' }) }));
+  assert.equal(formatUtcHourRanges(ranges, 'pt'), utcText);
+  const note = buildCardNote({ id: 'h', text: `Busy ${utcText}.`, hours: { utcRanges: ranges }, locale: 'pt' });
+  assert.deepEqual(note.hours, { utcRanges: ranges, utcText });
 });

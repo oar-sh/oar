@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { pushText } from './push-dispatch-service.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
-import { createHostActivity, hostActivityPidAlive } from './host-activity.mjs';
+import { createHostActivity, hostActivityPidAlive, hostSuspendDropReasonText } from './host-activity.mjs';
+import { tServer } from '../i18n.mjs';
 
 // The suspend service here runs the real command (host-suspend-command.mjs):
 // off Windows it refuses, and on Windows this makes it log instead. No test
@@ -27,7 +30,7 @@ function harness({ turns = [], pauses = {}, background = [], workers = {}, runni
       getWorkerByConversationId: () => null,
     },
     io: { emit: (event, state) => calls.push(['emit', event, state.status]) },
-    pushDispatchService: { notifyHostSuspend: async ({ body }) => { calls.push(['notifyHostSuspend', body]); } },
+    pushDispatchService: { notifyHostSuspend: async ({ body }) => { calls.push(['notifyHostSuspend', pushText(body)]); } },
   };
   return { activity: createHostActivity(deps), deps, calls };
 }
@@ -58,6 +61,10 @@ test('a turn paused until it resumes by itself still holds the host', () => {
   });
   const [blocker] = activity.collectHostActivity().blockers;
   assert.equal(blocker.detail, 'turn paused at the Claude usage limit until 2026-01-01T00:00:00.000Z');
+  // The browser words the line from these; detail stays English for agents.
+  assert.equal(blocker.pauseLabel, 'usage limit');
+  assert.equal(blocker.resumeAt, '2026-01-01T00:00:00.000Z');
+  assert.equal(blocker.count, 1);
 });
 
 test('a title falls back to the start of the conversation id', () => {
@@ -100,6 +107,26 @@ test('a suspend queued behind a turn is announced and its drop is pushed', () =>
   assert.equal(activity.hostSuspendService.getState().status, 'idle');
   assert.deepEqual(calls, [
     ['emit', 'host_suspend_state', 'queued'],
-    ['notifyHostSuspend', 'Queued host suspend dropped: relay restarting.'],
+    ['notifyHostSuspend', tEn('push.hostSuspend.dropped', { reason: 'restarting' })],
   ]);
+});
+
+test('the dropped push names the relay\'s stop reason in ja by a key (push.hostSuspend.reason.*); English keeps it as it comes', async () => {
+  for (const reason of ['api-restart:manual-request', 'SIGTERM', 'host-reboot', 'owner-pid-missing:42']) {
+    assert.equal(hostSuspendDropReasonText(reason, 'en'), reason);
+  }
+  assert.equal(hostSuspendDropReasonText('', 'en'), 'restarting');
+  assert.equal(hostSuspendDropReasonText('api-restart:manual-request', 'ja'), tServer('ja', 'push.hostSuspend.reason.restart', tEn('push.hostSuspend.reason.restart')));
+  assert.equal(hostSuspendDropReasonText('api-shutdown:manual-request', 'ja'), tServer('ja', 'push.hostSuspend.reason.shutdown', tEn('push.hostSuspend.reason.shutdown')));
+  assert.equal(hostSuspendDropReasonText('SIGINT', 'ja'), tServer('ja', 'push.hostSuspend.reason.stopped', tEn('push.hostSuspend.reason.stopped')));
+  assert.equal(hostSuspendDropReasonText('host-reboot', 'ja'), tServer('ja', 'push.hostSuspend.reason.hostReboot', tEn('push.hostSuspend.reason.hostReboot')));
+  assert.equal(hostSuspendDropReasonText('owner-pid-missing:42', 'ja'), 'owner-pid-missing:42', 'an unknown reason as it comes');
+  const { deps } = harness({ turns: [{ conversation_id: 'conv-1', cnt: 1, title: 'First chat' }] });
+  let body = null;
+  deps.pushDispatchService = { notifyHostSuspend: async (payload) => { body = payload.body; } };
+  const activity = createHostActivity(deps);
+  activity.hostSuspendService.request({ reason: 'test' });
+  activity.hostSuspendService.dispose({ reason: 'api-restart:manual-request' });
+  assert.equal(body('en'), tEn('push.hostSuspend.dropped', { reason: 'api-restart:manual-request' }));
+  assert.equal(body('ja'), tServer('ja', 'push.hostSuspend.dropped', tEn('push.hostSuspend.dropped'), { reason: hostSuspendDropReasonText('api-restart:manual-request', 'ja') }));
 });

@@ -9,6 +9,7 @@
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { RelayScheduleError } from '../services/relay-schedule-service.mjs';
+import { agentConversationOf, agentMayAct, refuseOtherSession } from '../services/relay-principal.mjs';
 
 const RELAY_SCHEDULE_ERROR_STATUS = Object.freeze({
   invalid: [400, REMOTE_RELAY_ERROR_CODES.invalidInput],
@@ -41,9 +42,12 @@ export function registerRelayScheduleRoutes(app, deps) {
   // DELETE /api/relay-schedules/:id — the user cancels a schedule.
   app.delete('/api/relay-schedules/:id', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
+    // A session's token ends its own conversation's only.
+    const by = agentMayAct(req, '', null) ? '' : agentConversationOf(req) || null;
+    if (by === null) return refuseOtherSession(res);
     try {
       const schedule = relayScheduleService
-        ? relayScheduleService.unschedule({ scheduleId: String(req.params.id || '') })
+        ? relayScheduleService.unschedule({ scheduleId: String(req.params.id || ''), byConversationId: by })
         : (() => { throw new RelayScheduleError('unavailable', 'Schedules are not available on this relay right now.'); })();
       res.json({ ok: true, schedule });
     } catch (error) {

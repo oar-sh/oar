@@ -108,6 +108,12 @@ export function parseGitStatusPorcelain(stdout) {
   return { ...summary, files };
 }
 
+function cLocale(env) {
+  const out = { ...env, LC_ALL: 'C' };
+  delete out.LANGUAGE;
+  return out;
+}
+
 function isNotARepositoryError(error) {
   const text = `${error?.message || ''}\n${error?.stderr || ''}`.toLowerCase();
   return text.includes('not a git repository');
@@ -118,7 +124,8 @@ export function createGitChangesService({ execFileImpl = nodeExecFile, env = pro
     return new Promise((resolve, reject) => {
       execFileImpl('git', args, {
         cwd: rootPath,
-        env: restoreSqliteTempEnv({ ...env }, { env }),
+        // C locale: isNotARepositoryError reads git's English words.
+        env: cLocale(restoreSqliteTempEnv({ ...env }, { env })),
         timeout: timeoutMs,
         maxBuffer: GIT_MAX_BUFFER_BYTES,
         windowsHide: true,

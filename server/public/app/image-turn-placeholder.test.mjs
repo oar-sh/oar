@@ -124,7 +124,7 @@ test('previews show the newest partial per image, retry drops them, done removes
 
   placeholder.handleImagePreviewReset({ ...base, reason: 'retry' });
   assert.equal(previews().length, 0, 'the first try\'s partials go');
-  assert.equal(node().querySelector('[data-image-placeholder-retry]').hidden, false, 'trying again');
+  assert.equal(node().querySelector('[data-image-placeholder-retry]').hidden, false, 'the retry hint shows');
   assert.ok(node(), 'the timer placeholder stays');
 
   placeholder.handleImageStarted({ ...base, attempt: 2, size: '1024x1024', quality: 'low', count: 2, model: 'gpt-image-2' });
@@ -260,6 +260,52 @@ test('dall-e-3 keeps its fixed sizes, no Custom…, no Count, no Format', () => 
   assert.equal(el('context-tier-select').value, '1024x1024');
   assert.equal(el('image-options-row').hidden, true);
   composer.hideImageComposerControls();
+});
+
+test('qwen-image-3.5: no Quality, no Format; Qwen sizes, Background auto/transparent, Prompt rewriting', () => {
+  resetView();
+  const effortField = el('reasoning-effort-select').closest('.composer-settings-field');
+  const field = (id) => el(id).closest('.composer-settings-field');
+  // An OpenAI chat before: its JPEG must not reach the Qwen chat.
+  const before = openImageConversation();
+  composer.syncImageComposerControls('gpt-image-2', before);
+  el('image-format-select').value = 'jpeg';
+  el('image-background-select').value = 'opaque';
+
+  const conv = openImageConversation('qwen-image-3.5');
+  composer.syncImageComposerControls('qwen-image-3.5', conv);
+  assert.equal(effortField.hidden, true, 'no Quality');
+  assert.equal(field('image-format-select').hidden, true, 'no Format');
+  assert.equal(field('image-background-select').hidden, false);
+  assert.equal(field('image-prompt-extend-select').hidden, false);
+  assert.equal(el('image-options-row').hidden, false);
+  assert.deepEqual([...el('context-tier-select').options].map((option) => option.value),
+    ['auto', '1024x1024', '1536x1024', '1024x1536', '2048x2048', '2688x1536', '1536x2688', '__custom__']);
+  assert.deepEqual([...el('image-background-select').options].map((option) => option.value), ['auto', 'transparent']);
+  assert.equal(el('image-background-select').value, 'auto');
+  assert.equal(el('image-background-select').querySelector('option[value="transparent"]').disabled, false);
+  assert.deepEqual([...el('image-prompt-extend-select').options].map((option) => option.value), ['direct', 'agent']);
+  assert.equal(el('image-prompt-extend-select').value, 'direct');
+  assert.deepEqual([...el('image-count-select').options].map((option) => option.value), ['1', '2', '3', '4']);
+
+  el('image-background-select').value = 'transparent';
+  el('image-prompt-extend-select').value = 'agent';
+  el('image-prompt-extend-select').dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.equal(JSON.parse(localStorage.getItem(IMAGE_COMPOSER_STORAGE_KEY))[conv].prompt_extend_mode, 'agent');
+  const input = composer.readImageComposerSendInput();
+  assert.equal(input.outputFormat, '', 'a hidden Format sends nothing');
+  assert.equal(input.background, 'transparent');
+  assert.equal(input.promptExtendMode, 'agent');
+
+  // Back to an OpenAI chat: Quality and Format come back, Prompt rewriting goes.
+  composer.syncImageComposerControls('gpt-image-2', before);
+  assert.equal(effortField.hidden, false);
+  assert.equal(field('image-format-select').hidden, false);
+  assert.equal(field('image-prompt-extend-select').hidden, true);
+  assert.equal(composer.readImageComposerSendInput().promptExtendMode, '');
+  composer.syncImageComposerControls('qwen-image-3.5', conv);
+  composer.hideImageComposerControls();
+  assert.equal(effortField.hidden, false, 'a text model keeps its Effort');
 });
 
 test('Custom… validates W×H live and keeps the size per conversation', () => {

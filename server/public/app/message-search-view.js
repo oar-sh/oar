@@ -1,7 +1,8 @@
 import { currentConvId, escHtml, IS_SHARED_VIEW } from './store.js';
 import { searchMessages } from './api-client.js';
+import { fmtDate, t, tp } from './i18n-core.mjs';
 import {
-  MESSAGE_SEARCH_HINT,
+  messageSearchHint,
   effectiveSearchScope,
   readSearchScope,
   searchScopePlaceholder,
@@ -10,6 +11,8 @@ import {
 
 const SEARCH_PAGE_SIZE = 40;
 const SEARCH_DEBOUNCE_MS = 220;
+// A result's time as toLocaleString() wrote it, in the app's language.
+const RESULT_TIME_FORMAT = Object.freeze({ year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
 
 // The browser's localStorage; reading it can throw (storage blocked).
 function browserStorage() {
@@ -73,7 +76,7 @@ function renderSearchScope() {
     tab.classList.toggle('active', selected);
     tab.setAttribute('aria-selected', selected ? 'true' : 'false');
     tab.disabled = tabScope === 'conversation' && !hasConversation;
-    tab.title = tab.disabled ? 'Open a conversation to search only its messages' : '';
+    tab.title = tab.disabled ? t('inbox.search.scopeNeedsConversation', 'Open a conversation to search only its messages') : '';
   }
   if (input) input.placeholder = searchScopePlaceholder(scope);
 }
@@ -88,31 +91,35 @@ function renderSearchResults() {
   const { list, status } = getSearchElements();
   if (!list || !status) return;
   status.textContent = searchState.error
-    || (searchState.loading ? 'Searching…' : (searchState.results.length ? `${searchState.results.length} result${searchState.results.length === 1 ? '' : 's'}` : 'No results'));
+    || (searchState.loading
+      ? t('inbox.search.searching', 'Searching…')
+      : (searchState.results.length
+        ? tp('inbox.search.results', { one: '{count} result', other: '{count} results' }, { count: searchState.results.length })
+        : t('inbox.search.noResults', 'No results')));
   if (!searchState.results.length) {
-    list.innerHTML = `<div class="message-search-empty">${escHtml(searchState.query.length < 2 ? MESSAGE_SEARCH_HINT : (searchState.error || 'No matches found.'))}</div>`;
+    list.innerHTML = `<div class="message-search-empty">${escHtml(searchState.query.length < 2 ? messageSearchHint() : (searchState.error || t('inbox.search.noMatches', 'No matches found.')))}</div>`;
     return;
   }
   list.innerHTML = searchState.results.map((item) => {
     const key = resultKey(item);
     const activeClass = key === searchState.selectedKey ? ' active' : '';
-    const title = String(item.conversationTitle || 'Conversation').trim();
-    const snippet = String(item.snippet || '').trim() || '(no text)';
+    const title = String(item.conversationTitle || t('inbox.search.untitledConversation', 'Conversation')).trim();
+    const snippet = String(item.snippet || '').trim() || t('inbox.search.noText', '(no text)');
     const snippetHtml = escHtml(snippet)
       .replaceAll('&lt;mark&gt;', '<mark>')
       .replaceAll('&lt;/mark&gt;', '</mark>');
-    const role = String(item.role || '').trim() || 'message';
+    const role = String(item.role || '').trim() || t('inbox.search.unknownRole', 'message');
     const when = String(item.timestamp || '').trim() || '';
     return `
       <button type="button" class="message-search-result${activeClass}" data-search-key="${escHtml(key)}" data-search-conversation="${escHtml(item.conversationId)}" data-search-message="${escHtml(item.messageId)}">
         <div class="message-search-result-title">${escHtml(title)}</div>
-        <div class="message-search-result-meta">${escHtml(role)}${when ? ` · ${escHtml(new Date(when).toLocaleString())}` : ''}</div>
+        <div class="message-search-result-meta">${escHtml(role)}${when ? ` · ${escHtml(fmtDate(when, RESULT_TIME_FORMAT))}` : ''}</div>
         <div class="message-search-result-snippet">${snippetHtml}</div>
       </button>
     `;
   }).join('');
   if (searchState.hasMore) {
-    list.insertAdjacentHTML('beforeend', '<div class="message-search-loading-more">Scroll for more…</div>');
+    list.insertAdjacentHTML('beforeend', `<div class="message-search-loading-more">${escHtml(t('inbox.search.scrollForMore', 'Scroll for more…'))}</div>`);
   }
 }
 
@@ -154,7 +161,7 @@ async function runMessageSearch({ reset = false } = {}) {
   if (reqId !== searchState.requestSeq) return;
   searchState.loading = false;
   if (!result) {
-    searchState.error = 'Search failed.';
+    searchState.error = t('inbox.search.failed', 'Search failed.');
     renderSearchResults();
     return;
   }

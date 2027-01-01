@@ -8,6 +8,8 @@
 // default. Turning thinking off applies at the next CLI spawn (the CLI ignores
 // a mid-session disable); everything else applies on the next message.
 
+import { t } from './i18n-core.mjs';
+
 export const DEFAULT_THINKING_ENABLED = true;
 
 export const DEFAULT_THINKING_DISPLAY = 'summarized';
@@ -51,7 +53,9 @@ export function parseThinkingDisplay(value) {
 }
 
 export function formatThinkingLabel({ enabled = DEFAULT_THINKING_ENABLED, display = DEFAULT_THINKING_DISPLAY } = {}) {
-  const enabledLabel = parseThinkingEnabled(enabled) ? 'On' : 'Off';
-  const displayLabel = parseThinkingDisplay(display) === 'omitted' ? 'hidden' : 'visible';
-  return `${enabledLabel} · ${displayLabel}`;
+  const on = parseThinkingEnabled(enabled);
+  if (parseThinkingDisplay(display) === 'omitted') {
+    return on ? t('claude.thinking.onHidden', 'On · hidden') : t('claude.thinking.offHidden', 'Off · hidden');
+  }
+  return on ? t('claude.thinking.onVisible', 'On · visible') : t('claude.thinking.offVisible', 'Off · visible');
 }

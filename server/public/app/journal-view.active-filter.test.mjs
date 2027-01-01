@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // The sidebar's 🔥 toggle (active sessions only), on the real index.html in
 // JSDOM (harness as in journal-view.archive.test.mjs): the three conditions
@@ -85,7 +86,7 @@ globalThis.fetch = async (url, opts = {}) => {
       answer = page(chain.findIndex((rows) => rows.at(-1).id === query.beforeConversationId) + 1);
     }
   } else if (parsed.pathname === '/api/inbox') {
-    answer = { relays: [{ id: 'self', self: true, name: 'this relay', reachable: true, items: inboxItems }], pending: 1 };
+    answer = { relays: [{ id: 'self', self: true, name: 'this relay', reachable: true, items: inboxItems }], pending: 1 }; // i18n-ignore: a relay's name (fixture data)
   }
   return { ok: true, status: 200, json: async () => answer };
 };
@@ -113,7 +114,7 @@ test('the 🔥 toggle sits left of the title filter with a fixed name, pressed f
   assert.equal(toggle().tagName, 'BUTTON');
   assert.equal(toggle().getAttribute('type'), 'button');
   journal.initConversationFilter();
-  assert.equal(toggle().getAttribute('aria-label'), 'Show active sessions only');
+  assert.equal(toggle().getAttribute('aria-label'), tEn('sidebar.active.filterLabel'));
   assert.equal(toggle().getAttribute('aria-pressed'), 'true');
   assert.equal(journal.isConversationListActiveOnly(), true);
   // A paint before the first page has arrived: loading, not "Nothing active".
@@ -136,8 +137,8 @@ test('with 🔥 on: working, recent and waiting rows show, old and archived ones
   assert.deepEqual(listedIds(), ['conv-recent', 'conv-edge', 'conv-working', 'conv-background', 'conv-plan', 'conv-asking']);
   assert.equal(badge().textContent, '6');
   assert.equal(badge().hidden, false);
-  assert.match(toggle().title, /^Showing 6 active sessions/);
-  assert.equal(el('conv-filter-status').textContent, '6 active sessions');
+  assert.ok(toggle().title.startsWith(tEn('sidebar.active.filterTitleOn', { count: 6, span: '' }).split(' (')[0]), toggle().title);
+  assert.equal(el('conv-filter-status').textContent, tEn('sidebar.active.count', { count: 6 }));
 });
 
 test('a row ages out at the five-minute edge on one timer, no event needed', async () => {
@@ -172,7 +173,7 @@ test('the title filter and 🔥 combine (AND); an empty result offers to turn �
   journal.setConversationListFilter('ancient');
   await settle();
   assert.deepEqual(listedIds(), []);
-  assert.match(el('conv-list').textContent, /No active sessions match your filter/);
+  assert.match(el('conv-list').textContent, new RegExp(escapeRe(tEn('journal.active.noneMatch'))));
   journal.setConversationListFilter('');
   await settle();
   assert.ok(listedIds().includes('conv-plan'));
@@ -186,7 +187,7 @@ test('nothing active: "Nothing active right now" and its button turns 🔥 off, 
   journal.renderConvList();
   assert.deepEqual(listedIds(), []);
   const list = el('conv-list');
-  assert.match(list.textContent, /Nothing active right now/);
+  assert.match(list.textContent, new RegExp(escapeRe(tEn('journal.active.none'))));
   assert.equal(badge().textContent, '0');
   const off = list.querySelector('[data-active-filter-off]');
   assert.equal(off.tagName, 'BUTTON');
@@ -242,7 +243,8 @@ test('a card in a session no page holds is chased for three pages, then given up
   await journal.refreshConversations({ preservePagination: false });
   await sleep(300);
   assert.equal(pageRequests().length - before, 3);
-  assert.match(el('conv-filter-status').textContent, /active session/);
+  const activeCount = new RegExp(escapeRe(tEn('sidebar.active.count', { count: 1 })).replace('1', '\\d+'));
+  assert.match(el('conv-filter-status').textContent, activeCount);
 });
 
 test('switching 🔥 on announces the search, not a partial "loaded" count, until the drain ends', async () => {
@@ -273,9 +275,9 @@ test('the window slider: under the filter row only while 🔥 applies; moving it
   assert.equal(journal.isConversationListActiveOnly(), false);
   assert.equal(sliderRow.hidden, true, 'hidden while 🔥 is off');
   assert.equal(slider.value, '2', 'five minutes until moved');
-  assert.equal(label.textContent, 'Active in the last 5 min');
-  assert.equal(slider.getAttribute('aria-valuetext'), 'Active in the last 5 min');
-  assert.match(toggle().title, /active in the last 5 min,/);
+  assert.equal(label.textContent, tEn('sidebar.active.window', { span: tEn('sidebar.active.minutes', { count: 5 }) }));
+  assert.equal(slider.getAttribute('aria-valuetext'), tEn('sidebar.active.window', { span: tEn('sidebar.active.minutes', { count: 5 }) }));
+  assert.ok(toggle().title.toLowerCase().includes(tEn('sidebar.active.window', { span: tEn('sidebar.active.minutes', { count: 5 }) }).toLowerCase()), toggle().title);
 
   journal.setConversationListActiveOnly(true);
   assert.equal(sliderRow.hidden, false, 'shown with 🔥 on');
@@ -311,11 +313,11 @@ test('the window slider: under the filter row only while 🔥 applies; moving it
   // Mid-drag the label and the stored window follow at once; the list waits
   // for the next frame (or the release).
   drag(0);
-  assert.equal(label.textContent, 'Active in the last 1 min');
+  assert.equal(label.textContent, tEn('sidebar.active.window', { span: tEn('sidebar.active.minutes', { count: 1 }) }));
   assert.ok(listedIds().includes('conv-old'), 'not repainted at every stop of a drag');
   moveTo(0);
-  assert.equal(label.textContent, 'Active in the last 1 min');
-  assert.equal(slider.getAttribute('aria-valuetext'), 'Active in the last 1 min');
+  assert.equal(label.textContent, tEn('sidebar.active.window', { span: tEn('sidebar.active.minutes', { count: 1 }) }));
+  assert.equal(slider.getAttribute('aria-valuetext'), tEn('sidebar.active.window', { span: tEn('sidebar.active.minutes', { count: 1 }) }));
   assert.equal(window.localStorage.getItem('copilot_conv_active_window'), '1');
   assert.ok(listedIds().includes('conv-recent'));
   assert.equal(listedIds().includes('conv-old'), false, 'two minutes idle: out of a one-minute window');
@@ -323,7 +325,7 @@ test('the window slider: under the filter row only while 🔥 applies; moving it
   assert.equal(badge().textContent, String(listedIds().length));
 
   moveTo(11);
-  assert.equal(label.textContent, 'Active in the last 24 h');
+  assert.equal(label.textContent, tEn('sidebar.active.window', { span: tEn('sidebar.active.hours', { count: 24 }) }));
   assert.equal(window.localStorage.getItem('copilot_conv_active_window'), '1440');
   for (const id of ['conv-recent', 'conv-old', 'conv-plan']) assert.ok(listedIds().includes(id), id);
   assert.match(toggle().title, /\(last 24 h\)/);

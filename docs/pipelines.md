@@ -530,6 +530,9 @@ and the open run in the **Runs** tab asks the same question:
 - Dismissing the card keeps the gate waiting; you can still answer it in the
   run view.
 - A gate has no timeout: it waits for you.
+- `hook_settle: true` lets the program that started the run by webhook
+  answer the gate with its run token (see
+  [Following the run and answering its gates](#following-the-run-and-answering-its-gates)).
 
 ```yaml
 approve:
@@ -1284,6 +1287,39 @@ the run's cards):
 
 Going on after the 20-jumps stop is **Continue (20 more)**, on its card or in the run's head in the Runs tab; an agent's `control_run` cannot continue it.
 
+**The step's turn is stopped too.** When `cancel` or `stop` ends a running
+`agent` or `check` step, or `cancel_step` ends one, the relay acts on the
+step's own prompts, each by its message id: its prompt, its reminder and the
+maintainer's nudges into its session. Each id is the step's before the send
+goes out, so a stop while a send is still out waits for that send and acts on
+it too, all within the 10 seconds below. A send still out after them is not
+taken for ended: once it lands, the turn it started is stopped, and until then
+the step says `failed` with "a send into its session was still out ... its turn
+is stopped once the send lands"; what that later stop came to replaces it. A
+step stopped before its prompt went out (for example while its session's
+auto-compact window was being checked) sends none, and a nudge whose send
+would start after the step ended is refused. One still queued is withdrawn,
+the turn one runs is stopped as `relay_tool` action `stop` would (on a paired
+relay through the pairing), and one steered into another turn is pulled back
+out of it. Another turn in the same session, such as the owner's or another
+run's, is never stopped. The run starts nothing else, its `finally` segment
+neither, until that has answered: the step's prompts have ended, or 10
+seconds in all have passed since the stop. What came of it shows on the step in `read_run` as
+`turnStop: {outcome, at, acknowledgement?, message?}`, and the relay's log
+has a line for it:
+
+| `outcome` | Meaning |
+| --------- | ------- |
+| `stopped` | The step's prompt was withdrawn or its turn stopped |
+| `idle` | No prompt of the step was queued or running |
+| `ignored` | The turn still ran after the stop (or the relay could not stop it); a warning in the log |
+| `not_withdrawn` | The step's prompt is still queued on a paired relay; a warning in the log |
+| `failed` | The stop did not reach the session; a warning in the log |
+
+A paired relay stops a step's running turn, but it does not let another relay
+withdraw a prompt from its queue. A step prompt still queued there is recorded
+as "queued prompt not withdrawn (paired relay)" and may still run later.
+
 ### Cleanup on cancel and stop: `finally`
 
 A pipeline can name one segment in its header that still runs when the run
@@ -1876,6 +1912,55 @@ A webhook lets another program start a run with an HTTP `POST`:
   network, the relay must be reachable there (see
   [Remote access](remote-access.md)).
 
+#### Following the run and answering its gates
+
+The `202` also carries `runToken` (`hrt_…`), shown only in that answer. With
+it, the program that started the run can follow it and answer the gates you
+open to it, by polling:
+
+```sh
+curl https://relay.example.com/api/pipelines/hooks/hk_.../runs/run_... \
+  -H "X-OAR-Run-Token: $RUN_TOKEN"
+
+curl -X POST https://relay.example.com/api/pipelines/hooks/hk_.../runs/run_.../settle \
+  -H "X-OAR-Run-Token: $RUN_TOKEN" -H "content-type: application/json" \
+  -d '{"step": "stp_...", "choice": "Publish", "note": "ok", "edits": {"title": "Spring flyer"}}'
+```
+
+- The read answers `run` (`id`, `seq`, `state`, the times, and the error
+  code of a failed run), `steps` (each step's `segment`, `attempt` and
+  `state`) and `gates` (the gates the run waits at). Nothing else: no logs,
+  no session text, no other runs, and no step's inputs except those of a
+  gate you open to the program (below).
+- A step shows its `outputs` and its fan-out `itemKey` only when its
+  segment sets `hook_visible`: `true` for all outputs, or a list of port
+  names. A file output shows its file name only.
+- A gate whose `owner_gate` sets `hook_settle: true` shows `settle: true`,
+  its `step`, `question`, `options`, its inputs and the `edits` it takes;
+  any other gate shows only `segment` and `settle: false` and stays your
+  card (each with its `itemKey` when the segment sets `hook_visible`). So
+  does a `hook_settle: true` gate whose card this relay cannot take back
+  (missing, or another relay's): a settle of it answers `409 owner_only`.
+- Settle takes `step` (needed when more than one gate is open to the
+  program), `choice` (one of the options), `note` (optional text) and
+  `edits` (optional): values for the gate's own declared output ports of
+  type text, number, boolean or json, checked like any step output. Give
+  such ports `required: false` (or a default), since your own answer on the
+  card fills only `choice` and `note`. The answer is `200` with
+  `{ ok, step, choice }`; your Inbox card goes away, and the run shows the
+  gate as settled by the hook's name.
+- A gate is answered once: a second settle, at the same time or later, and a
+  settle after you answered the card get `401`.
+- The token belongs to this run and this hook only. It reads the run until
+  24 hours after the run ends; settling stops when the run ends. **New
+  secret** and **Delete…** end every token of the hook at once.
+- Answers: `401` (the same, empty, for every refusal: a wrong, missing or
+  ended token, another run or hook, a gate not open to the program), `422`
+  with a `code` for a choice, note or edit that does not fit, `409` with
+  code `owner_only` when this relay cannot take back the gate's card (it is
+  missing, or another relay's): nothing is answered and only you can answer
+  it, `413` for a body over 256 KB, `429` past 120 calls a minute per hook.
+
 ### Event
 
 An event trigger starts a run when something happens on the relay:
@@ -2211,7 +2296,12 @@ you let this relay's agents help (below); paired relays never can.
   rename your groups, and never touch pins, Quick switches, the paused switch
   or Agents may run. 🤖 marks their tags and groups. Each session's changes
   within 10 minutes make one Inbox card: **Undo** puts all of them back,
-  **OK** keeps them as yours.
+  **OK** keeps them as yours. A card covers the changes it showed; ones the
+  session made after it was drawn come on a later card. Undo leaves a tag,
+  group or move as it is when it changed since the agent made it (by you or
+  a later change). A group an agent made stays when it still holds a
+  pipeline or a sub-group after the card's own moves are back out. Nothing
+  left to put back (the pipeline or group is gone) counts as undone.
 
 Deleting a pipeline drops its pins, tags, group, Quick switches and pause
 switch; a pipeline made again with the same key starts without them.
@@ -2810,6 +2900,7 @@ inclusive; a property without a default is unset.
 | `outputs` | A list of ports |
 | `failure` | `retries` (≥ 0, default 0), `then` (a segment or `stop`, default `stop`), `max_sendbacks` (≥ 0, default 2), `skip` (true or false, default false; not with `then`) |
 | `executor` | Overrides the pipeline's executor for this segment |
+| `hook_visible` | `true`, `false` (default) or a list of port names: the outputs a webhook's run token may read, see [Following the run and answering its gates](#following-the-run-and-answering-its-gates) |
 
 ### Per type
 
@@ -2839,6 +2930,7 @@ inclusive; a property without a default is unset.
 | | outputs | `verdict` (json) |
 | `owner_gate` | `options` | Required. A list of unique texts |
 | | `on` | Routes, keyed by option |
+| | `hook_settle` | `true` or `false` (default): a webhook's run token may answer the gate |
 | | outputs | `choice` (text), `note` (text, optional) |
 | `branch` | `when` | A list of `{ if: <condition>, then: <segment> }` |
 | | `else` | A segment |

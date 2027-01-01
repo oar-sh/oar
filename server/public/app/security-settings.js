@@ -37,35 +37,39 @@ import {
 import { apiFetch, apiFetchOrThrow, reportSignedOut } from './api-client.js';
 import { clearOutbox } from './sync-outbox.mjs';
 import { SETTINGS_TAB_SHOWN_EVENT, setSettingsTabDot } from './settings-tabs.js';
-import { formatRelativeTime } from './remote-relays-settings.js';
+import { fmtAgo, fmtDate, t, tHtml, tp } from './i18n-core.mjs';
 import { clearQrCode, drawQrCode } from './qr-canvas.mjs';
 import { relaySettingsUrl } from './remote-relay-links.mjs';
 
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
+
 // How a browser signed in, after "Signed in <time>".
 export const AUTH_METHOD_LABELS = Object.freeze({
-  token: 'with the relay token',
-  code: 'with a sign-in link',
-  upgrade: 'before browser sessions (carried over)',
-  terminal: 'from the terminal (oar url --sign-in)',
+  get token() { return t('security.method.token', 'with the relay token'); },
+  get code() { return t('security.method.code', 'with a sign-in link'); },
+  get upgrade() { return t('security.method.upgrade', 'before browser sessions (carried over)'); },
+  get terminal() { return t('security.method.terminal', 'from the terminal (oar url --sign-in)'); },
 });
 
 // "via …" in a new sign-in's notice (the relay sends its own label too).
 export const SIGNIN_VIA_LABELS = Object.freeze({
-  token: 'the relay token',
-  code: 'a sign-in link',
-  terminal: 'the terminal',
+  get token() { return t('security.via.token', 'the relay token'); },
+  get code() { return t('security.via.code', 'a sign-in link'); },
+  get terminal() { return t('security.via.terminal', 'the terminal'); },
 });
 // A browser extension linked itself (Settings → Browser link); not a sign-in.
 export const BROWSER_LINKED_NOTICE_VIA = 'browser_link';
 export const SIGNIN_NOTICE_SOCKET_EVENT = 'auth_new_signin';
 export const ROTATE_RECOMMENDATION_ID = 'rotate-owner-token';
-export const CLIPBOARD_HINT_TEXT = 'Copy puts the token on the clipboard, where clipboard history and clipboard managers keep it: clear it once you have pasted it.';
+export const CLIPBOARD_HINT_TEXT = t('security.token.clipboardHint', 'Copy puts the token on the clipboard, where clipboard history and clipboard managers keep it: clear it once you have pasted it.');
 // How long the QR code of a sign-in link stays up after the tap.
 export const SIGNIN_QR_SHOW_MS = 60_000;
 
-export const ROTATE_CONFIRM_TEXT = 'The current token stops working at once. Signed-in browsers stay signed in; agents keep working.';
-export const TOKEN_SHOWN_ONCE_TEXT = 'Shown once. Keep it in your password manager.';
-export const SELF_SIGNED_OUT_MESSAGE = 'You signed this browser out';
+export const ROTATE_CONFIRM_TEXT = t('security.token.rotateConfirm', 'The current token stops working at once. Signed-in browsers stay signed in; agents keep working.');
+export const TOKEN_SHOWN_ONCE_TEXT = t('security.token.shownOnce', 'Shown once. Keep it in your password manager.');
+export const SELF_SIGNED_OUT_MESSAGE = t('security.signedOutSelf', 'You signed this browser out');
 
 export const SECURITY_NOTICE_IDS = Object.freeze({
   rotateAfterUpgrade: 'rotate-after-upgrade',
@@ -118,6 +122,11 @@ let ownerTokenUseSince = null;
 let safeFolders = [];
 let safeFoldersLoaded = false;
 let safeFoldersStatus = '';
+// The Safety check timeout in minutes as the relay last answered it (null:
+// not loaded yet), and the line under its input.
+let safetyCheckTimeoutMinutes = null;
+let safetyCheckTimeoutStatus = '';
+let safetyCheckTimeoutFailed = false;
 
 function el(id) {
   return document.getElementById(id);
@@ -129,25 +138,46 @@ function toText(value) {
 
 // ─── Pure helpers (unit-tested) ──────────────────────────────────────────────
 
+/** "5 min ago", "never" for no stamp, "unknown" for one that does not read. */
+function ago(value, now) {
+  return fmtAgo(value, 'round', { now });
+}
+
+// The relay names a browser "Chrome on Windows"; that joiner is shown in the UI language. A renamed label stays as typed.
+const GENERATED_BROWSER_LABEL = /^(Browser|Edge|Opera|Samsung Internet|Firefox|Chrome|Safari|curl) on (iPhone|iPad|Android|Windows|macOS|ChromeOS|Linux)$/;
+
+function browserLabel(value) {
+  const label = toText(value);
+  if (!label || label === 'Browser') return t('security.browser', 'Browser');
+  const generated = GENERATED_BROWSER_LABEL.exec(label);
+  if (!generated) return label;
+  const browser = generated[1] === 'Browser' ? t('security.browser', 'Browser') : generated[1];
+  return t('security.session.browserOn', '{browser} on {system}', { browser, system: generated[2] });
+}
+
 /** A time as the push devices' list shows it, or "unknown". */
 export function formatSecurityTimestamp(value) {
-  if (!value) return 'unknown';
+  if (!value) return t('security.time.unknown', 'unknown');
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'unknown';
-  return date.toLocaleString();
+  if (Number.isNaN(date.getTime())) return t('security.time.unknown', 'unknown');
+  // The fields toLocaleString() shows: numeric date, time with seconds.
+  return fmtDate(date, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
 }
 
 /** One signed-in browser's row: its name, whether it is this one, and the line below. */
 export function describeBrowserSession(session, now = Date.now()) {
   const method = AUTH_METHOD_LABELS[toText(session?.authMethod)] || '';
+  const when = formatSecurityTimestamp(session?.createdAt);
   const parts = [
-    `Signed in ${formatSecurityTimestamp(session?.createdAt)}${method ? ` ${method}` : ''}`,
-    `last seen ${formatRelativeTime(session?.lastSeenAt, now)}`,
+    method
+      ? t('security.sessions.signedInMethod', 'Signed in {when} {method}', { when, method })
+      : t('security.sessions.signedIn', 'Signed in {when}', { when }),
+    t('security.sessions.lastSeen', 'last seen {when}', { when: ago(session?.lastSeenAt, now) }),
   ];
   const ip = toText(session?.lastIp);
-  if (ip) parts.push(`from ${ip}`);
+  if (ip) parts.push(t('security.sessions.from', 'from {ip}', { ip }));
   return {
-    name: toText(session?.label) || 'Browser',
+    name: browserLabel(session?.label),
     current: session?.current === true,
     meta: parts.join(' · '),
   };
@@ -156,15 +186,15 @@ export function describeBrowserSession(session, now = Date.now()) {
 /** The relay token's status line and its data-state. */
 export function describeOwnerToken(status, { pairedRelays: paired = 0, now = Date.now() } = {}) {
   if (!status || typeof status !== 'object') return { state: '', text: '' };
-  if (status.set !== true) return { state: 'error', text: 'No relay token is set.' };
-  const parts = [status.hashed === false ? 'Set.' : 'Set, stored as a hash.'];
-  if (status.rotatedAt) parts.push(`Last replaced ${formatRelativeTime(status.rotatedAt, now)}.`);
-  else if (status.createdAt) parts.push(`Made ${formatRelativeTime(status.createdAt, now)}, never replaced.`);
-  if (status.persisted === false) parts.push('Not saved on disk (see the relay log).');
+  if (status.set !== true) return { state: 'error', text: t('security.token.none', 'No relay token is set.') };
+  const parts = [status.hashed === false ? t('security.token.set', 'Set.') : t('security.token.setHashed', 'Set, stored as a hash.')];
+  if (status.rotatedAt) parts.push(t('security.token.replaced', 'Last replaced {when}.', { when: ago(status.rotatedAt, now) }));
+  else if (status.createdAt) parts.push(t('security.token.made', 'Made {when}, never replaced.', { when: ago(status.createdAt, now) }));
+  if (status.persisted === false) parts.push(t('security.token.notPersisted', 'Not saved on disk (see the relay log).'));
   const count = Number(paired) || 0;
-  if (count > 0) parts.push(`${count} paired relay${count === 1 ? '' : 's'} use${count === 1 ? 's' : ''} it.`);
+  if (count > 0) parts.push(tp('security.token.pairedUse', { one: '{count} paired relay uses it.', other: '{count} paired relays use it.' }, { count }));
   if (status.legacyPlaintext === true) {
-    parts.push('Agents could read it until this version: generate a new one.');
+    parts.push(t('security.token.legacy', 'Agents could read it until this version: generate a new one.'));
     return { state: 'error', text: parts.join(' ') };
   }
   return { state: 'active', text: parts.join(' ') };
@@ -175,23 +205,25 @@ export function describeSigninExpiry(expiresAt, now = Date.now()) {
   const at = Date.parse(toText(expiresAt));
   if (!Number.isFinite(at) || at <= now) return '';
   const seconds = Math.ceil((at - now) / 1000);
-  const until = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const left = seconds >= 60 ? `${Math.ceil(seconds / 60)} min left` : `${seconds} s left`;
-  return `Works once, until ${until} (${left}).`;
+  const until = fmtDate(new Date(at), { hour: '2-digit', minute: '2-digit' });
+  const left = seconds >= 60
+    ? tp('security.signin.minutesLeft', { other: '{count} min left' }, { count: Math.ceil(seconds / 60) })
+    : tp('security.signin.secondsLeft', { other: '{count} s left' }, { count: seconds });
+  return t('security.signin.worksOnce', 'Works once, until {until} ({left}).', { until, left });
 }
 
 // "Chrome on Android, 192.168.1.20, via a sign-in link".
 function signinWhoVia(notice) {
-  if (toText(notice?.via) === BROWSER_LINKED_NOTICE_VIA) return `${toText(notice?.label) || 'Browser'}, linked as a browser`;
+  if (toText(notice?.via) === BROWSER_LINKED_NOTICE_VIA) return t('security.signin.linked', '{name}, linked as a browser', { name: browserLabel(notice?.label) });
   const via = SIGNIN_VIA_LABELS[toText(notice?.via)] || toText(notice?.viaLabel) || SIGNIN_VIA_LABELS.token;
-  const who = [toText(notice?.label) || 'Browser', toText(notice?.address)].filter(Boolean).join(', ');
-  return `${who}, via ${via}`;
+  const who = sepList([browserLabel(notice?.label), toText(notice?.address)].filter(Boolean));
+  return t('security.signin.whoVia', '{who}, via {via}', { who, via });
 }
 
 /** "New browser signed in: Chrome on Android, 192.168.1.20, via a sign-in link". */
 export function describeSigninNotice(notice) {
-  if (toText(notice?.via) === BROWSER_LINKED_NOTICE_VIA) return `Browser linked: ${toText(notice?.label) || 'Browser'}`;
-  return `New browser signed in: ${signinWhoVia(notice)}`;
+  if (toText(notice?.via) === BROWSER_LINKED_NOTICE_VIA) return t('security.signin.browserLinked', 'Browser linked: {name}', { name: browserLabel(notice?.label) });
+  return t('security.signin.newBrowser', 'New browser signed in: {who}', { who: signinWhoVia(notice) });
 }
 
 /**
@@ -200,7 +232,7 @@ export function describeSigninNotice(notice) {
  * "Chrome on Android, 192.168.1.20, via a sign-in link · 5 min ago".
  */
 export function describeSigninEntry(notice, now = Date.now()) {
-  const when = notice?.at ? formatRelativeTime(notice.at, now) : '';
+  const when = notice?.at ? ago(notice.at, now) : '';
   return `${signinWhoVia(notice)}${when ? ` · ${when}` : ''}`;
 }
 
@@ -212,7 +244,9 @@ export function describeSigninSummary(list) {
   const items = Array.isArray(list) ? list.filter(Boolean) : [];
   if (items.length === 0) return '';
   if (items.length === 1) return describeSigninNotice(items[0]);
-  return `${items.length} new browsers signed in (latest: ${signinWhoVia(items[0])})`;
+  return tp('security.signin.several', {
+    other: '{count} new browsers signed in (latest: {who})',
+  }, { count: items.length, who: signinWhoVia(items[0]) });
 }
 
 /**
@@ -220,39 +254,45 @@ export function describeSigninSummary(list) {
  * other than a browser page last used it, and from where.
  */
 export function describeLastNonBrowserUse(use, since = null, now = Date.now()) {
-  const prefix = 'Owner token last used by a non-browser client:';
   const at = toText(use?.at);
   if (at && Number.isFinite(Date.parse(at))) {
     const address = toText(use?.address);
-    return `${prefix} ${formatRelativeTime(at, now)}${address ? `, from ${address}` : ''}.`;
+    const when = ago(at, now);
+    return address
+      ? t('security.token.lastUseFrom', 'Owner token last used by a non-browser client: {when}, from {address}.', { when, address })
+      : t('security.token.lastUse', 'Owner token last used by a non-browser client: {when}.', { when });
   }
   const start = toText(since);
-  if (start && Number.isFinite(Date.parse(start))) return `${prefix} not since ${formatSecurityTimestamp(start)}.`;
-  return `${prefix} not that this relay knows of.`;
+  if (start && Number.isFinite(Date.parse(start))) {
+    return t('security.token.notSince', 'Owner token last used by a non-browser client: not since {when}.', { when: formatSecurityTimestamp(start) });
+  }
+  return t('security.token.neverKnown', 'Owner token last used by a non-browser client: not that this relay knows of.');
 }
 
 /** The re-pair hint for one paired relay a new token leaves on the old one. */
 export function rePairHint(name) {
-  const label = toText(name) || 'that relay';
-  return `On ${label}: Settings → Relays → Add a relay, paste the pairing link; it updates the existing entry.`;
+  const label = toText(name) || t('security.rePair.thatRelay', 'that relay');
+  return t('security.rePair.hint', 'On {name}: Settings → Relays → Add a relay, paste the pairing link; it updates the existing entry.', { name: label });
 }
 
 const CHANGED_OUTSIDE_REASONS = Object.freeze({
-  config: 'config.json held a new token',
-  file: 'the relay\'s secrets file holds another token',
+  get config() { return t('security.notice.reasonConfig', 'config.json held a new token'); },
+  get file() { return t('security.notice.reasonFile', 'the relay\'s secrets file holds another token'); },
 });
 
 /** A notice's banner text. */
 export function securityNoticeText(notice, now = Date.now()) {
   const id = toText(notice?.id);
   if (id === SECURITY_NOTICE_IDS.rotateAfterUpgrade) {
-    return 'Your relay token was readable by agents until this version. Generate a new one.';
+    return t('security.notice.rotateAfterUpgrade', 'Your relay token was readable by agents until this version. Generate a new one.');
   }
   if (id === SECURITY_NOTICE_IDS.changedOutside) {
     const reason = CHANGED_OUTSIDE_REASONS[toText(notice?.reason)] || '';
-    const when = notice?.at ? formatRelativeTime(notice.at, now) : '';
-    const detail = [reason, when].filter(Boolean).join(', ');
-    return `The relay token was changed outside OAR${detail ? ` (${detail})` : ''}. If that was not you, generate a new one.`;
+    const when = notice?.at ? ago(notice.at, now) : '';
+    const detail = sepList([reason, when].filter(Boolean));
+    return detail
+      ? t('security.notice.changedOutsideDetail', 'The relay token was changed outside OAR ({detail}). If that was not you, generate a new one.', { detail })
+      : t('security.notice.changedOutside', 'The relay token was changed outside OAR. If that was not you, generate a new one.');
   }
   return toText(notice?.message);
 }
@@ -279,7 +319,7 @@ async function copyField(input, button, label) {
     try { input.focus(); input.select(); } catch {}
   }
   if (button) {
-    button.textContent = copied ? '✓ Copied' : 'Select and copy';
+    button.textContent = copied ? `✓ ${t('common.status.copied', 'Copied')}` : t('security.selectAndCopy', 'Select and copy');
     clearTimeout(button.__securityCopyTimer);
     button.__securityCopyTimer = setTimeout(() => { button.textContent = label; }, COPY_RESET_MS);
   }
@@ -326,7 +366,7 @@ function buildSessionRow(session, now) {
   if (current) {
     const tag = document.createElement('span');
     tag.className = 'remote-relay-tag security-current-tag';
-    tag.textContent = 'this browser';
+    tag.textContent = t('security.sessions.thisBrowser', 'this browser');
     title.append(' ', tag);
   }
   const line = document.createElement('div');
@@ -338,8 +378,8 @@ function buildSessionRow(session, now) {
   const rowBusy = busy.has(`session:${session.id}`);
   row.append(
     info,
-    rowButton('Rename', () => openRenameDialog(session), { disabled: rowBusy, className: 'security-rename-btn' }),
-    rowButton(rowBusy ? 'Signing out…' : 'Sign out', () => (current ? confirmSignOutThisBrowser() : confirmSignOutSession(session)), {
+    rowButton(t('common.action.rename', 'Rename'), () => openRenameDialog(session), { disabled: rowBusy, className: 'security-rename-btn' }),
+    rowButton(rowBusy ? t('security.signingOut', 'Signing out…') : t('security.signOut', 'Sign out'), () => (current ? confirmSignOutThisBrowser() : confirmSignOutSession(session)), {
       disabled: rowBusy,
       className: 'security-signout-btn',
     }),
@@ -353,8 +393,8 @@ export function renderBrowserSessions(now = Date.now()) {
   list.textContent = '';
   for (const session of sessions) list.appendChild(buildSessionRow(session, now));
   if (sessionsError) setStatus('security-sessions-status', 'error', sessionsError);
-  else if (!sessionsLoaded) setStatus('security-sessions-status', '', 'Loading the signed-in browsers…');
-  else if (!sessions.length) setStatus('security-sessions-status', '', 'No browser is signed in with a session.');
+  else if (!sessionsLoaded) setStatus('security-sessions-status', '', t('security.sessions.loading', 'Loading the signed-in browsers…'));
+  else if (!sessions.length) setStatus('security-sessions-status', '', t('security.sessions.none', 'No browser is signed in with a session.'));
   else setStatus('security-sessions-status', '', '');
   const others = sessions.filter((session) => session.current !== true).length;
   const othersButton = el('security-signout-others-btn');
@@ -374,7 +414,7 @@ async function loadBrowserSessions() {
     sessionsLoaded = true;
     sessionsError = '';
   } catch (error) {
-    sessionsError = `Could not load the signed-in browsers: ${error?.message || 'unknown error'}`;
+    sessionsError = t('security.sessions.loadFailed', 'Could not load the signed-in browsers: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
   }
 }
 
@@ -387,7 +427,7 @@ function openConfirmDialog({ title, kind, bodyHtml, confirmLabel, danger = false
       ${bodyHtml}
       <div class="summary-modal-actions">
         <button id="security-confirm-btn" class="chat-title-action-btn${danger ? ' danger-btn' : ''}" type="button">${escHtml(confirmLabel)}</button>
-        <button id="security-cancel-btn" class="chat-title-action-btn" type="button">Cancel</button>
+        <button id="security-cancel-btn" class="chat-title-action-btn" type="button">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
       </div>
     `,
   });
@@ -408,14 +448,14 @@ function openConfirmDialog({ title, kind, bodyHtml, confirmLabel, danger = false
 function openRenameDialog(session) {
   const current = toText(session?.label);
   openSummaryModal({
-    title: 'Rename browser',
+    title: t('security.rename.title', 'Rename browser'),
     kind: 'security-rename',
     bodyHtml: `
-      <p><label for="security-rename-input">Name for this signed-in browser</label></p>
+      <p><label for="security-rename-input">${escHtml(t('security.rename.label', 'Name for this signed-in browser'))}</label></p>
       <p><input id="security-rename-input" class="security-rename-field" type="text" maxlength="80" autocomplete="off" spellcheck="false" value="${escHtml(current)}"></p>
       <div class="summary-modal-actions">
-        <button id="security-rename-save" class="chat-title-action-btn" type="button">Save</button>
-        <button id="security-cancel-btn" class="chat-title-action-btn" type="button">Cancel</button>
+        <button id="security-rename-save" class="chat-title-action-btn" type="button">${escHtml(t('common.action.save', 'Save'))}</button>
+        <button id="security-cancel-btn" class="chat-title-action-btn" type="button">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
       </div>
     `,
   });
@@ -429,7 +469,7 @@ function openRenameDialog(session) {
       await renameBrowserSession(session.id, input?.value ?? '');
       closeSummaryModal();
     } catch (error) {
-      showTransientRelayNotice(error?.message || 'The browser could not be renamed.');
+      showTransientRelayNotice(error?.message || t('security.rename.failed', 'The browser could not be renamed.'));
       save.disabled = false;
     }
   };
@@ -456,17 +496,19 @@ export async function renameBrowserSession(id, label) {
 
 function signedOutNotice(label, effects) {
   const pushes = Number(effects?.pushDevices) || 0;
-  return `Signed out ${label}.${pushes ? ' Its push notifications stopped.' : ''}`;
+  return pushes
+    ? t('security.signedOutPushes', 'Signed out {name}. Its push notifications stopped.', { name: label })
+    : t('security.signedOutName', 'Signed out {name}.', { name: label });
 }
 
 function confirmSignOutSession(session) {
   const { name } = describeBrowserSession(session);
   openConfirmDialog({
-    title: 'Sign out browser',
+    title: t('security.signOutBrowser.title', 'Sign out browser'),
     kind: 'security-signout',
-    bodyHtml: `<p>Sign out <strong>${escHtml(name)}</strong>?</p>
-      <p>Its connection ends at once and its push notifications stop. To come back it signs in again with the relay token or a sign-in link.</p>`,
-    confirmLabel: 'Sign out',
+    bodyHtml: `<p>${tHtml('security.signOutBrowser.question', 'Sign out <b>{name}</b>?', { name })}</p>
+      <p>${escHtml(t('security.signOutBrowser.detail', 'Its connection ends at once and its push notifications stop. To come back it signs in again with the relay token or a sign-in link.'))}</p>`,
+    confirmLabel: t('security.signOut', 'Sign out'),
     danger: true,
     run: async () => {
       await signOutBrowserSession(session.id, name);
@@ -475,7 +517,7 @@ function confirmSignOutSession(session) {
   });
 }
 
-export async function signOutBrowserSession(id, name = 'the browser') {
+export async function signOutBrowserSession(id, name = t('security.theBrowser', 'the browser')) {
   const key = `session:${id}`;
   if (busy.has(key)) return null;
   busy.add(key);
@@ -491,7 +533,7 @@ export async function signOutBrowserSession(id, name = 'the browser') {
     showTransientRelayNotice(signedOutNotice(name, payload?.effects));
     return payload;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'The browser could not be signed out.');
+    showTransientRelayNotice(error?.message || t('security.signOutBrowser.failed', 'The browser could not be signed out.'));
     return null;
   } finally {
     busy.delete(key);
@@ -502,11 +544,16 @@ export async function signOutBrowserSession(id, name = 'the browser') {
 function confirmSignOutOthers() {
   const others = sessions.filter((session) => session.current !== true).length;
   openConfirmDialog({
-    title: 'Sign out all other browsers',
+    title: t('security.signOutOthers.title', 'Sign out all other browsers'),
     kind: 'security-signout-others',
-    bodyHtml: `<p>Sign out ${others === 1 ? 'the other browser' : `all ${others || 'other'} other browsers`}? This one stays signed in.</p>
-      <p>Their connections end at once and their push notifications stop.</p>`,
-    confirmLabel: 'Sign out all others',
+    bodyHtml: `<p>${escHtml(others
+      ? tp('security.signOutOthers.question', {
+        one: 'Sign out the other browser? This one stays signed in.',
+        other: 'Sign out all {count} other browsers? This one stays signed in.',
+      }, { count: others })
+      : t('security.signOutOthers.questionAll', 'Sign out all other browsers? This one stays signed in.'))}</p>
+      <p>${escHtml(t('security.signOutOthers.detail', 'Their connections end at once and their push notifications stop.'))}</p>`,
+    confirmLabel: t('security.signOutOthers.confirm', 'Sign out all others'),
     danger: true,
     run: async () => {
       await signOutOtherBrowsers();
@@ -523,10 +570,12 @@ export async function signOutOtherBrowsers() {
     const payload = await apiFetchOrThrow('/api/auth/sessions', { method: 'DELETE' });
     const count = Number(payload?.revoked) || 0;
     sessions = sessions.filter((row) => row.current === true);
-    showTransientRelayNotice(count ? `Signed out ${count} other browser${count === 1 ? '' : 's'}.` : 'No other browser was signed in.');
+    showTransientRelayNotice(count
+      ? tp('security.signOutOthers.done', { one: 'Signed out {count} other browser.', other: 'Signed out {count} other browsers.' }, { count })
+      : t('security.signOutOthers.noneLeft', 'No other browser was signed in.'));
     return payload;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'The other browsers could not be signed out.');
+    showTransientRelayNotice(error?.message || t('security.signOutOthers.failed', 'The other browsers could not be signed out.'));
     return null;
   } finally {
     busy.delete('others');
@@ -536,11 +585,11 @@ export async function signOutOtherBrowsers() {
 
 function confirmSignOutThisBrowser() {
   openConfirmDialog({
-    title: 'Sign out this browser',
+    title: t('security.signOutSelf.title', 'Sign out this browser'),
     kind: 'security-signout-self',
-    bodyHtml: `<p>Sign out this browser?</p>
-      <p>The sign-in box comes up; to come back, sign in with the relay token or a sign-in link.</p>`,
-    confirmLabel: 'Sign out this browser',
+    bodyHtml: `<p>${escHtml(t('security.signOutSelf.question', 'Sign out this browser?'))}</p>
+      <p>${escHtml(t('security.signOutSelf.detail', 'The sign-in box comes up; to come back, sign in with the relay token or a sign-in link.'))}</p>`,
+    confirmLabel: t('security.signOutSelf.title', 'Sign out this browser'),
     danger: true,
     run: async () => { await signOutThisBrowser(); },
   });
@@ -558,7 +607,7 @@ export async function signOutThisBrowser() {
     reportSignedOut(SELF_SIGNED_OUT_MESSAGE);
     return payload;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'This browser could not be signed out.');
+    showTransientRelayNotice(error?.message || t('security.signOutSelf.failed', 'This browser could not be signed out.'));
     return null;
   } finally {
     busy.delete('self');
@@ -584,7 +633,7 @@ export function hideSigninQr() {
   const button = el('security-signin-qr-btn');
   if (button) {
     button.setAttribute('aria-expanded', 'false');
-    button.textContent = 'Show QR code';
+    button.textContent = t('security.signin.showQr', 'Show QR code');
   }
 }
 
@@ -594,7 +643,7 @@ export function showSigninQr() {
   const canvas = el('security-signin-qr-canvas');
   if (!drawQrCode(canvas, signin.qr)) {
     hideSigninQr();
-    showTransientRelayNotice('The QR code could not be drawn. Copy the link instead.');
+    showTransientRelayNotice(t('security.signin.qrFailed', 'The QR code could not be drawn. Copy the link instead.'));
     return false;
   }
   qrShown = true;
@@ -603,7 +652,7 @@ export function showSigninQr() {
   const button = el('security-signin-qr-btn');
   if (button) {
     button.setAttribute('aria-expanded', 'true');
-    button.textContent = 'Hide QR code';
+    button.textContent = t('security.signin.hideQr', 'Hide QR code');
   }
   if (qrTimer) clearTimeout(qrTimer);
   qrTimer = setTimeout(() => hideSigninQr(), SIGNIN_QR_SHOW_MS);
@@ -634,7 +683,8 @@ export function renderSigninLink(now = Date.now()) {
   const button = el('security-signin-code-btn');
   if (button) {
     button.disabled = busy.has('signin');
-    button.textContent = busy.has('signin') ? 'Making a link…' : (signin ? 'Make a new sign-in link' : 'Make a sign-in link');
+    if (busy.has('signin')) button.textContent = t('security.signin.making', 'Making a link…');
+    else button.textContent = signin ? t('security.signin.makeNew', 'Make a new sign-in link') : t('security.signin.make', 'Make a sign-in link');
   }
   if (!signin) {
     if (box) box.hidden = true;
@@ -644,8 +694,8 @@ export function renderSigninLink(now = Date.now()) {
   if (!text) {
     clearSigninLink();
     if (expiry) expiry.textContent = '';
-    showTransientRelayNotice('The sign-in link expired. Make a new one when you need it.');
-    if (button) button.textContent = 'Make a sign-in link';
+    showTransientRelayNotice(t('security.signin.expired', 'The sign-in link expired. Make a new one when you need it.'));
+    if (button) button.textContent = t('security.signin.make', 'Make a sign-in link');
     return;
   }
   if (box) box.hidden = false;
@@ -663,7 +713,7 @@ export async function makeSigninLink() {
   try {
     const payload = await apiFetchOrThrow('/api/auth/signin-codes', { method: 'POST', body: '{}' });
     const link = toText(payload?.link);
-    if (!link) throw new Error('The relay sent no link.');
+    if (!link) throw new Error(t('security.signin.noLink', 'The relay sent no link.'));
     // The relay revoked this browser's previous code: its QR code goes too.
     hideSigninQr();
     const qr = payload?.qr && typeof payload.qr === 'object' ? { size: payload.qr.size, bits: String(payload.qr.bits || '') } : null;
@@ -673,7 +723,7 @@ export async function makeSigninLink() {
     signinTimer?.unref?.();
     return signin;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'The sign-in link could not be made.');
+    showTransientRelayNotice(error?.message || t('security.signin.makeFailed', 'The sign-in link could not be made.'));
     return null;
   } finally {
     busy.delete('signin');
@@ -692,14 +742,14 @@ function noteSigninLinkUsed(notice) {
   if (Number.isFinite(at) && at < signin.madeAt - 5_000) return;
   clearSigninLink();
   renderSigninLink();
-  showTransientRelayNotice('A browser signed in with a sign-in link. Make a new link if you need another.');
+  showTransientRelayNotice(t('security.signin.used', 'A browser signed in with a sign-in link. Make a new link if you need another.'));
 }
 
 // ─── Relay token ─────────────────────────────────────────────────────────────
 
 export function renderOwnerToken(now = Date.now()) {
   if (tokenError) setStatus('security-token-status', 'error', tokenError);
-  else if (!ownerToken) setStatus('security-token-status', '', 'Loading…');
+  else if (!ownerToken) setStatus('security-token-status', '', t('common.status.loading', 'Loading…'));
   else {
     const { state, text } = describeOwnerToken(ownerToken, { pairedRelays, now });
     setStatus('security-token-status', state, text);
@@ -707,7 +757,7 @@ export function renderOwnerToken(now = Date.now()) {
   const button = el('security-rotate-btn');
   if (button) {
     button.disabled = busy.has('rotate');
-    button.textContent = busy.has('rotate') ? 'Generating…' : 'Generate new relay token';
+    button.textContent = busy.has('rotate') ? t('security.token.generating', 'Generating…') : t('security.token.generate', 'Generate new relay token');
   }
   renderRecommendation();
 }
@@ -719,7 +769,7 @@ function rotationRecommended() {
 /** 3b: the Security tab's dot and the token row's tag, while a new token is recommended. */
 export function renderRecommendation() {
   const on = rotationRecommended();
-  setSettingsTabDot('security', on, 'Recommended');
+  setSettingsTabDot('security', on, t('security.recommended', 'Recommended'));
   const tag = el('security-token-recommended');
   if (tag) tag.hidden = !on;
 }
@@ -733,38 +783,40 @@ async function loadOwnerToken() {
     ownerTokenUseSince = toText(payload.lastNonBrowserUseSince) || null;
     tokenError = '';
   } catch (error) {
-    tokenError = `Could not read the relay token's state: ${error?.message || 'unknown error'}`;
+    tokenError = t('security.token.loadFailed', 'Could not read the relay token\'s state: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
   }
 }
 
 /** "Generate new relay token": the confirmation first. */
 export function openRotateConfirm() {
-  const paired = pairedRelays > 0
-    ? `<p>${pairedRelays === 1 ? 'The paired relay needs' : `The ${pairedRelays} paired relays need`} the new token; the next dialog says how.</p>`
-    : '';
+  const pairedText = tp('security.token.pairedNeed', {
+    one: 'The paired relay needs the new token; the next dialog says how.',
+    other: 'The {count} paired relays need the new token; the next dialog says how.',
+  }, { count: pairedRelays });
+  const paired = pairedRelays > 0 ? `<p>${escHtml(pairedText)}</p>` : '';
   openConfirmDialog({
-    title: 'Generate new relay token',
+    title: t('security.token.generate', 'Generate new relay token'),
     kind: 'security-rotate',
     bodyHtml: `<p>${escHtml(ROTATE_CONFIRM_TEXT)}</p>${paired}`,
-    confirmLabel: 'Generate new relay token',
+    confirmLabel: t('security.token.generate', 'Generate new relay token'),
     danger: true,
     run: () => rotateOwnerToken(),
   });
 }
 
 function affectedRelaysHtml(relays) {
-  if (!relays.length) return '<p class="security-affected-none">No paired relay uses this relay\'s token.</p>';
+  if (!relays.length) return `<p class="security-affected-none">${escHtml(t('security.token.noAffected', 'No paired relay uses this relay\'s token.'))}</p>`;
   const items = relays.map((relay) => {
     // Settings → Relays there, its "Add a relay" form open; the token is
     // pasted by hand (Copy), never carried in the address.
     const href = relaySettingsUrl(relay.url, 'relays', { addRelay: true });
     const name = toText(relay.name) || toText(relay.id);
     const open = href
-      ? ` <a class="security-affected-open" href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">Open there</a>`
+      ? ` <a class="security-affected-open" href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${escHtml(t('security.token.openThere', 'Open there'))}</a>`
       : '';
     return `<li data-relay-id="${escHtml(toText(relay.id))}"><span class="security-affected-name">${escHtml(name)}</span>${open}<div class="security-affected-hint">${escHtml(rePairHint(name))}</div></li>`;
   }).join('');
-  return `<p>These paired relays keep the old token until you give them the new one:</p>
+  return `<p>${escHtml(t('security.token.affected', 'These paired relays keep the old token until you give them the new one:'))}</p>
     <ul class="security-affected-relays">${items}</ul>`;
 }
 
@@ -788,28 +840,28 @@ function wipeTokenFields() {
 function openTokenDialog({ token, pairingLink, affectedRelays, lastNonBrowserUse = null }, { since = null } = {}) {
   const relays = Array.isArray(affectedRelays) ? affectedRelays.filter((relay) => relay && (relay.name || relay.id)) : [];
   openSummaryModal({
-    title: 'New relay token',
+    title: t('security.token.newTitle', 'New relay token'),
     kind: TOKEN_DIALOG_KIND,
     bodyHtml: `
       <form id="security-token-form" class="security-token-dialog" method="post" action="#" autocomplete="on">
         <input id="security-token-user" class="credential-username" type="text" autocomplete="username" tabindex="-1" aria-hidden="true">
-        <p><label for="security-new-token">Relay token</label></p>
+        <p><label for="security-new-token">${escHtml(t('security.token.label', 'Relay token'))}</label></p>
         <div class="security-copy-row">
-          <input id="security-new-token" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-label="New relay token">
-          <button id="security-show-token-btn" class="summary-btn" type="button" aria-pressed="false" aria-controls="security-new-token">Show</button>
-          <button id="security-copy-token-btn" class="summary-btn" type="button">Copy</button>
+          <input id="security-new-token" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-label="${escHtml(t('security.token.newTitle', 'New relay token'))}">
+          <button id="security-show-token-btn" class="summary-btn" type="button" aria-pressed="false" aria-controls="security-new-token">${escHtml(t('security.show', 'Show'))}</button>
+          <button id="security-copy-token-btn" class="summary-btn" type="button">${escHtml(t('common.action.copy', 'Copy'))}</button>
         </div>
         <input id="security-pairing-link" type="text" readonly hidden tabindex="-1" aria-hidden="true">
         <p class="security-actions">
-          <button id="security-save-token-btn" class="summary-btn" type="submit">Save in password manager</button>
-          <button id="security-copy-pairing-btn" class="summary-btn" type="button">Copy pairing link</button>
+          <button id="security-save-token-btn" class="summary-btn" type="submit">${escHtml(t('security.token.savePassword', 'Save in password manager'))}</button>
+          <button id="security-copy-pairing-btn" class="summary-btn" type="button">${escHtml(t('security.token.copyPairing', 'Copy pairing link'))}</button>
         </p>
         <p class="security-token-once">${escHtml(TOKEN_SHOWN_ONCE_TEXT)}</p>
         <p class="security-token-last-use">${escHtml(describeLastNonBrowserUse(lastNonBrowserUse, since))}</p>
         ${affectedRelaysHtml(relays)}
         <p class="settings-help security-clipboard-hint">${escHtml(CLIPBOARD_HINT_TEXT)}</p>
         <div class="summary-modal-actions">
-          <button id="security-token-done-btn" class="chat-title-action-btn" type="button">Done</button>
+          <button id="security-token-done-btn" class="chat-title-action-btn" type="button">${escHtml(t('security.done', 'Done'))}</button>
         </div>
       </form>
     `,
@@ -842,13 +894,13 @@ function openTokenDialog({ token, pairingLink, affectedRelays, lastNonBrowserUse
   show?.addEventListener('click', () => {
     const visible = tokenInput?.type === 'text';
     if (tokenInput) tokenInput.type = visible ? 'password' : 'text';
-    show.textContent = visible ? 'Show' : 'Hide';
+    show.textContent = visible ? t('security.show', 'Show') : t('common.action.hide', 'Hide');
     show.setAttribute('aria-pressed', visible ? 'false' : 'true');
   });
   const copyToken = el('security-copy-token-btn');
-  copyToken?.addEventListener('click', () => { void copyField(el('security-new-token'), copyToken, 'Copy'); });
+  copyToken?.addEventListener('click', () => { void copyField(el('security-new-token'), copyToken, t('common.action.copy', 'Copy')); });
   const copyLink = el('security-copy-pairing-btn');
-  copyLink?.addEventListener('click', () => { void copyField(el('security-pairing-link'), copyLink, 'Copy pairing link'); });
+  copyLink?.addEventListener('click', () => { void copyField(el('security-pairing-link'), copyLink, t('security.token.copyPairing', 'Copy pairing link')); });
   el('security-token-done-btn')?.addEventListener('click', () => closeSummaryModal());
   try { tokenInput?.focus(); tokenInput?.select(); } catch {}
 }
@@ -866,13 +918,13 @@ export async function rotateOwnerToken() {
   let opened = false;
   try {
     const payload = await apiFetchOrThrow('/api/auth/owner-token/rotate', { method: 'POST', body: '{}' });
-    if (!toText(payload?.token)) throw new Error('The relay sent no token.');
+    if (!toText(payload?.token)) throw new Error(t('security.token.noToken', 'The relay sent no token.'));
     openTokenDialog(payload, { since: ownerTokenUseSince });
     opened = true;
     if (ownerToken) ownerToken = { ...ownerToken, set: true, rotatedAt: payload.rotatedAt || new Date().toISOString(), legacyPlaintext: false };
   } catch (error) {
     closeSummaryModal();
-    showTransientRelayNotice(error?.message || 'The new relay token could not be made; the current one still works.');
+    showTransientRelayNotice(error?.message || t('security.token.rotateFailed', 'The new relay token could not be made; the current one still works.'));
   } finally {
     busy.delete('rotate');
     renderOwnerToken();
@@ -905,13 +957,15 @@ export function renderSafeFolders() {
     const text = document.createElement('span');
     text.className = 'security-session-name';
     text.textContent = describeSafeFolder(folder);
-    const remove = rowButton('Remove', () => removeSafeFolder(folder.path), { disabled: busy.has('safe-folders'), className: 'safe-folder-remove' });
-    remove.setAttribute('aria-label', `Remove the safe folder ${describeSafeFolder(folder)}`);
+    const remove = rowButton(t('common.action.remove', 'Remove'), () => removeSafeFolder(folder.path), { disabled: busy.has('safe-folders'), className: 'safe-folder-remove' });
+    remove.setAttribute('aria-label', t('security.safeFolders.removeLabel', 'Remove the safe folder {folder}', { folder: describeSafeFolder(folder) }));
     row.append(text, remove);
     return row;
   }));
   const status = safeFoldersStatus
-    || (!safeFoldersLoaded ? 'Loading the safe folders…' : (safeFolders.length ? '' : 'No safe folders: every Safety check shows its card.'));
+    || (!safeFoldersLoaded
+      ? t('security.safeFolders.loading', 'Loading the safe folders…')
+      : (safeFolders.length ? '' : t('security.safeFolders.none', 'No safe folders: every Safety check shows its card.')));
   setStatus('safe-folders-status', safeFoldersStatus ? 'error' : '', status);
   const add = el('safe-folders-add-btn');
   if (add) add.disabled = busy.has('safe-folders');
@@ -924,8 +978,9 @@ async function loadSafeFolders() {
     safeFolders = Array.isArray(payload.safeFolders) ? payload.safeFolders : [];
     safeFoldersLoaded = true;
     safeFoldersStatus = '';
+    if (Number.isFinite(payload.safetyCheckTimeoutMinutes)) safetyCheckTimeoutMinutes = payload.safetyCheckTimeoutMinutes;
   } catch (error) {
-    safeFoldersStatus = `Could not load the safe folders: ${error?.message || 'unknown error'}`;
+    safeFoldersStatus = t('security.safeFolders.loadFailed', 'Could not load the safe folders: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
   }
 }
 
@@ -943,7 +998,7 @@ export async function saveSafeFolders(next) {
     safeFoldersStatus = '';
     return true;
   } catch (error) {
-    safeFoldersStatus = `Not saved: ${error?.message || 'unknown error'}`;
+    safeFoldersStatus = t('security.notSaved', 'Not saved: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
     return false;
   } finally {
     busy.delete('safe-folders');
@@ -975,8 +1030,66 @@ function bindSafeFolderControls() {
   });
 }
 
+// ─── Safety check timeout ────────────────────────────────────────────────────
+// How long a person-only Safety check card waits (POST /api/settings/claude,
+// `safetyCheckTimeoutMinutes`; shared/question-timeout.mjs): 0 = as long as
+// any other question.
+
+export function renderSafetyCheckTimeout() {
+  if (!el('safety-check-timeout-section')) return;
+  const setText = (id, text) => {
+    const node = el(id);
+    if (node) node.textContent = text;
+  };
+  setText('safety-check-timeout-title', t('security.safetyCheckTimeout.title', 'Safety check timeout'));
+  setText('safety-check-timeout-help', t('security.safetyCheckTimeout.help', 'How long a Safety check card waits for your answer. Then it closes by itself, and the agent is told to write a less dangerous command or to skip it. 0 waits as long as any other question (8 hours). Claude, Claude API and DeepSeek sessions only.'));
+  setText('safety-check-timeout-label', t('security.safetyCheckTimeout.minutes', 'Minutes'));
+  const save = el('safety-check-timeout-save-btn');
+  if (save) {
+    save.textContent = t('common.action.save', 'Save');
+    save.disabled = busy.has('safety-check-timeout');
+  }
+  const input = el('safety-check-timeout-input');
+  if (input && safetyCheckTimeoutMinutes !== null && document.activeElement !== input) input.value = String(safetyCheckTimeoutMinutes);
+  setStatus('safety-check-timeout-status', safetyCheckTimeoutFailed ? 'error' : '', safetyCheckTimeoutStatus);
+}
+
+/** Saves the minutes as typed; the relay refuses anything but a number. */
+export async function saveSafetyCheckTimeout(minutes) {
+  busy.add('safety-check-timeout');
+  renderSafetyCheckTimeout();
+  try {
+    const payload = await apiFetchOrThrow('/api/settings/claude', {
+      method: 'POST',
+      body: JSON.stringify({ safetyCheckTimeoutMinutes: typeof minutes === 'number' ? minutes : toText(minutes) }),
+    });
+    if (Number.isFinite(payload?.safetyCheckTimeoutMinutes)) safetyCheckTimeoutMinutes = payload.safetyCheckTimeoutMinutes;
+    safetyCheckTimeoutStatus = t('security.safetyCheckTimeout.saved', 'Saved. Sessions use it from their next message.');
+    safetyCheckTimeoutFailed = false;
+    return true;
+  } catch (error) {
+    safetyCheckTimeoutStatus = t('security.notSaved', 'Not saved: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
+    safetyCheckTimeoutFailed = true;
+    return false;
+  } finally {
+    busy.delete('safety-check-timeout');
+    renderSafetyCheckTimeout();
+  }
+}
+
+function bindSafetyCheckTimeoutControls() {
+  const form = el('safety-check-timeout-form');
+  if (!form || form.dataset.bound === 'true') return;
+  form.dataset.bound = 'true';
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void saveSafetyCheckTimeout(el('safety-check-timeout-input')?.value);
+  });
+}
+
 function bindControls() {
   bindSafeFolderControls();
+  bindSafetyCheckTimeoutControls();
   if (controlsBound) return;
   const others = el('security-signout-others-btn');
   if (!others) return;
@@ -985,7 +1098,7 @@ function bindControls() {
   el('security-signout-self-btn')?.addEventListener('click', () => confirmSignOutThisBrowser());
   el('security-signin-code-btn')?.addEventListener('click', () => { void makeSigninLink(); });
   const copy = el('security-signin-copy-btn');
-  copy?.addEventListener('click', () => { void copyField(el('security-signin-link'), copy, 'Copy'); });
+  copy?.addEventListener('click', () => { void copyField(el('security-signin-link'), copy, t('common.action.copy', 'Copy')); });
   el('security-signin-qr-btn')?.addEventListener('click', () => toggleSigninQr());
   el('security-rotate-btn')?.addEventListener('click', () => openRotateConfirm());
 }
@@ -996,6 +1109,7 @@ export function renderSecuritySection() {
   renderSigninLink();
   renderOwnerToken();
   renderSafeFolders();
+  renderSafetyCheckTimeout();
 }
 
 /** Called when Settings opens and when the Security tab comes into view. */
@@ -1026,21 +1140,27 @@ export async function openRotateFromNotice() {
   openRotateConfirm();
 }
 
-function signinOutcomeSuffix(notice) {
+function signinOutcome(notice) {
   const outcome = signinOutcomes.get(notice.id) || (notice.signedOut === true ? 'gone' : '');
-  return { outcome, suffix: outcome === 'done' ? ' (signed out)' : (outcome === 'gone' ? ' (already signed out)' : '') };
+  const withOutcome = (entry) => {
+    if (outcome === 'done') return t('security.signin.entrySignedOut', '{entry} (signed out)', { entry });
+    if (outcome === 'gone') return t('security.signin.entryAlreadySignedOut', '{entry} (already signed out)', { entry });
+    return entry;
+  };
+  return { outcome, withOutcome };
 }
 
 // "Sign it out" for one new sign-in while it is signed in (or on its way out).
 function signinSignOutButton(notice, outcome) {
   // A linked browser is revoked in Settings → Browser link, not signed out.
   if (toText(notice?.via) === BROWSER_LINKED_NOTICE_VIA) {
-    return noticeButton('Review', 'security-signin-review', () => {
+    return noticeButton(t('security.signin.review', 'Review'), 'security-signin-review', () => {
       if (typeof window !== 'undefined' && typeof window.openSettingsModal === 'function') window.openSettingsModal('browser-link');
     });
   }
   if (outcome && outcome !== 'busy') return null;
-  const out = noticeButton(outcome === 'busy' ? 'Signing out…' : 'Sign it out', 'security-signin-signout', () => signOutFromNotice(notice));
+  const label = outcome === 'busy' ? t('security.signingOut', 'Signing out…') : t('security.signin.signItOut', 'Sign it out');
+  const out = noticeButton(label, 'security-signin-signout', () => signOutFromNotice(notice));
   out.disabled = outcome === 'busy';
   return out;
 }
@@ -1059,15 +1179,16 @@ function buildSigninSummary(list) {
   if (list.length === 1) row.dataset.noticeId = toText(list[0].id);
   const text = document.createElement('span');
   text.className = 'security-notice-text';
-  const single = list.length === 1 ? signinOutcomeSuffix(list[0]) : null;
-  text.textContent = `${describeSigninSummary(list)}${single ? single.suffix : ''}`;
+  const single = list.length === 1 ? signinOutcome(list[0]) : null;
+  text.textContent = single ? single.withOutcome(describeSigninSummary(list)) : describeSigninSummary(list);
   text.title = list.length === 1 && toText(list[0].userAgent) ? toText(list[0].userAgent) : text.textContent;
   row.append(text);
   if (single) {
     const out = signinSignOutButton(list[0], single.outcome);
     if (out) row.append(out);
   } else {
-    const toggle = noticeButton(signinsExpanded ? 'Hide' : 'Show all', 'security-signin-toggle', () => {
+    const toggleLabel = signinsExpanded ? t('common.action.hide', 'Hide') : t('security.signin.showAll', 'Show all');
+    const toggle = noticeButton(toggleLabel, 'security-signin-toggle', () => {
       signinsExpanded = !signinsExpanded;
       renderSecurityNotices();
       if (typeof document !== 'undefined') document.querySelector('#security-notice-banner .security-signin-toggle')?.focus?.();
@@ -1078,8 +1199,11 @@ function buildSigninSummary(list) {
   }
   const dismissible = list.filter((notice) => notice.dismissible !== false);
   if (dismissible.length > 0) {
-    const gotIt = noticeButton('Got it', 'security-notice-dismiss', () => dismissSignins(dismissible.map((notice) => notice.id)));
-    gotIt.setAttribute('aria-label', list.length === 1 ? 'Dismiss this notice' : `Dismiss these ${list.length} notices`);
+    const gotIt = noticeButton(t('security.signin.gotIt', 'Got it'), 'security-notice-dismiss', () => dismissSignins(dismissible.map((notice) => notice.id)));
+    gotIt.setAttribute('aria-label', tp('security.notice.dismissCount', {
+      one: 'Dismiss this notice',
+      other: 'Dismiss these {count} notices',
+    }, { count: list.length }));
     row.append(gotIt);
   }
   return row;
@@ -1090,16 +1214,16 @@ function buildSigninList(list) {
   const box = document.createElement('ul');
   box.id = 'security-signin-list';
   box.className = 'security-signin-list';
-  box.setAttribute('aria-label', 'New sign-ins');
+  box.setAttribute('aria-label', t('security.signin.listLabel', 'New sign-ins'));
   for (const notice of list) {
     const entry = document.createElement('li');
     entry.className = 'security-signin-entry';
     entry.dataset.noticeId = toText(notice.id);
     entry.dataset.via = toText(notice.via);
-    const { outcome, suffix } = signinOutcomeSuffix(notice);
+    const { outcome, withOutcome } = signinOutcome(notice);
     const text = document.createElement('span');
     text.className = 'security-notice-text';
-    text.textContent = `${describeSigninEntry(notice)}${suffix}`;
+    text.textContent = withOutcome(describeSigninEntry(notice));
     text.title = [toText(notice.userAgent), notice.at ? formatSecurityTimestamp(notice.at) : ''].filter(Boolean).join('\n');
     entry.append(text);
     const out = signinSignOutButton(notice, outcome);
@@ -1121,10 +1245,13 @@ export function renderSecurityNotices(now = Date.now()) {
     text.textContent = securityNoticeText(notice, now);
     row.append(text);
     if (toText(notice.action) === 'rotate' || notice.id === SECURITY_NOTICE_IDS.rotateAfterUpgrade) {
-      row.append(noticeButton('Generate new token', 'security-notice-rotate', openRotateFromNotice));
+      row.append(noticeButton(t('security.notice.rotate', 'Generate new token'), 'security-notice-rotate', openRotateFromNotice));
     }
-    const dismiss = noticeButton('Dismiss', 'security-notice-dismiss', () => dismissSecurityNotice(notice.id));
-    dismiss.setAttribute('aria-label', 'Dismiss this notice');
+    const dismiss = noticeButton(t('common.action.dismiss', 'Dismiss'), 'security-notice-dismiss', () => dismissSecurityNotice(notice.id));
+    dismiss.setAttribute('aria-label', tp('security.notice.dismissCount', {
+      one: 'Dismiss this notice',
+      other: 'Dismiss these {count} notices',
+    }, { count: 1 }));
     row.append(dismiss);
     return row;
   });
@@ -1210,7 +1337,7 @@ export async function dismissSecurityNotice(id) {
     notices = previous.notices;
     signins = notDismissed(withLaterArrivals(previous.signins, sentAt));
     renderSecurityNotices();
-    showTransientRelayNotice('The notice could not be dismissed. Try again.');
+    showTransientRelayNotice(t('security.notice.dismissFailed', 'The notice could not be dismissed. Try again.'));
     return false;
   }
   applyNoticesPayload(payload, { sentAt });
@@ -1237,7 +1364,7 @@ export async function dismissSignins(ids) {
     const kept = new Set(previous.map((notice) => notice.id));
     signins = notDismissed([...signins.filter((notice) => !kept.has(notice.id)), ...previous]);
     renderSecurityNotices();
-    showTransientRelayNotice('The notices could not be dismissed. Try again.');
+    showTransientRelayNotice(t('security.notice.dismissManyFailed', 'The notices could not be dismissed. Try again.'));
     return false;
   }
   // An answer made before a new sign-in arrived here keeps that sign-in.
@@ -1271,13 +1398,15 @@ export async function signOutFromNotice(notice) {
   if (payload) {
     signinOutcomes.set(id, 'done');
     sessions = sessions.filter((row) => row.id !== sessionId);
-    showTransientRelayNotice(signedOutNotice(toText(notice.label) || 'the browser', payload.effects));
+    showTransientRelayNotice(signedOutNotice(toText(notice.label) ? browserLabel(notice.label) : t('security.theBrowser', 'the browser'), payload.effects));
   } else if (status === 404) {
     signinOutcomes.set(id, 'gone');
-    showTransientRelayNotice(`${toText(notice.label) || 'That browser'} was already signed out.`);
+    showTransientRelayNotice(toText(notice.label)
+      ? t('security.signin.alreadyOutNamed', '{name} was already signed out.', { name: browserLabel(notice.label) })
+      : t('security.signin.alreadyOut', 'That browser was already signed out.'));
   } else {
     signinOutcomes.delete(id);
-    showTransientRelayNotice('The browser could not be signed out. Try again.');
+    showTransientRelayNotice(t('security.signin.signOutFailed', 'The browser could not be signed out. Try again.'));
   }
   renderSecurityNotices();
   renderBrowserSessions();
@@ -1344,6 +1473,9 @@ export function resetSecuritySettingsForTests() {
   safeFolders = [];
   safeFoldersLoaded = false;
   safeFoldersStatus = '';
+  safetyCheckTimeoutMinutes = null;
+  safetyCheckTimeoutStatus = '';
+  safetyCheckTimeoutFailed = false;
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {

@@ -1,5 +1,6 @@
 import { BASE, TOKEN, CLIENT_ID, DEVICE_ID, IS_SHARE_PREVIEW, SHARE_PREVIEW_CONVERSATION_ID, SHARED_CONVERSATION_TOKEN, authHeaders, updateWorkspaceRootHints, applyContextUsageBar, readContextUsageRatio, currentConvId, conversations, setCliOnline, setCloudflaredTunnelState, setActiveRuntimeSessionCount, setRuntimeSessionBindingCount, setContextIndicatorMode, setServerPlatform, setUpdateState } from './store.js';
 import { liveActivityCap } from './live-activity-cap.mjs';
+import { activeLocale, t, tp } from './i18n-core.mjs';
 import { pipelineEdges } from './pipeline-active-pill.mjs';
 import { beginPreferenceAnswer, endPreferenceAnswer, withPreferencePicks } from './conversation-preferences.mjs';
 import { noteOwnSend, settleOwnSend } from './own-sends-since-open.mjs';
@@ -24,9 +25,9 @@ function requestTimeoutSignal(timeoutMs = REQUEST_TIMEOUT_MS) {
 }
 
 function toErrorMessage(error) {
-  if (!error) return 'unknown error';
+  if (!error) return t('common.error.unknown', 'unknown error');
   const message = String(error?.message || error || '').trim();
-  return message || 'unknown error';
+  return message || t('common.error.unknown', 'unknown error');
 }
 
 function noteFetchSuccess() {
@@ -218,6 +219,29 @@ export function readableServerError(value) {
 }
 
 /**
+ * A relay error code → the catalog key it is shown under: `errors.` and the
+ * code in camelCase (SESSION_NOT_KEPT, session-not-kept → errors.sessionNotKept).
+ * '' for no code or one that makes no key.
+ */
+export function errorCodeKey(code) {
+  const words = String(code ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.length || !/^[a-z]/.test(words[0])) return '';
+  return `errors.${words[0]}${words.slice(1).map((word) => word[0].toUpperCase() + word.slice(1)).join('')}`;
+}
+
+/**
+ * The text the UI shows for a failed request: the translation of its error
+ * code when the catalog has one, else the relay's own (English) text. Only
+ * for what a person reads; errors that agents read stay as the relay wrote
+ * them. Takes an Error from apiFetchOrThrow or a result with code and error.
+ */
+export function errorText(err) {
+  const message = String(err?.message || err?.error || '');
+  const name = errorCodeKey(err?.code).slice('errors.'.length);
+  return name ? t(`errors.${name}`, message) : message;
+}
+
+/**
  * apiFetch for the few callers that show the user why a request failed:
  * throws an Error carrying the server's `error` text (or the HTTP status, or
  * the network failure) instead of returning null. The error's `status` is the
@@ -229,7 +253,7 @@ export async function apiFetchOrThrow(url, opts = {}) {
   const target = relayRequestUrl(url);
   if (!target) {
     refuseForeignUrl(url);
-    throw Object.assign(new Error('That address is not this relay\'s.'), { status: 0 });
+    throw Object.assign(new Error(t('api.notThisRelay', 'That address is not this relay\'s.')), { status: 0 });
   }
   let response;
   let sentProof = getSessionProof();
@@ -253,7 +277,7 @@ export async function apiFetchOrThrow(url, opts = {}) {
     noteFetchFailure(url, error);
     const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
     throw Object.assign(
-      new Error(timedOut ? 'The relay did not answer in time.' : `The relay could not be reached (${readableServerError(toErrorMessage(error))}).`),
+      new Error(timedOut ? t('api.timeout', 'The relay did not answer in time.') : t('api.unreachable.reason', 'The relay could not be reached ({reason}).', { reason: readableServerError(toErrorMessage(error)) })),
       { status: 0 },
     );
   }
@@ -262,11 +286,13 @@ export async function apiFetchOrThrow(url, opts = {}) {
     console.error('API error', response.status, url);
     await noteAuthRefusal(response, url, sentProof);
     let serverText = '';
+    let code = null;
     try {
       const body = await response.json();
       serverText = readableServerError(body?.error || body?.message || '');
+      if (typeof body?.code === 'string' && body.code) code = body.code;
     } catch {}
-    throw Object.assign(new Error(serverText || `The relay answered HTTP ${response.status}.`), { status: response.status });
+    throw Object.assign(new Error(serverText || t('api.answeredHttp', 'The relay answered HTTP {status}.', { status: response.status })), { status: response.status, code });
   }
   return response.json();
 }
@@ -276,7 +302,7 @@ function pausedResult() {
     ok: false,
     status: 0,
     payload: null,
-    error: 'Network requests are paused',
+    error: t('api.paused', 'Network requests are paused'),
   };
 }
 
@@ -285,29 +311,31 @@ function pausedResult() {
 // cookies, or a preview or proxy link, which drops it by design). Not a
 // wrong token, so it gets its own code and message.
 export const SESSION_NOT_KEPT = 'SESSION_NOT_KEPT';
-export const SESSION_NOT_KEPT_MESSAGE = 'Signed in, but this browser did not keep the session. Cookies may be blocked, '
-  + 'or this page was opened through a preview or proxy link: open the relay\'s own address.';
+/** The sign-in form's text for SESSION_NOT_KEPT, in the app's language. */
+export function sessionNotKeptMessage() {
+  return t('api.auth.sessionNotKept', 'Signed in, but this browser did not keep the session. Cookies may be blocked, or this page was opened through a preview or proxy link: open the relay\'s own address.');
+}
 
 /** What the sign-in form shows for a failed sign-in or session check. */
 export function resolveAuthErrorMessage(result = null) {
-  if (result?.code === SESSION_NOT_KEPT) return SESSION_NOT_KEPT_MESSAGE;
-  if (result?.status === 401) return 'Invalid token';
+  if (result?.code === SESSION_NOT_KEPT) return sessionNotKeptMessage();
+  if (result?.status === 401) return t('api.auth.invalidToken', 'Invalid token');
   if (result?.status === 429) {
     const seconds = Number(result?.payload?.retryAfterSeconds);
     return Number.isFinite(seconds) && seconds > 0
-      ? `Too many failed sign-in attempts. Try again in ${Math.ceil(seconds)} seconds.`
-      : 'Too many failed sign-in attempts. Try again in a minute.';
+      ? tp('api.auth.tooManySeconds', { other: 'Too many failed sign-in attempts. Try again in {count} seconds.' }, { count: Math.ceil(seconds) })
+      : t('api.auth.tooManyMinute', 'Too many failed sign-in attempts. Try again in a minute.');
   }
-  if (result?.status === 403) return 'Access denied';
-  if (result?.status > 0) return `Authentication failed (${result.status})`;
-  return String(result?.error || 'Could not reach the relay').trim() || 'Could not reach the relay';
+  if (result?.status === 403) return t('api.auth.accessDenied', 'Access denied');
+  if (result?.status > 0) return t('api.auth.failed', 'Authentication failed ({status})', { status: result.status });
+  return String(result?.error || '').trim() || t('api.auth.unreachable', 'Could not reach the relay');
 }
 
 // The status read right after a 200 exchange: a 401 there is SESSION_NOT_KEPT.
 async function requestStatusAfterSignIn() {
   const result = await requestStatus();
   if (result.status !== 401) return result;
-  return { ...result, ok: false, code: SESSION_NOT_KEPT, error: SESSION_NOT_KEPT_MESSAGE };
+  return { ...result, ok: false, code: SESSION_NOT_KEPT, error: sessionNotKeptMessage() };
 }
 
 function networkErrorResult(error) {
@@ -315,7 +343,7 @@ function networkErrorResult(error) {
     ok: false,
     status: 0,
     payload: null,
-    error: error?.message || 'Network error',
+    error: error?.message || t('api.networkError', 'Network error'),
   };
 }
 
@@ -569,6 +597,16 @@ export async function loadOpenAISettings() {
 }
 
 /**
+ * The Error a refused request throws: the relay's text as its message, with
+ * the HTTP status and the relay's `code` and `reasonCode` (null when it sent
+ * none), so errorText can show it translated.
+ */
+function refusalError(message, status, payload) {
+  const pick = (value) => (typeof value === 'string' && value ? value : null);
+  return Object.assign(new Error(message), { status, code: pick(payload?.code), reasonCode: pick(payload?.reasonCode) });
+}
+
+/**
  * A settings POST that surfaces the relay's own error string.
  *
  * `apiFetch` answers a non-2xx with null, which is the right default for reads
@@ -580,7 +618,7 @@ export async function loadOpenAISettings() {
  * Throws on failure — callers render `error.message` — and returns null only
  * when network requests are disabled outright.
  */
-async function settingsRequest(path, body = null, fallbackError = 'Request failed') {
+async function settingsRequest(path, body = null, fallbackError = t('api.requestFailed', 'Request failed')) {
   if (!networkRequestsEnabled) return null;
   try {
     const response = await fetch(`${BASE}${path}`, {
@@ -594,7 +632,7 @@ async function settingsRequest(path, body = null, fallbackError = 'Request faile
     });
     const result = await response.json().catch(() => null);
     if (!response.ok) {
-      throw new Error(String(result?.error || `${fallbackError} (${response.status})`).trim());
+      throw refusalError(String(result?.error || t('api.fail.withStatus', '{error} ({status})', { error: fallbackError, status: response.status })).trim(), response.status, result);
     }
     noteFetchSuccess();
     return result;
@@ -623,14 +661,14 @@ export async function updateClaudeSettings({
   if (typeof autoEnableNew === 'boolean') payload.autoEnableNew = autoEnableNew;
   if (typeof attributionMode === 'string' && attributionMode.trim()) payload.attributionMode = attributionMode.trim();
   if (Number.isFinite(backgroundCommandLimitMinutes)) payload.backgroundCommandLimitMinutes = backgroundCommandLimitMinutes;
-  return settingsRequest('/api/settings/claude', payload, 'Failed to update Claude settings');
+  return settingsRequest('/api/settings/claude', payload, t('api.fail.claude', 'Failed to update Claude settings'));
 }
 
 // Claude account auth (Relogin / Logout). The relay answers failures with a
 // useful `error` string (e.g. logout refused with 409 while a login is in
 // flight), which is exactly what `settingsRequest` preserves.
 function claudeAuthRequest(path, body = null) {
-  return settingsRequest(path, body, 'Claude auth request failed');
+  return settingsRequest(path, body, t('api.fail.claudeAuth', 'Claude auth request failed'));
 }
 
 export async function getClaudeAuthStatus() {
@@ -667,13 +705,13 @@ export async function startCliInstall(provider, action) {
   return settingsRequest(
     '/api/cli/install',
     { provider: String(provider || ''), action: String(action || '') },
-    'Failed to start the CLI install',
+    t('api.fail.cliInstallStart', 'Failed to start the CLI install'),
   );
 }
 
 // Kills a running install, and doubles as the dismiss path for a settled one.
 export async function cancelCliInstall() {
-  return settingsRequest('/api/cli/install/cancel', null, 'Failed to cancel the CLI install');
+  return settingsRequest('/api/cli/install/cancel', null, t('api.fail.cliInstallCancel', 'Failed to cancel the CLI install'));
 }
 
 // Agent SDKs the relay installs on demand. As for the CLIs, the body carries
@@ -686,20 +724,20 @@ export async function startAgentSdkInstall(sdk, { reinstall = false } = {}) {
   return settingsRequest(
     '/api/agent-sdks/install',
     { sdk: String(sdk || ''), reinstall: reinstall === true },
-    'Failed to start the SDK install',
+    t('api.fail.sdkInstallStart', 'Failed to start the SDK install'),
   );
 }
 
 // Stops a running install, and dismisses a failure otherwise.
 export async function cancelAgentSdkInstall(sdk) {
-  return settingsRequest('/api/agent-sdks/install/cancel', { sdk: String(sdk || '') }, 'Failed to cancel the SDK install');
+  return settingsRequest('/api/agent-sdks/install/cancel', { sdk: String(sdk || '') }, t('api.fail.sdkInstallCancel', 'Failed to cancel the SDK install'));
 }
 
 // Grok account auth (Sign in / Sign out). One route shorter than Claude's: the
 // device code rides in the authorize URL and the CLI polls x.ai itself, so
 // nothing is ever pasted back through the relay.
 function grokAuthRequest(path, body = null) {
-  return settingsRequest(path, body, 'Grok auth request failed');
+  return settingsRequest(path, body, t('api.fail.grokAuth', 'Grok auth request failed'));
 }
 
 export async function getGrokAuthStatus() {
@@ -725,7 +763,7 @@ export async function loadCopilotSettings() {
 }
 
 export async function updateCopilotSettings({ enabled } = {}) {
-  return settingsRequest('/api/settings/copilot', { enabled: enabled === true }, 'Failed to update Copilot settings');
+  return settingsRequest('/api/settings/copilot', { enabled: enabled === true }, t('api.fail.copilot', 'Failed to update Copilot settings'));
 }
 
 export async function loadGrokSettings() {
@@ -752,7 +790,7 @@ export async function updateGrokSettings({
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
   if (Array.isArray(shownModels)) payload.shownModels = shownModels;
   if (typeof autoEnableNew === 'boolean') payload.autoEnableNew = autoEnableNew;
-  return settingsRequest('/api/settings/grok', payload, 'Failed to update Grok settings');
+  return settingsRequest('/api/settings/grok', payload, t('api.fail.grok', 'Failed to update Grok settings'));
 }
 
 // Claude Cloud (provider `claude-cloud`). A relay without these routes answers
@@ -786,7 +824,7 @@ export async function updateClaudeCloudSettings({
   const payload = {};
   if (typeof enabled === 'boolean') payload.enabled = enabled;
   if (typeof environmentId === 'string' && environmentId.trim()) payload.environmentId = environmentId.trim();
-  return settingsRequest('/api/settings/claude-cloud', payload, 'Failed to update Claude Cloud settings');
+  return settingsRequest('/api/settings/claude-cloud', payload, t('api.fail.claudeCloud', 'Failed to update Claude Cloud settings'));
 }
 
 // origin + current branch of a folder on the relay host, for the New Chat
@@ -830,7 +868,7 @@ export async function updateOpenAISettings({
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
   if (Array.isArray(shownModels)) payload.shownModels = shownModels;
   if (typeof autoEnableNew === 'boolean') payload.autoEnableNew = autoEnableNew;
-  return settingsRequest('/api/settings/openai', payload, 'Failed to update OpenAI settings');
+  return settingsRequest('/api/settings/openai', payload, t('api.fail.openai', 'Failed to update OpenAI settings'));
 }
 
 /**
@@ -842,7 +880,7 @@ export async function updateOpenAIImageSpendSettings({ imageDailyCapUsd = undefi
   const payload = {};
   if (imageDailyCapUsd !== undefined) payload[OPENAI_IMAGE_SETTINGS_FIELDS.dailyCapUsd] = Number(imageDailyCapUsd);
   if (typeof allowImagesToday === 'boolean') payload[OPENAI_IMAGE_SETTINGS_FIELDS.allowToday] = allowImagesToday;
-  return settingsRequest('/api/settings/openai', payload, 'Failed to update the image cap');
+  return settingsRequest('/api/settings/openai', payload, t('api.fail.imageCap', 'Failed to update the image cap'));
 }
 
 /** The daily audio cap and today's override (POST /api/settings/openai with only these fields). */
@@ -850,7 +888,7 @@ export async function updateOpenAIAudioSpendSettings({ audioDailyCapUsd = undefi
   const payload = {};
   if (audioDailyCapUsd !== undefined) payload.audioDailyCapUsd = Number(audioDailyCapUsd);
   if (typeof allowAudioToday === 'boolean') payload.allowAudioToday = allowAudioToday;
-  return settingsRequest('/api/settings/openai', payload, 'Failed to update the audio cap');
+  return settingsRequest('/api/settings/openai', payload, t('api.fail.audioCap', 'Failed to update the audio cap'));
 }
 
 /** Today's image spend; with a conversation, that chat's cost too. Null on any failure. */
@@ -872,13 +910,13 @@ async function imagePresetsRequest(method, path, body = null) {
     });
   } catch (error) {
     noteFetchFailure(path, error);
-    throw Object.assign(new Error(`The relay could not be reached (${readableServerError(toErrorMessage(error))}).`), { status: 0, code: null });
+    throw Object.assign(new Error(t('api.unreachable.reason', 'The relay could not be reached ({reason}).', { reason: readableServerError(toErrorMessage(error)) })), { status: 0, code: null });
   }
   noteFetchSuccess();
   const result = await response.json().catch(() => null);
   if (!response.ok) {
     throw Object.assign(
-      new Error(readableServerError(result?.error || '') || `The relay answered HTTP ${response.status}.`),
+      new Error(readableServerError(result?.error || '') || t('api.answeredHttp', 'The relay answered HTTP {status}.', { status: response.status })),
       { status: response.status, code: result?.code || null },
     );
   }
@@ -918,7 +956,7 @@ export async function updateCursorSettings({
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
   if (Array.isArray(shownModels)) payload.shownModels = shownModels;
   if (typeof autoEnableNew === 'boolean') payload.autoEnableNew = autoEnableNew;
-  return settingsRequest('/api/settings/cursor', payload, 'Failed to update Cursor settings');
+  return settingsRequest('/api/settings/cursor', payload, t('api.fail.cursor', 'Failed to update Cursor settings'));
 }
 
 export async function loadDeepSeekSettings() {
@@ -965,7 +1003,7 @@ export async function updateDeepSeekSettings({
     if (startingBalance === null || (typeof startingBalance === 'number' && Number.isFinite(startingBalance))) payload.startingBalance = startingBalance;
     if (typeof startingBalanceEdited === 'boolean') payload.startingBalanceEdited = startingBalanceEdited;
   }
-  return settingsRequest('/api/settings/deepseek', payload, 'Failed to update DeepSeek settings');
+  return settingsRequest('/api/settings/deepseek', payload, t('api.fail.deepseek', 'Failed to update DeepSeek settings'));
 }
 
 export async function loadClaudeApiSettings() {
@@ -998,7 +1036,7 @@ export async function updateClaudeApiSettings({
     if (typeof autoEnableNew === 'boolean') payload.autoEnableNew = autoEnableNew;
     if (monthlyCapUsd === null || (typeof monthlyCapUsd === 'number' && Number.isFinite(monthlyCapUsd))) payload.monthlyCapUsd = monthlyCapUsd;
   }
-  return settingsRequest('/api/settings/claude-api', payload, 'Failed to update Claude API settings');
+  return settingsRequest('/api/settings/claude-api', payload, t('api.fail.claudeApi', 'Failed to update Claude API settings'));
 }
 
 // Settings → Gemini → Google AI plan (agy). `probe` runs the relay's cached
@@ -1014,12 +1052,12 @@ export async function updateGeminiPlanSettings({ enabled = undefined, agyPath = 
   if (typeof agyPath === 'string') payload.agyPath = agyPath.trim();
   if (typeof pinCopy === 'boolean') payload.pinCopy = pinCopy;
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
-  return settingsRequest('/api/settings/gemini-plan', payload, 'Failed to update the Google AI plan settings');
+  return settingsRequest('/api/settings/gemini-plan', payload, t('api.fail.geminiPlan', 'Failed to update the Google AI plan settings'));
 }
 
 /** Checks the sign-in now (the relay runs agy once). */
 export async function checkGeminiPlanSignIn() {
-  return settingsRequest('/api/settings/gemini-plan/status', null, 'Failed to check the Google sign-in');
+  return settingsRequest('/api/settings/gemini-plan/status', null, t('api.fail.geminiPlanStatus', 'Failed to check the Google sign-in'));
 }
 
 /** The sign-in flow's state; no agy run. */
@@ -1033,8 +1071,8 @@ export async function loadGeminiPlanLoginState() {
  */
 export async function geminiPlanLoginStep(step, code = '') {
   const route = step === 'logout' ? '/api/gemini-plan/auth/logout' : `/api/gemini-plan/auth/login/${step}`;
-  if (!['start', 'code', 'cancel', 'logout'].includes(step)) throw new Error('Unknown sign-in step');
-  return settingsRequest(route, step === 'code' ? { code: String(code || '') } : null, 'The Google sign-in step failed');
+  if (!['start', 'code', 'cancel', 'logout'].includes(step)) throw new Error('Unknown sign-in step'); // i18n-ignore: programmer error, a step name the code passes
+  return settingsRequest(route, step === 'code' ? { code: String(code || '') } : null, t('api.fail.googleSignIn', 'The Google sign-in step failed'));
 }
 
 export async function loadOpenAIApiSettings() {
@@ -1053,14 +1091,14 @@ export async function loadCodexPlanAuthStatus() {
 
 /** The Codex sign-in steps: 'start' ({ variant }), 'cancel' ({ loginId }), 'logout'. */
 export async function codexPlanAuthStep(step, body = null) {
-  if (!['start', 'cancel', 'logout'].includes(step)) throw new Error('Unknown sign-in step');
+  if (!['start', 'cancel', 'logout'].includes(step)) throw new Error('Unknown sign-in step'); // i18n-ignore: programmer error, a step name the code passes
   const route = step === 'logout' ? '/api/codex-plan/auth/logout' : `/api/codex-plan/auth/login/${step}`;
-  return settingsRequest(route, body, 'The Codex sign-in step failed');
+  return settingsRequest(route, body, t('api.fail.codexSignIn', 'The Codex sign-in step failed'));
 }
 
 /** Saves the models Codex's Select Models tab has on ([] = all). */
 export async function updateOpenAICodexEnabledModels(enabledModels = []) {
-  return settingsRequest('/api/settings/openai-codex', { enabledModels: Array.isArray(enabledModels) ? enabledModels : [] }, 'Failed to save the Codex engine model selection');
+  return settingsRequest('/api/settings/openai-codex', { enabledModels: Array.isArray(enabledModels) ? enabledModels : [] }, t('api.fail.codexModels', 'Failed to save the Codex engine model selection'));
 }
 
 /** Switches OpenAI API chats (Codex engine on the key) on or off for New Chat. */
@@ -1070,17 +1108,17 @@ export async function loadCodexPlanSettings() {
 
 /** Codex (the ChatGPT plan): its switch and/or Select Models list. */
 export async function updateCodexPlanSettings(body = {}) {
-  return settingsRequest('/api/settings/codex-plan', body, 'Failed to save the Codex settings');
+  return settingsRequest('/api/settings/codex-plan', body, t('api.fail.codexPlan', 'Failed to save the Codex settings'));
 }
 
 /** Switches OpenAI API chats (Codex engine on the key) on or off for New Chat. */
 export async function updateOpenAICodexEnabled(on) {
-  return settingsRequest('/api/settings/openai-codex', { enabled: on === true }, 'Failed to save the OpenAI API chats switch');
+  return settingsRequest('/api/settings/openai-codex', { enabled: on === true }, t('api.fail.openaiApiChats', 'Failed to save the OpenAI API chats switch'));
 }
 
 /** Turns new OpenAI API (Claude Code engine, openai-api) chats on or off. */
 export async function updateOpenAIBridgeChats(on) {
-  return settingsRequest('/api/settings/openai-codex', { bridgeChats: on === true }, 'Failed to save the OpenAI API (Claude Code engine) chats setting');
+  return settingsRequest('/api/settings/openai-codex', { bridgeChats: on === true }, t('api.fail.bridgeChats', 'Failed to save the OpenAI API (Claude Code engine) chats setting'));
 }
 
 /**
@@ -1092,7 +1130,7 @@ export async function updateOpenAIBridgeChats(on) {
  * tab's.
  */
 export async function updateOpenAIApiSettings(fields = {}) {
-  return settingsRequest('/api/settings/openai-api', modelBridgeSettingsPayload(fields), 'Failed to update OpenAI API settings');
+  return settingsRequest('/api/settings/openai-api', modelBridgeSettingsPayload(fields), t('api.fail.openaiApi', 'Failed to update OpenAI API settings'));
 }
 
 // A bridge provider's settings save: only the fields named here reach the
@@ -1126,7 +1164,7 @@ function modelBridgeSettingsPayload({
 /** Tries the saved OpenAI key (or `apiKey`, which is not saved) against OpenAI's model list. */
 export async function testOpenAIApiKey({ apiKey = '' } = {}) {
   const key = String(apiKey || '').trim();
-  return settingsRequest('/api/settings/openai-api/test', key ? { apiKey: key } : {}, 'Failed to test the OpenAI key');
+  return settingsRequest('/api/settings/openai-api/test', key ? { apiKey: key } : {}, t('api.fail.openaiKeyTest', 'Failed to test the OpenAI key'));
 }
 
 export async function loadGeminiApiSettings() {
@@ -1140,13 +1178,32 @@ export async function loadGeminiApiSettings() {
  * key's models. `remove` deletes the key and switches the provider off.
  */
 export async function updateGeminiApiSettings(fields = {}) {
-  return settingsRequest('/api/settings/gemini', modelBridgeSettingsPayload(fields), 'Failed to update the Gemini API settings');
+  return settingsRequest('/api/settings/gemini', modelBridgeSettingsPayload(fields), t('api.fail.gemini', 'Failed to update the Gemini API settings'));
 }
 
 /** Tries the saved Gemini API key (or `apiKey`, which is not saved) against Google's model list. */
 export async function testGeminiApiKey({ apiKey = '' } = {}) {
   const key = String(apiKey || '').trim();
-  return settingsRequest('/api/settings/gemini/test', key ? { apiKey: key } : {}, 'Failed to test the Gemini API key');
+  return settingsRequest('/api/settings/gemini/test', key ? { apiKey: key } : {}, t('api.fail.geminiKeyTest', 'Failed to test the Gemini API key'));
+}
+
+/** Settings → Providers → Qwen Image: `configured` / `keyStatus`, never the key. */
+export async function loadQwenImageSettings() {
+  return apiFetch('/api/settings/qwen');
+}
+
+/**
+ * Saves what the caller names: the Model Studio API key (written, never read
+ * back), the workspace id, the region, the scope and the switch. `remove`
+ * deletes the key and switches Qwen Image off.
+ */
+export async function updateQwenImageSettings(fields = {}) {
+  return settingsRequest('/api/settings/qwen', fields, t('api.fail.qwen', 'Failed to update the Qwen Image settings'));
+}
+
+/** "Test key": the saved key against a task id that cannot exist (costs nothing). */
+export async function testQwenImageKey() {
+  return settingsRequest('/api/settings/qwen/test', {}, t('api.fail.qwenKeyTest', 'Failed to test the Qwen API key'));
 }
 
 /**
@@ -1154,7 +1211,7 @@ export async function testGeminiApiKey({ apiKey = '' } = {}) {
  * Answers `{ ok, summary }`; a refused export throws with the relay's reason.
  */
 export async function importDeepSeekUsageExport({ amount, cost }) {
-  return settingsRequest('/api/deepseek-usage-import', { amount, cost }, 'Failed to import the DeepSeek usage export');
+  return settingsRequest('/api/deepseek-usage-import', { amount, cost }, t('api.fail.deepseekImport', 'Failed to import the DeepSeek usage export'));
 }
 
 export async function loadWindowsAutostartSetting() {
@@ -1277,7 +1334,7 @@ async function remoteRelayRequest(path, { method = 'GET', body = undefined, time
         ...result,
         ok: false,
         status: response.status,
-        error: String(result.error || `Request failed (${response.status})`),
+        error: String(result.error || t('api.requestFailedStatus', 'Request failed ({status})', { status: response.status })),
       };
     }
     return { ok: true, ...result, status: response.status };
@@ -1463,8 +1520,10 @@ export async function loadUsageSummary({ providers = null, cached = false } = {}
   const ids = (Array.isArray(providers) ? providers : []).map((id) => String(id || '').trim()).filter(Boolean);
   if (ids.length) query.set('providers', ids.join(','));
   if (cached) query.set('cached', '1');
+  // The cards' own text comes in the page's UI locale (the relay falls back to English).
+  query.set('locale', activeLocale());
   const text = query.toString();
-  return apiFetch(text ? `/api/usage?${text}` : '/api/usage');
+  return apiFetch(`/api/usage?${text}`);
 }
 
 export async function loadCursorAllowanceSettings() {
@@ -1641,6 +1700,13 @@ export async function refreshConversationHistory(id, options = {}) {
   try {
     const answer = await apiFetch(`/api/conversation/${convId}/refresh-history${query ? `?${query}` : ''}`, {
       method: 'POST',
+      // A refusal the relay explains (refresh-in-progress): its error, status and code, for errorText.
+      ...(typeof options.onRefused === 'function' ? {
+        onErrorResponse: async (response) => {
+          const payload = await response.json().catch(() => null);
+          if (payload?.error) options.onRefused(refusalError(readableServerError(payload.error), response.status, payload));
+        },
+      } : {}),
     });
     return answer ? withPreferencePicks(convId, pipelineEdges.dropStale(answer, asked), picked) : answer;
   } finally {
@@ -1988,7 +2054,7 @@ function sharedReaderHeaders(url) {
 
 export async function loadSharedConversation(shareToken, options = {}) {
   const endpoint = sharedReaderEndpoint(shareToken);
-  if (!endpoint) return { ok: false, status: 400, error: 'Missing shared token' };
+  if (!endpoint) return { ok: false, status: 400, error: t('api.share.missingToken', 'Missing shared token') };
   const params = new URLSearchParams();
   const limit = Math.max(1, Math.trunc(Number(options.limit) || 0));
   if (limit) params.set('limit', String(limit));
@@ -2016,7 +2082,7 @@ export async function loadSharedConversation(shareToken, options = {}) {
       return {
         ok: false,
         status: response.status,
-        error: payload?.error || `Shared conversation request failed (${response.status})`,
+        error: payload?.error || t('api.share.failed', 'Shared conversation request failed ({status})', { status: response.status }),
       };
     }
     return {
@@ -2028,7 +2094,7 @@ export async function loadSharedConversation(shareToken, options = {}) {
     return {
       ok: false,
       status: 0,
-      error: error?.message || 'Network error',
+      error: error?.message || t('api.networkError', 'Network error'),
     };
   }
 }
@@ -2054,7 +2120,7 @@ export async function loadSharedSubagentRecord(runId, { after = 0, limit = 500 }
 export async function reportSharedViewerPresence(shareToken, viewerId) {
   const token = String(shareToken || '').trim().toLowerCase();
   const viewer = String(viewerId || '').trim();
-  if (!token || !viewer) return { ok: false, status: 400, error: 'Missing shared presence payload' };
+  if (!token || !viewer) return { ok: false, status: 400, error: t('api.share.missingPresence', 'Missing shared presence payload') };
   try {
     const response = await fetch(`${BASE}/api/shared/${encodeURIComponent(token)}/presence`, {
       signal: requestTimeoutSignal(),
@@ -2067,7 +2133,7 @@ export async function reportSharedViewerPresence(shareToken, viewerId) {
       return {
         ok: false,
         status: response.status,
-        error: payload?.error || `Shared presence request failed (${response.status})`,
+        error: payload?.error || t('api.share.presenceFailed', 'Shared presence request failed ({status})', { status: response.status }),
       };
     }
     return {
@@ -2079,7 +2145,7 @@ export async function reportSharedViewerPresence(shareToken, viewerId) {
     return {
       ok: false,
       status: 0,
-      error: error?.message || 'Network error',
+      error: error?.message || t('api.networkError', 'Network error'),
     };
   }
 }
@@ -2106,7 +2172,7 @@ export async function updateConversationDraft(id, draft = {}) {
     };
   } catch (error) {
     console.error('Fetch error', error);
-    return { ok: false, error: error?.message || 'Network error' };
+    return { ok: false, error: error?.message || t('api.networkError', 'Network error') };
   }
 }
 
@@ -2183,12 +2249,12 @@ export async function switchConversationBilling(conversationId, { to, by = 'user
       const payload = await response.json().catch(() => null);
       refusal = {
         ok: false,
-        error: readableServerError(payload?.error) || `The relay answered ${response.status}.`,
+        error: readableServerError(payload?.error) || t('api.answeredStatus', 'The relay answered {status}.', { status: response.status }),
         code: payload?.code || null,
       };
     },
   });
-  return result || refusal || { ok: false, error: 'The relay could not be reached.', code: null };
+  return result || refusal || { ok: false, error: t('api.unreachable.dot', 'The relay could not be reached.'), code: null };
 }
 
 export async function cancelUsageLimitPause(conversationId) {
@@ -2265,7 +2331,7 @@ export async function sendMessage(body, { onRefused } = {}) {
         refused = response.status >= 400 && response.status < 500 && response.status !== 408 && !duplicate;
         if (response.status !== 409 || typeof onRefused !== 'function') return;
         const reason = readableServerError(payload?.error);
-        if (reason && !duplicate) onRefused(reason, payload);
+        if (reason && !duplicate) onRefused(errorText({ code: payload?.code, message: reason }), payload);
       },
     });
     // The same text was sent just now: this id is not stored.
@@ -2294,12 +2360,13 @@ export async function bootstrapConversationSession(body = {}) {
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
     const message = String(payload?.error || '').trim();
-    const error = new Error(message || `Could not start a new conversation session (HTTP ${response.status}).`);
+    const error = new Error(message || t('api.newSession.failed', 'Could not start a new conversation session (HTTP {status}).', { status: response.status }));
     // The conversation may already be committed (worker prestart failed after
     // it was created); the caller needs the payload to open it instead of
     // leaving an unreachable row behind.
     error.status = response.status;
     error.payload = payload || null;
+    error.code = typeof payload?.code === 'string' && payload.code ? payload.code : null;
     throw error;
   }
   return payload;
@@ -2357,7 +2424,7 @@ export async function answerRelayQuestion(questionId, answer, sdkSessionId = nul
 
 export async function answerRelayQuestionStructured(questionId, structuredAnswer, sdkSessionId = null) {
   const id = String(questionId || '').trim();
-  if (!id) return { ok: false, error: 'Missing question id' };
+  if (!id) return { ok: false, error: t('api.question.missingId', 'Missing question id') };
   const sessionId = String(sdkSessionId || '').trim();
   try {
     const response = await fetch(`${BASE}/api/relay-question/${encodeURIComponent(id)}/answer`, {
@@ -2368,11 +2435,11 @@ export async function answerRelayQuestionStructured(questionId, structuredAnswer
     });
     const data = await response.json().catch(() => null);
     if (!response.ok) {
-      return { ok: false, error: data?.error || `Request failed (${response.status})`, fields: data?.fields || null };
+      return { ok: false, error: data?.error || t('api.requestFailedStatus', 'Request failed ({status})', { status: response.status }), fields: data?.fields || null };
     }
     return { ok: true, question: data?.question || null };
   } catch (error) {
-    return { ok: false, error: error?.message || 'Network error' };
+    return { ok: false, error: error?.message || t('api.networkError', 'Network error') };
   }
 }
 
@@ -2412,7 +2479,7 @@ export async function uploadAttachment(item) {
   });
   if (!response.ok) {
     const text = await response.text().catch(() => '');
-    throw new Error(text || `Upload failed (${response.status})`);
+    throw new Error(text || t('api.upload.failed', 'Upload failed ({status})', { status: response.status }));
   }
   return response.json();
 }
@@ -2421,7 +2488,7 @@ export async function uploadAttachment(item) {
 // relay's `error` text, so the explorer can show "That name is already taken"
 // instead of a bare failure.
 export async function apiMutate(url, body = {}) {
-  if (!networkRequestsEnabled) throw new Error('Network requests are paused');
+  if (!networkRequestsEnabled) throw new Error(t('api.paused', 'Network requests are paused'));
   let response;
   try {
     response = await fetch(`${BASE}${url}`, {
@@ -2435,10 +2502,10 @@ export async function apiMutate(url, body = {}) {
     });
   } catch (error) {
     noteFetchFailure(url, error);
-    throw new Error('The relay could not be reached');
+    throw new Error(t('api.unreachable.plain', 'The relay could not be reached'));
   }
   const payload = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(String(payload?.error || '').trim() || `Request failed (${response.status})`);
+  if (!response.ok) throw refusalError(String(payload?.error || '').trim() || t('api.requestFailedStatus', 'Request failed ({status})', { status: response.status }), response.status, payload);
   noteFetchSuccess();
   return payload;
 }
@@ -2474,7 +2541,7 @@ export function deleteExplorerEntry({ root, path: entryPath, conversationId = nu
  * relay that cannot be reached throws.
  */
 export async function uploadExplorerFile({ root, path: parentPath, file, name = '', overwrite = false, conversationId = null }) {
-  if (!networkRequestsEnabled) throw new Error('Network requests are paused');
+  if (!networkRequestsEnabled) throw new Error(t('api.paused', 'Network requests are paused'));
   const params = new URLSearchParams({ path: String(parentPath || ''), name: String(name || file?.name || '') });
   if (overwrite) params.set('overwrite', '1');
   const scope = explorerScope(root, conversationId);
@@ -2489,7 +2556,7 @@ export async function uploadExplorerFile({ root, path: parentPath, file, name = 
     });
   } catch (error) {
     noteFetchFailure(url, error);
-    throw new Error('The relay could not be reached');
+    throw new Error(t('api.unreachable.plain', 'The relay could not be reached'));
   }
   const payload = await response.json().catch(() => null);
   noteFetchSuccess();
@@ -2543,8 +2610,9 @@ export async function loadSessionRootTree(pathValue, includeHidden = false) {
 export function filePreviewFailureText(label, error) {
   const cause = readableServerError(error?.message || '');
   const status = Number(error?.status) || 0;
-  const statusText = status && !cause.includes(`HTTP ${status}`) ? ` (HTTP ${status})` : '';
-  return `Failed to load ${label}: ${cause || 'no reason given'}${statusText}`;
+  const shownCause = cause || t('api.preview.noReason', 'no reason given');
+  if (status && !cause.includes(`HTTP ${status}`)) return t('api.preview.failedStatus', 'Failed to load {label}: {cause} (HTTP {status})', { label, cause: shownCause, status });
+  return t('api.preview.failed', 'Failed to load {label}: {cause}', { label, cause: shownCause });
 }
 
 /**
@@ -2566,7 +2634,7 @@ export async function loadWorkspaceFilePreview(pathValue, conversationId = null)
   const encodedPath = path.split('/').map((segment) => encodeURIComponent(segment)).join('/');
   const convId = String(conversationId || '').trim();
   const suffix = convId ? `?conversationId=${encodeURIComponent(convId)}` : '';
-  return loadFilePreview(`/api/files-preview/${encodedPath}${suffix}`, 'file preview');
+  return loadFilePreview(`/api/files-preview/${encodedPath}${suffix}`, t('api.preview.file', 'file preview'));
 }
 
 export async function loadGitStatus(conversationId = null) {
@@ -2599,16 +2667,16 @@ export async function requestGitPull(conversationId = null) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders(target) },
   }).catch(() => null);
-  if (!response) return { ok: false, error: 'Network error' };
+  if (!response) return { ok: false, error: t('api.networkError', 'Network error') };
   const payload = await response.json().catch(() => null);
-  if (!response.ok) return { ok: false, error: payload?.error || `Pull failed (${response.status})` };
-  return payload || { ok: false, error: 'Empty response' };
+  if (!response.ok) return { ok: false, error: payload?.error || t('api.pull.failed', 'Pull failed ({status})', { status: response.status }) };
+  return payload || { ok: false, error: t('api.pull.empty', 'Empty response') };
 }
 
 export async function loadDriveFilePreview(pathValue) {
   const path = String(pathValue || '').trim();
   if (!path) return null;
-  return loadFilePreview(`/api/drives/files-preview?path=${encodeURIComponent(path)}`, 'drive file preview');
+  return loadFilePreview(`/api/drives/files-preview?path=${encodeURIComponent(path)}`, t('api.preview.driveFile', 'drive file preview'));
 }
 
 let contextUsageRefreshTimer = null;

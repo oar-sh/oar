@@ -1209,6 +1209,44 @@ test('merged on a paired home is checked by the calling relay and marked there; 
   assert.equal(w.tin.slice(w.quince.id, 's1').notes_md, 'Pruned.');
 });
 
+test('a backfill from a paired relay\'s agent goes through the pairing, waits on the home\'s card, and is booked when the owner confirms there', async () => {
+  const w = world();
+  const B = 'b'.repeat(40);
+  w.oak.unlock('c-b', 'tin');
+  w.tin.db.prepare('UPDATE projects SET repo_json = ? WHERE id = ?').run(JSON.stringify({ url: 'https://example.com/quince.git', branch: 'main' }), w.quince.id);
+  const slices = [
+    { milestone: 'm1', key: 'old1', title: 'Fence', state: 'merged', commit: B, branch: 'feat/fence', note: 'shipped last spring' },
+    { milestone: 'm1', key: 'old2', title: 'Gate', state: 'implemented', commit: 'c'.repeat(40) },
+  ];
+  const filed = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', backfill: { slices } });
+  assert.equal(filed.status, 200, JSON.stringify(filed.body));
+  assert.deepEqual([filed.body.backfill.status, filed.body.backfill.count], ['pending', 2]);
+  const sent = w.sent({ from: 'oak', to: 'tin', path: PEER_PATHS.update_project });
+  assert.equal(sent.length, 1, 'one call');
+  // The caller's relay checked the merged commit and sent the result; it has no checkout here: pending.
+  assert.deepEqual(sent[0].body.backfillChecks.map((check) => check && [check.result, check.reason, check.relayId]), [['pending', 'no_checkout', IDS.oak]], 'the merged slice only, by its index');
+  assert.equal(w.tin.slice(w.quince.id, 'old1'), undefined, 'nothing counts before the owner confirms');
+  assert.deepEqual(w.oak.parts.backfillCard().items(), [], 'the card is the home\'s');
+  const [item] = w.tin.parts.backfillCard().items();
+  assert.deepEqual([item.slices.length, item.proposedBy.relayId], [2, IDS.oak]);
+  const out = await w.tin.parts.backfillCard().answer({ projectId: item.projectId, backfillId: item.id, decision: 'confirm', version: item.version });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  const fence = w.tin.slice(w.quince.id, 'old1');
+  assert.equal(fence.state, 'implemented');
+  assert.equal(JSON.parse(fence.implemented_json).relayId, IDS.oak);
+  assert.equal(JSON.parse(fence.merged_json).check.result, 'pending', 'a pending check marks nothing checked');
+  assert.equal(w.tin.slice(w.quince.id, 'old2').state, 'implemented');
+  assert.equal(w.sent({ from: 'tin' }).length, 0, 'the home ran no call of its own');
+
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_project && record.body?.args) delete record.body.args.backfill;
+  });
+  const older = await w.oak.run('update_project', { relay: 'tin-test', project: 'quince', backfill: { slices: [{ milestone: 'm1', key: 'old3', title: 'Path', commit: B }] } });
+  assert.equal(older.status, 409, JSON.stringify(older.body));
+  assert.equal(older.body.code, CODES.unsupported);
+  assert.match(older.body.error, /the backfill was not applied/);
+});
+
 test('milestones.update on a paired home renames the milestone there; an older home that drops it answers that it was not applied', async () => {
   const w = world({ levels: { oak: { slices: 'always' } } });
   w.oak.unlock('c-b', 'tin');

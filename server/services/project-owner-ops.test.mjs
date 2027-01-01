@@ -112,7 +112,7 @@ test('the op table: the page\'s owner writes and the two card answers; an unknow
     'milestones.order',
     'release.add', 'release.change', 'release.close', 'release.delete', 'release.members', 'release.notes', 'release.reopen',
     'rule_proposal.answer',
-    'slice.add', 'slice.change', 'slice.check_again', 'slice.move', 'slice.reopen', 'slice.warning_dismiss', 'slices.order',
+    'slice.add', 'slice.change', 'slice.check_again', 'slice.move', 'slice.reopen', 'slice.verify', 'slice.warning_dismiss', 'slices.order',
     'verification.answer',
   ]);
   assert.equal(fx.ops.has('settings'), false);

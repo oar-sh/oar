@@ -73,13 +73,14 @@ import { createClaudeCloudProvider } from './services/claude-cloud-provider.mjs'
 import { createCursorProviderSettings } from './services/cursor-provider-settings.mjs';
 import { createGrokProviderSettings } from './services/grok-provider-settings.mjs';
 import { createDeepSeekProvider } from './services/deepseek-provider.mjs';
+import { createQwenProviderSettings } from './services/qwen-provider-settings.mjs';
 import { createAppSettings } from './services/app-settings.mjs';
 import { buildProviderRefreshTable, createModelRefreshLedger, createModelRefreshSettings, refreshProviderModels } from './services/provider-model-refresh.mjs';
 import { createModelRefreshScheduler } from './services/model-refresh-scheduler.mjs';
 import { createClaudeBillingSwitchService } from './services/claude-billing-switch-service.mjs';
 import { createClaudeApiUsageService } from './services/claude-api-usage-service.mjs';
 import { createTokenUsageService } from './services/token-usage-service.mjs';
-import { createOpenAIAudioSpendService, createOpenAIImageSpendService } from './services/openai-image-spend-service.mjs';
+import { createImageSpendServices, createOpenAIAudioSpendService } from './services/openai-image-spend-service.mjs';
 import { createClaudeApiCapWatch, createClaudeApiPlanUsage, createClaudeApiStopNoteLedger } from './services/plan-usage-claude-api.mjs';
 import { createClaudeAccountUsageService } from './services/claude-account-usage-service.mjs';
 import { createGitRemoteService } from './services/git-remote-service.mjs';
@@ -204,7 +205,7 @@ import { createOpenAICodexProvider } from './openai-codex/codex-provider.mjs';
 import { buildSessionWorkerLaunchEnv, createSessionWorkerLaunchEnv } from './services/session-worker-launch-env.mjs';
 import { createSessionWorkerSpawn } from './services/session-worker-spawn.mjs';
 import { createProviderRebind } from './services/provider-rebind.mjs';
-import { createRelayTunnels } from './services/relay-tunnels.mjs';
+import { buildReadyBannerData, createRelayTunnels } from './services/relay-tunnels.mjs';
 import { createPreviewLane } from './services/preview-lane.mjs';
 import { createTunnelWorkerPathGuard } from './services/tunnel-worker-path-guard.mjs';
 import {
@@ -256,7 +257,7 @@ import { reportParkedQueueAtBoot } from './services/relay-queue-gate-service.mjs
 import { failRowsOfGoneConversations, failStaleOwnerlessRowsAtBoot } from './services/ownerless-queue-rows.mjs';
 import { createTurnRecoveryWiring } from './services/turn-recovery-wiring.mjs';
 import { createStorageHold } from './services/storage-hold.mjs';
-import { createGitHubTokenResolver } from './services/github-token-resolver.mjs';
+import { createGitHubTokenResolver, githubTokenErrorFields } from './services/github-token-resolver.mjs';
 import { createWorkerSocketDelivery } from './services/worker-socket-delivery.mjs';
 import { createDeadWorkerDetection } from './services/dead-worker-detection.mjs';
 import { createWorkerReplacementWiring } from './services/worker-replacement-wiring.mjs';
@@ -1356,7 +1357,7 @@ const grokAuthService = createGrokAuthService();
 const { refreshOpenAIProviderModels, getOpenAIProviderSettings, setOpenAIProviderSettings } = createOpenAIProviderSettings({ readAppSettingValue, stmts, providerModelState });
 // The Claude provider settings (services/claude-provider-settings.mjs); the
 // workspace root is read through a closure, at each call.
-const { getClaudeProviderSettings, getClaudeBackgroundCommandLimitMinutes, getClaudeSafeFolders, setClaudeProviderSettings, claudeAttributionForConversation, refreshClaudeProviderModels } = createClaudeProviderSettings({ readAppSettingValue, stmts, providerModelState, workspaceRootAttributionMode, currentWorkspaceRootPath: () => currentWorkspaceRootPath(), dataDir: DATA_DIR, configDir: path.dirname(CONFIG_PATH) });
+const { getClaudeProviderSettings, getClaudeBackgroundCommandLimitMinutes, getClaudeSafetyCheckTimeoutMinutes, getClaudeSafeFolders, setClaudeProviderSettings, claudeAttributionForConversation, refreshClaudeProviderModels } = createClaudeProviderSettings({ readAppSettingValue, stmts, providerModelState, workspaceRootAttributionMode, currentWorkspaceRootPath: () => currentWorkspaceRootPath(), dataDir: DATA_DIR, configDir: path.dirname(CONFIG_PATH) });
 // The Cursor provider settings, its dashboard token and plan allowances
 // (services/cursor-provider-settings.mjs).
 const { getCursorProviderSettings, readCursorDashboardSessionToken, getCursorDashboardTokenSettings, setCursorDashboardTokenSettings, getCursorPlanAllowanceSettings, setCursorPlanAllowanceSettings, setCursorProviderSettings, refreshCursorProviderModels } = createCursorProviderSettings({ readAppSettingValue, stmts, db, providerModelState, planUsageService });
@@ -1365,7 +1366,7 @@ const { getGrokPlanAllowanceSettings, setGrokPlanAllowanceSettings, getGrokProvi
 // The relay's app settings (services/app-settings.mjs). The record retention
 // sweep and the remote relay registry are built further down: read through
 // closures, at each call.
-const { getTurnCeilingMinutes, setTurnCeilingMinutes, getSubagentRecordRetentionDays, setSubagentRecordRetentionDays, getSharePathPrivacyMode, setSharePathPrivacyMode, getPwaAppName, setPwaAppName } = createAppSettings({ readAppSettingValue, stmts, getSubagentRecordRetention: () => subagentRecordRetention, getRemoteRelayRegistry: () => remoteRelayRegistry });
+const { getTurnCeilingMinutes, setTurnCeilingMinutes, getSubagentRecordRetentionDays, setSubagentRecordRetentionDays, getSharePathPrivacyMode, setSharePathPrivacyMode, getPwaAppName, setPwaAppName, getUiLocaleLast, setUiLocaleLast } = createAppSettings({ readAppSettingValue, stmts, getSubagentRecordRetention: () => subagentRecordRetention, getRemoteRelayRegistry: () => remoteRelayRegistry, onDeviceUiLocale: (deviceId, locale) => pushDispatchService.setDeviceLocale(deviceId, locale) });
 
 // ─── Claude Cloud (provider `claude-cloud`) ───────────────────────────────────
 // One credentials reader, one cloud client and the settings, session and
@@ -1374,9 +1375,8 @@ const { getTurnCeilingMinutes, setTurnCeilingMinutes, getSubagentRecordRetention
 const { claudeCloudCredentials, claudeCloudClient, claudeCloudSettingsService, getClaudeCloudProviderSettings, claudeCloudSessionService, claudeCloudRepoService } = createClaudeCloudProvider({ stmts, readAppSettingValue, getClaudeProviderSettings, claudeAuthService, emit: (event, payload) => io.emit(event, payload) });
 // What a session worker posts loses every key a provider saved in Settings
 // (worker-secret-redaction.mjs). Built here, at the start, so it reads the
-// saved keys now, and the DeepSeek and Claude API saves below note each key
-// they write: one
-// changed before any worker has posted is still redacted.
+// saved keys now, and the saves below note each key they write: one changed
+// before any worker has posted is still redacted.
 const workerPostRedaction = createWorkerPostRedaction({ readSetting: readAppSettingValue, readOtherKeys: () => [...readEnvProviderKeys(process.env), ...readMcpSecretValues(db)] });
 // Claude API: Claude chats on a Console API key, one key per relay. The key
 // stays in the settings table; GET routes answer `configured`, never the key.
@@ -1505,7 +1505,7 @@ const pushDispatchService = createPushDispatchService({
   originCarriesWeight: (json) => remoteOriginCarriesWeight(parseRemoteRelayOriginJson(json), (id) => remoteRelayRegistry.get(id)),
   hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(),
   recordStatusEvent: (type, details) => statusEventService.recordEvent(type, details),
-  uuid: uuidv4,
+  uuid: uuidv4, uiLocaleLast: getUiLocaleLast,
 });
 
 const imageOperationService = createImageOperationService({
@@ -2056,10 +2056,10 @@ const claudeApiUsageService = createClaudeApiUsageService({ db, logger: console 
 // Tokens per turn and per day for every provider, booked from the
 // workers' reports; the Tokens sections in Check Usage and About read it.
 const tokenUsageService = createTokenUsageService({ db, logger: console });
-// OpenAI image spend against its daily cap: one ledger of the tries in
-// flight for the image routes and the settings route alike. Its events go
-// to the owner's clients once the socket server is up.
-const openAIImageSpend = createOpenAIImageSpendService({
+// OpenAI and Qwen image spend, each against its own daily cap: one ledger of
+// the tries in flight per provider for the image and settings routes alike.
+// Their events go to the owner's clients once the socket server is up.
+const { openai: openAIImageSpend, qwen: qwenImageSpend } = createImageSpendServices({
   tokenUsageService,
   readSetting: readAppSettingValue,
   db,
@@ -2300,17 +2300,13 @@ function fetchCopilotBillingUsage() {
     return Promise.resolve({ items: [], timePeriod: null, scope: null, error: COPILOT_NOT_SET_UP_TEXT });
   }
   if (copilotBillingDenial && copilotBillingDenial.expiresAt > Date.now()) {
-    return Promise.resolve({
-      items: [],
-      timePeriod: null,
-      scope: copilotBillingDenial.scope,
-      error: copilotBillingDenial.error,
-    });
+    const { expiresAt: _expiresAt, ...denied } = copilotBillingDenial;
+    return Promise.resolve({ items: [], timePeriod: null, ...denied });
   }
   return new Promise((resolve) => {
     resolveGitHubToken((error, token) => {
       if (error || !token) {
-        resolve({ items: [], timePeriod: null, scope: null, error: error?.message || 'no GitHub token available' });
+        resolve({ items: [], timePeriod: null, scope: null, error: error?.message || 'no GitHub token available', ...githubTokenErrorFields(error) });
         return;
       }
       // The cached login skips the `/user` lookup; it is cleared alongside a
@@ -2321,6 +2317,7 @@ function fetchCopilotBillingUsage() {
             copilotBillingDenial = {
               expiresAt: Date.now() + COPILOT_BILLING_DENIAL_TTL_MS,
               error: result.error || 'billing usage is unavailable',
+              errorCode: result.errorCode || null,
               scope: result.scope || null,
             };
             copilotBillingLogin = '';
@@ -2592,7 +2589,7 @@ const { requestSessionWorkerSocketDelivery, recoverUndeliveredSessionWorkerMessa
   getCursorProviderSettings,
   getClaudeCloudProviderSettings,
   getBackgroundTaskTimeoutMinutes,
-  getTurnCeilingMinutes,
+  getTurnCeilingMinutes, getClaudeSafetyCheckTimeoutMinutes,
   getClaudeBackgroundCommandLimitMinutes, getClaudeSafeFolders,
   claudeAttributionForConversation,
   deepseekAttributionForConversation,
@@ -2838,7 +2835,7 @@ app.get('/socket.io/socket.io.js', (req, res, next) => {
 app.get('/manifest.webmanifest', (req, res, next) => {
   try {
     const shared = String(req.query?.shared || '').trim() === '1';
-    const manifest = buildScopedPwaManifest({ shared, theme: normalizePwaTheme(req.query?.theme) });
+    const manifest = buildScopedPwaManifest({ shared, theme: normalizePwaTheme(req.query?.theme), lang: String(req.query?.lang || '') });
     res.setHeader('Cache-Control', 'no-store');
     res.type('application/manifest+json').send(JSON.stringify(manifest, null, 2));
   } catch (error) {
@@ -3245,7 +3242,7 @@ const sharedRouteDeps = {
   deepseekUsageImportService,
   getClaudeApiProviderSettings,
   claudeApiSettingsService: withAgentSdkUpdate(claudeApiSettingsService, 'Claude API set up'),
-  geminiPlanSettingsService: geminiPlanProvider.settingsService,
+  geminiPlanSettingsService: geminiPlanProvider.settingsService, qwenSettingsService: createQwenProviderSettings({ readAppSettingValue, stmts, workerPostRedaction }),
   openAICodexProvider: modelBridgeProviders.withSwitchInstall(createOpenAICodexProvider({ dataDir: DATA_DIR, listWorkers: () => sessionWorkerRegistry.listWorkers(), withSwitchInstall: modelBridgeProviders.withSwitchInstall, readAppSettingValue, getModelBridgeSettings: modelBridgeProviders.getModelBridgeSettings, setCodexEnabledModels: (ids) => modelBridgeProviders.modelBridgeSettingsService.setCodexEnabledModels(ids), writeAppSetting: (key, value) => stmts.upsertAppSetting.run(key, String(value), new Date().toISOString()) }), 'OpenAI API switched on'),
   claudeCloudRepoService,
   // The login's state for the workers' nudge route (never the token).
@@ -3391,7 +3388,7 @@ const sharedRouteDeps = {
   getBackgroundTaskTimeoutMinutes,
   setBackgroundTaskTimeoutMinutes,
   getPwaAppName,
-  setPwaAppName,
+  setPwaAppName, getUiLocaleLast, setUiLocaleLast,
   requestRelayShutdown,
   cancelRelayShutdown,
   relayShutdownStatePayload,
@@ -3401,8 +3398,8 @@ const sharedRouteDeps = {
   claudeBillingSwitchService,
   claudeApiUsageService,
   tokenUsageService,
-  openAIImageSpend,
-  getOpenAIImageSpendState: (options) => openAIImageSpend.buildState(options),
+  openAIImageSpend, qwenImageSpend,
+  getOpenAIImageSpendState: (options) => openAIImageSpend.buildState(options), getQwenImageSpendState: (options) => qwenImageSpend.buildState(options),
   notifyOpenAIImageSpendChanged: () => openAIImageSpend.notifyImageSpendChanged(),
   claudeApiClaimCheck,
   onClaudeBillingFence: handleClaudeBillingFence,
@@ -3462,7 +3459,7 @@ registerRemoteRelayRoutes(app, {
   pairing: remoteRelayPairing,
   dispatcher: remoteRelayDispatcher,
   remoteRelayInbound,
-  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy, db, botNotify: { call: (input) => telegramBots.notify.call(input) },
+  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy, db, botNotify: { call: (input) => telegramBots.notify.call(input) }, isTrulyLocalRequest: localRequestCheck.isTrulyLocal,
 });
 registerRelayEventRoutes(app, {
   auth,
@@ -3480,7 +3477,7 @@ registerDeepSeekUsageImportRoutes(app, {
   // say whether the card uses the export's rows.
   getCardCurrency: async () => deepseekCardCurrency(await deepseekBalanceService.getBalance()),
 });
-registerRelayAskRoutes(app, {
+const relayAskRoutes = registerRelayAskRoutes(app, {
   auth, db, stmts,
   // The group each Inbox item's session sits in.
   conversationGroups,
@@ -3489,7 +3486,7 @@ registerRelayAskRoutes(app, {
   projects: projectParts, pipelines: pipelineParts,
   remoteRelayInbound,
   remoteRelayRegistry, remoteRelayClient, ...cardAnswers, // answerQuestion, actOnBoard
-  questionNotice: (questionId) => pushDispatchService.questionNotice(questionId),
+  questionNotice: (questionId) => pushDispatchService.questionNotice(questionId), botForwarded: (cardId) => pushDispatchService.botForwarded?.(cardId) === true,
   relayNotices: () => remoteRelayPeerKeys.refusalNoticeItems(),
 });
 registerProjectRoutes(app, { auth, db, parts: projectParts, conversationGroups,
@@ -3795,7 +3792,7 @@ registerAuthRoutes(app, {
 registerBrowserLinkRoutes(app, { auth, browserLinkService, readSetting: readAppSettingValue, isTrulyLocal: localRequestCheck.isTrulyLocal,
   writeSetting: (key, value) => stmts.upsertAppSetting.run(key, value, new Date().toISOString()),
   relayIdentity: browserLinkService.relayIdentity, loopbackUrl: () => `http://127.0.0.1:${config.port}` });
-const telegramBots = wireTelegramBots(app, { auth, db, io, isHeld: storageHold.isHeld, noteStorageError: storageHold.noteError, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService, relayEvents: relayEventService });
+const telegramBots = wireTelegramBots(app, { auth, db, io, isHeld: storageHold.isHeld, noteStorageError: storageHold.noteError, ownerSecretStore, push: pushDispatchService, hasActiveDevice: () => activeDeviceTracker.hasActiveDevice(), publicBaseUrl: (req) => String(remoteRelayRegistry?.getSelfSettings?.()?.publicUrl || '').trim() || requestBaseUrl(req, remotePath || ''), loopback: remoteRelayLoopbackClient, relayAsks: relayAskService, relayEvents: relayEventService, relayName: () => remoteRelayRegistry?.selfName?.() || '', answerQuestion: cardAnswers.answerQuestion, pairedCards: relayAskRoutes.pairedCards, uiLocaleLast: getUiLocaleLast });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 // A new conversation, for the intake's fresh id only. A message into an
@@ -4302,36 +4299,7 @@ function detectLocalIpv4() {
 }
 
 function buildRelayReadyBannerData() {
-  const localIp = detectLocalIpv4();
-  const localUrl = `http://localhost:${config.port}/`;
-  const networkUrl = localhostOnly ? null : `http://${String(localIp).slice(0, 15)}:${config.port}/`;
-  const networkText = localhostOnly ? 'disabled (localhost only)' : networkUrl;
-  const tunnelActive = tunnelState.enabled === true && tunnelState.mode === 'managed';
-  const remoteUrl = tunnelActive ? `https://${String(tunnelState.host || '').slice(0, 30)}/` : null;
-  const authText = 'token required';
-
-  return {
-    title: 'Copilot Web Proxy  -  Ready',
-    localUrl,
-    networkUrl,
-    networkText,
-    remoteUrl,
-    remoteBindMode: tunnelState.remoteBindMode,
-    authText,
-    localhostOnly,
-    listenHost,
-    lines: [
-      '╔══════════════════════════════════════════════════════════════╗',
-      '║         Copilot Web Proxy  -  Ready                          ║',
-      '╠══════════════════════════════════════════════════════════════╣',
-      `║  Local:      ${localUrl.padEnd(47)} ║`,
-      `║  Network:    ${String(networkText || '').padEnd(47)} ║`,
-      ...(remoteUrl ? [`║  Remote:     ${remoteUrl.padEnd(47)} ║`] : []),
-      ...(remoteUrl ? [`║  Tunnel:     ${(`mode=${tunnelState.remoteBindMode}`).padEnd(47)} ║`] : []),
-      `║  Auth:       ${authText.padEnd(47)} ║`,
-      '╚══════════════════════════════════════════════════════════════╝',
-    ],
-  };
+  return buildReadyBannerData({ port: config.port, localIp: detectLocalIpv4(), localhostOnly, listenHost, tunnel: tunnelState });
 }
 
 // Graceful shutdown: stop timers/tunnel and release listener deterministically.

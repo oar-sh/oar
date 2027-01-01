@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 import { JSDOM } from 'jsdom';
 
 import * as shared from '../../../shared/session-tools.mjs';
@@ -38,7 +39,7 @@ test('the matrix: a row per key, Global On/Off, each provider Global/On/Off, bui
   const payload = payloadOf({ global: { preview: false }, providers: { claude: { relay_tool: false, 'builtin.web': true } } });
   const root = fragment(renderToolsMatrixHtml(payload));
   assert.deepEqual([...root.querySelectorAll('tbody tr[data-tools-row]')].map((row) => row.dataset.toolsRow), SESSION_TOOL_KEYS);
-  assert.deepEqual([...root.querySelectorAll('thead th')].map((cell) => cell.textContent), ['Tool', 'Global', 'Claude', 'Claude API', 'DeepSeek', 'OpenAI API (Claude Code engine)', 'Gemini API', 'Gemini plan', 'OpenAI API · Codex engine', 'Codex', 'Copilot', 'Cursor', 'Grok']);
+  assert.deepEqual([...root.querySelectorAll('thead th')].map((cell) => cell.textContent), [tEn('tasks.tools.matrixTool'), tEn('tasks.tools.global'), 'Claude', 'Claude API', 'DeepSeek', 'OpenAI API (Claude Code engine)', 'Gemini API', 'Gemini plan', 'OpenAI API · Codex engine', 'Codex', 'Copilot', 'Cursor', 'Grok']);
   assert.equal(selectValue(root, 'global', 'preview'), 'off');
   assert.equal(selectValue(root, 'global', 'relay_tool'), 'on', 'not set: the built-in default, on');
   assert.deepEqual([...root.querySelector('select[data-tools-scope="global"]').options].map((option) => option.value), ['on', 'off']);
@@ -86,7 +87,7 @@ test('only the providers set up are columns; the phone cards hold the same contr
   const cards = fragment(renderToolsCardsHtml(payload, ['claude', 'github']));
   assert.deepEqual([...cards.querySelectorAll('[data-tools-card]')].map((card) => card.dataset.toolsCard), ['global', 'claude', 'github']);
   assert.equal(selectValue(cards, 'github', 'preview'), 'off');
-  assert.deepEqual([...cards.querySelectorAll('.tools-cards-apply [data-tools-apply]')].map((button) => button.textContent), ['Apply to Claude sessions', 'Apply to Copilot sessions']);
+  assert.deepEqual([...cards.querySelectorAll('.tools-cards-apply [data-tools-apply]')].map((button) => button.textContent), [tEn('tasks.tools.applyProvider', { provider: 'Claude' }), tEn('tasks.tools.applyProvider', { provider: 'Copilot' })]);
 });
 
 test('a cell writes true, false, or null to follow the next layer', () => {
@@ -97,10 +98,10 @@ test('a cell writes true, false, or null to follow the next layer', () => {
 
 test('the provider tab line: OAR tools by name, built-ins counted; none for a provider without tools', () => {
   const payload = payloadOf({ global: { preview: false, 'builtin.web': false } });
-  assert.equal(providerToolsLineText(payload, 'claude'), 'Tools for new sessions: relay_tool on · preview off · 1 of 6 built-in kinds off');
-  assert.equal(providerToolsLineText(payloadOf(), 'github'), 'Tools for new sessions: relay_tool on · preview on · built-in tools on');
-  assert.equal(providerToolsLineText(payload, 'cursor'), 'Tools for new sessions: relay_tool on · preview off · 1 of 5 built-in kinds off', 'Cursor has no skills');
-  assert.equal(providerToolsLineText(payload, 'grok'), 'Tools for new sessions: relay_tool on · preview off', 'Grok switches no built-ins');
+  assert.equal(providerToolsLineText(payload, 'claude'), `${tEn('tasks.tools.linePrefix')} ${[tEn('tasks.tools.lineOn', { name: 'relay_tool' }), tEn('tasks.tools.lineOff', { name: 'preview' }), tEn('tasks.tools.builtinSomeOff', { off: 1, total: 6 })].join(' · ')}`);
+  assert.equal(providerToolsLineText(payloadOf(), 'github'), `${tEn('tasks.tools.linePrefix')} ${[tEn('tasks.tools.lineOn', { name: 'relay_tool' }), tEn('tasks.tools.lineOn', { name: 'preview' }), tEn('tasks.tools.builtinAllOn')].join(' · ')}`);
+  assert.equal(providerToolsLineText(payload, 'cursor'), `${tEn('tasks.tools.linePrefix')} ${[tEn('tasks.tools.lineOn', { name: 'relay_tool' }), tEn('tasks.tools.lineOff', { name: 'preview' }), tEn('tasks.tools.builtinSomeOff', { off: 1, total: 5 })].join(' · ')}`, 'Cursor has no skills');
+  assert.equal(providerToolsLineText(payload, 'grok'), `${tEn('tasks.tools.linePrefix')} ${[tEn('tasks.tools.lineOn', { name: 'relay_tool' }), tEn('tasks.tools.lineOff', { name: 'preview' })].join(' · ')}`, 'Grok switches no built-ins');
   assert.equal(providerToolsLineText(payload, 'claude-cloud'), '');
   assert.equal(providerToolsLineText(payload, 'openai'), '');
 });
@@ -148,7 +149,7 @@ test('the Tools tab: built-ins greyed out where the provider cannot switch them;
   assert.equal(cursor.querySelector('input[data-session-tool="builtin.shell"]').disabled, false);
   assert.equal(cursor.querySelector('input[data-session-tool="builtin.skills"]').disabled, true);
   assert.doesNotMatch(cursor.textContent, /cannot be switched/);
-  assert.match(cursor.querySelector('[data-tools-row="builtin.subagents"]').textContent, /Cursor sub-agents keep their own tools unless sub-agents are off too\./);
+  assert.match(cursor.querySelector('[data-tools-row="builtin.subagents"]').textContent, new RegExp(escapeRe(tEn('tasks.tools.cursorSubagents'))));
   assert.doesNotMatch(grok.textContent, /Cursor sub-agents/);
   for (const provider of ['claude-cloud', 'openai']) {
     const none = fragment(renderSessionToolsTabHtml({ conversationId: 'c', provider, tools: ALL_ON }));

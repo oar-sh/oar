@@ -22,14 +22,14 @@ function openOutboxDb() {
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('IndexedDB unavailable'));
+    request.onerror = () => reject(request.error || new Error('IndexedDB unavailable')); // i18n-ignore: internal reject reason, never shown
   });
 }
 
 function requestAsPromise(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('IndexedDB request failed'));
+    request.onerror = () => reject(request.error || new Error('IndexedDB request failed')); // i18n-ignore: internal reject reason, never shown
   });
 }
 
@@ -52,8 +52,8 @@ export async function enqueueOutboxRequest(entry) {
     });
     await new Promise((resolve, reject) => {
       tx.oncomplete = resolve;
-      tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
-      tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
+      tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed')); // i18n-ignore: internal reject reason, never shown
+      tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted')); // i18n-ignore: internal reject reason, never shown
     });
     db.close();
     return true;

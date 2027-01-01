@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
+import { tEn } from "./i18n-en.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 
 // Deferred host suspend (docs/plans/2026-09-27-deferred-host-suspend.md): the
@@ -46,7 +47,7 @@ test("off Windows the modal explains that host suspend needs a Windows relay hos
   await page.evaluate(() => window.openSuspendHostConfirmation());
   const body = page.locator("#summary-modal-body");
   await expect(body).toContainText(/only available when the relay runs on Windows/i);
-  await expect(body.locator("button", { hasText: "Suspend host" })).toHaveCount(0);
+  await expect(body.locator("button", { hasText: tEn('bots.suspend.menu') })).toHaveCount(0);
   await page.evaluate(() => window.closeSummaryModal());
 });
 
@@ -57,8 +58,8 @@ test("the modal reports an idle relay and explains the 30 second countdown", asy
   const modal = page.locator("#summary-modal");
   await expect(modal).toHaveClass(/visible/);
   const body = page.locator("#summary-modal-body");
-  await expect(body).toContainText(/suspends.*30 seconds/i);
-  await expect(body.locator("button", { hasText: "Suspend host" })).toBeVisible();
+  await expect(body).toContainText(tEn('bots.suspend.idleHelp', { delay: tEn('bots.suspend.delay') }));
+  await expect(body.locator("button", { hasText: tEn('bots.suspend.menu') })).toBeVisible();
   await page.evaluate(() => window.closeSummaryModal());
 });
 
@@ -66,12 +67,12 @@ test("confirming queues the suspend, shows the banner on another client, and Can
   test.skip(process.platform !== "win32", "host suspend is only available on a Windows relay host"); // host-platform: the relay refuses to queue elsewhere
   await loadApp(page);
   await page.evaluate(() => window.openSuspendHostConfirmation());
-  await page.locator("#summary-modal-body button", { hasText: "Suspend host" }).click();
+  await page.locator("#summary-modal-body button", { hasText: tEn('bots.suspend.menu') }).click();
 
   const banner = page.locator("#pending-action-banner");
   await expect(banner).toHaveClass(/visible/);
   await expect(banner).toContainText(/suspending host in 0:[0-3]\d/);
-  await expect(page.locator("#chat-menu-suspend-host")).toHaveText("💤 Suspend pending…");
+  await expect(page.locator("#chat-menu-suspend-host")).toHaveText(`💤 ${tEn('bots.suspend.menuPending')}`);
 
   // A second, independent client sees the same banner from its connect payload.
   const otherContext = await browser.newContext();
@@ -85,7 +86,7 @@ test("confirming queues the suspend, shows the banner on another client, and Can
     await expect(other.locator("#pending-action-banner")).not.toHaveClass(/visible/);
     // …and the first client is told too.
     await expect(banner).not.toHaveClass(/visible/);
-    await expect(page.locator("#chat-menu-suspend-host")).toHaveText("💤 Suspend host");
+    await expect(page.locator("#chat-menu-suspend-host")).toHaveText(`💤 ${tEn('bots.suspend.menu')}`);
   } finally {
     await otherContext.close();
   }
@@ -105,7 +106,7 @@ test("reopening the modal while queued offers to cancel instead of confirming", 
   await page.evaluate(() => window.openSuspendHostConfirmation());
   const body = page.locator("#summary-modal-body");
   await expect(body).toContainText(/suspends in|already queued/i);
-  await body.locator("button", { hasText: "Cancel queued suspend" }).click();
+  await body.locator("button", { hasText: tEn('bots.suspend.cancelQueued') }).click();
   await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
   await expect(page.locator("#pending-action-banner")).not.toHaveClass(/visible/);
 });

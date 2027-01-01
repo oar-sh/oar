@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -27,8 +28,8 @@ test('the row sits in Settings › General after the quiet-task row: 1 … 25 (N
   assert.ok(slider().closest('#settings-panel-general'));
   assert.equal(slider().type, 'range');
   assert.deepEqual([slider().min, slider().max, slider().step, slider().value], ['1', '25', '1', '25']);
-  assert.equal(label().textContent, 'Never');
-  assert.match(document.querySelector('label[for="idle-worker-stop-slider"]').textContent, /^Stop idle session workers after/);
+  assert.equal(label().textContent, tEn('bots.idleStop.never'));
+  assert.match(document.querySelector('label[for="idle-worker-stop-slider"]').textContent, new RegExp('^' + escapeRe(tEn('shell.settings.general.stopIdleSessionWorkers'))));
   const help = slider().closest('.settings-row').nextElementSibling;
   assert.ok(help.classList.contains('settings-help'));
   assert.match(help.textContent, /^Stops the worker of a session idle this long; the session wakes on its next message/);
@@ -45,10 +46,10 @@ test('a loaded value lands on the slider; dragging moves the label; a change pos
   });
   await refreshIdleWorkerStopSetting();
   assert.equal(slider().value, '3');
-  assert.equal(label().textContent, '3 hours');
+  assert.equal(label().textContent, tEn('bots.idleStop.hours', { count: 3 }));
   slider().value = '1';
   slider().dispatchEvent(new dom.window.Event('input'));
-  assert.equal(label().textContent, '1 hour', 'dragging only moves the label');
+  assert.equal(label().textContent, tEn('bots.idleStop.hours', { count: 1 }), 'dragging only moves the label');
   assert.equal(calls.filter((call) => call.method === 'POST').length, 0);
   slider().value = '12';
   slider().dispatchEvent(new dom.window.Event('change'));
@@ -60,7 +61,7 @@ test('a loaded value lands on the slider; dragging moves the label; a change pos
   assert.ok(posts.every((call) => /\/api\/settings\/idle-worker-stop$/.test(call.url)));
   assert.deepEqual(posts.map((call) => call.body), [{ hours: 12 }, { hours: 0 }]);
   assert.equal(slider().value, '25');
-  assert.equal(label().textContent, 'Never');
+  assert.equal(label().textContent, tEn('bots.idleStop.never'));
   // A second open binds no second listener.
   await refreshIdleWorkerStopSetting();
   slider().value = '2';

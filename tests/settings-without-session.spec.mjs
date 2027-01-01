@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { HEADER_ACTIONS, isHeaderActionAvailable, waitForHeaderFit } from "./header-actions-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * Settings with no conversation open, on a fresh install.
@@ -52,7 +53,7 @@ const PER_CONVERSATION_ENTRIES = [
 // header button does not fit, so the width decides which ones a menu holds.
 const TWIN_ENTRIES = Object.values(HEADER_ACTIONS).map((action) => action.menu.slice(1));
 
-const SETUP_PLACEHOLDER = "Set up a provider to start chatting";
+const SETUP_PLACEHOLDER = tEn("composer.setupRequired");
 
 for (const profile of [
   { name: "desktop", use: { viewport: { width: 1280, height: 800 } }, touch: false },
@@ -208,7 +209,7 @@ for (const profile of [
 
     test("fresh install: the menu works and reaches Settings → Providers", async ({ page }) => {
       await loadApp(page);
-      await expect(page.locator("#chat-title")).toHaveText("Select or start a conversation");
+      await expect(page.locator("#chat-title")).toHaveText(tEn("journal.header.none"));
       await expectRelayWideMenu(page);
       await openSettingsFromMenu(page);
       await press(page.locator("#settings-tab-providers"));
@@ -223,9 +224,9 @@ for (const profile of [
     test("fresh install: the empty screen points to Settings → Providers", async ({ page }) => {
       await loadApp(page);
       await expectEmptyState(page, "setup");
-      await expect(emptyState(page).locator("h3")).toHaveText("Set up a provider");
+      await expect(emptyState(page).locator("h3")).toHaveText(tEn("sidebar.empty.setupHeading"));
       await expect(emptyState(page).locator("p")).toContainText("Settings → Providers");
-      await expect(emptyState(page).locator("p")).toContainText("Copilot, Claude, Cursor, OpenAI, Grok or DeepSeek");
+      await expect(emptyState(page).locator("p")).toContainText(tEn("sidebar.empty.setupText"));
       await expect(page.locator("#empty-state-open-settings")).toBeVisible();
       await expect(page.locator("#empty-state-new-chat")).toBeVisible();
       await expect(page.locator("#empty-state-show-conversations")).toHaveCount(0);
@@ -268,7 +269,7 @@ for (const profile of [
       await expect(note).toContainText("Settings → Providers");
       await expect(openSettings).toBeVisible();
       await expect(openSettings).toHaveClass(/summary-btn-accent/);
-      await expect(confirm).toHaveText("Start chat anyway");
+      await expect(confirm).toHaveText(tEn("journal.newChat.startAnyway"));
       await expect(confirm).toBeEnabled();
       await expect(page.locator("#new-conversation-provider-row")).toBeHidden();
 
@@ -285,7 +286,7 @@ for (const profile of [
       await press(confirm);
       await expect(page.locator("#new-conversation-model-modal")).not.toHaveClass(/visible/, { timeout: 30_000 });
       await expect.poll(() => conversationCount(request), { timeout: 30_000 }).toBe(1);
-      await expect(page.locator("#chat-title")).toHaveText("New Conversation");
+      await expect(page.locator("#chat-title")).toHaveText("New Conversation"); // i18n-ignore: the relay's placeholder title, data
       await expect(page.locator("#msg-input")).toBeEnabled();
 
       // Deleted again from another device: back to the setup screen.
@@ -293,7 +294,7 @@ for (const profile of [
       const created = String(list.conversations[0].id);
       const deleted = await request.delete(api(`/api/conversation/${created}`), { headers });
       expect(deleted.ok()).toBeTruthy();
-      await expect(page.locator("#chat-title")).toHaveText("Select or start a conversation");
+      await expect(page.locator("#chat-title")).toHaveText(tEn("journal.header.none"));
       await expectEmptyState(page, "setup");
       await expect(page.locator("#msg-input")).toBeDisabled();
       expect(await conversationCount(request)).toBe(0);
@@ -363,18 +364,18 @@ for (const profile of [
       expect(posted.ok()).toBeTruthy();
 
       await expectEmptyState(page, "first-chat");
-      await expect(emptyState(page).locator("h3")).toHaveText("Start your first chat");
+      await expect(emptyState(page).locator("h3")).toHaveText(tEn("sidebar.empty.firstChatHeading"));
       await expect(page.locator("#empty-state-new-chat")).toBeVisible();
       await expect(page.locator("#empty-state-open-settings")).toBeVisible();
       await expect(page.locator("#msg-input")).toBeEnabled();
       await expect(page.locator("#msg-input")).not.toHaveAttribute("placeholder", SETUP_PLACEHOLDER);
-      await expect(page.locator("#send-btn")).toHaveAttribute("title", "Send message");
+      await expect(page.locator("#send-btn")).toHaveAttribute("title", tEn("composer.sendTitle"));
 
       // New Chat is back to its usual layout.
       await openNewChat(page);
       await expect(page.locator("#new-conversation-setup-note")).toBeHidden();
       await expect(page.locator("#new-conversation-open-settings")).toBeHidden();
-      await expect(page.locator("#new-conversation-model-confirm")).toHaveText("Start chat");
+      await expect(page.locator("#new-conversation-model-confirm")).toHaveText(tEn("journal.newChat.start"));
       await cancelNewChat(page);
       expect(await conversationCount(request)).toBe(0);
     });
@@ -409,7 +410,7 @@ for (const profile of [
       await contextMenu.locator('[data-menu-item="delete"]').click();
       await expect(row).toHaveCount(0);
       if (profile.touch) await page.evaluate(() => window.toggleSidebar?.(false));
-      await expect(page.locator("#chat-title")).toHaveText("Select or start a conversation");
+      await expect(page.locator("#chat-title")).toHaveText(tEn("journal.header.none"));
       await expectEmptyState(page, "first-chat");
       await expectRelayWideMenu(page);
       await closeMenu(page);
@@ -419,7 +420,7 @@ for (const profile of [
       await openSeeded(page, second, "Sample chat to delete elsewhere");
       const deleted = await request.delete(api(`/api/conversation/${second}`), { headers });
       expect(deleted.ok()).toBeTruthy();
-      await expect(page.locator("#chat-title")).toHaveText("Select or start a conversation");
+      await expect(page.locator("#chat-title")).toHaveText(tEn("journal.header.none"));
       await expectEmptyState(page, "first-chat");
       await expectRelayWideMenu(page);
       await openSettingsFromMenu(page);
@@ -432,9 +433,9 @@ for (const profile of [
       try {
         await loadApp(page);
         await expect(page.locator(`#conv-list .conv-item[data-conversation-id="${conversationId}"]`)).toHaveCount(1);
-        await expect(page.locator("#chat-title")).toHaveText("Select or start a conversation");
+        await expect(page.locator("#chat-title")).toHaveText(tEn("journal.header.none"));
         await expectEmptyState(page, "pick");
-        await expect(emptyState(page).locator("h3")).toHaveText("No conversation open");
+        await expect(emptyState(page).locator("h3")).toHaveText(tEn("sidebar.empty.pickHeading"));
         await expect(page.locator("#empty-state-new-chat")).toBeVisible();
         if (profile.touch) {
           await expect(page.locator("#sidebar")).not.toHaveClass(/open/);

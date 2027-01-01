@@ -156,6 +156,8 @@ const TABLE = [
   ['GET', '/api/settings/gemini-plan', A, A],
   ['GET', '/api/settings/openai-codex', A, A],
   ['GET', '/api/settings/codex-plan', A, A],
+  // Qwen Image: no key in it; relay_info reads whether it is on (the POSTs stay the person's).
+  ['GET', '/api/settings/qwen', A, A],
   ['GET', '/api/settings/claude-cloud', A, A],
   ['GET', '/api/settings/turn-ceiling', A, D],
   ['GET', '/api/settings/subagent-record-retention', A, D],
@@ -206,7 +208,7 @@ const TABLE = [
   ['POST', '/api/response', A, D],
   ['POST', '/api/stream', A, D],
   ['POST', '/api/thought', A, D],
-  ['POST', '/api/activity', A, D],
+  ['POST', '/api/activity', R, D],
   ['POST', '/api/heartbeat', A, D],
   ['POST', '/api/turn-started', A, D],
   ['GET', '/api/pending', A, D],
@@ -256,6 +258,7 @@ const TABLE = [
   ['POST', '/api/claude-cloud/login-nudge', A, D],
   ['POST', '/api/image-operations/:operationId/execute', A, D],
   ['POST', '/api/openai/images/generate', A, D],
+  ['POST', '/api/images/generate', A, D],
 
   // ── Own cards; answering is the person's alone (every row, §0.1)
   ['GET', '/api/relay-questions', A, A],
@@ -288,6 +291,7 @@ const TABLE = [
   ['POST', '/api/projects/:projectId/verifications/:verificationId/answer', D, D],
   ['POST', '/api/projects/:projectId/rule-proposals/:proposalId/answer', D, D],
   ['POST', '/api/projects/:projectId/repo-proposals/:proposalId/answer', D, D],
+  ['POST', '/api/projects/:projectId/backfills/:backfillId/answer', D, D],
 
   // ── Paired relays' own routes (with peer keys: peer only)
   ['POST', '/api/relay-asks/remote/ask', D, A],
@@ -350,6 +354,7 @@ const TABLE = [
   ['POST', '/api/projects/remote/:relayId/:projectId/write', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/check-again', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/reopen', D, D],
+  ['POST', '/api/projects/:projectId/slices/:sliceId/verify', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/warnings/dismiss', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/warnings/undismiss', D, D],
   ['POST', '/api/projects/:projectId/slices/:sliceId/move', D, D],
@@ -493,6 +498,8 @@ const TABLE = [
   // ── `oar url --sign-in`: the cli token straight over loopback only (the
   // route refuses every other principal, the person included; §13.2, 2c)
   ['POST', '/api/auth/signin-codes/terminal', R, D],
+  // `oar relays`: the same, the paired relays without any token
+  ['GET', '/api/remote-relays/local-list', R, D],
 ];
 
 // The cookie-only surface: GETs of content a browser loads by itself
@@ -573,16 +580,23 @@ export const TELEGRAM_WEBHOOK_API_ROUTES = Object.freeze([
 // stored SHA-256; every refusal is the same empty 401, the body is capped at
 // 256 KB while it streams, 30 calls a minute per hook. It only hands the body,
 // mapped onto the input ports, to engine.trigger for that hook's pipeline
-// (server/routes/pipeline-trigger-routes.mjs).
+// (server/routes/pipeline-trigger-routes.mjs). The run's 202 answer carries a
+// run token (X-OAR-Run-Token): with it the caller reads that run and settles
+// its gates open to hooks, the same 401 for every refusal, compared in
+// constant time against the token's stored SHA-256 (pipeline-hook-runs.mjs).
 export const PIPELINE_HOOK_API_ROUTES = Object.freeze([
   'POST /api/pipelines/hooks/:hookId',
+  'GET /api/pipelines/hooks/:hookId/runs/:runId',
+  'POST /api/pipelines/hooks/:hookId/runs/:runId/settle',
 ]);
 
 // The relay's own in-process calls (the `internal` principal: the pipeline
 // executors through the loopback, server/services/pipeline-executors.mjs):
 // what create_session reads and makes, the window read-back, the archive, and
-// an image step's turn (relay_tool send: the session read, then the message;
-// INTERNAL_STEP_ROUTES below). Every other route refuses it (403);
+// an image step's turn (relay_tool send: the session read, then the message),
+// and the stop of a step's turn when its run is cancelled or stopped or
+// cancel_step ends it (relay_tool stop; INTERNAL_STEP_ROUTES below). Every
+// other route refuses it (403);
 // relay-auth-principals.test.mjs walks the whole table.
 export const INTERNAL_API_ROUTES = Object.freeze([
   'GET /api/status',
@@ -602,24 +616,32 @@ export const INTERNAL_API_ROUTES = Object.freeze([
   'GET /api/settings/gemini-plan',
   'GET /api/settings/openai-codex',
   'GET /api/settings/codex-plan',
+  'GET /api/settings/qwen',
   'POST /api/conversation/bootstrap',
   'GET /api/context/:conversationId',
   'POST /api/conversation/:id/archive',
+  'POST /api/conversation/:conversationId/cancel-turn',
+  'POST /api/conversation/:conversationId/cancel-queued-turn',
 ]);
 const INTERNAL_KEYS = new Set(INTERNAL_API_ROUTES);
 
-// Of those, the routes of a pipeline image step's turn: the internal caller
+// Of those, the routes of a pipeline step's own session (an image step's turn,
+// the stop of a step's own turn, the withdraw of its queued prompt): the internal caller
 // passes only with the step scope in its in-process tag (origin 'pipelines'
-// and the step's session as its row records it), and only toward that
-// session: the route's `:id`, the message's `conversationId`. Any other
-// internal call is refused (403) there.
+// and the step's own session), and only toward that
+// session: the route's `:id` or `:conversationId`, the message's
+// `conversationId`. Any other internal call is refused (403) there.
 export const INTERNAL_STEP_ROUTES = Object.freeze([
   'GET /api/conversation/:id',
   'POST /api/message',
+  'POST /api/conversation/:conversationId/cancel-turn',
+  'POST /api/conversation/:conversationId/cancel-queued-turn',
 ]);
 const INTERNAL_STEP_TARGETS = Object.freeze({
   'GET /api/conversation/:id': (req) => req?.params?.id,
   'POST /api/message': (req) => req?.body?.conversationId,
+  'POST /api/conversation/:conversationId/cancel-turn': (req) => req?.params?.conversationId,
+  'POST /api/conversation/:conversationId/cancel-queued-turn': (req) => req?.params?.conversationId,
 });
 
 /**
@@ -698,6 +720,9 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/settings/gemini-plan/status',
   'POST /api/settings/openai-codex',
   'POST /api/settings/codex-plan',
+  // Qwen Image: the settings, and Test key, which sends the stored key.
+  'POST /api/settings/qwen',
+  'POST /api/settings/qwen/test',
   'POST /api/gemini-plan/auth/login/start',
   'POST /api/gemini-plan/auth/login/code',
   'POST /api/gemini-plan/auth/login/cancel',
@@ -729,6 +754,8 @@ export const PERSON_ONLY_ROUTES = Object.freeze([
   'POST /api/settings/cli-direct-send',
   'POST /api/settings/project-placement',
   'POST /api/settings/pwa-app-name',
+  // The locale of the person's device in use (app/i18n.mjs).
+  'POST /api/settings/ui-locale',
   'POST /api/settings/windows-autostart',
   'POST /api/settings/cursor-allowance',
   'POST /api/settings/cursor-dashboard-token',

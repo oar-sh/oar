@@ -12,6 +12,10 @@ import {
   replyOutcome,
 } from './agent-exchange-fold-view.mjs';
 import { RELAY_EVENT_LEAD, RELAY_EVENT_MESSAGE_KIND } from './relay-event-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
+
+const noteFrom = (from) => tEn('journal.agentExchange.noteFrom', { from });
+const STATUS = (status) => tEn(`journal.agentExchange.${status}`);
 
 const REMOTE = { relayId: 'relay-fixture-b', relayName: 'win-test', conversationId: 'conv-src', conversationTitle: 'report builder', hops: 1 };
 const LOCAL = { local: true, relayId: 'relay-fixture-a', relayName: 'linux-test', conversationId: 'c-lead', conversationTitle: 'sidebar polish', hops: 0 };
@@ -61,34 +65,28 @@ test('the summary names the relay, the sending session and the status', () => {
     from: 'win-test',
     title: 'report builder',
     status: 'replied',
-    statusText: 'answered below',
-    head: 'note from win-test · report builder',
-    text: 'note from win-test · report builder · answered below',
+    statusText: STATUS('replied'),
+    head: `${noteFrom('win-test')} · report builder`,
+    text: `${noteFrom('win-test')} · report builder · ${STATUS('replied')}`,
   });
   // A same-relay prompt: the relay's own name from the origin, the sending
   // conversation's current title when the list knows it.
   const conversations = { 'c-lead': { id: 'c-lead', title: 'sidebar polish 2' } };
-  assert.equal(agentExchangeSummary(LOCAL, 'working', { conversations }).text, 'note from linux-test · sidebar polish 2 · working…');
-  assert.equal(agentExchangeSummary(LOCAL, 'working').text, 'note from linux-test · sidebar polish · working…');
-  assert.equal(agentExchangeSummary({ local: true }, 'failed').text, 'note from this relay · failed');
-  assert.equal(agentExchangeSummary({ relayId: 'relay-fixture-c' }, 'odd').text, 'note from relay-fixture-c · no reply yet');
+  assert.equal(agentExchangeSummary(LOCAL, 'working', { conversations }).text, `${noteFrom('linux-test')} · sidebar polish 2 · ${STATUS('working')}`);
+  assert.equal(agentExchangeSummary(LOCAL, 'working').text, `${noteFrom('linux-test')} · sidebar polish · ${STATUS('working')}`);
+  assert.equal(agentExchangeSummary({ local: true }, 'failed').text, `${noteFrom(tEn('journal.agentExchange.thisRelay'))} · ${STATUS('failed')}`); // i18n-ignore: 'failed' is the status id
+  assert.equal(agentExchangeSummary({ relayId: 'relay-fixture-c' }, 'odd').text, `${noteFrom('relay-fixture-c')} · ${STATUS('none')}`);
   // The reply shows under the row, never inside it, and the words say so.
-  assert.deepEqual({ ...AGENT_EXCHANGE_STATUS_TEXT }, {
-    working: 'working…',
-    replied: 'answered below',
-    failed: 'failed',
-    stopped: 'stopped',
-    none: 'no reply yet',
-  });
+  assert.deepEqual({ ...AGENT_EXCHANGE_STATUS_TEXT }, Object.fromEntries(['working', 'replied', 'failed', 'stopped', 'none'].map((status) => [status, STATUS(status)]))); // i18n-ignore: status ids
 });
 
 test('the row is a details folded to its summary, escaped', () => {
-  const summary = agentExchangeSummary({ ...REMOTE, conversationTitle: 'nightly <digest>' }, 'failed');
+  const summary = agentExchangeSummary({ ...REMOTE, conversationTitle: 'nightly <digest>' }, 'failed'); // i18n-ignore: the status id
   const html = renderAgentExchangeRowHtml(summary, { timeText: '10:02' });
   assert.equal(html, '<details class="agent-exchange-row agent-exchange-failed">'
-    + '<summary class="agent-exchange-summary" title="note from win-test · nightly &lt;digest&gt; · failed">'
-    + '<span class="agent-exchange-text">note from win-test · nightly &lt;digest&gt;</span>'
-    + '<span class="agent-exchange-status">failed</span>'
+    + `<summary class="agent-exchange-summary" title="${noteFrom('win-test')} · nightly &lt;digest&gt; · ${STATUS('failed')}">` // i18n-ignore: the status id
+    + `<span class="agent-exchange-text">${noteFrom('win-test')} · nightly &lt;digest&gt;</span>`
+    + `<span class="agent-exchange-status">${STATUS('failed')}</span>` // i18n-ignore: the status id
     + '<span class="agent-exchange-time">10:02</span>'
     + '</summary></details>');
   assert.match(renderAgentExchangeRowHtml(summary, { open: true }), /^<details class="agent-exchange-row agent-exchange-failed" open>/);
@@ -108,7 +106,7 @@ test('a running turn\'s prompt is folded as working; its live bubble is no part 
 
 test('a working prompt shows open, a finished one folded, and the user\'s toggle wins', () => {
   assert.equal(agentExchangeFoldOpen('working'), true);
-  for (const status of ['replied', 'failed', 'stopped', 'none', undefined]) {
+  for (const status of ['replied', 'failed', 'stopped', 'none', undefined]) { // i18n-ignore: status ids
     assert.equal(agentExchangeFoldOpen(status), false, String(status));
     assert.equal(agentExchangeFoldOpen(status, true), true, String(status));
   }
@@ -118,13 +116,13 @@ test('a working prompt shows open, a finished one folded, and the user\'s toggle
 });
 
 test('failed and stopped turns say so; an answer that quotes a code does not', () => {
-  assert.equal(replyOutcome(FAILURE), 'failed');
-  assert.equal(replyOutcome(STOP), 'stopped');
-  assert.equal(replyOutcome(`What the turn wrote first.\n\n${FAILURE}`), 'failed');
+  assert.equal(replyOutcome(FAILURE), 'failed'); // i18n-ignore: the outcome id
+  assert.equal(replyOutcome(STOP), 'stopped'); // i18n-ignore: the outcome id
+  assert.equal(replyOutcome(`What the turn wrote first.\n\n${FAILURE}`), 'failed'); // i18n-ignore: the outcome id
   assert.equal(replyOutcome('The log said "Error code: relay.copilot-session-lost." twice.'), '');
   assert.equal(replyOutcome('all done'), '');
-  assert.equal(only([agent('p1', 1), reply('a1', 'p1', 1, { text: FAILURE })]).status, 'failed');
-  assert.equal(only([agent('p1', 1), reply('a1', 'p1', 1, { text: STOP })]).status, 'stopped');
+  assert.equal(only([agent('p1', 1), reply('a1', 'p1', 1, { text: FAILURE })]).status, 'failed'); // i18n-ignore: the status id
+  assert.equal(only([agent('p1', 1), reply('a1', 'p1', 1, { text: STOP })]).status, 'stopped'); // i18n-ignore: the status id
   // A reply in the end wins over a live bubble not yet taken down.
   assert.equal(only([agent('p1', 1), live('p1'), reply('a1', 'p1', 1)]).status, 'replied');
 });
@@ -137,8 +135,8 @@ test('a user message steered into the turn does not keep the prompt from folding
   const folded = [agent('p1', 1), reply('a1', 'p1', 3), { ...user('u2', 2), steered: true }, reply('m2', 'u2', 3, { kind: 'folded' })];
   assert.deepEqual([only(folded).fold, only(folded).status], [true, 'replied']);
   // Stopped with it: the same.
-  const stopped = [agent('p1', 1), reply('a1', 'p1', 3, { text: STOP }), { ...user('u2', 2), steered: true }, reply('m2', 'u2', 3, { kind: 'stopped' })];
-  assert.deepEqual([only(stopped).fold, only(stopped).status], [true, 'stopped']);
+  const stopped = [agent('p1', 1), reply('a1', 'p1', 3, { text: STOP }), { ...user('u2', 2), steered: true }, reply('m2', 'u2', 3, { kind: 'stopped' })]; // i18n-ignore: the marker kind
+  assert.deepEqual([only(stopped).fold, only(stopped).status], [true, 'stopped']); // i18n-ignore: the status id
 });
 
 test('an open card or a waiting message of the user\'s does not keep the prompt from folding', () => {

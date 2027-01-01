@@ -8,6 +8,8 @@
 // and streamed-patched constantly, so per-button listeners would die with the
 // first re-render.
 
+import { t } from './i18n-core.mjs';
+
 const BUTTON_CLASS = 'code-copy-btn';
 const RESET_MS = 1500;
 
@@ -50,11 +52,11 @@ function bindDelegatedClick() {
     // <code> element, so the button's own label never rides along.
     const code = btn.parentElement?.querySelector('code');
     const copied = await copyText(code ? code.textContent : '');
-    btn.textContent = copied ? '✓ Copied' : 'Copy failed';
+    btn.textContent = copied ? `✓ ${t('common.status.copied', 'Copied')}` : t('journal.code.copyFailed', 'Copy failed');
     btn.classList.toggle('is-copied', copied);
     clearTimeout(btn.__copyResetTimer);
     btn.__copyResetTimer = setTimeout(() => {
-      btn.textContent = 'Copy';
+      btn.textContent = t('common.action.copy', 'Copy');
       btn.classList.remove('is-copied');
     }, RESET_MS);
   });
@@ -75,8 +77,8 @@ export function attachCodeCopyButtons(root) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = BUTTON_CLASS;
-    btn.textContent = 'Copy';
-    btn.setAttribute('aria-label', 'Copy code block');
+    btn.textContent = t('common.action.copy', 'Copy');
+    btn.setAttribute('aria-label', t('journal.code.copyLabel', 'Copy code block'));
     // The class (not :has()) anchors the absolutely-positioned button, so the
     // rule works on every browser that renders the transcript.
     pre.classList.add('has-code-copy');

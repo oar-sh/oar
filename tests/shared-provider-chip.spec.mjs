@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { relayToken, relayDbPath } from "./e2e-env.mjs";
 import { completeTurn, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -118,10 +119,10 @@ test("the provider chip shows only on a real mismatch, in the owner and the shar
 
     // Another provider than the bound one: the chip, in both views.
     await openOwnerConversation(page, token, mismatched.conversationId, mismatched.replyId);
-    await expect(replyChip(page, mismatched.replyId)).toHaveText("ran on claude");
+    await expect(replyChip(page, mismatched.replyId)).toHaveText(tEn("transcript.message.ranOn", { provider: "claude" }));
     const mismatchedShared = await openSharedConversation(browser, mismatchedShare, mismatched.replyId);
     try {
-      await expect(replyChip(mismatchedShared.page, mismatched.replyId)).toHaveText("ran on claude");
+      await expect(replyChip(mismatchedShared.page, mismatched.replyId)).toHaveText(tEn("transcript.message.ranOn", { provider: "claude" }));
     } finally {
       await mismatchedShared.context.close();
     }

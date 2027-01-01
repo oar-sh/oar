@@ -1,0 +1,7 @@
+{
+  "serverCommon.approval.agentRight": "エージェントの権限",
+  "serverCommon.approval.loopGuard": "ループガード",
+  "serverCommon.approval.newSession": "新しいセッション",
+  "serverCommon.approval.sessionSettings": "セッションの設定",
+  "serverCommon.approval.startSessions": "セッションの開始"
+}

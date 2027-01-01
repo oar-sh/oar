@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
+
+// The result time below is compared at a fixed instant in UTC.
+process.env.TZ = 'UTC';
+
 // The search modal over the app's index.html in JSDOM, with the real
 // socket.io connect handler on a fake client (harness as in
 // socket-handlers.unarchive.test.mjs). Search answers wait until a test lets
@@ -109,7 +115,7 @@ test('the first socket connect while the search is open keeps it open with its t
   assert.deepEqual(searches.map((s) => s.q), ['alpha']);
   searches[0].release(page('alpha', 3));
   await settle();
-  assert.equal(status.textContent, '3 results');
+  assert.equal(status.textContent, tEn('inbox.search.results', { count: 3 }));
   assert.equal(list.querySelectorAll('.message-search-result').length, 3);
 });
 
@@ -126,7 +132,7 @@ test('a connect while the search is open drops the answer of the request still r
   assert.equal(list.querySelector('.message-search-result'), null);
   searches[1].release(page('alpha', 2));
   await settle();
-  assert.equal(status.textContent, '2 results');
+  assert.equal(status.textContent, tEn('inbox.search.results', { count: 2 }));
   assert.match(list.textContent, /alpha row 0/);
   assert.doesNotMatch(list.textContent, /stale/);
   assert.equal(isOpen(), true);
@@ -159,7 +165,7 @@ test('closing and opening again shows the same query and results without a new r
   search.openMessageSearchModal();
   await settle();
   assert.equal(input.value, 'alpha');
-  assert.equal(status.textContent, '4 results');
+  assert.equal(status.textContent, tEn('inbox.search.results', { count: 4 }));
   assert.equal(searches.length, 1);
 });
 
@@ -170,7 +176,7 @@ test('clearing the field shows the hint and sends no request, not the last query
   await settle(DEBOUNCE_WAIT);
   searches[0].release(page('alpha', 40, { hasMore: true }));
   await settle();
-  assert.equal(status.textContent, '40 results');
+  assert.equal(status.textContent, tEn('inbox.search.results', { count: 40 }));
   type('');
   await settle(DEBOUNCE_WAIT);
   assert.equal(searches.length, 1);
@@ -209,5 +215,33 @@ test('a further page continues the query its results are for, even with the fiel
   assert.deepEqual(searches.map((s) => [s.q, s.offset]), [['alpha', 0], ['alpha', 40]]);
   searches[1].release(page('alpha', 5, { from: 40 }));
   await settle();
-  assert.equal(status.textContent, '45 results');
+  assert.equal(status.textContent, tEn('inbox.search.results', { count: 45 }));
+});
+
+test('a result\'s time: an English UI writes it as RC3\'s toLocaleString() did in the browser\'s locale; a German UI in German', async () => {
+  const instant = '2026-03-04T05:06:07.000Z';
+  const resultTime = async () => {
+    await startClosed();
+    search.openMessageSearchModal();
+    type('when');
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }));
+    const rows = page('when', 1);
+    rows.results[0].timestamp = instant;
+    searches.at(-1).release(rows);
+    await settle();
+    return list.querySelector('.message-search-result-meta').textContent.split(' · ')[1];
+  };
+  const cases = [['en', 'en-US', 'en-US'], ['en', 'de-DE', 'de-DE'], ['de', 'en-US', 'de']];
+  try {
+    for (const [ui, browser, rc3Locale] of cases) {
+      setActiveLocale(ui, {}, browser);
+      assert.equal(await resultTime(), new Date(instant).toLocaleString(rc3Locale), `${ui} UI, ${browser} browser`);
+    }
+    setActiveLocale('en', {}, 'en-US');
+    assert.equal((await resultTime()).replace(/\u202f/g, ' '), '3/4/2026, 5:06:07 AM');
+    setActiveLocale('en', {}, 'de-DE');
+    assert.equal(await resultTime(), '4.3.2026, 05:06:07');
+  } finally {
+    setActiveLocale('en');
+  }
 });

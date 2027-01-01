@@ -72,8 +72,11 @@ export function createAskUserBridge({
   // `allowFreeform: false` makes a card answered by its choices alone.
   // `kind` names a card's variant within its source (the Claude worker's
   // sensitive-file Safety check), and `personOnly: true` marks a card no
-  // agent may answer.
-  async function askSingleQuestion(entry, { signal, source, rationale, allowFreeform, kind, personOnly } = {}) {
+  // agent may answer. A finite `timeoutMs` > 0 gives one ask its own
+  // deadline (the Safety check timeout setting); anything else keeps the
+  // bridge-wide default.
+  async function askSingleQuestion(entry, { signal, source, rationale, allowFreeform, kind, personOnly, timeoutMs } = {}) {
+    const askTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : questionTimeoutMs;
     const activeMsg = typeof getActiveMessage === 'function' ? getActiveMessage() : null;
     const choices = entry.options.map((option) => option.label);
     const promptParts = [entry.question];
@@ -96,7 +99,7 @@ export function createAskUserBridge({
       // Fences the card to the delivering attempt: the server refuses creation
       // once the row has been requeued to a newer attempt.
       attemptId: activeMsg?.attemptId || undefined,
-      timeout_ms: questionTimeoutMs,
+      timeout_ms: askTimeoutMs,
       context: {
         source: source || questionSource,
         rationale: rationale || questionRationale,
@@ -111,10 +114,10 @@ export function createAskUserBridge({
     };
     const questionId = await createRelayQuestion({ api, payload: questionPayload, sleep, signal, dbg });
     dbg('relay question created', questionId, 'prompt=', entry.question.slice(0, 80));
-    return waitForRelayQuestionAnswer(questionId, { signal });
+    return waitForRelayQuestionAnswer(questionId, { signal, timeoutMs: askTimeoutMs });
   }
 
-  async function handleAskUserQuestion(input, { signal, source, rationale, allowFreeform, kind, personOnly } = {}) {
+  async function handleAskUserQuestion(input, { signal, source, rationale, allowFreeform, kind, personOnly, timeoutMs } = {}) {
     const questions = normalizeQuestions(input);
     if (!questions.length) {
       return { answers: {}, structuredAnswers: {}, timedOut: false };
@@ -126,7 +129,7 @@ export function createAskUserBridge({
     const structuredAnswers = {};
     let timedOut = false;
     for (const entry of questions) {
-      const result = await askSingleQuestion(entry, { signal, source, rationale, allowFreeform, kind, personOnly });
+      const result = await askSingleQuestion(entry, { signal, source, rationale, allowFreeform, kind, personOnly, timeoutMs });
       answers[entry.question] = result.answer;
       if (result.structuredAnswer) structuredAnswers[entry.question] = result.structuredAnswer;
       if (entry.rawQuestion && entry.rawQuestion !== entry.question) {

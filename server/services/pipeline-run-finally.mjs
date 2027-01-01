@@ -10,7 +10,7 @@ export function createRunFinally(deps) {
   const {
     repo, iso, json, text, isMap, parseJson, scopeKey, ACTIVE_STEP_STATES,
     runRevision, graphOf, planOf, counters, currentSteps, holdsOf, holding, holdReason, dropHolds,
-    cancelStep, failStep, callHandler, insertStep, resolveInputs, beforeStart, startStep, endRun, tell, schedule,
+    cancelStep, failStep, callHandler, insertStep, resolveInputs, beforeStart, startStep, endRun, tell, schedule, stopTurn,
   } = deps;
 
   // -- finally: the segment a cancelled or stopped run still runs ----------------------
@@ -33,7 +33,9 @@ export function createRunFinally(deps) {
    * Cancel and stop: the run ends as `state`, after its finally segment ran
    * once with the outputs there are so far. A finally segment whose step
    * already ended (it ran where the graph puts it) is not started again; a
-   * missing required input skips it. Every other active step is cancelled.
+   * missing required input skips it. Every other active step is cancelled,
+   * its session's turn stopped (stopTurn); the finally step starts once those
+   * stops have answered (advance waits for them).
    */
   function endOrFinally(run, state, error, actor) {
     const key = finallyOf(run);
@@ -48,7 +50,7 @@ export function createRunFinally(deps) {
     dropHolds(run.id, (entry) => !(row && entry.stepId === row.id && ['step', 'stall'].includes(entry.kind)));
     for (const other of repo.stepsOfRun(run.id)) {
       const fresh = repo.stepById(other.id);
-      if (fresh.id !== row?.id && !fresh.superseded_at && ACTIVE_STEP_STATES.includes(fresh.state)) cancelStep(fresh);
+      if (fresh.id !== row?.id && !fresh.superseded_at && ACTIVE_STEP_STATES.includes(fresh.state)) cancelStep(fresh, {}, { stopTurn: true });
     }
     if (!row) {
       current = currentSteps(repo.stepsOfRun(run.id));
@@ -65,11 +67,14 @@ export function createRunFinally(deps) {
     return repo.runById(run.id);
   }
 
-  /** Stop on a run that ends: the finally step is cut short (failed, its handler told, its card and stall entry gone); the run then ends. */
+  /** Stop on a run that ends: the finally step is cut short (failed, its turn stopped, its handler told, its card and stall entry gone); the run then ends. */
   function cutFinally(run, ending, error = { code: 'stopped_by_control', message: 'the finally segment was cut short by stop' }) {
     const row = currentSteps(repo.stepsOfRun(run.id)).get(scopeKey(ending.segment, ''));
     if (row && ACTIVE_STEP_STATES.includes(row.state)) {
-      if (row.state === 'running' || row.state === 'held') callHandler(row.id, 'cancel');
+      if (row.state === 'running' || row.state === 'held') {
+        stopTurn(row.id);
+        callHandler(row.id, 'cancel');
+      }
       failStep(repo.stepById(row.id), error);
     }
     schedule(run.id);

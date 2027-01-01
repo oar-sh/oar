@@ -87,11 +87,11 @@ export function createProjectOwnerPeer({ parts, registry = null, selfName = asyn
   };
   // The paired relays' part of the page: what is kept now; asking them, when
   // due, runs on its own and the next read shows it.
-  const gather = async (projectId) => {
+  const gather = async (projectId, { lastState = false } = {}) => {
     const shared = parts.gather?.();
     if (!shared) return [];
     shared.gather(projectId, { ask: true }).catch(() => {});
-    return shared.gather(projectId, { keptOnly: true });
+    return shared.gather(projectId, lastState ? { keptOnly: true, lastState } : { keptOnly: true });
   };
   const page = createProjectPage({
     parts,
@@ -130,7 +130,8 @@ export function createProjectOwnerPeer({ parts, registry = null, selfName = asyn
       const projectId = service.readProject(projectRef, { historyLimit: 0 }).project.id;
       return { projectId, history: pageHistory(service, projectId, self.relayId, { before }) };
     }
-    const read = await page.read(projectRef, { ask: false });
+    // `usage`: the whole usage block too (the page's 📈 modal).
+    const read = await page.read(projectRef, { ask: false, ...(args.usage === true ? { usage: true } : {}) });
     return {
       projectId: read.project.id,
       page: cleanOwnerPage(read, {

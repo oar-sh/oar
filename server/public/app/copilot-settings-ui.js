@@ -7,6 +7,7 @@
 // an answer without `enabled` (an older relay) means on. The toggle binds
 // itself here, so nothing on window is needed.
 
+import { t } from './i18n-core.mjs';
 import { showTransientRelayNotice } from './store.js';
 import { loadCopilotSettings, updateCopilotSettings } from './api-client.js';
 import { updateProviderReadinessInputs } from './provider-readiness.mjs';
@@ -33,13 +34,13 @@ export function subscribeCopilotSettings(listener) {
 
 /** The line under the switch. */
 export function copilotSettingsStatusText(state = {}, { loadFailed = false } = {}) {
-  if (loadFailed) return 'Unable to load Copilot settings.';
+  if (loadFailed) return t('providers.copilot.loadFailed', 'Unable to load Copilot settings.');
   if (state.enabled === false) {
-    return 'Copilot is off: its models are not in New Chat, and Copilot chats take no messages until it is switched on again.';
+    return t('providers.copilot.statusOff', 'Copilot is off: its models are not in New Chat, and Copilot chats take no messages until it is switched on again.');
   }
   // Whether the CLI is installed is the CLI row's to say (cli-install-ui.js),
   // not this line's.
-  return 'Copilot is on: its models are in New Chat. It runs on the GitHub Copilot CLI and its login on the relay host.';
+  return t('providers.copilot.statusOn', 'Copilot is on: its models are in New Chat. It runs on the GitHub Copilot CLI and its login on the relay host.');
 }
 
 function renderCopilotSettingsSection() {
@@ -87,21 +88,25 @@ export async function refreshCopilotSettingsState() {
   return applyCopilotSettingsState(settings);
 }
 
+const updateFailedText = () => t('providers.copilot.updateFailed', 'Failed to update the Copilot provider.');
+
 export async function toggleCopilotProvider(enabled) {
   if (copilotSettingsUpdateInFlight) return;
   copilotSettingsUpdateInFlight = true;
   renderCopilotSettingsSection();
   try {
     const result = await updateCopilotSettings({ enabled: enabled === true });
-    if (!result) throw new Error('Failed to update the Copilot provider.');
+    if (!result) throw new Error(updateFailedText());
     copilotSettingsUpdateInFlight = false;
     applyCopilotSettingsState(result);
-    const label = result.enabled === false ? 'GitHub Copilot switched off' : 'GitHub Copilot switched on';
-    showTransientRelayNotice(`${label}.${result.warning ? ` ${result.warning}` : ''}`, result.warning ? 8000 : 4500);
+    const label = result.enabled === false
+      ? t('providers.copilot.switchedOff', 'GitHub Copilot switched off.')
+      : t('providers.copilot.switchedOn', 'GitHub Copilot switched on.');
+    showTransientRelayNotice(`${label}${result.warning ? ` ${result.warning}` : ''}`, result.warning ? 8000 : 4500);
   } catch (error) {
     copilotSettingsUpdateInFlight = false;
     renderCopilotSettingsSection();
-    alert(error?.message || 'Failed to update the Copilot provider.');
+    alert(error?.message || updateFailedText());
   } finally {
     copilotSettingsUpdateInFlight = false;
     renderCopilotSettingsSection();

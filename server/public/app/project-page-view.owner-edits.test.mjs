@@ -5,6 +5,7 @@ import { PROJECT_LIMITS } from '../../services/project-service.mjs';
 import {
   FORM_LIMITS, ITEM_KEY_PATTERN, RELEASE_NOTE, closeBlockText, dependencyKeysOf, dependencyKeysText, dropDialogNode, formDialogNode, milestoneDialogNode, milestoneMenuItems, pageModel, releaseDialogNode, releaseNote, removeLinkDialogNode, sliceDialogNode,
 } from './project-page-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The owner's controls for milestones, slices and links: what the menus offer
 // and what the dialogs hold, without the page.
@@ -19,21 +20,21 @@ test('the form limits are the relay\'s own', () => {
 
 test('closeBlockText: parked first, then the slices not verified or dropped (the first five), then a verification waiting; an empty or finished one may close', () => {
   const s = (key, state, extra = {}) => ({ key, state, ...extra });
-  assert.equal(closeBlockText('parked', [s('a', 'ready')]), 'Parked: unpark it first.');
+  assert.equal(closeBlockText('parked', [s('a', 'ready')]), tEn('project.milestone.closeParked'));
   assert.equal(closeBlockText('closed', [s('a', 'ready')]), '');
   assert.equal(closeBlockText('open', []), '');
   assert.equal(closeBlockText('open', [s('a', 'verified'), s('b', 'dropped')]), '');
   assert.equal(closeBlockText('open', [s('a', 'verified'), s('b', 'implemented')]), '1 slice is not verified or dropped: b.');
   const many = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((key) => s(key, 'planned'));
   assert.equal(closeBlockText('open', many), '7 slices are not verified or dropped: a, b, c, d, e and 2 more.');
-  assert.equal(closeBlockText('open', [s('a', 'verified', { awaitingOwner: true })]), 'A verification waits on you.');
+  assert.equal(closeBlockText('open', [s('a', 'verified', { awaitingOwner: true })]), tEn('project.milestone.closeWaits'));
 });
 
 test('milestoneMenuItems: Rename, then Close (off with its reason) or Reopen, then Park or Unpark, then Add slice while not closed', () => {
   const ids = (m) => milestoneMenuItems(m).map((item) => `${item.note ? '–' : ''}${item.id}${item.disabled ? ':off' : ''}`);
   assert.deepEqual(ids({ state: 'open', closeBlock: '' }), ['rename', 'close', 'park', 'add-slice']);
   assert.deepEqual(ids({ state: 'open', closeBlock: 'why' }), ['rename', 'close:off', '–close-why', 'park', 'add-slice']);
-  assert.deepEqual(ids({ state: 'parked', closeBlock: 'Parked: unpark it first.' }), ['rename', 'close:off', '–close-why', 'unpark', 'add-slice']);
+  assert.deepEqual(ids({ state: 'parked', closeBlock: tEn('project.milestone.closeParked') }), ['rename', 'close:off', '–close-why', 'unpark', 'add-slice']);
   assert.deepEqual(ids({ state: 'closed' }), ['rename', 'reopen']);
 });
 
@@ -54,8 +55,8 @@ test('pageModel: a milestone carries its version, goal, menu and close reason; t
 
 test('milestoneDialogNode: Add is empty with Add; Rename holds title, goal and key; a closed one shows its key read-only', () => {
   const add = milestoneDialogNode(document);
-  assert.equal(add.querySelector('h3').textContent, 'Add milestone');
-  assert.equal(add.querySelector('.project-reopen-submit').textContent, 'Add');
+  assert.equal(add.querySelector('h3').textContent, tEn('project.milestoneDialog.addTitle'));
+  assert.equal(add.querySelector('.project-reopen-submit').textContent, tEn('common.action.add'));
   assert.deepEqual([...add.querySelectorAll('[name]')].map((node) => [node.name, node.value, node.maxLength]), [['title', '', 200], ['goal', '', 2000], ['key', '', 40]]);
   const rename = milestoneDialogNode(document, { milestone: { key: 'm1', ownTitle: 'One', goal: 'G', state: 'open' } });
   assert.equal(rename.querySelector('h3').textContent, 'Rename m1');
@@ -64,12 +65,12 @@ test('milestoneDialogNode: Add is empty with Add; Rename holds title, goal and k
   const closed = milestoneDialogNode(document, { milestone: { key: 'm1', ownTitle: 'One', state: 'closed' } });
   assert.equal(closed.querySelector('[name="key"]').readOnly, true);
   assert.equal(closed.querySelector('[name="key"]').getAttribute('aria-describedby'), 'project-milestone-key-hint');
-  assert.equal(closed.querySelector('#project-milestone-key-hint').textContent, 'A closed milestone keeps its key.');
+  assert.equal(closed.querySelector('#project-milestone-key-hint').textContent, tEn('project.milestoneDialog.keyKept'));
 });
 
 test('the Add dialogs say where a new row goes in both settings, for a project kept here or on a paired relay', () => {
-  assert.equal(milestoneDialogNode(document).querySelector('.project-reopen-lead').textContent, 'It is added open, at the end or on top, as the project\'s relay places new milestones.');
-  assert.equal(sliceDialogNode(document, { milestone: { key: 'm1' } }).querySelector('.project-reopen-lead').textContent, 'It goes at the end of the milestone or on top, as the project\'s relay places new slices.');
+  assert.equal(milestoneDialogNode(document).querySelector('.project-reopen-lead').textContent, tEn('project.milestoneDialog.addLead'));
+  assert.equal(sliceDialogNode(document, { milestone: { key: 'm1' } }).querySelector('.project-reopen-lead').textContent, tEn('project.sliceDialog.addLead'));
   assert.doesNotMatch(milestoneDialogNode(document, { milestone: { key: 'm1', state: 'open' } }).textContent, /on top/);
 });
 
@@ -79,7 +80,7 @@ test('formDialogNode: every text goes in as text; radios check the value given; 
     title: '<b>T</b>',
     fields: [
       { name: 'x', label: '<i>X</i>', value: '<img src=x>' },
-      { name: 'state', label: 'State', kind: 'radio', value: 'ready', options: [['planned', 'Planned'], ['ready', 'Ready', 'hint']] },
+      { name: 'state', label: tEn('project.sliceDialog.state'), kind: 'radio', value: 'ready', options: [['planned', tEn('project.state.planned')], ['ready', tEn('project.state.ready'), 'hint']] },
     ],
   });
   assert.equal(dialog.querySelector('h3').textContent, '<b>T</b>');
@@ -100,7 +101,7 @@ test('sliceDialogNode: Add has key, title, notes and planned (checked) or ready;
   assert.equal(edit.querySelector('h3').textContent, 'Edit s1');
   assert.deepEqual(names(edit), ['title', 'notes', 'specRef', 'dependsOn']);
   assert.deepEqual([...edit.querySelectorAll('[name]:not([type="radio"])')].map((node) => node.value), ['Dig', 'n', 'docs/x.md', 's0, s2']);
-  assert.equal(edit.querySelector('label[for="' + edit.querySelector('[name="dependsOn"]').id + '"]').textContent, 'Depends on');
+  assert.equal(edit.querySelector('label[for="' + edit.querySelector('[name="dependsOn"]').id + '"]').textContent, tEn('project.sliceDialog.dependsOn'));
   assert.equal(sliceDialogNode(document, { slice: { key: 's1', title: 'Dig', state: 'ready' } }).querySelector('[name="dependsOn"]').value, '', 'none: empty');
   assert.equal(edit.querySelector('input[name="state"]:checked').value, 'ready');
   for (const state of ['in_progress', 'implemented', 'verified', 'dropped']) {
@@ -129,7 +130,7 @@ test('dropDialogNode: asks why, up to 4000 characters, and says Restore takes it
   const note = dialog.querySelector('textarea[name="note"]');
   assert.deepEqual([note.required, note.maxLength], [true, 4000]);
   assert.match(dialog.textContent, /Restore takes it back to planned/);
-  assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => node.textContent), ['Cancel', 'Drop']);
+  assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => node.textContent), [tEn('common.action.cancel'), tEn('project.dropDialog.submit')]);
 });
 
 test('removeLinkDialogNode: names the link and the slice as text; Cancel and Remove', () => {
@@ -137,7 +138,7 @@ test('removeLinkDialogNode: names the link and the slice as text; Cancel and Rem
   assert.equal(dialog.querySelector('h3').textContent, 'Remove the link from s1?');
   assert.equal(dialog.querySelector('b'), null);
   assert.match(dialog.querySelector('.project-reopen-lead').textContent, /^url: <b>x<\/b>\./);
-  assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => node.textContent), ['Cancel', 'Remove']);
+  assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => node.textContent), [tEn('common.action.cancel'), tEn('common.action.remove')]);
 });
 
 test('releaseDialogNode: names the slice and the session that holds it as text, an optional reason, Cancel and Release', () => {
@@ -148,9 +149,9 @@ test('releaseDialogNode: names the slice and the session that holds it as text, 
   assert.equal(dialog.querySelector('.project-reopen-lead').textContent, 'Held by <i>Soil session</i>. It goes back to ready, for any session to take.');
   const note = dialog.querySelector('textarea[name="note"]');
   assert.deepEqual([note.required, note.maxLength], [false, FORM_LIMITS.note - `${RELEASE_NOTE}: `.length]);
-  assert.equal(dialog.querySelector(`label[for="${note.id}"]`).textContent, 'Why (optional)');
-  assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => [node.textContent, node.type]), [['Cancel', 'button'], ['Release', 'submit']]);
-  assert.equal(releaseDialogNode(document, { sliceKey: 's1' }).querySelector('.project-reopen-lead').textContent, 'It goes back to ready, for any session to take.');
+  assert.equal(dialog.querySelector(`label[for="${note.id}"]`).textContent, tEn('project.releaseClaimDialog.note'));
+  assert.deepEqual([...dialog.querySelectorAll('button')].map((node) => [node.textContent, node.type]), [[tEn('common.action.cancel'), 'button'], [tEn('project.releaseClaimDialog.submit'), 'submit']]);
+  assert.equal(releaseDialogNode(document, { sliceKey: 's1' }).querySelector('.project-reopen-lead').textContent, tEn('project.releaseClaimDialog.lead'));
 });
 
 test('releaseNote: "claim released by the owner", with the reason trimmed after a colon, never past the relay\'s note limit', () => {

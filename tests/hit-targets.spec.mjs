@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { attemptOf, createFakeWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 
 // No turn a fake worker still holds outlives this file.
@@ -152,6 +153,9 @@ test.describe.serial("tap targets keep the 28px floor", () => {
     await expect(page.locator("#chat-title")).not.toHaveText("");
     // The list has loaded (the group picker reads it).
     await expect(page.locator(`#conv-list .conv-item[data-conversation-id="${child}"]`)).toHaveCount(1);
+    // The start is over (it opens the last conversation and draws again after
+    // the list): what a test opens next is not drawn anew under it.
+    await expect(page.locator("html")).toHaveAttribute("data-app-start", "done");
     return { context, page };
   }
 
@@ -243,6 +247,33 @@ test.describe.serial("tap targets keep the 28px floor", () => {
     return same;
   }, selector, { polling: 400 });
 
+  // The repo browser's breadcrumb once it shows the open folder: the tree is
+  // loaded, its last folder crumb is the folder the tree marks open, and that
+  // crumb is drawn, the same node twice in a row. The browser re-fetches its
+  // root on open and draws the breadcrumb again on each pass, so a crumb
+  // found once may not be drawn a moment later, so the measurement after
+  // this runs again when it finds none.
+  const crumbsShowOpenFolder = (page) => page.waitForFunction(() => {
+    const status = document.getElementById("repo-tree-status")?.textContent || "";
+    const open = document.querySelector("#repo-tree .repo-tree-summary.active[data-repo-open-dir]");
+    const crumbs = [...document.querySelectorAll("#repo-folder-breadcrumb .repo-crumb[data-repo-nav-dir]")];
+    const last = crumbs[crumbs.length - 1] || null;
+    const shown = !!last && !!open && !/Loading|Error/.test(status)
+      && last.getAttribute("data-repo-nav-dir") === open.getAttribute("data-repo-open-dir")
+      && last.checkVisibility({ visibilityProperty: true });
+    const same = shown && last === window.__hitTargetsCrumb;
+    window.__hitTargetsCrumb = shown ? last : null;
+    return same;
+  }, null, { polling: 400, timeout: 10_000 });
+
+  // The crumbs' targets, measured again when none was drawn at the count;
+  // a crumb under the floor fails every attempt. 20 s, well inside the
+  // test's own 180 s.
+  const measureRepoCrumbs = (page, { timeout = 20_000 } = {}) => expect(async () => {
+    await crumbsShowOpenFolder(page);
+    await expectTargets(page, "#repo-folder-breadcrumb .repo-crumb", { minWidth: FLOOR, label: "repo crumbs" });
+  }).toPass({ timeout });
+
   const visibleCount = (page, selector) => page.locator(selector)
     .evaluateAll((nodes) => nodes.filter((node) => node.checkVisibility({ visibilityProperty: true })).length);
 
@@ -285,7 +316,7 @@ test.describe.serial("tap targets keep the 28px floor", () => {
         }
         await page.evaluate(() => window.openSettingsModal("relays"));
         await expect(page.locator("#settings-panel-relays")).toBeVisible();
-        await expectTargets(page, "#remote-relays-use-token-btn", { label: "Use a different token" });
+        await expectTargets(page, "#remote-relays-use-token-btn", { label: tEn("shell.settings.relays.useDifferentToken") });
         await expectTargets(page, "#remote-relays-add-btn", { minWidth: FLOOR, label: "Relays Add" });
         await expectSettingsPanel(page, "#settings-panel-relays");
 
@@ -330,7 +361,7 @@ test.describe.serial("tap targets keep the 28px floor", () => {
         if (LAYOUTS[layout].hasTouch) await page.locator("#chat-actions-menu-btn").tap();
         else await page.locator("#chat-actions-menu-btn").click();
         await expect(page.locator("#chat-actions-menu")).toBeVisible();
-        await expectTargets(page, "#chat-menu-empty-queue", { label: "Empty queue" });
+        await expectTargets(page, "#chat-menu-empty-queue", { label: tEn("shell.menu.emptyQueue") });
       } finally {
         await context.close();
       }
@@ -343,9 +374,8 @@ test.describe.serial("tap targets keep the 28px floor", () => {
         await expect(page.locator(".repo-browser-toolbar")).toBeVisible();
         await expectTargets(page, ".repo-browser-toolbar .repo-browser-btn", { label: "repo browser toolbar" });
         await settled(page, "#repo-tree .repo-tree-summary");
-        await settled(page, "#repo-folder-breadcrumb .repo-crumb");
         await expectTargets(page, ".repo-tree-focus-btn", { label: "repo tree Focus" });
-        await expectTargets(page, "#repo-folder-breadcrumb .repo-crumb", { minWidth: FLOOR, label: "repo crumbs" });
+        await measureRepoCrumbs(page);
         // The workspace root's row (the folders under it change while tests
         // run): the shallowest row drawn, however the workspace's tree nests.
         const rows = "#repo-tree .repo-tree-summary";
@@ -423,7 +453,7 @@ test.describe.serial("tap targets keep the 28px floor", () => {
           await expect(page.locator(panel)).toBeVisible();
         };
         await openList(watchChip, "#chat-menu-watching", "#relay-watch-panel");
-        await expectTargets(page, "#relay-watch-panel .relay-watch-unsubscribe", { minWidth: FLOOR, label: "Unsubscribe" });
+        await expectTargets(page, "#relay-watch-panel .relay-watch-unsubscribe", { minWidth: FLOOR, label: tEn("relays.watch.unsubscribe") });
         await page.keyboard.press("Escape");
         await expect(page.locator("#relay-watch-panel")).toBeHidden();
         await openList(scheduleChip, "#chat-menu-schedules", "#relay-schedule-panel");
@@ -550,6 +580,18 @@ test.describe.serial("tap targets keep the 28px floor", () => {
     });
     expect(shown.inside || shown.outside, "the message count is half drawn").toBe(true);
   }
+
+  test("desktop at 100 %: a repo crumb under the floor fails every measurement, retry or not", async ({ browser }) => {
+    const { context, page } = await openApp(browser, "desktop");
+    try {
+      await page.evaluate(() => window.openRepoBrowser());
+      await expect(page.locator(".repo-browser-toolbar")).toBeVisible();
+      await page.addStyleTag({ content: "#repo-folder-breadcrumb .repo-crumb { min-height: 0 !important; height: 14px !important; padding-block: 0 !important; line-height: 14px !important; }" });
+      await expect(measureRepoCrumbs(page, { timeout: 4_000 })).rejects.toThrow(/repo crumbs: .+ is \d+×\d+/);
+    } finally {
+      await context.close();
+    }
+  });
 
   test("desktop at 100 %: the \"1 open\" pill is whole, the group head's count too", async ({ browser }) => {
     const { context, page } = await openApp(browser, "desktop");

@@ -30,6 +30,9 @@ import {
   toFiniteNumber,
   toTrimmedString,
 } from './plan-usage-contract.mjs';
+import { tServer, tpServer } from '../i18n.mjs';
+import { GITHUB_TOKEN_UNAVAILABLE } from './github-token-resolver.mjs';
+import { billingErrorText } from './github-billing-usage.mjs';
 
 export const COPILOT_PROVIDER_ID = 'github';
 export const COPILOT_LABEL = 'GitHub Copilot';
@@ -41,18 +44,20 @@ const BILLING_DOCS_URL = 'https://github.com/settings/billing';
  * without changing the quota-snapshot field names, so the same numbers must be
  * labelled from whatever the payload says the plan actually meters.
  */
-export function resolvePremiumBucketLabel(summary = {}) {
+export function resolvePremiumBucketLabel(summary = {}, locale = 'en') {
+  const credits = () => ({ label: tServer(locale, 'planUsage.copilot.creditsLabel', 'AI credits'), unit: 'credits' });
+  const requests = () => ({ label: tServer(locale, 'planUsage.copilot.premiumRequestsLabel', 'Premium requests'), unit: 'requests' });
   const explicitUnit = toTrimmedString(summary?.premiumInteractions?.unit)
     || toTrimmedString(summary?.unit);
   if (explicitUnit) {
-    if (/credit/i.test(explicitUnit)) return { label: 'AI credits', unit: 'credits' };
-    if (/request|interaction/i.test(explicitUnit)) return { label: 'Premium requests', unit: 'requests' };
+    if (/credit/i.test(explicitUnit)) return credits();
+    if (/request|interaction/i.test(explicitUnit)) return requests();
   }
   // The AI-credit plans meter in units of $0.01, which produces entitlements in
   // the thousands; the legacy premium-request plans are in the hundreds.
   const entitlement = toFiniteNumber(summary?.premiumInteractions?.entitlement);
-  if (entitlement !== null && entitlement >= 1000) return { label: 'AI credits', unit: 'credits' };
-  return { label: 'Premium requests', unit: 'requests' };
+  if (entitlement !== null && entitlement >= 1000) return credits();
+  return requests();
 }
 
 function resetTimestamp(summary) {
@@ -76,7 +81,7 @@ function formatUnits(value, unit) {
  * Both the AI-credit report (which carries `model`) and the plain usage report
  * (which does not) are accepted.
  */
-export function summarizeBillingUsageItems(items = []) {
+export function summarizeBillingUsageItems(items = [], { locale = 'en' } = {}) {
   const rows = Array.isArray(items) ? items : [];
   const byProduct = new Map();
   const byModel = new Map();
@@ -96,7 +101,7 @@ export function summarizeBillingUsageItems(items = []) {
     discountAmount += discount;
     netQuantity += quantity;
 
-    const product = toTrimmedString(item?.product) || 'Other';
+    const product = toTrimmedString(item?.product) || tServer(locale, 'planUsage.copilot.otherProduct', 'Other');
     const productEntry = byProduct.get(product) || { net: 0, quantity: 0 };
     productEntry.net += net;
     productEntry.quantity += quantity;
@@ -231,20 +236,20 @@ export const COPILOT_WORKER_USAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * unparseable — an odd-looking timestamp is still more informative than
  * dropping the age entirely, and it is the shape a reader can report back.
  */
-function formatSnapshotAge(capturedAt, now) {
+function formatSnapshotAge(capturedAt, now, locale = 'en') {
   const text = toTrimmedString(capturedAt);
   if (!text) return null;
   const parsed = Date.parse(text);
   if (Number.isNaN(parsed)) return text;
   const ageMs = now - parsed;
   // A worker clock slightly ahead of the relay's must not render "-1 minutes".
-  if (ageMs < 60_000) return 'just now';
+  if (ageMs < 60_000) return tServer(locale, 'planUsage.ago.justNow', 'just now');
   const minutes = Math.floor(ageMs / 60_000);
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
+  if (minutes < 60) return tpServer(locale, 'planUsage.ago.minutes', { one: '{count} minute ago', other: '{count} minutes ago' }, { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  if (hours < 48) return tpServer(locale, 'planUsage.ago.hours', { one: '{count} hour ago', other: '{count} hours ago' }, { count: hours });
   const days = Math.floor(hours / 24);
-  return `${days} day${days === 1 ? '' : 's'} ago`;
+  return tpServer(locale, 'planUsage.ago.days', { one: '{count} day ago', other: '{count} days ago' }, { count: days });
 }
 
 /**
@@ -260,7 +265,7 @@ function formatSnapshotAge(capturedAt, now) {
  * not a running total, and an undated row of token counts sitting under live
  * meters reads as though it were live too.
  */
-export function buildCopilotWorkerUsageSection(usage, { now = Date.now() } = {}) {
+export function buildCopilotWorkerUsageSection(usage, { now = Date.now(), locale = 'en' } = {}) {
   if (!usage || typeof usage !== 'object') return null;
   const capturedAt = toTrimmedString(usage.capturedAt);
   const capturedMs = capturedAt ? Date.parse(capturedAt) : Number.NaN;
@@ -268,31 +273,51 @@ export function buildCopilotWorkerUsageSection(usage, { now = Date.now() } = {})
   // are still real, and the note degrades to whatever the payload said.
   if (!Number.isNaN(capturedMs) && now - capturedMs > COPILOT_WORKER_USAGE_MAX_AGE_MS) return null;
   const rows = [
-    { label: 'AI credits', value: formatCredits(usage.totalNanoAiu) },
-    { label: 'Input tokens', value: formatUnits(usage.inputTokens) },
-    { label: 'Output tokens', value: formatUnits(usage.outputTokens) },
-    { label: 'Context tokens', value: formatUnits(usage.contextTokens) },
-    { label: 'Model calls', value: formatUnits(usage.modelCalls) },
-    { label: 'Overage', value: formatUnits(usage.cfiOverage) },
+    { label: tServer(locale, 'planUsage.copilot.creditsLabel', 'AI credits'), value: formatCredits(usage.totalNanoAiu) },
+    { label: tServer(locale, 'planUsage.copilot.worker.inputTokens', 'Input tokens'), value: formatUnits(usage.inputTokens) },
+    { label: tServer(locale, 'planUsage.copilot.worker.outputTokens', 'Output tokens'), value: formatUnits(usage.outputTokens) },
+    { label: tServer(locale, 'planUsage.copilot.worker.contextTokens', 'Context tokens'), value: formatUnits(usage.contextTokens) },
+    { label: tServer(locale, 'planUsage.copilot.worker.modelCalls', 'Model calls'), value: formatUnits(usage.modelCalls) },
+    { label: tServer(locale, 'planUsage.copilot.worker.overage', 'Overage'), value: formatUnits(usage.cfiOverage) },
   ].filter((row) => row.value !== null && row.value !== undefined);
   const model = toTrimmedString(usage.model);
-  const age = formatSnapshotAge(capturedAt, now);
-  const note = [model ? `Model ${model}` : null, age ? `as of ${age}` : null]
+  const age = formatSnapshotAge(capturedAt, now, locale);
+  const note = [
+    model ? tServer(locale, 'planUsage.copilot.worker.model', 'Model {model}', { model }) : null,
+    age ? tServer(locale, 'planUsage.copilot.worker.asOf', 'as of {age}', { age }) : null,
+  ]
     .filter(Boolean)
     .join(' · ');
   return buildDetailSection({
     id: 'copilot-sdk-last-turn',
-    label: 'Last SDK worker turn',
+    label: tServer(locale, 'planUsage.copilot.worker.title', 'Last SDK worker turn'),
     note: note || null,
     rows,
   });
 }
 
+// A read's error as the card shows it. A missing GitHub token is OAR's own
+// text, worded in the device's locale; gh's reason passes through as it came.
+// So is a billing failure OAR words itself (its code), and the relay's
+// "not set up" text (COPILOT_NOT_SET_UP_TEXT in server-runtime.mjs, the same
+// English); any other error is shown as it came.
+const notSetUpText = (locale) => tServer(locale, 'planUsage.copilot.notSetUp', 'Copilot is not set up on this relay: it is switched off.');
+function copilotErrorText(locale, error, code, reason) {
+  if (code !== GITHUB_TOKEN_UNAVAILABLE) {
+    const text = toTrimmedString(error);
+    if (text && text === notSetUpText('en')) return notSetUpText(locale);
+    return billingErrorText(locale, code) || text;
+  }
+  const raw = toTrimmedString(reason);
+  return tServer(locale, 'planUsage.copilot.tokenUnavailable', 'GitHub token unavailable: run gh auth login or set GH_TOKEN/GITHUB_TOKEN{reason}', { reason: raw ? ` (${raw})` : '' });
+}
+
 /**
  * @param {object} args
  * @param {object|null} args.summary  the quota snapshot from `fetchUsageSummary`
- * @param {object|null} args.billing  `{ items, timePeriod, scope, error }` or null
+ * @param {object|null} args.billing  `{ items, timePeriod, scope, error, errorCode?, errorReason? }` or null
  * @param {object|null} args.workerUsage  the SDK worker's last-turn snapshot
+ * @param {string|null} [args.error]  the quota read's error; with errorCode GITHUB_TOKEN_UNAVAILABLE the card words it (errorReason: gh's reason)
  * @param {number} [args.now]  clock for ageing `workerUsage`; injected by tests
  */
 export function buildCopilotPlanCard({
@@ -300,23 +325,28 @@ export function buildCopilotPlanCard({
   billing = null,
   workerUsage = null,
   error = null,
+  errorCode = null,
+  errorReason = '',
   capturedAt = new Date().toISOString(),
   now = Date.now(),
   stale = false,
+  // The device's UI locale for the card's own text.
+  locale = 'en',
 } = {}) {
+  const settingsLink = { label: tServer(locale, 'planUsage.copilot.billingSettingsLink', 'GitHub billing settings'), url: BILLING_DOCS_URL };
   if (!summary) {
     return buildUnavailableCard({
       provider: COPILOT_PROVIDER_ID,
       label: COPILOT_LABEL,
       status: STATUS_ERROR,
-      message: toTrimmedString(error) || 'Copilot quota is unavailable.',
+      message: copilotErrorText(locale, error, errorCode, errorReason) || tServer(locale, 'planUsage.copilot.quotaUnavailable', 'Copilot quota is unavailable.'),
       capturedAt,
-      links: [{ label: 'GitHub billing settings', url: BILLING_DOCS_URL }],
+      links: [settingsLink],
     });
   }
 
   const resetAt = resetTimestamp(summary);
-  const premiumBucket = resolvePremiumBucketLabel(summary);
+  const premiumBucket = resolvePremiumBucketLabel(summary, locale);
   const meters = [];
 
   const premium = summary?.premiumInteractions || {};
@@ -334,7 +364,7 @@ export function buildCopilotPlanCard({
   const plan = summary?.planQuota || {};
   meters.push(buildMeter({
     id: 'copilot-plan',
-    label: 'Plan quota',
+    label: tServer(locale, 'planUsage.copilot.planQuota', 'Plan quota'),
     unit: premiumBucket.unit,
     unlimited: plan?.unlimited === true,
     remaining: plan?.remaining,
@@ -346,7 +376,7 @@ export function buildCopilotPlanCard({
   const chat = summary?.chat || {};
   meters.push(buildMeter({
     id: 'copilot-chat',
-    label: 'Chat & completions',
+    label: tServer(locale, 'planUsage.copilot.chatLabel', 'Chat & completions'),
     unit: 'requests',
     unlimited: chat?.unlimited === true,
     remaining: chat?.remaining,
@@ -354,53 +384,53 @@ export function buildCopilotPlanCard({
     utilization: utilizationFromPercentRemaining(chat),
     resetAt,
     emphasis: 'secondary',
-    note: chat?.unlimited === true ? 'Included with your plan' : null,
+    note: chat?.unlimited === true ? tServer(locale, 'planUsage.copilot.chatIncluded', 'Included with your plan') : null,
   }));
 
   const details = [];
-  const billingSummary = billing?.items ? summarizeBillingUsageItems(billing.items) : null;
+  const billingSummary = billing?.items ? summarizeBillingUsageItems(billing.items, { locale }) : null;
   if (billingSummary) {
     const period = billing?.timePeriod || {};
     const periodLabel = [period?.year, period?.month, period?.day].filter(Boolean).join('-');
     details.push(buildDetailSection({
       id: 'copilot-billing-totals',
-      label: 'Billed usage this period',
-      note: periodLabel ? `Reporting period ${periodLabel}` : null,
+      label: tServer(locale, 'planUsage.copilot.billing.title', 'Billed usage this period'),
+      note: periodLabel ? tServer(locale, 'planUsage.copilot.billing.period', 'Reporting period {period}', { period: periodLabel }) : null,
       rows: [
-        { label: 'Billed (net)', value: formatUnits(billingSummary.netAmount, 'usd') },
-        { label: 'Gross', value: formatUnits(billingSummary.grossAmount, 'usd') },
-        { label: 'Included / discounted', value: formatUnits(billingSummary.discountAmount, 'usd') },
-        { label: 'Billable quantity', value: formatUnits(billingSummary.netQuantity) },
+        { label: tServer(locale, 'planUsage.copilot.billing.net', 'Billed (net)'), value: formatUnits(billingSummary.netAmount, 'usd') },
+        { label: tServer(locale, 'planUsage.copilot.billing.gross', 'Gross'), value: formatUnits(billingSummary.grossAmount, 'usd') },
+        { label: tServer(locale, 'planUsage.copilot.billing.discount', 'Included / discounted'), value: formatUnits(billingSummary.discountAmount, 'usd') },
+        { label: tServer(locale, 'planUsage.copilot.billing.quantity', 'Billable quantity'), value: formatUnits(billingSummary.netQuantity) },
       ],
     }));
     if (billingSummary.byModel.length) {
       details.push(buildDetailSection({
         id: 'copilot-billing-models',
-        label: 'By model',
+        label: tServer(locale, 'planUsage.copilot.billing.byModel', 'By model'),
         rows: billingSummary.byModel.slice(0, 12).map((entry) => ({
           label: entry.name,
           value: formatUnits(entry.net, 'usd') ?? '—',
-          hint: `${formatUnits(entry.quantity)} units`,
+          hint: tServer(locale, 'planUsage.copilot.billing.units', '{quantity} units', { quantity: String(formatUnits(entry.quantity)) }),
         })),
       }));
     }
     if (billingSummary.byProduct.length) {
       details.push(buildDetailSection({
         id: 'copilot-billing-products',
-        label: 'By product',
+        label: tServer(locale, 'planUsage.copilot.billing.byProduct', 'By product'),
         rows: billingSummary.byProduct.slice(0, 12).map((entry) => ({
           label: entry.name,
           value: formatUnits(entry.net, 'usd') ?? '—',
-          hint: `${formatUnits(entry.quantity)} units`,
+          hint: tServer(locale, 'planUsage.copilot.billing.units', '{quantity} units', { quantity: String(formatUnits(entry.quantity)) }),
         })),
       }));
     }
   }
 
-  const workerSection = buildCopilotWorkerUsageSection(workerUsage, { now });
+  const workerSection = buildCopilotWorkerUsageSection(workerUsage, { now, locale });
   if (workerSection) details.push(workerSection);
 
-  const billingError = toTrimmedString(billing?.error);
+  const billingError = copilotErrorText(locale, billing?.error, billing?.errorCode, billing?.errorReason);
   const resolvedMeters = meters.filter(Boolean);
   return buildProviderCard({
     provider: COPILOT_PROVIDER_ID,
@@ -409,13 +439,13 @@ export function buildCopilotPlanCard({
     planName: toTrimmedString(summary?.plan),
     accountLabel: toTrimmedString(billing?.scope),
     message: billingError
-      ? `Detailed billing data unavailable: ${billingError}`
+      ? tServer(locale, 'planUsage.copilot.billingUnavailable', 'Detailed billing data unavailable: {error}', { error: billingError })
       : null,
     source: stale ? SOURCE_CACHE : SOURCE_LIVE,
     stale,
     capturedAt,
     meters: resolvedMeters,
     details,
-    links: [{ label: 'GitHub billing settings', url: BILLING_DOCS_URL }],
+    links: [settingsLink],
   });
 }

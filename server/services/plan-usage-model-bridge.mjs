@@ -19,6 +19,7 @@ import { MODEL_BRIDGE_PROVIDER_TYPES, modelBridgeKeyOwner, modelBridgeKeyWorkerK
 import { modelBridgeCatalog } from '../../shared/model-bridge-catalogs.mjs';
 import { buildMeter, buildProviderCard, SOURCE_WORKER, STATUS_OK } from './plan-usage-contract.mjs';
 import { tokenTwin, totalTokens } from './plan-usage-tokens.mjs';
+import { tServer } from '../i18n.mjs';
 
 /** "$1.23"; an amount under one cent keeps four decimals; null is "—". */
 export function formatBridgeUsd(value) {
@@ -109,7 +110,7 @@ export function modelBridgeCapState({ workerKind, getModelBridgeSettings, readPe
  * @param {(options: {provider: string}) => object|null} deps.readPeriods token-usage-service readPeriods
  * @returns {object[]} one card per provider with a key, a switch on, or booked turns on any path
  */
-export function buildModelBridgePlanCards({ getModelBridgeSettings = null, readPeriods = null } = {}) {
+export function buildModelBridgePlanCards({ getModelBridgeSettings = null, readPeriods = null, locale = 'en' } = {}) {
   const cards = [];
   for (const kind of MODEL_BRIDGE_PROVIDER_TYPES) {
     if (!modelBridgeCatalog(kind)) continue;
@@ -129,8 +130,20 @@ export function buildModelBridgePlanCards({ getModelBridgeSettings = null, readP
     const today = sumCost(groups, 'today');
     const month = sumCost(groups, 'month');
     const notes = [
-      { id: `${kind}-spend-today`, label: 'Estimated today', value: formatBridgeUsd(today), text: `Estimated spend today: ${formatBridgeUsd(today)}`, tokens: tokenTwin(sumTokens(groups, 'today')) },
-      { id: `${kind}-spend-month`, label: 'Estimated this month', value: formatBridgeUsd(month), text: `Estimated spend this month: ${formatBridgeUsd(month)}`, tokens: tokenTwin(sumTokens(groups, 'month')) },
+      {
+        id: `${kind}-spend-today`,
+        label: tServer(locale, 'planUsage.modelBridge.today.label', 'Estimated today'),
+        value: formatBridgeUsd(today),
+        text: tServer(locale, 'planUsage.modelBridge.today.text', 'Estimated spend today: {amount}', { amount: formatBridgeUsd(today) }),
+        tokens: tokenTwin(sumTokens(groups, 'today'), null, locale),
+      },
+      {
+        id: `${kind}-spend-month`,
+        label: tServer(locale, 'planUsage.modelBridge.month.label', 'Estimated this month'),
+        value: formatBridgeUsd(month),
+        text: tServer(locale, 'planUsage.modelBridge.month.text', 'Estimated spend this month: {amount}', { amount: formatBridgeUsd(month) }),
+        tokens: tokenTwin(sumTokens(groups, 'month'), null, locale),
+      },
     ];
     if (paths.length > 1) {
       for (const path of paths) {
@@ -138,40 +151,46 @@ export function buildModelBridgePlanCards({ getModelBridgeSettings = null, readP
         const pathToday = sumCost([path.group], 'today');
         notes.push({
           id: `${kind}-spend-month-${path.provider}`,
-          label: `${path.label}, this month`,
+          label: tServer(locale, 'planUsage.modelBridge.path.label', '{path}, this month', { path: path.label }),
           value: formatBridgeUsd(pathMonth),
-          hint: `today ${formatBridgeUsd(pathToday)}`,
-          tokens: tokenTwin(sumTokens([path.group], 'month'), `today ${tokenTwin(sumTokens([path.group], 'today'))?.value ?? '—'}`),
-          text: `${path.label}: ${formatBridgeUsd(pathMonth)} this month, ${formatBridgeUsd(pathToday)} today`,
+          hint: tServer(locale, 'planUsage.modelBridge.path.today', 'today {amount}', { amount: formatBridgeUsd(pathToday) }),
+          tokens: tokenTwin(sumTokens([path.group], 'month'), tServer(locale, 'planUsage.modelBridge.path.today', 'today {amount}', { amount: tokenTwin(sumTokens([path.group], 'today'), null, locale)?.value ?? '—' }), locale),
+          text: tServer(locale, 'planUsage.modelBridge.path.text', '{path}: {month} this month, {today} today', { path: path.label, month: formatBridgeUsd(pathMonth), today: formatBridgeUsd(pathToday) }),
         });
       }
     }
-    const via = paths.length > 1 ? `: ${paths.map((path) => path.label).join(' and ')}` : '';
+    const via = paths.length > 1
+      ? paths.map((path) => path.label).reduce((first, second) => tServer(locale, 'planUsage.modelBridge.pathList', '{first} and {second}', { first, second }))
+      : '';
     notes.push({
       id: `${kind}-estimate`,
-      text: `Estimated by OAR from ${provider.label}'s dated prices, per model call (sub-agents, titles and compaction included), for the turns on the saved key on this relay${via}. ${provider.label}'s own billing is what is charged.`,
+      text: via
+        ? tServer(locale, 'planUsage.modelBridge.estimatePaths', 'Estimated by OAR from {provider}\'s dated prices, per model call (sub-agents, titles and compaction included), for the turns on the saved key on this relay: {paths}. {provider}\'s own billing is what is charged.', { provider: provider.label, paths: via })
+        : tServer(locale, 'planUsage.modelBridge.estimate', 'Estimated by OAR from {provider}\'s dated prices, per model call (sub-agents, titles and compaction included), for the turns on the saved key on this relay. {provider}\'s own billing is what is charged.', { provider: provider.label }),
     });
     const cap = capOf(settings?.monthlyCapUsd);
     const spent = Number(month) || 0;
     const meters = cap === null ? [] : [buildMeter({
       id: `${kind}-monthly-cap`,
-      label: 'Monthly cap',
+      label: tServer(locale, 'planUsage.modelBridge.cap.label', 'Monthly cap'),
       unit: 'usd',
       used: spent,
       allowance: cap,
       remaining: Math.max(0, Math.round((cap - spent) * 100) / 100),
       estimated: true,
-      note: `This relay's estimated spend on the ${provider.label} key this month${via}; starts over on the 1st.`,
+      note: via
+        ? tServer(locale, 'planUsage.modelBridge.cap.notePaths', 'This relay\'s estimated spend on the {provider} key this month: {paths}; starts over on the 1st.', { provider: provider.label, paths: via })
+        : tServer(locale, 'planUsage.modelBridge.cap.note', 'This relay\'s estimated spend on the {provider} key this month; starts over on the 1st.', { provider: provider.label }),
     })].filter(Boolean);
     cards.push(buildProviderCard({
       provider: kind,
       label: provider.label,
       status: STATUS_OK,
-      message: switchedOn ? null : `${provider.label} is switched off; the turns it ran are still counted.`,
+      message: switchedOn ? null : tServer(locale, 'planUsage.modelBridge.switchedOff', '{provider} is switched off; the turns it ran are still counted.', { provider: provider.label }),
       source: SOURCE_WORKER,
       meters,
       notes,
-      links: [{ label: `${provider.label} billing`, url: provider.billingUrl }],
+      links: [{ label: tServer(locale, 'planUsage.modelBridge.billingLink', '{provider} billing', { provider: provider.label }), url: provider.billingUrl }],
     }));
   }
   return cards.filter(Boolean);

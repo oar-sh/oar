@@ -14,7 +14,8 @@
 // The last visit is kept in this browser (localStorage, per relay and
 // project): the highest change number seen. So are the slices unfolded by
 // hand (every slice starts folded to its head and owner line) and the page
-// funnel's choice of milestones (all, unfinished or finished), and each
+// funnel's choice of milestones (all, unfinished or finished) and of release
+// groups (all, open or released, project-page-filter.mjs), and each
 // milestone funnel's choice of slice states, all until made. The funnels'
 // searches are the page's only, never kept.
 
@@ -22,11 +23,23 @@ import { buildVerificationItem, formatInboxAge, inboxSessionUrl } from './inbox-
 import { formatPausedUntil, openThereUrl, progressView, projectStateText } from './projects-view.mjs';
 import { projectImportState, projectImportStateNote } from './project-import-view.mjs';
 import { RELEASES_CSS, releaseNesting, singlesFoldId } from './project-page-releases.mjs';
-import { markReleaseDrag } from './project-release-order.mjs';
-import { CONTRIBUTORS_CSS, contributorModel, contributorsNode, isVerifying, shownContributors } from './project-page-contributors.mjs';
+import { markReleaseDrag, releaseOrderHint, releaseOrderSorted } from './project-release-order.mjs';
+import { releaseMergedStale } from './project-merged-mark.mjs';
+import { CONTRIBUTORS_CSS, chainRoots, contributorModel, contributorsNode, isVerifying, shownContributors } from './project-page-contributors.mjs';
 import { ACTIVE_MARK, DONE_MARK, LIVE_CSS, RUNNING_MARK, VERIFYING_MARK, activitySlot, agentsActiveNode, liveModel, liveNode, liveWhere } from './project-page-live.mjs';
+import { PAGE_FILTER_POPOVER_ID, funnelButton, releaseFilter, releaseHiddenText, releaseModeOf } from './project-page-filter.mjs';
+import { PROJECT_USAGE_CSS, USAGE_BUTTON_LABEL, itemUsage, itemUsageText, usageTimeText } from './project-usage-modal.mjs';
+import { t, tp } from './i18n-core.mjs';
 
-export const PROJECT_PAGE_BLOCKS = Object.freeze(['milestones', 'waiting', 'running', 'usage', 'changes']);
+// common.sep.label: a language sets its own label punctuation ("label: value"); English keeps RC3's.
+const sepLabel = (label, value) => t('common.sep.label', '{label}: {value}', { label, value });
+
+export { USAGE_GEMINI_PLAN_NOTE, USAGE_GROK_NOTE, usageCostText, usageTimeText, usageTokenText } from './project-usage-modal.mjs';
+
+export { PAGE_FILTER_POPOVER_ID, filterPopoverNode, funnelButton, updateFilterPopover } from './project-page-filter.mjs';
+
+// The usage is no block of the page: its 📈 modal (project-usage-modal.mjs).
+export const PROJECT_PAGE_BLOCKS = Object.freeze(['milestones', 'waiting', 'running', 'changes']);
 export const LAST_SEEN_PREFIX = 'oar.projectPage.seen.';
 // Projects whose last visit is kept; the oldest visits go first.
 export const LAST_SEEN_MAX = 200;
@@ -45,13 +58,14 @@ export const HIDE_FINISHED_MAX = 200;
 // What the page funnel shows: every milestone, the open and parked ones, or the closed ones.
 export const PAGE_FILTER_MODES = Object.freeze(['all', 'unfinished', 'finished']);
 
+// The state id stays the value; only its words are translated.
 const SLICE_STATE_TEXT = Object.freeze({
-  planned: 'Planned',
-  ready: 'Ready',
-  in_progress: 'In progress',
-  implemented: 'Implemented',
-  verified: 'Verified',
-  dropped: 'Dropped',
+  planned: t('project.state.planned', 'Planned'),
+  ready: t('project.state.ready', 'Ready'),
+  in_progress: t('project.state.inProgress', 'In progress'),
+  implemented: t('project.state.implemented', 'Implemented'),
+  verified: t('project.state.verified', 'Verified'),
+  dropped: t('project.state.dropped', 'Dropped'),
 });
 // The states a milestone's funnel offers, in this order.
 export const SLICE_STATES = Object.freeze(Object.keys(SLICE_STATE_TEXT));
@@ -61,31 +75,52 @@ export const SLICE_STATES_PREFIX = 'oar.projectPage.sliceStates.';
 export const SLICE_STATES_MAX = 200;
 // The face of the milestone's and the slice's menu buttons.
 export const MENU_MARK = '⋮';
-export const NO_SLICE_MATCHES_TEXT = 'No slice matches';
+export const NO_SLICE_MATCHES_TEXT = t('project.slices.noMatch', 'No slice matches');
 const CHECK_TEXT = Object.freeze({
-  ok: 'on the target branch',
-  not_on_target: 'not on the target branch',
-  missing: 'not found in the checkout',
-  pending: 'not checked yet',
+  ok: t('project.check.ok', 'on the target branch'),
+  not_on_target: t('project.check.notOnTarget', 'not on the target branch'),
+  missing: t('project.check.missing', 'not found in the checkout'),
+  pending: t('project.check.pending', 'not checked yet'),
 });
-const WHO_TEXT = Object.freeze({ owner: 'You', home_agent: 'An agent here', paired_agent: 'An agent on a paired relay' });
+const WHO_TEXT = Object.freeze({
+  owner: t('project.who.owner', 'You'),
+  home_agent: t('project.who.homeAgent', 'An agent here'),
+  paired_agent: t('project.who.pairedAgent', 'An agent on a paired relay'),
+});
 // The owner writing from a paired relay's page: "You, from <relay>".
 function whoText(entry) {
-  const who = WHO_TEXT[entry?.who] || 'Someone';
+  const who = WHO_TEXT[entry?.who] || t('project.who.someone', 'Someone');
   if (entry?.who !== 'owner' || !toText(entry.via)) return who;
-  return `${who}, from ${toText(entry.viaRelayName) || 'a paired relay'}`;
+  return t('project.who.ownerVia', '{who}, from {relay}', { who, relay: toText(entry.viaRelayName) || t('project.who.aPairedRelay', 'a paired relay') });
 }
-const CARD_KIND_TEXT = Object.freeze({ ask: 'Ask', question: 'Question', board: 'Plan board', plan: 'Plan board' });
+const CARD_KIND_TEXT = Object.freeze({
+  ask: t('project.card.ask', 'Ask'),
+  question: t('project.card.question', 'Question'),
+  board: t('project.card.planBoard', 'Plan board'),
+  plan: t('project.card.planBoard', 'Plan board'),
+});
 const READ_ONLY_TEXT = Object.freeze({
-  draft: 'A draft: a proposal, read-only here until it is made active.',
-  archived: 'Archived: read-only.',
-  moving: 'Moving to another relay: read-only until it is there.',
-  home_offline: 'Its home relay is offline: shown as it was, read-only.',
+  draft: t('project.readOnly.draft', 'A draft: a proposal, read-only here until it is made active.'),
+  archived: t('project.readOnly.archived', 'Archived: read-only.'),
+  moving: t('project.readOnly.moving', 'Moving to another relay: read-only until it is there.'),
+  home_offline: t('project.readOnly.homeOffline', 'Its home relay is offline: shown as it was, read-only.'),
 });
 const EDITED_FIELDS = Object.freeze({
-  key: 'key', title: 'title', goal: 'goal', name: 'name', notes: 'notes', specRef: 'spec', dependsOn: 'dependencies',
-  ownerVerifies: 'owner verifies', state: 'state', pausedUntil: 'pause', pauseNote: 'pause', rules: 'rules',
-  repo: 'repository', staleDays: 'stale days', archived: 'archive',
+  key: t('project.field.key', 'key'),
+  title: t('project.field.title', 'title'),
+  goal: t('project.field.goal', 'goal'),
+  name: t('project.field.name', 'name'),
+  notes: t('project.field.notes', 'notes'),
+  specRef: t('project.field.spec', 'spec'),
+  dependsOn: t('project.field.dependencies', 'dependencies'),
+  ownerVerifies: t('project.field.ownerVerifies', 'owner verifies'),
+  state: t('project.field.state', 'state'),
+  pausedUntil: t('project.field.pause', 'pause'),
+  pauseNote: t('project.field.pause', 'pause'),
+  rules: t('project.field.rules', 'rules'),
+  repo: t('project.field.repository', 'repository'),
+  staleDays: t('project.field.staleDays', 'stale days'),
+  archived: t('project.field.archive', 'archive'),
 });
 
 function toText(value) {
@@ -113,8 +148,17 @@ function shortId(id) {
   return text.length > 8 ? text.slice(0, 8) : text;
 }
 
-function plural(n, one, many) {
-  return `${n} ${n === 1 ? one : many}`;
+const sliceCount = (count) => tp('project.count.slices', { one: '{count} slice', other: '{count} slices' }, { count });
+const milestoneCount = (count) => tp('project.count.milestones', { one: '{count} milestone', other: '{count} milestones' }, { count });
+const warningCount = (count) => tp('project.count.warnings', { one: '{count} warning', other: '{count} warnings' }, { count });
+
+// "5 min ago", or the age as it is while it is under a minute ("just now");
+// '' without a time. Compares the age, never its words.
+export function agoText(at, now) {
+  const time = Date.parse(toText(at));
+  const age = toText(at) ? formatInboxAge(at, now) : '';
+  if (!age) return '';
+  return Number.isFinite(time) && now - time < 60_000 ? age : t('project.time.ago', '{age} ago', { age });
 }
 
 // ─── The last visit ─────────────────────────────────────────────────────────
@@ -302,17 +346,27 @@ function filterModeKey(relayId, projectId) {
 
 const modeOf = (mode) => (PAGE_FILTER_MODES.includes(mode) ? mode : 'all');
 
-// { mode, at } for unfinished or finished. An entry from the Hide finished
-// toggle ({ on: true }) reads as unfinished: the same milestones it hid.
+// { mode, releases, at } while either choice is not All: the milestones'
+// (`mode`) and the release groups' (`releases`, kept only when not All). An
+// entry from the Hide finished toggle ({ on: true }) reads as unfinished:
+// the same milestones it hid.
 function readModeEntry(storage, key) {
   try {
     const value = JSON.parse(storage.getItem(key) || 'null');
     if (!isPlainObject(value)) return null;
     const mode = value.on === true ? 'unfinished' : modeOf(value.mode);
-    return mode === 'all' ? null : { mode, at: Number(value.at) || 0 };
+    const releases = releaseModeOf(value.releases);
+    return mode === 'all' && releases === 'all' ? null : { mode, releases, at: Number(value.at) || 0 };
   } catch {
     return null;
   }
+}
+
+// Both choices in the one entry; All and All drop it.
+function keepModes(storage, relayId, projectId, { mode, releases }, now) {
+  const kept = { mode: modeOf(mode), releases: releaseModeOf(releases) };
+  const value = kept.mode === 'all' && kept.releases === 'all' ? null : { mode: kept.mode, ...(kept.releases === 'all' ? {} : { releases: kept.releases }), at: now };
+  keepEntry(storage, filterModeKey(relayId, projectId), value, HIDE_FINISHED_PREFIX, HIDE_FINISHED_MAX);
 }
 
 /** Which milestones the page funnel shows in this browser: 'all' unless chosen (PAGE_FILTER_MODES). */
@@ -321,11 +375,22 @@ export function readFilterMode(storage, relayId, projectId) {
   return readModeEntry(storage, filterModeKey(relayId, projectId))?.mode || 'all';
 }
 
-/** Keeps the page funnel's choice; 'all' (or anything unknown) drops the entry. */
+/** Keeps the page funnel's choice of milestones; 'all' (or anything unknown) drops it, its Releases choice stays. */
 export function writeFilterMode(storage, relayId, projectId, mode, now = Date.now()) {
   if (!storage || !toText(projectId)) return;
-  const kept = modeOf(mode);
-  keepEntry(storage, filterModeKey(relayId, projectId), kept === 'all' ? null : { mode: kept, at: now }, HIDE_FINISHED_PREFIX, HIDE_FINISHED_MAX);
+  keepModes(storage, relayId, projectId, { mode, releases: readReleaseFilter(storage, relayId, projectId) }, now);
+}
+
+/** Which release groups the page funnel shows in this browser: 'all' unless chosen (RELEASE_FILTER_MODES). */
+export function readReleaseFilter(storage, relayId, projectId) {
+  if (!storage || !toText(projectId)) return 'all';
+  return readModeEntry(storage, filterModeKey(relayId, projectId))?.releases || 'all';
+}
+
+/** Keeps the page funnel's choice of release groups, beside its choice of milestones; 'all' (or anything unknown) drops it. */
+export function writeReleaseFilter(storage, relayId, projectId, releases, now = Date.now()) {
+  if (!storage || !toText(projectId)) return;
+  keepModes(storage, relayId, projectId, { mode: readFilterMode(storage, relayId, projectId), releases }, now);
 }
 
 // ─── A milestone's funnel: the slice states it shows ────────────────────────
@@ -459,7 +524,7 @@ export function moveProjectEntries(storage, relayId, fromId, toId, newestSeq = n
   }
 
   const mode = take(filterModeKey(relayId, from), readModeEntry);
-  if (mode && !readModeEntry(storage, filterModeKey(relayId, to))) writeFilterMode(storage, relayId, to, mode.mode, mode.at);
+  if (mode && !readModeEntry(storage, filterModeKey(relayId, to))) keepModes(storage, relayId, to, mode, mode.at);
 
   const states = take(sliceStatesKey(relayId, from), readStatesEntry);
   if (states) {
@@ -483,22 +548,25 @@ function checkText(check, { drifted = false } = {}) {
   const result = toText(check?.result);
   if (!result) return '';
   const words = toText(check?.evidence) || CHECK_TEXT[result] || result;
-  return `Commit check: ${words}${drifted && result === 'ok' ? ' when verified' : ''}`;
+  return drifted && result === 'ok'
+    ? t('project.check.lineWhenVerified', 'Commit check: {words} when verified', { words })
+    : t('project.check.line', 'Commit check: {words}', { words });
 }
 
 function linkModel(link) {
   const kind = toText(link?.kind);
   const label = toText(link?.title) || toText(link?.ref);
   const href = ['url', 'pr'].includes(kind) ? openThereUrl(link?.ref) : '';
-  return { id: Number.isSafeInteger(link?.id) && link.id > 0 ? link.id : null, kind, text: `${kind || 'link'}: ${label}`, href };
+  // The kind is the link's protocol value (url, pr, commit…): shown as it is.
+  return { id: Number.isSafeInteger(link?.id) && link.id > 0 ? link.id : null, kind, text: sepLabel(kind || t('project.link.kind', 'link'), label), href };
 }
 
 function ownerModel(claimed) {
   const owner = obj(claimed);
   const id = toText(owner.conversationId);
   if (!id) return null;
-  if (owner.local === true) return { text: toText(owner.title) || 'Untitled session', sessionId: id };
-  return { text: `${toText(owner.relayName) || 'another relay'} · ${shortId(id)}`, sessionId: '' };
+  if (owner.local === true) return { text: toText(owner.title) || t('common.label.untitledSession', 'Untitled session'), sessionId: id };
+  return { text: `${toText(owner.relayName) || t('project.relay.another', 'another relay')} · ${shortId(id)}`, sessionId: '' };
 }
 
 /** The session that holds a slice's claim, as its owner line names it ('' when none does). */
@@ -517,22 +585,32 @@ function sliceModel(slice, { links, readOnly, working, workingSessions = [], roo
     key: toText(slice?.key),
     title: toText(slice?.title),
     state: toText(slice?.state),
-    stateText: SLICE_STATE_TEXT[slice?.state] || 'Unknown',
-    // In progress, and a session that carries it works now (on any relay).
-    active: slice?.state === 'in_progress' && (working.has(`id:${toText(slice?.id)}`) || working.has(`key:${toText(slice?.key)}`)),
+    stateText: SLICE_STATE_TEXT[slice?.state] || t('project.state.unknown', 'Unknown'),
+    // In progress, and a session that carries it works now (on any relay),
+    // or the session that claimed it does, whatever it is linked to.
+    active: slice?.state === 'in_progress' && (working.has(`id:${toText(slice?.id)}`) || working.has(`key:${toText(slice?.key)}`) || slice?.claimed?.working === true),
     verifying: isVerifying(slice, workingSessions, roots),
     owner: ownerModel(slice?.claimed),
     // Hidden when it only repeats the owner session (shownContributors).
     contributors: shownContributors(slice, roots).map(contributorModel),
     live: liveModel(slice?.activity, where),
     awaitingOwner: slice?.awaitingOwner === true,
-    merged: mergedModel(slice?.merged),
+    // A verified slice with external evidence is live in its own repo. A
+    // stale mark (sent back, or implemented again since) shows nothing, as
+    // the release card counts it not merged (project-merged-mark.mjs).
+    merged: (releaseMergedStale(slice) ? null : mergedModel(slice?.merged)) || (isVerified && verified.external ? mergedModel({ ...verified, branch: obj(verified.external).branch }) : null),
+    external: externalText(slice),
     // The release group it counts in (its own, else its milestone's): its key on a chip.
     releaseGroupId: toText(slice?.releaseGroupId),
     releaseKey: releaseKeys.get(toText(slice?.releaseGroupId)) || '',
     // The slice's own target branch, shown only where it differs from the project's.
     targetBranch: targetBranch && targetBranch !== projectBranch ? targetBranch : '',
     commit: isVerified ? toText(verified.commit) : '',
+    // The owner's "Mark verified…" (no agent's verify): said on its own line.
+    verifiedBy: isVerified && verified.byOwner === true
+      ? (verified.overridden === true
+        ? t('project.slice.verifiedByOwnerPast', 'Verified by the owner, past a failed commit check')
+        : t('project.slice.verifiedByOwner', 'Verified by the owner')) : '',
     note: isVerified ? toText(verified.note) : '',
     checkResult: checkResult && checkResult !== 'none' ? checkResult : '',
     checkText: checkResult && checkResult !== 'none' ? checkText({ ...check, result: checkResult }, { drifted: isVerified && !!verified.drift }) : '',
@@ -560,23 +638,31 @@ function sliceModel(slice, { links, readOnly, working, workingSessions = [], roo
     // The owner's dismissals on the slice's commit now (project-warning-dismiss.mjs).
     dismissed: list(slice?.dismissedWarnings).filter((item) => DISMISSABLE_KINDS.has(toText(item?.kind))).map((item) => ({
       kind: toText(item.kind),
-      text: `${item.mode === 'confirmed' ? 'Confirmed' : 'Dismissed'} by the owner (${WARNING_KIND_TEXT[toText(item.kind)]})${toText(item.note) ? `: ${toText(item.note)}` : ''}`,
+      text: `${item.mode === 'confirmed'
+        ? t('project.warning.confirmedBy', 'Confirmed by the owner ({kind})', { kind: WARNING_KIND_TEXT[toText(item.kind)] })
+        : t('project.warning.dismissedBy', 'Dismissed by the owner ({kind})', { kind: WARNING_KIND_TEXT[toText(item.kind)] })}${toText(item.note) ? `: ${toText(item.note)}` : ''}`,
       undo: can('slice.warning_dismiss'),
     })),
     // What a folded slice must not hide: a failed commit check, or that it
     // waits on the owner. A pending check is the short normal state after a
     // booking; a failed one whose warnings the owner all dismissed is seen.
     foldWarning: [
-      FAILED_CHECKS.has(checkResult) && !checkSeen(slice) ? `Commit check: ${CHECK_TEXT[checkResult]}` : '',
-      slice?.awaitingOwner === true ? 'Waits on you' : '',
+      FAILED_CHECKS.has(checkResult) && !checkSeen(slice) ? t('project.check.line', 'Commit check: {words}', { words: CHECK_TEXT[checkResult] }) : '',
+      slice?.awaitingOwner === true ? t('project.slice.waitsOnYouFold', 'Waits on you') : '',
     ].filter(Boolean).join(' · '),
   };
 }
 
 const FAILED_CHECKS = new Set(['missing', 'not_on_target']);
+// The states the owner's "Mark verified…" takes a slice from (project-owner-verify.mjs).
+const OWNER_VERIFY_STATES = new Set(['implemented', 'in_progress', 'ready']);
 // The commit-check warnings the owner may dismiss, and their names.
 const DISMISSABLE_KINDS = new Set(['commit_check', 'commit_pending', 'commit_drift']);
-const WARNING_KIND_TEXT = Object.freeze({ commit_check: 'commit check', commit_pending: 'commit check pending', commit_drift: 'commit drift' });
+const WARNING_KIND_TEXT = Object.freeze({
+  commit_check: t('project.warning.kindCheck', 'commit check'),
+  commit_pending: t('project.warning.kindPending', 'commit check pending'),
+  commit_drift: t('project.warning.kindDrift', 'commit drift'),
+});
 // The owner dismissed the slice's commit-check warnings and none is raised.
 const checkSeen = (slice) => list(slice?.dismissedWarnings).some((item) => DISMISSABLE_KINDS.has(toText(item?.kind)))
   && !list(slice?.warnings).some((warning) => DISMISSABLE_KINDS.has(toText(warning?.kind)));
@@ -590,15 +676,37 @@ function mergedModel(merged) {
   const result = toText(obj(mark.check).result);
   const branch = toText(mark.branch);
   const pending = result === 'pending';
+  const external = toText(obj(mark.external).repo);
+  const what = pending ? t('project.merged.pendingTitle', 'Marked merged, check pending')
+    : external ? t('project.merged.externalTitle', 'Live in its own repo {repo}', { repo: external }) : t('project.merged.title', 'Merged');
+  const short = commit.slice(0, 12);
   return {
-    text: pending ? 'merged?' : 'merged',
-    title: `${pending ? 'Marked merged, check pending' : 'Merged'}: ${commit.slice(0, 12)}${branch ? ` on ${branch}` : ''}`,
+    text: pending ? t('project.merged.pendingMark', 'merged?') : t('project.merged.mark', 'merged'),
+    title: branch ? t('project.merged.lineOnBranch', '{what}: {commit} on {branch}', { what, commit: short, branch }) : sepLabel(what, short),
     pending,
   };
 }
 
+// The slice's external evidence as one line (its commit lives in another
+// repo): from its verified booking, else its merged mark, else implemented.
+function externalText(slice) {
+  const booking = [slice?.state === 'verified' ? slice?.verified : null, slice?.merged, slice?.state === 'implemented' ? slice?.implemented : null]
+    .map(obj).find((item) => toText(obj(item.external).repo));
+  if (!booking) return '';
+  const external = obj(booking.external);
+  const branch = toText(external.branch);
+  const params = { repo: toText(external.repo), commit: toText(booking.commit).slice(0, 12), branch };
+  const checked = external.checked === 'ok';
+  if (branch) {
+    return checked ? t('project.external.onBranchChecked', 'External: {repo} @ {commit} on {branch} (checked)', params)
+      : t('project.external.onBranchUnchecked', 'External: {repo} @ {commit} on {branch} (unchecked)', params);
+  }
+  return checked ? t('project.external.checked', 'External: {repo} @ {commit} (checked)', params)
+    : t('project.external.unchecked', 'External: {repo} @ {commit} (unchecked)', params);
+}
+
 function relayLabel(relay) {
-  return relay?.self ? '' : (toText(relay?.name) || 'Paired relay');
+  return relay?.self ? '' : (toText(relay?.name) || t('project.relay.paired', 'Paired relay'));
 }
 
 // A third relay on a paired relay's page: its counts only, as one line.
@@ -606,7 +714,16 @@ function countsNote(counts) {
   if (!isPlainObject(counts)) return '';
   const n = (value) => (Number.isSafeInteger(value) && value > 0 ? value : 0);
   const open = n(counts.cardsOpen);
-  return `${n(counts.sessionsRunning)} running, ${open} ${open === 1 ? 'card' : 'cards'} open`;
+  return tp('project.relay.countsNote', { one: '{running} running, {count} card open', other: '{running} running, {count} cards open' }, { running: n(counts.sessionsRunning), count: open });
+}
+
+// "working", "was working: waiting on <task>", "idle". The task is the
+// session's own words.
+function sessionStateText({ working, stale, waitingOn }) {
+  if (!working) return t('project.session.idle', 'idle');
+  if (!waitingOn) return stale ? t('project.session.wasWorking', 'was working') : t('project.session.working', 'working');
+  return stale ? t('project.session.wasWaitingOn', 'was working: waiting on {task}', { task: waitingOn })
+    : t('project.session.waitingOn', 'working: waiting on {task}', { task: waitingOn });
 }
 
 // `homeUrl`: a paired relay's page, whose home's entry carries no address of its own.
@@ -620,24 +737,33 @@ function activityModel(relays, { now, selfNow = now, homeUrl = '' }) {
     const clock = self ? selfNow : now;
     const url = self ? '' : openThereUrl(relay?.url || (relay?.home === true ? homeUrl : ''));
     const from = { relayId: toText(relay?.id) || (self ? 'self' : ''), relayName: relayLabel(relay), self, url };
-    const seen = !self && toText(relay?.seenAt) ? formatInboxAge(relay.seenAt, now) : '';
-    const seenAgo = seen === 'just now' ? 'just now' : seen ? `${seen} ago` : '';
+    const seenAgo = !self ? agoText(relay?.seenAt, now) : '';
     // A relay that did not answer now: its rows as it said them last, greyed.
     const stale = !self && relay?.reachable === false;
     if (!self) {
-      const problem = toText(relay?.error) || (relay?.reachable === false ? 'not reachable' : '');
+      // The relay's own error is its text (agents read it too): shown as it came.
+      const ownError = toText(relay?.error);
+      const unreachable = !ownError && relay?.reachable === false;
+      const problem = ownError || (unreachable ? t('project.relay.notReachable', 'not reachable') : '');
       const note = toText(relay?.note) || countsNote(relay?.counts);
+      const relayName = from.relayName;
       // Its last answer is too old to show (project-activity.mjs): since when alone.
-      if (relay?.stale === true) notes.push(`${from.relayName}: not reachable since ${seenAgo || 'long ago'}${problem && problem !== 'not reachable' ? ` (${problem})` : ''}.`);
-      else if (problem) notes.push(`${from.relayName}: ${problem}${seenAgo ? `; shown as it was ${seenAgo}` : ''}.`);
-      else if (note) notes.push(`${from.relayName}: ${note}`);
+      if (relay?.stale === true) {
+        const since = seenAgo || t('project.relay.longAgo', 'long ago');
+        notes.push(problem && !unreachable
+          ? t('project.relay.staleWhy', '{relay}: not reachable since {since} ({problem}).', { relay: relayName, since, problem })
+          : t('project.relay.stale', '{relay}: not reachable since {since}.', { relay: relayName, since }));
+      } else if (problem) {
+        notes.push(seenAgo
+          ? t('project.relay.problemSeen', '{relay}: {problem}; shown as it was {ago}.', { relay: relayName, problem, ago: seenAgo })
+          : t('project.relay.problem', '{relay}: {problem}.', { relay: relayName, problem }));
+      } else if (note) notes.push(sepLabel(relayName, note));
     }
     const groupNames = isPlainObject(relay?.groupNames) ? relay.groupNames : {};
     for (const session of list(relay?.sessions)) {
       const id = toText(session?.id);
       if (!id) continue;
-      const at = toText(session?.lastActivityAt);
-      const age = at ? formatInboxAge(at, clock) : '';
+      const lastAgo = agoText(session?.lastActivityAt, clock);
       const working = session?.working === true;
       // A session with no turn that waits on a background task names it.
       const waitingOn = working ? toText(session?.waitingOn) : '';
@@ -647,15 +773,15 @@ function activityModel(relays, { now, selfNow = now, homeUrl = '' }) {
       sessions.push({
         ...from,
         id,
-        title: toText(session?.title) || 'Untitled session',
+        title: toText(session?.title) || t('common.label.untitledSession', 'Untitled session'),
         sliceId: toText(session?.sliceId),
         sliceKey: toText(session?.sliceKey),
         // The root of its compaction chain, where it is not the session itself.
         rootId: toText(session?.rootId) || id,
         working,
-        stateText: working ? `${stale ? 'was working' : 'working'}${waitingOn ? `: waiting on ${waitingOn}` : ''}` : 'idle',
-        lastText: age ? `last activity ${age === 'just now' ? 'just now' : `${age} ago`}` : '',
-        ...(stale ? { stale: true, seenText: seenAgo ? `last seen ${seenAgo}` : '' } : {}),
+        stateText: sessionStateText({ working, stale, waitingOn }),
+        lastText: lastAgo ? t('project.session.lastActivity', 'last activity {ago}', { ago: lastAgo }) : '',
+        ...(stale ? { stale: true, seenText: seenAgo ? t('project.session.lastSeen', 'last seen {ago}', { ago: seenAgo }) : '' } : {}),
         ...(groupName ? { groupName } : {}),
         openUrl: self ? '' : inboxSessionUrl(url, id),
       });
@@ -668,7 +794,7 @@ function activityModel(relays, { now, selfNow = now, homeUrl = '' }) {
         ...from,
         id,
         kind: toText(card?.kind),
-        kindText: CARD_KIND_TEXT[card?.kind] || 'Card',
+        kindText: CARD_KIND_TEXT[card?.kind] || t('project.card.card', 'Card'),
         // This relay's own cards carry their line; a paired relay's never do.
         text: self ? toText(card?.title) : '',
         sliceKey: toText(card?.sliceKey),
@@ -682,159 +808,6 @@ function activityModel(relays, { now, selfNow = now, homeUrl = '' }) {
   return { sessions, cards, notes };
 }
 
-// ─── Usage ──────────────────────────────────────────────────────────────────
-
-const MONTHS = Object.freeze(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']);
-const USAGE_COLUMNS = Object.freeze([
-  { id: 'turns', title: 'Turns' },
-  { id: 'input', title: 'Input', tokens: true },
-  { id: 'output', title: 'Output', tokens: true },
-  { id: 'cache', title: 'Cache', tokens: true },
-  { id: 'cost', title: 'Cost', cost: true },
-]);
-export const USAGE_GROK_NOTE = 'Grok costs count as an estimate: a run on an API key can\'t be told apart from one on the subscription.';
-export const USAGE_GEMINI_PLAN_NOTE = 'Gemini plan costs count as an estimate, unconfirmed: OAR prices each turn at Gemini API prices; the plan is billed flat.';
-
-function countOf(value) {
-  return Number.isSafeInteger(value) && value > 0 ? value : 0;
-}
-
-function amountOf(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
-}
-
-/** A token count, short: 980, 12.5k, 3.4M; "—" when none was reported. */
-export function usageTokenText(value) {
-  const n = amountOf(value);
-  if (n === null) return '—';
-  const short = (x) => String(x >= 100 ? Math.round(x) : Math.round(x * 10) / 10);
-  if (n < 1000) return String(Math.round(n));
-  if (n < 1e6) return `${short(n / 1e3)}k`;
-  if (n < 1e9) return `${short(n / 1e6)}M`;
-  return `${short(n / 1e9)}B`;
-}
-
-function moneyText(value) {
-  return value > 0 && value < 0.01 ? 'under $0.01' : `$${value.toFixed(2)}`;
-}
-
-/** A cost cell: "$1.20", "$3.40 estimate", both, or "—" when no turn reported one. */
-export function usageCostText(sums) {
-  const parts = [];
-  const paid = amountOf(sums?.costUsd);
-  const estimate = amountOf(sums?.estimateUsd);
-  if (paid !== null) parts.push(moneyText(paid));
-  if (estimate !== null) parts.push(`${moneyText(estimate)} estimate`);
-  return parts.length ? parts.join(' + ') : '—';
-}
-
-function costNoteText(sums) {
-  const notes = [];
-  const without = countOf(sums?.noCostTurns);
-  if (without) notes.push(`${plural(without, 'turn', 'turns')} without a cost`);
-  if (sums?.costIncomplete === true) notes.push('part of the cost not known');
-  return notes.join(' · ');
-}
-
-function usageDayText(day, { year = false } = {}) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toText(day));
-  if (!match || !MONTHS[Number(match[2]) - 1]) return '';
-  return `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]}${year ? ` ${match[1]}` : ''}`;
-}
-
-/** When a paired relay's usage was last known: "10:42" today, else "3 Dec, 10:42" (this browser's time). */
-export function usageTimeText(value, now = Date.now()) {
-  const date = new Date(toText(value));
-  if (!toText(value) || Number.isNaN(date.getTime())) return '';
-  const pad = (n) => String(n).padStart(2, '0');
-  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  const today = new Date(now);
-  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() && date.getDate() === today.getDate();
-  return sameDay ? time : `${date.getDate()} ${MONTHS[date.getMonth()]}, ${time}`;
-}
-
-function usageCells(sums) {
-  return {
-    turns: String(countOf(sums?.turns)),
-    input: usageTokenText(sums?.inputTokens),
-    output: usageTokenText(sums?.outputTokens),
-    cache: usageTokenText(sums?.cacheTokens),
-    cost: usageCostText(sums),
-    costNote: costNoteText(sums),
-  };
-}
-
-// One line of sums: "12 turns · 1.2M input · 300k output · 4M cache · $1.20".
-function sumsText(sums, columns) {
-  const cells = usageCells(sums);
-  const words = [plural(countOf(sums?.turns), 'turn', 'turns')];
-  for (const column of columns) {
-    if (column.tokens) words.push(`${cells[column.id]} ${column.title.toLowerCase()}`);
-    if (column.cost) words.push(cells.costNote ? `${cells.cost} (${cells.costNote})` : cells.cost);
-  }
-  return words.join(' · ');
-}
-
-// Each relay's share: this relay's, then each paired relay's, with what is
-// known of it (asleep: its last known values and their time).
-function usageRelayLines(relays, columns, { now, formatTime }) {
-  const all = list(relays);
-  if (!all.some((relay) => relay?.self !== true)) return [];
-  return all.map((relay) => {
-    const self = relay?.self === true;
-    const name = self ? 'This relay' : relayLabel(relay);
-    const share = isPlainObject(relay?.usage) ? sumsText(relay.usage, columns) : '';
-    const cut = relay?.usage?.truncated === true ? ' Its oldest turns without a slice are left out.' : '';
-    if (!self && relay?.usageMissing === true) return `${name}: usage needs a newer OAR there.`;
-    if (!self && relay?.reachable === false) {
-      const at = formatTime(relay?.usageAt, now);
-      if (!share) return `${name}: asleep, no usage known yet.`;
-      return `${name}: asleep, last known values${at ? ` from ${at}` : ''}: ${share}.${cut}`;
-    }
-    return share ? `${name}: ${share}.${cut}` : `${name}: no usage known yet.`;
-  });
-}
-
-function usageModel(data, { titles, now, formatTime }) {
-  const usage = isPlainObject(data.usage) && isPlainObject(data.usage.totals) ? data.usage : null;
-  if (!usage) return { emptyText: 'Usage is not counted on this relay yet.', columns: [], tables: [], notes: [], relays: [], totalsText: '', sinceText: '' };
-  const measure = toText(usage.measure);
-  const columns = USAGE_COLUMNS.filter((column) => !(column.tokens && measure === 'cost') && !(column.cost && measure === 'tokens'));
-  const row = (label, sums, extra = {}) => ({ label, ...usageCells(sums), ...extra });
-  const milestones = list(usage.milestones).filter(isPlainObject)
-    .map((m) => row(titles.milestones.get(toText(m.milestoneId)) || toText(m.key) || 'A milestone', m));
-  const slices = list(usage.slices).filter(isPlainObject)
-    .map((slice) => row(toText(slice.key) || 'A slice', slice, { sub: titles.slices.get(toText(slice.sliceId)) || '' }));
-  if (isPlainObject(usage.noSlice)) slices.push(row('Without a slice', usage.noSlice, { loose: true }));
-  const current = toText(usage.currentWeek);
-  const weeks = list(usage.weeks).filter((week) => isPlainObject(week) && usageDayText(week.week))
-    .map((week) => {
-      const isCurrent = toText(week.week) === current;
-      // The week counting began in, when it began after its Monday.
-      const from = usageDayText(week.from);
-      const sub = [isCurrent ? 'this week' : '', from ? `from ${from}` : ''].filter(Boolean).join(' · ');
-      return row(`Week of ${usageDayText(week.week)}`, week, { current: isCurrent, sub });
-    });
-  const turns = countOf(usage.totals.turns);
-  const since = usageDayText(usage.since, { year: true });
-  return {
-    emptyText: turns ? '' : 'No turns counted yet. Counting starts with this version of OAR; earlier turns are not counted.',
-    columns,
-    totalsText: turns ? `In all: ${sumsText(usage.totals, columns)}` : '',
-    sinceText: since ? `Counted since ${since}; earlier turns are not counted.` : '',
-    tables: [
-      { id: 'milestones', title: 'By milestone', head: 'Milestone', rows: milestones },
-      { id: 'slices', title: 'By slice', head: 'Slice', rows: slices },
-      { id: 'weeks', title: 'By week', head: 'Week', rows: turns ? weeks : [] },
-    ].filter((table) => table.rows.length),
-    notes: [
-      ...(usage.grokEstimate === true ? [USAGE_GROK_NOTE] : []),
-      ...(usage.geminiPlanEstimate === true ? [USAGE_GEMINI_PLAN_NOTE] : []),
-    ],
-    relays: usageRelayLines(data.activity, columns, { now, formatTime }),
-  };
-}
-
 function editedText(entry) {
   const fields = [...new Set(Object.keys(obj(entry.after)).map((field) => EDITED_FIELDS[field]).filter(Boolean))];
   return fields.length ? ` (${fields.join(', ')})` : '';
@@ -844,96 +817,135 @@ function editedText(entry) {
 function releaseKeyOf(keys, entry) {
   const before = obj(entry?.before);
   const after = obj(entry?.after);
-  return toText(after.key) || toText(before.key) || keys.releases?.get(toText(after.releaseGroupId || before.releaseGroupId)) || 'a group';
+  return toText(after.key) || toText(before.key) || keys.releases?.get(toText(after.releaseGroupId || before.releaseGroupId)) || t('project.history.aGroup', 'a group');
 }
+
+// "<line>: <note>" where the entry has a note (a person's or an agent's words).
+const withNote = (line, note) => (note ? sepLabel(line, note) : line);
 
 function historyText(entry, keys) {
   const before = obj(entry?.before);
   const after = obj(entry?.after);
-  const slice = keys.slices.get(toText(entry?.sliceId)) || toText(after.key) || toText(before.key) || 'a slice';
-  const milestone = keys.milestones.get(toText(entry?.milestoneId)) || toText(after.key) || toText(before.key) || 'a milestone';
+  const slice = keys.slices.get(toText(entry?.sliceId)) || toText(after.key) || toText(before.key) || t('project.history.aSlice', 'a slice');
+  const milestone = keys.milestones.get(toText(entry?.milestoneId)) || toText(after.key) || toText(before.key) || t('project.history.aMilestone', 'a milestone');
   const stateOf = (value) => SLICE_STATE_TEXT[value] || toText(value);
+  const group = () => releaseKeyOf(keys, entry);
   switch (entry?.action) {
-    case 'project.create': return 'Project created';
-    case 'project.update': return `Project edited${editedText(entry)}`;
-    case 'project.archive': return 'Project archived';
-    case 'project.unarchive': return 'Project taken out of the archive';
-    case 'project.move_start': return 'Move to another relay started';
+    case 'project.create': return t('project.history.projectCreate', 'Project created');
+    case 'project.update': return `${t('project.history.projectUpdate', 'Project edited')}${editedText(entry)}`;
+    case 'project.archive': return t('project.history.projectArchive', 'Project archived');
+    case 'project.unarchive': return t('project.history.projectUnarchive', 'Project taken out of the archive');
+    case 'project.move_start': return t('project.history.moveStart', 'Move to another relay started');
     case 'project.move_end': {
-      if (after.forced) return 'Move cancelled here while the other relay could not be asked';
-      if (after.code === 'PROJECT_MOVE_WITHDRAWN') return 'Move to another relay withdrawn';
+      if (after.forced) return t('project.history.moveForced', 'Move cancelled here while the other relay could not be asked');
+      if (after.code === 'PROJECT_MOVE_WITHDRAWN') return t('project.history.moveWithdrawn', 'Move to another relay withdrawn');
       if (typeof after.note === 'string') {
         const note = after.note.trim().slice(0, 500);
-        return `Move refused by the other relay's owner${note ? `: ${note}` : ''}`;
+        return withNote(t('project.history.moveRefused', 'Move refused by the other relay\'s owner'), note);
       }
-      return 'Move to another relay did not happen';
+      return t('project.history.moveFailed', 'Move to another relay did not happen');
     }
-    case 'project.move_in': return 'Project moved here from another relay';
-    case 'project.propose': return 'Import handed to the owner to confirm';
-    case 'milestone.add': return `Milestone ${milestone} added`;
-    case 'milestone.update': return `Milestone ${milestone} edited${editedText(entry)}`;
-    case 'milestone.close': return `Milestone ${milestone} closed`;
-    case 'milestone.reopen': return `Milestone ${milestone} reopened`;
-    case 'milestone.park': return `Milestone ${milestone} parked`;
-    case 'milestone.unpark': return `Milestone ${milestone} unparked`;
-    case 'milestone.reorder': return 'Milestones reordered';
-    case 'release.add': return `Release group ${releaseKeyOf(keys, entry)} added`;
-    case 'release.update': return `Release group ${releaseKeyOf(keys, entry)} edited`;
-    case 'release.members': return `Release group ${releaseKeyOf(keys, entry)}: items changed (${Number(after.slices) || 0} slices now)`;
-    case 'release.delete': return `Release group ${releaseKeyOf(keys, entry)} deleted`;
-    case 'release.close': return `Release ${toText(after.releaseVersion) || releaseKeyOf(keys, entry)} closed${toText(after.commit) ? ` at ${toText(after.commit).slice(0, 12)}` : ''}${toText(after.tag) ? ` (tag ${toText(after.tag)})` : ''}`;
-    case 'release.notes': return `Release ${releaseKeyOf(keys, entry)}: notes edited`;
-    case 'release.reopen': return `Release ${releaseKeyOf(keys, entry)} reopened by the owner`;
-    case 'slice.add': return `Slice ${slice} added`;
-    case 'slice.update': return `Slice ${slice} edited${editedText(entry)}`;
+    case 'project.move_in': return t('project.history.moveIn', 'Project moved here from another relay');
+    case 'project.propose': return t('project.history.propose', 'Import handed to the owner to confirm');
+    case 'milestone.add': return t('project.history.milestoneAdd', 'Milestone {milestone} added', { milestone });
+    case 'milestone.update': return `${t('project.history.milestoneUpdate', 'Milestone {milestone} edited', { milestone })}${editedText(entry)}`;
+    case 'milestone.close': return t('project.history.milestoneClose', 'Milestone {milestone} closed', { milestone });
+    case 'milestone.reopen': return t('project.history.milestoneReopen', 'Milestone {milestone} reopened', { milestone });
+    case 'milestone.park': return t('project.history.milestonePark', 'Milestone {milestone} parked', { milestone });
+    case 'milestone.unpark': return t('project.history.milestoneUnpark', 'Milestone {milestone} unparked', { milestone });
+    case 'milestone.reorder': return t('project.history.milestoneReorder', 'Milestones reordered');
+    case 'release.add': return t('project.history.releaseAdd', 'Release group {group} added', { group: group() });
+    case 'release.update': return t('project.history.releaseUpdate', 'Release group {group} edited', { group: group() });
+    case 'release.members': return t('project.history.releaseMembers', 'Release group {group}: items changed ({count} slices now)', { group: group(), count: Number(after.slices) || 0 });
+    case 'release.delete': return t('project.history.releaseDelete', 'Release group {group} deleted', { group: group() });
+    case 'release.close': {
+      const release = toText(after.releaseVersion) || group();
+      const commit = toText(after.commit).slice(0, 12);
+      const line = commit ? t('project.history.releaseCloseAt', 'Release {release} closed at {commit}', { release, commit }) : t('project.history.releaseClose', 'Release {release} closed', { release });
+      return toText(after.tag) ? `${line} (${t('project.history.releaseTag', 'tag {tag}', { tag: toText(after.tag) })})` : line;
+    }
+    case 'release.notes': return t('project.history.releaseNotes', 'Release {release}: notes edited', { release: group() });
+    case 'release.reopen': return t('project.history.releaseReopen', 'Release {release} reopened by the owner', { release: group() });
+    // A backfill's slice: added by the proposing agent (the row's who), confirmed by the owner.
+    case 'slice.add': return after.backfill ? t('project.history.sliceAddBackfill', 'Slice {slice} added by a backfill, confirmed by the owner', { slice }) : t('project.history.sliceAdd', 'Slice {slice} added', { slice });
+    case 'slice.update': return `${t('project.history.sliceUpdate', 'Slice {slice} edited', { slice })}${editedText(entry)}`;
     case 'slice.move': {
       const from = toText(before.milestoneId);
       const to = toText(after.milestoneId);
-      const name = (id) => keys.milestones.get(id) || 'another milestone';
-      if (from && from === to) return `Slice ${slice} moved within ${name(to)}`;
-      return from ? `Slice ${slice} moved from ${name(from)} to ${name(to)}` : `Slice ${slice} moved to ${name(to)}`;
+      const name = (id) => keys.milestones.get(id) || t('project.history.anotherMilestone', 'another milestone');
+      if (from && from === to) return t('project.history.sliceMoveWithin', 'Slice {slice} moved within {milestone}', { slice, milestone: name(to) });
+      return from ? t('project.history.sliceMoveFrom', 'Slice {slice} moved from {from} to {to}', { slice, from: name(from), to: name(to) })
+        : t('project.history.sliceMoveTo', 'Slice {slice} moved to {to}', { slice, to: name(to) });
     }
-    case 'slice.reorder': return `Slices reordered in ${milestone}`;
+    case 'slice.reorder': return t('project.history.sliceReorder', 'Slices reordered in {milestone}', { milestone });
     case 'slice.state': {
       const from = stateOf(before.state);
       const to = stateOf(after.state);
-      const line = from && to ? `${slice}: ${from} → ${to}` : `Slice ${slice} changed`;
+      const line = from && to ? sepLabel(slice, `${from} → ${to}`) : t('project.history.sliceChanged', 'Slice {slice} changed', { slice });
       const note = typeof after.note === 'string' ? after.note.trim().slice(0, 500) : '';
       // A claim released: the owner's note, or the relay's when its session ended.
-      if (before.state === 'in_progress' && after.state === 'ready') return `${line}${note ? `: ${note}` : ''}`;
+      if (before.state === 'in_progress' && after.state === 'ready') return withNote(line, note);
+      // The owner's "Mark verified…": a failed commit check it went past, and its note.
+      if (after.state === 'verified' && after.byOwner === true) {
+        const past = toText(after.checkOverridden);
+        const verifiedBy = past
+          ? t('project.history.verifiedAnyway', 'verified by the owner, verified anyway (its commit was {check})', { check: CHECK_TEXT[past] || past })
+          : t('project.history.verifiedByOwner', 'verified by the owner');
+        return withNote(`${line}, ${verifiedBy}`, note);
+      }
+      // A backfill the owner confirmed: shipped history, booked in one go.
+      if (after.backfill) return `${line} (${after.merged ? t('project.history.backfillMerged', 'backfill, merged') : t('project.history.backfill', 'backfill')})`;
       if (before.state !== 'verified') return line;
       // A reopen: the check it set aside, and the owner's reason.
       const check = toText(before.commitCheck);
-      const was = check && check !== 'none' ? ` (its commit was ${CHECK_TEXT[check] || check})` : '';
-      return `${line}${was}${note ? `: ${note}` : ''}`;
+      const was = check && check !== 'none' ? ` (${t('project.history.commitWas', 'its commit was {check}', { check: CHECK_TEXT[check] || check })})` : '';
+      return withNote(`${line}${was}`, note);
     }
     case 'slice.import': {
       const from = stateOf(before.state);
       const to = stateOf(after.state);
-      return from && to ? `${slice}: ${from} → ${to} (from the import)` : `Slice ${slice} changed by the import`;
+      return from && to ? `${slice}: ${from} → ${to} (${t('project.history.fromImport', 'from the import')})` : t('project.history.sliceImportChanged', 'Slice {slice} changed by the import', { slice });
     }
-    case 'slice.verify_request': return `${slice}: verification asked of the owner`;
+    case 'slice.verify_request': return t('project.history.verifyRequest', '{slice}: verification asked of the owner', { slice });
     case 'slice.merged': {
       const mark = obj(after.merged);
       const result = toText(obj(mark.check).result);
-      return `${slice}: marked merged${toText(mark.commit) ? ` at ${toText(mark.commit).slice(0, 12)}` : ''}${result === 'pending' ? ' (check pending)' : ''}`;
+      const commit = toText(mark.commit).slice(0, 12);
+      const line = commit ? t('project.history.mergedAt', '{slice}: marked merged at {commit}', { slice, commit }) : t('project.history.merged', '{slice}: marked merged', { slice });
+      return result === 'pending' ? `${line} (${t('project.history.checkPending', 'check pending')})` : line;
     }
-    case 'slice.stub': return `Slice ${slice} filed as plan stub${Number.isInteger(after.number) ? ` no. ${after.number}` : ''}`;
-    case 'slice.stub_answer': return after.dismissed ? `${slice}: plan stub dismissed by the owner` : `${slice}: plan stub answered by the owner`;
-    case 'slice.warning_dismiss': return `${slice}: ${after.mode === 'confirmed' ? 'warning marked confirmed' : 'warning dismissed'} by the owner (${WARNING_KIND_TEXT[toText(after.kind)] || 'commit check'})${toText(after.note) ? `: ${toText(after.note).slice(0, 500)}` : ''}`;
-    case 'slice.warning_undismiss': return `${slice}: warning dismissal undone (${WARNING_KIND_TEXT[toText(before.kind)] || 'commit check'})`;
-    case 'slice.commit_check': return `${slice}: commit check ${CHECK_TEXT[after.commitCheck] || toText(after.commitCheck) || 'done'}`;
-    case 'link.add': return `Link added${toText(after.kind) ? ` (${toText(after.kind)})` : ''}`;
-    case 'link.remove': return `Link removed${toText(before.kind) ? ` (${toText(before.kind)})` : ''}`;
-    case 'group.attach': return 'Group attached';
-    case 'group.detach': return 'Group detached';
-    case 'rule.propose': return 'A standing rule proposed by an agent';
-    case 'rule.add': return after.edited ? 'A proposed standing rule added, edited by the owner' : 'A proposed standing rule added';
-    case 'rule.dismiss': return 'A proposed standing rule dismissed';
-    case 'repo.propose': return 'A repository proposed';
-    case 'repo.dismiss': return 'A proposed repository dismissed';
-    case 'repo.supersede': return 'A repository proposal ended without a change';
-    default: return toText(entry?.action) || 'Change';
+    case 'slice.stub': return Number.isInteger(after.number)
+      ? t('project.history.stubNumber', 'Slice {slice} filed as plan stub no. {number}', { slice, number: after.number })
+      : t('project.history.stub', 'Slice {slice} filed as plan stub', { slice });
+    case 'slice.stub_answer': return after.dismissed ? t('project.history.stubDismissed', '{slice}: plan stub dismissed by the owner', { slice }) : t('project.history.stubAnswered', '{slice}: plan stub answered by the owner', { slice });
+    case 'slice.warning_dismiss': {
+      const kind = WARNING_KIND_TEXT[toText(after.kind)] || WARNING_KIND_TEXT.commit_check;
+      const line = after.mode === 'confirmed'
+        ? t('project.history.warningConfirmed', '{slice}: warning marked confirmed by the owner ({kind})', { slice, kind })
+        : t('project.history.warningDismissed', '{slice}: warning dismissed by the owner ({kind})', { slice, kind });
+      return withNote(line, toText(after.note).slice(0, 500));
+    }
+    case 'slice.warning_undismiss': return t('project.history.warningUndismiss', '{slice}: warning dismissal undone ({kind})', { slice, kind: WARNING_KIND_TEXT[toText(before.kind)] || WARNING_KIND_TEXT.commit_check });
+    case 'slice.commit_check': return t('project.history.commitCheck', '{slice}: commit check {result}', { slice, result: CHECK_TEXT[after.commitCheck] || toText(after.commitCheck) || t('project.history.commitCheckDone', 'done') });
+    // The link's kind is its protocol value: shown as it is.
+    case 'link.add': return `${t('project.history.linkAdd', 'Link added')}${toText(after.kind) ? ` (${toText(after.kind)})` : ''}`;
+    case 'link.remove': return `${t('project.history.linkRemove', 'Link removed')}${toText(before.kind) ? ` (${toText(before.kind)})` : ''}`;
+    case 'group.attach': return t('project.history.groupAttach', 'Group attached');
+    case 'group.detach': return t('project.history.groupDetach', 'Group detached');
+    case 'rule.propose': return t('project.history.rulePropose', 'A standing rule proposed by an agent');
+    case 'rule.add': return after.edited ? t('project.history.ruleAddEdited', 'A proposed standing rule added, edited by the owner') : t('project.history.ruleAdd', 'A proposed standing rule added');
+    case 'rule.dismiss': return t('project.history.ruleDismiss', 'A proposed standing rule dismissed');
+    case 'repo.propose': return t('project.history.repoPropose', 'A repository proposed');
+    case 'repo.dismiss': return t('project.history.repoDismiss', 'A proposed repository dismissed');
+    case 'repo.supersede': return t('project.history.repoSupersede', 'A repository proposal ended without a change');
+    case 'backfill.propose': return tp('project.history.backfillPropose', { one: 'A backfill of {count} slice proposed by an agent', other: 'A backfill of {count} slices proposed by an agent' }, { count: Number(after.count) || 0 });
+    case 'backfill.confirm': {
+      const line = tp('project.history.backfillConfirm', { one: 'A backfill of {count} slice confirmed by the owner', other: 'A backfill of {count} slices confirmed by the owner' }, { count: Number(after.count) || 0 });
+      return Number(after.merged) ? `${line} (${t('project.history.backfillMergedCount', '{count} merged', { count: Number(after.merged) })})` : line;
+    }
+    case 'backfill.discard': return tp('project.history.backfillDiscard', { one: 'A backfill of {count} slice discarded by the owner', other: 'A backfill of {count} slices discarded by the owner' }, { count: Number(after.count) || 0 });
+    // An action this page has no words for: its id as the relay logged it.
+    default: return toText(entry?.action) || t('project.history.change', 'Change');
   }
 }
 
@@ -941,19 +953,21 @@ function changesModel(history, keys, { lastSeen, now }) {
   const entries = list(history?.entries).filter((entry) => seqOf(entry?.seq));
   const seen = seqOf(lastSeen);
   const rows = entries.slice().reverse().map((entry) => {
-    const age = toText(entry.at) ? formatInboxAge(entry.at, now) : '';
     return {
       seq: entry.seq,
       text: historyText(entry, keys),
       who: whoText(entry),
-      age: age === 'just now' ? age : (age ? `${age} ago` : ''),
+      age: agoText(entry.at, now),
       isNew: seen != null && entry.seq > seen,
       queued: !!toText(entry.queuedAt),
     };
   });
   const fresh = rows.filter((row) => row.isNew).length;
-  let headText = 'Recent changes';
-  if (seen != null) headText = fresh ? `${plural(fresh, 'change', 'changes')} since your last visit` : 'Nothing new since your last visit';
+  let headText = t('project.changes.recent', 'Recent changes');
+  if (seen != null) {
+    headText = fresh ? tp('project.changes.sinceVisit', { one: '{count} change since your last visit', other: '{count} changes since your last visit' }, { count: fresh })
+      : t('project.changes.nothingNew', 'Nothing new since your last visit');
+  }
   return {
     rows,
     headText,
@@ -978,6 +992,12 @@ export function modeHides(mode, state) {
  * funnel's choices with their counts. The view only: progress, usage and
  * history count every milestone as before.
  */
+const MILESTONE_MODE_TEXT = Object.freeze({
+  all: t('project.filter.all', 'All'),
+  unfinished: t('project.filter.unfinished', 'Unfinished'),
+  finished: t('project.filter.finished', 'Finished'),
+});
+
 export function finishedFilter(milestones, { mode = 'all', shownAnyway = null } = {}) {
   const chosen = modeOf(mode);
   const anyway = new Set(shownAnyway || []);
@@ -989,12 +1009,14 @@ export function finishedFilter(milestones, { mode = 'all', shownAnyway = null } 
     hidden: new Set(hidden),
     count: hidden.length,
     options: [
-      { value: 'all', label: 'All', count: all.length, checked: chosen === 'all' },
-      { value: 'unfinished', label: 'Unfinished', hint: 'open and parked', count: all.length - closed, checked: chosen === 'unfinished' },
-      { value: 'finished', label: 'Finished', hint: 'closed', count: closed, checked: chosen === 'finished' },
+      { value: 'all', label: MILESTONE_MODE_TEXT.all, count: all.length, checked: chosen === 'all' },
+      { value: 'unfinished', label: MILESTONE_MODE_TEXT.unfinished, hint: t('project.filter.unfinishedHint', 'open and parked'), count: all.length - closed, checked: chosen === 'unfinished' },
+      { value: 'finished', label: MILESTONE_MODE_TEXT.finished, hint: t('project.filter.finishedHint', 'closed'), count: closed, checked: chosen === 'finished' },
     ],
   };
 }
+
+const searchText = (search) => t('project.filter.search', 'search “{query}”', { query: toText(search) });
 
 const hasText = (query, ...fields) => fields.some((field) => toText(field).toLocaleLowerCase().includes(query));
 
@@ -1033,16 +1055,23 @@ export function searchHidesSlice(page, query, slice) {
 }
 
 // The funnel's face: lit while the page shows less than everything, with how
-// many milestones it leaves out; its title says what is chosen.
-function funnelModel(filter, milestones, { search, found }) {
-  const label = { all: 'All', unfinished: 'Unfinished', finished: 'Finished' }[filter.mode];
+// many milestones (and release groups) it leaves out; its title says what is chosen.
+function funnelModel(filter, milestones, { search, found, releases }) {
+  const label = MILESTONE_MODE_TEXT[filter.mode];
   const hiddenMilestones = milestones.filter((milestone) => milestone.hidden).length;
   const hiddenSlices = found ? milestones.filter((milestone) => !milestone.hidden).reduce((n, milestone) => n + milestone.slices.filter((slice) => slice.hidden).length, 0) : 0;
-  const active = filter.mode !== 'all' || !!found;
-  const parts = [`Filter: ${label}`];
-  if (found) parts.push(`search “${toText(search)}”`);
-  if (active) parts.push(`${plural(hiddenMilestones, 'milestone', 'milestones')}${hiddenSlices ? ` and ${plural(hiddenSlices, 'slice', 'slices')}` : ''} hidden`);
-  return { active, count: hiddenMilestones, title: parts.join(' · ') };
+  const groupsText = releaseHiddenText(releases);
+  const active = filter.mode !== 'all' || !!releases?.active || !!found;
+  const parts = [t('project.filter.title', 'Filter: {label}', { label })];
+  if (releases?.active) parts.push(t('project.filter.releases', 'Releases: {label}', { label: releases.label }));
+  if (found) parts.push(searchText(search));
+  if (active) {
+    const hidden = hiddenMilestones || !groupsText ? [milestoneCount(hiddenMilestones)] : [];
+    if (hiddenSlices) hidden.push(sliceCount(hiddenSlices));
+    if (groupsText) hidden.push(groupsText);
+    parts.push(t('project.filter.hidden', '{what} hidden', { what: hidden.join(` ${t('project.filter.and', 'and')} `) }));
+  }
+  return { active, count: hiddenMilestones + (releases?.active ? releases.count : 0), title: parts.join(' · ') };
 }
 
 /**
@@ -1062,9 +1091,10 @@ export function milestoneSliceFilter(slices, { states = null, search = '', shown
     || (!!wanted && !hasText(wanted, slice.key, slice.title, ownerModel(slice.claimed)?.text));
   const hidden = new Set(all.filter((slice) => !anyway.has(toText(slice.id)) && leftOut(slice)).map((slice) => toText(slice.id)));
   const active = !!chosen || !!wanted;
-  const parts = [`Filter slices: ${chosen ? `${chosen.length} of ${SLICE_STATES.length} states` : 'every state'}`];
-  if (wanted) parts.push(`search “${toText(search)}”`);
-  if (active) parts.push(`${plural(hidden.size, 'slice', 'slices')} hidden`);
+  const statesText = chosen ? t('project.filter.statesOf', '{count} of {total} states', { count: chosen.length, total: SLICE_STATES.length }) : t('project.filter.everyState', 'every state');
+  const parts = [t('project.filter.slicesTitle', 'Filter slices: {states}', { states: statesText })];
+  if (wanted) parts.push(searchText(search));
+  if (active) parts.push(t('project.filter.hidden', '{what} hidden', { what: sliceCount(hidden.size) }));
   return {
     active,
     states: chosen || [...SLICE_STATES],
@@ -1084,7 +1114,7 @@ export function milestoneSliceFilter(slices, { states = null, search = '', shown
 const KEYS_SHOWN = 5;
 function keysText(keys) {
   const shown = keys.slice(0, KEYS_SHOWN).join(', ');
-  return keys.length > KEYS_SHOWN ? `${shown} and ${keys.length - KEYS_SHOWN} more` : shown;
+  return keys.length > KEYS_SHOWN ? t('project.keys.andMore', '{keys} and {count} more', { keys: shown, count: keys.length - KEYS_SHOWN }) : shown;
 }
 
 /**
@@ -1094,11 +1124,13 @@ function keysText(keys) {
  * empty milestone the owner closes.
  */
 export function closeBlockText(state, slices) {
-  if (state === 'parked') return 'Parked: unpark it first.';
+  if (state === 'parked') return t('project.milestone.closeParked', 'Parked: unpark it first.');
   if (state !== 'open') return '';
   const open = list(slices).filter((slice) => !['verified', 'dropped'].includes(slice?.state));
-  if (open.length) return `${plural(open.length, 'slice is', 'slices are')} not verified or dropped: ${keysText(open.map((slice) => toText(slice?.key) || '?'))}.`;
-  if (list(slices).some((slice) => slice?.awaitingOwner === true)) return 'A verification waits on you.';
+  if (open.length) {
+    return tp('project.milestone.closeOpen', { one: '{count} slice is not verified or dropped: {keys}.', other: '{count} slices are not verified or dropped: {keys}.' }, { count: open.length, keys: keysText(open.map((slice) => toText(slice?.key) || '?')) });
+  }
+  if (list(slices).some((slice) => slice?.awaitingOwner === true)) return t('project.milestone.closeWaits', 'A verification waits on you.');
   return '';
 }
 
@@ -1110,16 +1142,16 @@ export function closeBlockText(state, slices) {
  */
 export function milestoneMenuItems(milestone) {
   const m = obj(milestone);
-  const items = [{ id: 'rename', label: 'Rename…' }];
-  if (m.state === 'closed') items.push({ id: 'reopen', label: 'Reopen' });
+  const items = [{ id: 'rename', label: t('project.milestoneMenu.rename', 'Rename…') }];
+  if (m.state === 'closed') items.push({ id: 'reopen', label: t('common.action.reopen', 'Reopen') });
   else {
     const block = toText(m.closeBlock);
-    items.push({ id: 'close', label: 'Close', disabled: !!block });
+    items.push({ id: 'close', label: t('project.milestoneMenu.close', 'Close'), disabled: !!block });
     if (block) items.push({ id: 'close-why', label: block, note: true });
   }
-  if (m.state === 'open') items.push({ id: 'park', label: 'Park' });
-  if (m.state === 'parked') items.push({ id: 'unpark', label: 'Unpark' });
-  if (m.state !== 'closed') items.push({ id: 'add-slice', label: 'Add slice…' });
+  if (m.state === 'open') items.push({ id: 'park', label: t('project.milestoneMenu.park', 'Park') });
+  if (m.state === 'parked') items.push({ id: 'unpark', label: t('project.milestoneMenu.unpark', 'Unpark') });
+  if (m.state !== 'closed') items.push({ id: 'add-slice', label: t('project.milestoneMenu.addSlice', 'Add slice…') });
   return items;
 }
 
@@ -1136,11 +1168,11 @@ export function releaseMergedText(merged) {
   const m = obj(merged);
   const count = (value) => (Number.isSafeInteger(value) && value > 0 ? value : 0);
   const total = count(m.total) - count(m.dropped);
-  if (!count(m.total)) return 'No slices yet.';
+  if (!count(m.total)) return t('project.release.noSlices', 'No slices yet.');
   return [
-    `${count(m.merged)} of ${Math.max(total, 0)} merged`,
-    count(m.pending) ? `${count(m.pending)} pending` : '',
-    count(m.dropped) ? `${count(m.dropped)} dropped` : '',
+    t('project.release.mergedOf', '{count} of {total} merged', { count: count(m.merged), total: Math.max(total, 0) }),
+    count(m.pending) ? t('project.release.pending', '{count} pending', { count: count(m.pending) }) : '',
+    count(m.dropped) ? t('project.release.dropped', '{count} dropped', { count: count(m.dropped) }) : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -1152,7 +1184,7 @@ export function releaseMergedText(merged) {
  * shows (`menu`). `add`: the owner may add one here (never on a paired
  * relay's page: release ops are the home's alone).
  */
-export function releasesModel(groups, { can = () => false, sliceKeys = new Map(), milestoneKeys = new Map() } = {}) {
+export function releasesModel(groups, { can = () => false, sliceKeys = new Map(), milestoneKeys = new Map(), order = 'manual' } = {}) {
   const rows = list(groups).filter((group) => toText(group?.id)).map((group) => {
     const released = group.state === 'released';
     const release = released ? obj(group.release) : null;
@@ -1162,7 +1194,7 @@ export function releasesModel(groups, { can = () => false, sliceKeys = new Map()
       title: toText(group.title),
       goal: toText(group.goal),
       state: released ? 'released' : 'open',
-      stateText: released ? 'released' : 'open',
+      stateText: released ? t('project.release.stateReleased', 'released') : t('project.release.stateOpen', 'open'),
       released,
       version: Number.isSafeInteger(group.version) ? group.version : null,
       progress: progressView(group.progress),
@@ -1182,7 +1214,10 @@ export function releasesModel(groups, { can = () => false, sliceKeys = new Map()
       menu: can('release.change'),
     };
   });
-  return { groups: rows, add: can('release.add') };
+  // Sorted by version (the home's setting): no drag, a line says why to who could drag.
+  const sorted = releaseOrderSorted(order);
+  const hint = sorted && rows.length > 1 && rows.some((row) => row.menu) ? releaseOrderHint(order) : '';
+  return { groups: rows, add: can('release.add'), sorted, hint };
 }
 
 /**
@@ -1195,17 +1230,17 @@ export function releaseMenuItems(group) {
   const g = obj(group);
   if (g.state === 'released') {
     return [
-      { id: 'change', label: 'Change…' },
-      { id: 'notes', label: 'Edit notes…' },
-      { id: 'reopen', label: 'Reopen' },
-      { id: 'delete', label: 'Delete…' },
+      { id: 'change', label: t('project.releaseMenu.change', 'Change…') },
+      { id: 'notes', label: t('project.releaseMenu.notes', 'Edit notes…') },
+      { id: 'reopen', label: t('common.action.reopen', 'Reopen') },
+      { id: 'delete', label: t('project.releaseMenu.delete', 'Delete…') },
     ];
   }
   return [
-    { id: 'change', label: 'Change…' },
-    { id: 'fill', label: 'Milestones and slices…' },
-    { id: 'close', label: 'Close as release…' },
-    { id: 'delete', label: 'Delete…' },
+    { id: 'change', label: t('project.releaseMenu.change', 'Change…') },
+    { id: 'fill', label: t('project.releaseMenu.fill', 'Milestones and slices…') },
+    { id: 'close', label: t('project.releaseMenu.close', 'Close as release…') },
+    { id: 'delete', label: t('project.releaseMenu.delete', 'Delete…') },
   ];
 }
 
@@ -1228,12 +1263,14 @@ export function keyList(text) {
  * `sliceFilters`: each milestone funnel's `{ states, search }` by milestone
  * id (milestoneSliceFilter), which leaves out slices beside the page's search;
  * `shownSlices`: the ids of slices asked for, which no milestone funnel hides.
+ * `releaseMode` and `shownReleases`: the page funnel's release groups (see
+ * releaseFilter); a group left out takes its milestones and Single slices.
  * Progress and counts count every slice.
  */
 // "" (no drag) or "on".
 const dragState = (off) => (off ? '' : 'on');
 
-export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = now, formatDate = formatPausedUntil, formatTime = usageTimeText, filterMode = 'all', shownAnyway = null, search = '', sliceFilters = null, shownSlices = null, allowed = null, readOnlyText = '' } = {}) {
+export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = now, formatDate = formatPausedUntil, formatTime = usageTimeText, filterMode = 'all', shownAnyway = null, search = '', sliceFilters = null, shownSlices = null, releaseMode = 'all', shownReleases = null, allowed = null, readOnlyText = '' } = {}) {
   const data = obj(page);
   const project = obj(data.project);
   const readOnlyReason = toText(data.readOnlyReason);
@@ -1242,13 +1279,15 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
   const can = (op) => !readOnly && (!allowed || allowed.has(op));
   const links = list(data.links);
   const keys = { slices: new Map(), milestones: new Map(), releases: new Map(list(data.releaseGroups).map((group) => [toText(group?.id), toText(group?.key)])) };
-  const titles = { slices: new Map(), milestones: new Map() };
+  // Each item's own sums, shown where it unfolds.
+  const counted = itemUsage(data);
+  const usageText = (map, id) => itemUsageText(map.get(toText(id)), counted.measure);
   const current = toText(data.currentMilestoneId);
   const home = obj(data.home);
   const activity = activityModel(data.activity, { now, selfNow, homeUrl: home.self === false ? toText(home.url) : '' });
   // The slices a working session carries now, by id and by key.
   const workingSessions = activity.sessions.filter((session) => session.working);
-  const roots = new Map(activity.sessions.map((session) => [session.id, session.rootId]));
+  const roots = chainRoots(activity.sessions, data.milestones);
   const where = liveWhere(data.activity, home);
   const working = new Set(workingSessions
     .flatMap((session) => [session.sliceId && `id:${session.sliceId}`, session.sliceKey && `key:${session.sliceKey}`]).filter(Boolean));
@@ -1256,11 +1295,11 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
   const found = pageSearch(data.milestones, search);
   const milestones = list(data.milestones).map((milestone) => {
     keys.milestones.set(toText(milestone?.id), toText(milestone?.key));
-    titles.milestones.set(toText(milestone?.id), toText(milestone?.title) || toText(milestone?.key));
     const slices = list(milestone?.slices).map((slice) => {
       keys.slices.set(toText(slice?.id), toText(slice?.key));
-      titles.slices.set(toText(slice?.id), toText(slice?.title));
-      return sliceModel(slice, { links, readOnly, working, workingSessions, roots, can, projectBranch: toText(obj(project.repo).branch), releaseKeys: keys.releases, where });
+      const model = sliceModel(slice, { links, readOnly, working, workingSessions, roots, can, projectBranch: toText(obj(project.repo).branch), releaseKeys: keys.releases, where });
+      model.usageText = usageText(counted.slices, slice?.id);
+      return model;
     });
     const kept = slices.filter((slice) => slice.state !== 'dropped');
     const state = toText(milestone?.state);
@@ -1284,6 +1323,7 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
       closed: milestone?.state === 'closed',
       parked: milestone?.state === 'parked',
       progress: progressView(milestone?.progress),
+      usageText: usageText(counted.milestones, milestone?.id),
       open: !!current && toText(milestone?.id) === current,
       // A spinner while one of its slices is active or being verified; else a check once it is done.
       running: slices.some((slice) => slice.active || slice.verifying),
@@ -1312,45 +1352,50 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
   if (can('slice.move') && movable.length > 1) {
     for (const milestone of movable) for (const slice of milestone.slices) slice.move = !!slice.id;
   }
-  const releases = releasesModel(data.releaseGroups, { can, sliceKeys: keys.slices, milestoneKeys: keys.milestones });
+  const releases = releasesModel(data.releaseGroups, { can, sliceKeys: keys.slices, milestoneKeys: keys.milestones, order: data.releaseOrder });
+  for (const group of releases.groups) group.usageText = usageText(counted.releaseGroups, group.id);
+  const releaseShown = releaseFilter(releases.groups, { mode: releaseMode, shownAnyway: shownReleases });
   const verifications = list(data.verifications).filter((item) => toText(item?.id));
   // An import's draft: where the import stands, in place of "Nothing waits on you".
   const importState = data.importPending === true ? projectImportState({ importState: data.importState }) : '';
-  const importNote = importState === 'proposed' ? 'The import proposed this draft: confirm or discard it.' : (importState ? projectImportStateNote({ importState }) : '');
+  const importNote = importState === 'proposed' ? t('project.import.proposedNote', 'The import proposed this draft: confirm or discard it.') : (importState ? projectImportStateNote({ importState }) : '');
   return {
     id: toText(project.id),
-    name: toText(project.name) || toText(project.key) || 'Project',
+    name: toText(project.name) || toText(project.key) || t('project.page.projectFallback', 'Project'),
     key: toText(project.key),
     // The project's version as shown: Add milestone sends it.
     version: Number.isSafeInteger(project.version) ? project.version : null,
     addMilestone: can('milestone.add') && !!toText(project.id),
     stateText: projectStateText(project, { formatDate }),
     readOnly,
-    readOnlyText: readOnly ? (toText(readOnlyText) || READ_ONLY_TEXT[readOnlyReason] || 'Read-only.') : '',
+    readOnlyText: readOnly ? (toText(readOnlyText) || READ_ONLY_TEXT[readOnlyReason] || t('project.readOnly.plain', 'Read-only.')) : '',
     // The Verify / Reject of the cards that wait on the owner.
     answerVerifications: can('verification.answer'),
     progress: progressView(data.progress),
     warningsText: (() => {
       const n = list(data.warnings).length;
-      return n ? `⚠ ${n} ${n === 1 ? 'warning' : 'warnings'}` : '';
+      return n ? `⚠ ${warningCount(n)}` : '';
     })(),
     projectLinks: links.filter((link) => !toText(link?.sliceId)).map(linkModel),
     blocks: {
       milestones: {
         milestones,
         filter,
-        funnel: funnelModel(filter, milestones, { search, found }),
+        funnel: funnelModel(filter, milestones, { search, found, releases: releaseShown }),
         // The release groups above the milestones (read for everyone, the owner's to edit).
         releases,
+        // The page funnel's choice of them: the groups it leaves out (with
+        // their milestones and Single slices) and its section's choices.
+        releaseFilter: releaseShown,
         // The milestones nested by group (project-page-releases.mjs), null while there is none.
-        nest: releaseNesting(milestones, releases),
+        nest: releaseNesting(milestones, releases, releaseShown.hidden),
         // Milestones move only while two of them may.
         dragMilestones: milestones.filter((milestone) => milestone.drag).length > 1,
         emptyText: (() => {
-          if (!milestones.length) return 'No milestones yet.';
+          if (!milestones.length) return t('project.milestones.none', 'No milestones yet.');
           if (!milestones.every((milestone) => milestone.hidden)) return '';
-          if (found) return 'No match.';
-          return filter.mode === 'finished' ? 'No milestone is finished yet.' : 'Every milestone is finished and hidden.';
+          if (found) return t('project.milestones.noMatch', 'No match.');
+          return filter.mode === 'finished' ? t('project.milestones.noneFinished', 'No milestone is finished yet.') : t('project.milestones.allFinishedHidden', 'Every milestone is finished and hidden.');
         })(),
       },
       waiting: {
@@ -1359,17 +1404,16 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
         importState,
         importNote,
         importSessionId: importState ? toText(data.importConversationId) : '',
-        emptyText: verifications.length || activity.cards.length || importNote ? '' : 'Nothing waits on you.',
+        emptyText: verifications.length || activity.cards.length || importNote ? '' : t('project.waiting.none', 'Nothing waits on you.'),
       },
       running: {
         sessions: activity.sessions,
         notes: activity.notes,
-        emptyText: activity.sessions.length ? '' : 'No session carries this project.',
+        emptyText: activity.sessions.length ? '' : t('project.running.none', 'No session carries this project.'),
       },
-      usage: usageModel(data, { titles, now, formatTime }),
       changes: (() => {
         const changes = changesModel(data.history, keys, { lastSeen, now });
-        return { ...changes, emptyText: changes.rows.length ? '' : 'No changes yet.' };
+        return { ...changes, emptyText: changes.rows.length ? '' : t('project.changes.none', 'No changes yet.') };
       })(),
     },
     // Filled once the relay gives them; shown only then.
@@ -1377,7 +1421,9 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
       warnings: list(data.warnings)
         .filter((warning) => toText(warning?.text))
         .map((warning) => [toText(warning.sliceKey), toText(warning.text)].filter(Boolean).join(': ')),
-      moveStuck: data.moveStuck ? `Its move to another relay is stuck${toText(data.moveStuck.since) ? ` since ${formatDate(data.moveStuck.since)}` : ''}.` : '',
+      moveStuck: data.moveStuck ? (toText(data.moveStuck.since)
+        ? t('project.page.moveStuckSince', 'Its move to another relay is stuck since {date}.', { date: formatDate(data.moveStuck.since) })
+        : t('project.page.moveStuck', 'Its move to another relay is stuck.')) : '',
     },
   };
 }
@@ -1398,7 +1444,7 @@ function actionButton(doc, className, label, data) {
   return node;
 }
 
-function openThereLink(doc, url, label = 'Open there') {
+function openThereLink(doc, url, label = t('common.action.openThere', 'Open there')) {
   const link = el(doc, 'a', 'project-page-open-there', label);
   link.href = url;
   link.target = '_blank';
@@ -1414,7 +1460,7 @@ function progressNode(doc, progress, { tag = 'div', className = '', name = progr
   bar.setAttribute('aria-valuemin', '0');
   bar.setAttribute('aria-valuemax', String(progress.total));
   bar.setAttribute('aria-valuenow', String(progress.verified));
-  bar.setAttribute('aria-valuetext', progress.total > 0 ? `${progress.verified} of ${progress.total} verified` : progress.label);
+  bar.setAttribute('aria-valuetext', progress.total > 0 ? t('project.progress.valueText', '{verified} of {total} verified', { verified: progress.verified, total: progress.total }) : progress.label);
   bar.setAttribute('aria-label', name);
   const fill = el(doc, 'span', 'project-bar-fill');
   fill.style.width = `${progress.percent}%`;
@@ -1432,8 +1478,8 @@ function linksNode(doc, links, { removable = '', projectId = '' } = {}) {
     else item.textContent = link.text;
     if (removable && link.id) {
       const remove = actionButton(doc, 'project-link-remove', '×', { pageAction: 'remove-link', projectId, sliceId: removable, linkId: link.id, linkText: link.text });
-      remove.setAttribute('aria-label', `Remove link ${link.text}`);
-      remove.title = 'Remove link';
+      remove.setAttribute('aria-label', t('project.link.removeNamed', 'Remove link {link}', { link: link.text }));
+      remove.title = t('project.link.remove', 'Remove link');
       item.append(' ', remove);
     }
     node.append(item);
@@ -1463,7 +1509,7 @@ export function sliceBodyId(projectId, sliceId) {
 
 // Whether the row has anything beyond its head and owner line to fold away.
 function hasFold(slice) {
-  return !!(slice.targetBranch || slice.commit || slice.checkText || slice.checkAgain || slice.warnings.length || list(slice.dismissed).length || slice.note || slice.links.length || list(slice.contributors).length);
+  return !!(slice.targetBranch || slice.verifiedBy || slice.commit || slice.external || slice.checkText || slice.checkAgain || slice.warnings.length || list(slice.dismissed).length || slice.note || slice.links.length || list(slice.contributors).length || slice.usageText);
 }
 
 const DROPPABLE = new Set(['planned', 'ready', 'in_progress', 'implemented']);
@@ -1473,17 +1519,20 @@ const DROPPABLE = new Set(['planned', 'ready', 'in_progress', 'implemented']);
  * always; Reopen for a verified slice; Move to milestone when another open
  * or parked milestone takes it (`move`); Release claim for one in progress
  * that a session holds (`claimed`); Drop while it is not verified or
- * dropped; Restore for a dropped one (back to planned).
+ * dropped; Restore for a dropped one (back to planned); Mark verified… for
+ * an implemented, in-progress or ready one (`verify`: the page may write it).
  */
-export function sliceMenuItems({ state = '', move = false, claimed = false, releaseGroup = false } = {}) {
-  const items = [{ id: 'edit', label: 'Edit…' }];
-  if (state === 'verified') items.push({ id: 'reopen', label: 'Reopen…' });
-  if (move) items.push({ id: 'move', label: 'Move to milestone…' });
+export function sliceMenuItems({ state = '', move = false, claimed = false, releaseGroup = false, verify = false } = {}) {
+  const items = [{ id: 'edit', label: t('project.sliceMenu.edit', 'Edit…') }];
+  if (state === 'verified') items.push({ id: 'reopen', label: t('project.sliceMenu.reopen', 'Reopen…') });
+  // The owner's own verify (`verify`: the page may write it).
+  if (verify && OWNER_VERIFY_STATES.has(state)) items.push({ id: 'verify', label: t('project.sliceMenu.verify', 'Mark verified…') });
+  if (move) items.push({ id: 'move', label: t('project.sliceMenu.move', 'Move to milestone…') });
   // The project has release groups: put it in one, move it, or take it out.
-  if (releaseGroup) items.push({ id: 'release-group', label: 'Release group…' });
-  if (state === 'in_progress' && claimed) items.push({ id: 'release', label: 'Release claim…' });
-  if (DROPPABLE.has(state)) items.push({ id: 'drop', label: 'Drop…' });
-  if (state === 'dropped') items.push({ id: 'restore', label: 'Restore to planned' });
+  if (releaseGroup) items.push({ id: 'release-group', label: t('project.sliceMenu.releaseGroup', 'Release group…') });
+  if (state === 'in_progress' && claimed) items.push({ id: 'release', label: t('project.sliceMenu.release', 'Release claim…') });
+  if (DROPPABLE.has(state)) items.push({ id: 'drop', label: t('project.sliceMenu.drop', 'Drop…') });
+  if (state === 'dropped') items.push({ id: 'restore', label: t('project.sliceMenu.restore', 'Restore to planned') });
   return items;
 }
 
@@ -1492,8 +1541,8 @@ export function sliceMenuItems({ state = '', move = false, claimed = false, rele
 function sliceMenuButton(doc, slice, projectId) {
   const button = actionButton(doc, 'project-slice-menu', MENU_MARK, { pageAction: 'slice-menu', projectId, sliceId: slice.id, sliceKey: slice.key, version: slice.version ?? '' });
   button.setAttribute('aria-haspopup', 'menu');
-  button.setAttribute('aria-label', `Slice ${slice.key || slice.title}: actions`);
-  button.title = 'Slice actions';
+  button.setAttribute('aria-label', t('project.slice.actionsNamed', 'Slice {slice}: actions', { slice: slice.key || slice.title }));
+  button.title = t('project.slice.actions', 'Slice actions');
   return button;
 }
 
@@ -1524,18 +1573,18 @@ function sliceNode(doc, slice, { projectId, open = false }) {
   if (slice.warnings.length) {
     const badge = el(doc, 'span', 'project-slice-warn', `⚠ ${slice.warnings.length}`);
     badge.title = slice.warnings.join('\n');
-    badge.setAttribute('aria-label', `${slice.warnings.length} ${slice.warnings.length === 1 ? 'warning' : 'warnings'}`);
+    badge.setAttribute('aria-label', warningCount(slice.warnings.length));
     head.append(badge);
   }
   head.append(el(doc, 'span', 'project-slice-key', slice.key));
   head.append(el(doc, 'span', 'project-slice-title', slice.title));
   if (slice.releaseKey) {
     const chip = el(doc, 'span', 'project-slice-release', slice.releaseKey);
-    chip.title = `Release group ${slice.releaseKey}`;
-    chip.setAttribute('aria-label', `Release group ${slice.releaseKey}`);
+    chip.title = t('project.slice.releaseGroup', 'Release group {group}', { group: slice.releaseKey });
+    chip.setAttribute('aria-label', chip.title);
     head.append(chip);
   }
-  if (slice.awaitingOwner) head.append(el(doc, 'span', 'project-slice-waits', 'waits on you'));
+  if (slice.awaitingOwner) head.append(el(doc, 'span', 'project-slice-waits', t('project.slice.waitsOnYou', 'waits on you')));
   if (folds && slice.foldWarning) {
     // Shown while folded only: what the fold hides needs the owner.
     const mark = el(doc, 'span', 'project-slice-fold-warn', '!');
@@ -1550,7 +1599,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
   // a tap beside it folds nothing.
   if (slice.menu) row.append(toolsStrip(doc, 'project-slice-tools', [sliceMenuButton(doc, slice, projectId)]));
   if (slice.owner) {
-    const owner = el(doc, 'div', 'project-slice-owner', 'Owner session: ');
+    const owner = el(doc, 'div', 'project-slice-owner', `${t('project.slice.ownerSession', 'Owner session:')} `);
     if (slice.owner.sessionId) owner.append(actionButton(doc, 'project-page-session', slice.owner.text, { pageAction: 'open', sessionId: slice.owner.sessionId }));
     else owner.append(doc.createTextNode(slice.owner.text));
     row.append(owner);
@@ -1559,17 +1608,19 @@ function sliceNode(doc, slice, { projectId, open = false }) {
   const body = el(doc, 'div', 'project-slice-body');
   body.id = bodyId;
   body.hidden = !open;
-  if (slice.targetBranch) body.append(el(doc, 'div', 'project-slice-target', `Target branch ${slice.targetBranch}`));
-  if (slice.commit) body.append(el(doc, 'div', 'project-slice-commit', `Commit ${slice.commit}`));
+  if (slice.targetBranch) body.append(el(doc, 'div', 'project-slice-target', t('project.slice.targetBranch', 'Target branch {branch}', { branch: slice.targetBranch })));
+  if (slice.verifiedBy) body.append(el(doc, 'div', 'project-slice-verified-by', slice.verifiedBy));
+  if (slice.commit) body.append(el(doc, 'div', 'project-slice-commit', t('project.slice.commit', 'Commit {commit}', { commit: slice.commit })));
+  if (slice.external) body.append(el(doc, 'div', 'project-slice-commit project-slice-external', slice.external));
   if (slice.checkText) {
     const check = el(doc, 'div', `project-slice-check is-${slice.checkResult}`, slice.checkText);
     if (slice.checkAgain) {
       check.append(doc.createTextNode(' '));
-      check.append(actionButton(doc, 'project-page-check-again', 'Check again', { pageAction: 'check-again', projectId, sliceId: slice.id }));
+      check.append(actionButton(doc, 'project-page-check-again', t('project.slice.checkAgain', 'Check again'), { pageAction: 'check-again', projectId, sliceId: slice.id }));
     }
     body.append(check);
   } else if (slice.checkAgain) {
-    body.append(actionButton(doc, 'project-page-check-again', 'Check again', { pageAction: 'check-again', projectId, sliceId: slice.id }));
+    body.append(actionButton(doc, 'project-page-check-again', t('project.slice.checkAgain', 'Check again'), { pageAction: 'check-again', projectId, sliceId: slice.id }));
   }
   const items = list(slice.warningItems).length ? slice.warningItems : slice.warnings.map((text) => ({ text }));
   if (items.length) {
@@ -1582,7 +1633,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
       // The text keeps its own node; Dismiss… goes beside it.
       const line = el(doc, 'li', 'project-slice-warning-row');
       line.append(el(doc, 'span', 'project-slice-warning', item.text), doc.createTextNode(' '));
-      line.append(actionButton(doc, 'project-page-warning-dismiss', 'Dismiss…', { pageAction: 'warning-dismiss', projectId, sliceId: slice.id, kind: item.kind }));
+      line.append(actionButton(doc, 'project-page-warning-dismiss', t('project.warning.dismiss', 'Dismiss…'), { pageAction: 'warning-dismiss', projectId, sliceId: slice.id, kind: item.kind }));
       warnings.append(line);
     }
     body.append(warnings);
@@ -1594,7 +1645,7 @@ function sliceNode(doc, slice, { projectId, open = false }) {
       line.append(el(doc, 'span', 'project-slice-dismissed-item', item.text));
       if (item.undo) {
         line.append(doc.createTextNode(' '));
-        line.append(actionButton(doc, 'project-page-warning-undismiss', 'Undo', { pageAction: 'warning-undismiss', projectId, sliceId: slice.id, kind: item.kind }));
+        line.append(actionButton(doc, 'project-page-warning-undismiss', t('common.action.undo', 'Undo'), { pageAction: 'warning-undismiss', projectId, sliceId: slice.id, kind: item.kind }));
       }
       dismissed.append(line);
     }
@@ -1603,13 +1654,38 @@ function sliceNode(doc, slice, { projectId, open = false }) {
   if (slice.note) body.append(el(doc, 'p', 'project-slice-note', slice.note));
   if (list(slice.contributors).length) body.append(contributorsNode(doc, slice.contributors, { el, actionButton }));
   if (slice.links.length) body.append(linksNode(doc, slice.links, { removable: slice.menu ? slice.id : '', projectId }));
+  if (slice.usageText) body.append(el(doc, 'p', 'project-item-usage project-slice-usage', slice.usageText));
   row.append(body);
   return row;
 }
 
+// The dialogs' shared words.
+const THE_SLICE = () => t('project.dialog.theSlice', 'the slice');
+const THE_GROUP = () => t('project.dialog.theGroup', 'the release group');
+const WHY = () => t('project.dialog.why', 'Why');
+const CANCEL = () => t('common.action.cancel', 'Cancel');
+const SAVE = () => t('common.action.save', 'Save');
+const ADD = () => t('common.action.add', 'Add');
+const OPTIONAL = () => t('project.dialog.optional', 'Optional');
+const FIELD_TITLE = () => t('project.dialog.title', 'Title');
+const FIELD_GOAL = () => t('project.dialog.goal', 'Goal');
+const FIELD_KEY = () => t('project.dialog.key', 'Key');
+const FIELD_COMMIT = () => t('project.dialog.commit', 'Commit');
+const KEY_HINT = () => t('project.dialog.keyHint', 'Letters, digits, ., - and _.');
+const RELEASE_NOTES = () => t('project.dialog.releaseNotes', 'Release notes');
+
+// "It is in progress: no implementer handed it in."
+function verifyNotHandedIn(state) {
+  switch (state) {
+    case 'in_progress': return t('project.verifyDialog.notHandedInProgress', 'It is in progress: no implementer handed it in.');
+    case 'ready': return t('project.verifyDialog.notHandedInReady', 'It is ready: no implementer handed it in.');
+    default: return t('project.verifyDialog.notHandedIn', 'It is {state}: no implementer handed it in.', { state: (SLICE_STATE_TEXT[state] || state).toLowerCase() });
+  }
+}
+
 const REOPEN_STATES = Object.freeze([
-  ['in_progress', 'In progress', 'You take it back to work on.'],
-  ['implemented', 'Implemented', 'The work stands; it is verified again.'],
+  ['in_progress', SLICE_STATE_TEXT.in_progress, t('project.reopen.inProgressHint', 'You take it back to work on.')],
+  ['implemented', SLICE_STATE_TEXT.implemented, t('project.reopen.implementedHint', 'The work stands; it is verified again.')],
 ]);
 
 /**
@@ -1623,11 +1699,11 @@ export function reopenDialogNode(doc, { sliceKey = '', noteMax = 4000 } = {}) {
   dialog.setAttribute('aria-labelledby', 'project-reopen-title');
   const form = el(doc, 'form', 'project-reopen-form');
   form.noValidate = true;
-  const title = el(doc, 'h3', 'project-reopen-title', `Reopen ${toText(sliceKey) || 'the slice'}`);
+  const title = el(doc, 'h3', 'project-reopen-title', t('project.reopen.title', 'Reopen {slice}', { slice: toText(sliceKey) || THE_SLICE() }));
   title.id = 'project-reopen-title';
-  form.append(title, el(doc, 'p', 'project-reopen-lead', 'Its verification, commit and commit check leave the slice; the history keeps them, with your reason.'));
+  form.append(title, el(doc, 'p', 'project-reopen-lead', t('project.reopen.lead', 'Its verification, commit and commit check leave the slice; the history keeps them, with your reason.')));
   const states = el(doc, 'fieldset', 'project-reopen-states');
-  states.append(el(doc, 'legend', '', 'Back to'));
+  states.append(el(doc, 'legend', '', t('project.reopen.backTo', 'Back to')));
   for (const [value, label, hint] of REOPEN_STATES) {
     const option = el(doc, 'label', 'project-reopen-state');
     const input = doc.createElement('input');
@@ -1639,7 +1715,7 @@ export function reopenDialogNode(doc, { sliceKey = '', noteMax = 4000 } = {}) {
     states.append(option);
   }
   form.append(states);
-  const noteLabel = el(doc, 'label', 'project-reopen-note-label', 'Why');
+  const noteLabel = el(doc, 'label', 'project-reopen-note-label', WHY());
   noteLabel.htmlFor = 'project-reopen-note';
   const note = doc.createElement('textarea');
   note.id = 'project-reopen-note';
@@ -1648,16 +1724,16 @@ export function reopenDialogNode(doc, { sliceKey = '', noteMax = 4000 } = {}) {
   note.rows = 4;
   note.required = true;
   note.maxLength = noteMax;
-  note.placeholder = 'What the verification missed';
+  note.placeholder = t('project.reopen.notePlaceholder', 'What the verification missed');
   form.append(noteLabel, note);
   const error = el(doc, 'p', 'project-reopen-error');
   error.setAttribute('role', 'alert');
   error.hidden = true;
   form.append(error);
   const actions = el(doc, 'div', 'project-reopen-actions');
-  const cancel = el(doc, 'button', 'project-reopen-cancel', 'Cancel');
+  const cancel = el(doc, 'button', 'project-reopen-cancel', CANCEL());
   cancel.type = 'button';
-  const submit = el(doc, 'button', 'project-reopen-submit', 'Reopen');
+  const submit = el(doc, 'button', 'project-reopen-submit', t('common.action.reopen', 'Reopen'));
   submit.type = 'submit';
   actions.append(cancel, submit);
   form.append(actions);
@@ -1690,8 +1766,8 @@ export function moveTargets(page, sliceId) {
 
 /** Fills the Move dialog's position list for `target`: at the end, or after one of its slices. */
 export function fillMovePositions(doc, select, target) {
-  const options = [['', 'At the end']];
-  for (const key of target?.slices || []) options.push([key, `After ${key}`]);
+  const options = [['', t('project.move.atEnd', 'At the end')]];
+  for (const key of target?.slices || []) options.push([key, t('project.move.after', 'After {key}', { key })]);
   select.replaceChildren(...options.map(([value, label]) => {
     const option = doc.createElement('option');
     option.value = value;
@@ -1711,10 +1787,10 @@ export function moveDialogNode(doc, { sliceKey = '', targets = [] } = {}) {
   dialog.setAttribute('aria-labelledby', 'project-move-title');
   const form = el(doc, 'form', 'project-reopen-form project-move-form');
   form.noValidate = true;
-  const title = el(doc, 'h3', 'project-reopen-title', `Move ${toText(sliceKey) || 'the slice'} to milestone`);
+  const title = el(doc, 'h3', 'project-reopen-title', t('project.move.title', 'Move {slice} to milestone', { slice: toText(sliceKey) || THE_SLICE() }));
   title.id = 'project-move-title';
-  form.append(title, el(doc, 'p', 'project-reopen-lead', 'It keeps its id, state, history, links and verification.'));
-  const milestoneLabel = el(doc, 'label', 'project-reopen-note-label', 'Milestone');
+  form.append(title, el(doc, 'p', 'project-reopen-lead', t('project.move.lead', 'It keeps its id, state, history, links and verification.')));
+  const milestoneLabel = el(doc, 'label', 'project-reopen-note-label', t('project.move.milestone', 'Milestone'));
   milestoneLabel.htmlFor = 'project-move-milestone';
   const milestone = doc.createElement('select');
   milestone.id = 'project-move-milestone';
@@ -1723,10 +1799,10 @@ export function moveDialogNode(doc, { sliceKey = '', targets = [] } = {}) {
   for (const target of targets) {
     const option = doc.createElement('option');
     option.value = target.id;
-    option.textContent = target.parked ? `${target.title} (parked: counts nowhere)` : target.title;
+    option.textContent = target.parked ? t('project.move.parkedTarget', '{milestone} (parked: counts nowhere)', { milestone: target.title }) : target.title;
     milestone.append(option);
   }
-  const positionLabel = el(doc, 'label', 'project-reopen-note-label', 'Position');
+  const positionLabel = el(doc, 'label', 'project-reopen-note-label', t('project.move.position', 'Position'));
   positionLabel.htmlFor = 'project-move-after';
   const position = doc.createElement('select');
   position.id = 'project-move-after';
@@ -1739,9 +1815,9 @@ export function moveDialogNode(doc, { sliceKey = '', targets = [] } = {}) {
   error.hidden = true;
   form.append(error);
   const actions = el(doc, 'div', 'project-reopen-actions');
-  const cancel = el(doc, 'button', 'project-reopen-cancel', 'Cancel');
+  const cancel = el(doc, 'button', 'project-reopen-cancel', CANCEL());
   cancel.type = 'button';
-  const submit = el(doc, 'button', 'project-reopen-submit', 'Move');
+  const submit = el(doc, 'button', 'project-reopen-submit', t('project.move.submit', 'Move'));
   submit.type = 'submit';
   actions.append(cancel, submit);
   form.append(actions);
@@ -1764,7 +1840,7 @@ export const ITEM_KEY_PATTERN = '[A-Za-z0-9._\\-]+';
  * placeholder, options: [[value, label, hint]] }`. Every text goes in as
  * text, never as HTML.
  */
-export function formDialogNode(doc, { id, title, lead = '', fields = [], submitLabel = 'Save' }) {
+export function formDialogNode(doc, { id, title, lead = '', fields = [], submitLabel = SAVE() }) {
   const dialog = el(doc, 'dialog', `project-reopen-dialog project-form-dialog project-${id}-dialog`);
   dialog.setAttribute('aria-labelledby', `project-${id}-title`);
   const form = el(doc, 'form', `project-reopen-form project-${id}-form`);
@@ -1826,7 +1902,7 @@ export function formDialogNode(doc, { id, title, lead = '', fields = [], submitL
   error.hidden = true;
   form.append(error);
   const actions = el(doc, 'div', 'project-reopen-actions');
-  const cancel = el(doc, 'button', 'project-reopen-cancel', 'Cancel');
+  const cancel = el(doc, 'button', 'project-reopen-cancel', CANCEL());
   cancel.type = 'button';
   const submit = el(doc, 'button', 'project-reopen-submit', submitLabel);
   submit.type = 'submit';
@@ -1846,21 +1922,21 @@ export function milestoneDialogNode(doc, { milestone = null } = {}) {
   const closed = m?.state === 'closed';
   return formDialogNode(doc, {
     id: 'milestone',
-    title: m ? `Rename ${toText(m.key) || 'the milestone'}` : 'Add milestone',
-    lead: m ? '' : 'It is added open, at the end or on top, as the project\'s relay places new milestones.',
-    submitLabel: m ? 'Save' : 'Add',
+    title: m ? t('project.milestoneDialog.renameTitle', 'Rename {milestone}', { milestone: toText(m.key) || t('project.milestoneDialog.theMilestone', 'the milestone') }) : t('project.milestoneDialog.addTitle', 'Add milestone'),
+    lead: m ? '' : t('project.milestoneDialog.addLead', 'It is added open, at the end or on top, as the project\'s relay places new milestones.'),
+    submitLabel: m ? SAVE() : ADD(),
     fields: [
-      { name: 'title', label: 'Title', value: m ? toText(m.ownTitle) : '', maxLength: FORM_LIMITS.title, required: true },
-      { name: 'goal', label: 'Goal', kind: 'textarea', rows: 3, value: m ? toText(m.goal) : '', maxLength: FORM_LIMITS.goal, placeholder: 'What it delivers (optional)' },
+      { name: 'title', label: FIELD_TITLE(), value: m ? toText(m.ownTitle) : '', maxLength: FORM_LIMITS.title, required: true },
+      { name: 'goal', label: FIELD_GOAL(), kind: 'textarea', rows: 3, value: m ? toText(m.goal) : '', maxLength: FORM_LIMITS.goal, placeholder: t('project.milestoneDialog.goalPlaceholder', 'What it delivers (optional)') },
       {
         name: 'key',
-        label: 'Key',
+        label: FIELD_KEY(),
         value: m ? toText(m.key) : '',
         maxLength: FORM_LIMITS.key,
         required: true,
         pattern: ITEM_KEY_PATTERN,
         readOnly: closed,
-        hint: closed ? 'A closed milestone keeps its key.' : 'Letters, digits, ., - and _.',
+        hint: closed ? t('project.milestoneDialog.keyKept', 'A closed milestone keeps its key.') : KEY_HINT(),
       },
     ],
   });
@@ -1875,23 +1951,23 @@ export function releaseGroupDialogNode(doc, { group = null } = {}) {
   const released = g?.state === 'released';
   return formDialogNode(doc, {
     id: 'release-group',
-    title: g ? `Change ${toText(g.key) || 'the release group'}` : 'Add release group',
-    lead: g ? '' : 'A release: the milestones and slices that ship together. It is added open; fill it from its ⋮ or a slice\'s.',
-    submitLabel: g ? 'Save' : 'Add',
+    title: g ? t('project.releaseDialog.changeTitle', 'Change {group}', { group: toText(g.key) || THE_GROUP() }) : t('project.releaseDialog.addTitle', 'Add release group'),
+    lead: g ? '' : t('project.releaseDialog.addLead', 'A release: the milestones and slices that ship together. It is added open; fill it from its ⋮ or a slice\'s.'),
+    submitLabel: g ? SAVE() : ADD(),
     fields: [
       {
         name: 'key',
-        label: 'Key',
+        label: FIELD_KEY(),
         value: g ? toText(g.key) : '',
         maxLength: FORM_LIMITS.key,
         required: true,
         pattern: ITEM_KEY_PATTERN,
         readOnly: released,
-        placeholder: g ? '' : 'e.g. 1.4.0',
-        hint: released ? 'A released group keeps its key.' : 'Letters, digits, ., - and _; the release version is prefilled with it.',
+        placeholder: g ? '' : t('project.releaseDialog.keyPlaceholder', 'e.g. 1.4.0'),
+        hint: released ? t('project.releaseDialog.keyKept', 'A released group keeps its key.') : t('project.releaseDialog.keyHint', 'Letters, digits, ., - and _; the release version is prefilled with it.'),
       },
-      { name: 'title', label: 'Title', value: g ? toText(g.title) : '', maxLength: FORM_LIMITS.title, placeholder: 'Optional' },
-      { name: 'goal', label: 'Goal', kind: 'textarea', rows: 3, value: g ? toText(g.goal) : '', maxLength: FORM_LIMITS.goal, placeholder: 'What it ships (optional)' },
+      { name: 'title', label: FIELD_TITLE(), value: g ? toText(g.title) : '', maxLength: FORM_LIMITS.title, placeholder: OPTIONAL() },
+      { name: 'goal', label: FIELD_GOAL(), kind: 'textarea', rows: 3, value: g ? toText(g.goal) : '', maxLength: FORM_LIMITS.goal, placeholder: t('project.releaseDialog.goalPlaceholder', 'What it ships (optional)') },
     ],
   });
 }
@@ -1904,11 +1980,11 @@ export function releaseMembersDialogNode(doc, { group }) {
   const g = obj(group);
   return formDialogNode(doc, {
     id: 'release-members',
-    title: `Milestones and slices of ${toText(g.key) || 'the release group'}`,
-    lead: 'Keys, separated by commas or spaces. A milestone brings all its slices; a slice counts in one release group only, so one taken here leaves the group it was in.',
+    title: t('project.membersDialog.title', 'Milestones and slices of {group}', { group: toText(g.key) || THE_GROUP() }),
+    lead: t('project.membersDialog.lead', 'Keys, separated by commas or spaces. A milestone brings all its slices; a slice counts in one release group only, so one taken here leaves the group it was in.'),
     fields: [
-      { name: 'milestones', label: 'Milestones', kind: 'textarea', rows: 2, value: list(g.milestoneKeys).join(', '), maxLength: FORM_LIMITS.note },
-      { name: 'slices', label: 'Slices', kind: 'textarea', rows: 2, value: list(g.sliceKeys).join(', '), maxLength: FORM_LIMITS.note },
+      { name: 'milestones', label: t('project.membersDialog.milestones', 'Milestones'), kind: 'textarea', rows: 2, value: list(g.milestoneKeys).join(', '), maxLength: FORM_LIMITS.note },
+      { name: 'slices', label: t('project.membersDialog.slices', 'Slices'), kind: 'textarea', rows: 2, value: list(g.sliceKeys).join(', '), maxLength: FORM_LIMITS.note },
     ],
   });
 }
@@ -1925,16 +2001,16 @@ export function releaseCloseDialogNode(doc, { group }) {
   const open = list(g.openKeys);
   const dialog = formDialogNode(doc, {
     id: 'release-close',
-    title: `Close ${toText(g.key) || 'the release group'} as a release`,
+    title: t('project.closeDialog.title', 'Close {group} as a release', { group: toText(g.key) || THE_GROUP() }),
     lead: open.length
-      ? `Not merged or dropped yet: ${keysText(open)}. The close goes once every slice is merged or dropped.`
-      : 'Every slice is merged or dropped. The release records the version, the commit and the notes.',
-    submitLabel: 'Close as release',
+      ? t('project.closeDialog.leadOpen', 'Not merged or dropped yet: {keys}. The close goes once every slice is merged or dropped.', { keys: keysText(open) })
+      : t('project.closeDialog.leadReady', 'Every slice is merged or dropped. The release records the version, the commit and the notes.'),
+    submitLabel: t('project.closeDialog.submit', 'Close as release'),
     fields: [
-      { name: 'releaseVersion', label: 'Release version', value: toText(g.key), maxLength: FORM_LIMITS.key, required: true },
-      { name: 'commit', label: 'Commit', value: '', maxLength: FORM_LIMITS.ref, required: true, placeholder: 'The commit it ships, its full id' },
-      { name: 'tag', label: 'Tag', value: '', maxLength: FORM_LIMITS.ref, placeholder: 'Optional' },
-      { name: 'notes', label: 'Release notes', kind: 'textarea', rows: 8, value: toText(g.notesDraft), maxLength: FORM_LIMITS.notes },
+      { name: 'releaseVersion', label: t('project.closeDialog.version', 'Release version'), value: toText(g.key), maxLength: FORM_LIMITS.key, required: true },
+      { name: 'commit', label: FIELD_COMMIT(), value: '', maxLength: FORM_LIMITS.ref, required: true, placeholder: t('project.closeDialog.commitPlaceholder', 'The commit it ships, its full id') },
+      { name: 'tag', label: t('project.closeDialog.tag', 'Tag'), value: '', maxLength: FORM_LIMITS.ref, placeholder: OPTIONAL() },
+      { name: 'notes', label: RELEASE_NOTES(), kind: 'textarea', rows: 8, value: toText(g.notesDraft), maxLength: FORM_LIMITS.notes },
     ],
   });
   const version = dialog.querySelector('[name="releaseVersion"]');
@@ -1954,8 +2030,8 @@ export function releaseNotesDialogNode(doc, { group }) {
   const g = obj(group);
   return formDialogNode(doc, {
     id: 'release-notes',
-    title: `Release notes of ${toText(obj(g.release).releaseVersion) || toText(g.key) || 'the release'}`,
-    fields: [{ name: 'notes', label: 'Release notes', kind: 'textarea', rows: 10, value: toText(obj(g.release).notes), maxLength: FORM_LIMITS.notes }],
+    title: t('project.notesDialog.title', 'Release notes of {release}', { release: toText(obj(g.release).releaseVersion) || toText(g.key) || t('project.notesDialog.theRelease', 'the release') }),
+    fields: [{ name: 'notes', label: RELEASE_NOTES(), kind: 'textarea', rows: 10, value: toText(obj(g.release).notes), maxLength: FORM_LIMITS.notes }],
   });
 }
 
@@ -1967,20 +2043,20 @@ export function sliceReleaseGroupDialogNode(doc, { slice, groups = [], current =
   const s = obj(slice);
   const options = list(groups)
     .filter((group) => toText(group?.id) && (group.state !== 'released' || toText(group.id) === current))
-    .map((group) => [toText(group.id), `${toText(group.key)}${group.state === 'released' ? ' (released)' : ''}`, toText(group.title)]);
-  options.push(['', 'None', 'In no release group']);
+    .map((group) => [toText(group.id), group.state === 'released' ? t('project.sliceReleaseDialog.released', '{group} (released)', { group: toText(group.key) }) : toText(group.key), toText(group.title)]);
+  options.push(['', t('project.sliceReleaseDialog.none', 'None'), t('project.sliceReleaseDialog.noneHint', 'In no release group')]);
   return formDialogNode(doc, {
     id: 'slice-release',
-    title: `Release group of ${toText(s.key) || 'the slice'}`,
-    lead: 'A slice counts in one release group: choosing another moves it there.',
-    submitLabel: 'Save',
-    fields: [{ name: 'releaseGroupId', label: 'Release group', kind: 'radio', value: current, options }],
+    title: t('project.sliceReleaseDialog.title', 'Release group of {slice}', { slice: toText(s.key) || THE_SLICE() }),
+    lead: t('project.sliceReleaseDialog.lead', 'A slice counts in one release group: choosing another moves it there.'),
+    submitLabel: SAVE(),
+    fields: [{ name: 'releaseGroupId', label: t('project.sliceReleaseDialog.label', 'Release group'), kind: 'radio', value: current, options }],
   });
 }
 
 const SLICE_STATE_OPTIONS = Object.freeze([
-  ['planned', 'Planned', 'Not to be taken yet.'],
-  ['ready', 'Ready', 'An agent may take it.'],
+  ['planned', SLICE_STATE_TEXT.planned, t('project.sliceDialog.plannedHint', 'Not to be taken yet.')],
+  ['ready', SLICE_STATE_TEXT.ready, t('project.sliceDialog.readyHint', 'An agent may take it.')],
 ]);
 
 /**
@@ -2013,28 +2089,29 @@ export function dependencyKeysOf(value) {
 export function sliceDialogNode(doc, { slice = null, milestone = null, dependsOn = '' } = {}) {
   const s = slice ? obj(slice) : null;
   const fields = [];
-  if (!s) fields.push({ name: 'key', label: 'Key', maxLength: FORM_LIMITS.key, required: true, pattern: ITEM_KEY_PATTERN, hint: 'Letters, digits, ., - and _.' });
-  fields.push({ name: 'title', label: 'Title', value: s ? toText(s.title) : '', maxLength: FORM_LIMITS.title, required: true });
-  fields.push({ name: 'notes', label: 'Notes', kind: 'textarea', rows: 6, value: s ? (typeof s.notes === 'string' ? s.notes : '') : '', maxLength: FORM_LIMITS.notes, placeholder: 'Markdown (optional)' });
-  if (s) fields.push({ name: 'specRef', label: 'Spec', value: toText(s.specRef), maxLength: FORM_LIMITS.ref, placeholder: 'A path, link or heading (optional)' });
+  if (!s) fields.push({ name: 'key', label: FIELD_KEY(), maxLength: FORM_LIMITS.key, required: true, pattern: ITEM_KEY_PATTERN, hint: KEY_HINT() });
+  fields.push({ name: 'title', label: FIELD_TITLE(), value: s ? toText(s.title) : '', maxLength: FORM_LIMITS.title, required: true });
+  fields.push({ name: 'notes', label: t('project.sliceDialog.notes', 'Notes'), kind: 'textarea', rows: 6, value: s ? (typeof s.notes === 'string' ? s.notes : '') : '', maxLength: FORM_LIMITS.notes, placeholder: t('project.sliceDialog.notesPlaceholder', 'Markdown (optional)') });
+  if (s) fields.push({ name: 'specRef', label: t('project.sliceDialog.spec', 'Spec'), value: toText(s.specRef), maxLength: FORM_LIMITS.ref, placeholder: t('project.sliceDialog.specPlaceholder', 'A path, link or heading (optional)') });
   if (s) {
     fields.push({
       name: 'dependsOn',
-      label: 'Depends on',
+      label: t('project.sliceDialog.dependsOn', 'Depends on'),
       value: toText(dependsOn),
-      placeholder: 'Slice keys (optional)',
-      hint: 'Keys of slices of this project, separated by commas; empty for none.',
+      placeholder: t('project.sliceDialog.dependsOnPlaceholder', 'Slice keys (optional)'),
+      hint: t('project.sliceDialog.dependsOnHint', 'Keys of slices of this project, separated by commas; empty for none.'),
     });
   }
   if (!s || ['planned', 'ready'].includes(s.state)) {
-    fields.push({ name: 'state', label: 'State', kind: 'radio', value: s ? s.state : 'planned', options: SLICE_STATE_OPTIONS });
+    fields.push({ name: 'state', label: t('project.sliceDialog.state', 'State'), kind: 'radio', value: s ? s.state : 'planned', options: SLICE_STATE_OPTIONS });
   }
   const where = toText(obj(milestone).title) || toText(obj(milestone).key);
   return formDialogNode(doc, {
     id: 'slice',
-    title: s ? `Edit ${toText(s.key) || 'the slice'}` : `Add slice${where ? ` to ${where}` : ''}`,
-    lead: s ? '' : 'It goes at the end of the milestone or on top, as the project\'s relay places new slices.',
-    submitLabel: s ? 'Save' : 'Add',
+    title: s ? t('project.sliceDialog.editTitle', 'Edit {slice}', { slice: toText(s.key) || THE_SLICE() })
+      : (where ? t('project.sliceDialog.addToTitle', 'Add slice to {milestone}', { milestone: where }) : t('project.sliceDialog.addTitle', 'Add slice')),
+    lead: s ? '' : t('project.sliceDialog.addLead', 'It goes at the end of the milestone or on top, as the project\'s relay places new slices.'),
+    submitLabel: s ? SAVE() : ADD(),
     fields,
   });
 }
@@ -2043,9 +2120,9 @@ export function sliceDialogNode(doc, { slice = null, milestone = null, dependsOn
 export function removeLinkDialogNode(doc, { linkText = '', sliceKey = '' } = {}) {
   return formDialogNode(doc, {
     id: 'link',
-    title: `Remove the link${toText(sliceKey) ? ` from ${toText(sliceKey)}` : ''}?`,
-    lead: `${toText(linkText) || 'The link'}. The history keeps that it was removed.`,
-    submitLabel: 'Remove',
+    title: toText(sliceKey) ? t('project.linkDialog.titleFrom', 'Remove the link from {slice}?', { slice: toText(sliceKey) }) : t('project.linkDialog.title', 'Remove the link?'),
+    lead: t('project.linkDialog.lead', '{link}. The history keeps that it was removed.', { link: toText(linkText) || t('project.linkDialog.theLink', 'The link') }),
+    submitLabel: t('common.action.remove', 'Remove'),
   });
 }
 
@@ -2053,10 +2130,34 @@ export function removeLinkDialogNode(doc, { linkText = '', sliceKey = '' } = {})
 export function dropDialogNode(doc, { sliceKey = '' } = {}) {
   return formDialogNode(doc, {
     id: 'drop',
-    title: `Drop ${toText(sliceKey) || 'the slice'}`,
-    lead: 'It stays in the milestone, counted nowhere; Restore takes it back to planned.',
-    submitLabel: 'Drop',
-    fields: [{ name: 'note', label: 'Why', kind: 'textarea', rows: 3, maxLength: FORM_LIMITS.note, required: true, placeholder: 'Why it is not needed' }],
+    title: t('project.dropDialog.title', 'Drop {slice}', { slice: toText(sliceKey) || THE_SLICE() }),
+    lead: t('project.dropDialog.lead', 'It stays in the milestone, counted nowhere; Restore takes it back to planned.'),
+    submitLabel: t('project.dropDialog.submit', 'Drop'),
+    fields: [{ name: 'note', label: WHY(), kind: 'textarea', rows: 3, maxLength: FORM_LIMITS.note, required: true, placeholder: t('project.dropDialog.notePlaceholder', 'Why it is not needed') }],
+  });
+}
+
+/**
+ * The owner's "Mark verified…": an optional note and the commit, the
+ * implemented one unless the owner names another. On a project with a repo
+ * the commit is checked first; one in progress or ready says that no
+ * implementer handed it in.
+ */
+export function verifyDialogNode(doc, { sliceKey = '', state = '', commit = '', repo = false } = {}) {
+  const handedIn = state === 'implemented';
+  const lead = [
+    handedIn ? '' : verifyNotHandedIn(state),
+    repo ? t('project.verifyDialog.repoLead', 'The commit is checked on the slice\'s target branch first, as an agent\'s verify is.') : t('project.verifyDialog.noRepoLead', 'The project has no repository: no commit check runs.'),
+  ].filter(Boolean).join(' ');
+  return formDialogNode(doc, {
+    id: 'verify',
+    title: t('project.verifyDialog.title', 'Mark {slice} verified', { slice: toText(sliceKey) || THE_SLICE() }),
+    lead,
+    submitLabel: t('project.verifyDialog.submit', 'Mark verified'),
+    fields: [
+      { name: 'note', label: t('project.verifyDialog.note', 'Note (optional)'), kind: 'textarea', rows: 3, maxLength: FORM_LIMITS.note, placeholder: t('project.verifyDialog.notePlaceholder', 'What you checked') },
+      { name: 'commit', label: repo ? FIELD_COMMIT() : t('project.verifyDialog.commitOptional', 'Commit (optional)'), value: toText(commit), maxLength: 64, placeholder: t('project.verifyDialog.commitPlaceholder', 'The full commit id') },
+    ],
   });
 }
 
@@ -2064,19 +2165,29 @@ export function dropDialogNode(doc, { sliceKey = '' } = {}) {
 export function dismissWarningDialogNode(doc, { sliceKey = '', warningText = '' } = {}) {
   return formDialogNode(doc, {
     id: 'warning-dismiss',
-    title: `Dismiss a warning on ${toText(sliceKey) || 'the slice'}`,
-    lead: `${toText(warningText)} It stays away for this commit; a new commit or another warning raises it again. Undo brings it back.`.trim(),
-    submitLabel: 'Dismiss',
+    title: t('project.dismissDialog.title', 'Dismiss a warning on {slice}', { slice: toText(sliceKey) || THE_SLICE() }),
+    // The warning is the relay's text: it leads as it came.
+    lead: `${toText(warningText)} ${t('project.dismissDialog.lead', 'It stays away for this commit; a new commit or another warning raises it again. Undo brings it back.')}`.trim(),
+    submitLabel: t('project.dismissDialog.submit', 'Dismiss'),
     fields: [
-      { name: 'mode', label: 'As', kind: 'radio', value: 'dismissed', options: [['dismissed', 'Dismiss', 'It does not apply here.'], ['confirmed', 'Mark confirmed', 'You checked the commit yourself.']] },
-      { name: 'note', label: 'Why', kind: 'textarea', rows: 3, maxLength: 500, required: true, placeholder: 'e.g. the commit is in another repository' },
+      {
+        name: 'mode',
+        label: t('project.dismissDialog.as', 'As'),
+        kind: 'radio',
+        value: 'dismissed',
+        options: [
+          ['dismissed', t('project.dismissDialog.dismiss', 'Dismiss'), t('project.dismissDialog.dismissHint', 'It does not apply here.')],
+          ['confirmed', t('project.dismissDialog.confirm', 'Mark confirmed'), t('project.dismissDialog.confirmHint', 'You checked the commit yourself.')],
+        ],
+      },
+      { name: 'note', label: WHY(), kind: 'textarea', rows: 3, maxLength: 500, required: true, placeholder: t('project.dismissDialog.notePlaceholder', 'e.g. the commit is in another repository') },
     ],
   });
 }
 
 // The note of a claim the owner releases, which the history shows; a reason
 // follows it after a colon.
-export const RELEASE_NOTE = 'claim released by the owner';
+export const RELEASE_NOTE = 'claim released by the owner'; // i18n-ignore: the note the relay keeps, which agents read
 const RELEASE_REASON_MAX = FORM_LIMITS.note - `${RELEASE_NOTE}: `.length;
 
 /** The note a release sends: RELEASE_NOTE, with the owner's reason (trimmed, within the server's note limit). */
@@ -2094,10 +2205,10 @@ export function releaseDialogNode(doc, { sliceKey = '', holder = '' } = {}) {
   const who = toText(holder);
   return formDialogNode(doc, {
     id: 'release',
-    title: `Release the claim on ${toText(sliceKey) || 'the slice'}`,
-    lead: `${who ? `Held by ${who}. ` : ''}It goes back to ready, for any session to take.`,
-    submitLabel: 'Release',
-    fields: [{ name: 'note', label: 'Why (optional)', kind: 'textarea', rows: 3, maxLength: RELEASE_REASON_MAX, placeholder: 'The history keeps it' }],
+    title: t('project.releaseClaimDialog.title', 'Release the claim on {slice}', { slice: toText(sliceKey) || THE_SLICE() }),
+    lead: `${who ? `${t('project.releaseClaimDialog.heldBy', 'Held by {who}.', { who })} ` : ''}${t('project.releaseClaimDialog.lead', 'It goes back to ready, for any session to take.')}`,
+    submitLabel: t('project.releaseClaimDialog.submit', 'Release'),
+    fields: [{ name: 'note', label: t('project.releaseClaimDialog.note', 'Why (optional)'), kind: 'textarea', rows: 3, maxLength: RELEASE_REASON_MAX, placeholder: t('project.releaseClaimDialog.notePlaceholder', 'The history keeps it') }],
   });
 }
 
@@ -2106,8 +2217,8 @@ export function releaseDialogNode(doc, { sliceKey = '', holder = '' } = {}) {
 function milestoneMenuButton(doc, milestone) {
   const button = actionButton(doc, 'project-milestone-menu', MENU_MARK, { pageAction: 'milestone-menu', milestoneId: milestone.id });
   button.setAttribute('aria-haspopup', 'menu');
-  button.setAttribute('aria-label', `Milestone ${milestone.title}: actions`);
-  button.title = 'Milestone actions';
+  button.setAttribute('aria-label', t('project.milestone.actionsNamed', 'Milestone {milestone}: actions', { milestone: milestone.title }));
+  button.title = t('project.milestone.actions', 'Milestone actions');
   return button;
 }
 
@@ -2133,8 +2244,9 @@ function foldAllIcon(doc, fold) {
 export function setFoldAllButton(button, anyOpen) {
   const title = button.dataset.milestoneTitle || '';
   button.setAttribute('aria-expanded', String(anyOpen));
-  button.setAttribute('aria-label', `Milestone ${title}: ${anyOpen ? 'fold' : 'unfold'} all slices`);
-  button.title = anyOpen ? 'Fold all' : 'Unfold all';
+  button.setAttribute('aria-label', anyOpen ? t('project.milestone.foldAllNamed', 'Milestone {milestone}: fold all slices', { milestone: title })
+    : t('project.milestone.unfoldAllNamed', 'Milestone {milestone}: unfold all slices', { milestone: title }));
+  button.title = anyOpen ? t('project.milestone.foldAll', 'Fold all') : t('project.milestone.unfoldAll', 'Unfold all');
   button.replaceChildren(foldAllIcon(button.ownerDocument, anyOpen));
 }
 
@@ -2146,6 +2258,9 @@ function foldAllButton(doc, milestone, { projectId, slices, unfolded }) {
   return button;
 }
 
+// "<name>: progress", a bar's name.
+const progressName = (name) => t('project.progress.name', '{name}: progress', { name });
+
 // A head's right part: its buttons in a strip of their own, outside the
 // summary and the slice's head, so a tap there that misses a button does nothing.
 function toolsStrip(doc, className, buttons) {
@@ -2154,14 +2269,14 @@ function toolsStrip(doc, className, buttons) {
   return strip;
 }
 
-export const ADD_RELEASE_LABEL = '+ add Release';
+export const ADD_RELEASE_LABEL = `+ ${t('project.releases.add', 'add Release')}`;
 
 // A release group's ⋮: what its menu reads is the page's own (by its id).
 function releaseMenuButton(doc, group) {
   const button = actionButton(doc, 'project-release-menu', MENU_MARK, { pageAction: 'release-menu', releaseId: group.id });
   button.setAttribute('aria-haspopup', 'menu');
-  button.setAttribute('aria-label', `Release group ${group.key}: actions`);
-  button.title = 'Release group actions';
+  button.setAttribute('aria-label', t('project.releases.actionsNamed', 'Release group {group}: actions', { group: group.key }));
+  button.title = t('project.releases.actions', 'Release group actions');
   return button;
 }
 
@@ -2176,15 +2291,19 @@ function releasesNode(doc, model, options) {
   if (!releases.groups.length && !releases.add) return null;
   const node = el(doc, 'div', 'project-releases');
   const head = node.appendChild(el(doc, 'div', 'project-releases-head'));
-  head.append(el(doc, 'h4', 'project-releases-title', 'Releases'));
+  head.append(el(doc, 'h4', 'project-releases-title', t('project.releases.title', 'Releases')));
   if (releases.add) {
     const add = actionButton(doc, 'project-release-add', ADD_RELEASE_LABEL, { pageAction: 'add-release' });
     add.setAttribute('aria-haspopup', 'dialog');
-    add.title = 'Add a release group';
+    add.title = t('project.releases.addTitle', 'Add a release group');
     head.append(add);
   }
+  if (releases.hint) node.append(el(doc, 'p', 'project-releases-order-hint', releases.hint));
   const rows = nest ? node.appendChild(el(doc, 'ul', 'project-release-list')) : null;
-  for (const item of nest?.groups || []) rows.append(releaseGroupNode(doc, model, item, options));
+  // A group the page funnel leaves out goes with its milestones and Single slices.
+  for (const item of nest?.groups || []) if (!item.hidden) rows.append(releaseGroupNode(doc, model, item, options));
+  const { emptyText } = model.blocks.milestones.releaseFilter;
+  if (emptyText) node.append(el(doc, 'p', 'project-page-empty project-releases-empty', emptyText));
   return node;
 }
 
@@ -2195,21 +2314,22 @@ function releaseGroupNode(doc, model, { group, milestones, singles, open }, opti
   fold.dataset.foldId = group.id;
   fold.open = open;
   const head = el(doc, 'summary', 'project-release-head');
-  markReleaseDrag(head, group, model.blocks.milestones.releases.groups);
+  markReleaseDrag(head, group, model.blocks.milestones.releases.groups, model.blocks.milestones.releases.sorted);
   head.append(el(doc, 'span', 'project-release-key', group.key));
   if (group.title) head.append(el(doc, 'span', 'project-release-title', group.title));
   head.append(el(doc, 'span', 'project-release-state', group.stateText));
-  if (group.progress) head.append(progressNode(doc, group.progress, { tag: 'span', className: 'project-release-progress', name: `${group.key}: progress` }));
+  if (group.progress) head.append(progressNode(doc, group.progress, { tag: 'span', className: 'project-release-progress', name: progressName(group.key) }));
   head.append(el(doc, 'span', 'project-release-merged', group.mergedText));
   fold.append(head);
   if (group.goal) fold.append(el(doc, 'p', 'project-release-goal', group.goal));
-  if (!group.released && group.openKeys.length) fold.append(el(doc, 'div', 'project-release-open', `Open: ${keysText(group.openKeys)}`));
+  if (group.usageText) fold.append(el(doc, 'p', 'project-item-usage project-release-usage', group.usageText));
+  if (!group.released && group.openKeys.length) fold.append(el(doc, 'div', 'project-release-open', t('project.releases.openKeys', 'Open: {keys}', { keys: keysText(group.openKeys) })));
   if (group.release) {
     const record = el(doc, 'div', 'project-release-record');
     record.textContent = [
-      `Released ${group.release.releaseVersion || group.key}`,
-      group.release.commit ? `commit ${group.release.commit}` : '',
-      group.release.tag ? `tag ${group.release.tag}` : '',
+      t('project.releases.released', 'Released {release}', { release: group.release.releaseVersion || group.key }),
+      group.release.commit ? t('project.releases.commit', 'commit {commit}', { commit: group.release.commit }) : '',
+      group.release.tag ? t('project.releases.tag', 'tag {tag}', { tag: group.release.tag }) : '',
     ].filter(Boolean).join(' · ');
     fold.append(record);
     if (group.release.notes) fold.append(el(doc, 'pre', 'project-release-notes', group.release.notes));
@@ -2225,13 +2345,13 @@ function releaseGroupNode(doc, model, { group, milestones, singles, open }, opti
     const box = el(doc, 'details', 'project-release-singles');
     box.dataset.foldId = singlesFoldId(group.id);
     box.open = true;
-    box.append(el(doc, 'summary', 'project-release-singles-head', `Single slices (${shownSingles.length})`));
+    box.append(el(doc, 'summary', 'project-release-singles-head', t('project.releases.singles', 'Single slices ({count})', { count: shownSingles.length })));
     const list = el(doc, 'ol', 'project-slices');
     for (const slice of shownSingles) list.append(sliceNode(doc, slice, { projectId: model.id, open: options.unfolded.has(slice.id) }));
     box.append(list);
     fold.append(box);
   }
-  if (!milestones.length && !singles.length) fold.append(el(doc, 'p', 'project-page-empty', 'Nothing in this group yet.'));
+  if (!milestones.length && !singles.length) fold.append(el(doc, 'p', 'project-page-empty', t('project.releases.empty', 'Nothing in this group yet.')));
   row.append(fold);
   if (group.menu) row.append(toolsStrip(doc, 'project-release-tools', [releaseMenuButton(doc, group)]));
   return row;
@@ -2248,22 +2368,22 @@ function elsewhereNode(doc, slice) {
   head.append(el(doc, 'span', 'project-slice-key', slice.key));
   head.append(el(doc, 'span', 'project-slice-title', slice.title));
   const chip = el(doc, 'span', 'project-slice-release', `→ ${slice.elsewhere}`);
-  chip.title = `In release group ${slice.elsewhere}: shown there`;
-  chip.setAttribute('aria-label', `In release group ${slice.elsewhere}`);
+  chip.title = t('project.slice.elsewhereTitle', 'In release group {group}: shown there', { group: slice.elsewhere });
+  chip.setAttribute('aria-label', t('project.slice.elsewhere', 'In release group {group}', { group: slice.elsewhere }));
   head.append(chip);
   row.append(head);
   return row;
 }
 
 function milestonesNode(doc, model, { unfolded, milestoneFilterOpen = '' }) {
-  const node = block(doc, 'milestones', 'Milestones and progress');
+  const node = block(doc, 'milestones', t('project.block.milestones', 'Milestones and progress'));
   const options = { unfolded, milestoneFilterOpen };
   const releases = releasesNode(doc, model, options);
   if (releases) node.append(releases);
   const { milestones, emptyText, nest } = model.blocks.milestones;
   if (emptyText) node.append(el(doc, 'p', 'project-page-empty', emptyText));
   const rest = nest ? nest.ungrouped : milestones;
-  if (nest && rest.some((milestone) => !milestone.hidden)) node.append(el(doc, 'h4', 'project-ungrouped-title', 'Milestones in no release group'));
+  if (nest && rest.some((milestone) => !milestone.hidden)) node.append(el(doc, 'h4', 'project-ungrouped-title', t('project.milestones.ungrouped', 'Milestones in no release group')));
   for (const milestone of rest) {
     const shown = milestoneNode(doc, model, milestone, options);
     if (shown) node.append(shown);
@@ -2282,15 +2402,16 @@ function milestoneNode(doc, model, milestone, { unfolded, milestoneFilterOpen = 
   if (milestone.drag && model.blocks.milestones.dragMilestones) summary.dataset.milestoneDrag = milestone.drag;
   summary.append(activitySlot(doc, milestone.running ? RUNNING_MARK : (milestone.done ? DONE_MARK : null)));
   summary.append(el(doc, 'span', 'project-milestone-title', milestone.title));
-  if (milestone.closed) summary.append(el(doc, 'span', 'project-milestone-closed', 'closed'));
-  if (milestone.parked) summary.append(el(doc, 'span', 'project-milestone-closed', 'parked'));
+  if (milestone.closed) summary.append(el(doc, 'span', 'project-milestone-closed', t('project.milestone.closed', 'closed')));
+  if (milestone.parked) summary.append(el(doc, 'span', 'project-milestone-closed', t('project.milestone.parked', 'parked')));
   summary.append(...[agentsActiveNode(doc, milestone.agentsActive)].filter(Boolean));
   // Its own bar, in the summary: seen folded and unfolded.
   if (milestone.progress) {
-    summary.append(progressNode(doc, milestone.progress, { tag: 'span', className: 'project-milestone-progress', name: `${milestone.title}: progress` }));
+    summary.append(progressNode(doc, milestone.progress, { tag: 'span', className: 'project-milestone-progress', name: progressName(milestone.title) }));
   }
   fold.append(summary);
   if (list(milestone.live).length) fold.append(liveNode(doc, milestone.live, { className: 'is-milestone' }));
+  if (milestone.usageText) fold.append(el(doc, 'p', 'project-item-usage project-milestone-usage', milestone.usageText));
   if (milestone.slices.length) {
     const slices = el(doc, 'ol', 'project-slices');
     slices.dataset.milestoneId = milestone.id;
@@ -2302,7 +2423,7 @@ function milestoneNode(doc, model, milestone, { unfolded, milestoneFilterOpen = 
     fold.append(slices);
     if (milestone.noMatchText) fold.append(el(doc, 'p', 'project-page-empty project-milestone-no-match', milestone.noMatchText));
   } else {
-    fold.append(el(doc, 'p', 'project-page-empty', 'No slices yet.'));
+    fold.append(el(doc, 'p', 'project-page-empty', t('project.release.noSlices', 'No slices yet.')));
   }
   const buttons = [];
   const folding = milestone.slices.filter((slice) => !slice.elsewhere && !slice.hidden && !slice.filtered && hasFold(slice) && !!slice.id);
@@ -2310,7 +2431,7 @@ function milestoneNode(doc, model, milestone, { unfolded, milestoneFilterOpen = 
   if (milestone.funnel) {
     buttons.push(funnelButton(doc, {
       className: 'project-milestone-filter',
-      label: `Milestone ${milestone.title}: filter slices`,
+      label: t('project.milestone.filterNamed', 'Milestone {milestone}: filter slices', { milestone: milestone.title }),
       popover: MILESTONE_FILTER_POPOVER_ID,
       expanded: milestoneFilterOpen === milestone.id,
       funnel: milestone.sliceFilter,
@@ -2328,18 +2449,18 @@ function milestoneNode(doc, model, milestone, { unfolded, milestoneFilterOpen = 
 function readOnlyVerification(doc, item) {
   const node = el(doc, 'div', 'inbox-item project-page-card');
   node.dataset.itemId = toText(item.id);
-  node.append(el(doc, 'span', 'project-page-card-kind', 'Verify'));
+  node.append(el(doc, 'span', 'project-page-card-kind', t('project.card.verify', 'Verify')));
   node.append(doc.createTextNode(` ${[toText(item.sliceKey), toText(item.sliceTitle)].filter(Boolean).join(' · ')}`));
   return node;
 }
 
 function waitingNode(doc, model, { now }) {
-  const node = block(doc, 'waiting', 'Waiting on you');
+  const node = block(doc, 'waiting', t('project.block.waiting', 'Waiting on you'));
   const { verifications, cards, emptyText, importState, importNote, importSessionId } = model.blocks.waiting;
   if (emptyText) node.append(el(doc, 'p', 'project-page-empty', emptyText));
   if (importNote) {
     const row = el(doc, 'p', `project-page-import-state is-${importState}`, importNote);
-    if (importSessionId) row.append(' ', actionButton(doc, 'project-page-session', 'Open the session', { pageAction: 'open', sessionId: importSessionId }));
+    if (importSessionId) row.append(' ', actionButton(doc, 'project-page-session', t('project.import.openSession', 'Open the session'), { pageAction: 'open', sessionId: importSessionId }));
     node.append(row);
   }
   const self = { id: 'self', self: true, name: '' };
@@ -2356,7 +2477,7 @@ function waitingNode(doc, model, { now }) {
       if (card.text) row.append(el(doc, 'span', 'project-page-card-text', card.text));
       if (card.relayName) row.append(el(doc, 'span', 'project-page-relay', card.relayName));
       if (card.age) row.append(el(doc, 'span', 'project-page-age', card.age));
-      if (card.self && card.conversationId) row.append(actionButton(doc, 'project-page-session', 'Open', { pageAction: 'open', sessionId: card.conversationId }));
+      if (card.self && card.conversationId) row.append(actionButton(doc, 'project-page-session', t('project.card.open', 'Open'), { pageAction: 'open', sessionId: card.conversationId }));
       else if (card.openUrl) row.append(openThereLink(doc, card.openUrl));
       rows.append(row);
     }
@@ -2366,7 +2487,7 @@ function waitingNode(doc, model, { now }) {
 }
 
 function runningNode(doc, model) {
-  const node = block(doc, 'running', 'Running now');
+  const node = block(doc, 'running', t('project.block.running', 'Running now'));
   const { sessions, notes, emptyText } = model.blocks.running;
   for (const note of notes) node.append(el(doc, 'p', 'project-page-note', note));
   if (emptyText) node.append(el(doc, 'p', 'project-page-empty', emptyText));
@@ -2390,48 +2511,6 @@ function runningNode(doc, model) {
   return node;
 }
 
-function usageTable(doc, table, columns) {
-  const node = el(doc, 'table', `project-usage-table project-usage-${table.id}`);
-  node.append(el(doc, 'caption', '', table.title));
-  const head = el(doc, 'tr');
-  head.append(el(doc, 'th', '', table.head));
-  for (const column of columns) head.append(el(doc, 'th', '', column.title));
-  const thead = el(doc, 'thead');
-  thead.append(head);
-  const body = el(doc, 'tbody');
-  for (const row of table.rows) {
-    const line = el(doc, 'tr', [row.current ? 'is-current' : '', row.loose ? 'is-loose' : ''].filter(Boolean).join(' '));
-    const label = el(doc, 'td', 'project-usage-label', row.label);
-    if (row.sub) label.append(el(doc, 'span', 'project-usage-sub', row.sub));
-    line.append(label);
-    for (const column of columns) {
-      const cell = el(doc, 'td', `project-usage-${column.id}`, row[column.id]);
-      cell.dataset.label = column.title;
-      if (column.cost && row.costNote) cell.append(el(doc, 'span', 'project-usage-sub', row.costNote));
-      line.append(cell);
-    }
-    body.append(line);
-  }
-  node.append(thead, body);
-  return node;
-}
-
-function usageNode(doc, model) {
-  const node = block(doc, 'usage', 'Usage');
-  const usage = model.blocks.usage;
-  if (usage.totalsText) node.append(el(doc, 'p', 'project-usage-totals', usage.totalsText));
-  if (usage.emptyText) node.append(el(doc, 'p', 'project-usage-empty', usage.emptyText));
-  if (usage.sinceText) node.append(el(doc, 'p', 'project-page-note', usage.sinceText));
-  for (const table of usage.tables) node.append(usageTable(doc, table, usage.columns));
-  for (const note of usage.notes) node.append(el(doc, 'p', 'project-page-note project-usage-note', note));
-  if (usage.relays.length) {
-    const rows = el(doc, 'ul', 'project-usage-relays');
-    for (const line of usage.relays) rows.append(el(doc, 'li', 'project-usage-relay', line));
-    node.append(rows);
-  }
-  return node;
-}
-
 function changesNode(doc, model) {
   const changes = model.blocks.changes;
   const node = block(doc, 'changes', changes.headText);
@@ -2443,46 +2522,17 @@ function changesNode(doc, model) {
       item.dataset.seq = String(row.seq);
       item.append(el(doc, 'span', 'project-page-change-text', row.text));
       item.append(el(doc, 'span', 'project-page-change-who', row.who));
-      if (row.queued) item.append(el(doc, 'span', 'project-page-change-who', 'delivered late'));
+      if (row.queued) item.append(el(doc, 'span', 'project-page-change-who', t('project.changes.deliveredLate', 'delivered late')));
       if (row.age) item.append(el(doc, 'span', 'project-page-age', row.age));
       rows.append(item);
     }
     node.append(rows);
   }
-  if (changes.older) node.append(actionButton(doc, 'project-page-older', 'Older changes', { pageAction: 'older', before: changes.older }));
+  if (changes.older) node.append(actionButton(doc, 'project-page-older', t('project.changes.older', 'Older changes'), { pageAction: 'older', before: changes.older }));
   return node;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-
-// A funnel drawn in the text's colour (there is no funnel emoji).
-function funnelIcon(doc) {
-  const svg = doc.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('class', 'project-funnel-icon');
-  svg.setAttribute('viewBox', '0 0 16 16');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('focusable', 'false');
-  const path = doc.createElementNS(SVG_NS, 'path');
-  path.setAttribute('d', 'M2 3h12l-4.5 5.5V13l-3 1.5v-6z');
-  svg.append(path);
-  return svg;
-}
-
-/**
- * A funnel button that opens a filter popover (`popover`: its id). `funnel`
- * as funnelModel gives it: lit while filtered, with the count it hides.
- */
-export function funnelButton(doc, { className = '', label = 'Filter', popover = '', expanded = false, funnel = {}, data = {} } = {}) {
-  const button = actionButton(doc, `project-funnel${className ? ` ${className}` : ''}${funnel.active ? ' is-filtered' : ''}`, undefined, data);
-  button.append(funnelIcon(doc));
-  if (funnel.active && funnel.count > 0) button.append(el(doc, 'span', 'project-funnel-count', String(funnel.count)));
-  button.setAttribute('aria-label', funnel.active ? `${label} (filtered)` : label);
-  button.setAttribute('aria-haspopup', 'dialog');
-  button.setAttribute('aria-expanded', String(expanded));
-  if (popover) button.setAttribute('aria-controls', popover);
-  button.title = funnel.title || label;
-  return button;
-}
 
 // An icon button of the pinned bar: the emoji its face, the words its name.
 function toolbarIcon(doc, className, icon, label, data) {
@@ -2492,7 +2542,7 @@ function toolbarIcon(doc, className, icon, label, data) {
   return button;
 }
 
-export const ADD_MILESTONE_LABEL = 'Add milestone';
+export const ADD_MILESTONE_LABEL = t('project.toolbar.addMilestone', 'Add milestone');
 
 // Add milestone in the pinned bar: a + and its words, on a phone the + alone.
 function addMilestoneButton(doc) {
@@ -2506,7 +2556,7 @@ function addMilestoneButton(doc) {
   return button;
 }
 
-export const SETTINGS_GEAR_LABEL = 'Project settings';
+export const SETTINGS_GEAR_LABEL = t('project.toolbar.settings', 'Project settings');
 
 // The ⚙ that opens the project's settings dialog; a dot while the project moves.
 function settingsGear(doc, { moving = false } = {}) {
@@ -2514,66 +2564,11 @@ function settingsGear(doc, { moving = false } = {}) {
   button.setAttribute('aria-haspopup', 'dialog');
   if (moving) {
     button.append(el(doc, 'span', 'project-page-gear-dot'));
-    button.title = `${SETTINGS_GEAR_LABEL} · the project is moving`;
-    button.setAttribute('aria-label', `${SETTINGS_GEAR_LABEL} (the project is moving)`);
+    const moving = t('project.toolbar.moving', 'the project is moving');
+    button.title = `${SETTINGS_GEAR_LABEL} · ${moving}`;
+    button.setAttribute('aria-label', `${SETTINGS_GEAR_LABEL} (${moving})`);
   }
   return button;
-}
-
-export const PAGE_FILTER_POPOVER_ID = 'project-page-filter-popover';
-
-/**
- * A filter popover (the page's funnel, a milestone's): a search field on top,
- * then `options` as radio items (`type` 'radio') or checkboxes, each `{
- * value, label, hint, count, checked }`, then `actions` (`{ id, label }`
- * buttons, data-filter-action). It sits outside the page, so a repaint keeps
- * what is typed; updateFilterPopover sets its choices and counts in place.
- */
-export function filterPopoverNode(doc, { id, label, searchLabel, placeholder = '', search = '', type = 'radio', name, legend = 'Show', options = [], actions = [] }) {
-  const node = el(doc, 'div', 'project-filter-popover');
-  node.id = id;
-  node.setAttribute('role', 'dialog');
-  node.setAttribute('aria-label', label);
-  const input = doc.createElement('input');
-  input.type = 'search';
-  input.className = 'project-filter-search';
-  input.setAttribute('aria-label', searchLabel);
-  input.placeholder = placeholder;
-  input.autocomplete = 'off';
-  input.spellcheck = false;
-  input.value = search;
-  const set = el(doc, 'fieldset', 'project-filter-options');
-  set.append(el(doc, 'legend', 'project-filter-legend', legend));
-  for (const option of options) {
-    const row = el(doc, 'label', 'project-filter-option');
-    const choice = doc.createElement('input');
-    choice.type = type === 'checkbox' ? 'checkbox' : 'radio';
-    choice.name = name;
-    choice.value = option.value;
-    choice.checked = option.checked === true;
-    row.append(choice, el(doc, 'span', 'project-filter-option-label', option.label));
-    if (option.hint) row.append(el(doc, 'span', 'project-filter-option-hint', option.hint));
-    row.append(el(doc, 'span', 'project-filter-option-count', String(option.count ?? '')));
-    set.append(row);
-  }
-  node.append(input, set);
-  if (actions.length) {
-    const row = el(doc, 'div', 'project-filter-actions');
-    for (const action of actions) row.append(actionButton(doc, 'project-filter-action', action.label, { filterAction: action.id }));
-    node.append(row);
-  }
-  return node;
-}
-
-/** Sets a filter popover's choices (checked) and counts in place, from `options` as filterPopoverNode takes them. */
-export function updateFilterPopover(node, options = []) {
-  for (const option of options) {
-    const choice = [...node.querySelectorAll('.project-filter-option > input')].find((input) => input.value === option.value);
-    if (!choice) continue;
-    choice.checked = option.checked === true;
-    const count = choice.parentElement.querySelector('.project-filter-option-count');
-    if (count) count.textContent = String(option.count ?? '');
-  }
 }
 
 /**
@@ -2583,8 +2578,9 @@ export function updateFilterPopover(node, options = []) {
  * settings, or null: `{ gear, status }`, the ⚙ that opens them (`gear.moving`
  * gives it a dot) and a moving project's move under the head;
  * `unfolded` the ids of the slices shown unfolded (every other one folded);
- * `filterMode`, `shownAnyway` and `search` what the page funnel leaves out
- * (pageModel); `filterOpen` whether its popover is open. `sliceFilters` and
+ * `filterMode`, `shownAnyway`, `search`, `releaseMode` and `shownReleases` what
+ * the page funnel leaves out (pageModel); `filterOpen` whether its popover
+ * is open. `sliceFilters` and
  * `shownSlices` what the milestones' funnels leave out (pageModel);
  * `milestoneFilterOpen` the id of the milestone whose funnel's popover is open.
  * A paired relay's page: `allowed` the owner ops its home allows (pageModel),
@@ -2592,18 +2588,18 @@ export function updateFilterPopover(node, options = []) {
  * place, and `offline` true while it is shown as it was, greyed, with
  * `readOnlyText` its banner.
  */
-export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), selfNow = now, failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null, filterMode = 'all', shownAnyway = null, search = '', filterOpen = false, sliceFilters = null, shownSlices = null, milestoneFilterOpen = '', allowed = null, readOnlyText = '', homeLink = null, offline = false } = {}) {
+export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now(), selfNow = now, failed = '', openThere = '', formatDate, formatTime, settings = null, unfolded = null, filterMode = 'all', shownAnyway = null, search = '', filterOpen = false, sliceFilters = null, shownSlices = null, releaseMode = 'all', shownReleases = null, milestoneFilterOpen = '', allowed = null, readOnlyText = '', homeLink = null, offline = false } = {}) {
   const root = el(doc, 'div', `project-page${offline && page && !failed ? ' is-offline' : ''}`);
   const bar = el(doc, 'div', 'project-page-toolbar');
-  bar.append(actionButton(doc, 'project-page-back', '← Projects', { pageAction: 'back' }));
+  bar.append(actionButton(doc, 'project-page-back', `← ${t('project.toolbar.back', 'Projects')}`, { pageAction: 'back' }));
   root.append(bar);
   if (failed || !page) {
-    root.append(el(doc, 'p', 'projects-message', failed || 'Loading the project…'));
+    root.append(el(doc, 'p', 'projects-message', failed || t('project.page.loading', 'Loading the project…')));
     const url = openThereUrl(openThere);
     if (url) root.append(openThereLink(doc, url));
     return root;
   }
-  const model = pageModel(page, { lastSeen, now, selfNow, formatDate, formatTime, filterMode, shownAnyway, search, sliceFilters, shownSlices, allowed, readOnlyText });
+  const model = pageModel(page, { lastSeen, now, selfNow, formatDate, formatTime, filterMode, shownAnyway, search, sliceFilters, shownSlices, releaseMode, shownReleases, allowed, readOnlyText });
   root.dataset.projectId = model.id;
   const kit = settings?.(doc, page) || null;
   const actions = el(doc, 'div', 'project-page-toolbar-actions');
@@ -2612,12 +2608,16 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
   if (kit?.gear) actions.append(settingsGear(doc, kit.gear));
   const homeUrl = homeLink ? openThereUrl(homeLink.url) : '';
   if (homeUrl) {
-    const link = openThereLink(doc, homeUrl, `Do this on ${toText(homeLink.name) || 'its home'}`);
+    const link = openThereLink(doc, homeUrl, t('project.toolbar.homeLink', 'Do this on {relay}', { relay: toText(homeLink.name) || t('project.toolbar.itsHome', 'its home') }));
     link.classList.add('project-page-home-link');
-    link.title = 'Settings, closing a milestone and more are done on the project\'s home relay.';
+    link.title = t('project.toolbar.homeLinkTitle', 'Settings, closing a milestone and more are done on the project\'s home relay.');
     actions.append(link);
   }
-  actions.append(toolbarIcon(doc, 'project-page-refresh', '🔄', 'Refresh', { pageAction: 'refresh' }));
+  // 📈 opens the usage modal, which loads the usage then (project-usage-modal.mjs).
+  const usage = toolbarIcon(doc, 'project-page-usage', '📈', USAGE_BUTTON_LABEL, { pageAction: 'usage' });
+  usage.setAttribute('aria-haspopup', 'dialog');
+  actions.append(usage);
+  actions.append(toolbarIcon(doc, 'project-page-refresh', '🔄', t('common.action.refresh', 'Refresh'), { pageAction: 'refresh' }));
   bar.append(actions);
   const head = el(doc, 'header', 'project-page-head');
   const title = el(doc, 'h2', 'project-page-name', model.name);
@@ -2628,8 +2628,8 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
     // An import's draft (its home's alone): Discard, and Confirm once proposed, as on its Inbox card.
     const answer = el(doc, 'div', 'project-page-import');
     const data = { projectId: model.id, key: page.project?.key };
-    if (model.blocks.waiting.importState === 'proposed') answer.append(actionButton(doc, 'project-page-import-answer', 'Confirm', { ...data, pageAction: 'import-confirm' }));
-    answer.append(actionButton(doc, 'project-page-import-answer', 'Discard', { ...data, pageAction: 'import-discard' }));
+    if (model.blocks.waiting.importState === 'proposed') answer.append(actionButton(doc, 'project-page-import-answer', t('common.action.confirm', 'Confirm'), { ...data, pageAction: 'import-confirm' }));
+    answer.append(actionButton(doc, 'project-page-import-answer', t('common.action.discard', 'Discard'), { ...data, pageAction: 'import-discard' }));
     head.append(answer);
   }
   if (model.progress) head.append(progressNode(doc, model.progress));
@@ -2644,7 +2644,7 @@ export function renderProjectPage(doc, page, { lastSeen = null, now = Date.now()
   if (model.projectLinks.length) head.append(linksNode(doc, model.projectLinks));
   root.append(head);
   if (kit?.status) root.append(kit.status);
-  root.append(milestonesNode(doc, model, { unfolded: new Set(unfolded || []), milestoneFilterOpen }), waitingNode(doc, model, { now }), runningNode(doc, model), usageNode(doc, model), changesNode(doc, model));
+  root.append(milestonesNode(doc, model, { unfolded: new Set(unfolded || []), milestoneFilterOpen }), waitingNode(doc, model, { now }), runningNode(doc, model), changesNode(doc, model));
   return root;
 }
 
@@ -2851,7 +2851,17 @@ export const PROJECT_PAGE_CSS = `
   .project-slice-body[hidden] { display: none; }
   .project-slice-head, .project-page-card, .project-page-session-row, .project-page-change { display: flex; flex-wrap: wrap; gap: calc(6px * var(--ui-scale)); align-items: baseline; min-width: 0; }
   .project-slice-chip, .project-page-card-kind { padding: 0 calc(6px * var(--ui-scale)); border: 1px solid var(--border); border-radius: 999px; font-size: var(--fs-meta-xs); white-space: nowrap; }
-  .project-slice.is-verified .project-slice-chip { border-color: var(--accent); color: var(--accent); }
+  :root { --chip-planned: #8b949e; --chip-ready: #39c5bb; --chip-in-progress: #e3b341; --chip-implemented: #bc8cff; --chip-verified: #3fb950; }
+  :root[data-theme="light"] { --chip-planned: #656d76; --chip-ready: #0a7d72; --chip-in-progress: #9a6700; --chip-implemented: #8250df; --chip-verified: #1a7f37; }
+  .project-slice.is-planned .project-slice-chip { --chip: var(--chip-planned); border-style: dashed; }
+  .project-slice.is-ready .project-slice-chip { --chip: var(--chip-ready); }
+  .project-slice.is-in_progress .project-slice-chip { --chip: var(--chip-in-progress); }
+  .project-slice.is-implemented .project-slice-chip { --chip: var(--chip-implemented); }
+  .project-slice.is-verified .project-slice-chip { --chip: var(--chip-verified); }
+  .project-slice:is(.is-planned, .is-ready, .is-in_progress, .is-implemented, .is-verified) .project-slice-chip {
+    border-color: var(--chip); color: var(--chip); background: color-mix(in srgb, var(--chip) 13%, transparent); font-weight: 600;
+  }
+  .project-slice.is-dropped .project-slice-chip { color: var(--muted); text-decoration: line-through; opacity: 0.75; }
   .project-slice.is-dropped { opacity: 0.7; }
   .project-slice-key, .project-page-card-slice { font-family: var(--font-mono, monospace); font-size: var(--fs-meta-sm); }
   .project-slice-title { min-width: 0; }
@@ -2862,6 +2872,7 @@ export const PROJECT_PAGE_CSS = `
     color: var(--muted); font-size: var(--fs-meta-sm);
   }
   .project-slice-check.is-missing, .project-slice-check.is-not_on_target { color: var(--danger); }
+  .project-slice-verified-by { color: var(--muted); font-size: var(--fs-meta-sm); }
   .project-page-head > .project-warn-badge { justify-self: start; }
   .project-page-warnings:not([hidden]) { color: var(--warn); }
   .project-slice-warnings { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--warn); font-size: var(--fs-meta-sm); }
@@ -2878,18 +2889,6 @@ export const PROJECT_PAGE_CSS = `
   }
   .project-page-change.is-new .project-page-change-text { font-weight: 600; }
   .project-page-open-there { color: var(--accent); font-size: var(--fs-meta-sm); }
-  .project-usage-totals { margin: 0; font-size: var(--fs-meta-sm); }
-  /* Fixed layout, the label column a set share: the columns line up from table to table. */
-  .project-usage-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--fs-meta-sm); font-variant-numeric: tabular-nums; }
-  .project-usage-table caption { text-align: left; font-weight: 600; padding-bottom: calc(3px * var(--ui-scale)); }
-  .project-usage-table th, .project-usage-table td { padding: calc(3px * var(--ui-scale)) calc(6px * var(--ui-scale)); border-bottom: 1px solid var(--border); text-align: right; vertical-align: top; }
-  .project-usage-table th { color: var(--muted); font-weight: 400; }
-  .project-usage-table th:first-child, .project-usage-table td:first-child { text-align: left; }
-  .project-usage-table th:first-child { width: 32%; }
-  .project-usage-table tr.is-loose .project-usage-label { font-style: italic; }
-  .project-usage-table tr.is-current .project-usage-label { font-weight: 600; }
-  .project-usage-sub { display: block; color: var(--muted); font-size: var(--fs-meta-xs); font-weight: 400; }
-  .project-usage-relays { list-style: none; margin: 0; padding: 0; display: grid; gap: calc(2px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-sm); }
   /* A slice's head lights up only where a pointer hovers: a tap on a phone
      leaves :hover behind. */
   @media (hover: hover) {
@@ -2949,16 +2948,5 @@ export const PROJECT_PAGE_CSS = `
   .project-drop-after::after { bottom: calc(-4px * var(--ui-scale)); }
   @media (max-width: 640px) {
     .project-slice-title { flex-basis: 100%; }
-    /* The usage tables stack: one card per line, each value with its label. */
-    .project-usage-table thead { display: none; }
-    .project-usage-table caption { display: block; }
-    .project-usage-table, .project-usage-table tbody, .project-usage-table tr, .project-usage-table td { display: block; width: 100%; box-sizing: border-box; }
-    .project-usage-table tr { border-bottom: 1px solid var(--border); padding: calc(4px * var(--ui-scale)) 0; }
-    .project-usage-table td { border: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: calc(8px * var(--ui-scale)); padding: calc(1px * var(--ui-scale)) 0; }
-    .project-usage-table td::before { content: attr(data-label); color: var(--muted); text-align: left; }
-    .project-usage-table td.project-usage-label { display: block; font-weight: 600; }
-    .project-usage-table td.project-usage-label::before { content: none; }
-    .project-usage-table td .project-usage-sub { flex-basis: 100%; text-align: right; }
-    .project-usage-table td.project-usage-label .project-usage-sub { text-align: left; }
   }
-`;
+${PROJECT_USAGE_CSS}`;

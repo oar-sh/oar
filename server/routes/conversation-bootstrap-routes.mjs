@@ -52,6 +52,9 @@ import {
   isOpenAIImageModelId,
 } from '../../shared/openai-image-options.mjs';
 import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
+import { QWEN_IMAGE_MODELS, isQwenImageModelId } from '../../shared/qwen-image-options.mjs';
+import { QWEN_PROVIDER_TYPE } from '../../shared/qwen-image.mjs';
+import { qwenBootstrapRefusal, qwenImageModelRequiredRefusal } from './messages-intake-image.mjs';
 import { MODEL_BRIDGE_PROVIDER_TYPES, isModelBridgeProviderType, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
 import { modelBridgeDefaultEffort, modelBridgeOfferedModels } from '../../shared/model-bridge-catalogs.mjs';
 import { CODEX_PLAN_BOOTSTRAP_PROVIDER, OPENAI_CODEX_BOOTSTRAP_PROVIDER, isCodexPlanProviderType, isOpenAICodexProviderType, openAIBridgeChatRefusal, openAICodexBootstrapSettings, openAICodexDefaultEffort, openAICodexOfferedModels } from '../openai-codex/codex-provider.mjs';
@@ -121,6 +124,8 @@ function normalizeRequestedProviderType(value = '') {
   if (isOpenAICodexProviderType(normalized)) return normalized;
   // Codex on the ChatGPT plan, its own provider: never openai-codex or openai.
   if (isCodexPlanProviderType(normalized)) return normalized;
+  // Qwen Image, its own provider (an image chat), asked for by name.
+  if (normalized === 'qwen' || normalized === 'qwen-image') return 'qwen';
   // `copilot` is the tab's and the CLI's name for the provider `github`.
   if (normalized === 'github' || normalized === 'github-copilot' || normalized === 'copilot') return 'github';
   return '';
@@ -177,6 +182,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     geminiPlanSettingsService = null,
     // openai-codex's state and the bridge-chats flag (openai-codex/codex-provider.mjs).
     openAICodexProvider = null,
+    // Qwen Image's settings (qwen-provider-settings.mjs): switched on, key and workspace saved.
+    qwenSettingsService = null,
   } = shared;
   const { emitGroupChanged, listGroupsForAgents, conversationGroupField } = createConversationGroupHelpers({ io, conversationGroups });
   const projectRefs = db ? createSessionProjectRefs({ db, selfRelayId: () => remoteRelayInbound?.instanceId?.() }) : null;
@@ -286,6 +293,15 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
           code: 'CLAUDE_API_CAP_REACHED',
         });
       }
+    }
+    // Qwen Image is asked for by name only (an image chat on its own key and
+    // cap), placed before the Claude, Cursor, Grok, DeepSeek and Copilot
+    // chain so it is never read as a Copilot chat. Refused while it is
+    // switched off or has no key or workspace.
+    const useQwenProvider = requestedProviderType === 'qwen';
+    if (useQwenProvider) {
+      const refusal = qwenBootstrapRefusal(qwenSettingsService);
+      if (refusal) return res.status(400).json(refusal);
     }
     // A bridge provider (openai-api) is asked for by its id only, like
     // Claude API: refused while it has no key or is switched off. gemini-plan
@@ -428,14 +444,15 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // caller that left it out recovers in one retry. Claude, Claude API and
     // DeepSeek have no auto model: "auto" names none there.
     const autoNamesNoModel = isAutoModelId(requestedBootstrapModel)
-      && (useClaudeProvider || useClaudeApiProvider || useDeepSeekProvider || useBridgeProvider);
+      && (useClaudeProvider || useClaudeApiProvider || useDeepSeekProvider || useBridgeProvider || useQwenProvider);
     if (!requestedBootstrapModel || autoNamesNoModel) {
       const namesCopilot = !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider
-        && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider;
+        && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider && !useQwenProvider;
       if (namesCopilot && !isCopilotEnabled()) {
         return res.status(400).json(copilotOffCreateRefusal({ named: requestedProviderType === 'github' }));
       }
       return res.status(400).json(modelRequiredRefusal(useClaudeCloudProvider ? claudeCloudSettings.models
+        : useQwenProvider ? [...QWEN_IMAGE_MODELS]
         : useClaudeApiProvider ? claudeApiSettings.models
         : useBridgeProvider ? bridgeModelCatalog
         : requestedProviderType === 'openai-image' ? [...availableOpenAIModels].filter(isOpenAIImageModelId)
@@ -453,7 +470,14 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // silently substituted that catalog's current model whenever the requested
     // id was missing from it, which is how a Cursor/Grok pick could come back
     // bound to Opus. The request always names its model (refused above).
-    const providerModelSelection = useClaudeCloudProvider
+    // A Qwen chat makes images with a Qwen image model only: any other model
+    // is refused (the twin of OPENAI_IMAGE_MODEL_REQUIRED).
+    if (useQwenProvider && !isQwenImageModelId(requestedBootstrapModel)) {
+      return res.status(400).json({ ok: false, ...qwenImageModelRequiredRefusal(requestedBootstrapModel), error: `Qwen Image provider requires a Qwen image model (received "${requestedBootstrapModel}"); use ${QWEN_IMAGE_MODELS.join(', ')}` });
+    }
+    const providerModelSelection = useQwenProvider
+      ? resolveProviderModelSelection({ requestedModel: requestedBootstrapModel, availableModels: QWEN_IMAGE_MODELS })
+      : useClaudeCloudProvider
       // The cloud takes plain ids.
       ? resolveProviderModelSelection({
           requestedModel: stripModelTierSuffix(requestedBootstrapModel),
@@ -534,7 +558,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       });
     }
     const useCopilotProvider = !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider
-      && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider;
+      && !useGrokProvider && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider && !useQwenProvider;
     // Copilot switched off: a chat that would be Copilot's is refused, never
     // given to another provider.
     if (useCopilotProvider && !isCopilotEnabled()) {
@@ -558,10 +582,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     let copilotBoundModel = '';
     let copilotVariantEffort = '';
     let copilotRefusal = null;
-    if (
-      !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider && !useGrokProvider
-      && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider
-    ) {
+    if (useCopilotProvider) {
       const mergedModels = Array.isArray(modelState?.models) ? modelState.models : [];
       const copilotModels = copilotOwnModels(modelState);
       const reasoningByModel = modelState?.reasoningByModel && typeof modelState.reasoningByModel === 'object'
@@ -701,10 +722,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         code: 'OPENAI_IMAGE_MODEL_REQUIRED',
       });
     }
-    if (
-      !useClaudeCloudProvider && !useOpenAIProvider && !useClaudeProvider && !useCursorProvider && !useGrokProvider
-      && !useDeepSeekProvider && !useClaudeApiProvider && !useBridgeProvider
-    ) {
+    if (useCopilotProvider) {
       const selectedProviders = Array.isArray(modelState?.providersByModel?.[String(selectedModel || '').trim().toLowerCase()])
         ? modelState.providersByModel[String(selectedModel || '').trim().toLowerCase()]
         : [];
@@ -771,7 +789,9 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
     // Copilot does not list would be refused at its first send.
     if (copilotRefusal) return res.status(400).json(copilotRefusal);
 
-    const bootstrapProviderType = useClaudeCloudProvider
+    const bootstrapProviderType = useQwenProvider
+      ? QWEN_PROVIDER_TYPE
+      : useClaudeCloudProvider
       ? 'claude-cloud'
       : useClaudeApiProvider
       ? CLAUDE_API_PROVIDER_TYPE
@@ -796,7 +816,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
       person: importPerson,
       available: !!importStart,
       providerType: bootstrapProviderType,
-      imageModel: requestedProviderType === 'openai-image',
+      imageModel: requestedProviderType === 'openai-image' || useQwenProvider,
       folder: bootstrapWorkspaceRootPath,
       offered,
     });
@@ -946,7 +966,7 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
             providerType: bootstrapProviderType,
             providerModel: (
               useClaudeCloudProvider || useOpenAIProvider || useClaudeProvider || useCursorProvider || useGrokProvider
-              || useDeepSeekProvider || useClaudeApiProvider || useBridgeProvider
+              || useDeepSeekProvider || useClaudeApiProvider || useBridgeProvider || useQwenProvider
             ) ? selectedModel : null,
           },
         );

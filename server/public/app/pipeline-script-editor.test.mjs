@@ -7,6 +7,7 @@ import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { renderPropertiesPanel } from './pipeline-properties-panel.mjs';
 import { renderStepDetail, stepScript } from './pipeline-run-viewer.mjs';
 import { PIPELINES_CSS, renderEditorFrame } from './pipelines-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 import {
   PIPELINE_SCRIPTS_CSS,
   SCRIPT_COLOUR_LIMIT,
@@ -123,11 +124,11 @@ test('the program list: "Automatic (python3)" with what the relay finds, plain "
   assert.equal(automaticLabel('room.py', programs), 'Automatic (python3)');
   assert.equal(automaticLabel('tidy.sh', programs), 'Automatic (bash)');
   assert.equal(automaticLabel('setup.ps1', programs), 'Automatic (no PowerShell found)');
-  assert.equal(automaticLabel('notes.txt', programs), 'Automatic');
+  assert.equal(automaticLabel('notes.txt', programs), tEn('pipelineEditor.program.auto'));
   // The route is not there (404) or the call failed: no list.
-  assert.equal(automaticLabel('room.py', null), 'Automatic');
-  assert.equal(automaticLabel('room.py', {}), 'Automatic');
-  assert.equal(automaticLabel('', programs), 'Automatic');
+  assert.equal(automaticLabel('room.py', null), tEn('pipelineEditor.program.auto'));
+  assert.equal(automaticLabel('room.py', {}), tEn('pipelineEditor.program.auto'));
+  assert.equal(automaticLabel('', programs), tEn('pipelineEditor.program.auto'));
 });
 
 // ─── The tab ─────────────────────────────────────────────────────────────────
@@ -151,7 +152,7 @@ test('the tab: the list with lines and users or "not used", the open script with
   assert.equal(tab.querySelector('.pipeline-dirty'), null);
   // The gutter counts the lines, the trailing empty one too.
   assert.equal(tab.querySelectorAll('.pipeline-text-gutter .pipeline-text-line').length, 2);
-  assert.equal(usedByText(LIST[1]), 'not used');
+  assert.equal(usedByText(LIST[1]), tEn('pipelineEditor.scripts.unused'));
 });
 
 test('a narrow screen reads only: the list on top, no New, Rename, Delete or Save, the field read-only', async () => {
@@ -197,7 +198,7 @@ test('typing marks the script unsaved in place, with no repaint (that would empt
   assert.equal(ctx.editor.dirty(), true);
   assert.equal(ctx.state.editor.dirty, false, 'the pipeline\'s own mark stays');
   assert.equal(ctx.state.paints, paints, 'no repaint when the mark flips');
-  assert.deepEqual([...doc.querySelectorAll('.pipeline-dirty')].map((node) => node.textContent), ['unsaved', 'unsaved code']);
+  assert.deepEqual([...doc.querySelectorAll('.pipeline-dirty')].map((node) => node.textContent), [tEn('pipelineEditor.scripts.unsaved'), tEn('pipelineEditor.scripts.unsavedCode')]);
   assert.equal(doc.querySelector('[data-script-save]').disabled, false);
   assert.equal(doc.querySelector('.pipeline-script-hl').textContent, 'print("b")\nprint("c")\n ');
   assert.equal(doc.querySelectorAll('.pipeline-text-gutter .pipeline-text-line').length, 3);
@@ -234,7 +235,7 @@ test('own save: PATCH with the code, the version read and the note; the list and
   assert.equal(current.version, 4);
   assert.equal(current.dirty, false);
   assert.equal(current.note, '');
-  assert.equal(current.notice, 'Saved as revision 4.');
+  assert.equal(current.notice, tEn('pipelineEditor.scripts.saved', { version: 4 }));
   assert.deepEqual(ctx.changed, [{ renamed: false }]);
   assert.equal(ctx.calls.filter(([method, url]) => method === 'GET' && url === '/api/pipelines/ppl_1/scripts?deleted=1').length, 2);
 });
@@ -247,7 +248,7 @@ test('a conflict on save shows the script\'s own banner; Keep mine saves over th
   ctx.editor.click(ctx.at('[data-script-save]'));
   await settle();
   const current = ctx.state.editor.scripts.current;
-  assert.equal(current.conflict.text, 'The script room.py was changed elsewhere by session abcdef12 on relay A; it is at revision 5 now.');
+  assert.equal(current.conflict.text, tEn('pipelineEditor.conflict.byAt', { script: 'room.py', who: tEn('pipelineEditor.who.sessionOn', { session: 'abcdef12', relay: 'relay A' }), version: 5 }));
   assert.equal(current.dirty, true, 'mine is kept');
   assert.equal(current.draft, 'mine\n');
   const banner = ctx.editor.body().querySelector('.pipeline-banner.is-warn');
@@ -301,7 +302,7 @@ test('unsaved code asks before another script opens; No keeps it, Yes drops it',
   const ctx = await opened({ confirmed: false });
   type(ctx, 'mine\n');
   assert.equal(ctx.editor.mayLeave(), false);
-  assert.deepEqual(ctx.asked, ['Leave room.py? Its unsaved code is lost.']);
+  assert.deepEqual(ctx.asked, [tEn('pipelineEditor.scripts.leave', { name: 'room.py' })]);
   ctx.editor.click(ctx.at('[data-script-pick]', { scriptPick: 'psc_b' }));
   await settle();
   assert.equal(ctx.asked.length, 2);
@@ -372,7 +373,7 @@ test('rename with references: the pipeline\'s version goes along, and its new re
   assert.equal(current.name, 'hall.py');
   assert.equal(current.version, 4);
   assert.equal(current.draft, 'mine\n', 'the unsaved code stays');
-  assert.equal(current.notice, 'Renamed; the steps that use it now name hall.py.');
+  assert.equal(current.notice, tEn('pipelineEditor.scripts.renamedSteps', { name: 'hall.py' }));
   assert.deepEqual(ctx.changed, [{ renamed: true, pipelineVersion: 8 }]);
 });
 
@@ -396,7 +397,7 @@ test('delete of a used one says which segments use it and sends nothing', async 
   await settle();
   assert.deepEqual(ctx.writes(), []);
   assert.deepEqual(ctx.asked, []);
-  assert.equal(ctx.state.editor.scripts.current.notice, 'room.py is used by segments room, hall: point them at another script or a program first.');
+  assert.equal(ctx.state.editor.scripts.current.notice, tEn('pipelineEditor.scripts.inUse', { count: 2, name: 'room.py', segments: 'room, hall' }));
   assert.equal(deleteRefusal(LIST[1]), '');
 });
 
@@ -407,19 +408,19 @@ test('delete of an unused one asks, then deletes; the relay\'s script_in_use is 
   await settle();
   ctx.editor.click(ctx.at('[data-script-delete]'));
   await settle();
-  assert.deepEqual(ctx.asked, ['Delete script tidy.sh? It is kept with its history and can be restored.']);
+  assert.deepEqual(ctx.asked, [tEn('pipelineEditor.scripts.deleteConfirm', { name: 'tidy.sh' })]);
   assert.deepEqual(ctx.writes(), [['DELETE', '/api/pipelines/ppl_1/scripts/psc_b?version=1', undefined]]);
   assert.equal(ctx.state.editor.scripts.current, null);
-  assert.equal(ctx.state.editor.scripts.notice, 'Script tidy.sh was deleted.');
+  assert.equal(ctx.state.editor.scripts.notice, tEn('pipelineEditor.scripts.wasDeleted', { name: 'tidy.sh' }));
   assert.deepEqual(ctx.changed, [{ renamed: false }]);
 
-  const stale = setup({ answers: { 'DELETE /api/pipelines/ppl_1/scripts/psc_b?version=1': { ok: false, status: 409, code: 'script_in_use', error: 'in use', details: { segments: ['late'] } } } });
+  const stale = setup({ answers: { 'DELETE /api/pipelines/ppl_1/scripts/psc_b?version=1': { ok: false, status: 409, code: 'script_in_use', error: 'in use', details: { segments: ['late'] } } } }); // i18n-ignore: a server error text as data
   await stale.editor.load();
   stale.editor.click(stale.at('[data-script-pick]', { scriptPick: 'psc_b' }));
   await settle();
   stale.editor.click(stale.at('[data-script-delete]'));
   await settle();
-  assert.equal(stale.state.editor.scripts.current.notice, 'tidy.sh is used by segment late: point it at another script or a program first.');
+  assert.equal(stale.state.editor.scripts.current.notice, tEn('pipelineEditor.scripts.inUse', { count: 1, name: 'tidy.sh', segments: 'late' }));
 });
 
 // ─── History ─────────────────────────────────────────────────────────────────
@@ -502,7 +503,7 @@ test('deleted scripts: a folded Deleted (n) at the list\'s end, only when there 
   ctx.editor.click(ctx.at('[data-script-restore]'));
   await settle();
   assert.deepEqual(ctx.writes(), [['POST', '/api/pipelines/ppl_1/scripts/psc_z/restore', { version: 5 }]]);
-  assert.equal(ctx.state.editor.scripts.current.notice, 'Not restored: the pipeline has a script room.py already');
+  assert.equal(ctx.state.editor.scripts.current.notice, tEn('pipelineEditor.scripts.notRestored', { error: 'the pipeline has a script room.py already' }));
 });
 
 // ─── Keys ────────────────────────────────────────────────────────────────────
@@ -657,9 +658,9 @@ test('the panel: a script segment starts with the choice, Script of this pipelin
   const { panel, calls, opened } = panelFor({ type: 'script', script: 'room.py', args: ['--fast'] }, { scriptPrograms: { python: { found: 'python3' } } });
   const radios = [...panel.querySelectorAll('[data-script-choice]')];
   assert.deepEqual(radios.map((radio) => [radio.value, radio.checked]), [['script', true], ['command', false]]);
-  assert.deepEqual([...panel.querySelectorAll('label.pipeline-props-radio')].map((label) => label.textContent), ['Script of this pipeline', 'Program on this relay']);
+  assert.deepEqual([...panel.querySelectorAll('label.pipeline-props-radio')].map((label) => label.textContent), [tEn('pipelineEditor.script.ofPipeline'), tEn('pipelineEditor.script.onRelay')]);
   const pick = panel.querySelector('[data-kind="script"] select');
-  assert.deepEqual([...pick.options].map((option) => option.textContent), ['(choose a script)', 'room.py', 'tidy.sh']);
+  assert.deepEqual([...pick.options].map((option) => option.textContent), [tEn('pipelineEditor.script.choose'), 'room.py', 'tidy.sh']);
   assert.equal(pick.value, 'room.py');
   pick.value = 'tidy.sh';
   pick.dispatchEvent(new window.Event('change'));
@@ -668,7 +669,7 @@ test('the panel: a script segment starts with the choice, Script of this pipelin
   panel.querySelector('.pipeline-props-script-edit').click();
   assert.deepEqual(opened, [['new', 'room'], ['edit', 'room.py']]);
   const program = panel.querySelector('[data-kind="program"] select');
-  assert.deepEqual([...program.options].map((option) => option.textContent), ['Automatic (python3)', 'Python', 'Bash', 'Node.js', 'PowerShell', 'Windows batch', 'Own']);
+  assert.deepEqual([...program.options].map((option) => option.textContent), [`${tEn('pipelineEditor.program.auto')} (python3)`, 'Python', 'Bash', 'Node.js', 'PowerShell', tEn('pipelineEditor.program.cmd'), tEn('pipelineEditor.program.own')]);
   assert.equal(program.selectedOptions[0].textContent, 'Automatic (python3)');
   assert.ok(panel.querySelector('[data-path=\'["segments","room","args"]\'] textarea'), 'the arguments');
   assert.equal(panel.querySelector('[data-path=\'["segments","room","command"]\']'), null, 'no command beside a script');
@@ -687,8 +688,8 @@ test('the panel: a script segment starts with the choice, Script of this pipelin
 test('the panel: Automatic without the relay\'s list (404) is plain; Own shows its argument list', () => {
   const { panel } = panelFor({ type: 'script', script: 'room.py', program: ['python3', '-I'] });
   const program = panel.querySelector('[data-kind="program"] select');
-  assert.equal(program.options[0].textContent, 'Automatic');
-  assert.equal(program.selectedOptions[0].textContent, 'Own');
+  assert.equal(program.options[0].textContent, tEn('pipelineEditor.program.auto'));
+  assert.equal(program.selectedOptions[0].textContent, tEn('pipelineEditor.program.own'));
   assert.equal(panel.querySelector('[data-kind="program"] textarea').value, 'python3\n-I');
 });
 
@@ -748,7 +749,7 @@ test('unsaved code: every way that replaces the open script asks first, or keeps
     assert.equal(ctx.state.editor.scripts.current.id, 'psc_a');
     assert.equal(ctx.state.editor.scripts.current.draft, 'mine\n');
   };
-  const ask = 'Leave room.py? Its unsaved code is lost.';
+  const ask = tEn('pipelineEditor.scripts.leave', { name: 'room.py' });
   // A pick in the list, a deleted one too.
   ctx.editor.click(ctx.at('[data-script-pick]', { scriptPick: 'psc_b' }));
   ctx.editor.click(ctx.at('[data-script-pick]', { scriptPick: 'psc_z' }));
@@ -772,7 +773,7 @@ test('unsaved code: every way that replaces the open script asks first, or keeps
   ctx.state.editor.scripts.list = [{ ...LIST[0], usedBy: [] }, LIST[1]];
   ctx.editor.click(ctx.at('[data-script-delete]'));
   await settle();
-  assert.equal(ctx.asked.at(-1), 'Delete script room.py? It is kept with its history and can be restored. Its unsaved code is lost.');
+  assert.equal(ctx.asked.at(-1), tEn('pipelineEditor.scripts.deleteDirty', { name: 'room.py' }));
   // Revert is refused while the code is unsaved (its button is off in the history).
   ctx.editor.click(ctx.at('[data-script-revert]', { scriptRevert: '1' }));
   await settle();
@@ -819,7 +820,7 @@ const OWN_WRITES = {
     shows(ctx) {
       const current = ctx.state.editor.scripts.current;
       assert.equal(current.name, 'hall.py');
-      assert.equal(current.notice, 'Renamed; the steps that use it now name hall.py.');
+      assert.equal(current.notice, tEn('pipelineEditor.scripts.renamedSteps', { name: 'hall.py' }));
       assert.deepEqual(ctx.changed, [{ renamed: true, pipelineVersion: 8 }], 'the pipeline is read again, at its new revision');
       // The next rename goes from revision 4.
       ctx.editor.click(ctx.at('[data-script-rename]'));
@@ -837,7 +838,7 @@ const OWN_WRITES = {
     },
     shows(ctx) {
       const current = ctx.state.editor.scripts.current;
-      assert.equal(current.notice, 'Saved as revision 4.');
+      assert.equal(current.notice, tEn('pipelineEditor.scripts.saved', { version: 4 }));
       assert.equal(current.dirty, false);
       assert.deepEqual(ctx.changed, [{ renamed: false }]);
     },
@@ -851,7 +852,7 @@ const OWN_WRITES = {
     },
     shows(ctx) {
       const scripts = ctx.state.editor.scripts;
-      assert.equal(scripts.current.notice, 'Reverted to revision 1 (now revision 4).');
+      assert.equal(scripts.current.notice, tEn('pipelineEditor.scripts.reverted', { rev: 1, version: 4 }));
       assert.equal(scripts.view, 'history');
       assert.equal(scripts.current.draft, 'old\n');
       assert.deepEqual(ctx.changed, [{ renamed: false }]);
@@ -1094,7 +1095,7 @@ test('a repaint goes in around the code field: the textarea never leaves the pag
   const removed = [];
   const watch = new window.MutationObserver((records) => records.forEach((record) => removed.push(...record.removedNodes)));
   watch.observe(host, { childList: true, subtree: true });
-  ctx.state.editor.scripts.current.notice = 'Saved as revision 4.';
+  ctx.state.editor.scripts.current.notice = tEn('pipelineEditor.scripts.saved', { version: 4 });
   ctx.state.editor.scripts.current.saving = true;
   const kept = ctx.editor.keep(host);
   assert.equal(ctx.editor.repaint(host, frame(), kept), true);
@@ -1157,12 +1158,12 @@ test('the conflict banners, the script\'s and the pipeline\'s, are said at once 
 
 test('the program list on the relay\'s platform: on Windows auto never picks bash; cmd is Windows only', () => {
   const programs = { python: { found: 'python' }, bash: { found: 'C:\\Windows\\System32\\bash.exe' }, cmd: { found: 'cmd.exe' } };
-  assert.equal(automaticLabel('tidy.sh', programs, 'win32'), 'Automatic (never bash on Windows: choose a program)');
+  assert.equal(automaticLabel('tidy.sh', programs, 'win32'), tEn('pipelineEditor.program.noBashOnWindows', { auto: tEn('pipelineEditor.program.auto') }));
   assert.equal(automaticLabel('run.bat', programs, 'win32'), 'Automatic (cmd.exe)');
   assert.equal(automaticLabel('room.py', programs, 'win32'), 'Automatic (python)');
-  assert.equal(automaticLabel('run.bat', programs, 'linux'), 'Automatic (cmd is on Windows only: choose a program)');
+  assert.equal(automaticLabel('run.bat', programs, 'linux'), tEn('pipelineEditor.program.cmdWindowsOnly', { auto: tEn('pipelineEditor.program.auto') }));
   assert.equal(automaticLabel('tidy.sh', programs, 'linux'), 'Automatic (C:\\Windows\\System32\\bash.exe)');
   // The panel passes the relay's platform on.
   const { panel } = panelFor({ type: 'script', script: 'tidy.sh' }, { scriptPrograms: programs, scriptPlatform: 'win32' });
-  assert.equal(panel.querySelector('[data-kind="program"] select').options[0].textContent, 'Automatic (never bash on Windows: choose a program)');
+  assert.equal(panel.querySelector('[data-kind="program"] select').options[0].textContent, tEn('pipelineEditor.program.noBashOnWindows', { auto: tEn('pipelineEditor.program.auto') }));
 });

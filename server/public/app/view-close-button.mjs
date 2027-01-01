@@ -5,17 +5,18 @@
 // the empty screen. The header's fit reserves its width like ︙'s; a change
 // of what it shows asks the fit for a new pass.
 
+import { t } from './i18n-core.mjs';
 import { notifyHeaderActionsChanged } from './header-priority-actions.mjs';
 
 export const VIEW_CLOSE_BUTTON_ID = 'view-close-btn';
 
 /** The views it closes, by the <body> class each sets while it is open. */
 export const VIEW_CLOSE_VIEWS = Object.freeze([
-  Object.freeze({ view: 'projects', bodyClass: 'projects-view-active', label: 'Close Projects' }),
-  Object.freeze({ view: 'pipelines', bodyClass: 'pipelines-view-active', label: 'Close Pipelines' }),
-  Object.freeze({ view: 'inbox', bodyClass: 'inbox-view-active', label: 'Close Inbox' }),
-  Object.freeze({ view: 'status', bodyClass: 'status-view-active', label: 'Close Status' }),
-  Object.freeze({ view: 'media', bodyClass: 'media-view-active', label: 'Close Media' }),
+  Object.freeze({ view: 'projects', bodyClass: 'projects-view-active', get label() { return t('tasks.close.projects', 'Close Projects'); } }),
+  Object.freeze({ view: 'pipelines', bodyClass: 'pipelines-view-active', get label() { return t('tasks.close.pipelines', 'Close Pipelines'); } }),
+  Object.freeze({ view: 'inbox', bodyClass: 'inbox-view-active', get label() { return t('tasks.close.inbox', 'Close Inbox'); } }),
+  Object.freeze({ view: 'status', bodyClass: 'status-view-active', get label() { return t('tasks.close.status', 'Close Status'); } }),
+  Object.freeze({ view: 'media', bodyClass: 'media-view-active', get label() { return t('tasks.close.media', 'Close Media'); } }),
 ]);
 
 /** The view in the transcript's place, from <body>'s classes, or null. */
@@ -29,7 +30,7 @@ export function syncViewCloseButton(doc = document) {
   const button = doc.getElementById(VIEW_CLOSE_BUTTON_ID);
   if (!button) return false;
   const entry = viewInTranscriptPlace(doc.body?.classList);
-  const label = entry?.label || 'Close';
+  const label = entry?.label || t('common.action.close', 'Close');
   const changed = button.hidden !== !entry || button.dataset.view !== (entry?.view || '');
   button.hidden = !entry;
   button.dataset.view = entry?.view || '';

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { relayLogDir, relayToken } from "./e2e-env.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { readRelaySecretsFile, relaySecretsPath } from "../server/services/owner-secret-store.mjs";
 import { mintAgentTokenWithKey } from "../shared/relay-credentials.mjs";
 
@@ -47,7 +48,7 @@ async function openWorkerLog(page) {
   await page.locator("#chat-actions-menu-btn").click();
   const entry = page.locator("#chat-menu-worker-log");
   await expect(entry).toBeVisible();
-  await expect(entry).toHaveText("📜 Worker log");
+  await expect(entry).toHaveText(tEn("shell.menu.workerLog"));
   await entry.click();
   await expect(page.locator("#worker-log-modal")).toHaveClass(/visible/);
   await expect(page.locator("#chat-actions-menu")).toBeHidden();

@@ -58,6 +58,8 @@ const OBJECT_FORMAT_LENGTH = Object.freeze({ sha1: 40, sha256: 64 });
 const REMOTE_REF_PREFIX = 'refs/remotes/';
 
 const REMOTE_URL_KEYS = '^remote\\..*\\.url$';
+// The tip of a remote-tracking ref and its committer time, for a refusal's words only.
+const REF_TIP_FORMAT = '--format=%(refname) %(objectname) %(committerdate:unix)';
 const PARTIAL_CLONE_KEYS = '^(extensions\\.partialclone|remote\\..*\\.promisor)$';
 
 // Before every repo command: no pager, no fsmonitor, no hooks, no untracked cache.
@@ -215,6 +217,10 @@ function isAllowedRepoCommand(args) {
   if (args.length === 4 && args[0] === 'show-ref' && args[1] === '--verify' && args[2] === '--quiet') {
     return isRemoteTrackingRef(args[3]);
   }
+  // The tip of that ref and its commit time (a failed check's words): one ref name.
+  if (args.length === 3 && args[0] === 'for-each-ref' && args[1] === REF_TIP_FORMAT) {
+    return isRemoteTrackingRef(args[2]);
+  }
   // Whether that ref is symbolic (a remote's HEAD): read only, one ref name.
   if (args.length === 3 && args[0] === 'symbolic-ref' && args[1] === '-q') {
     return isRemoteTrackingRef(args[2]);
@@ -361,6 +367,19 @@ export function readRemoteUrls(stdout, { complete = true } = {}) {
   return remotes;
 }
 
+/**
+ * `{ commit, committedAt }` of `ref` from the for-each-ref tip read (the line
+ * that names exactly that ref: a pattern also matches refs below it), or null.
+ */
+export function readRefTip(stdout, ref) {
+  for (const line of outputLines(stdout, { complete: true })) {
+    const match = /^(\S+) ([0-9a-f]{40}|[0-9a-f]{64}) (\d{1,12})$/.exec(line);
+    if (!match || match[1] !== ref) continue;
+    return { commit: match[2], committedAt: new Date(Number(match[3]) * 1000).toISOString() };
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Evidence wording
 
@@ -400,6 +419,59 @@ export function commitCheckEvidence(result) {
     default:
       return 'not checked';
   }
+}
+
+const HOUR_MS = 3600 * 1000;
+
+function ageText(fromIso, toIso) {
+  const ms = Date.parse(toIso) - Date.parse(fromIso);
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < HOUR_MS) return 'under an hour';
+  const hours = Math.floor(ms / HOUR_MS);
+  if (hours < 48) return `${hours} hour${hours === 1 ? '' : 's'}`;
+  return `${Math.floor(hours / 24)} days`;
+}
+
+// A path as one shell word: bare when it needs no quoting.
+function shellWord(value, windows) {
+  if (/^[A-Za-z0-9_./:\\@+-]+$/.test(value)) return value;
+  return windows ? `"${value.replace(/"/g, '""')}"` : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * The words a missing or not_on_target refusal adds for the calling agent
+ * (on the relay that ran the check only; they are never sent or stored):
+ * the checkout read, the tip of its remote-tracking ref and how old that
+ * tip's commit is, and the fetch to run there. Text only: nothing is run.
+ * `check`: the checker's result ({ result, remote, ref, refTip?, checkedAt }).
+ * Empty for any other result or a check without its remote and ref.
+ */
+export function commitCheckRefusalHint({ checkout, check, platform = process.platform } = {}) {
+  if (!['missing', 'not_on_target'].includes(check?.result)) return '';
+  const remote = typeof check.remote === 'string' ? check.remote : '';
+  const ref = typeof check.ref === 'string' ? check.ref : '';
+  const prefix = `${REMOTE_REF_PREFIX}${remote}/`;
+  if (typeof checkout !== 'string' || !checkout || !remote || !ref.startsWith(prefix)) return '';
+  const branch = ref.slice(prefix.length);
+  const tracking = `${remote}/${branch}`;
+  const tip = check.refTip;
+  let state;
+  if (tip?.commit) {
+    const age = ageText(tip.committedAt, check.checkedAt);
+    state = `its ${tracking} is at ${tip.commit.slice(0, 12)}, committed ${tip.committedAt}${age ? ` (${age} before the check)` : ''}`;
+  } else {
+    state = `the tip of its ${tracking} could not be read`;
+  }
+  const word = (value) => shellWord(value, platform === 'win32');
+  return `The check read the checkout ${checkout} on this relay: ${state}. `
+    + `A booker's working directory is to be a freshly fetched checkout of the project's repository: if the commit is on ${branch} there, run git -C ${word(checkout)} fetch ${word(remote)} ${word(branch)} and book again.`;
+}
+
+/** A refusal's message with a refusal hint after it, as one more sentence. */
+export function withRefusalHint(message, hint) {
+  const said = typeof message === 'string' ? message.trim() : '';
+  if (!hint) return said;
+  return said ? `${said.replace(/[.\s]+$/, '')}. ${hint}` : hint;
 }
 
 // ---------------------------------------------------------------------------
@@ -705,6 +777,21 @@ export function createCommitChecker({
       return answer === 'true' ? pending('shallow') : finish(result);
     };
 
+    // A missing or not_on_target answer is final before this read: the
+    // ref's tip and commit time only go into the refusal's words, and a
+    // read that fails in any way leaves them out (never the result).
+    const withRefTip = async (checked) => {
+      if (refProof || !['missing', 'not_on_target'].includes(checked.result) || !isRemoteTrackingRef(checked.ref)) return checked;
+      try {
+        const tipRun = await git(['for-each-ref', REF_TIP_FORMAT, checked.ref]);
+        if (tipRun.timedOut || tipRun.spawnError || tipRun.code !== 0 || !tipRun.complete) return checked;
+        const refTip = readRefTip(tipRun.stdout, checked.ref);
+        return refTip ? { ...checked, refTip } : checked;
+      } catch {
+        return checked;
+      }
+    };
+
     run = await git(['cat-file', '-t', '--end-of-options', hex]);
     failed = failure(run, 'git_unavailable');
     if (failed) return failed;
@@ -716,7 +803,7 @@ export function createCommitChecker({
       // The drift watch proves nothing from an absent object: it may be a
       // pruned or re-cloned checkout. `commit_gone` never leaves this relay.
       if (refProof) return pending('commit_gone');
-      return shallowOr('missing');
+      return withRefTip(await shallowOr('missing'));
     } else {
       return unexpected(run, 'git_unavailable');
     }
@@ -771,7 +858,7 @@ export function createCommitChecker({
       return pending(firstPending.pending, firstPending.detail);
     }
     Object.assign(known, { remote: firstDefinitive.remote, ref: firstDefinitive.ref });
-    return shallowOr(firstDefinitive.definitive);
+    return withRefTip(await shallowOr(firstDefinitive.definitive));
   }
 
   /**

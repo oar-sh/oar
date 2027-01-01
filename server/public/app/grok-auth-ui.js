@@ -31,6 +31,15 @@ import {
   cancelGrokLogin,
   grokLogout,
 } from './api-client.js';
+import { t, tHtml, tp } from './i18n-core.mjs';
+
+// The billing API's period types, as RC3 showed them inside "% of … quota used".
+// A type not listed here is provider data and shows as it came.
+const GROK_PERIOD_NAMES = Object.freeze({
+  daily: () => t('providers.grok.period.daily', 'daily'),
+  weekly: () => t('providers.grok.period.weekly', 'weekly'),
+  monthly: () => t('providers.grok.period.monthly', 'monthly'),
+});
 
 const LOGIN_STATES = ['idle', 'starting', 'awaiting_authorization', 'success', 'error'];
 // States where a login session owns the CLI: Sign in/Sign out stay disabled.
@@ -75,13 +84,13 @@ function isLoginBusy() {
  * to a bare "Signed in" rather than inventing a label.
  */
 export function grokAccountLineText(status) {
-  if (!status) return 'Grok account status unavailable.';
+  if (!status) return t('providers.grok.accountUnavailable', 'Grok account status unavailable.');
   // Before the first read the payload is a frozen placeholder with every key
   // present; "never looked" is not the same as "signed out".
-  if (!status.checkedAt) return 'Checking the Grok account…';
+  if (!status.checkedAt) return t('providers.grok.accountChecking', 'Checking the Grok account…');
   if (status.loggedIn !== true) {
     const error = String(status.error || '').trim();
-    return error ? `Not signed in — ${error}` : 'Not signed in';
+    return error ? t('providers.grok.notSignedInError', 'Not signed in — {error}', { error }) : t('providers.grok.notSignedIn', 'Not signed in');
   }
   const parts = [];
   const plan = String(status.plan || '').trim();
@@ -90,13 +99,16 @@ export function grokAccountLineText(status) {
   // 0% is real data and must still show.
   const usage = status.usagePercent == null ? NaN : Number(status.usagePercent);
   if (Number.isFinite(usage)) {
-    const period = String(status.periodType || '').trim();
-    parts.push(`${Math.round(usage)}% of ${period ? `${period} ` : ''}quota used`);
+    const rawPeriod = String(status.periodType || '').trim();
+    const period = Object.hasOwn(GROK_PERIOD_NAMES, rawPeriod) ? GROK_PERIOD_NAMES[rawPeriod]() : rawPeriod;
+    parts.push(period
+      ? t('providers.grok.quotaUsedPeriod', '{percent}% of {period} quota used', { percent: Math.round(usage), period })
+      : t('providers.grok.quotaUsed', '{percent}% of quota used', { percent: Math.round(usage) }));
   }
-  const line = parts.length ? parts.join(' · ') : 'Signed in';
+  const line = parts.length ? parts.join(' · ') : t('providers.grok.signedIn', 'Signed in');
   // An elapsed expiry is not a logged-out verdict: the CLI refreshes the token
   // in place, so it is a hint that the next turn may ask for a new sign-in.
-  return status.expired === true ? `${line} · token expired, may need a new sign-in` : line;
+  return status.expired === true ? t('providers.grok.tokenExpired', '{line} · token expired, may need a new sign-in', { line }) : line;
 }
 
 export function grokAccountLineState(status) {
@@ -111,15 +123,15 @@ export function grokLoginStatusText(login, status) {
   if (localError && (state === 'idle' || state === 'error')) return localError;
   switch (state) {
     case 'starting':
-      return 'Starting the Grok sign-in on the relay host…';
+      return t('providers.grok.loginStarting', 'Starting the Grok sign-in on the relay host…');
     case 'awaiting_authorization':
-      return 'Open the link below (a phone works), confirm the code, and this panel flips by itself.';
+      return t('providers.grok.loginAwaiting', 'Open the link below (a phone works), confirm the code, and this panel flips by itself.');
     case 'success': {
       const plan = String(status?.plan || '').trim();
-      return plan ? `Signed in to Grok (${plan}).` : 'Signed in to Grok.';
+      return plan ? t('providers.grok.loginSuccessPlan', 'Signed in to Grok ({plan}).', { plan }) : t('providers.grok.loginSuccess', 'Signed in to Grok.');
     }
     case 'error':
-      return String(login?.error || '').trim() || 'Sign-in failed. Press Sign in to try again.';
+      return String(login?.error || '').trim() || t('providers.grok.loginFailed', 'Sign-in failed. Press Sign in to try again.');
     default:
       return '';
   }
@@ -185,7 +197,7 @@ export function renderGrokAuthSection() {
   const link = document.getElementById('grok-auth-url-link');
   if (link) {
     link.href = showUrl ? authUrl : '#';
-    link.textContent = showUrl ? authUrl : 'Open the Grok sign-in page';
+    link.textContent = showUrl ? authUrl : t('providers.grok.openSignInPage', 'Open the Grok sign-in page');
   }
 
   // Display only: the code rides in the URL already, and is shown so it can be
@@ -202,7 +214,7 @@ export function renderGrokAuthSection() {
   const showCancel = busy || state === 'error';
   setHidden(document.getElementById('grok-auth-actions-row'), !showCancel);
   const cancelButton = document.getElementById('grok-auth-cancel-btn');
-  if (cancelButton) cancelButton.textContent = state === 'error' ? 'Dismiss' : 'Cancel';
+  if (cancelButton) cancelButton.textContent = state === 'error' ? t('common.action.dismiss', 'Dismiss') : t('common.action.cancel', 'Cancel');
   setDisabled(cancelButton, cancelInFlight);
 
   if (state === 'success' && !successCollapsed && successCollapseTimer === null) {
@@ -262,7 +274,7 @@ export async function refreshGrokAuthSection() {
   if (!payload) {
     const account = document.getElementById('grok-auth-account');
     if (account) {
-      account.textContent = 'Unable to load the Grok account status.';
+      account.textContent = t('providers.grok.loadFailed', 'Unable to load the Grok account status.');
       account.dataset.state = 'error';
     }
     return null;
@@ -282,7 +294,7 @@ export async function startGrokSignIn() {
   try {
     applyGrokAuthState(await startGrokLogin());
   } catch (error) {
-    localError = String(error?.message || 'Failed to start the Grok sign-in.');
+    localError = String(error?.message || t('providers.grok.startFailed', 'Failed to start the Grok sign-in.'));
   } finally {
     signInInFlight = false;
     renderGrokAuthSection();
@@ -297,7 +309,7 @@ export async function cancelGrokSignIn() {
   try {
     applyGrokAuthState(await cancelGrokLogin());
   } catch (error) {
-    localError = String(error?.message || 'Failed to cancel the Grok sign-in.');
+    localError = String(error?.message || t('providers.grok.cancelFailed', 'Failed to cancel the Grok sign-in.'));
     await refreshGrokAuthSection().catch(() => {});
   } finally {
     cancelInFlight = false;
@@ -316,10 +328,10 @@ export async function copyGrokLoginUrl() {
   }
   const button = document.getElementById('grok-auth-copy-btn');
   if (button) {
-    button.textContent = copied ? '✓ Copied' : 'Copy failed';
+    button.textContent = copied ? t('providers.grok.copied', '✓ Copied') : t('common.status.copyFailed', 'Copy failed');
     clearTimeout(button.__grokAuthCopyTimer);
     button.__grokAuthCopyTimer = setTimeout(() => {
-      button.textContent = 'Copy link';
+      button.textContent = t('common.action.copyLink', 'Copy link');
     }, COPY_RESET_MS);
   }
   // Without a clipboard (plain http on some browsers) at least surface the URL.
@@ -338,29 +350,31 @@ export async function openGrokLogoutConfirmation() {
   if (payload) applyGrokAuthState(payload);
   const status = authState?.status || null;
   if (isLoginBusy()) {
-    showTransientRelayNotice('Finish or cancel the Grok sign-in in progress first.');
+    showTransientRelayNotice(t('providers.grok.loginInProgress', 'Finish or cancel the Grok sign-in in progress first.'));
     return;
   }
   if (status?.loggedIn !== true) {
-    showTransientRelayNotice('No Grok account is signed in on the relay host.');
+    showTransientRelayNotice(t('providers.grok.noAccount', 'No Grok account is signed in on the relay host.'));
     return;
   }
-  const account = String(status.plan || '').trim() || 'this Grok account';
+  const account = String(status.plan || '').trim() || t('providers.grok.thisAccount', 'this Grok account');
   const workers = Number(authState?.runningGrokWorkers || 0) || 0;
   const workerNote = workers > 0
-    ? `${workers} Grok worker${workers === 1 ? '' : 's'} ${workers === 1 ? 'is' : 'are'} currently running; `
-      + 'they keep their sessions, but new Grok turns will fail until you sign in again.'
-    : 'No Grok workers are running right now; new Grok turns will fail until you sign in again.';
+    ? tp('providers.grok.logoutWorkers', {
+      one: '{count} Grok worker is currently running; it keeps its session, but new Grok turns will fail until you sign in again.',
+      other: '{count} Grok workers are currently running; they keep their sessions, but new Grok turns will fail until you sign in again.',
+    }, { count: workers })
+    : t('providers.grok.logoutNoWorkers', 'No Grok workers are running right now; new Grok turns will fail until you sign in again.');
   openSummaryModal({
-    title: 'Sign out of Grok',
+    title: t('providers.grok.logoutTitle', 'Sign out of Grok'),
     subtitle: account,
     kind: 'grok-logout',
     bodyHtml: `
-      <p>Sign out of <strong>${escHtml(account)}</strong> on the relay host?</p>
+      <p>${tHtml('providers.grok.logoutQuestion', 'Sign out of {account} on the relay host?', { account: '\u0000' }).replace('\u0000', `<strong>${escHtml(account)}</strong>`)}</p>
       <p>${escHtml(workerNote)}</p>
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmGrokLogout()">Sign out</button>
-        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>
+        <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmGrokLogout()">${escHtml(t('providers.grok.logoutConfirm', 'Sign out'))}</button>
+        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
       </div>
     `,
   });
@@ -374,10 +388,10 @@ export async function confirmGrokLogout() {
     const payload = await grokLogout();
     closeSummaryModal();
     applyGrokAuthState(payload);
-    showTransientRelayNotice('Signed out of Grok on the relay host.');
+    showTransientRelayNotice(t('providers.grok.loggedOut', 'Signed out of Grok on the relay host.'));
   } catch (error) {
     closeSummaryModal();
-    alert(error?.message || 'Failed to sign out of Grok.');
+    alert(error?.message || t('providers.grok.logoutFailed', 'Failed to sign out of Grok.'));
     await refreshGrokAuthSection().catch(() => {});
   } finally {
     logoutInFlight = false;

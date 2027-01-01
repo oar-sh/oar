@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import fs from 'node:fs';
 import {
   CHAT_ACTIONS_MENU_ENTRY_IDS,
@@ -277,10 +278,10 @@ test('the chip entries stay hidden where the meta line shows, with nothing open,
 test('the chip entries\' labels', () => {
   assert.deepEqual(chatActionsMenuMetaChipLabels({ watching: 'watching 2 sessions', origin: 'Started by an agent in “Fern survey lead”' }), {
     watching: '👁 Watching 2 sessions…',
-    schedules: '⏰ Schedules…',
+    schedules: `⏰ ${tEn('sidebar.menu.schedules')}`,
     origin: '↗ Started by an agent in “Fern survey lead”',
   });
-  assert.deepEqual(chatActionsMenuMetaChipLabels({}), { watching: '', schedules: '⏰ Schedules…', origin: '' });
+  assert.deepEqual(chatActionsMenuMetaChipLabels({}), { watching: '', schedules: `⏰ ${tEn('sidebar.menu.schedules')}`, origin: '' });
 });
 
 test('the markup has the chip entries in ︙, hidden until decided', () => {

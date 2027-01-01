@@ -23,7 +23,20 @@
 //                                             duplicate, a skip (paused, queue
 //                                             full, draft) 409 with the reason. No
 //                                             answer or log line carries the
-//                                             secret or the body.
+//                                             secret or the body. The 202 carries
+//                                             runToken, once; every answer is
+//                                             Cache-Control: no-store.
+//   GET    /api/pipelines/hooks/:hookId/runs/:runId
+//                                             the run's state as its caller may
+//                                             see it (pipeline-hook-runs.mjs).
+//   POST   /api/pipelines/hooks/:hookId/runs/:runId/settle
+//                                             { step, choice, note?, edits? } for
+//                                             a gate open to hooks. Both public,
+//                                             fenced by the run token in
+//                                             X-OAR-Run-Token: every refusal the
+//                                             same bodiless 401, then the rate
+//                                             (429), then the body (422). The
+//                                             settle body has the hook's cap.
 //
 // The person's own routes (this relay's user only, like routes/pipeline-routes.mjs):
 //
@@ -53,9 +66,12 @@ import {
   PIPELINE_TRIGGER_LIMITS,
   PipelineTriggerError,
 } from '../services/pipeline-triggers.mjs';
+import { PIPELINE_HOOK_RUN_TOKEN_HEADER } from '../services/pipeline-hook-runs.mjs';
 
 export const PIPELINE_TRIGGER_ROUTE_PATHS = Object.freeze({
   hook: '/api/pipelines/hooks/:hookId',
+  hookRun: '/api/pipelines/hooks/:hookId/runs/:runId',
+  hookSettle: '/api/pipelines/hooks/:hookId/runs/:runId/settle',
   runs: '/api/pipelines/:pipelineId/runs',
   start: '/api/pipelines/:pipelineId/runs/:runId/start',
   triggers: '/api/pipelines/:pipelineId/triggers',
@@ -66,7 +82,7 @@ export const PIPELINE_TRIGGER_ROUTE_PATHS = Object.freeze({
 
 // Hook ids start with hk_, so a pipeline keyed `hooks` keeps its own
 // person routes (POST /api/pipelines/hooks/runs is its Run, not a hook).
-const HOOK_PATH_RE = /^\/api\/pipelines\/hooks\/hk_[^/]+\/?$/;
+const HOOK_PATH_RE = /^\/api\/pipelines\/hooks\/hk_[^/]+(?:\/runs\/[^/]+\/settle)?\/?$/;
 const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
@@ -108,9 +124,37 @@ export function registerPipelineTriggerRoutes(app, { auth, triggers, remoteRelay
       try { logger?.warn?.(`[pipeline-triggers] webhook failed: ${String(error?.code || error?.name || 'error')}`); } catch {}
       answer = { status: 500, json: { ok: false, code: 'internal' } };
     }
+    // The 202 carries the run token: no cache may keep any of its answers.
+    res.set('Cache-Control', 'no-store');
     if (answer.json) return res.status(answer.status).json(answer.json);
     return res.status(answer.status).end();
   });
+
+  // The run token's calls: no line here holds the token, its hash or an id.
+  function hookRunCall(what, call) {
+    return (req, res, next) => {
+      if (!String(req.params?.hookId || '').startsWith(PIPELINE_HOOK_ID_PREFIX)) return next();
+      let answer = { status: 401 };
+      try {
+        answer = call(triggers(), {
+          hookId: String(req.params?.hookId || ''),
+          runId: String(req.params?.runId || ''),
+          token: req.get(PIPELINE_HOOK_RUN_TOKEN_HEADER),
+          clientKey: req.ip || '',
+        }, req) || { status: 401 };
+      } catch (error) {
+        try { logger?.warn?.(`[pipeline-triggers] webhook run ${what} failed: ${String(error?.code || error?.name || 'error')}`); } catch {}
+        answer = { status: 500, json: { ok: false, code: 'internal' } };
+      }
+      res.set('Cache-Control', 'no-store');
+      if (answer.json) return res.status(answer.status).json(answer.json);
+      return res.status(answer.status).end();
+    };
+  }
+  app.get(PIPELINE_TRIGGER_ROUTE_PATHS.hookRun, hookRunCall('read', (parts, call) => parts.readHookRun(call)));
+  app.post(PIPELINE_TRIGGER_ROUTE_PATHS.hookSettle, hookRunCall('settle', (parts, call, req) => parts.settleHookRun({
+    ...call, body: Buffer.isBuffer(req.body) ? req.body : null,
+  })));
 
   function refuseRemote(req, res) {
     const request = readRemoteRelayRequest(req, remoteRelayInbound || {});

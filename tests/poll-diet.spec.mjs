@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import Database from "better-sqlite3";
 import { relayDbPath, relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { attemptOf, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 
 // No turn a fake worker still holds outlives this file.
@@ -146,7 +147,7 @@ test.describe("poll diet", () => {
         window.updateStreamViewSetting(true);
         return { grouped, stream: bubble().innerHTML.replace(/([?;]k=)[^&"'<>\s]+/g, "$1…") };
       }, replies[3]);
-      expect(toggled.grouped).toEqual({ stream: false, tools: "🔧 Tool activity (200)", thoughts: `💭 Thoughts (${THOUGHTS})` });
+      expect(toggled.grouped).toEqual({ stream: false, tools: `🔧 ${tEn("transcript.activity.summary", { count: 200 })}`, thoughts: `💭 ${tEn("transcript.thoughts.summary", { count: THOUGHTS })}` });
       expect(toggled.stream).toBe(opened);
 
       // A tool line lands on a held reply after the turn: the next poll

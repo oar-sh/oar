@@ -512,6 +512,8 @@ export function createMaintainerCases({
       relay: target.relay,
       body: `From the maintainer of pipeline ${pipeline.key}, about step ${target.segment} (${target.stepId}):\n\n${body}`,
       pipeline,
+      // Its id joins what the step's stopTurn acts on: a cancel stops the nudge's turn too.
+      stepId: target.stepId,
     });
     // A nudge is activity: the step's quiet period starts again.
     try { engineNow().noteActivity?.(target.stepId); } catch {}

@@ -18,6 +18,14 @@ globalThis.localStorage = { getItem() { return null; }, setItem() {}, removeItem
 new Function(STUBS)(); // the same stubs here as in the child processes below
 
 const store = await import('./store.js');
+const core = await import('./i18n-core.mjs');
+
+// An English page formats in the browser's own locale (loadLocale hands it
+// to setActiveLocale). Here the browser locale is the runtime's, which is
+// what toLocaleTimeString([]) in the reference uses, under any LANG.
+const RUNTIME_LOCALE = new Intl.DateTimeFormat().resolvedOptions().locale;
+const BROWSER_AS_RUNTIME = `core.setActiveLocale('en', {}, new Intl.DateTimeFormat().resolvedOptions().locale);`;
+core.setActiveLocale('en', {}, RUNTIME_LOCALE);
 
 function reference(iso) {
   if (!iso) return '';
@@ -96,19 +104,16 @@ test('a change of the time zone builds them again: the text is the new zone\'s',
   assert.deepEqual(mismatches(store.fmtDate), []);
 });
 
-test('a change of the language builds them again', (t) => {
-  const own = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  t.after(() => {
-    if (own) Object.defineProperty(globalThis, 'navigator', own);
-    else delete globalThis.navigator;
-  });
-  let language = 'en-US';
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, get: () => ({ language }) });
+test('a change of the browser locale builds them again', (t) => {
+  t.after(() => core.setActiveLocale('en', {}, RUNTIME_LOCALE));
+  // A browser locale this process has not formatted in yet, whatever LANG is.
+  const other = RUNTIME_LOCALE.startsWith('de') ? 'fr-FR' : 'de-DE';
   store.fmtDate(OTHER_DAY);
-  assert.equal(formattersBuilt(() => store.fmtDate(OTHER_DAY)), 0, 'the same language: kept');
-  language = 'de-DE';
-  assert.equal(formattersBuilt(() => store.fmtDate(OTHER_DAY)), 2, 'another language: both built again');
+  assert.equal(formattersBuilt(() => store.fmtDate(OTHER_DAY)), 0, 'the same locale: kept');
+  core.setActiveLocale('en', {}, other);
+  assert.equal(formattersBuilt(() => store.fmtDate(OTHER_DAY)), 2, 'another locale: both built again');
   assert.equal(formattersBuilt(() => store.fmtDate(OTHER_DAY)), 0, 'and kept again');
+  core.setActiveLocale('en', {}, RUNTIME_LOCALE);
   assert.deepEqual(mismatches(store.fmtDate), []);
 });
 
@@ -124,8 +129,11 @@ const ENVIRONMENTS = [
 
 test('fmtDate gives the same text as before in other locales and time zones', () => {
   const storeUrl = new URL('./store.js', import.meta.url).href;
+  const coreUrl = new URL('./i18n-core.mjs', import.meta.url).href;
   const child = `${STUBS}
 const store = await import(${JSON.stringify(storeUrl)});
+const core = await import(${JSON.stringify(coreUrl)});
+${BROWSER_AS_RUNTIME}
 ${reference.toString()}
 ${samples.toString()}
 const rows = samples().map((iso) => [iso, store.fmtDate(iso), reference(iso)]);

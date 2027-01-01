@@ -10,6 +10,7 @@ import { createBotRepository } from '../repositories/bot-repository.mjs';
 import { TELEGRAM_SECRET_HEADER } from '../routes/telegram-webhook-routes.mjs';
 import { ANSWER_IN_OAR_TEXT, CARD_CLOSED_TEXT } from './telegram-bot-inbound.mjs';
 import { wireTelegramBots } from './telegram-bot-wiring.mjs';
+import { escapeRe, tEn } from '../public/app/i18n-test-helper.mjs';
 
 // A webhook-delivered update, end to end through the wiring: Telegram's POST
 // on a loopback socket, the bot service's secret check, onLinkedUpdate, and
@@ -26,13 +27,14 @@ const AT = '2026-12-12T00:00:00.000Z';
 const QUESTION_ID = 'b3f1c2d4-0000-4000-8000-00000000abcd';
 
 // The relay asks as relay-ask-service.mjs shapes them. `get` and `answer` are
-// all it offers, so an answer can only go through `answer`.
+// all it offers, so an answer can only go through `answer`. The agent's
+// question is no relay ask: it is a relay_questions row (insertAgentQuestion).
 function fakeRelayAsks() {
   const asks = [
     { id: 'ask_fixture01', conversationId: NIGHT, prompt: 'Which database?', options: ['Postgres', 'SQLite'], choices: ['Postgres', 'SQLite'] },
     { id: 'ask_fixture02', conversationId: NIGHT, prompt: 'Let it go on?', options: ['Allow once', 'Stop'], choices: ['Allow once', 'Stop'], system: 'loop_guard' },
     { id: 'ask_fixture03', conversationId: NIGHT, prompt: 'Over there?', options: ['Yes'], choices: ['Yes'], relayId: 'relay-fixture-b' },
-    { id: QUESTION_ID, conversationId: NIGHT, prompt: 'Ship it?', options: ['Yes', 'Later'], choices: ['Yes', 'Later'], context: { source: 'AskUserQuestion' } },
+    { id: 'ask_fixture04', conversationId: NIGHT, prompt: 'Let the maintainer go on?', options: ['Allow', 'Stop'], choices: ['Allow', 'Stop'], system: 'pipeline_maintainer' },
   ];
   const byId = new Map(asks.map((ask) => [ask.id, { status: 'pending', kind: 'relay_ask', ...ask }]));
   const answered = [];
@@ -115,12 +117,27 @@ function request(port, method, path, { body = null, headers = {} } = {}) {
 
 const OWNER = { 'x-test-owner': 'yes' };
 
+// An agent's own question (AskUserQuestion), stored on its turn as the relay stores it.
+function insertAgentQuestion(db) {
+  db.prepare(`
+    INSERT INTO queue (id, conversation_id, model, relay_mode, text, status, timestamp)
+    VALUES ('turn-fixture-night', ?, 'claude-sonnet-5', 'ask', 'go on', 'processing', ?)
+  `).run(NIGHT, AT);
+  db.prepare(`
+    INSERT INTO relay_questions (id, queue_id, conversation_id, message_id, relay_mode, prompt, choices, request, status, created_at, expires_at)
+    VALUES (?, 'turn-fixture-night', ?, 'msg-fixture', 'ask', 'Ship it?', '["Yes","Later"]', ?, 'pending', ?, '2099-01-01T00:00:00.000Z')
+  `).run(QUESTION_ID, NIGHT, JSON.stringify({ context: { source: 'AskUserQuestion' }, allowFreeform: true }), AT);
+}
+
+const questionStatus = (db) => db.prepare('SELECT status FROM relay_questions WHERE id = ?').get(QUESTION_ID).status;
+
 /** The relay's bots wired on a real express app; `mode` webhook switches bot_a over the owner route. */
 async function startRelay({ mode = 'webhook', loopback = fakeLoopback() } = {}) {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   applySchema(db);
   db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, 'Night build', ?, ?)`).run(NIGHT, AT, AT);
+  insertAgentQuestion(db);
   const tokens = new Map();
   const hashes = new Map();
   const ownerSecretStore = {
@@ -217,14 +234,19 @@ const text = (id, words, extra = {}) => ({
 
 // ── a. One refusal point, the same over both transports ────────────────────
 
+const answeredToast = (choice) => tEn('telegram.inbound.answeredChoice', { choice });
+const SETTLED_ANSWERED = tEn('telegram.inbound.alreadySettled', { outcome: tEn('telegram.inbound.settledAnswered') });
+
 const PRESSES = [
-  ['a plain relay_tool ask, option 1', 'a:ask_fixture01:1', 101, 'Answered: SQLite'],
-  ['the same press again (stale)', 'a:ask_fixture01:1', 101, CARD_CLOSED_TEXT],
+  ['a plain relay_tool ask, option 1', 'a:ask_fixture01:1', 101, answeredToast('SQLite')],
+  ['the same press again (stale)', 'a:ask_fixture01:1', 101, SETTLED_ANSWERED],
   ['a forged id: an agent\'s question', `a:${QUESTION_ID}:0`, 101, ANSWER_IN_OAR_TEXT],
-  ['the loop guard', 'a:ask_fixture02:0', 101, ANSWER_IN_OAR_TEXT],
+  ['a forged id: the maintainer\'s Allow', 'a:ask_fixture04:0', 101, ANSWER_IN_OAR_TEXT],
+  ['the loop guard (a card a bot may answer)', 'a:ask_fixture02:0', 101, answeredToast('Allow once')],
+  ['the loop guard again (stale)', 'a:ask_fixture02:1', 101, SETTLED_ANSWERED],
   ['a mirror of another relay\'s card', 'a:ask_fixture03:0', 101, ANSWER_IN_OAR_TEXT],
   ['an ask that is gone (stale)', 'a:ask_fixturegone:0', 101, CARD_CLOSED_TEXT],
-  ['an option out of range', 'a:ask_fixture01:7', 101, CARD_CLOSED_TEXT],
+  ['an option out of range on a settled ask', 'a:ask_fixture01:7', 101, SETTLED_ANSWERED],
   ['m:0 on the agent question\'s message', 'm:0', 152, ANSWER_IN_OAR_TEXT],
   ['callback data that is not ours', 'z:forged', 101, ANSWER_IN_OAR_TEXT],
 ];
@@ -243,7 +265,8 @@ async function pressAll(mode) {
       sends: after.filter((call) => call.method === 'sendMessage').length,
       answered: ctx.relayAsks.answered,
       loopGuard: ctx.relayAsks.get('ask_fixture02').status,
-      question: ctx.relayAsks.get(QUESTION_ID).status,
+      maintainer: ctx.relayAsks.get('ask_fixture04').status,
+      question: questionStatus(ctx.db),
       prompts: ctx.loopback.requests.length,
     };
   } finally {
@@ -257,9 +280,13 @@ test('webhook presses are judged at the one refusal point, exactly as polled one
   assert.deepEqual(webhook, polled, 'the webhook and the poll take the same path');
   assert.equal(webhook.reached, PRESSES.length, 'every press reached inbound');
   assert.deepEqual(webhook.toasts, PRESSES.map(([, , , toast]) => toast));
-  assert.deepEqual(webhook.answered, [{ id: 'ask_fixture01', choice: 'SQLite', via: 'telegram' }], 'only the plain ask, once');
-  assert.deepEqual(webhook.edits, [101], 'buttons come off the answered card only');
-  assert.equal(webhook.loopGuard, 'pending');
+  assert.deepEqual(webhook.answered, [
+    { id: 'ask_fixture01', choice: 'SQLite', via: 'telegram' },
+    { id: 'ask_fixture02', choice: 'Allow once', via: 'telegram' },
+  ], 'the plain ask and the loop guard, each once');
+  assert.deepEqual(webhook.edits, [101, 101], 'buttons come off at the two answers only');
+  assert.equal(webhook.loopGuard, 'answered');
+  assert.equal(webhook.maintainer, 'pending', 'the maintainer\'s Allow stays OAR\'s');
   assert.equal(webhook.question, 'pending');
   assert.equal(webhook.sends, 0, 'no echo in the chat');
   assert.equal(webhook.prompts, 0, 'a press is no prompt');
@@ -277,7 +304,7 @@ test('over webhook: an agent\'s question goes out without buttons and stays OAR\
     const [askSent, questionSent] = ctx.telegram.calls.slice(before).filter((call) => call.method === 'sendMessage');
     assert.deepEqual(askSent.body.reply_markup.inline_keyboard.map(([button]) => button.callback_data), ['a:ask_fixture01:0', 'a:ask_fixture01:1']);
     assert.equal(questionSent.body.reply_markup, undefined, 'an agent\'s question has no buttons');
-    assert.match(questionSent.body.text, /Answer it in OAR\.$/);
+    assert.match(questionSent.body.text, new RegExp(`${escapeRe(tEn('telegram.notice.answerInOar'))}$`));
 
     // The two messages as the chat holds them: their ids came from the fake sendMessage.
     const askMessage = 601;
@@ -292,8 +319,8 @@ test('over webhook: an agent\'s question goes out without buttons and stays OAR\
       press(ctx.nextId(), 'a:ask_fixture01:0', askMessage),
     ]);
     assert.deepEqual(ctx.relayAsks.answered, [{ id: 'ask_fixture01', choice: 'Postgres', via: 'telegram' }]);
-    assert.equal(ctx.relayAsks.get(QUESTION_ID).status, 'pending', 'the agent\'s question stays open');
-    assert.deepEqual(ctx.telegram.toasts(), [ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT, 'Answered: Postgres']);
+    assert.equal(questionStatus(ctx.db), 'pending', 'the agent\'s question stays open');
+    assert.deepEqual(ctx.telegram.toasts(), [ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT, answeredToast('Postgres')]);
     const said = ctx.telegram.calls.slice(before).filter((call) => call.method === 'sendMessage').slice(2).map((call) => call.body.text);
     assert.deepEqual(said, [ANSWER_IN_OAR_TEXT], 'the typed reply to the question is refused, nothing echoed');
     assert.equal(ctx.loopback.requests.length, 0, 'no answer went in as a prompt');

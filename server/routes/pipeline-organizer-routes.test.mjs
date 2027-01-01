@@ -124,6 +124,20 @@ test('the pause route: no revision; off refused while the file pauses', async ()
   assert.deepEqual(service.read('demo').pausedBy, ['file', 'switch']);
 });
 
+test('the agent-changes route stops at the card\'s lastChangeId; a later change stays open', async () => {
+  const { call, service } = setup();
+  service.organizer.setAgentsMayOrganize({ kind: 'person' }, true);
+  const agent = { kind: 'agent', relayId: 'relay-a', conversationId: 'conv-1' };
+  service.organizeAsAgent(agent, { tags: { demo: ['nightly'] } });
+  const [drawn] = service.organizer.agentNotices();
+  service.organizeAsAgent(agent, { tags: { demo: ['nightly', 'ops'] } });
+  const ok = await call('POST', P.agentChange, { params: { changeId: drawn.id }, body: { answer: 'ok', lastChangeId: drawn.changes.at(-1).id } });
+  assert.deepEqual([ok.status, ok.body.seen], [200, 1]);
+  assert.deepEqual(service.organizer.agentNotices().map((n) => n.changes.map((c) => c.added)), [[['ops']]]);
+  const stale = await call('POST', P.agentChange, { params: { changeId: drawn.id }, body: { answer: 'undo', lastChangeId: drawn.id } });
+  assert.deepEqual([stale.status, stale.body.code], [409, 'PIPELINE_ORG_STALE']);
+});
+
 test('the groups route: create, move a pipeline in, rename, collapse, delete; extra fields are not passed on', async () => {
   const { call, service, pipelineId } = setup();
   const made = await call('POST', P.groups, { body: { create: { name: 'Nightly' } } });

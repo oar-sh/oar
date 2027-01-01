@@ -20,7 +20,7 @@ import {
 } from './messages-routes-test-harness.mjs';
 import { applySchema } from '../db-schema.mjs';
 import { createTokenUsageService } from '../services/token-usage-service.mjs';
-import { createOpenAIImageSpendService } from '../services/openai-image-spend-service.mjs';
+import { createOpenAIImageSpendService, createQwenImageSpendService, openAIImageTryRunId, qwenImageTryCharge } from '../services/openai-image-spend-service.mjs';
 import { OPENAI_IMAGE_COST_SOURCES, OPENAI_IMAGE_USAGE_EVENT, OPENAI_IMAGE_USAGE_PATH } from '../../shared/openai-image-spend.mjs';
 import { estimateOpenAIImageCost, openAIImageCostFloor } from '../../shared/openai-image-prices.mjs';
 
@@ -492,6 +492,44 @@ test('GET image usage: the spend state, and a chat\'s figures with conversationI
   });
 });
 
+test('GET image usage carries the Qwen spend apart, as `qwen`, with whether its key is saved', async (t) => {
+  const rig = spendRig({ settings: { openai_image_daily_cap_usd: '5', qwen_image_daily_cap_usd: '2' } });
+  stubImageFetch(t, { openai: [okReply()] });
+  await generateRig(rig)();
+  const qwen = createQwenImageSpendService({
+    tokenUsageService: rig.tokens,
+    readSetting: (key) => rig.store[key] ?? '',
+    db: rig.db,
+    now: () => rig.clock.ms,
+    timeZone: 'UTC',
+    logger: silent,
+  });
+  const reserved = qwen.reserveTry({ estimateUsd: 0.02 });
+  qwen.settleTry(reserved.reservation, {
+    conversationId: 'conv-q',
+    turnId: 'q-qwen',
+    runId: openAIImageTryRunId('claim-q', 1),
+    model: 'qwen-image-3.5',
+    charge: qwenImageTryCharge({ tried: { ok: true, usage: { output_image_count: 1, output_image_type: 'qima_output_1k', input_image_count: 1 } }, request: {} }),
+  });
+  const routes = captureRoutes(makeRouteDeps({
+    openAIImageSpend: rig.spend,
+    qwenImageSpend: qwen,
+    qwenSettingsService: { getSettings: () => ({ configured: true }) },
+  }), registerMessagesRoutes);
+  const plain = await invokeRoute(routes, 'GET', OPENAI_IMAGE_USAGE_PATH);
+  assert.equal(plain.status, 200);
+  // The top level stays OpenAI's.
+  near(plain.body.spentUsd, USAGE_USD);
+  assert.equal(plain.body.capUsd, 5);
+  assert.equal(plain.body.qwen.capUsd, 2);
+  near(plain.body.qwen.spentUsd, 0.02);
+  assert.equal(plain.body.qwen.configured, true);
+  assert.equal(plain.body.qwen.reached, false);
+  const rows = rig.rows();
+  assert.deepEqual(rows.map((row) => [row.provider, row.billing]), [['openai', 'image'], ['qwen', 'image']]);
+});
+
 test('a try for a running pipeline step\'s queue message is booked with that step and its image count; any other try without', async (t) => {
   const rig = spendRig();
   const settled = [];
@@ -521,4 +559,56 @@ test('a try for a running pipeline step\'s queue message is booked with that ste
   await run({ messageId: 'q-pipe-2' });
   assert.deepEqual(settled.at(-1).pipeline, { runId: 'run_1', stepId: 'step_1', images: 0 });
   assert.equal(settled.length, 6);
+});
+
+test('a Qwen turn\'s reply line names qwen-image-3.5 and reads Qwen\'s spend, never OpenAI\'s', async (t) => {
+  const queueRow = { id: 'q-qwen-line', conversation_id: 'conv-1', status: 'processing', relay_mode: 'agent', model: 'qwen-image-3.5', retry_count: 0 };
+  const { calls, stmts } = recordingStmts({
+    findQById: { get: () => queueRow },
+    getRuntimeSessionByConversation: { get: () => ({ provider_type: 'qwen' }) },
+    getConvAnyStatus: { get: () => ({ id: 'conv-1', status: 'active', sdk_session_id: 'sdk-1' }) },
+  });
+  const root = `${process.cwd()}/.test-artifacts/image-spend-qwen-${process.pid}`;
+  t.after(async () => (await import('node:fs')).rmSync(root, { recursive: true, force: true }));
+  const asked = [];
+  const qwenSpend = {
+    turnCost: (turnId) => { asked.push(turnId); return { costUsd: 0.012, estimated: false }; },
+    buildState: () => ({ capUsd: 0.5, spentUsd: 0.42, reservedUsd: 0, warning: true }),
+  };
+  const openAISpend = {
+    turnCost: () => { throw new Error('OpenAI spend asked for a Qwen turn'); },
+    buildState: () => { throw new Error('OpenAI spend asked for a Qwen turn'); },
+  };
+  let uuid = 0;
+  const routes = captureRoutes(makeRouteDeps({
+    ts: () => '00:00:00.000',
+    uuidv4: () => `reply-${++uuid}`,
+    io: { emit() {} },
+    stmts,
+    db: { prepare: () => ({ run: () => ({ changes: 1 }), get: () => null, all: () => [] }), transaction: (fn) => (...args) => fn(...args) },
+    config: {},
+    MAX_UPLOAD_ATTACHMENTS: 6,
+    openAIImageSpend: openAISpend,
+    qwenImageSpend: qwenSpend,
+    resolveSessionStateRoot: () => root,
+    readSessionTranscriptMessages: () => [],
+    relayActivityForResponse: () => [],
+    relayActivityForQueueMessage: () => [],
+    relayThoughtsForResponse: () => [],
+    relayThoughtsForQueueMessage: () => [],
+    sanitizeActivityText: (value) => String(value || ''),
+    hydrateAttachment: (attachment) => attachment,
+    parseAttachments: () => [],
+    inFlightStateForConversation: () => null,
+    emitToClientsExceptSessionId: () => {},
+    queueCounts: () => ({ pendingCount: 0, processingCount: 0 }),
+    runtimeState: {},
+  }), registerMessagesRoutes);
+  const reply = await invokeRoute(routes, 'POST', '/api/response', {
+    body: { messageId: 'q-qwen-line', conversationId: 'conv-1', text: '', model: 'qwen-image-3.5', generatedImages: [{ data: PNG, mimeType: 'image/png', name: 'generated-image-1' }] },
+  });
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  const text = calls.find((call) => call.stmt === 'insertMsg').args[3];
+  assert.equal(text, '1 image · 1x1 · qwen-image-3.5 · ~USD 0.01 · today USD 0.42 of 0.50 (84 %)');
+  assert.deepEqual(asked, ['q-qwen-line']);
 });

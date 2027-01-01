@@ -6,6 +6,8 @@
 // Claude CLI lets a conversation reach before compacting. null = "Auto", the
 // CLI's model-tuned default.
 
+import { SOURCE_LOCALE, activeLocale, fmtNumber, t } from './i18n-core.mjs';
+
 export const AUTO_COMPACT_WINDOW_STOPS = Object.freeze([
   null,
   100000,
@@ -39,7 +41,9 @@ export function parseAutoCompactWindow(value) {
 
 export function formatAutoCompactWindowLabel(value) {
   const window = parseAutoCompactWindow(value);
-  if (window === null) return 'Auto';
+  if (window === null) return t('claude.autoCompact.auto', 'Auto');
+  // An English UI keeps RC3's "1M" and "200k"; another language gets its own compact form ("1,5 Mio.").
+  if (activeLocale() !== SOURCE_LOCALE) return fmtNumber(window, { notation: 'compact', maximumFractionDigits: 1 });
   if (window >= 1000000) {
     const millions = window / 1000000;
     return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`;

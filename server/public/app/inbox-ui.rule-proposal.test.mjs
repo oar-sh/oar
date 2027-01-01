@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // A proposed standing rule's card in the Inbox against the real index.html:
 // Add, "Edit and add" and Dismiss post the person's answer; the box being
@@ -68,7 +69,7 @@ test('the Inbox shows each proposed rule with Add, Edit and add, Dismiss', async
   const add = card('rpr_add');
   assert.ok(add, 'the card is drawn');
   assert.equal(add.querySelector('.inbox-rule-text').textContent, 'Run the tests first.');
-  assert.deepEqual([...add.querySelectorAll('.inbox-rule-actions button')].map((node) => node.textContent), ['Add', 'Edit and add', 'Dismiss']);
+  assert.deepEqual([...add.querySelectorAll('.inbox-rule-actions button')].map((node) => node.textContent), [tEn('common.action.add'), tEn('inbox.rule.editAndAdd'), tEn('common.action.dismiss')]);
 });
 
 test('Add posts { decision: "add" }; the card is gone and the page says so', async () => {
@@ -78,7 +79,7 @@ test('Add posts { decision: "add" }; the card is gone and the page says so', asy
   await settle();
   assert.deepEqual(posts, [{ path: answerPath('rpr_add'), body: { decision: 'add' } }]);
   assert.equal(card('rpr_add'), null);
-  assert.match(notice(), /Added to the project's standing rules\./);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.rule.added'))));
 });
 
 test('Edit and add opens the box with the rule; what is typed stays open over a re-render; Cancel closes it as it was', async () => {
@@ -100,7 +101,7 @@ test('Edit and add opens the box with the rule; what is typed stays open over a 
   await ui.refreshInbox();
   await settle();
   const count = card('rpr_edit').querySelector('.inbox-rule-count');
-  assert.equal(count.textContent, '1,000 / 1,000 characters');
+  assert.equal(count.textContent, tEn('inbox.rule.count', { count: '1,000', max: '1,000' }));
   assert.equal(count.dataset.band, 'at');
   card('rpr_edit').querySelector('.inbox-rule-edit-cancel').click();
   await settle();
@@ -120,7 +121,7 @@ test('Edit and add then Add posts { decision: "edit", text }; an empty box sends
   card('rpr_edit').querySelector('.inbox-rule-edit-add').click();
   await settle();
   assert.equal(posts.length, 1);
-  assert.match(notice(), /Type the rule to add first/);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.rule.typeFirst'))));
   answers[answerPath('rpr_edit')] = decided('rpr_edit', 'edit');
   posts.length = 0;
   card('rpr_edit').querySelector('div.inbox-rule-edit textarea').value = ' Never force-push to main. ';

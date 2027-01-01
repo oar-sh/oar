@@ -29,6 +29,7 @@ import {
   normalizeAgentSessionsLimits,
   normalizeAgentSessionsSettings,
 } from './agent-sessions-settings.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The loop guard's range rides along in the same limits.
 const PROMPT_LIMITS = { minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 };
@@ -143,7 +144,7 @@ test('the slider takes range, step and value from the settings and is off with t
   const on = agentSessionsViewModel({ settings: SETTINGS });
   assert.deepEqual(on.toggle, { checked: true, disabled: false });
   assert.deepEqual(on.slider, { min: 120, max: 3600, step: 60, value: 600, label: '10 min', disabled: false });
-  assert.equal(on.capText, 'At most 4 of them work at the same time per conversation.');
+  assert.equal(on.capText, tEn('claude.sessions.cap', { count: 4 }));
 
   const off = agentSessionsViewModel({ settings: { ...SETTINGS, enabled: false, maxWaitSeconds: 1800 } });
   assert.deepEqual(off.toggle, { checked: false, disabled: false });
@@ -165,14 +166,14 @@ test('the slider takes range, step and value from the settings and is off with t
 });
 
 test('the status line says what was saved', () => {
-  assert.equal(agentSessionsSavedText('enabled', SETTINGS), 'Agents may start and use sessions on this relay now.');
+  assert.equal(agentSessionsSavedText('enabled', SETTINGS), tEn('claude.sessions.enabled'));
   assert.equal(
     agentSessionsSavedText('enabled', { ...SETTINGS, enabled: false }),
-    'Agents can no longer start or use sessions on this relay.',
+    tEn('claude.sessions.disabled'),
   );
   assert.equal(
     agentSessionsSavedText('maxWaitSeconds', { ...SETTINGS, maxWaitSeconds: 1500 }),
-    'Agents may wait up to 25 min per tool call.',
+    tEn('claude.wait.saved', { wait: tEn('claude.wait.minutes', { minutes: 25 }) }),
   );
 });
 
@@ -182,9 +183,9 @@ const LOOP_LIMITS = { ...LIMITS, minAgentPrompts: 10, maxAgentPrompts: 500, agen
 
 test('the loop guard number: its view model, "Never ask" at 0, and what a typed value becomes', () => {
   const view = (agentPromptsBeforeAsking) => agentSessionsViewModel({ settings: normalizeAgentSessionsSettings({ ...SETTINGS, limits: LOOP_LIMITS, agentPromptsBeforeAsking }) }).agentPrompts;
-  assert.deepEqual(view(30), { min: 0, max: 500, step: 10, value: 30, label: 'Ask after 30 prompts', disabled: false });
-  assert.deepEqual(view(0), { min: 0, max: 500, step: 10, value: 0, label: 'Never ask', disabled: false });
-  assert.equal(formatAgentPromptsLabel(120), 'Ask after 120 prompts');
+  assert.deepEqual(view(30), { min: 0, max: 500, step: 10, value: 30, label: tEn('claude.loopGuard.askAfter', { count: 30 }), disabled: false });
+  assert.deepEqual(view(0), { min: 0, max: 500, step: 10, value: 0, label: tEn('claude.loopGuard.never'), disabled: false });
+  assert.equal(formatAgentPromptsLabel(120), tEn('claude.loopGuard.askAfter', { count: 120 }));
   // An older relay that sends no number: the default, and a partial payload keeps it.
   const older = normalizeAgentSessionsSettings(SETTINGS);
   assert.equal(older.agentPromptsBeforeAsking, 30);
@@ -196,9 +197,9 @@ test('the loop guard number: its view model, "Never ask" at 0, and what a typed 
   for (const [typed, sent] of [[0, 0], ['4', 0], [5, 10], [14, 10], [15, 20], [499, 500], [9000, 500], ['', 30], ['x', 30], [null, 30]]) {
     assert.equal(clampAgentPrompts(typed, LOOP_LIMITS, 30), sent, String(typed));
   }
-  assert.equal(agentSessionsSavedText('agentPromptsBeforeAsking', { agentPromptsBeforeAsking: 0 }), 'The loop guard never asks now.');
-  assert.equal(agentSessionsSavedText('agentPromptsBeforeAsking', { agentPromptsBeforeAsking: 50 }), 'The loop guard asks after 50 prompts between agents.');
-  assert.equal(agentSessionsSavedText('loopGuardOff', {}), 'The loop guard asks in that session again.');
+  assert.equal(agentSessionsSavedText('agentPromptsBeforeAsking', { agentPromptsBeforeAsking: 0 }), tEn('claude.loopGuard.savedNever'));
+  assert.equal(agentSessionsSavedText('agentPromptsBeforeAsking', { agentPromptsBeforeAsking: 50 }), tEn('claude.loopGuard.saved', { count: 50 }));
+  assert.equal(agentSessionsSavedText('loopGuardOff', {}), tEn('claude.loopGuard.revoked'));
 });
 
 test('the off-list renders one row per session with Revoke, its titles escaped', () => {
@@ -232,10 +233,10 @@ test('the labels and help lines mirror the contract\'s rights', () => {
   assert.deepEqual(Object.keys(AGENT_RIGHT_LABELS), [...AGENT_RIGHTS]);
   assert.deepEqual(Object.keys(AGENT_RIGHT_HELP), [...AGENT_RIGHTS]);
   assert.deepEqual(AGENT_RIGHT_LEVELS, ['ask', 'always']);
-  assert.equal(AGENT_RIGHT_LABELS.groups, 'Create session groups');
-  assert.equal(AGENT_RIGHT_LABELS.slices, 'Plan milestones and slices');
-  assert.equal(AGENT_RIGHT_LABELS.milestones, 'Close, park and unpark milestones');
-  assert.equal(AGENT_RIGHT_HELP.milestones, 'every agent on this relay may close, park and unpark a milestone without asking');
+  assert.equal(AGENT_RIGHT_LABELS.groups, tEn('claude.right.groups'));
+  assert.equal(AGENT_RIGHT_LABELS.slices, tEn('claude.right.slices'));
+  assert.equal(AGENT_RIGHT_LABELS.milestones, tEn('claude.right.milestones'));
+  assert.equal(AGENT_RIGHT_HELP.milestones, tEn('claude.right.milestonesHelp'));
   // Each line says what the contract's description says.
   for (const right of AGENT_RIGHTS) assert.ok(AGENT_RIGHT_HELP[right].includes(AGENT_RIGHT_DESCRIPTIONS[right]), right);
   for (const right of AGENT_RIGHTS) assert.match(AGENT_RIGHT_HELP[right], /^every agent on this relay may .+ without asking$/);
@@ -323,7 +324,15 @@ test('no grants: the list is hidden; no rights (an older relay): the part is hid
 });
 
 test('the status lines of the rights', () => {
-  assert.equal(agentRightLevelSavedText('groups', 'always'), 'Create session groups: always allowed. Every agent on this relay may do it without asking.');
-  assert.equal(agentRightLevelSavedText('groups', 'ask'), 'Create session groups: agents ask first.');
-  assert.equal(agentRightRevokedText('groups'), 'Create session groups: that session asks again.');
+  assert.equal(agentRightLevelSavedText('groups', 'always'), tEn('claude.right.savedAlways', { right: tEn('claude.right.groups') }));
+  assert.equal(agentRightLevelSavedText('groups', 'ask'), tEn('claude.right.savedAsk', { right: tEn('claude.right.groups') }));
+  assert.equal(agentRightRevokedText('groups'), tEn('claude.right.revoked', { right: tEn('claude.right.groups') }));
+});
+
+test('loopGuardOffListHtml keeps $ patterns in a title as typed', () => {
+  for (const title of ['cost $$ fix', 'run $& now', 'a $` b']) {
+    const html = loopGuardOffListHtml([{ conversationId: 'conv-fixture-1', title }]);
+    const shown = title.replace(/&/g, '&amp;');
+    assert.ok(html.includes(tEn('claude.loopGuard.offFor').split('{title}').join(`<strong>${shown}</strong>`)), html);
+  }
 });

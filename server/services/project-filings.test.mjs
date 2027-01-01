@@ -333,3 +333,69 @@ test('with activity: a sub-agent of the turn names no wait, a background one doe
   assert.deepEqual([byId['conv-bg-agent'].working, byId['conv-bg-agent'].waitingOn], [true, 'glaze the clay jars']);
   assert.deepEqual([byId['conv-restart'].working, byId['conv-restart'].waitingOn], [true, 'background work']);
 });
+
+test('claimActivity: a claimer works by its turn or a background task, linked elsewhere or not at all; an idle, deleted or unknown one does not', () => {
+  const s = setup();
+  const tracker = createSessionActivityTracker({ db: s.db, now: () => Date.parse(AT), setTimer: () => ({}), clearTimer: () => {}, logger: quiet });
+  const filings = createProjectFilings({ db: s.db, selfRelayId: () => SELF, tracker: () => tracker });
+  // Linked to no project, linked to another project, idle, deleted.
+  s.session('conv-turn', null);
+  s.session('conv-task', ref({ projectId: 'prj_maple', sliceId: 'slc_other' }));
+  s.session('conv-idle', null);
+  s.session('conv-gone', null, { status: 'deleted' });
+  s.db.prepare(`INSERT INTO queue (id, conversation_id, text, timestamp, status) VALUES ('q-turn', 'conv-turn', 'go on', ?, 'processing')`).run(AT);
+  s.db.prepare(`INSERT INTO queue (id, conversation_id, text, timestamp, status) VALUES ('q-gone', 'conv-gone', 'go on', ?, 'processing')`).run(AT);
+  // Its turn ended; a background sub-agent still runs.
+  s.db.prepare(`
+    INSERT INTO subagent_runs (id, queue_message_id, conversation_id, display_name, status, started_at, updated_at, background)
+    VALUES ('toolu_fixture_claim', 'q-fixture', 'conv-task', 'sand the oak boards', 'running', ?, ?, 1)`).run(AT, AT);
+  const rows = filings.claimActivity(['conv-turn', 'conv-task', 'conv-idle', 'conv-gone', 'conv-none', 'conv-turn', '', 7]);
+  assert.deepEqual(rows, [
+    { id: 'conv-turn', working: true },
+    { id: 'conv-task', working: true, waitingOn: 'sand the oak boards' },
+    { id: 'conv-idle', working: false },
+  ]);
+  // The project read lists none of them: claimActivity does not link.
+  assert.deepEqual(filings.ofProject({ homeRelayId: SELF, projectId: 'prj_walnut', withActivity: true }).sessions, []);
+  assert.deepEqual(filings.claimActivity(null), []);
+  assert.deepEqual(createProjectFilings({}).claimActivity(['conv-turn']), []);
+});
+
+test('claimActivity: a compacted claimer, asked by its root (the id its claim is kept under), works by a turn or a background task of a later link; its chain is named', () => {
+  const s = setup();
+  const tracker = createSessionActivityTracker({ db: s.db, now: () => Date.parse(AT), setTimer: () => ({}), clearTimer: () => {}, logger: quiet });
+  const filings = createProjectFilings({ db: s.db, selfRelayId: () => SELF, tracker: () => tracker });
+  const chain = (...ids) => {
+    for (const id of ids) s.session(id, null);
+    for (let n = 1; n < ids.length; n += 1) {
+      s.db.prepare('UPDATE conversations SET compacted_into = ? WHERE id = ?').run(ids[n], ids[n - 1]);
+      s.db.prepare('UPDATE conversations SET compacted_from = ? WHERE id = ?').run(ids[n - 1], ids[n]);
+    }
+  };
+  // A turn on the second compaction.
+  chain('conv-hinge-1', 'conv-hinge-2', 'conv-hinge-3');
+  s.db.prepare(`INSERT INTO queue (id, conversation_id, text, timestamp, status) VALUES ('q-hinge', 'conv-hinge-3', 'go on', ?, 'pending')`).run(AT);
+  // A background sub-agent of the successor, its turn over.
+  chain('conv-latch-1', 'conv-latch-2');
+  s.db.prepare(`
+    INSERT INTO subagent_runs (id, queue_message_id, conversation_id, display_name, status, started_at, updated_at, background)
+    VALUES ('toolu_fixture_latch', 'q-fixture', 'conv-latch-2', 'file the latch', 'running', ?, ?, 1)`).run(AT, AT);
+  // Compacted, nothing runs on any link.
+  chain('conv-bolt-1', 'conv-bolt-2');
+  // The root's old turn is over, its successor's still waits: no wait is named.
+  chain('conv-ring-1', 'conv-ring-2');
+  s.db.prepare(`INSERT INTO queue (id, conversation_id, text, timestamp, status) VALUES ('q-ring', 'conv-ring-2', 'go on', ?, 'processing')`).run(AT);
+  s.db.prepare(`
+    INSERT INTO subagent_runs (id, queue_message_id, conversation_id, display_name, status, started_at, updated_at, background)
+    VALUES ('toolu_fixture_ring', 'q-fixture', 'conv-ring-1', 'oil the ring', 'running', ?, ?, 1)`).run(AT, AT);
+  // A chain that loops back ends where it repeats.
+  chain('conv-loop-1', 'conv-loop-2');
+  s.db.prepare('UPDATE conversations SET compacted_into = ? WHERE id = ?').run('conv-loop-1', 'conv-loop-2');
+  assert.deepEqual(filings.claimActivity(['conv-hinge-1', 'conv-latch-1', 'conv-bolt-1', 'conv-ring-1', 'conv-loop-1']), [
+    { id: 'conv-hinge-1', working: true, chain: ['conv-hinge-1', 'conv-hinge-2', 'conv-hinge-3'] },
+    { id: 'conv-latch-1', working: true, waitingOn: 'file the latch', chain: ['conv-latch-1', 'conv-latch-2'] },
+    { id: 'conv-bolt-1', working: false, chain: ['conv-bolt-1', 'conv-bolt-2'] },
+    { id: 'conv-ring-1', working: true, chain: ['conv-ring-1', 'conv-ring-2'] },
+    { id: 'conv-loop-1', working: false, chain: ['conv-loop-1', 'conv-loop-2'] },
+  ]);
+});

@@ -1,12 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+// A relay-made browser label ("Chrome on Android") as the UI shows it.
+const on = (browser, system) => tEn('security.session.browserOn', { browser, system });
+
 // Settings → Security and the security notices banner, against the real
 // index.html (a renamed or dropped id fails here) and a scripted relay. The
 // token and code values are made up and too short to be real ones.
+// Pinned English with "@@" where a value goes: whole text, start only, end only, anywhere.
+const wild = (text) => escapeRe(text).split('@@').join('.+');
+const enRe = (text) => new RegExp(`^${wild(text)}$`);
+const enStart = (text) => new RegExp(`^${wild(text)}`);
+const enEnd = (text) => new RegExp(`${wild(text)}$`);
+const enIn = (text) => new RegExp(wild(text));
+const minAgo = (count) => tEn('common.ago.round.min', { count });
+const hAgo = (count) => tEn('common.ago.round.h', { count });
+const dAgo = (count) => tEn('common.ago.round.d', { count });
+const whoVia = (who, via) => tEn('security.signin.whoVia', { who, via: tEn(`security.via.${via}`) });
+const COPIED = `✓ ${tEn('common.status.copied')}`;
+
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
 const dom = new JSDOM(indexHtml, { url: 'http://localhost/' });
 globalThis.window = dom.window;
@@ -81,6 +97,7 @@ let notices = [];
 let signins = [];
 let recommendations = [];
 let safeFolderRows = [];
+let safetyCheckMinutes = 10;
 let failNext = null;
 // `{ path, release }`: the answer to that path is made when the request
 // comes in, as the relay makes it, and handed back once `release` settles.
@@ -166,7 +183,15 @@ async function answerOf(rawUrl, opts = {}) {
     signins = signins.filter((notice) => notice.id !== id);
     return reply(200, { ok: true, notices, signins, recommendations });
   }
-  if (url.pathname === '/api/settings/claude' && method === 'GET') return reply(200, { enabled: true, safeFolders: safeFolderRows });
+  if (url.pathname === '/api/settings/claude' && method === 'GET') return reply(200, { enabled: true, safeFolders: safeFolderRows, safetyCheckTimeoutMinutes: safetyCheckMinutes });
+  if (url.pathname === '/api/settings/claude' && method === 'POST' && 'safetyCheckTimeoutMinutes' in body) {
+    // The relay's own check, in short: a number of minutes, 0 … 480.
+    if (body.safetyCheckTimeoutMinutes === '' || !Number.isFinite(Number(body.safetyCheckTimeoutMinutes))) {
+      return reply(400, { error: 'safetyCheckTimeoutMinutes must be a number' });
+    }
+    safetyCheckMinutes = Math.min(480, Math.max(0, Math.round(Number(body.safetyCheckTimeoutMinutes))));
+    return reply(200, { ok: true, safeFolders: safeFolderRows, safetyCheckTimeoutMinutes: safetyCheckMinutes });
+  }
   if (url.pathname === '/api/settings/claude' && method === 'POST') {
     // The relay's own check, in short: home is refused.
     if ((body.safeFolders || []).some((folder) => folder.path === '/home/dev')) {
@@ -206,6 +231,7 @@ async function freshSection() {
   signins = [];
   recommendations = [];
   safeFolderRows = [];
+  safetyCheckMinutes = 10;
   failNext = null;
   holdNext = null;
   drawn.length = 0;
@@ -220,12 +246,12 @@ test('Security is a deep-linkable settings tab after Relays', () => {
   assert.equal(tabs[tabs.indexOf('relays') + 1], 'security');
   const { tab } = selectSettingsTab('security');
   assert.equal(tab, 'security');
-  assert.equal(el('settings-tab-security').textContent.trim(), 'Security');
+  assert.equal(el('settings-tab-security').textContent.trim(), tEn('shell.settings.tabs.security'));
   assert.equal(el('settings-tab-security').getAttribute('aria-controls'), 'settings-panel-security');
   assert.equal(el('settings-panel-security').hidden, false);
   assert.equal(el('settings-panel-relays').hidden, true);
   const titles = [...el('settings-panel-security').querySelectorAll('.settings-section-title')].map((node) => node.textContent);
-  assert.deepEqual(titles, ['Browsers signed in', 'Sign in another device', 'Relay token', 'Safe folders', 'Secrets', 'Pipeline folder', 'Direct prompts from host scripts']);
+  assert.deepEqual(titles, ['Browsers signed in', 'Sign in another device', tEn('security.token.label'), 'Safe folders', tEn('security.safetyCheckTimeout.title'), 'Secrets', 'Pipeline folder', 'Direct prompts from host scripts']);
 });
 
 test('the browsers signed in: this one first and tagged, created, last seen, address and how it signed in', async () => {
@@ -233,19 +259,21 @@ test('the browsers signed in: this one first and tagged, created, last seen, add
   assert.deepEqual(rows().map((node) => node.dataset.sessionId), ['bs_this', 'bs_phone', 'bs_old']);
   const mine = row('bs_this');
   assert.equal(mine.dataset.current, 'true');
-  assert.equal(mine.querySelector('.security-current-tag').textContent, 'this browser');
-  assert.match(mine.querySelector('.security-session-name').textContent, /^Chrome on Windows this browser$/);
+  assert.equal(mine.querySelector('.security-current-tag').textContent, tEn('security.sessions.thisBrowser'));
+  assert.match(mine.querySelector('.security-session-name').textContent, enRe(`${on('Chrome', 'Windows')} ${tEn('security.sessions.thisBrowser')}`));
   const meta = mine.querySelector('.security-session-meta').textContent;
-  assert.match(meta, /^Signed in .+ with the relay token · last seen just now · from 127\.0\.0\.1$/);
+  assert.match(meta, enRe([tEn('security.sessions.signedInMethod', { when: '@@', method: tEn('security.method.token') }), tEn('security.sessions.lastSeen', { when: tEn('common.ago.round.justNow') }), tEn('security.sessions.from', { ip: '127.0.0.1' })].join(' · ')));
+  // toLocaleString()'s fields: numeric date, time with seconds.
+  assert.match(security.formatSecurityTimestamp('2026-11-11T09:00:32.000Z'), /^\d{1,2}\/\d{1,2}\/2026, \d{1,2}:\d\d:32\s[AP]M$/);
   assert.equal(mine.querySelector('.security-session-meta').title, THIS.userAgent);
-  assert.match(row('bs_phone').querySelector('.security-session-meta').textContent, /with a sign-in link · last seen 20 min ago · from 192\.168\.1\.20$/);
-  assert.match(row('bs_old').querySelector('.security-session-meta').textContent, /before browser sessions \(carried over\) · last seen 2 d ago$/);
+  assert.match(row('bs_phone').querySelector('.security-session-meta').textContent, enEnd([tEn('security.method.code'), tEn('security.sessions.lastSeen', { when: minAgo(20) }), tEn('security.sessions.from', { ip: '192.168.1.20' })].join(' · ')));
+  assert.match(row('bs_old').querySelector('.security-session-meta').textContent, enEnd([tEn('security.method.upgrade'), tEn('security.sessions.lastSeen', { when: dAgo(2) })].join(' · ')));
   assert.equal(row('bs_phone').querySelector('.security-current-tag'), null);
-  assert.deepEqual([...row('bs_phone').querySelectorAll('button')].map((node) => node.textContent), ['Rename', 'Sign out']);
+  assert.deepEqual([...row('bs_phone').querySelectorAll('button')].map((node) => node.textContent), [tEn('common.action.rename'), tEn('security.signOut')]);
   assert.equal(el('security-sessions-status').hidden, true);
   assert.equal(el('security-signout-others-btn').disabled, false);
-  assert.equal(el('security-signout-others-btn').textContent, 'Sign out all other browsers');
-  assert.equal(el('security-signout-self-btn').textContent, 'Sign out this browser');
+  assert.equal(el('security-signout-others-btn').textContent, tEn('security.signOutOthers.title'));
+  assert.equal(el('security-signout-self-btn').textContent, tEn('security.signOutSelf.title'));
 });
 
 test('a label is text, never markup', async () => {
@@ -260,7 +288,7 @@ test('Rename asks for a name in a dialog and saves it', async () => {
   await freshSection();
   click(row('bs_phone').querySelector('.security-rename-btn'));
   assert.equal(modalVisible(), true);
-  assert.equal(el('summary-modal-title').textContent, 'Rename browser');
+  assert.equal(el('summary-modal-title').textContent, tEn('security.rename.title'));
   const input = el('security-rename-input');
   assert.equal(input.value, 'Chrome on Android');
   input.value = '  Work phone  ';
@@ -275,8 +303,8 @@ test('Rename asks for a name in a dialog and saves it', async () => {
 test('Sign out on another browser\'s row confirms first, then that row goes', async () => {
   await freshSection();
   click(row('bs_phone').querySelector('.security-signout-btn'));
-  assert.equal(el('summary-modal-title').textContent, 'Sign out browser');
-  assert.match(modalBody().textContent, /Sign out Chrome on Android\?/);
+  assert.equal(el('summary-modal-title').textContent, tEn('security.signOutBrowser.title'));
+  assert.match(modalBody().textContent, enIn(tEn('security.signOutBrowser.question', { name: on('Chrome', 'Android') }).replace(/<\/?b>/g, '')));
   // Cancel: nothing sent.
   click(el('security-cancel-btn'));
   assert.equal(modalVisible(), false);
@@ -287,26 +315,26 @@ test('Sign out on another browser\'s row confirms first, then that row goes', as
   assert.deepEqual(requests.filter((entry) => entry.method === 'DELETE').map((entry) => entry.path), ['/api/auth/sessions/bs_phone']);
   assert.equal(row('bs_phone'), undefined);
   assert.equal(modalVisible(), false);
-  assert.match(el('relay-toast').textContent, /Signed out Chrome on Android\. Its push notifications stopped\./);
+  assert.match(el('relay-toast').textContent, enIn(tEn('security.signedOutPushes', { name: on('Chrome', 'Android') })));
   assert.equal(signedOut.length, 0, 'this browser stays signed in');
 });
 
 test('"Sign out all other browsers" confirms, keeps this one, and disables itself when alone', async () => {
   await freshSection();
   click(el('security-signout-others-btn'));
-  assert.match(modalBody().textContent, /Sign out all 2 other browsers\? This one stays signed in\./);
+  assert.match(modalBody().textContent, enIn(tEn('security.signOutOthers.question', { count: 2 })));
   click(el('security-confirm-btn'));
   await settle();
   assert.ok(requests.some((entry) => entry.method === 'DELETE' && entry.path === '/api/auth/sessions'));
   assert.deepEqual(rows().map((node) => node.dataset.sessionId), ['bs_this']);
   assert.equal(el('security-signout-others-btn').disabled, true);
-  assert.match(el('relay-toast').textContent, /Signed out 2 other browsers\./);
+  assert.match(el('relay-toast').textContent, enIn(tEn('security.signOutOthers.done', { count: 2 })));
 });
 
 test('"Sign out this browser" confirms, signs out, and opens the sign-in gate', async () => {
   await freshSection();
   click(el('security-signout-self-btn'));
-  assert.equal(el('summary-modal-title').textContent, 'Sign out this browser');
+  assert.equal(el('summary-modal-title').textContent, tEn('security.signOutSelf.title'));
   click(el('security-confirm-btn'));
   await settle();
   assert.ok(requests.some((entry) => entry.method === 'DELETE' && entry.path === '/api/auth/session'));
@@ -315,7 +343,7 @@ test('"Sign out this browser" confirms, signs out, and opens the sign-in gate', 
   // The row of this browser does the same.
   signedOut.length = 0;
   click(row('bs_this').querySelector('.security-signout-btn'));
-  assert.equal(el('summary-modal-title').textContent, 'Sign out this browser');
+  assert.equal(el('summary-modal-title').textContent, tEn('security.signOutSelf.title'));
   store.closeSummaryModal();
 });
 
@@ -371,7 +399,7 @@ test('a 401 while loading shows why and reports the signed-out browser', async (
   await freshSection();
   failNext = { path: '/api/auth/sessions', status: 401, payload: { error: 'This browser was signed out.', code: 'AUTH_SIGNED_OUT' } };
   await security.refreshSecuritySection();
-  assert.match(el('security-sessions-status').textContent, /^Could not load the signed-in browsers: This browser was signed out\./);
+  assert.match(el('security-sessions-status').textContent, enStart(tEn('security.sessions.loadFailed', { error: '@@' })));
   assert.equal(el('security-sessions-status').dataset.state, 'error');
   assert.deepEqual(signedOut.map((entry) => entry.url), ['/api/auth/sessions']);
 });
@@ -385,68 +413,68 @@ test('a sign-in link: shown with its expiry and Copy, and gone once it expires',
   assert.equal(el('security-signin-code').hidden, false);
   assert.equal(el('security-signin-link').value, FAKE_LINK);
   assert.equal(el('security-signin-link').readOnly, true);
-  assert.match(el('security-signin-expiry').textContent, /^Works once, until .+ \(10 min left\)\.$/);
-  assert.equal(el('security-signin-code-btn').textContent, 'Make a new sign-in link');
+  assert.match(el('security-signin-expiry').textContent, enRe(tEn('security.signin.worksOnce', { until: '@@', left: tEn('security.signin.minutesLeft', { count: 10 }) })));
+  assert.equal(el('security-signin-code-btn').textContent, tEn('security.signin.makeNew'));
   assert.match(el('security-signin-code').textContent, /or scan the QR code/);
   click(el('security-signin-copy-btn'));
   await settle();
   assert.deepEqual(copied, [FAKE_LINK]);
-  assert.equal(el('security-signin-copy-btn').textContent, '✓ Copied');
+  assert.equal(el('security-signin-copy-btn').textContent, COPIED);
   // Ten minutes on: the link leaves the page.
   security.renderSigninLink(Date.now() + 10 * MINUTE + 1000);
   assert.equal(el('security-signin-code').hidden, true);
   assert.equal(el('security-signin-link').value, '');
-  assert.equal(el('security-signin-code-btn').textContent, 'Make a sign-in link');
+  assert.equal(el('security-signin-code-btn').textContent, tEn('security.signin.make'));
 });
 
 test('expiry, token and notice texts', () => {
   const now = Date.parse('2026-11-11T12:00:00.000Z');
-  assert.match(security.describeSigninExpiry('2026-11-11T12:10:00.000Z', now), /\(10 min left\)\.$/);
-  assert.match(security.describeSigninExpiry('2026-11-11T12:00:30.000Z', now), /\(30 s left\)\.$/);
+  assert.match(security.describeSigninExpiry('2026-11-11T12:10:00.000Z', now), enEnd(`(${tEn('security.signin.minutesLeft', { count: 10 })}).`));
+  assert.match(security.describeSigninExpiry('2026-11-11T12:00:30.000Z', now), enEnd(`(${tEn('security.signin.secondsLeft', { count: 30 })}).`));
   assert.equal(security.describeSigninExpiry('2026-11-11T11:59:00.000Z', now), '');
   assert.deepEqual(
     security.describeOwnerToken({ set: true, hashed: true, persisted: true, createdAt: '2026-11-01T12:00:00.000Z', rotatedAt: '2026-11-08T12:00:00.000Z' }, { pairedRelays: 1, now }),
-    { state: 'active', text: 'Set, stored as a hash. Last replaced 3 d ago. 1 paired relay uses it.' },
+    { state: 'active', text: [tEn('security.token.setHashed'), tEn('security.token.replaced', { when: dAgo(3) }), tEn('security.token.pairedUse', { count: 1 })].join(' ') },
   );
-  assert.deepEqual(security.describeOwnerToken({ set: false }), { state: 'error', text: 'No relay token is set.' });
-  assert.equal(security.rePairHint('linux-test'), 'On linux-test: Settings → Relays → Add a relay, paste the pairing link; it updates the existing entry.');
-  assert.equal(security.securityNoticeText({ id: 'rotate-after-upgrade' }), 'Your relay token was readable by agents until this version. Generate a new one.');
+  assert.deepEqual(security.describeOwnerToken({ set: false }), { state: 'error', text: tEn('security.token.none') });
+  assert.equal(security.rePairHint('linux-test'), tEn('security.rePair.hint', { name: 'linux-test' }));
+  assert.equal(security.securityNoticeText({ id: 'rotate-after-upgrade' }), tEn('security.notice.rotateAfterUpgrade'));
   assert.equal(
     security.securityNoticeText({ id: 'changed-outside', reason: 'config', at: '2026-11-11T11:55:00.000Z' }, now),
-    'The relay token was changed outside OAR (config.json held a new token, 5 min ago). If that was not you, generate a new one.',
+    tEn('security.notice.changedOutsideDetail', { detail: `${tEn('security.notice.reasonConfig')}, ${minAgo(5)}` }),
   );
 });
 
 test('the relay token\'s status line says it is hashed, never replaced, read by agents before', async () => {
   await freshSection();
   const line = el('security-token-status');
-  assert.equal(line.textContent, 'Set, stored as a hash. Made 30 d ago, never replaced. 2 paired relays use it. Agents could read it until this version: generate a new one.');
+  assert.equal(line.textContent, [tEn('security.token.setHashed'), tEn('security.token.made', { when: dAgo(30) }), tEn('security.token.pairedUse', { count: 2 }), tEn('security.token.legacy')].join(' '));
   assert.equal(line.dataset.state, 'error');
-  assert.equal(el('security-rotate-btn').textContent, 'Generate new relay token');
+  assert.equal(el('security-rotate-btn').textContent, tEn('security.token.generate'));
 });
 
 test('Generate new relay token: confirm, a one-time dialog with Copy and the re-pair hints; closing drops the token', async () => {
   await freshSection();
   click(el('security-rotate-btn'));
-  assert.equal(el('summary-modal-title').textContent, 'Generate new relay token');
-  assert.match(modalBody().textContent, /The current token stops working at once\. Signed-in browsers stay signed in; agents keep working\./);
-  assert.match(modalBody().textContent, /The 2 paired relays need the new token/);
+  assert.equal(el('summary-modal-title').textContent, tEn('security.token.generate'));
+  assert.match(modalBody().textContent, enIn(tEn('security.token.rotateConfirm')));
+  assert.match(modalBody().textContent, enIn(tEn('security.token.pairedNeed', { count: 2 })));
   assert.equal(requests.filter((entry) => entry.path === '/api/auth/owner-token/rotate').length, 0, 'nothing before the confirmation');
   click(el('security-confirm-btn'));
   await settle();
   assert.equal(requests.filter((entry) => entry.path === '/api/auth/owner-token/rotate').length, 1);
-  assert.equal(el('summary-modal-title').textContent, 'New relay token');
+  assert.equal(el('summary-modal-title').textContent, tEn('security.token.newTitle'));
   const tokenField = el('security-new-token');
   const linkField = el('security-pairing-link');
   assert.equal(tokenField.value, FAKE_TOKEN);
   assert.equal(tokenField.readOnly, false, 'some password managers skip read-only fields');
   assert.equal(tokenField.type, 'password');
   assert.equal(linkField.hidden, true, 'the pairing link is copied, not shown');
-  assert.match(modalBody().textContent, /Shown once\. Keep it in your password manager\./);
+  assert.match(modalBody().textContent, enIn(tEn('security.token.shownOnce')));
   const hints = [...modalBody().querySelectorAll('.security-affected-relays .security-affected-hint')].map((node) => node.textContent);
   assert.deepEqual(hints, [
-    'On linux-test: Settings → Relays → Add a relay, paste the pairing link; it updates the existing entry.',
-    'On <b>odd</b>: Settings → Relays → Add a relay, paste the pairing link; it updates the existing entry.',
+    tEn('security.rePair.hint', { name: 'linux-test' }),
+    tEn('security.rePair.hint', { name: '<b>odd</b>' }),
   ]);
   assert.equal(modalBody().querySelectorAll('b').length, 0, 'a relay name is text');
   assert.equal(modalBody().innerHTML.includes(FAKE_TOKEN), false, 'the token is a field value, not markup');
@@ -454,10 +482,10 @@ test('Generate new relay token: confirm, a one-time dialog with Copy and the re-
   click(el('security-copy-pairing-btn'));
   await settle();
   assert.deepEqual(copied, [FAKE_TOKEN, `http://localhost/?token=${FAKE_TOKEN}`]);
-  assert.equal(el('security-copy-pairing-btn').textContent, '✓ Copied');
+  assert.equal(el('security-copy-pairing-btn').textContent, COPIED);
   // The status line and the banner follow.
   await settle();
-  assert.match(el('security-token-status').textContent, /^Set, stored as a hash\. Last replaced just now\./);
+  assert.match(el('security-token-status').textContent, enStart(`${tEn('security.token.setHashed')} ${tEn('security.token.replaced', { when: tEn('common.ago.round.justNow') })}`));
   assert.equal(el('security-token-status').dataset.state, 'active');
 
   click(el('security-token-done-btn'));
@@ -505,9 +533,9 @@ test('the notices banner: both notices with their actions; Dismiss and the Gener
   assert.equal(banner.classList.contains('visible'), true);
   const bannerRows = [...banner.querySelectorAll('.security-notice-row')];
   assert.deepEqual(bannerRows.map((node) => node.dataset.noticeId), ['rotate-after-upgrade', 'changed-outside']);
-  assert.equal(bannerRows[0].querySelector('.security-notice-text').textContent, 'Your relay token was readable by agents until this version. Generate a new one.');
-  assert.equal(bannerRows[1].querySelector('.security-notice-text').textContent, 'The relay token was changed outside OAR (the relay\'s secrets file holds another token, 5 min ago). If that was not you, generate a new one.');
-  assert.deepEqual([...bannerRows[0].querySelectorAll('button')].map((node) => node.textContent), ['Generate new token', 'Dismiss']);
+  assert.equal(bannerRows[0].querySelector('.security-notice-text').textContent, tEn('security.notice.rotateAfterUpgrade'));
+  assert.equal(bannerRows[1].querySelector('.security-notice-text').textContent, tEn('security.notice.changedOutsideDetail', { detail: `${tEn('security.notice.reasonFile')}, ${minAgo(5)}` }));
+  assert.deepEqual([...bannerRows[0].querySelectorAll('button')].map((node) => node.textContent), [tEn('security.notice.rotate'), tEn('common.action.dismiss')]);
 
   // Generate: Settings → Security, at its confirmation.
   const opened = [];
@@ -515,7 +543,7 @@ test('the notices banner: both notices with their actions; Dismiss and the Gener
   click(bannerRows[0].querySelector('.security-notice-rotate'));
   await settle();
   assert.deepEqual(opened, ['security']);
-  assert.equal(el('summary-modal-title').textContent, 'Generate new relay token');
+  assert.equal(el('summary-modal-title').textContent, tEn('security.token.generate'));
   store.closeSummaryModal();
 
   click(bannerRows[1].querySelector('.security-notice-dismiss'));
@@ -562,7 +590,7 @@ test('the token dialog is a form: username = relay name, the token field has no 
   assert.equal(field.hasAttribute('name'), false, 'a native submit would carry no token');
   assert.equal(field.getAttribute('autocomplete'), 'new-password');
   assert.equal(el('security-save-token-btn').type, 'submit');
-  assert.equal(el('security-save-token-btn').textContent, 'Save in password manager');
+  assert.equal(el('security-save-token-btn').textContent, tEn('security.token.savePassword'));
   assert.equal([...form.querySelectorAll('[name]')].length, 0, 'no field of the form has a name');
 
   // An edit of the field is put back.
@@ -635,7 +663,7 @@ test('the QR code shows only after a tap, on a canvas with a 4-module quiet zone
   click(button);
   assert.equal(el('security-signin-qr').hidden, false);
   assert.equal(button.getAttribute('aria-expanded'), 'true');
-  assert.equal(button.textContent, 'Hide QR code');
+  assert.equal(button.textContent, tEn('security.signin.hideQr'));
   const canvas = el('security-signin-qr-canvas');
   assert.equal(canvas.width, (21 + 8) * 6, 'the code plus 4 modules each side');
   const white = drawn.find((entry) => entry.style === '#ffffff');
@@ -699,7 +727,7 @@ test('a relay that sends no matrix: no QR button', async () => {
 
 const NEW_SIGNIN = {
   id: 'signin-ev1', sessionId: 'bs_phone', label: 'Chrome on Android', userAgent: 'Mozilla/5.0 (Linux; Android 15)', address: '192.168.1.20',
-  via: 'code', viaLabel: 'a sign-in link', at: ago(2 * MINUTE), signedOut: false, dismissible: true,
+  via: 'code', viaLabel: tEn('security.via.code'), at: ago(2 * MINUTE), signedOut: false, dismissible: true,
 };
 
 test('one new sign-in is the banner row: who, from where, how; Sign it out signs it out, Got it acknowledges', async () => {
@@ -712,15 +740,15 @@ test('one new sign-in is the banner row: who, from where, how; Sign it out signs
   assert.equal(rows().length, 1);
   assert.equal(rows()[0].dataset.count, '1');
   assert.equal(rows()[0].dataset.noticeId, 'signin-ev1');
-  assert.equal(rows()[0].querySelector('.security-notice-text').textContent, 'New browser signed in: Chrome on Android, 192.168.1.20, via a sign-in link');
-  assert.deepEqual([...rows()[0].querySelectorAll('button')].map((node) => node.textContent), ['Sign it out', 'Got it']);
+  assert.equal(rows()[0].querySelector('.security-notice-text').textContent, tEn('security.signin.newBrowser', { who: whoVia(`${on('Chrome', 'Android')}, 192.168.1.20`, 'code') }));
+  assert.deepEqual([...rows()[0].querySelectorAll('button')].map((node) => node.textContent), [tEn('security.signin.signItOut'), tEn('security.signin.gotIt')]);
 
   click(rows()[0].querySelector('.security-signin-signout'));
   await settle();
   assert.ok(requests.some((entry) => entry.method === 'DELETE' && entry.path === '/api/auth/sessions/bs_phone'));
-  assert.equal(rows()[0].querySelector('.security-notice-text').textContent, 'New browser signed in: Chrome on Android, 192.168.1.20, via a sign-in link (signed out)');
-  assert.deepEqual([...rows()[0].querySelectorAll('button')].map((node) => node.textContent), ['Got it']);
-  assert.match(el('relay-toast').textContent, /Signed out Chrome on Android/);
+  assert.equal(rows()[0].querySelector('.security-notice-text').textContent, tEn('security.signin.entrySignedOut', { entry: tEn('security.signin.newBrowser', { who: whoVia(`${on('Chrome', 'Android')}, 192.168.1.20`, 'code') }) }));
+  assert.deepEqual([...rows()[0].querySelectorAll('button')].map((node) => node.textContent), [tEn('security.signin.gotIt')]);
+  assert.match(el('relay-toast').textContent, enIn(tEn('security.signedOutName', { name: on('Chrome', 'Android') })));
 
   click(rows()[0].querySelector('.security-notice-dismiss'));
   await settle();
@@ -734,8 +762,8 @@ test('several new sign-ins stay one row: "N new browsers signed in (latest: …)
   await freshSection();
   signins = [
     NEW_SIGNIN,
-    { ...NEW_SIGNIN, id: 'signin-ev2', sessionId: 'bs_gone', label: 'Firefox on Linux', address: '10.0.0.9', via: 'terminal', viaLabel: 'the terminal' },
-    { ...NEW_SIGNIN, id: 'signin-ev3', sessionId: 'bs_tab', label: 'Safari on iPad', address: '10.0.0.12', via: 'token', viaLabel: 'the relay token' },
+    { ...NEW_SIGNIN, id: 'signin-ev2', sessionId: 'bs_gone', label: 'Firefox on Linux', address: '10.0.0.9', via: 'terminal', viaLabel: tEn('security.via.terminal') },
+    { ...NEW_SIGNIN, id: 'signin-ev3', sessionId: 'bs_tab', label: 'Safari on iPad', address: '10.0.0.12', via: 'token', viaLabel: tEn('security.via.token') },
   ];
   await security.refreshSecurityNotices();
   const banner = el('security-notice-banner');
@@ -744,22 +772,22 @@ test('several new sign-ins stay one row: "N new browsers signed in (latest: …)
   assert.equal(rows().length, 1, 'one row, however many');
   const row = () => rows()[0];
   assert.equal(row().dataset.count, '3');
-  assert.equal(row().querySelector('.security-notice-text').textContent, '3 new browsers signed in (latest: Chrome on Android, 192.168.1.20, via a sign-in link)');
-  assert.deepEqual([...row().querySelectorAll('button')].map((node) => node.textContent), ['Show all', 'Got it']);
+  assert.equal(row().querySelector('.security-notice-text').textContent, tEn('security.signin.several', { count: 3, who: whoVia(`${on('Chrome', 'Android')}, 192.168.1.20`, 'code') }));
+  assert.deepEqual([...row().querySelectorAll('button')].map((node) => node.textContent), [tEn('security.signin.showAll'), tEn('security.signin.gotIt')]);
   assert.equal(row().querySelector('.security-signin-toggle').getAttribute('aria-expanded'), 'false');
-  assert.equal(row().querySelector('.security-notice-dismiss').getAttribute('aria-label'), 'Dismiss these 3 notices');
+  assert.equal(row().querySelector('.security-notice-dismiss').getAttribute('aria-label'), tEn('security.notice.dismissCount', { count: 3 }));
   assert.equal(list(), null);
 
   click(row().querySelector('.security-signin-toggle'));
-  assert.equal(row().querySelector('.security-signin-toggle').textContent, 'Hide');
+  assert.equal(row().querySelector('.security-signin-toggle').textContent, tEn('common.action.hide'));
   assert.equal(row().querySelector('.security-signin-toggle').getAttribute('aria-expanded'), 'true');
   assert.equal(row().querySelector('.security-signin-toggle').getAttribute('aria-controls'), 'security-signin-list');
   const entries = () => [...list().querySelectorAll('.security-signin-entry')];
   // Each with how and when, so two that read alike can be told apart.
   assert.deepEqual(entries().map((node) => node.querySelector('.security-notice-text').textContent), [
-    'Chrome on Android, 192.168.1.20, via a sign-in link · 2 min ago',
-    'Firefox on Linux, 10.0.0.9, via the terminal · 2 min ago',
-    'Safari on iPad, 10.0.0.12, via the relay token · 2 min ago',
+    `${whoVia(`${on('Chrome', 'Android')}, 192.168.1.20`, 'code')} · ${minAgo(2)}`,
+    `${whoVia(`${on('Firefox', 'Linux')}, 10.0.0.9`, 'terminal')} · ${minAgo(2)}`,
+    `${whoVia(`${on('Safari', 'iPad')}, 10.0.0.12`, 'token')} · ${minAgo(2)}`,
   ]);
   assert.match(entries()[0].querySelector('.security-notice-text').title, /^Mozilla\/5\.0 \(Linux; Android 15\)\n.+/);
   assert.deepEqual(entries().map((node) => node.dataset.via), ['code', 'terminal', 'token']);
@@ -767,17 +795,17 @@ test('several new sign-ins stay one row: "N new browsers signed in (latest: …)
   // Sign it out per entry; one gone already says so.
   click(entries()[1].querySelector('.security-signin-signout'));
   await settle();
-  assert.match(entries()[1].querySelector('.security-notice-text').textContent, /\(already signed out\)$/);
+  assert.match(entries()[1].querySelector('.security-notice-text').textContent, enRe(tEn('security.signin.entryAlreadySignedOut', { entry: '@@' })));
   assert.equal(entries()[1].querySelector('button'), null);
-  assert.match(el('relay-toast').textContent, /was already signed out/);
+  assert.match(el('relay-toast').textContent, enIn(tEn('security.signin.alreadyOutNamed', { name: '@@' })));
   click(entries()[0].querySelector('.security-signin-signout'));
   await settle();
-  assert.match(entries()[0].querySelector('.security-notice-text').textContent, /\(signed out\)$/);
+  assert.match(entries()[0].querySelector('.security-notice-text').textContent, enRe(tEn('security.signin.entrySignedOut', { entry: '@@' })));
 
   // A fourth arrives live: still one row, the count follows, the list stays open.
   security.noteNewSignIn({ notice: { ...NEW_SIGNIN, id: 'signin-ev4', sessionId: 'bs_four', label: 'Edge on Windows', address: '10.0.0.20', via: 'token' } });
   assert.equal(rows().length, 1);
-  assert.equal(row().querySelector('.security-notice-text').textContent, '4 new browsers signed in (latest: Edge on Windows, 10.0.0.20, via the relay token)');
+  assert.equal(row().querySelector('.security-notice-text').textContent, tEn('security.signin.several', { count: 4, who: whoVia(`${on('Edge', 'Windows')}, 10.0.0.20`, 'token') }));
   assert.equal(entries().length, 4);
 
   // Got it: all four, for this browser, in one call.
@@ -792,7 +820,7 @@ test('several new sign-ins stay one row: "N new browsers signed in (latest: …)
 
 test('a sign-in that arrives while Got it is on its way stays: the answer made before it does not take it off', async () => {
   await freshSection();
-  signins = [{ ...NEW_SIGNIN, via: 'terminal', viaLabel: 'the terminal' }];
+  signins = [{ ...NEW_SIGNIN, via: 'terminal', viaLabel: tEn('security.via.terminal') }];
   await security.refreshSecurityNotices();
   const banner = el('security-notice-banner');
   const summary = () => banner.querySelectorAll('.security-signin-notice');
@@ -804,7 +832,7 @@ test('a sign-in that arrives while Got it is on its way stays: the answer made b
   assert.equal(summary().length, 0);
   // The relay answered the Got it before the next browser signed in; the
   // socket brings that sign-in before the answer is read.
-  const next = { ...NEW_SIGNIN, id: 'signin-ev5', sessionId: 'bs_five', label: 'Firefox on Linux', address: '127.0.0.1', via: 'token', viaLabel: 'the relay token' };
+  const next = { ...NEW_SIGNIN, id: 'signin-ev5', sessionId: 'bs_five', label: 'Firefox on Linux', address: '127.0.0.1', via: 'token', viaLabel: tEn('security.via.token') };
   signins = [next];
   security.noteNewSignIn({ notice: next });
   assert.equal(summary().length, 1);
@@ -880,7 +908,7 @@ test('a refused dismissal restores the sign-in, a later answer still shows it, a
   click(banner.querySelector('.security-notice-dismiss'));
   await settle();
   assert.equal(summary().length, 1, 'restored');
-  assert.match(el('relay-toast').textContent, /could not be dismissed/);
+  assert.match(el('relay-toast').textContent, enIn(tEn('security.notice.dismissManyFailed')));
   await security.refreshSecurityNotices();
   assert.equal(summary().length, 1, 'no longer counted as dismissed here');
   failNext = { path: `/api/auth/notices/${NEW_SIGNIN.id}/dismiss`, status: 500, payload: { error: 'nope' } };
@@ -904,7 +932,7 @@ test('a refused Got it brings the row back and says so', async () => {
   click(el('security-notice-banner').querySelector('.security-notice-dismiss'));
   await settle();
   assert.equal(el('security-notice-banner').querySelector('.security-signin-notice').dataset.count, '2');
-  assert.match(el('relay-toast').textContent, /could not be dismissed/);
+  assert.match(el('relay-toast').textContent, enIn(tEn('security.notice.dismissManyFailed')));
 });
 
 test('a notice arrives live (socket), the owner token\'s relay-wide view has no Got it, a gone session no Sign it out', async () => {
@@ -920,7 +948,7 @@ test('a notice arrives live (socket), the owner token\'s relay-wide view has no 
   await security.refreshSecurityNotices();
   const only = el('security-notice-banner').querySelector('.security-signin-notice');
   assert.equal(only.querySelectorAll('button').length, 0);
-  assert.match(only.textContent, /\(already signed out\)$/);
+  assert.match(only.textContent, enRe(tEn('security.signin.entryAlreadySignedOut', { entry: '@@' })));
   assert.equal(security.SIGNIN_NOTICE_SOCKET_EVENT, 'auth_new_signin');
 });
 
@@ -952,7 +980,7 @@ test('each signed-in browser says how it signed in, the terminal included', asyn
   sessionRows = [THIS, { ...PHONE, authMethod: 'terminal' }];
   await security.refreshSecuritySection();
   assert.equal(row('bs_phone').dataset.via, 'terminal');
-  assert.match(row('bs_phone').querySelector('.security-session-meta').textContent, /from the terminal \(oar url --sign-in\) · last seen/);
+  assert.match(row('bs_phone').querySelector('.security-session-meta').textContent, enIn(`${tEn('security.method.terminal')} · ${tEn('security.sessions.lastSeen', { when: '@@' })}`));
   assert.equal(row('bs_this').dataset.via, 'token');
 });
 
@@ -963,10 +991,10 @@ test('the rotation dialog: the old token\'s last non-browser use, Open there per
   click(el('security-rotate-btn'));
   click(el('security-confirm-btn'));
   await settle();
-  assert.equal(modalBody().querySelector('.security-token-last-use').textContent, 'Owner token last used by a non-browser client: 5 min ago, from 192.168.1.30.');
+  assert.equal(modalBody().querySelector('.security-token-last-use').textContent, tEn('security.token.lastUseFrom', { when: minAgo(5), address: '192.168.1.30' }));
   const items = [...modalBody().querySelectorAll('.security-affected-relays li')];
   const open = items[0].querySelector('.security-affected-open');
-  assert.equal(open.textContent, 'Open there');
+  assert.equal(open.textContent, tEn('security.token.openThere'));
   assert.equal(open.getAttribute('href'), 'https://relay-b.example.test/?settings=relays&add-relay=1');
   assert.equal(open.target, '_blank');
   assert.equal(open.rel, 'noopener noreferrer');
@@ -978,17 +1006,17 @@ test('the rotation dialog: the old token\'s last non-browser use, Open there per
 
 test('the last-use line: a use, none since the record began, nothing known', () => {
   const now = Date.parse('2026-11-11T12:00:00.000Z');
-  assert.equal(security.describeLastNonBrowserUse({ at: '2026-11-11T09:00:00.000Z', address: '10.0.0.4' }, null, now), 'Owner token last used by a non-browser client: 3 h ago, from 10.0.0.4.');
-  assert.equal(security.describeLastNonBrowserUse({ at: '2026-11-11T11:59:50.000Z', address: null }, null, now), 'Owner token last used by a non-browser client: just now.');
-  assert.match(security.describeLastNonBrowserUse(null, '2026-11-01T09:00:00.000Z', now), /^Owner token last used by a non-browser client: not since .+\.$/);
-  assert.equal(security.describeLastNonBrowserUse(null, null, now), 'Owner token last used by a non-browser client: not that this relay knows of.');
-  assert.equal(security.describeSigninNotice({ label: '', address: '', via: 'terminal' }), 'New browser signed in: Browser, via the terminal');
-  assert.equal(security.describeSigninEntry({ label: 'Chrome on Android', address: '127.0.0.1', via: 'token', at: '2026-11-11T09:00:00.000Z' }, now), 'Chrome on Android, 127.0.0.1, via the relay token · 3 h ago');
-  assert.equal(security.describeSigninEntry({ label: 'Chrome on Android', via: 'code' }, now), 'Chrome on Android, via a sign-in link');
+  assert.equal(security.describeLastNonBrowserUse({ at: '2026-11-11T09:00:00.000Z', address: '10.0.0.4' }, null, now), tEn('security.token.lastUseFrom', { when: hAgo(3), address: '10.0.0.4' }));
+  assert.equal(security.describeLastNonBrowserUse({ at: '2026-11-11T11:59:50.000Z', address: null }, null, now), tEn('security.token.lastUse', { when: tEn('common.ago.round.justNow') }));
+  assert.match(security.describeLastNonBrowserUse(null, '2026-11-01T09:00:00.000Z', now), enRe(tEn('security.token.notSince', { when: '@@' })));
+  assert.equal(security.describeLastNonBrowserUse(null, null, now), tEn('security.token.neverKnown'));
+  assert.equal(security.describeSigninNotice({ label: '', address: '', via: 'terminal' }), tEn('security.signin.newBrowser', { who: whoVia(tEn('security.browser'), 'terminal') }));
+  assert.equal(security.describeSigninEntry({ label: 'Chrome on Android', address: '127.0.0.1', via: 'token', at: '2026-11-11T09:00:00.000Z' }, now), `${whoVia(`${on('Chrome', 'Android')}, 127.0.0.1`, 'token')} · ${hAgo(3)}`);
+  assert.equal(security.describeSigninEntry({ label: 'Chrome on Android', via: 'code' }, now), whoVia(on('Chrome', 'Android'), 'code'));
   assert.equal(security.describeSigninSummary([]), '');
   // A linked browser (the extension's pairing) reads as such, not as a sign-in.
-  assert.equal(security.describeSigninNotice({ label: 'Chrome on Linux', via: 'browser_link' }), 'Browser linked: Chrome on Linux');
-  assert.equal(security.describeSigninEntry({ label: 'Chrome on Linux', via: 'browser_link' }, now), 'Chrome on Linux, linked as a browser');
+  assert.equal(security.describeSigninNotice({ label: 'Chrome on Linux', via: 'browser_link' }), tEn('security.signin.browserLinked', { name: on('Chrome', 'Linux') }));
+  assert.equal(security.describeSigninEntry({ label: 'Chrome on Linux', via: 'browser_link' }, now), tEn('security.signin.linked', { name: on('Chrome', 'Linux') }));
 });
 
 test('3b: a quiet dot on the Security tab and a tag on the token row while a new token is recommended, gone after a rotation', async () => {
@@ -997,10 +1025,10 @@ test('3b: a quiet dot on the Security tab and a tag on the token row while a new
   assert.equal(dot(), null);
   recommendations = [{ id: 'rotate-owner-token', tab: 'security' }];
   await security.refreshSecurityNotices();
-  assert.equal(dot().getAttribute('aria-label'), 'Recommended');
+  assert.equal(dot().getAttribute('aria-label'), tEn('security.recommended'));
   assert.equal(dot().getAttribute('role'), 'img');
   assert.equal(el('security-token-recommended').hidden, false);
-  assert.equal(el('settings-tab-security').textContent.trim(), 'Security', 'no count, no text');
+  assert.equal(el('settings-tab-security').textContent.trim(), tEn('shell.settings.tabs.security'), 'no count, no text');
   click(el('security-rotate-btn'));
   click(el('security-confirm-btn'));
   await settle();
@@ -1012,7 +1040,7 @@ test('3b: a quiet dot on the Security tab and a tag on the token row while a new
 
 test('safe folders: listed with their labels, added and removed through the Claude settings; a refusal says why and keeps the list', async () => {
   await freshSection();
-  assert.equal(el('safe-folders-status').textContent, 'No safe folders: every Safety check shows its card.');
+  assert.equal(el('safe-folders-status').textContent, tEn('security.safeFolders.none'));
   assert.equal(el('safe-folders-list').children.length, 0);
   el('safe-folders-path-input').value = '/srv/trees/';
   el('safe-folders-label-input').value = '<b>Trees</b>';
@@ -1031,7 +1059,7 @@ test('safe folders: listed with their labels, added and removed through the Clau
   el('safe-folders-path-input').value = '/home/dev';
   el('safe-folders-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
   await settle();
-  assert.match(el('safe-folders-status').textContent, /^Not saved: .*home folder/);
+  assert.match(el('safe-folders-status').textContent, new RegExp(`^${escapeRe(tEn('security.notSaved', { error: '@@' })).replace('@@', '.*home folder')}`));
   assert.equal(el('safe-folders-status').dataset.state, 'error');
   assert.equal(listed().length, 1);
   assert.equal(el('safe-folders-path-input').value, '/home/dev');
@@ -1040,4 +1068,60 @@ test('safe folders: listed with their labels, added and removed through the Clau
   await settle();
   assert.deepEqual(requests.at(-1).body, { safeFolders: [] });
   assert.equal(listed().length, 0);
+});
+
+test('the Safety check timeout: shown as the relay has it, saved through the Claude settings; a refusal says why', async () => {
+  safetyCheckMinutes = 25;
+  await freshSection();
+  safetyCheckMinutes = 25;
+  await security.refreshSecuritySection();
+  assert.equal(el('safety-check-timeout-title').textContent, tEn('security.safetyCheckTimeout.title'));
+  assert.equal(el('safety-check-timeout-help').textContent, tEn('security.safetyCheckTimeout.help'));
+  assert.equal(el('safety-check-timeout-label').textContent, tEn('security.safetyCheckTimeout.minutes'));
+  assert.equal(el('safety-check-timeout-input').value, '25');
+  assert.equal(el('safety-check-timeout-status').hidden, true);
+
+  el('safety-check-timeout-input').value = '0';
+  el('safety-check-timeout-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  assert.deepEqual(requests.at(-1).body, { safetyCheckTimeoutMinutes: '0' });
+  assert.equal(safetyCheckMinutes, 0);
+  assert.equal(el('safety-check-timeout-status').textContent, tEn('security.safetyCheckTimeout.saved'));
+  assert.equal(el('safety-check-timeout-status').dataset.state, undefined);
+
+  el('safety-check-timeout-input').value = '';
+  el('safety-check-timeout-form').dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal(el('safety-check-timeout-status').textContent, tEn('security.notSaved', { error: 'safetyCheckTimeoutMinutes must be a number' }));
+  assert.equal(el('safety-check-timeout-status').dataset.state, 'error');
+  assert.equal(safetyCheckMinutes, 0, 'the relay kept the last saved value');
+});
+
+// The formats keep RC3's fields in a fixed locale: 'en' formats as en-US, 'de' as de-DE.
+test('the sign-in time and expiry clock keeps the RC3 fields in en-US and de-DE', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  try {
+    for (const [ui, browser] of [['en', 'en-US'], ['de', 'de-DE']]) {
+      setActiveLocale(ui, {});
+      const stamp = new Date('2026-11-11T09:00:32.000Z');
+      assert.equal(security.formatSecurityTimestamp(stamp.toISOString()), stamp.toLocaleString(browser));
+      const until = new Date('2026-11-11T12:10:00.000Z');
+      const clock = until.toLocaleTimeString(browser, { hour: '2-digit', minute: '2-digit' });
+      assert.ok(security.describeSigninExpiry(until.toISOString(), Date.parse('2026-11-11T12:00:00.000Z')).includes(`until ${clock} (`), `${browser}: ${clock}`);
+    }
+  } finally {
+    setActiveLocale('en', {});
+  }
+});
+
+test('a relay-made browser label shows its joiner in the UI language; a renamed label stays as typed', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  try {
+    setActiveLocale('de', { 'security.session.browserOn': '{browser} unter {system}', 'security.browser': 'Browser (de)' });
+    assert.equal(security.describeSigninEntry({ label: 'Chrome on Android', via: 'code' }, Date.now()).startsWith('Chrome unter Android'), true);
+    assert.equal(security.describeSigninNotice({ label: 'Browser on Linux', via: 'browser_link' }).includes('Browser (de) unter Linux'), true);
+    assert.equal(security.describeSigninEntry({ label: 'Chrome on my desk', via: 'code' }, Date.now()).startsWith('Chrome on my desk'), true);
+  } finally {
+    setActiveLocale('en', {});
+  }
 });

@@ -1164,6 +1164,9 @@ test('spawns disabled: a 503-shaped refusal, nothing spawned', (t) => {
   assert.equal(result.statusCode, 503);
   assert.equal(result.error, CLI_SPAWN_DISABLED_ERROR);
   assert.equal(result.status.state, 'error');
+  // The code the UI words it by (app/agent-sdk-ui.js); the error stays English.
+  assert.equal(result.status.errorCode, 'CLI_SPAWNS_DISABLED');
+  assert.equal(store.status('claude').errorCode, 'CLI_SPAWNS_DISABLED');
   assert.equal(h.npm.calls.length, 0);
 });
 

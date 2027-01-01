@@ -24,6 +24,7 @@ import { registerAgentSdkRoutes } from './agent-sdk-routes.mjs';
 import { registerSessionsRoutes } from './sessions-routes.mjs';
 import { registerConversationGroupRoutes } from './conversation-group-routes.mjs';
 import { admitSessionWrite, agentSessionReach } from '../services/agent-session-reach.mjs';
+import { agentMayAct } from '../services/relay-principal.mjs';
 import { registerAskUserRoutes } from './ask-user-routes.mjs';
 import { registerRelayBoardRoutes } from './relay-board-routes.mjs';
 import { registerCacheRoutes } from './cache-routes.mjs';
@@ -227,6 +228,7 @@ test('person-only routes, group moves and the queued restart have the classifica
     assert.equal(RELAY_ROUTE_POLICY.get(key).peer, ROUTE_ACCESS.deny, key);
   }
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/relay-question/:id/timeout').agent, ROUTE_ACCESS.row);
+  assert.equal(RELAY_ROUTE_POLICY.get('POST /api/activity').agent, ROUTE_ACCESS.row);
   assert.equal(RELAY_ROUTE_POLICY.get('PUT /api/conversation/:id/group').agent, ROUTE_ACCESS.row);
   assert.equal(RELAY_ROUTE_POLICY.get('DELETE /api/conversation/:id/group').agent, ROUTE_ACCESS.row);
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/relay/shutdown').agent, ROUTE_ACCESS.row);
@@ -236,6 +238,9 @@ test('person-only routes, group moves and the queued restart have the classifica
   // cli kind over loopback only; never a paired relay.
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/auth/signin-codes/terminal').agent, ROUTE_ACCESS.row);
   assert.equal(RELAY_ROUTE_POLICY.get('POST /api/auth/signin-codes/terminal').peer, ROUTE_ACCESS.deny);
+  // `oar relays`: the same, the cli kind over loopback; never a paired relay.
+  assert.equal(RELAY_ROUTE_POLICY.get('GET /api/remote-relays/local-list').agent, ROUTE_ACCESS.row);
+  assert.equal(RELAY_ROUTE_POLICY.get('GET /api/remote-relays/local-list').peer, ROUTE_ACCESS.deny);
   // Minting an inbound-only key is the person's: neither an agent token nor
   // a paired relay's key mints one.
   assert.deepEqual(
@@ -309,6 +314,7 @@ test('person-only routes, group moves and the queued restart have the classifica
     'POST /api/projects/remote/:relayId/:projectId/write',
     'POST /api/projects/:projectId/slices/:sliceId/check-again',
     'POST /api/projects/:projectId/slices/:sliceId/reopen',
+    'POST /api/projects/:projectId/slices/:sliceId/verify',
     'POST /api/projects/:projectId/slices/:sliceId/warnings/dismiss',
     'POST /api/projects/:projectId/slices/:sliceId/warnings/undismiss',
     'POST /api/projects/:projectId/slices/:sliceId/move',
@@ -481,15 +487,17 @@ test('the cookie-only list: each route exists behind auth, is a GET of file byte
 // send route's, is its whole function), so a row cannot be listed as one
 // and then let every agent through unchecked.
 // A module's own helper that does the check counts when its text does.
-const ROW_LOGIC_PATTERN = /\b(isPerson|isAgent|notPerson|principalOf|agentConversationOf|isDirectAgentRequest|agentScope|admitSessionWrite)\(/;
+const ROW_LOGIC_PATTERN = /\b(isPerson|isAgent|notPerson|principalOf|agentConversationOf|isDirectAgentRequest|agentScope|admitSessionWrite|agentMayAct)\(/;
 const ROW_HELPERS = [
   // preview-routes.mjs: an agent token's own conversation's previews.
   { name: 'agentScope', registrar: registerPreviewRoutes },
 ];
-// agent-session-reach.mjs: an agent token's own session or one it started.
+// agent-session-reach.mjs: an agent token's own session or one it started;
+// relay-principal.mjs: a session token's own session only.
 const SHARED_ROW_HELPERS = [
   { name: 'admitSessionWrite', source: admitSessionWrite, check: /\bisDirectAgentRequest\(/ },
   { name: 'agentSessionReach', source: agentSessionReach, check: /\bagentConversationOf\(/ },
+  { name: 'agentMayAct', source: agentMayAct, check: /\bprincipalOf\(/ },
 ];
 
 test('every row in the route policy has logic in its handler', () => {

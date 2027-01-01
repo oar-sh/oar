@@ -7,8 +7,9 @@
 //                                      checked with Telegram (getMe) and stored
 //                                      in relay-secrets.json; without a name
 //                                      the bot takes the one Telegram has
-//   PATCH /api/bots/:id                { name?, flags? }: rename it, set its
-//                                      notice flags (BOT_FLAG_DEFAULTS)
+//   PATCH /api/bots/:id                { name?, flags?, locale? }: rename it, set
+//                                      its notice flags (BOT_FLAG_DEFAULTS) and
+//                                      its Language ('' = the last active device)
 //   POST /api/bots/:id/token           { token }: a new token for the same
 //                                      bot (getMe), the links kept; write only
 //   DELETE /api/bots/:id               remove a bot, its token and its links
@@ -95,7 +96,7 @@ export function registerBotRoutes(app, { auth, botService } = {}) {
   app.patch('/api/bots/:id', auth, (req, res) => {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     try {
-      return res.json({ bot: botService.update(String(req.params?.id || ''), { name: body.name, flags: body.flags }) });
+      return res.json({ bot: botService.update(String(req.params?.id || ''), { name: body.name, flags: body.flags, locale: body.locale }) });
     } catch (error) {
       return sendError(res, error);
     }

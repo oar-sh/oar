@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The New Chat modal with the Claude Cloud provider, on the real index.html in
 // JSDOM (harness as in conversation-view.transcript-dom.test.mjs): the option
@@ -38,7 +39,7 @@ const FOLDER = '/home/dev/sample-repo';
 const CLOUD_SETTINGS = {
   enabled: true,
   environmentId: 'env_01EXAMPLEaaaaaaaaaaaaaaaa',
-  environments: [{ id: 'env_01EXAMPLEaaaaaaaaaaaaaaaa', name: 'Default' }],
+  environments: [{ id: 'env_01EXAMPLEaaaaaaaaaaaaaaaa', name: 'Default' }], // i18n-ignore: an environment's name (fixture data)
   environmentsError: null,
   account: { loggedIn: true, email: 'dev@example.com', orgName: 'Example Org', subscriptionType: 'max' },
   token: { source: 'file', hasToken: true, expiresAt: '2099-01-01T00:00:00.000Z' },
@@ -67,7 +68,7 @@ const routes = {
   '/api/conversation/bootstrap': () => ({ conversationId: 'conv-new', preferredModel: 'claude-sonnet-5-5', preferredReasoningEffort: 'none' }),
   '/api/conversation/conv-new': () => ({
     id: 'conv-new',
-    title: 'New Conversation',
+    title: 'New Conversation', // i18n-ignore: the relay's placeholder title, data
     messages: [],
     runtimeSession: { providerType: 'claude-cloud', providerModel: 'claude-sonnet-5-5' },
     cloud: { repoUrl: REPO_URL, slug: 'example-org/sample-repo', branch: 'main', sessionUrl: null, pushedBranches: [], costUsd: null },
@@ -168,7 +169,7 @@ test('a picked folder fills the fields and says what the cloud clone will miss',
   assert.deepEqual(warningKinds(), ['unpushed', 'dirty']);
   assert.equal(
     el('new-conversation-cloud-warnings').children[0].textContent,
-    '2 commits not pushed — the cloud clone will not have them.',
+    tEn('claude.cloud.warn.unpushed', { count: 2 }),
   );
   assert.match(el('new-conversation-cwd-status').textContent, /^Repository and branch are read from /);
 
@@ -183,7 +184,7 @@ test('a field that cannot be right is reported before anything is sent', async (
   await journal.confirmNewConversationModel();
   assert.equal(requestsTo('/api/conversation/bootstrap').length, 0);
   assert.equal(el('new-conversation-cloud-error').hidden, false);
-  assert.equal(el('new-conversation-cloud-error').textContent, 'Not a valid branch name.');
+  assert.equal(el('new-conversation-cloud-error').textContent, tEn('claude.cloud.badBranch'));
   assert.equal(el('new-conversation-cloud-branch').getAttribute('aria-invalid'), 'true');
   assert.equal(el('new-conversation-cloud-repo').hasAttribute('aria-invalid'), false);
   assert.equal(modalVisible(), true);
@@ -208,7 +209,7 @@ test('a server rejection is shown next to the field it is about', async () => {
     relayMode: 'agent',
     workspaceRootPath: FOLDER,
     cloudSource: { repoUrl: REPO_URL, branch: 'main' },
-    title: 'New Conversation',
+    title: 'New Conversation', // i18n-ignore: the relay's placeholder title, data
   });
   assert.equal(modalVisible(), true);
   assert.equal(el('new-conversation-cloud-error').textContent, 'The relay only takes repositories it can see.');
@@ -252,7 +253,7 @@ test('the next open starts from empty cloud fields, and Copilot keeps its effort
   assert.equal(el('new-conversation-cloud-branch').value, '');
   assert.equal(el('new-conversation-cloud-error').hidden, true);
   assert.deepEqual(warningKinds(), []);
-  assert.match(el('new-conversation-cwd-status').textContent, /^This chat starts in /);
+  assert.ok(el('new-conversation-cwd-status').textContent.startsWith(tEn('journal.newChat.cwdStartsIn', { path: '' }).slice(0, -1)));
   journal.closeNewConversationModelModal();
 });
 
@@ -323,7 +324,7 @@ test('the Repository field offers the reachable repositories, filtered by what i
   branch.focus();
   branch.dispatchEvent(new window.Event('focus'));
   assert.equal(branchList.hidden, false);
-  assert.deepEqual(suggestionTexts('branch'), [['trunk', 'default'], ['dev/edits', ''], ['release', '']]);
+  assert.deepEqual(suggestionTexts('branch'), [['trunk', tEn('journal.newChat.cloudDefaultBranch')], ['dev/edits', ''], ['release', '']]);
   type('branch', 'rel');
   assert.deepEqual(suggestionTexts('branch').map(([label]) => label), ['release']);
   branchList.children[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true }));

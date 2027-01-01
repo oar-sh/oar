@@ -14,6 +14,8 @@
  * its limits degrades to fewer meters rather than to a special-cased layout.
  */
 
+import { tServer } from '../i18n.mjs';
+
 export const PLAN_USAGE_VERSION = 2;
 
 /** Where a number came from. The UI badges anything that is not authoritative. */
@@ -208,9 +210,9 @@ export function buildMeter({
 // The units of a meter that are money.
 const MONEY_UNITS = Object.freeze(['usd', 'cny']);
 
-/** Whether a figure's text is an amount of money: "$1.23", "¥0.0042", "USD 1.23". */
+/** Whether a figure's text is an amount of money: "$1.23", "¥0.0042", "USD 1.23" (USD, CNY, JPY or EUR), or a locale's "1,23 $". */
 export function looksLikeMoney(value) {
-  return /[$¥]\s?\d|\b(?:USD|CNY)\s?\d/.test(String(value ?? ''));
+  return /\p{Sc}\s?\d|\d\s?[A-Z]{0,3}\p{Sc}|\b(?:USD|CNY|JPY|EUR)\s?\d/u.test(String(value ?? ''));
 }
 
 /**
@@ -251,14 +253,16 @@ export function normalizeHourRanges(value) {
   return ranges;
 }
 
-/** "01:00–04:00 and 06:00–10:00 UTC" for `[[1, 4], [6, 10]]`. */
-export function formatUtcHourRanges(ranges) {
+/** "01:00–04:00 and 06:00–10:00 UTC" for `[[1, 4], [6, 10]]` (in `locale`). */
+export function formatUtcHourRanges(ranges, locale = 'en') {
   const list = normalizeHourRanges(ranges);
   if (!list) return null;
   const clock = (hour) => `${String(hour % 24).padStart(2, '0')}:00`;
   const parts = list.map(([start, end]) => `${clock(start)}–${clock(end)}`);
-  const joined = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
-  return `${joined} UTC`;
+  const joined = parts.length > 1
+    ? tServer(locale, 'planUsage.contract.hoursList', '{first} and {last}', { first: parts.slice(0, -1).join(', '), last: parts[parts.length - 1] })
+    : parts[0];
+  return tServer(locale, 'planUsage.contract.hoursUtc', '{hours} UTC', { hours: joined });
 }
 
 /**
@@ -269,15 +273,16 @@ export function formatUtcHourRanges(ranges) {
  * day. The text itself carries them in UTC (`formatUtcHourRanges`), complete
  * for any reader; the note then also carries the ranges as data, with the
  * exact UTC wording, so the browser can show them in its own time zone.
+ * `locale`: the language the text names the hours in (default English).
  */
-export function buildCardNote({ id, text, link = null, hours = null, label = null, value = null, hint = null, tokens = null, money = false } = {}) {
+export function buildCardNote({ id, text, link = null, hours = null, label = null, value = null, hint = null, tokens = null, money = false, locale = 'en' } = {}) {
   const noteId = toTrimmedString(id);
   const noteText = toTrimmedString(text);
   if (!noteId || !noteText) return null;
   const linkLabel = toTrimmedString(link?.label);
   const url = toTrimmedString(link?.url);
   const utcRanges = normalizeHourRanges(hours?.utcRanges);
-  const utcText = utcRanges ? formatUtcHourRanges(utcRanges) : null;
+  const utcText = utcRanges ? formatUtcHourRanges(utcRanges, locale) : null;
   // A note that is a figure (a balance, a total) may say so as a label and a
   // value, with a hint; the card shows it as a row of figures, and `text`
   // stays the whole sentence for every other reader.

@@ -10,9 +10,9 @@ import { turnStartLedgerFor } from '../services/turn-start-ledger.mjs';
 // 404 for a row that is gone, 409 `stale_attempt` for a superseded attempt.
 // The report is kept in memory even when the row's write fails, so the
 // answer is 200 then too: the worker has nothing to retry.
-export function registerTurnStartedRoute(app, { auth, db, stmts, touchCli = () => {}, staleAttemptLog = null }) {
+export function registerTurnStartedRoute(app, { auth, db, stmts, touchCli = () => {}, staleAttemptLog = null, bind }) {
   const ledger = turnStartLedgerFor(db);
-  app.post('/api/turn-started', auth, (req, res) => {
+  app.post('/api/turn-started', auth, bind, (req, res) => {
     touchCli();
     const messageId = String(req.body?.messageId || '').trim();
     if (!messageId) return res.status(400).json({ error: 'Missing messageId' });

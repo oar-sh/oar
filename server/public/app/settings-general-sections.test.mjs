@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 // Settings › General reads as headed groups. Rendered against the real
 // index.html: the seven sections in order, every control in exactly one of
 // them, nothing loose in the panel.
@@ -13,22 +15,22 @@ const { document } = new JSDOM(indexHtml).window;
 const panel = () => document.getElementById('settings-panel-general');
 
 const EXPECTED = [
-  ['reading', 'Reading', ['scroll-on-send-toggle', 'conversation-window-retention-slider']],
-  ['turns', 'Turns and tasks', [
+  ['reading', tEn('shell.settings.general.reading'), ['scroll-on-send-toggle', 'conversation-window-retention-slider']],
+  ['turns', tEn('shell.settings.general.turnsTasks'), [
     'turn-ceiling-slider',
     'background-task-timeout-slider',
     'task-stall-minutes-slider',
     'subagent-record-retention-select',
   ]],
-  ['models', 'Models', ['model-refresh-auto-toggle', 'model-refresh-interval-select', 'model-refresh-providers']],
-  ['projects', 'Projects', ['project-new-milestones-select', 'project-new-slices-select']],
-  ['pipelines', 'Pipelines', ['pipeline-agents-organize-toggle']],
-  ['computer', 'This computer', [
+  ['models', tEn('shell.settings.general.models'), ['model-refresh-auto-toggle', 'model-refresh-interval-select', 'model-refresh-providers']],
+  ['projects', tEn('shell.settings.general.projects'), ['project-new-milestones-select', 'project-new-slices-select']],
+  ['pipelines', tEn('shell.settings.general.pipelines'), ['pipeline-agents-organize-toggle']],
+  ['computer', tEn('shell.settings.general.computer'), [
     'default-session-workspace-root-input',
     'windows-autostart-setting',
     'agent-sdk-koffi-row',
   ]],
-  ['updates', 'Updates', ['update-auto-check-toggle', 'update-check-now-btn', 'update-available-card', 'update-outcome']],
+  ['updates', tEn('shell.settings.general.updates'), ['update-auto-check-toggle', 'update-check-now-btn', 'update-available-card', 'update-outcome']],
 ];
 
 test('General holds the seven sections in order, each with its title', () => {

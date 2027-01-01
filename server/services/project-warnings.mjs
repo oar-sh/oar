@@ -760,6 +760,8 @@ export function createProjectWarnings({
   async function sweepOnce({ fromTimer = false } = {}) {
     let rows = [];
     try {
+      // No relay id yet, no project: nothing to sweep, and no id made for it.
+      if (parts.hasSelfRelayId && !parts.hasSelfRelayId()) return;
       rows = parts.service().listProjects().projects;
     } catch {
       rows = [];

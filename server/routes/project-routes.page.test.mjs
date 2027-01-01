@@ -140,18 +140,39 @@ test('the page counts the usage of the project\'s turns: in all, per slice, and 
   const tokens = createTokenUsageService({ db: fx.db, logger: quiet });
   const parsed = normalizeTurnTokenUsageReport({ conversationId: 'c-soil', turnId: 'turn-1', runId: 'run-1', models: [{ model: 'composer-2', inputTokens: 100, outputTokens: 7 }] });
   tokens.recordTurn({ conversationId: 'c-soil', provider: 'cursor', billing: '', report: parsed.report });
-  const alone = (await fx.call('GET', PAGE, { params: { projectId: 'walnut' } })).body;
+  const alone = (await fx.call('GET', PAGE, { params: { projectId: 'walnut' }, query: { usage: '1' } })).body;
   assert.deepEqual([alone.usage.totals.turns, alone.usage.totals.inputTokens, alone.usage.totals.outputTokens], [1, 100, 7]);
   assert.deepEqual(alone.usage.slices.map((row) => [row.key, row.turns]), [['s1', 1]]);
   assert.equal(alone.usage.noSlice, null);
   assert.deepEqual([alone.activity[0].usage.turns, alone.activity[0].usage.inputTokens], [1, 100]);
   assert.equal(alone.activity[1].usage, null, 'a relay never asked has no usage yet');
-  const { body } = await fx.call('GET', PAGE, { params: { projectId: 'walnut' }, query: { paired: '1' } });
+  const { body } = await fx.call('GET', PAGE, { params: { projectId: 'walnut' }, query: { paired: '1', usage: '1' } });
   assert.deepEqual([body.usage.totals.turns, body.usage.totals.inputTokens], [3, 150]);
   assert.deepEqual(body.usage.milestones.map((row) => [row.key, row.turns]), [['m1', 3]]);
   const lab = body.activity[1];
   assert.deepEqual([lab.usage.turns, lab.usage.inputTokens, typeof lab.usageAt], [2, 50, 'string']);
   assert.ok(!('rows' in lab.usage), 'a relay\'s share is its totals; its rows only join the sums');
+});
+
+test('without usage=1 the page leaves the usage block out and carries each slice\'s and milestone\'s sums', async () => {
+  const fx = boot();
+  fx.session('c-soil', 'Digging the soil', { homeRelayId: SELF, projectId: fx.ids.walnut, sliceId: fx.ids.s1, setAt: AT });
+  const tokens = createTokenUsageService({ db: fx.db, logger: quiet });
+  const parsed = normalizeTurnTokenUsageReport({ conversationId: 'c-soil', turnId: 'turn-1', runId: 'run-1', models: [{ model: 'composer-2', inputTokens: 100, outputTokens: 7 }] });
+  tokens.recordTurn({ conversationId: 'c-soil', provider: 'cursor', billing: '', report: parsed.report });
+  for (const query of [{}, { usage: '0' }, { usage: 'yes' }]) {
+    const { status, body } = await fx.call('GET', PAGE, { params: { projectId: 'walnut' }, query });
+    assert.equal(status, 200);
+    assert.ok(!('usage' in body) && !('unpairedUsage' in body), JSON.stringify(query));
+    assert.deepEqual(Object.keys(body.usageSums).sort(), ['measure', 'milestones', 'releaseGroups', 'slices']);
+    const slice = body.usageSums.slices[fx.ids.s1];
+    assert.deepEqual([slice.turns, slice.inputTokens, slice.outputTokens], [1, 100, 7]);
+    assert.ok(!('key' in slice) && !('sliceId' in slice) && !('milestoneId' in slice), 'sums alone, by id');
+    assert.deepEqual(Object.values(body.usageSums.milestones).map((sums) => sums.turns), [1]);
+    assert.deepEqual([body.activity[0].usage.turns, body.activity[0].usage.inputTokens], [1, 100], 'each relay\'s share stays');
+  }
+  const asked = (await fx.call('GET', PAGE, { params: { projectId: 'walnut' }, query: { usage: '1' } })).body;
+  assert.deepEqual(asked.usageSums.slices[fx.ids.s1].turns, asked.usage.slices[0].turns, 'the same sums as the block');
 });
 
 test('unknown, moved and read-only projects', async () => {

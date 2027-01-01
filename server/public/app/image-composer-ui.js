@@ -1,7 +1,9 @@
-// The composer's image controls for an OpenAI image model: the Size select
-// (the context-tier select, which bootstrap.js hands over for image models)
-// with "Custom…" and its W×H input, and the Count, Format and Background
-// selects. Values come from openai-image-composer.mjs (the browser's copy of
+// The composer's image controls for an OpenAI or a Qwen image model: the
+// Size select (the context-tier select, which bootstrap.js hands over for
+// image models) with "Custom…" and its W×H input, and the Count, Format and
+// Background selects. A Qwen session has no Quality (the effort field is
+// hidden) and no Format; its Background is auto or transparent, and it gets
+// the Prompt rewriting select (direct or agent). Values come from openai-image-composer.mjs (the browser's copy of
 // the shared validator); the send reads them through
 // readImageComposerSendInput.
 //
@@ -16,6 +18,7 @@
 // name.
 
 import { currentConvId } from './store.js';
+import { t } from './i18n-core.mjs';
 import { scheduleComposerSettingsSync } from './composer-settings-ui.js';
 import { saveOpenAIImagePreset } from './api-client.js';
 import {
@@ -38,9 +41,14 @@ import {
   buildImagePresetToSave,
   describeImagePreset,
   findImagePreset,
+  imagePresetLabel,
   imagePresetComposerValues,
   isImagePresetExistsRefusal,
 } from './openai-image-spend.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
 
 const SIZE_SELECT_ID = 'context-tier-select';
 const CUSTOM_ROW_ID = 'image-size-custom-row';
@@ -50,13 +58,23 @@ const OPTIONS_ROW_ID = 'image-options-row';
 const COUNT_SELECT_ID = 'image-count-select';
 const FORMAT_SELECT_ID = 'image-format-select';
 const BACKGROUND_SELECT_ID = 'image-background-select';
+const PROMPT_EXTEND_SELECT_ID = 'image-prompt-extend-select';
+const EFFORT_SELECT_ID = 'reasoning-effort-select';
 const PRESET_FIELD_ID = 'image-preset-field';
 const PRESET_SELECT_ID = 'image-preset-select';
 const PRESET_SAVE_ID = 'image-preset-save-btn';
 const PRESET_NOTE_ID = 'image-preset-note';
 
-const FORMAT_LABELS = Object.freeze({ png: 'PNG', webp: 'WebP', jpeg: 'JPEG' });
-const BACKGROUND_LABELS = Object.freeze({ auto: 'Auto', transparent: 'Transparent', opaque: 'Opaque' });
+const FORMAT_LABELS = Object.freeze({ png: 'PNG', webp: 'WebP', jpeg: 'JPEG' }); // i18n-ignore: format names
+const BACKGROUND_LABELS = Object.freeze({
+  auto: () => t('images.composer.background.auto', 'Auto'),
+  transparent: () => t('images.composer.background.transparent', 'Transparent'),
+  opaque: () => t('images.composer.background.opaque', 'Opaque'),
+});
+const PROMPT_EXTEND_LABELS = Object.freeze({
+  direct: () => t('images.composer.promptExtend.direct', 'Direct'),
+  agent: () => t('images.composer.promptExtend.agent', 'Agent (slower)'),
+});
 
 // The image model and conversation the controls were last built for.
 let activeModel = '';
@@ -118,7 +136,7 @@ function sizeEntries(choices, customSize) {
   const entries = choices.sizes.map((size) => ({ value: size, label: size }));
   if (!choices.customSize) return entries;
   if (customSize && !choices.sizes.includes(customSize)) entries.push({ value: customSize, label: customSize, custom: true });
-  entries.push({ value: IMAGE_SIZE_CUSTOM_VALUE, label: 'Custom…' });
+  entries.push({ value: IMAGE_SIZE_CUSTOM_VALUE, label: t('images.composer.customSize', 'Custom…') });
   return entries;
 }
 
@@ -157,11 +175,12 @@ function syncBackgroundForFormat() {
   const format = el(FORMAT_SELECT_ID);
   const background = el(BACKGROUND_SELECT_ID);
   if (!format || !background) return;
-  const jpeg = format.value === 'jpeg';
+  // A hidden Format (Qwen: always PNG) keeps no JPEG from another chat.
+  const jpeg = !format.closest('.composer-settings-field')?.hidden && format.value === 'jpeg';
   const transparent = Array.from(background.options).find((option) => option.value === 'transparent');
   if (transparent) {
     transparent.disabled = jpeg;
-    transparent.title = jpeg ? 'Transparent needs PNG or WebP' : '';
+    transparent.title = jpeg ? t('images.composer.transparentNeedsFormat', 'Transparent needs PNG or WebP') : '';
   }
   if (jpeg && background.value === 'transparent') background.value = 'auto';
 }
@@ -191,18 +210,37 @@ function fillPresetSelect(selected) {
   const list = currentOpenAIImagePresets();
   const signature = JSON.stringify(list.map((preset) => [preset.name, preset.builtIn, describeImagePreset(preset)]));
   if (select.dataset.presets !== signature) {
-    const groups = [['Built-in', list.filter((preset) => preset.builtIn)], ['Own', list.filter((preset) => !preset.builtIn)]]
+    const groups = [
+      [t('images.composer.presets.builtIn', 'Built-in'), list.filter((preset) => preset.builtIn)],
+      [t('images.composer.presets.own', 'Own'), list.filter((preset) => !preset.builtIn)],
+    ]
       .filter(([, entries]) => entries.length)
       .map(([label, entries]) => {
         const group = document.createElement('optgroup');
         group.label = label;
-        group.append(...entries.map((preset) => presetOption(preset.name, preset.name, describeImagePreset(preset))));
+        group.append(...entries.map((preset) => presetOption(preset.name, imagePresetLabel(preset), describeImagePreset(preset))));
         return group;
       });
-    select.replaceChildren(presetOption('', 'None'), ...groups);
+    select.replaceChildren(presetOption('', t('images.composer.presets.none', 'None')), ...groups);
     select.dataset.presets = signature;
   }
   select.value = findImagePreset(list, selected)?.name || '';
+}
+
+/**
+ * The Quality (effort) field: hidden for a model without quality (Qwen), and
+ * shown again only where this module hid it.
+ */
+function showQualityField(show) {
+  const field = el(EFFORT_SELECT_ID)?.closest('.composer-settings-field');
+  if (!field) return;
+  if (!show) {
+    if (!field.hidden) field.dataset.imageHidden = '1';
+    field.hidden = true;
+  } else if (field.dataset.imageHidden) {
+    delete field.dataset.imageHidden;
+    field.hidden = false;
+  }
 }
 
 /**
@@ -233,6 +271,8 @@ export function syncImageComposerControls(modelId, conversationId = currentConvI
   const countSelect = el(COUNT_SELECT_ID);
   const formatSelect = el(FORMAT_SELECT_ID);
   const backgroundSelect = el(BACKGROUND_SELECT_ID);
+  const promptExtendSelect = el(PROMPT_EXTEND_SELECT_ID);
+  showQualityField(choices.showQuality !== false);
 
   if (sizeSelect) {
     const current = String(sizeSelect.value || '').trim().toLowerCase();
@@ -244,7 +284,7 @@ export function syncImageComposerControls(modelId, conversationId = currentConvI
     const size = pick(stored.size, currentSize, defaultSize(choices));
     const customSize = size !== IMAGE_SIZE_CUSTOM_VALUE && !choices.sizes.includes(size) ? size : '';
     fillSelect(sizeSelect, sizeEntries(choices, customSize), size);
-    sizeSelect.title = 'Image size';
+    sizeSelect.title = t('images.composer.sizeTitle', 'Image size');
     showCustomRow(selectedSizeIsCustom(sizeSelect));
     const input = el(CUSTOM_INPUT_ID);
     if (input && customSize && document.activeElement !== input) input.value = customSize;
@@ -256,17 +296,25 @@ export function syncImageComposerControls(modelId, conversationId = currentConvI
   const countField = countSelect?.closest('.composer-settings-field');
   if (countField) countField.hidden = !choices.showCount;
 
+  const promptExtendModes = choices.promptExtendModes || null;
+  for (const [select, shown] of [[formatSelect, choices.formats], [backgroundSelect, choices.backgrounds], [promptExtendSelect, promptExtendModes]]) {
+    const field = select?.closest('.composer-settings-field');
+    if (field) field.hidden = !shown;
+  }
   if (choices.formats) {
     fillSelect(formatSelect, choices.formats.map((value) => ({ value, label: FORMAT_LABELS[value] || value })), pick(stored.output_format, formatSelect?.value, 'png'));
-    fillSelect(backgroundSelect, choices.backgrounds.map((value) => ({ value, label: BACKGROUND_LABELS[value] || value })), pick(stored.background, backgroundSelect?.value, 'auto'));
+  }
+  if (choices.backgrounds) {
+    // A value the list lacks (Qwen has no Opaque) falls back to Auto.
+    const currentBackground = choices.backgrounds.includes(backgroundSelect?.value) ? backgroundSelect.value : '';
+    fillSelect(backgroundSelect, choices.backgrounds.map((value) => ({ value, label: BACKGROUND_LABELS[value]?.() || value })), pick(stored.background, currentBackground, 'auto'));
     syncBackgroundForFormat();
   }
-  for (const select of [formatSelect, backgroundSelect]) {
-    const field = select?.closest('.composer-settings-field');
-    if (field) field.hidden = !choices.formats;
+  if (promptExtendModes) {
+    fillSelect(promptExtendSelect, promptExtendModes.map((value) => ({ value, label: PROMPT_EXTEND_LABELS[value]?.() || value })), pick(stored.prompt_extend_mode, promptExtendSelect?.value, promptExtendModes[0]));
   }
   const row = el(OPTIONS_ROW_ID);
-  if (row) row.hidden = !choices.showCount && !choices.formats;
+  if (row) row.hidden = !choices.showCount && !choices.formats && !choices.backgrounds && !promptExtendModes;
 
   const presetField = el(PRESET_FIELD_ID);
   if (presetField) presetField.hidden = false;
@@ -287,13 +335,14 @@ export function hideImageComposerControls() {
   if (presetField) presetField.hidden = true;
   setPresetNote('');
   showCustomRow(false);
+  showQualityField(true);
   const sizeSelect = el(SIZE_SELECT_ID);
   if (sizeSelect) delete sizeSelect.dataset.imageOptions;
 }
 
 /**
  * What the send needs from the controls: `{ size, customText, quality,
- * count, outputFormat, background, preset }` (strings; size '__custom__'
+ * count, outputFormat, background, promptExtendMode, preset }` (strings; size '__custom__'
  * while no valid custom size is typed, `customText` then the typed text;
  * preset '' for none). Hidden selects count as not given.
  */
@@ -306,6 +355,7 @@ export function readImageComposerSendInput() {
   const count = el(COUNT_SELECT_ID);
   const format = el(FORMAT_SELECT_ID);
   const background = el(BACKGROUND_SELECT_ID);
+  const promptExtend = el(PROMPT_EXTEND_SELECT_ID);
   const presetField = el(PRESET_FIELD_ID);
   const size = String(el(SIZE_SELECT_ID)?.value || '').trim().toLowerCase();
   return {
@@ -316,6 +366,7 @@ export function readImageComposerSendInput() {
     count: visible(count) ? Number(count.value) || 1 : 1,
     outputFormat: visible(format) ? String(format.value || '') : '',
     background: visible(background) ? String(background.value || '') : '',
+    promptExtendMode: visible(promptExtend) ? String(promptExtend.value || '') : '',
     preset: presetField && !presetField.hidden ? String(el(PRESET_SELECT_ID)?.value || '') : '',
   };
 }
@@ -374,13 +425,13 @@ export function applyImagePresetPick(name) {
     effort.dispatchEvent(new Event('change', { bubbles: true }));
   }
   setPresetNote(skipped.length
-    ? `Not for ${activeModel}: ${skipped.join(', ')}. Those fields keep what they show.`
-    : `${preset.name}: ${describeImagePreset(preset)}`);
+    ? t('images.composer.presetSkipped', 'Not for {model}: {fields}. Those fields keep what they show.', { model: activeModel, fields: sepList(skipped) })
+    : t('images.composer.presetPicked', '{name}: {details}', { name: imagePresetLabel(preset), details: describeImagePreset(preset) }));
   notifyLabel();
 }
 
 function askToReplacePreset(name) {
-  return confirm(`A preset "${name}" exists. Replace it with the options shown now?`);
+  return confirm(t('images.composer.presetExists', 'A preset "{name}" exists. Replace it with the options shown now?', { name }));
 }
 
 /**
@@ -397,7 +448,7 @@ export async function saveImageComposerPreset() {
     return;
   }
   const picked = findImagePreset(currentOpenAIImagePresets(), el(PRESET_SELECT_ID)?.value || '');
-  const name = prompt('Name of the image preset', picked && !picked.builtIn ? picked.name : '');
+  const name = prompt(t('images.composer.presetName', 'Name of the image preset'), picked && !picked.builtIn ? picked.name : '');
   if (name === null) return;
   const checked = buildImagePresetToSave(name, built.image);
   if (!checked.ok) {
@@ -420,14 +471,14 @@ export async function saveImageComposerPreset() {
       if (!askToReplacePreset(checked.preset.name)) return;
       answer = await saveOpenAIImagePreset(checked.preset, { replace: true });
     }
-    if (!answer) throw new Error('Could not save the preset: the relay is not reachable.');
+    if (!answer) throw new Error(t('images.composer.presetUnreachable', 'Could not save the preset: the relay is not reachable.'));
     applyOpenAIImagePresets(answer);
     fillPresetSelect(checked.preset.name);
     rememberImageComposerValues(currentConvId, { preset: checked.preset.name });
-    setPresetNote(`Saved as preset "${checked.preset.name}".`);
+    setPresetNote(t('images.composer.presetSaved', 'Saved as preset "{name}".', { name: checked.preset.name }));
     notifyLabel();
   } catch (error) {
-    setPresetNote(error?.message || 'Could not save the preset.', 'error');
+    setPresetNote(error?.message || t('images.composer.presetSaveFailed', 'Could not save the preset.'), 'error');
   } finally {
     if (button) button.disabled = false;
   }
@@ -480,7 +531,7 @@ function bindImageComposerControls() {
       const previous = Array.from(sizeSelect.options).find((option) => option.dataset.customSize === '1')?.value || '';
       if (!input.value && previous) input.value = previous;
       if (input.value) applyCustomInput();
-      else setCustomError('Enter WIDTHxHEIGHT, e.g. 2048x1152');
+      else setCustomError(t('images.size.enter', 'Enter WIDTHxHEIGHT, e.g. 2048x1152'));
       try { input.focus({ preventScroll: true }); } catch {}
       return;
     }
@@ -506,6 +557,10 @@ function bindImageComposerControls() {
   });
   el(BACKGROUND_SELECT_ID)?.addEventListener('change', (event) => {
     rememberImageComposerValues(currentConvId, { background: event.target.value });
+    notifyLabel();
+  });
+  el(PROMPT_EXTEND_SELECT_ID)?.addEventListener('change', (event) => {
+    rememberImageComposerValues(currentConvId, { prompt_extend_mode: event.target.value });
     notifyLabel();
   });
   el(PRESET_SELECT_ID)?.addEventListener('change', (event) => applyImagePresetPick(event.target.value));

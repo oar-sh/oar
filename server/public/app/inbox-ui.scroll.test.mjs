@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The Inbox draws into #messages, the transcript's place in index.html, so
 // this runs against the real file. JSDOM stores a scrollTop that is set, which
@@ -49,7 +50,7 @@ test('left and opened again, the Inbox comes back where it was scrolled', async 
   assert.equal(isInboxViewActive(), false);
   // Opened with nothing open: closing it leaves the empty screen, not the list.
   assert.deepEqual(opened, []);
-  assert.equal(document.getElementById('chat-title').textContent, 'Select or start a conversation');
+  assert.equal(document.getElementById('chat-title').textContent, tEn('journal.header.none'));
   assert.equal(messages.querySelector('.inbox-view'), null);
   // The transcript is back and scrolled on its own; that height is not the Inbox's.
   messages.scrollTop = 5000;

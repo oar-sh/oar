@@ -38,6 +38,16 @@ import {
   splitOpenAIImagePreset,
 } from '../../shared/openai-image-presets.mjs';
 import { IMAGE_INPUT_REFUSED_CODE, resolveImageInputRoots, resolveImageInputs } from '../services/image-input-paths.mjs';
+import { QWEN_IMAGE_LIMITS } from '../../shared/qwen-image-options.mjs';
+import {
+  QWEN_REQUIRES_NEW_CONVERSATION_CODE,
+  isQwenProviderType,
+  openAIPresetValuesForModel,
+  qwenContextTierSize,
+  qwenSendCapRefusal,
+  resolveQwenIntakeImageOptions,
+  resolveQwenIntakeModel,
+} from './messages-intake-image.mjs';
 import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
 import { MODEL_BRIDGE_PROVIDER_TYPES, OPENAI_API_PROVIDER_TYPE, isModelBridgeProviderType, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
 import { modelBridgeDefaultEffort, modelBridgeModelEfforts, modelBridgeOfferedModels } from '../../shared/model-bridge-catalogs.mjs';
@@ -69,6 +79,8 @@ import { admitDirectSend, admitSessionWrite, agentSessionReach } from '../servic
 import { AGENT_TOKEN_KINDS } from '../../shared/relay-credentials.mjs';
 import { createSessionToolGate } from '../services/session-tool-gate.mjs';
 import { readPipelineSessionRef } from '../public/app/pipeline-session-ref.mjs';
+import { applySentStepLink, peerEntryOf, stepLinkAtSend } from '../services/pipeline-step-link.mjs';
+import { settledRefTrust } from '../services/project-pause-hold.mjs';
 import { AUTH_ERROR_CODES, AUTH_RELAY_TOOL_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
 import {
   admitRemoteRelayRequest,
@@ -84,6 +96,7 @@ import {
 } from '../services/remote-relay-inbound.mjs';
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { newSessionTools, writeConversationTools } from '../services/session-tools-service.mjs';
+import { tServer } from '../i18n.mjs';
 
 const DUPLICATE_USER_MESSAGE_WINDOW_MS = 10 * 60 * 1000;
 
@@ -145,6 +158,8 @@ function normalizeRequestedProviderType(value = '') {
   if (isOpenAICodexProviderType(normalized)) return normalized;
   // Codex on the ChatGPT plan, by its id (never openai-codex or openai).
   if (isCodexPlanProviderType(normalized)) return normalized;
+  // Qwen Image, its own provider: an image chat, never read as `openai`.
+  if (normalized === 'qwen' || normalized === 'qwen-image') return 'qwen';
   return '';
 }
 
@@ -176,6 +191,7 @@ const BOOTSTRAP_ONLY_PROVIDER_LABELS = Object.freeze({
   'gemini-plan': 'Gemini (Google AI plan)',
   'openai-codex': 'OpenAI API',
   'codex-plan': 'Codex',
+  qwen: 'Qwen Image',
 });
 
 function normalizeDuplicateMessageText(value) {
@@ -324,6 +340,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     remoteRelayInbound,
     readAppSettingText,
     imageSpend,
+    // Qwen Image's spend against its own daily cap (createQwenImageSpendService).
+    qwenImageSpend = null,
     readBridgeIdentity,
     emitSessionWorkerTelemetry,
     getConversationSessionState,
@@ -488,6 +506,12 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const existingConversation = (!newConversation && conversationId)
       ? (stmts.getConvAnyStatus?.get?.(conversationId) || null)
       : null;
+    // A pipeline step's prompt from the relay that runs it: the session's
+    // project link follows that step (pipeline-step-link.mjs), on a session
+    // that relay's pipeline made here; refused before anything is queued when
+    // the link is not that relay's to set.
+    const sentStepLink = stepLinkAtSend({ body: req.body, peer: remoteRequest.peer === true, callerRelayId: settledRefTrust(req), entry: peerEntryOf(remoteRequest, remoteRelayInbound), conversation: existingConversation });
+    if (sentStepLink.refusal) return res.status(sentStepLink.refusal.status).json(sentStepLink.refusal.body);
     const explicitRelayModeGiven = !!String(relayMode || mode || '').trim();
     const savedRelayMode = !explicitRelayModeGiven && existingConversation?.preferred_relay_mode
       ? normalizeRelayMode(existingConversation.preferred_relay_mode)
@@ -717,7 +741,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       || runtimeProviderType === 'gemini'
       || runtimeProviderType === 'gemini-plan'
       || runtimeProviderType === 'openai-codex'
-      || runtimeProviderType === 'codex-plan';
+      || runtimeProviderType === 'codex-plan'
+      || runtimeProviderType === 'qwen';
     const availableOpenAIModels = new Set(
       (Array.isArray(configuredOpenAI?.models) ? configuredOpenAI.models : [])
         .map((value) => String(value || '').trim())
@@ -829,7 +854,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       }
       if (requestTargetsCursor) {
         return res.status(409).json({
-          error: 'Cursor model selection requires creating a new Cursor conversation',
+          error: tServer('en', 'errors.cursorModelRequiresNewConversation', 'Cursor model selection requires creating a new Cursor conversation'),
           code: 'CURSOR_MODEL_REQUIRES_NEW_CONVERSATION',
         });
       }
@@ -878,7 +903,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       }
       if (requestTargetsDeepSeek) {
         return res.status(409).json({
-          error: 'DeepSeek model selection requires creating a new DeepSeek conversation',
+          error: tServer('en', 'errors.deepseekModelRequiresNewConversation', 'DeepSeek model selection requires creating a new DeepSeek conversation'),
           code: 'DEEPSEEK_MODEL_REQUIRES_NEW_CONVERSATION',
         });
       }
@@ -890,7 +915,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const runtimeUsesClaudeCloud = runtimeProviderType === 'claude-cloud';
     if (!shouldCreateConversation && !runtimeUsesClaudeCloud && requestedProviderType === 'claude-cloud') {
       return res.status(409).json({
-        error: 'Claude Cloud requires creating a new Claude Cloud conversation',
+        error: tServer('en', 'errors.claudeCloudRequiresNewConversation', 'Claude Cloud requires creating a new Claude Cloud conversation'),
         code: 'CLAUDE_CLOUD_REQUIRES_NEW_CONVERSATION',
       });
     }
@@ -900,8 +925,17 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const runtimeUsesClaudeApi = runtimeProviderType === 'claude-api';
     if (!shouldCreateConversation && !runtimeUsesClaudeApi && requestedProviderType === 'claude-api') {
       return res.status(409).json({
-        error: 'Claude API requires creating a new Claude API conversation',
+        error: tServer('en', 'errors.claudeApiRequiresNewConversation', 'Claude API requires creating a new Claude API conversation'),
         code: 'CLAUDE_API_REQUIRES_NEW_CONVERSATION',
+      });
+    }
+    // Qwen Image chats are bootstrap-created only and asked for by name only:
+    // an image chat on its own key and cap, never a send's to make here.
+    const runtimeUsesQwen = isQwenProviderType(runtimeProviderType);
+    if (!shouldCreateConversation && !runtimeUsesQwen && requestedProviderType === 'qwen') {
+      return res.status(409).json({
+        error: 'Qwen Image requires creating a new Qwen Image conversation',
+        code: QWEN_REQUIRES_NEW_CONVERSATION_CODE,
       });
     }
     // A bridge provider's conversations (openai-api) are bootstrap-created
@@ -932,7 +966,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     ) {
       if (typeof rebindUnstartedOpenAIConversationModel !== 'function') {
         return res.status(409).json({
-          error: 'OpenAI session model cannot be changed after the session starts',
+          error: tServer('en', 'errors.openaiSessionModelLocked', 'OpenAI session model cannot be changed after the session starts'),
           code: 'OPENAI_SESSION_MODEL_LOCKED',
         });
       }
@@ -1171,7 +1205,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       .map((value) => String(value || '').trim()).find(Boolean) || '';
     if (usesGitHubCatalog && !shouldCreateConversation && !explicitModelGiven && !inheritedModel && !ownModelText) {
       return res.status(409).json({
-        error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+        error: tServer('en', 'errors.conversationModelRequired', 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.'),
         code: 'CONVERSATION_MODEL_REQUIRED',
         conversationId,
         supportedModels: (getModelCatalogState?.()?.models || []).filter((id) => !isOpenAIImageModelId(id)),
@@ -1186,7 +1220,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         : runtimeBridgeProvider ? namedProviderOfferedModels(runtimeBridgeProvider, bridgeSettingsNow)
         : [configuredDeepSeek?.model, ...(Array.isArray(configuredDeepSeek?.models) ? configuredDeepSeek.models : [])];
       return res.status(409).json({
-        error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+        error: tServer('en', 'errors.conversationModelRequired', 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.'),
         code: 'CONVERSATION_MODEL_REQUIRED',
         conversationId,
         supportedModels: [...new Set(offered.map((value) => String(value || '').trim()).filter(Boolean))],
@@ -1214,7 +1248,14 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         supportedModels: githubModelResolution?.available || [],
       });
     }
-    const modelResolution = useOpenAIProvider
+    // A Qwen chat makes images with a Qwen image model only.
+    const qwenModelResolution = runtimeUsesQwen
+      ? resolveQwenIntakeModel({ requested: model, sessionModel: existingRuntimeSession?.provider_model || existingRuntimeSession?.model })
+      : null;
+    if (qwenModelResolution && !qwenModelResolution.ok) {
+      return res.status(400).json({ ...qwenModelResolution.refusal, ...(conversationId ? { conversationId } : {}) });
+    }
+    const modelResolution = qwenModelResolution || (useOpenAIProvider
       ? {
           ok: !!openAIModel,
           model: openAIModel,
@@ -1270,7 +1311,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
                       reasoningEffort: null,
                       error: bridgeModel ? null : `${runtimeBridgeProvider.label} model is not configured`,
                     }
-                  : githubModelResolution))))));
+                  : githubModelResolution)))))));
     // A model Copilot does not list is named with its close matches, as the
     // bootstrap names it: "claude-opus-5-5" (the Claude form) gets "did you
     // mean 'claude-opus-5.5'?". Refused before anything is stored.
@@ -1297,7 +1338,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       const activeQueueCount = Number(stmts.getConversationActiveQueueCount?.get?.(conversationId)?.count || 0);
       if (messageCount > 0 || activeQueueCount > 0) {
         return res.status(409).json({
-          error: 'Auto model selection is available only for a new conversation',
+          error: tServer('en', 'errors.autoModelRequiresNewConversation', 'Auto model selection is available only for a new conversation'),
           code: 'AUTO_MODEL_REQUIRES_NEW_CONVERSATION',
           conversationId,
         });
@@ -1307,20 +1348,22 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     const explicitReasoningEffort = String(reasoningEffort || '').trim();
     const requestedContextTier = String(contextTier || 'default').trim().toLowerCase();
     const openAIImageModel = useOpenAIProvider && isOpenAIImageModelId(requestedModel);
-    if (imageTarget && !openAIImageModel) {
+    // Every turn of a Qwen chat is an image turn (its model was checked above).
+    const imageTurnModel = openAIImageModel || runtimeUsesQwen;
+    if (imageTarget && !imageTurnModel) {
       return res.status(400).json({
-        error: 'Select an image model before editing a generated image',
+        error: tServer('en', 'errors.imageTargetRequiresImageModel', 'Select an image model before editing a generated image'),
         code: 'IMAGE_TARGET_REQUIRES_IMAGE_MODEL',
       });
     }
-    if ((imagePathsGiven || imageOptionsGiven) && !openAIImageModel) {
+    if ((imagePathsGiven || imageOptionsGiven) && !imageTurnModel) {
       return refuseImageInput(`Images and image options go to an OpenAI image session; this session runs ${requestedModel || 'no image model'}`);
     }
     // An image turn from another relay's agent takes its images from
     // `imagePaths` alone: an @file: token resolves against this relay's
     // workspace root, not the session's folder, and carries no stored copy.
     let ignoredReferenceAttachments = 0;
-    if (remoteRequest.remote && openAIImageModel && referenceResolution.attachments.length) {
+    if (remoteRequest.remote && imageTurnModel && referenceResolution.attachments.length) {
       ignoredReferenceAttachments = referenceResolution.attachments.length;
       attachments = mergeMessageAttachments(normalizedAttachments, []);
     }
@@ -1408,7 +1451,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         : modelBridgeDefaultEffort(runtimeBridgeProvider.id, requestedModel);
       return { ok: true, effort: kept || fallback, supported };
     };
-    let reasoningResolution = useOpenAIProvider
+    // A Qwen turn takes no effort (Qwen Image has no quality): none.
+    let reasoningResolution = runtimeUsesQwen ? { ok: true, effort: 'none', supported: ['none'] } : useOpenAIProvider
       ? resolveOpenAIReasoningEffort(
           explicitReasoningEffort || conversationEffortFor(openAIReasoningEffortsForModel(openAIModel)) || '',
           openAIModel,
@@ -1458,7 +1502,12 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     // a model it named.
     const explicitEffortGiven = !!explicitReasoningEffort || (explicitModelGiven && !!modelResolution.reasoningEffort);
     let normalizedContextTier = requestedContextTier;
-    if (openAIImageModel) {
+    if (runtimeUsesQwen) {
+      normalizedContextTier = qwenContextTierSize(requestedContextTier) || 'auto';
+      if (!normalizedContextTier) {
+        return res.status(400).json({ error: 'Unsupported image size option' });
+      }
+    } else if (openAIImageModel) {
       normalizedContextTier = normalizeOpenAIImageSize(requestedContextTier) || 'auto';
       if (!normalizedContextTier) {
         return res.status(400).json({ error: 'Unsupported image size option' });
@@ -1480,10 +1529,50 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     // resolved here, at queue time: a preset changed later does not change a
     // queued turn.
     let imageOptions = null;
-    if (openAIImageModel) {
+    // Lines for the image reply: a preset field the model does not take.
+    let imageNotes = [];
+    if (runtimeUsesQwen) {
       const { preset: presetName, own: ownImageInput } = splitOpenAIImagePreset(rawImageOptions);
       const preset = findOpenAIImagePreset(presetName, parseOwnOpenAIImagePresets(readAppSettingText(OPENAI_IMAGE_PRESETS_SETTING_KEY)));
       if (!preset.ok) return refuseImageInput(`${asSentence(preset.error)} Nothing was sent.`);
+      let sessionDefaults = {};
+      if (!shouldCreateConversation) {
+        try {
+          sessionDefaults = stmts.readConversationImageDefaults?.(conversationId) || {};
+        } catch {}
+      }
+      const resolved = resolveQwenIntakeImageOptions({
+        ownInput: ownImageInput,
+        preset,
+        sessionDefaults,
+        fieldSize: String(contextTier || '').trim() ? normalizedContextTier : '',
+        remote: remoteRequest.remote,
+        model: requestedModel,
+        // What the turn is, never what its options say (set after them).
+        edit: !!imageTarget,
+        inputImages: imagePathList.length + attachments.filter((item) => String(item?.type || '').toLowerCase().startsWith('image/')).length,
+        strict: imagePathsGiven || imageOptionsGiven,
+      });
+      if (!resolved.ok) return refuseImageInput(resolved.error);
+      imageOptions = resolved.imageOptions;
+      imageNotes = resolved.notes;
+      // Today's Qwen spend has reached its own daily cap: refused for every
+      // sender before anything is stored (the owner's override lifts it).
+      const capRefusal = qwenSendCapRefusal(qwenImageSpend);
+      if (capRefusal) {
+        return res.status(409).json({ error: capRefusal.error, code: capRefusal.code, ...(conversationId ? { conversationId } : {}) });
+      }
+    } else if (openAIImageModel) {
+      const { preset: presetName, own: ownImageInput } = splitOpenAIImagePreset(rawImageOptions);
+      const foundPreset = findOpenAIImagePreset(presetName, parseOwnOpenAIImagePresets(readAppSettingText(OPENAI_IMAGE_PRESETS_SETTING_KEY)));
+      if (!foundPreset.ok) return refuseImageInput(`${asSentence(foundPreset.error)} Nothing was sent.`);
+      // A preset size only Qwen takes (1000x1000), with no size of the turn's
+      // own: left out, and the reply says so.
+      const turnNamesSize = !!(ownImageInput && typeof ownImageInput === 'object' && String(ownImageInput.size ?? '').trim())
+        || (!remoteRequest.remote && !!String(contextTier || '').trim() && !['default', 'long_context'].includes(requestedContextTier));
+      const fitted = openAIPresetValuesForModel(foundPreset, { model: requestedModel, turnNamesSize });
+      const preset = { ...foundPreset, values: fitted.values };
+      if (fitted.note) imageNotes = [fitted.note];
       const ownImageOptions = validateOpenAIImageOptions(ownImageInput, { model: requestedModel });
       if (!ownImageOptions.ok) return refuseImageInput(ownImageOptions.error);
       const keptQuality = !explicitReasoningEffort && requestedReasoningEffort && !['auto', 'none'].includes(requestedReasoningEffort)
@@ -1645,8 +1734,9 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
       const resolvedHashes = new Set(resolvedImages.images.map((image) => image.sha256));
       const otherAttachments = attachments.filter((attachment) => !resolvedHashes.has(String(attachment?.sha256 || '').trim().toLowerCase()));
       const total = resolvedImages.images.length + otherAttachments.length;
-      if (total > OPENAI_IMAGE_LIMITS.inputImagesMax) {
-        return refuseImageInput(`An image turn takes at most ${OPENAI_IMAGE_LIMITS.inputImagesMax} images; this one would have ${total} with the message's other attachments`);
+      const inputImagesMax = runtimeUsesQwen ? QWEN_IMAGE_LIMITS.inputImagesMax : OPENAI_IMAGE_LIMITS.inputImagesMax;
+      if (total > inputImagesMax) {
+        return refuseImageInput(`An image turn takes at most ${inputImagesMax} images; this one would have ${total} with the message's other attachments`);
       }
       try {
         imageInputs = resolvedImages.images.map((image) => ({
@@ -1776,7 +1866,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
           by: billingSwitch.by,
           model: claudeModel,
           deferAnnounce: true,
-        }) || { ok: false, status: 501, code: 'CLAUDE_BILLING_UNAVAILABLE', error: 'The billing switch is unavailable' };
+        }) || { ok: false, status: 501, code: 'CLAUDE_BILLING_UNAVAILABLE', error: tServer('en', 'errors.claudeBillingUnavailable', 'The billing switch is unavailable') };
         if (!switched.ok) throw Object.assign(new Error(switched.error), { billingRefusal: switched });
         announceBillingSwitch = switched.announce || null;
       }
@@ -1794,6 +1884,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         requestedModelOrigin,
       );
       if (remoteRequest.origin) remoteRelayInbound?.repository?.setMessageOrigin?.(msgId, remoteRequest.origin);
+      if (sentStepLink.link) applySentStepLink({ db }, convId, msgId, sentStepLink.link); // its turn books under its step's slice
       // Telegram's prompt: its turn's reply goes back there (telegram-bot-outbound.mjs).
       if (remoteRequest.via) remoteRelayInbound?.repository?.setMessageVia?.(msgId, remoteRequest.via);
       // A conversation an agent's message opens keeps who started it, as a bootstrap does.
@@ -1920,7 +2011,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         null,
       ]));
       if (imageOptions) stmts.setQueueImageOptions?.run?.(JSON.stringify(imageOptions), msgId);
-      if (openAIImageModel) {
+      if (imageTurnModel) {
         if (!imageOperationService?.createEnqueuedOperation) {
           throw new Error('Image operation service is unavailable');
         }
@@ -1930,8 +2021,9 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
           queueMessageId: msgId,
           prompt: trimmedText,
           selectedImageModel: requestedModel,
+          provider: runtimeUsesQwen ? 'qwen' : 'openai',
           executionMode: 'direct_images',
-          parameters: imageOptions || { count: 1 },
+          parameters: { ...(imageOptions || { count: 1 }), ...(imageNotes.length ? { notes: imageNotes } : {}) },
           attachments,
           imageTarget,
           createdAt: now,
@@ -2120,6 +2212,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         imageInputsNote: `${imageInputsDropped} of the ${imagePathList.length} image paths named an image already attached; it was attached once.`,
       } : {}),
       ...(imageOptions ? { imageOptions } : {}),
+      ...(imageNotes.length ? { imageNote: imageNotes.join(' ') } : {}),
       // Attachment references that no longer resolve (a deleted upload) are
       // dropped silently by normalizeAttachments; the sender is told how many.
       droppedAttachmentCount: Math.max(0, requestedAttachmentCount - normalizedAttachments.length),
@@ -2148,7 +2241,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
   app.post('/api/conversation/:id/billing', auth, async (req, res) => {
     const codexChat = isCodexBillingChat(stmts, req.params?.id);
     if (!claudeBillingSwitchService && !codexChat) {
-      return res.status(501).json({ ok: false, error: 'The billing switch is unavailable', code: 'CLAUDE_BILLING_UNAVAILABLE' });
+      return res.status(501).json({ ok: false, error: tServer('en', 'errors.claudeBillingUnavailable', 'The billing switch is unavailable'), code: 'CLAUDE_BILLING_UNAVAILABLE' });
     }
     const admitted = admitSessionWrite(req, res, { stmts, requestedId: req.params?.id, kind: 'billing' });
     if (!admitted) return;

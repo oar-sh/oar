@@ -28,6 +28,7 @@ import {
   cancelClaudeLogin,
   claudeLogout,
 } from './api-client.js';
+import { t, tp } from './i18n-core.mjs';
 
 const LOGIN_STATES = ['idle', 'starting', 'awaiting_code', 'exchanging', 'success', 'error'];
 // States where a login session owns the CLI: Relogin/Logout stay disabled.
@@ -35,12 +36,13 @@ const BUSY_LOGIN_STATES = ['starting', 'awaiting_code', 'exchanging'];
 const SUCCESS_COLLAPSE_MS = 2500;
 const COPY_RESET_MS = 1500;
 
-const PLAN_LABELS = {
-  max: 'Max plan',
-  pro: 'Pro plan',
-  team: 'Team plan',
-  enterprise: 'Enterprise plan',
-  free: 'Free plan',
+// The plans' names are Anthropic's; only "plan" is OAR's word.
+const PLAN_NAMES = {
+  max: 'Max',
+  pro: 'Pro',
+  team: 'Team',
+  enterprise: 'Enterprise',
+  free: 'Free',
 };
 
 let authState = null;
@@ -71,21 +73,21 @@ function isLoginBusy() {
 function planLabel(status) {
   const subscription = String(status?.subscriptionType || '').trim().toLowerCase();
   if (subscription) {
-    return PLAN_LABELS[subscription]
-      || `${subscription.charAt(0).toUpperCase()}${subscription.slice(1)} plan`;
+    const name = PLAN_NAMES[subscription] || `${subscription.charAt(0).toUpperCase()}${subscription.slice(1)}`;
+    return t('claude.auth.plan', '{name} plan', { name });
   }
   return String(status?.authMethod || '').trim();
 }
 
 function accountLineText(status) {
-  if (!status) return 'Claude account status unavailable.';
+  if (!status) return t('claude.auth.statusUnavailable', 'Claude account status unavailable.');
   if (status.loggedIn !== true) {
     const error = String(status.error || '').trim();
-    return error ? `Not logged in — ${error}` : 'Not logged in';
+    return error ? t('claude.auth.notLoggedInWhy', 'Not logged in — {error}', { error }) : t('claude.auth.notLoggedIn', 'Not logged in');
   }
-  const email = String(status.email || '').trim() || 'unknown account';
+  const email = String(status.email || '').trim() || t('claude.auth.unknownAccount', 'unknown account');
   const plan = planLabel(status);
-  return plan ? `Account: ${email} · ${plan}` : `Account: ${email}`;
+  return plan ? t('claude.auth.accountPlan', 'Account: {email} · {plan}', { email, plan }) : t('claude.auth.account', 'Account: {email}', { email });
 }
 
 function accountLineState(status) {
@@ -99,17 +101,17 @@ function loginStatusText(login, status) {
   if (localError && (state === 'idle' || state === 'error')) return localError;
   switch (state) {
     case 'starting':
-      return 'Starting login on the relay host…';
+      return t('claude.auth.starting', 'Starting login on the relay host…');
     case 'awaiting_code':
-      return 'Open the login link, authorize on claude.ai, then paste the code below.';
+      return t('claude.auth.awaitingCode', 'Open the login link, authorize on claude.ai, then paste the code below.');
     case 'exchanging':
-      return 'Completing login… this takes a few seconds.';
+      return t('claude.auth.exchanging', 'Completing login… this takes a few seconds.');
     case 'success': {
       const email = String(status?.email || '').trim();
-      return email ? `Logged in as ${email}.` : 'Logged in.';
+      return email ? t('claude.auth.loggedInAs', 'Logged in as {email}.', { email }) : t('claude.auth.loggedIn', 'Logged in.');
     }
     case 'error':
-      return String(login?.error || '').trim() || 'Login failed. Press Relogin to try again.';
+      return String(login?.error || '').trim() || t('claude.auth.loginFailed', 'Login failed. Press Relogin to try again.');
     default:
       return '';
   }
@@ -180,7 +182,7 @@ export function renderClaudeAuthSection() {
   const link = document.getElementById('claude-auth-url-link');
   if (link) {
     link.href = showUrl ? authUrl : '#';
-    link.textContent = showUrl ? authUrl : 'Open the Claude login page';
+    link.textContent = showUrl ? authUrl : t('claude.auth.openLoginPage', 'Open the Claude login page');
   }
 
   const showCode = state === 'awaiting_code' || state === 'exchanging';
@@ -244,7 +246,7 @@ export async function refreshClaudeAuthSection() {
   if (!payload) {
     const account = document.getElementById('claude-auth-account');
     if (account) {
-      account.textContent = 'Unable to load the Claude account status.';
+      account.textContent = t('claude.auth.loadFailed', 'Unable to load the Claude account status.');
       account.dataset.state = 'error';
     }
     return null;
@@ -260,7 +262,7 @@ export async function startClaudeRelogin() {
   try {
     applyClaudeAuthState(await startClaudeLogin());
   } catch (error) {
-    localError = String(error?.message || 'Failed to start the Claude login.');
+    localError = String(error?.message || t('claude.auth.startFailed', 'Failed to start the Claude login.'));
   } finally {
     reloginInFlight = false;
     renderClaudeAuthSection();
@@ -272,7 +274,7 @@ export async function submitClaudeLoginCodeFromInput() {
   const input = document.getElementById('claude-auth-code-input');
   const code = String(input?.value || '').trim();
   if (!code) {
-    showTransientRelayNotice('Paste the code from claude.ai first.');
+    showTransientRelayNotice(t('claude.auth.codeMissing', 'Paste the code from claude.ai first.'));
     return;
   }
   // Clear before the request so the code never lingers in the DOM.
@@ -282,7 +284,7 @@ export async function submitClaudeLoginCodeFromInput() {
   try {
     applyClaudeAuthState(await submitClaudeLoginCode(code));
   } catch (error) {
-    localError = String(error?.message || 'The login code was rejected.');
+    localError = String(error?.message || t('claude.auth.codeRejected', 'The login code was rejected.'));
     await refreshClaudeAuthSection().catch(() => {});
   } finally {
     submitInFlight = false;
@@ -304,7 +306,7 @@ export async function cancelClaudeRelogin() {
     clearCodeInput();
     applyClaudeAuthState(await cancelClaudeLogin());
   } catch (error) {
-    localError = String(error?.message || 'Failed to cancel the Claude login.');
+    localError = String(error?.message || t('claude.auth.cancelFailed', 'Failed to cancel the Claude login.'));
     await refreshClaudeAuthSection().catch(() => {});
   } finally {
     cancelInFlight = false;
@@ -323,10 +325,10 @@ export async function copyClaudeLoginUrl() {
   }
   const button = document.getElementById('claude-auth-copy-btn');
   if (button) {
-    button.textContent = copied ? '✓ Copied' : 'Copy failed';
+    button.textContent = copied ? `✓ ${t('common.status.copied', 'Copied')}` : t('common.status.copyFailed', 'Copy failed');
     clearTimeout(button.__claudeAuthCopyTimer);
     button.__claudeAuthCopyTimer = setTimeout(() => {
-      button.textContent = 'Copy link';
+      button.textContent = t('common.action.copyLink', 'Copy link');
     }, COPY_RESET_MS);
   }
   // Without a clipboard (plain http on some browsers) at least surface the URL.
@@ -345,29 +347,31 @@ export async function openClaudeLogoutConfirmation() {
   if (payload) applyClaudeAuthState(payload);
   const status = authState?.status || null;
   if (isLoginBusy()) {
-    showTransientRelayNotice('Finish or cancel the Claude login in progress first.');
+    showTransientRelayNotice(t('claude.auth.loginBusy', 'Finish or cancel the Claude login in progress first.'));
     return;
   }
   if (status?.loggedIn !== true) {
-    showTransientRelayNotice('No Claude account is logged in on the relay host.');
+    showTransientRelayNotice(t('claude.auth.noAccount', 'No Claude account is logged in on the relay host.'));
     return;
   }
-  const email = String(status.email || '').trim() || 'this Claude account';
+  const email = String(status.email || '').trim() || t('claude.auth.thisAccount', 'this Claude account');
   const workers = Number(authState?.runningClaudeWorkers || 0) || 0;
   const workerNote = workers > 0
-    ? `${workers} Claude worker${workers === 1 ? '' : 's'} ${workers === 1 ? 'is' : 'are'} currently running; `
-      + 'they keep their sessions, but new Claude turns will fail until you log in again.'
-    : 'No Claude workers are running right now; new Claude turns will fail until you log in again.';
+    ? tp('claude.auth.workersRunning', {
+      one: '{count} Claude worker is currently running; it keeps its session, but new Claude turns will fail until you log in again.',
+      other: '{count} Claude workers are currently running; they keep their sessions, but new Claude turns will fail until you log in again.',
+    }, { count: workers })
+    : t('claude.auth.noWorkers', 'No Claude workers are running right now; new Claude turns will fail until you log in again.');
   openSummaryModal({
-    title: 'Log out of Claude',
+    title: t('claude.auth.logoutTitle', 'Log out of Claude'),
     subtitle: email,
     kind: 'claude-logout',
     bodyHtml: `
-      <p>Log out of <strong>${escHtml(email)}</strong>?</p>
+      <p>${escHtml(t('claude.auth.logoutQuestion', 'Log out of {email}?')).replace('{email}', () => `<strong>${escHtml(email)}</strong>`)}</p>
       <p>${escHtml(workerNote)}</p>
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmClaudeLogout()">Log out</button>
-        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>
+        <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmClaudeLogout()">${escHtml(t('claude.auth.logout', 'Log out'))}</button>
+        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
       </div>
     `,
   });
@@ -381,10 +385,10 @@ export async function confirmClaudeLogout() {
     const payload = await claudeLogout();
     closeSummaryModal();
     applyClaudeAuthState(payload);
-    showTransientRelayNotice('Logged out of Claude on the relay host.');
+    showTransientRelayNotice(t('claude.auth.loggedOut', 'Logged out of Claude on the relay host.'));
   } catch (error) {
     closeSummaryModal();
-    alert(error?.message || 'Failed to log out of Claude.');
+    alert(error?.message || t('claude.auth.logoutFailed', 'Failed to log out of Claude.'));
     await refreshClaudeAuthSection().catch(() => {});
   } finally {
     logoutInFlight = false;

@@ -681,10 +681,21 @@ test('set_secret value_file: outside the folder, a link that resolves outside, a
   assert.deepEqual(fx.rows(), []);
 });
 
-// An fs whose hook runs once, right before the named call.
-const hookedFs = (name, hook) => {
+// An fs whose hook runs once, right before the named call (after it with
+// { after: true }; the call's own result is passed on).
+const hookedFs = (name, hook, { after = false } = {}) => {
   let fired = false;
-  return { ...fs, [name]: (...args) => { if (!fired) { fired = true; hook(); } return fs[name](...args); } };
+  return {
+    ...fs,
+    [name]: (...args) => {
+      if (fired) return fs[name](...args);
+      fired = true;
+      if (!after) hook();
+      const result = fs[name](...args);
+      if (after) hook();
+      return result;
+    },
+  };
 };
 const OTHER_VALUE = 'oar_test_other_value_002';
 const fileRefusedWith = async (fx, file, status) => {
@@ -706,13 +717,24 @@ test('set_secret value_file: a link inside the folder is refused; neither the li
 });
 
 test('set_secret value_file: a file swapped for another one before the open, or after the read, is refused; both stay', async (t) => {
-  for (const at of ['openSync', 'closeSync']) {
+  // After the read the swap runs once the file is closed: Windows refuses a
+  // rename over a file still open (EPERM), and the product's close swallows
+  // errors. A failed swap is reported here, never passed over.
+  for (const [at, after] of [['openSync', false], ['closeSync', true]]) {
     const { cwd } = workFolder(t);
     const file = path.join(cwd, 'token.txt');
     const other = path.join(cwd, 'other.txt');
     fs.writeFileSync(file, AGENT_VALUE);
-    const fx = fixture({ cwd, fileSystem: hookedFs(at, () => { fs.writeFileSync(other, OTHER_VALUE); fs.renameSync(other, file); }) });
-    await fileRefusedWith(fx, file, 403);
+    let swapError;
+    const swap = () => {
+      try { fs.writeFileSync(other, OTHER_VALUE); fs.renameSync(other, file); } catch (error) { swapError = error; }
+    };
+    const fx = fixture({ cwd, fileSystem: hookedFs(at, swap, { after }) });
+    const reply = await fx.call('set_secret', { name: 'FILE_TOKEN', value_file: file });
+    assert.equal(swapError, undefined, at);
+    assert.deepEqual([reply.status, reply.body.code], [403, 'SECRET_FILE_REFUSED'], `${at}: ${JSON.stringify(reply.body)}`);
+    assert.equal(storedValue(fx, 'FILE_TOKEN'), undefined, at);
+    assert.deepEqual(fx.rows(), [], at);
     assert.equal(fs.readFileSync(file, 'utf8'), OTHER_VALUE, at);
   }
 });

@@ -17,6 +17,7 @@
 // line); both are the Inbox's view (inbox-ui.js), kept with it.
 
 import { apiFetch } from './api-client.js';
+import { t } from './i18n-core.mjs';
 import { FONT_SCALE_CHANGE_EVENT, getUiScale } from './font-scaling.js';
 import { HEADER_ACTIONS_CHANGE_EVENT, notifyHeaderActionsChanged } from './header-priority-actions.mjs';
 import { buildFilterChip, buildFoldAllButton, buildInboxCard, syncInboxFoldAll } from './inbox-view.mjs';
@@ -252,7 +253,7 @@ function ensurePanel() {
   panel.id = 'questions-panel';
   panel.className = 'questions-panel';
   panel.setAttribute('role', 'dialog');
-  panel.setAttribute('aria-label', 'Questions');
+  panel.setAttribute('aria-label', t('commands.questions.title', 'Questions'));
   panel.hidden = true;
   document.body.appendChild(panel);
   bindInboxActionHost(panel, { scope: '.questions-panel' });
@@ -391,24 +392,28 @@ function renderPanel({ force = false } = {}) {
   head.append(el('span', 'questions-panel-title', questionsPanelTitle({ pending: pending.length, urgent })));
   const close = el('button', 'questions-panel-close', '✕');
   close.type = 'button';
-  close.title = 'Close';
-  close.setAttribute('aria-label', 'Close questions');
+  close.title = t('common.action.close', 'Close');
+  close.setAttribute('aria-label', t('commands.questions.closeLabel', 'Close questions'));
   head.append(close);
   const tools = el('span', 'questions-panel-tools');
   const foldAll = buildFoldAllButton(document, 'inbox-fold-all questions-panel-fold-all');
-  tools.append(buildFilterChip(document, 'Unanswered', 'unanswered', unanswered), foldAll);
+  tools.append(buildFilterChip(document, t('commands.questions.unanswered', 'Unanswered'), 'unanswered', unanswered), foldAll);
   close.before(tools);
   const body = el('div', 'questions-panel-body');
   const relay = { id: 'self', self: true };
   const card = (ask) => buildInboxCard(document, ask, { relay, mode: 'panel', now, folded: folded(ask) });
   for (const ask of pending) body.append(card(ask));
   if (answered.length) {
-    const divider = el('div', 'inbox-divider', 'Answered in the last day');
+    const divider = el('div', 'inbox-divider', t('commands.questions.answeredDay', 'Answered in the last day'));
     divider.setAttribute('role', 'separator');
     body.append(divider);
     for (const ask of answered) body.append(card(ask));
   }
-  if (!pending.length && !answered.length) body.append(el('p', 'questions-panel-empty', closed.length ? 'No unanswered questions in this conversation.' : 'No questions in this conversation.'));
+  if (!pending.length && !answered.length) {
+    body.append(el('p', 'questions-panel-empty', closed.length
+      ? t('commands.questions.noneUnanswered', 'No unanswered questions in this conversation.')
+      : t('commands.questions.none', 'No questions in this conversation.')));
+  }
   syncInboxFoldAll(foldAll, body);
   for (const details of body.querySelectorAll('details.inbox-item-detail')) {
     if (foldedDetails.has(details.closest('.inbox-item')?.dataset.itemId || '')) details.open = false;
@@ -526,15 +531,15 @@ function buildStub(ask) {
   stub.classList.toggle('is-closed', ask.status !== 'pending');
   if (urgent) {
     // "urgent" in red, the rest as the bubble's text.
-    stub.append(document.createTextNode(text.replace(/urgent$/, '')));
+    stub.append(document.createTextNode(`📓 ${t('commands.stub.forYou', 'Question for you')} · `));
     const word = document.createElement('span');
     word.className = 'msg-ask-stub-urgent';
-    word.textContent = 'urgent';
+    word.textContent = t('commands.stub.urgent', 'urgent');
     stub.append(word);
   } else {
     stub.textContent = text;
   }
-  stub.title = ask.status === 'pending' ? 'Open this question in 📓' : 'Show this question in 📓';
+  stub.title = ask.status === 'pending' ? t('commands.stub.openTitle', 'Open this question in 📓') : t('commands.stub.showTitle', 'Show this question in 📓');
   return stub;
 }
 

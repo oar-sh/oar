@@ -6,6 +6,7 @@
 import { IS_SHARED_VIEW } from './store.js';
 import { apiFetchOrThrow } from './api-client.js';
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
+import { t } from './i18n-core.mjs';
 
 const ROUTE = '/api/settings/cli-direct-send';
 
@@ -42,7 +43,10 @@ async function loadCliDirectSend() {
     loaded = true;
     statusText = '';
   } catch (error) {
-    statusText = `Could not load the setting: ${error?.message || 'unknown error'}`;
+    // i18n-todo(S0-HOT): the relay's error by code, once api-client.js maps it.
+    statusText = t('common.error.settingNotLoaded', 'Could not load the setting: {error}', {
+      error: error?.message || t('common.error.unknown', 'unknown error'),
+    });
   }
 }
 
@@ -61,7 +65,8 @@ export async function setCliDirectSend(value) {
     return enabled;
   } catch (error) {
     enabled = before;
-    statusText = error?.message || 'The setting could not be saved.';
+    // i18n-todo(S0-HOT): the relay's error by code, once api-client.js maps it.
+    statusText = error?.message || t('common.error.settingNotSaved', 'The setting could not be saved.');
     return null;
   } finally {
     saving = false;

@@ -339,7 +339,7 @@ test('the internal principal walks the whole route table: INTERNAL_API_ROUTES pa
 // internal caller only with the step scope in its in-process tag, toward the
 // step's own session alone. The agent and peer columns stay as they were.
 test('an image step\'s routes: the internal caller passes with the step scope toward its own session only; a bare internal call, another session, the scope sent over HTTP are refused; agents and peers keep their columns', async () => {
-  assert.deepEqual([...INTERNAL_STEP_ROUTES], ['GET /api/conversation/:id', 'POST /api/message']);
+  assert.deepEqual([...INTERNAL_STEP_ROUTES], ['GET /api/conversation/:id', 'POST /api/message', 'POST /api/conversation/:conversationId/cancel-turn', 'POST /api/conversation/:conversationId/cancel-queued-turn']);
   for (const key of INTERNAL_STEP_ROUTES) assert.ok(INTERNAL_API_ROUTES.includes(key), key);
   // Unchanged: an agent reads a session and sends (relay_tool's own calls with its token), a paired relay too.
   assert.deepEqual({ ...RELAY_ROUTE_POLICY.get('GET /api/conversation/:id') }, { agent: ROUTE_ACCESS.allow, peer: ROUTE_ACCESS.allow, listed: true });
@@ -363,10 +363,18 @@ test('an image step\'s routes: the internal caller passes with the step scope to
     await refused(loopback.request(null, 'GET', '/api/conversation/conv-other', { caller: step }), 'GET another session');
     await refused(loopback.request(null, 'POST', '/api/message', { caller: step, body: { conversationId: 'conv-other', text: 'draw' } }), 'POST to another session');
     await refused(loopback.request(null, 'POST', '/api/message', { caller: step, body: { text: 'a new session' } }), 'POST with no session');
+    // The stop of the step's own turn (a cancel or a stop of the run): that session only.
+    assert.equal((await loopback.request(null, 'POST', '/api/conversation/conv-step/cancel-turn', { caller: step, body: {} })).kind, 'internal');
+    await refused(loopback.request(null, 'POST', '/api/conversation/conv-other/cancel-turn', { caller: step, body: {} }), 'stop another session');
+    // The withdraw of its own queued prompt: that session only too.
+    assert.equal((await loopback.request(null, 'POST', '/api/conversation/conv-step/cancel-queued-turn', { caller: step, body: { messageId: 'q-1' } })).kind, 'internal');
+    await refused(loopback.request(null, 'POST', '/api/conversation/conv-other/cancel-queued-turn', { caller: step, body: { messageId: 'q-1' } }), 'withdraw in another session');
     // A bare internal call (the executors' other calls) and a scope with no session: refused on both.
     for (const caller of [{ internal: true }, { internal: true, pipelineStep: {} }, { internal: true, pipelineStep: 'conv-step' }]) {
       await refused(loopback.request(null, 'GET', '/api/conversation/conv-step', { caller }), `GET ${JSON.stringify(caller)}`);
       await refused(loopback.request(null, 'POST', '/api/message', { caller, body: { conversationId: 'conv-step' } }), `POST ${JSON.stringify(caller)}`);
+      await refused(loopback.request(null, 'POST', '/api/conversation/conv-step/cancel-turn', { caller, body: {} }), `stop ${JSON.stringify(caller)}`);
+      await refused(loopback.request(null, 'POST', '/api/conversation/conv-step/cancel-queued-turn', { caller, body: { messageId: 'q-1' } }), `withdraw ${JSON.stringify(caller)}`);
     }
     // The scope opens no other route: the executors' own internal routes as before, a person-only one stays 403.
     assert.equal((await loopback.request(null, 'GET', '/api/status', { caller: step })).kind, 'internal');

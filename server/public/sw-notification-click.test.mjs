@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
+import { tEn } from './app/i18n-test-helper.mjs';
+
 // The service worker's notification tap: a paired relay's card
 // opens its session there; this relay's own push opens its conversation here,
 // and a choice button answers it here.
@@ -50,6 +52,7 @@ function loadWorker({
   answer = { ok: true, status: 200, body: {} },
   respond = () => answer,
   maxActions = 2,
+  caches = null,
 } = {}) {
   const listeners = new Map();
   const opened = [];
@@ -75,6 +78,7 @@ function loadWorker({
     queueMicrotask,
     Notification: { maxActions },
     ...(proof ? { indexedDB: fakeIndexedDb(new Map([['current', proof]])) } : {}),
+    ...(caches ? { caches, Response } : {}),
     fetch: async (url, options) => {
       const headers = { ...(options?.headers || {}) };
       fetched.push({
@@ -107,7 +111,12 @@ function loadWorker({
     listeners.get('push')({ data: { json: () => payload }, waitUntil: (promise) => { done = promise; } });
     await done;
   }
-  return { click, push, opened, fetched, shown, notified, context };
+  async function message(data) {
+    let done = null;
+    listeners.get('message')({ data, waitUntil: (promise) => { done = promise; } });
+    await done;
+  }
+  return { click, push, message, opened, fetched, shown, notified, context };
 }
 
 test('a paired relay\'s card opens its session there', async () => {
@@ -153,6 +162,54 @@ test('an answer from a notification goes with the cookie only: credentials inclu
 
 const NEW_SIGNIN_DATA = { type: 'newSignIn', noticeId: 'signin-ev1', count: 1, quiet: false, open: '?settings=security', signOutSessionId: 'bs_new1' };
 
+// A fake Cache Storage: one store per name, shared by the workers given it.
+function fakeCaches() {
+  const stores = new Map();
+  return {
+    stores,
+    async open(name) {
+      if (!stores.has(name)) stores.set(name, new Map());
+      const store = stores.get(name);
+      return {
+        match: async (key) => {
+          const body = store.get(String(key));
+          return body === undefined ? undefined : { json: async () => JSON.parse(body) };
+        },
+        put: async (key, response) => { store.set(String(key), await response.text()); },
+      };
+    },
+  };
+}
+
+const POSTED_TEXTS = {
+  signOutAction: 'Abmelden',
+  newBrowserSignedOut: 'Der neue Browser wurde abgemeldet.',
+  alreadySignedOut: 'Dieser Browser war schon abgemeldet.',
+  signedOut: 'Abgemeldet, OAR öffnen',
+};
+
+test('the page posts the worker its notification texts; English until then, and a restarted worker keeps them', async () => {
+  const english = loadWorker();
+  await english.push({ title: 'New browser signed in', body: 'x', tag: 'oar-new-signin', data: NEW_SIGNIN_DATA });
+  assert.equal(english.shown[0].options.actions[0].title, tEn('core.sw.signOutAction'));
+
+  const caches = fakeCaches();
+  const worker = loadWorker({ caches, respond: () => ({ ok: true, status: 200, body: { current: false } }) });
+  await worker.message({ type: 'oar-sw-texts', texts: { ...POSTED_TEXTS, extra: 'not a worker text', signedOut: 'x'.repeat(301) } });
+  await worker.push({ title: 'New browser signed in', body: 'x', tag: 'oar-new-signin', data: NEW_SIGNIN_DATA });
+  assert.equal(worker.shown[0].options.actions[0].title, 'Abmelden');
+  await worker.click({ ...NEW_SIGNIN_DATA }, 'signout-session');
+  assert.equal(worker.shown[1].options.body, 'Der neue Browser wurde abgemeldet.');
+
+  // A new worker (the browser stopped the old one) reads them from its cache;
+  // the over-long text was dropped, so its English stays.
+  const restarted = loadWorker({ caches, answer: { ok: false, status: 401, body: {} } });
+  await restarted.click({ type: 'question', questionId: 'q1', conversationId: 'conv-9', choices: ['Allow'] }, 'choice-0');
+  assert.deepEqual(restarted.notified, [tEn('core.sw.signedOut')]);
+  await restarted.push({ title: 'New browser signed in', body: 'x', tag: 'oar-new-signin', data: NEW_SIGNIN_DATA });
+  assert.equal(restarted.shown[1].options.actions[0].title, 'Abmelden');
+});
+
 test('a new sign-in push: "Sign it out" for one browser, and a quiet replacement does not ring again', async () => {
   const worker = loadWorker();
   await worker.push({ title: 'New browser signed in', body: 'Chrome on Android, 192.168.1.20, via a sign-in link. Not you? Sign it out.', tag: 'oar-new-signin', data: NEW_SIGNIN_DATA });
@@ -160,7 +217,7 @@ test('a new sign-in push: "Sign it out" for one browser, and a quiet replacement
   assert.equal(first.tag, 'oar-new-signin');
   assert.equal(first.renotify, true, 'the first push of a window rings, even over an older one with the same tag');
   assert.equal(first.silent, false, 'the first push of a window is never silent');
-  assert.deepEqual([...first.actions].map((entry) => ({ ...entry })), [{ action: 'signout-session', title: 'Sign it out' }]);
+  assert.deepEqual([...first.actions].map((entry) => ({ ...entry })), [{ action: 'signout-session', title: tEn('core.sw.signOutAction') }]);
   await worker.push({ title: '2 new browsers signed in', body: '…', tag: 'oar-new-signin', data: { ...NEW_SIGNIN_DATA, count: 2, quiet: true, signOutSessionId: undefined } });
   const second = worker.shown[1].options;
   assert.equal(second.renotify, false, 'a later sign-in in the window replaces it without ringing');
@@ -177,16 +234,16 @@ test('"Sign it out" sends DELETE for that session with the cookie only, and says
   assert.equal(call.method, 'DELETE');
   assert.equal(call.credentials, 'include');
   assert.equal(Object.keys(call.headers).some((name) => name.toLowerCase() === 'authorization'), false);
-  assert.match(worker.shown[0].options.body, /^The new browser was signed out\./);
+  assert.equal(worker.shown[0].options.body, tEn('core.sw.newBrowserSignedOut'));
   assert.equal(worker.opened.length, 0);
 
   const gone = loadWorker({ respond: () => ({ ok: false, status: 404 }) });
   await gone.click(NEW_SIGNIN_DATA, 'signout-session');
-  assert.equal(gone.shown[0].options.body, 'That browser was already signed out.');
+  assert.equal(gone.shown[0].options.body, tEn('core.sw.alreadySignedOut'));
 
   const signedOut = loadWorker({ respond: () => ({ ok: false, status: 401 }) });
   await signedOut.click(NEW_SIGNIN_DATA, 'signout-session');
-  assert.equal(signedOut.shown[0].options.body, 'Signed out, open OAR');
+  assert.equal(signedOut.shown[0].options.body, tEn('core.sw.signedOut'));
 
   // Refused for another reason: Security opens, to do it by hand.
   const refused = loadWorker({ respond: () => ({ ok: false, status: 500 }) });
@@ -205,7 +262,7 @@ test('"Sign it out" sends the session\'s proof key from IndexedDB; a refusal for
   const noKey = loadWorker({ answer: { ok: false, status: 403, body: { code: 'AUTH_SESSION_PROOF' } } });
   await noKey.click(NEW_SIGNIN_DATA, 'signout-session');
   assert.equal(noKey.fetched[0].proof, null);
-  assert.deepEqual(noKey.notified, ['Signed out, open OAR']);
+  assert.deepEqual(noKey.notified, [tEn('core.sw.signedOut')]);
   assert.deepEqual(noKey.opened, []);
 
   // Another 403 (a cross-site refusal, say): Security opens instead.
@@ -246,7 +303,7 @@ test('an answer refused for a missing or foreign key (403 AUTH_SESSION_PROOF) sa
   for (const answer of [{ ok: false, status: 403, body: { code: 'AUTH_SESSION_PROOF' } }, { ok: false, status: 401, body: { code: 'AUTH_SIGNED_OUT' } }]) {
     const worker = loadWorker({ answer });
     await worker.click({ type: 'question', questionId: 'q3', conversationId: 'conv-3', choices: ['Yes'] }, 'choice-0');
-    assert.deepEqual(worker.notified, ['Signed out, open OAR'], String(answer.status));
+    assert.deepEqual(worker.notified, [tEn('core.sw.signedOut')], String(answer.status));
     assert.deepEqual(worker.opened, []);
   }
   // Another refusal (already answered) opens the conversation instead.
@@ -410,10 +467,10 @@ test('"Sign it out" on a new sign-in keeps this browser\'s outbox for another br
   }
   const other = await signOutWith(false);
   assert.equal(other.outbox.size, 1, 'another browser signed out: this one\'s queued sends stay');
-  assert.match(other.shown[0], /^The new browser was signed out\./);
+  assert.equal(other.shown[0], tEn('core.sw.newBrowserSignedOut'));
   const self = await signOutWith(true);
   assert.equal(self.outbox.size, 0, 'this very browser signed out: its outbox goes too');
-  assert.deepEqual(self.shown, ['Signed out, open OAR']);
+  assert.deepEqual(self.shown, [tEn('core.sw.signedOut')]);
 });
 
 test('the 10-attempt cap stays: a send failing ten times is dropped', () => {

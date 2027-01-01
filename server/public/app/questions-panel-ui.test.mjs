@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // 📓 Questions against the real index.html: the header icon, the list under
 // it, the phone's sheet and backdrop, and the list kept current by the
@@ -123,7 +124,7 @@ test('the list: urgent first with its Details open, answered under the divider; 
   ui.noteQuestionAskUpdated(ask('q2', { urgency: 'now', status: 'answered', choice: 'Option B', answer: 'Option B', answeredAt: minutesAgo(0) }));
   assert.equal(ui.isQuestionsPanelOpen(), true);
   assert.deepEqual(cardIds(), ['q3', 'q1', 'q2']);
-  assert.equal(panel().querySelector('.inbox-divider').textContent, 'Answered in the last day');
+  assert.equal(panel().querySelector('.inbox-divider').textContent, tEn('commands.questions.answeredDay'));
   assert.equal(panel().querySelector('.inbox-item[data-item-id="q2"] .inbox-item-outcome').textContent, 'Answered: Option B');
   assert.equal(panel().querySelector('.inbox-item[data-item-id="q2"] button:not(.inbox-item-fold)'), null, 'nothing answers it again');
   ui.closeQuestionsPanel();
@@ -134,7 +135,7 @@ test('the head\'s Unanswered hides what closed, and ➖ folds every card to one 
   ui.openQuestionsPanel({ anchor: button() });
   const head = () => panel().querySelector('.questions-panel-head');
   // Beside ✕: Unanswered, then ➖.
-  assert.deepEqual([...head().querySelectorAll('button')].map((node) => node.textContent), ['Unanswered', '➖', '✕']);
+  assert.deepEqual([...head().querySelectorAll('button')].map((node) => node.textContent), [tEn('commands.questions.unanswered'), '➖', '✕']);
   const chip = () => head().querySelector('[data-inbox-view="unanswered"]');
   chip().click();
   assert.equal(chip().getAttribute('aria-pressed'), 'true');
@@ -142,12 +143,12 @@ test('the head\'s Unanswered hides what closed, and ➖ folds every card to one 
   assert.equal(panel().querySelector('.inbox-divider'), null);
   assert.equal(JSON.parse(localStorage.getItem('oar_inbox_view')).unanswered, true);
   const foldAll = () => head().querySelector('.inbox-fold-all');
-  assert.equal(foldAll().getAttribute('aria-label'), 'Fold all questions');
+  assert.equal(foldAll().getAttribute('aria-label'), tEn('inbox.fold.all'));
   foldAll().click();
   assert.equal(ui.isQuestionsPanelOpen(), true, 'a click in the head keeps it open');
   assert.equal(panel().querySelectorAll('.inbox-item.is-folded').length, 2);
   assert.equal(foldAll().textContent, '➕');
-  assert.equal(foldAll().getAttribute('aria-label'), 'Unfold all questions');
+  assert.equal(foldAll().getAttribute('aria-label'), tEn('inbox.fold.unfoldAll'));
   assert.equal(panel().querySelector('.inbox-item[data-item-id="u1"] .inbox-item-unfold').getAttribute('aria-expanded'), 'false');
   // A socket update keeps them folded.
   ui.noteQuestionAskUpdated(ask('u2', { createdAt: minutesAgo(2), updatedAt: minutesAgo(0), urgency: 'now' }));
@@ -163,7 +164,7 @@ test('the head\'s Unanswered hides what closed, and ➖ folds every card to one 
   await show('conv-heron', [ask('u3', { status: 'answered', answer: 'Option A', choice: 'Option A', answeredAt: minutesAgo(1) })]);
   ui.openQuestionsPanel({ anchor: button() });
   chip().click();
-  assert.equal(panel().querySelector('.questions-panel-empty').textContent, 'No unanswered questions in this conversation.');
+  assert.equal(panel().querySelector('.questions-panel-empty').textContent, tEn('commands.questions.noneUnanswered'));
   chip().click();
   ui.closeQuestionsPanel();
 });
@@ -350,7 +351,7 @@ test('stubs: in the asking turn\'s reply, oldest first, before its action row; s
   assert.deepEqual([...row.children].map((node) => node.dataset.askId), ['s1', 's2', 's3']);
   assert.equal(row.children[0].textContent, '📓 Question for you · urgent');
   assert.equal(row.children[0].classList.contains('is-urgent'), true);
-  assert.equal(row.children[0].querySelector('.msg-ask-stub-urgent').textContent, 'urgent');
+  assert.equal(row.children[0].querySelector('.msg-ask-stub-urgent').textContent, tEn('commands.stub.urgent'));
   assert.equal(row.children[2].textContent, '📓 Answered: Option B');
   assert.equal(row.children[2].classList.contains('is-closed'), true);
   const standalone = messages().querySelector(':scope > .relay-ask-stub-container');

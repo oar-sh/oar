@@ -449,6 +449,12 @@ test('https is always allowed; plain http only on loopback and private ranges', 
   }
   assert.equal(checkRemoteRelayUrlPolicy('ftp://relay-b.example.test').ok, false);
   assert.equal(checkRemoteRelayUrlPolicy('not a url').ok, false);
+  // A user name or password in the address would be shown wherever the URL is.
+  for (const url of ['https://user:pass@relay-b.example.test', 'https://user@relay-b.example.test', 'http://:pass@127.0.0.1:3333']) {
+    const result = checkRemoteRelayUrlPolicy(url);
+    assert.equal(result.ok, false, url);
+    assert.match(result.error, /No user name or password/);
+  }
 });
 
 test('a pasted web-client link becomes a base URL and the token it carried', () => {
@@ -1157,6 +1163,9 @@ test('images and image: send and create_session to an image session; update_sess
   assert.equal('images' in empty.args, false);
   assert.equal('image' in empty.args, false);
 
+  // OPENAI_ONLY: what a Qwen Image session takes, so a send (whose session the
+  // target knows) passes it on, and create_session with provider openai refuses it.
+  const OPENAI_ONLY = true;
   const refusals = [
     [{ images: ['project/a.png'] }, /not an absolute local path/],
     [{ images: ['~/a.png'] }, /not an absolute local path/],
@@ -1167,23 +1176,28 @@ test('images and image: send and create_session to an image session; update_sess
     [{ images: ['\\\\.\\pipe\\x'] }, /no network paths/],
     [{ images: ['/home/dev/a\0.png'] }, /not a path/],
     [{ images: ['/' + 'a'.repeat(REMOTE_RELAY_LIMITS.imagePathMaxChars)] }, /too long/],
-    [{ images: ['/a1.png', '/a2.png', '/a3.png', '/a4.png', '/a5.png'] }, /at most 4 paths/],
+    [{ images: ['/a1.png', '/a2.png', '/a3.png', '/a4.png', '/a5.png'] }, /at most 4 paths/, OPENAI_ONLY],
     [{ images: [7] }, /list of absolute file paths/],
     [{ images: { path: '/a.png' } }, /list of absolute file paths/],
-    [{ image: { size: '1000x1000' } }, /^image\.size 1000x1000: both edges must be multiples of 16/],
-    [{ image: { size: '4096x1024' } }, /longer edge/],
+    [{ image: { size: '1000x1000' } }, /^image\.size 1000x1000: both edges must be multiples of 16/, OPENAI_ONLY],
+    [{ image: { size: '4096x1024' } }, /longer edge/, OPENAI_ONLY],
     [{ image: { count: 5 } }, /1 to 4/],
     [{ image: { quality: 'ultra' } }, /image\.quality must be one of/],
     [{ image: { output_format: 'gif' } }, /png, webp, jpeg/],
-    [{ image: { seed: 3 } }, /image does not take: seed/],
+    [{ image: { seed: 3 } }, /image does not take: seed\. It takes: .*\(seed: a Qwen Image session only\)/, OPENAI_ONLY],
+    [{ image: { quality: 'high', seed: 3 } }, /image does not take: seed|image\.quality: a Qwen Image session has no quality/],
     [{ image: '1024x1024' }, /image must be an object/],
   ];
-  for (const [extra, pattern] of refusals) {
+  for (const [extra, pattern, openaiOnly] of refusals) {
     for (const base of [
       { action: 'send', relay: 'this', session: 'conv-a', text: 'go' },
       { action: 'create_session', relay: 'this', text: 'go', provider: 'openai' },
     ]) {
       const result = validateRemoteRelayToolInput({ ...base, ...extra });
+      if (openaiOnly && base.action === 'send') {
+        assert.equal(result.ok, true, `${JSON.stringify(extra)}: ${result.error}`);
+        continue;
+      }
       assert.equal(result.ok, false, JSON.stringify(extra));
       assert.equal(result.code, REMOTE_RELAY_ERROR_CODES.invalidInput);
       assert.match(result.error, pattern, JSON.stringify(extra));
@@ -1209,7 +1223,8 @@ test('images and image: send and create_session to an image session; update_sess
 
   const properties = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties;
   assert.equal(properties.images.maxItems, REMOTE_RELAY_LIMITS.imagesMax);
-  assert.deepEqual(Object.keys(properties.image.properties), ['size', 'quality', 'count', 'output_format', 'background', 'preset']);
+  assert.deepEqual(Object.keys(properties.image.properties), ['size', 'quality', 'count', 'output_format', 'background', 'prompt_extend_mode', 'seed', 'preset']);
+  assert.equal(properties.images.maxItems, 10, 'the most any image session takes (Qwen Image)');
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /images \[\{path, width, height, mime\}\]/);
 });
 
@@ -1769,4 +1784,25 @@ test('set_secret\'s activity line names the secret, never its value', () => {
   assert.equal(summarizeRemoteRelayCall({ action: 'set_secret', relay: 'this', name: 'DEMO_TOKEN', delete: true }), 'set_secret → this: DEMO_TOKEN (delete)');
   // Even a value sent as text is never quoted.
   assert.equal(summarizeRemoteRelayCall({ action: 'set_secret', relay: 'this', name: 'DEMO_TOKEN', value, text: value }).includes(value), false);
+});
+
+test('update_slice takes repo as external evidence with a state and commit or with merged; alone, with another state or without commit it is refused', () => {
+  const commit = 'e'.repeat(39) + '7';
+  const repo = 'https://example.com/acme/tool.git';
+  const booked = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', state: 'verified', commit, repo, branch: 'main', check_note: 'ran its tests' });
+  assert.equal(booked.ok, true, booked.error);
+  assert.equal(booked.args.repo, repo);
+  const merged = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', merged: { commit }, repo: 'acme-tool', branch: 'main', check_note: 'live there' });
+  assert.equal(merged.ok, true, merged.error);
+  assert.deepEqual([merged.args.repo, merged.args.branch, merged.args.check_note], ['acme-tool', 'main', 'live there']);
+  for (const [input, error] of [
+    [{ repo }, /repo \(external evidence\) goes with state implemented or verified and commit, or with merged/],
+    [{ repo, notes: 'x' }, /repo \(external evidence\) goes with state implemented or verified and commit, or with merged/],
+    [{ repo, state: 'ready', commit }, /repo \(external evidence\) goes with state implemented or verified and commit, or with merged/],
+    [{ repo, state: 'verified', check_note: 'x' }, /needs commit/],
+  ]) {
+    const result = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's1', ...input });
+    assert.equal(result.ok, false, JSON.stringify(input));
+    assert.match(result.error, error);
+  }
 });

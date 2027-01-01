@@ -59,7 +59,9 @@ globalThis.fetch = async (url, opts = {}) => {
   requests.push(entry);
   const respond = (payload) => ({ ok: true, status: 200, json: async () => payload });
   if (parsed.pathname === '/api/conversations') {
-    return respond({ conversations: rows, knownConversationIds: rows.map((row) => row.id), pageInfo: { hasMore: false, nextCursor: null } });
+    // Each row carries the draft the relay holds, as the relay's list does.
+    const listed = rows.map((row) => ({ ...row, draftText: '', draftAttachments: [], draftUpdatedAt: null, draftUpdatedByClientId: null }));
+    return respond({ conversations: listed, knownConversationIds: rows.map((row) => row.id), pageInfo: { hasMore: false, nextCursor: null } });
   }
   const draft = parsed.pathname.match(/^\/api\/conversation\/([^/]+)\/draft$/);
   if (draft && entry.method === 'PATCH') {
@@ -149,6 +151,25 @@ test('a click back on the conversation still open keeps it open after the held s
   assert.ok(transcriptTexts().some((text) => text.includes('First question in Plan the garden app release')));
   assert.ok(!transcriptTexts().some((text) => text.includes('Sketch the kite flight log')));
   assert.equal(draftSavesOf('conv-garden').slice(before)[0]?.body.draftText, 'half-written note about the returns');
+});
+
+test('a list read while the left conversation\'s draft is still being saved does not empty that draft', async () => {
+  await startIn('conv-garden', 'half-written note about the returns');
+
+  const opening = [journal.openConversation('conv-kite')];
+  await settle();
+  assert.equal(heldDraftSaves.length > 0, true, 'the draft save is still held');
+  // The list (a socket reconnect asks for it) answers with the draft the
+  // relay holds: the one from before the held save.
+  await journal.refreshConversations({ preservePagination: false });
+  opening.push(journal.openConversation('conv-garden'));
+  assert.equal(el('msg-input').value, 'half-written note about the returns');
+
+  await settle();
+  assert.equal(el('msg-input').value, 'half-written note about the returns');
+  await releaseDraftSaves();
+  await Promise.all(opening);
+  assert.equal(el('msg-input').value, 'half-written note about the returns');
 });
 
 test('clicking the open conversation again saves nothing and keeps it open', async () => {

@@ -9,7 +9,7 @@ import { createRelayAskService } from '../services/relay-ask-service.mjs';
 import { markRemoteRelayLoopbackRequest } from '../services/remote-relay-inbound.mjs';
 import { CLI_AGENT_PRINCIPAL, agentPrincipal, asAgent, asOwner, asPeer, peerPrincipal, withPrincipal } from '../services/relay-principal-test-harness.mjs';
 import { createProjectParts } from '../services/project-tool.mjs';
-import { ROUTE_ACCESS, routePolicyFor } from '../../shared/relay-route-policy.mjs';
+import { AUTH_ERROR_CODES, ROUTE_ACCESS, routePolicyFor } from '../../shared/relay-route-policy.mjs';
 import { RELAY_ASK_REMOTE_PATHS } from '../services/relay-ask-link-service.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { questionExpiresAt } from '../../shared/question-timeout.mjs';
@@ -18,7 +18,16 @@ import { pairedAnswerFailure, registerRelayAskRoutes } from './relay-ask-routes.
 import { createPushDispatchService } from '../services/push-dispatch-service.mjs';
 import { createMcpAgentChanges } from '../services/mcp-agent-changes.mjs';
 import { readFileSync } from 'node:fs';
+import http from 'node:http';
 import vm from 'node:vm';
+import express from 'express';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
+import { createAuthFailureLockout, createRelayAuth } from '../services/relay-auth.mjs';
+import { createSignInCodes } from '../services/browser-session-service.mjs';
+import { createLocalRequestCheck } from '../services/request-boundary.mjs';
+import {
+  mintAgentKey, mintAgentTokenWithKey, mintGatewayTokenWithKey, mintOwnerToken, mintStepTokenWithKey, verifyAgentTokenWithKey, verifyStepTokenWithKey,
+} from '../../shared/relay-credentials.mjs';
 
 // The routes of questions that don't block: the browser's (the session's
 // cards, the Inbox), the question routes an ask's id goes through, and the
@@ -169,7 +178,9 @@ function boot({ inboundEnabled = true, client = null, boards = false, questionNo
     return captured;
   }
   const card = (id) => db.prepare(`SELECT status, answer FROM relay_questions WHERE id = ?`).get(id);
-  return { db, stmts, groups, asks, told, calls, call, card, projectParts, projectEvents };
+  // The registered handler itself, to mount behind the real auth.
+  const handlerOf = (method, path) => routes.get(`${method} ${path}`);
+  return { db, stmts, groups, asks, told, calls, call, card, projectParts, projectEvents, handlerOf };
 }
 
 // As server-runtime.mjs formats a board row, reduced to what the Inbox reads.
@@ -1393,6 +1404,158 @@ test('Edit takes the owner\'s line; a line changed since the card was drawn is P
   assert.deepEqual(JSON.parse(cacheRepo(fx).repo_json), { url: 'https://example.com/owner.git', branch: 'release' });
   const bare = boot();
   assert.equal((await bare.call('POST', REPO_ANSWER_ROUTE, { params: { projectId: 'prj_x', proposalId: 'rpo_x' }, body: { decision: 'confirm' } })).status, 503);
+});
+
+// ─── An agent's backfill of shipped slices ──────────────────────────
+
+const BACKFILL_ANSWER_ROUTE = '/api/projects/:projectId/backfills/:backfillId/answer';
+function seedBackfill(fx) {
+  const service = fx.projectParts.service();
+  service.createProject(PROJECT_PERSON, { key: 'cache', name: 'Cache rollout' });
+  service.addMilestone(PROJECT_PERSON, 'cache', { key: 'm1', title: 'First' });
+  const slices = ['one', 'two'].map((key, index) => ({ milestone: 'm1', key, title: `<b>${key}</b>`, state: 'implemented', commit: String(index + 1).repeat(40), branch: `feat/${key}`, note: 'shipped' }));
+  const out = service.proposeBackfill({ ...projectAgent(SESSION), rights: ['slices'] }, 'cache', { slices });
+  const projectId = fx.db.prepare(`SELECT id FROM projects WHERE key = 'cache'`).get().id;
+  return { service, projectId, ...out };
+}
+const cacheSlices = (fx) => fx.db.prepare(`SELECT s.key, s.state FROM project_slices s JOIN projects p ON p.id = s.project_id WHERE p.key = 'cache' ORDER BY s.key`).all().map((row) => [row.key, row.state]);
+const backfillItems = async (fx) => (await fx.call('GET', '/api/inbox')).body.relays[0].items.filter((item) => item.kind === 'project_backfill');
+
+test('a backfill is one Inbox item here, never in a paired relay\'s view; Confirm books the slices, Discard removes it', async () => {
+  const fx = boot({ projects: true });
+  const pendingBefore = (await fx.call('GET', '/api/inbox')).body.pending;
+  const { projectId, backfillId, version } = seedBackfill(fx);
+  assert.deepEqual(cacheSlices(fx), [], 'stored, not booked');
+  const inbox = await fx.call('GET', '/api/inbox');
+  assert.equal(inbox.body.pending, pendingBefore + 1);
+  const [item] = await backfillItems(fx);
+  assert.deepEqual([item.id, item.projectId, item.version, item.question, item.session.id], [backfillId, projectId, version, 'Book 2 shipped slices in Cache rollout?', SESSION]);
+  assert.deepEqual(item.slices.map((slice) => [slice.key, slice.title, slice.commit, slice.branch]), [['one', '<b>one</b>', '1'.repeat(40), 'feat/one'], ['two', '<b>two</b>', '2'.repeat(40), 'feat/two']]);
+  const paired = await fx.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { headers: FROM_PAIRED, query: { kinds: 'owner_verify,project_backfill' } });
+  assert.equal((paired.body.items || []).some((entry) => entry.kind === 'project_backfill'), false);
+  const stale = await fx.call('POST', BACKFILL_ANSWER_ROUTE, { params: { projectId, backfillId }, body: { decision: 'confirm', version: version + 1 } });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, 'PROJECT_CONFLICT');
+  const out = await fx.call('POST', BACKFILL_ANSWER_ROUTE, { params: { projectId, backfillId }, body: { decision: 'confirm', version } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.deepEqual(cacheSlices(fx), [['one', 'implemented'], ['two', 'implemented']]);
+  assert.deepEqual(await backfillItems(fx), []);
+  const again = await fx.call('POST', BACKFILL_ANSWER_ROUTE, { params: { projectId, backfillId }, body: { decision: 'discard', version } });
+  assert.deepEqual([again.status, again.body.code], [409, 'PROJECT_ALREADY_DECIDED']);
+
+  const fresh = boot({ projects: true });
+  const second = seedBackfill(fresh);
+  const discarded = await fresh.call('POST', BACKFILL_ANSWER_ROUTE, { params: { projectId: second.projectId, backfillId: second.backfillId }, body: { decision: 'discard', version: second.version } });
+  assert.equal(discarded.status, 200, JSON.stringify(discarded.body));
+  assert.deepEqual(cacheSlices(fresh), []);
+  assert.deepEqual(await backfillItems(fresh), []);
+  assert.equal(fresh.db.prepare('SELECT COUNT(*) AS n FROM project_backfills').get().n, 0);
+  const bare = boot();
+  assert.equal((await bare.call('POST', BACKFILL_ANSWER_ROUTE, { params: { projectId: 'prj_x', backfillId: 'bkf_x' }, body: { decision: 'confirm' } })).status, 503);
+});
+
+test('the backfill answer route is the person\'s: agent tokens, a paired relay\'s key, a paired relay forwarding its agent and nobody get 403', async () => {
+  const fx = boot({ projects: true });
+  const { projectId, backfillId, version } = seedBackfill(fx);
+  const forwarded = { origin: { relayId: PAIRED.relayId, relayName: PAIRED.name, conversationId: 'conv-there' } };
+  const callers = [
+    ['the proposing agent', { principal: agentPrincipal(SESSION) }],
+    ['another session', { principal: agentPrincipal(LEAD) }],
+    ['the cli token', { principal: CLI_AGENT_PRINCIPAL }],
+    ['this relay\'s relay_tool for an agent', { loopback: true, body: { origin: { conversationId: SESSION } } }],
+    ['a paired relay', { principal: peerPrincipal(PAIRED), headers: FROM_PAIRED }],
+    ['a paired relay forwarding its agent', { headers: FROM_PAIRED, body: forwarded }],
+    ['a paired relay on the owner token', { headers: FROM_PAIRED, ownerToken: true }],
+    // As auth tags them (relay-auth.mjs): a pipeline step's token, and the
+    // agent token a session worker runs on (OAR_AGENT_TOKEN), here past the
+    // route policy, so the route's own check is what refuses them.
+    ['the proposer\'s step token', { principal: { kind: 'step', conversationId: SESSION, via: 'bearer' } }],
+    ['the proposer\'s worker token', { principal: { kind: 'agent', agentKind: 's', conversationId: SESSION, via: 'bearer' } }],
+    ['nobody', { principal: null }],
+  ];
+  for (const [who, opts] of callers) {
+    for (const decision of ['confirm', 'discard']) {
+      const out = await fx.call('POST', BACKFILL_ANSWER_ROUTE, { ...opts, params: { projectId, backfillId }, body: { ...(opts.body || {}), decision, version } });
+      assert.equal(out.status, 403, `${who} ${decision}`);
+    }
+  }
+  assert.deepEqual(cacheSlices(fx), []);
+  assert.equal((await backfillItems(fx)).length, 1);
+  const policy = routePolicyFor('POST', BACKFILL_ANSWER_ROUTE);
+  assert.deepEqual([policy.agent, policy.peer, policy.listed], [ROUTE_ACCESS.deny, ROUTE_ACCESS.deny, true]);
+});
+
+test('the backfill answer route needs the version the card was drawn with: none, a malformed one or a stale one books nothing', async () => {
+  const fx = boot({ projects: true });
+  const { service, projectId, backfillId } = seedBackfill(fx);
+  // The same session adds to it: version 2 now.
+  const grown = service.proposeBackfill({ ...projectAgent(SESSION), rights: ['slices'] }, 'cache', { slices: [{ milestone: 'm1', key: 'three', title: 'three', state: 'implemented', commit: '3'.repeat(40) }] });
+  assert.equal(grown.version, 2);
+  for (const decision of ['confirm', 'discard']) {
+    for (const body of [{}, { version: null }, { version: '2' }, { version: 0 }, { version: 2.5 }, { version: true }]) {
+      const out = await fx.call('POST', BACKFILL_ANSWER_ROUTE, { params: { projectId, backfillId }, body: { decision, ...body } });
+      assert.deepEqual([out.status, out.body.code, out.body.details?.field], [400, 'PROJECT_INVALID', 'version'], `${decision} ${JSON.stringify(body)}`);
+    }
+    const stale = await fx.call('POST', BACKFILL_ANSWER_ROUTE, { params: { projectId, backfillId }, body: { decision, version: 1 } });
+    assert.deepEqual([stale.status, stale.body.code, stale.body.details?.version], [409, 'PROJECT_CONFLICT', 2], `${decision} stale`);
+  }
+  assert.deepEqual(cacheSlices(fx), []);
+  assert.equal((await backfillItems(fx)).length, 1, 'still waiting');
+  const out = await fx.call('POST', BACKFILL_ANSWER_ROUTE, { params: { projectId, backfillId }, body: { decision: 'confirm', version: 2 } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.deepEqual(cacheSlices(fx), [['one', 'implemented'], ['three', 'implemented'], ['two', 'implemented']]);
+});
+
+test('the backfill answer route behind the real auth: the proposer\'s step token and its worker\'s tokens are refused; the owner token answers', async () => {
+  const fx = boot({ projects: true });
+  const { projectId, backfillId, version } = seedBackfill(fx);
+  // Every credential is made here and never printed.
+  const agentKey = mintAgentKey();
+  const ownerToken = mintOwnerToken();
+  const relayAuth = createRelayAuth({
+    app: null,
+    verifyOwnerToken: (value) => value === ownerToken,
+    verifyAgentToken: (value) => verifyAgentTokenWithKey(agentKey, value),
+    verifyStepToken: (value) => verifyStepTokenWithKey(agentKey, value),
+    signInCodes: createSignInCodes(),
+    cookieName: 'copilot_auth',
+    parseCookies: () => ({}),
+    appendSetCookie() {},
+    localRequestCheck: createLocalRequestCheck(),
+    lockout: createAuthFailureLockout(),
+    logger: { log() {}, warn() {} },
+  });
+  const app = express();
+  app.use(express.json());
+  app.post(BACKFILL_ANSWER_ROUTE, relayAuth.auth, fx.handlerOf('POST', BACKFILL_ANSWER_ROUTE));
+  const server = http.createServer(app);
+  const port = await listenOnFetchablePort(server, '127.0.0.1');
+  try {
+    const url = `http://127.0.0.1:${port}/api/projects/${encodeURIComponent(projectId)}/backfills/${encodeURIComponent(backfillId)}/answer`;
+    const post = (token, decision) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ decision, version }) });
+    const refused = [
+      ['the proposer\'s step token', mintStepTokenWithKey(agentKey, SESSION), 403, AUTH_ERROR_CODES.personRequired],
+      ['the proposer\'s worker token (OAR_AGENT_TOKEN)', mintAgentTokenWithKey(agentKey, { kind: 's', subject: SESSION }), 403, AUTH_ERROR_CODES.personRequired],
+      ['the proposer\'s worker MCP gateway token', mintGatewayTokenWithKey(agentKey, SESSION), 401, null],
+    ];
+    for (const [who, token, status, errorCode] of refused) {
+      for (const decision of ['confirm', 'discard']) {
+        const out = await post(token, decision);
+        const body = await out.json();
+        assert.equal(out.status, status, `${who} ${decision}`);
+        if (errorCode) assert.equal(body.code, errorCode, `${who} ${decision}`);
+      }
+    }
+    assert.deepEqual(cacheSlices(fx), []);
+    assert.equal((await backfillItems(fx)).length, 1, 'still waiting');
+    // The same harness lets the person through: the refusals above are the tokens'.
+    const owner = await post(ownerToken, 'confirm');
+    assert.equal(owner.status, 200);
+    await owner.arrayBuffer();
+    assert.deepEqual(cacheSlices(fx), [['one', 'implemented'], ['two', 'implemented']]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 const SAME_NAME_DISMISS_ROUTE = '/api/inbox/project-same-name/dismiss';

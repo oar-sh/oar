@@ -3,6 +3,7 @@ import os from "os";
 import path from "path";
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // The fullscreen file viewer: every kind fills the screen under floating
 // controls that a tap hides, a folder's files are swiped through, the back
@@ -105,7 +106,7 @@ test.describe("fullscreen file viewer", () => {
 
     await open(page, "letter.pdf");
     const card = page.locator("#file-preview-body .file-preview-card");
-    await expect(card.locator("[data-viewer-open-tab]")).toHaveText("Open in new tab");
+    await expect(card.locator("[data-viewer-open-tab]")).toHaveText(tEn("explorer.preview.openNewTab"));
     await expect(card.locator("a[download]")).toHaveAttribute("href", /[?&]v=/);
     // Both carry the file's capability (`k`): the browser loads them without the session's key.
     await expect(card.locator("a[download]")).toHaveAttribute("href", /[?&]k=fc1\./);

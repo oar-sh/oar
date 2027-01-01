@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -17,13 +18,16 @@ globalThis.sessionStorage = dom.window.sessionStorage;
 globalThis.requestAnimationFrame = (fn) => setTimeout(fn, 0);
 Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true });
 
-const { renderSuspendHostModalBody } = await import('./action-confirmations.js');
+const { renderSuspendHostModalBody, withStrong } = await import('./action-confirmations.js');
+
+// The relay's own detail line for a running turn (data, not OAR's chrome).
+const TURN_DETAIL = 'turn running'; // i18n-ignore: relay data
 
 test('idle: plain confirm with the 30 second note', () => {
   const html = renderSuspendHostModalBody({ state: { status: 'idle', pending: false }, blockers: [] });
-  assert.match(html, /30 seconds/);
+  assert.ok(html.includes(`<strong>${tEn('bots.suspend.delay')}</strong>`));
   assert.match(html, /onclick="confirmSuspendHost\(\)"/);
-  assert.match(html, /💤 Suspend host</);
+  assert.ok(html.includes(`💤 ${tEn('bots.suspend.menu')}<`));
   assert.doesNotMatch(html, /suspend-host-blockers/);
 });
 
@@ -31,25 +35,25 @@ test('busy: per-session list and the "when idle" button', () => {
   const html = renderSuspendHostModalBody({
     state: { status: 'idle', pending: false },
     blockers: [
-      { kind: 'turn', title: 'sidebar polish', detail: 'turn running' },
+      { kind: 'turn', title: 'sidebar polish', detail: TURN_DETAIL },
       { kind: 'background', title: 'report builder', detail: '1 background agent: export the PDF' },
       { kind: 'ci', title: 'example-org/demo', detail: 'CI on feature/export (in_progress)' },
     ],
   });
-  assert.match(html, /Agents are still active/);
-  assert.match(html, /<li>sidebar polish — turn running<\/li>/);
+  assert.ok(html.includes(tEn('bots.suspend.busyLead')));
+  assert.ok(html.includes(`<li>sidebar polish — ${TURN_DETAIL}</li>`));
   assert.match(html, /<li>report builder — 1 background agent: export the PDF<\/li>/);
-  assert.match(html, /CI in example-org\/demo/);
-  assert.match(html, /2 minutes of quiet/);
-  assert.match(html, /💤 Suspend when idle</);
+  assert.ok(html.includes(tEn('bots.suspend.ciIn', { repo: 'example-org/demo' })));
+  assert.ok(html.includes(tEn('bots.suspend.busyHelp')));
+  assert.ok(html.includes(`💤 ${tEn('bots.suspend.whenIdle')}<`));
 });
 
 test('already queued: shows blockers and a cancel button instead of confirm', () => {
   const html = renderSuspendHostModalBody({
     state: { status: 'queued', pending: true, blockers: [] },
-    blockers: [{ kind: 'turn', title: 'report builder', detail: 'turn running' }],
+    blockers: [{ kind: 'turn', title: 'report builder', detail: TURN_DETAIL }],
   });
-  assert.match(html, /already queued/);
+  assert.ok(html.includes(tEn('bots.suspend.alreadyQueued')));
   assert.match(html, /onclick="cancelQueuedHostSuspend\(\)"/);
   assert.doesNotMatch(html, /confirmSuspendHost/);
 });
@@ -59,17 +63,26 @@ test('countdown: shows the remaining time', () => {
     state: { status: 'countdown', pending: true, fireAt: new Date(Date.now() + 20_000).toISOString() },
     blockers: [],
   });
-  assert.match(html, /suspends in <strong>0:(19|20)<\/strong>/);
+  const [lead] = tEn('bots.suspend.countdownModal').split('{countdown}');
+  assert.match(html, new RegExp(`${escapeRe(lead)}<strong>0:(19|20)</strong>`));
 });
 
 test('unsupported platform: no confirm at all', () => {
   const html = renderSuspendHostModalBody({ supported: false });
-  assert.match(html, /only available when the relay runs on Windows/);
+  assert.ok(html.includes(tEn('bots.suspend.unsupported')));
   assert.doesNotMatch(html, /confirmSuspendHost/);
 });
 
 test('escapes blocker text', () => {
-  const html = renderSuspendHostModalBody({ blockers: [{ kind: 'turn', title: '<img src=x>', detail: 'turn running' }] });
+  const html = renderSuspendHostModalBody({ blockers: [{ kind: 'turn', title: '<img src=x>', detail: TURN_DETAIL }] });
   assert.doesNotMatch(html, /<img src=x>/);
   assert.match(html, /&lt;img src=x&gt;/);
+});
+
+test('withStrong keeps $ patterns in the value as typed', () => {
+  for (const title of ['cost $$ fix', 'run $& now', 'a $` b', "c $' d", 'e $1 f']) {
+    const template = tEn('bots.kill.question');
+    assert.equal(withStrong(template, 'title', title), template.split('{title}').join(`<strong>${title.replace(/&/g, '&amp;')}</strong>`));
+  }
+  assert.equal(withStrong('{title}', 'title', '<b>&</b>'), '<strong>&lt;b&gt;&amp;&lt;/b&gt;</strong>');
 });

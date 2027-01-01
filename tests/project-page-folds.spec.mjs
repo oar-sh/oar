@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import { clickHeaderAction } from "./header-actions-helpers.mjs";
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * Release groups on a project's page, on a relay of its own: a group folded
@@ -15,10 +16,14 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * - when the project is closed and opened again: Back to the list and the
  *   project's row, and the Projects button to the chat and back.
  *
- * Two projects with the same two open groups are made in the relay's database
- * while it is stopped (project-seed-helpers.mjs), beside one conversation, the
- * chat a closed Projects view goes back to; each test starts in a browser
- * that keeps nothing yet.
+ * And the page funnel's Releases: All, Open or Released, counted, kept
+ * through a reload, the funnel lit while not All.
+ *
+ * Two projects with the same two open groups, and a third with a released
+ * group and an open one, are made in the relay's database while it is
+ * stopped (project-seed-helpers.mjs), beside one conversation, the chat a
+ * closed Projects view goes back to; each test starts in a browser that
+ * keeps nothing yet.
  */
 
 const DESKTOP = { width: 1280, height: 800 };
@@ -83,6 +88,20 @@ test.describe("a project's page: release groups keep their folds", () => {
         service.setReleaseMembers(owner, key, "2.1.0", { add: { slices: ["posts"] } });
         service.updateProject(owner, key, { state: "active" });
       }
+      // A third with a released group and an open one, for the funnel's Releases.
+      service.createProject(owner, { key: "pear", name: "Pear row", goal: "Pears by autumn" });
+      service.addMilestone(owner, "pear", { key: "shed", title: "Tool shed" });
+      service.addMilestone(owner, "pear", { key: "rows", title: "Pear rows" });
+      service.addSlice(owner, "pear", { milestone: "shed", key: "roof", title: "Mend the roof" });
+      service.addSlice(owner, "pear", { milestone: "rows", key: "plant", title: "Plant the rows" });
+      const { releaseGroupId: shipped } = service.addReleaseGroup(owner, "pear", { key: "1.9.0", title: "Summer" });
+      service.addReleaseGroup(owner, "pear", { key: "2.0.0", title: "Autumn" });
+      service.setReleaseMembers(owner, "pear", shipped, { add: { milestones: ["shed"] } });
+      service.setReleaseMembers(owner, "pear", "2.0.0", { add: { milestones: ["rows"] } });
+      const roof = service.readProject("pear", { historyLimit: 0 }).milestones.flatMap((m) => m.slices).find((s) => s.key === "roof");
+      service.setSliceState(owner, "pear", roof.id, { state: "dropped", note: "not needed" });
+      service.closeRelease(owner, "pear", shipped, { commit: "a".repeat(40) });
+      service.updateProject(owner, "pear", { state: "active" });
     });
   });
 
@@ -222,6 +241,66 @@ test.describe("a project's page: release groups keep their folds", () => {
     await test.step("unfolded: closed to the chat and opened again", async () => {
       await closeToChatAndOpen();
       expect(await state(page)).toEqual([true, true, true]);
+    });
+  });
+
+  test("the funnel's Releases: Open and Released leave out the other groups, counted, the funnel lit; kept through a reload; All again shows every group", async ({ page }, testInfo) => {
+    await page.setViewportSize(DESKTOP);
+    let projectPage = await openProject(page, "Pear row");
+    const funnel = () => projectPage.locator('[data-page-action="page-filter"]');
+    const popover = page.locator(".project-filter-popover");
+    const releases = popover.locator('fieldset[data-filter-name="project-page-release-mode"]');
+    const shown = () => projectPage.locator(".project-release .project-release-key").allTextContents();
+    const counts = () => releases.locator(".project-filter-option-count").allTextContents();
+    const pick = (mode) => releases.locator(`input[value="${mode}"]`).check();
+
+    expect(await shown()).toEqual(["1.9.0", "2.0.0"]);
+    await expect(funnel()).not.toHaveClass(/\bis-filtered\b/);
+    await funnel().click();
+    await expect(popover.locator("fieldset > legend")).toHaveText([tEn("project.filter.milestonesLegend"), tEn("project.filter.releasesLegend")]);
+    expect(await counts()).toEqual(["2", "1", "1"]);
+    await expect(releases.locator("input:checked")).toHaveValue("all");
+
+    // The popover with both sections, light and dark.
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((name) => document.documentElement.setAttribute("data-theme", name), theme);
+      await page.screenshot({ path: testInfo.outputPath(`page-filter-releases-${theme}.png`) });
+    }
+
+    await test.step("Open leaves out the released group with its milestone", async () => {
+      await pick("open");
+      await expect.poll(shown).toEqual(["2.0.0"]);
+      await expect(projectPage.locator(".project-milestone-title", { hasText: "Tool shed" })).toHaveCount(0);
+      await expect(funnel()).toHaveClass(/\bis-filtered\b/);
+      await expect(funnel().locator(".project-funnel-count")).toHaveText("1");
+      await expect(funnel()).toHaveAttribute("title", /Releases: Open/);
+      expect(await counts()).toEqual(["2", "1", "1"]);
+    });
+
+    await test.step("Released leaves out the open one", async () => {
+      await pick("released");
+      await expect.poll(shown).toEqual(["1.9.0"]);
+      await expect(projectPage.locator(".project-milestone-title", { hasText: "Pear rows" })).toHaveCount(0);
+      await expect(funnel().locator(".project-funnel-count")).toHaveText("1");
+    });
+
+    await test.step("kept through a reload of the browser", async () => {
+      await page.keyboard.press("Escape");
+      projectPage = await openProject(page, "Pear row");
+      await expect.poll(shown).toEqual(["1.9.0"]);
+      await expect(funnel()).toHaveClass(/\bis-filtered\b/);
+      await funnel().click();
+      await expect(releases.locator("input:checked")).toHaveValue("released");
+      await expect(popover.locator('fieldset[data-filter-name="project-page-filter-mode"] input:checked')).toHaveValue("all");
+    });
+
+    await test.step("All again: every group, the funnel not lit", async () => {
+      await pick("all");
+      await expect.poll(shown).toEqual(["1.9.0", "2.0.0"]);
+      await expect(funnel()).not.toHaveClass(/\bis-filtered\b/);
+      await page.keyboard.press("Escape");
+      projectPage = await openProject(page, "Pear row");
+      expect(await shown()).toEqual(["1.9.0", "2.0.0"]);
     });
   });
 });

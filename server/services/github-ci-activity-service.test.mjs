@@ -79,6 +79,10 @@ test('describeRuns: gh failure is unknown (blocks) until the grace period passes
   assert.equal(first.unknown.length, 1);
   assert.equal(first.unknown[0].ignored, false);
   assert.equal(first.blockers[0].kind, 'ci-unknown');
+  // The browser words the line from title and error; detail stays English.
+  assert.equal(first.blockers[0].title, 'o/r');
+  assert.equal(first.blockers[0].detail, `CI state of o/r unknown (${first.blockers[0].error})`);
+  assert.ok(first.blockers[0].error);
   nowMs = 61_000;
   const later = await service.describeRuns(['C:/r']);
   assert.equal(later.unknown[0].ignored, true);

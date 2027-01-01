@@ -13,7 +13,8 @@
 //             `plainLine`: one line, no {{...}} placeholders
 //   number    { integer, minimum, maximum, default, orList }
 //             `orList`: a non-empty list of such numbers is taken too
-//   boolean   { default }
+//   boolean   { default, orList }
+//             `orList` (what the list names): a non-empty list of texts is taken too
 //   choice    { values }                    one of the values
 //   list      { items: spec, unique, minItems, maxItems }
 //   argv      { placeholders }              a command: a list of texts, at least one
@@ -276,6 +277,8 @@ export const PIPELINE_PROPERTY_SCOPES = freeze({
       outputs: { kind: 'ports' },
       failure: { kind: 'map', scope: 'failure' },
       executor: { kind: 'map', scope: 'executor' },
+      // A webhook run's caller reads this step's outputs with its run token: all (true) or the ports named.
+      hook_visible: { kind: 'boolean', orList: 'port names', default: false },
     },
   },
 });
@@ -341,6 +344,8 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
     properties: {
       options: { kind: 'list', items: { kind: 'text', minLength: 1 }, unique: true, minItems: 1, required: true },
       on: { ...routes, keysFrom: 'options' },
+      // A webhook run's caller may settle this gate with its run token (server/services/pipeline-hook-runs.mjs).
+      hook_settle: { kind: 'boolean', default: false },
     },
     // The option the owner picked, and the text they wrote (none: no note).
     outputs: [{ name: 'choice', type: 'text' }, { name: 'note', type: 'text', required: false }],
@@ -609,7 +614,14 @@ export function checkPipelineProperties(model, context = null) {
         return undefined;
       }
       case 'boolean':
-        if (typeof value !== 'boolean') wrong('true or false');
+        if (spec.orList && Array.isArray(value)) {
+          if (!value.length) return add('property_value', where, `${name} needs at least 1 entry`, path);
+          value.forEach((item, index) => {
+            if (typeof item !== 'string' || !item.trim()) add('property_kind', where, `${name} must list ${spec.orList}`, [...path, index]);
+          });
+          return undefined;
+        }
+        if (typeof value !== 'boolean') wrong(spec.orList ? `true or false, or a list of ${spec.orList}` : 'true or false');
         return undefined;
       case 'choice':
         if (!spec.values.includes(value)) add(typeof value === 'string' || typeof value === 'number' ? 'property_value' : 'property_kind', where, `${name} must be one of ${spec.values.join(', ')}`, path);

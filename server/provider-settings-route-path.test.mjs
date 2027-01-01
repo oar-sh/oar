@@ -8,7 +8,8 @@
 // the Claude Cloud settings read from the empty scratch HOME, with the Claude
 // models that are on; the Cursor, Grok and DeepSeek settings saved while each
 // stays off (no discovery, no SDK install, no CLI), with the Cursor and Grok
-// allowances and the Cursor dashboard token; the turn ceiling, the sub-agent
+// allowances and the Cursor dashboard token; the Qwen Image key, workspace,
+// region and scope saved and removed (no key test: it would call out); the turn ceiling, the sub-agent
 // record retention, the shared-path privacy and the app name. Every key and
 // token is obviously fake, and no answer carries one.
 
@@ -24,7 +25,8 @@ const FAKE_CURSOR_KEY = 'crsr-fake-route-path-test';
 const FAKE_CURSOR_TOKEN = 'fake-cursor-dashboard-token-route-path-test';
 const FAKE_DEEPSEEK_KEY = 'sk-fake-deepseek-test';
 const FAKE_XAI_KEY = 'xai-fake-grok-route-path-test';
-const FAKE_SECRETS = [FAKE_OPENAI_KEY, FAKE_CURSOR_KEY, FAKE_CURSOR_TOKEN, FAKE_DEEPSEEK_KEY, FAKE_XAI_KEY];
+const FAKE_QWEN_KEY = 'fake-qwen-key-route-path-test';
+const FAKE_SECRETS = [FAKE_OPENAI_KEY, FAKE_CURSOR_KEY, FAKE_CURSOR_TOKEN, FAKE_DEEPSEEK_KEY, FAKE_XAI_KEY, FAKE_QWEN_KEY];
 const FAKE_MODELS = ['gpt-test-route-a', 'gpt-test-route-b'];
 
 function startFakeOpenAI() {
@@ -143,6 +145,14 @@ describe('provider settings through the real runtime routes', () => {
     seen.deepseekAfterSave = await get('/api/settings/deepseek');
     seen.deepseekRemove = await post('/api/settings/deepseek', { remove: true });
     seen.deepseekAfterRemove = await get('/api/settings/deepseek');
+
+    // Qwen Image: the key, workspace, region and scope saved, a bad region refused, the key removed.
+    seen.qwenInitial = await get('/api/settings/qwen');
+    seen.qwenSave = await post('/api/settings/qwen', { apiKey: FAKE_QWEN_KEY, workspaceId: 'ws-example0001', region: 'eu-central-1', scope: 'global' });
+    seen.qwenAfterSave = await get('/api/settings/qwen');
+    seen.qwenBadRegion = await post('/api/settings/qwen', { region: 'eu-west-1' });
+    seen.qwenRemove = await post('/api/settings/qwen', { remove: true });
+    seen.qwenAfterRemove = await get('/api/settings/qwen');
 
     // The relay's app settings.
     seen.ceilingInitial = await get('/api/settings/turn-ceiling');
@@ -385,6 +395,28 @@ describe('provider settings through the real runtime routes', () => {
     assert.equal(seen.deepseekAfterSave.body.enabled, false);
     assert.equal(seen.deepseekRemove.status, 200, seen.deepseekRemove.text);
     assert.equal(seen.deepseekAfterRemove.body.configured, false);
+  });
+
+  it('Qwen Image: the key, workspace, region and scope round-trip; GET says configured, never the key', () => {
+    assert.equal(seen.qwenInitial.status, 200, seen.qwenInitial.text);
+    assert.equal(seen.qwenInitial.body.configured, false);
+    assert.equal(seen.qwenInitial.body.keyStatus, 'not set');
+    assert.equal(seen.qwenInitial.body.region, 'ap-southeast-1');
+    assert.equal(seen.qwenInitial.body.scope, 'international');
+    assert.equal(seen.qwenSave.status, 200, seen.qwenSave.text);
+    assert.equal(seen.qwenAfterSave.body.configured, true);
+    assert.equal(seen.qwenAfterSave.body.keyStatus, 'configured');
+    assert.equal(seen.qwenAfterSave.body.workspaceId, 'ws-example0001');
+    assert.equal(seen.qwenAfterSave.body.region, 'eu-central-1');
+    assert.equal(seen.qwenAfterSave.body.scope, 'global');
+    assert.equal(seen.qwenAfterSave.body.enabled, false);
+    assert.equal(seen.qwenBadRegion.status, 400);
+    for (const id of ['ap-southeast-1', 'us-east-1', 'cn-beijing', 'cn-hongkong', 'eu-central-1', 'ap-northeast-1']) {
+      assert.ok(seen.qwenBadRegion.body.error.includes(id), `${id} named`);
+    }
+    assert.equal(seen.qwenRemove.status, 200, seen.qwenRemove.text);
+    assert.equal(seen.qwenAfterRemove.body.configured, false);
+    assert.equal(seen.qwenAfterRemove.body.workspaceId, 'ws-example0001', 'the workspace stays');
   });
 
   it('app settings: the turn ceiling, the record retention, the path privacy and the app name', () => {

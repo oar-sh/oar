@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The sidebar's Archived view and the row context menu, on the real
 // index.html in JSDOM (harness as in journal-view.claude-cloud.test.mjs):
@@ -75,8 +76,8 @@ test('the live list shows the live chats with an Archive button each', async () 
   assert.deepEqual(listedIds(), ['conv-live-1', 'conv-live-2']);
   assert.deepEqual(requestsTo('/api/conversations').at(-1).query.archived, undefined);
   const row = document.querySelector('[data-conversation-id="conv-live-1"]');
-  assert.equal(row.querySelector('.conv-archive').title, 'Archive');
-  assert.equal(row.querySelector('.conv-delete').title, 'Delete');
+  assert.equal(row.querySelector('.conv-archive').title, tEn('journal.row.archive'));
+  assert.equal(row.querySelector('.conv-delete').title, tEn('common.action.delete'));
   assert.equal(el('conv-archived-banner').hidden, true);
 });
 
@@ -95,7 +96,7 @@ test('archiving from the row takes the chat out of the list; the Archived view l
   assert.deepEqual(listedIds(), ['conv-live-1', 'conv-old-1']);
   const row = document.querySelector('[data-conversation-id="conv-old-1"]');
   assert.equal(row.classList.contains('archived'), true);
-  assert.equal(row.querySelector('.conv-archive').title, 'Unarchive');
+  assert.equal(row.querySelector('.conv-archive').title, tEn('journal.row.unarchive'));
 
   assert.equal(row.querySelector('.conv-archive').getAttribute('onclick'), "unarchiveConv(event,'conv-old-1')");
   await journal.unarchiveConv(null, 'conv-old-1');

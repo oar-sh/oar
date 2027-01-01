@@ -10,6 +10,8 @@ import {
   geminiPlanContextFillOf,
 } from './plan-usage-gemini-plan.mjs';
 import { usageCard } from './remote-relay-info.mjs';
+import { tServer } from '../i18n.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // The Gemini (Google AI plan) usage card: ACP only (tokens, context), a note
 // that quota is not reported, and "Check quota now" with the last answer.
@@ -19,24 +21,24 @@ const noteIds = (card) => card.notes.map((note) => note.id);
 test('on, nothing checked: no meter, the not-reported note, and the Check quota now button with its telemetry tooltip', () => {
   const card = buildGeminiPlanCard({ enabled: true });
   assert.equal(card.provider, 'gemini-plan');
-  assert.equal(card.label, 'Gemini (Google AI plan)');
+  assert.equal(card.label, 'Gemini (Google AI plan)'); // i18n-ignore: product name, GEMINI_PLAN_LABEL is not translated
   assert.equal(card.status, 'ok');
   assert.deepEqual(card.meters, [], 'no percent-left meter');
   assert.deepEqual(noteIds(card), ['gemini-plan-quota-not-reported']);
   assert.equal(card.notes[0].text, GEMINI_PLAN_QUOTA_NOTE);
-  assert.match(GEMINI_PLAN_QUOTA_NOTE, /not reported over ACP; Plus has a weekly limit/);
-  assert.deepEqual(card.actions, [{ id: GEMINI_PLAN_QUOTA_CHECK_ACTION, label: 'Check quota now', title: GEMINI_PLAN_QUOTA_CHECK_TITLE, hint: GEMINI_PLAN_QUOTA_CHECK_HINT, busy: false, tone: 'neutral' }]);
+  assert.equal(GEMINI_PLAN_QUOTA_NOTE, tEn('planUsage.geminiPlan.quotaNote'));
+  assert.deepEqual(card.actions, [{ id: GEMINI_PLAN_QUOTA_CHECK_ACTION, label: tEn('planUsage.geminiPlan.quotaCheck.label'), title: GEMINI_PLAN_QUOTA_CHECK_TITLE, hint: GEMINI_PLAN_QUOTA_CHECK_HINT, busy: false, tone: 'neutral' }]);
   assert.equal(card.limitsReported, undefined);
-  assert.match(card.actions[0].title, /sends Google telemetry/);
+  assert.equal(card.actions[0].title, tEn('planUsage.geminiPlan.quotaCheck.title'));
   // Visible beside the button: a tooltip never shows on a phone.
-  assert.equal(GEMINI_PLAN_QUOTA_CHECK_HINT, 'Runs agy usage once; that call sends Google telemetry.');
+  assert.equal(GEMINI_PLAN_QUOTA_CHECK_HINT, tEn('planUsage.geminiPlan.quotaCheck.hint'));
   assert.equal(card.capturedAt, null);
 });
 
 test('off: no card unless it has booked turns; then no button', () => {
   assert.equal(buildGeminiPlanCard({ enabled: false }), null);
   const kept = buildGeminiPlanCard({ enabled: false, hasTurns: true });
-  assert.match(kept.message, /switched off/);
+  assert.equal(kept.message, tEn('planUsage.geminiPlan.switchedOff', { label: 'Gemini (Google AI plan)' })); // i18n-ignore: product name, GEMINI_PLAN_LABEL is not translated
   assert.deepEqual(kept.actions, []);
 });
 
@@ -51,7 +53,11 @@ test('the last check: one row per bucket with what is left, the reset and when i
     },
   });
   const row = card.notes.find((note) => note.id === 'gemini-plan-quota-gemini-weekly');
-  assert.deepEqual([row.label, row.value, row.hint], ['Gemini weekly', '37.5 % left', 'resets 2031-01-08 00:00 UTC · checked 2031-01-01 10:00 UTC']);
+  assert.deepEqual([row.label, row.value, row.hint], [
+    'Gemini weekly',
+    tEn('planUsage.geminiPlan.quota.left', { amount: '37.5 %' }),
+    `${tEn('planUsage.geminiPlan.quota.resets', { time: '2031-01-08 00:00 UTC' })} · ${tEn('planUsage.geminiPlan.quota.checked', { time: '2031-01-01 10:00 UTC' })}`,
+  ]);
   assert.ok(noteIds(card).includes('gemini-plan-quota-note'));
   assert.equal(card.capturedAt, '2031-01-01T10:00:00.000Z');
   assert.deepEqual(card.meters, []);
@@ -60,29 +66,30 @@ test('the last check: one row per bucket with what is left, the reset and when i
 test('a failed check is the quota error row, with its time and the reason', () => {
   const card = buildGeminiPlanCard({ enabled: true, quota: { ok: false, code: 'gemini-plan.quota_check_failed', message: 'agy usage ended with code 1', checkedAt: '2031-01-01T10:00:00.000Z' } });
   const row = card.notes.find((note) => note.id === 'gemini-plan-quota-error');
-  assert.deepEqual([row.label, row.value, row.hint], ['Quota check', 'failed', '2031-01-01 10:00 UTC']);
+  assert.deepEqual([row.label, row.value, row.hint], [tEn('planUsage.geminiPlan.quota.checkLabel'), tEn('planUsage.geminiPlan.quota.failed'), '2031-01-01 10:00 UTC']);
   // The reason is said once (a remote reads every note's text).
-  assert.equal(row.text, 'The quota check at 2031-01-01 10:00 UTC failed.');
+  assert.equal(row.text, tEn('planUsage.geminiPlan.quota.failedAt', { time: '2031-01-01 10:00 UTC' }));
   // A fact row shows label, value and time only: the reason is a sentence note the card shows.
   const reason = card.notes.find((note) => note.id === 'gemini-plan-quota-error-reason');
   assert.equal(reason.label, undefined);
-  assert.equal(reason.text, 'Why: agy usage ended with code 1');
+  assert.equal(reason.text, tEn('planUsage.geminiPlan.quota.why', { reason: 'agy usage ended with code 1' }));
   const long = buildGeminiPlanCard({ enabled: true, quota: { ok: false, message: 'x'.repeat(900), checkedAt: '2031-01-01T10:00:00.000Z' } });
-  assert.equal(long.notes.find((note) => note.id === 'gemini-plan-quota-error-reason').text.length, 'Why: '.length + 300);
+  assert.equal(long.notes.find((note) => note.id === 'gemini-plan-quota-error-reason').text.length, tEn('planUsage.geminiPlan.quota.why', { reason: '' }).length + 300);
   assert.equal(card.notes.filter((note) => /agy usage ended with code 1/.test(note.text)).length, 1);
   // relay_tool usage on a remote lists every note's text: the reason once.
   const remote = usageCard(card);
   assert.equal(remote.notes.filter((text) => /agy usage ended with code 1/.test(text)).length, 1);
-  assert.ok(remote.notes.includes('Why: agy usage ended with code 1'));
+  assert.ok(remote.notes.includes(tEn('planUsage.geminiPlan.quota.why', { reason: 'agy usage ended with code 1' })));
 });
 
 test('a refusal before agy started names its own code in the reason; the check\'s own codes are not repeated', () => {
   const at = '2031-01-01T10:00:00.000Z';
   const why = (quota) => buildGeminiPlanCard({ enabled: true, quota: { ok: false, checkedAt: at, ...quota } }).notes.find((note) => note.id === 'gemini-plan-quota-error-reason').text;
-  assert.equal(why({ code: 'gemini-plan.agy_hash', message: 'agy is not a listed build' }), 'Why: agy is not a listed build (gemini-plan.agy_hash)');
-  assert.equal(why({ code: 'gemini-plan.cpu_unsupported', message: 'agy does not run on this processor' }), 'Why: agy does not run on this processor (gemini-plan.cpu_unsupported)');
-  assert.equal(why({ code: 'gemini-plan.quota_check_timeout', message: 'agy usage did not answer in time' }), 'Why: agy usage did not answer in time');
-  assert.equal(why({ code: 'not a code" <b>', message: 'x' }), 'Why: x');
+  const whyText = (reason) => tEn('planUsage.geminiPlan.quota.why', { reason });
+  assert.equal(why({ code: 'gemini-plan.agy_hash', message: 'agy is not a listed build' }), `${whyText('agy is not a listed build')} (gemini-plan.agy_hash)`);
+  assert.equal(why({ code: 'gemini-plan.cpu_unsupported', message: 'agy does not run on this processor' }), `${whyText('agy does not run on this processor')} (gemini-plan.cpu_unsupported)`);
+  assert.equal(why({ code: 'gemini-plan.quota_check_timeout', message: 'agy usage did not answer in time' }), whyText('agy usage did not answer in time'));
+  assert.equal(why({ code: 'not a code" <b>', message: 'x' }), whyText('x'));
 });
 
 test('agy 1.5.28+: a count-based bucket (no fraction) shows the count left and counts as a known quota', () => {
@@ -100,13 +107,30 @@ test('agy 1.5.28+: a count-based bucket (no fraction) shows the count left and c
     },
   });
   const value = (id) => card.notes.find((note) => note.id === `gemini-plan-quota-${id}`).value;
-  assert.deepEqual([value('gemini-weekly'), value('sample-requests'), value('none')], ['42 % left', '1,200 left', 'unknown']);
-  assert.equal(card.notes.find((note) => note.id === 'gemini-plan-quota-sample-requests').text, 'Sample requests: 1,200 left, resets 2031-01-02 00:00 UTC (agy usage at 2031-01-01 10:00 UTC).');
+  assert.deepEqual([value('gemini-weekly'), value('sample-requests'), value('none')], [
+    tEn('planUsage.geminiPlan.quota.left', { amount: '42 %' }),
+    tEn('planUsage.geminiPlan.quota.left', { amount: '1,200' }),
+    tEn('planUsage.geminiPlan.quota.unknown'),
+  ]);
+  assert.equal(card.notes.find((note) => note.id === 'gemini-plan-quota-sample-requests').text, tEn('planUsage.geminiPlan.quota.bucketAt', {
+    name: 'Sample requests',
+    left: tEn('planUsage.geminiPlan.quota.leftResets', {
+      left: tEn('planUsage.geminiPlan.quota.left', { amount: '1,200' }),
+      resets: tEn('planUsage.geminiPlan.quota.resets', { time: '2031-01-02 00:00 UTC' }),
+    }),
+    time: '2031-01-01 10:00 UTC',
+  }));
+  // The English lines as before, with and without a reset time.
+  assert.equal(card.notes.find((note) => note.id === 'gemini-plan-quota-sample-requests').text,
+    'Sample requests: 1,200 left, resets 2031-01-02 00:00 UTC (agy usage at 2031-01-01 10:00 UTC).');
   // A count alone is a known quota: no not-reported note, a reported limit.
   const countOnly = buildGeminiPlanCard({ enabled: true, quota: { ok: true, checkedAt: '2031-01-01T10:00:00.000Z', buckets: [{ id: 'r', name: 'R', remainingFraction: null, remainingAmount: 0, resetAt: null }] } });
   assert.ok(!noteIds(countOnly).includes('gemini-plan-quota-not-reported'));
   assert.equal(countOnly.limitsReported, true);
-  assert.equal(countOnly.notes.find((note) => note.id === 'gemini-plan-quota-r').value, '0 left');
+  assert.equal(countOnly.notes.find((note) => note.id === 'gemini-plan-quota-r').value, tEn('planUsage.geminiPlan.quota.left', { amount: '0' }));
+  assert.equal(countOnly.notes.find((note) => note.id === 'gemini-plan-quota-r').text,
+    tEn('planUsage.geminiPlan.quota.bucketAt', { name: 'R', left: tEn('planUsage.geminiPlan.quota.left', { amount: '0' }), time: '2031-01-01 10:00 UTC' }));
+  assert.equal(countOnly.notes.find((note) => note.id === 'gemini-plan-quota-r').text, 'R: 0 left (agy usage at 2031-01-01 10:00 UTC).');
 });
 
 const WEEKLY = (fraction, resetAt = '2031-01-08T00:00:00.000Z') => ({
@@ -144,7 +168,7 @@ test('Check quota now is neutral while the quota is fine, amber (warn) when it f
 
 test('while a check runs the button says so and is busy', () => {
   assert.deepEqual(buildGeminiPlanCard({ enabled: true, checking: true }).actions[0].busy, true);
-  assert.equal(buildGeminiPlanCard({ enabled: true, checking: true }).actions[0].label, 'Checking quota…');
+  assert.equal(buildGeminiPlanCard({ enabled: true, checking: true }).actions[0].label, tEn('planUsage.geminiPlan.quotaCheck.checking'));
 });
 
 test('the context fill of the open chat, from its gemini-plan runtime session only', () => {
@@ -155,7 +179,21 @@ test('the context fill of the open chat, from its gemini-plan runtime session on
   assert.equal(geminiPlanContextFillOf(null), null);
   const card = buildGeminiPlanCard({ enabled: true, contextFill: geminiPlanContextFillOf(row) });
   const fill = card.notes.find((note) => note.id === 'gemini-plan-context');
-  assert.deepEqual([fill.label, fill.value], ['Context of this chat', '262.1k of 1M (25 %)']);
+  assert.deepEqual([fill.label, fill.value], [tEn('planUsage.geminiPlan.context.label'), tEn('planUsage.geminiPlan.context.value', { used: '262.1k', size: '1M', percent: '25 %' })]);
   // Without a size: the tokens alone.
   assert.equal(buildGeminiPlanCard({ enabled: true, contextFill: { used: 1200, size: null } }).notes.find((note) => note.id === 'gemini-plan-context').value, '1.2k');
+});
+
+test('the card follows the locale it is built for: en and no locale are the same card, and a locale without a catalog falls back to English', () => {
+  const options = {
+    enabled: true,
+    now: AT,
+    contextFill: { used: 262144, size: 1048576 },
+    quota: { ok: false, code: 'gemini-plan.agy_hash', message: 'agy is not a listed build', checkedAt: '2031-01-01T10:00:00.000Z' },
+  };
+  const english = buildGeminiPlanCard({ ...options, locale: 'en' });
+  assert.deepEqual(buildGeminiPlanCard(options), english);
+  assert.equal(tServer('pt', 'planUsage.geminiPlan.quotaCheck.label', tEn('planUsage.geminiPlan.quotaCheck.label')), tEn('planUsage.geminiPlan.quotaCheck.label'));
+  assert.deepEqual(buildGeminiPlanCard({ ...options, locale: 'pt' }), english);
+  assert.deepEqual(buildGeminiPlanCard({ enabled: true, now: AT, quota: WEEKLY(0.375), locale: 'pt' }), buildGeminiPlanCard({ enabled: true, now: AT, quota: WEEKLY(0.375) }));
 });

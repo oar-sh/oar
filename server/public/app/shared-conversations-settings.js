@@ -3,7 +3,7 @@
 // uses the same confirmation. The list lives in share-state.js; the socket's
 // share events keep it current while the modal is open.
 
-import { escHtml, openSummaryModal, closeSummaryModal, showTransientRelayNotice } from './store.js';
+import { openSummaryModal, closeSummaryModal, showTransientRelayNotice } from './store.js';
 import {
   countStoredViewerIps,
   createConversationShareLink,
@@ -26,6 +26,7 @@ import {
   subscribeShares,
 } from './share-state.js';
 import { describeShare, describeShareOpen } from './share-format.mjs';
+import { escapeHtml, t, tHtml, tp } from './i18n-core.mjs';
 
 // conversation id -> { loading, error, opens, total, limit }
 const expandedLogs = new Map();
@@ -63,16 +64,16 @@ function buildOpensList(conversationId) {
   container.className = 'share-opens';
   container.dataset.conversationId = conversationId;
   if (!state || (state.loading && !state.opens)) {
-    container.textContent = 'Loading the access log…';
+    container.textContent = t('security.shares.logLoading', 'Loading the access log…');
     return container;
   }
   if (state.error) {
-    container.textContent = `Could not load the access log: ${state.error}`;
+    container.textContent = t('security.shares.logFailed', 'Could not load the access log: {error}', { error: state.error });
     return container;
   }
   const opens = state.opens || [];
   if (!opens.length) {
-    container.textContent = 'Nobody has opened this link yet.';
+    container.textContent = t('security.shares.logEmpty', 'Nobody has opened this link yet.');
     return container;
   }
   for (const open of opens) {
@@ -85,14 +86,16 @@ function buildOpensList(conversationId) {
     // A viewer's user agent is whatever their client sent: text only.
     const agent = document.createElement('div');
     agent.className = 'share-open-agent';
-    agent.textContent = open.userAgent || 'no user agent';
+    agent.textContent = open.userAgent || t('security.shares.noUserAgent', 'no user agent');
     row.appendChild(agent);
     container.appendChild(row);
   }
   if (Number(state.total) > opens.length) {
     const more = document.createElement('div');
     more.className = 'settings-help';
-    more.textContent = `The newest ${opens.length} of ${state.total} opens.`;
+    more.textContent = tp('security.shares.logNewest', {
+      other: 'The newest {shown} of {count} opens.',
+    }, { shown: opens.length, count: Number(state.total) });
     container.appendChild(more);
   }
   return container;
@@ -116,8 +119,8 @@ function buildShareRow(share) {
   const title = document.createElement('button');
   title.type = 'button';
   title.className = 'share-row-title';
-  title.textContent = share.title || 'Untitled conversation';
-  title.title = 'Open this conversation';
+  title.textContent = share.title || t('security.shares.untitled', 'Untitled conversation');
+  title.title = t('security.shares.open', 'Open this conversation');
   title.addEventListener('click', (event) => {
     event.preventDefault();
     window.closeSettingsModal?.();
@@ -133,17 +136,18 @@ function buildShareRow(share) {
   const actions = document.createElement('div');
   actions.className = 'share-row-actions';
   head.appendChild(actions);
-  actions.appendChild(actionButton('Copy link', 'share-copy', (button) => {
+  actions.appendChild(actionButton(t('common.action.copyLink', 'Copy link'), 'share-copy', (button) => {
     void copyShareLink(share.shareUrl, button);
   }));
-  actions.appendChild(actionButton('Renew link', 'share-renew', () => {
+  actions.appendChild(actionButton(t('security.shares.renewLink', 'Renew link'), 'share-renew', () => {
     openRenewShareConfirmation(id, share.title);
   }, { disabled: busy }));
-  actions.appendChild(actionButton('Stop sharing', 'share-stop', () => {
+  actions.appendChild(actionButton(t('security.shares.stop', 'Stop sharing'), 'share-stop', () => {
     openStopSharingConfirmation(id, share.title);
   }, { disabled: busy }));
   const expanded = expandedLogs.has(id);
-  const toggle = actionButton(expanded ? 'Hide access log' : 'Access log', 'share-log-toggle', () => {
+  const toggleLabel = expanded ? t('security.shares.hideLog', 'Hide access log') : t('security.shares.showLog', 'Access log');
+  const toggle = actionButton(toggleLabel, 'share-log-toggle', () => {
     toggleAccessLog(id);
   });
   toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
@@ -165,7 +169,9 @@ export function renderSharedConversationsSection() {
   list.replaceChildren(...shares.map(buildShareRow));
   if (empty) {
     empty.hidden = shares.length > 0;
-    empty.textContent = sharesLoaded() ? 'No conversation is shared right now.' : 'Loading shared conversations…';
+    empty.textContent = sharesLoaded()
+      ? t('security.shares.none', 'No conversation is shared right now.')
+      : t('security.shares.loading', 'Loading shared conversations…');
   }
   const toggle = document.getElementById('settings-shares-store-ip');
   if (toggle) toggle.checked = getShareSettings().storeViewerIp;
@@ -186,7 +192,7 @@ async function loadAccessLog(conversationId) {
     });
   } catch (error) {
     if (!expandedLogs.has(conversationId)) return;
-    expandedLogs.set(conversationId, { ...previous, loading: false, error: error?.message || 'unknown error' });
+    expandedLogs.set(conversationId, { ...previous, loading: false, error: error?.message || t('common.error.unknown', 'unknown error') });
   }
   renderSharedConversationsSection();
 }
@@ -207,9 +213,9 @@ async function copyShareLink(url, button) {
   if (!link) return;
   try {
     const copied = await copyTextToClipboard(link);
-    if (!copied) throw new Error('not copied');
+    if (!copied) throw new Error('not copied'); // i18n-ignore: caught below, never shown
     const previous = button.textContent;
-    button.textContent = 'Copied';
+    button.textContent = t('common.status.copied', 'Copied');
     setTimeout(() => { button.textContent = previous; }, 1500);
   } catch {
     showTransientRelayNotice(link, 8000);
@@ -224,15 +230,17 @@ function bindStoreIpToggle() {
   toggle.addEventListener('change', async () => {
     const wanted = toggle.checked;
     toggle.disabled = true;
-    setStatus('Saving…');
+    setStatus(t('common.status.saving', 'Saving…'));
     try {
       const result = await updateShareSettings({ storeViewerIp: wanted });
       if (result) applyShareSettings(result);
-      setStatus(wanted ? 'New log entries keep the viewer\'s IP address.' : 'New log entries keep no IP address.');
+      setStatus(wanted
+        ? t('security.shares.storeIpOn', 'New log entries keep the viewer\'s IP address.')
+        : t('security.shares.storeIpOff', 'New log entries keep no IP address.'));
       if (!wanted) void offerToForgetStoredViewerIps();
     } catch (error) {
       toggle.checked = !wanted;
-      setStatus(`Not saved: ${error?.message || 'unknown error'}`);
+      setStatus(t('security.notSaved', 'Not saved: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }));
     } finally {
       toggle.disabled = false;
     }
@@ -266,15 +274,15 @@ function bindPathPrivacy() {
       const wanted = radio.value;
       const previous = savedPathPrivacyMode;
       for (const entry of radios) entry.disabled = true;
-      setPathPrivacyStatus('Saving…');
+      setPathPrivacyStatus(t('common.status.saving', 'Saving…'));
       try {
         const result = await updateSharePathPrivacySetting(wanted);
         savedPathPrivacyMode = String(result?.mode || wanted);
         showPathPrivacyMode(savedPathPrivacyMode);
-        setPathPrivacyStatus('Saved. Shared links show it from their next refresh.');
+        setPathPrivacyStatus(t('security.shares.pathPrivacySaved', 'Saved. Shared links show it from their next refresh.'));
       } catch (error) {
         showPathPrivacyMode(previous);
-        setPathPrivacyStatus(`Not saved: ${error?.message || 'unknown error'}`);
+        setPathPrivacyStatus(t('security.notSaved', 'Not saved: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }));
       } finally {
         for (const entry of radios) entry.disabled = false;
       }
@@ -291,7 +299,7 @@ async function refreshPathPrivacy() {
     savedPathPrivacyMode = mode;
     showPathPrivacyMode(mode);
   } catch (error) {
-    setPathPrivacyStatus(`Could not read the setting: ${error?.message || 'unknown error'}`);
+    setPathPrivacyStatus(t('security.shares.pathPrivacyReadFailed', 'Could not read the setting: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }));
   }
 }
 
@@ -306,13 +314,16 @@ async function offerToForgetStoredViewerIps() {
   }
   if (!(count > 0)) return;
   openSummaryModal({
-    title: 'Stored IP addresses',
+    title: t('security.shares.forgetIpsTitle', 'Stored IP addresses'),
     kind: 'share-forget-ips',
     bodyHtml: confirmationBody({
-      question: `Also remove the ${count} IP address${count === 1 ? '' : 'es'} already stored?`,
-      detail: 'They go from every access log entry and from the status log of shared reads. The entries stay, and viewers are still counted apart.',
-      confirmLabel: 'Remove them',
-      cancelLabel: 'Keep them',
+      question: escapeHtml(tp('security.shares.forgetIpsQuestion', {
+        one: 'Also remove the {count} IP address already stored?',
+        other: 'Also remove the {count} IP addresses already stored?',
+      }, { count })),
+      detail: escapeHtml(t('security.shares.forgetIpsDetail', 'They go from every access log entry and from the status log of shared reads. The entries stay, and viewers are still counted apart.')),
+      confirmLabel: escapeHtml(t('security.shares.forgetIpsConfirm', 'Remove them')),
+      cancelLabel: escapeHtml(t('security.shares.forgetIpsKeep', 'Keep them')),
       confirmId: 'share-forget-ips-confirm',
       danger: true,
     }),
@@ -320,9 +331,9 @@ async function offerToForgetStoredViewerIps() {
   bindConfirmation('share-forget-ips-confirm', async () => {
     try {
       await forgetStoredViewerIps();
-      setStatus('New log entries keep no IP address, and the stored ones are removed.');
+      setStatus(t('security.shares.ipsRemoved', 'New log entries keep no IP address, and the stored ones are removed.'));
     } catch (error) {
-      setStatus(`The stored addresses were not removed: ${error?.message || 'unknown error'}`);
+      setStatus(t('security.shares.ipsRemoveFailed', 'The stored addresses were not removed: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }));
     }
     reloadExpandedAccessLogs();
   });
@@ -350,7 +361,7 @@ export async function refreshSharedConversationsSection() {
     const empty = document.getElementById('settings-shares-empty');
     if (empty && !getShares().length) {
       empty.hidden = false;
-      empty.textContent = `Could not load the shared conversations: ${error?.message || 'unknown error'}`;
+      empty.textContent = t('security.shares.loadFailed', 'Could not load the shared conversations: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
     }
     return;
   }
@@ -364,7 +375,7 @@ export function handleShareOpened(conversationId) {
   if (id && expandedLogs.has(id) && settingsModalOpen()) void loadAccessLog(id);
 }
 
-function confirmationBody({ question, detail, confirmLabel, confirmId, danger, cancelLabel = 'Cancel' }) {
+function confirmationBody({ question, detail, confirmLabel, confirmId, danger, cancelLabel = escapeHtml(t('common.action.cancel', 'Cancel')) }) {
   return `
       <p>${question}</p>
       <p>${detail}</p>
@@ -405,14 +416,14 @@ async function runShareAction(conversationId, action) {
 export function openStopSharingConfirmation(conversationId, title = '') {
   const id = String(conversationId || '').trim();
   if (!id) return;
-  const name = escHtml(String(title || '').trim() || 'this conversation');
+  const name = String(title || '').trim() || t('security.shares.thisConversation', 'this conversation');
   openSummaryModal({
-    title: 'Stop sharing',
+    title: t('security.shares.stop', 'Stop sharing'),
     kind: 'share-stop',
     bodyHtml: confirmationBody({
-      question: `Stop sharing <strong>${name}</strong>?`,
-      detail: 'The link stops working at once, also for anyone reading it right now, and its access log is deleted.',
-      confirmLabel: '⛔ Stop sharing',
+      question: tHtml('security.shares.stopQuestion', 'Stop sharing <b>{name}</b>?', { name }),
+      detail: escapeHtml(t('security.shares.stopDetail', 'The link stops working at once, also for anyone reading it right now, and its access log is deleted.')),
+      confirmLabel: `⛔ ${escapeHtml(t('security.shares.stop', 'Stop sharing'))}`,
       confirmId: 'share-stop-confirm',
       danger: true,
     }),
@@ -422,9 +433,9 @@ export function openStopSharingConfirmation(conversationId, title = '') {
       await stopSharingConversation(id);
       forgetShare(id);
       expandedLogs.delete(id);
-      showTransientRelayNotice('Sharing stopped. The link no longer works.');
+      showTransientRelayNotice(t('security.shares.stopped', 'Sharing stopped. The link no longer works.'));
     } catch (error) {
-      showTransientRelayNotice(`Could not stop sharing: ${error?.message || 'unknown error'}`);
+      showTransientRelayNotice(t('security.shares.stopFailed', 'Could not stop sharing: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }));
     }
     await refreshShares().catch(() => {});
   }));
@@ -433,14 +444,14 @@ export function openStopSharingConfirmation(conversationId, title = '') {
 export function openRenewShareConfirmation(conversationId, title = '') {
   const id = String(conversationId || '').trim();
   if (!id) return;
-  const name = escHtml(String(title || '').trim() || 'this conversation');
+  const name = String(title || '').trim() || t('security.shares.thisConversation', 'this conversation');
   openSummaryModal({
-    title: 'Renew link',
+    title: t('security.shares.renewLink', 'Renew link'),
     kind: 'share-renew',
     bodyHtml: confirmationBody({
-      question: `Give <strong>${name}</strong> a new link?`,
-      detail: 'The current link stops working at once. The access log carries over to the new link.',
-      confirmLabel: '🔁 Renew link',
+      question: tHtml('security.shares.renewQuestion', 'Give <b>{name}</b> a new link?', { name }),
+      detail: escapeHtml(t('security.shares.renewDetail', 'The current link stops working at once. The access log carries over to the new link.')),
+      confirmLabel: `🔁 ${escapeHtml(t('security.shares.renewLink', 'Renew link'))}`,
       confirmId: 'share-renew-confirm',
       danger: false,
     }),
@@ -452,10 +463,10 @@ export function openRenewShareConfirmation(conversationId, title = '') {
       let copied = false;
       try { copied = url ? await copyTextToClipboard(url) : false; } catch {}
       showTransientRelayNotice(copied
-        ? 'New link copied to clipboard. The old link no longer works.'
-        : `New link: ${url}`, copied ? 4000 : 10000);
+        ? t('security.shares.renewedCopied', 'New link copied to clipboard. The old link no longer works.')
+        : t('security.shares.renewedLink', 'New link: {url}', { url }), copied ? 4000 : 10000);
     } catch (error) {
-      showTransientRelayNotice(`Could not renew the link: ${error?.message || 'unknown error'}`);
+      showTransientRelayNotice(t('security.shares.renewFailed', 'Could not renew the link: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }));
     }
     await refreshShares().catch(() => {});
   }));
@@ -466,11 +477,11 @@ export async function shareConversationFromMenu(conversationId) {
   const result = await createConversationShareLink(conversationId);
   const shareUrl = String(result?.shareUrl || '').trim();
   if (!shareUrl) {
-    showTransientRelayNotice(result?.error || 'Could not create share link.');
+    showTransientRelayNotice(result?.error || t('security.shares.createFailed', 'Could not create share link.'));
     return;
   }
   const copied = await copyTextToClipboard(shareUrl).catch(() => false);
-  showTransientRelayNotice(copied ? 'Share link copied to clipboard.' : shareUrl);
+  showTransientRelayNotice(copied ? t('security.shares.linkCopied', 'Share link copied to clipboard.') : shareUrl);
   void refreshShares().catch(() => {});
 }
 

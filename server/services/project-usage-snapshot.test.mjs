@@ -365,10 +365,16 @@ test('unpairing keeps the relay\'s last usage: marked unpaired in read_project a
   assert.deepEqual(read.paired, { count: 1, asOf: at, peers: [{ asOf: at, unpaired: true }] });
 
   const page = createProjectPage({ parts: w.tin.parts, gather: (projectId, options) => w.tin.parts.gather().gather(projectId, options) });
-  const shown = await page.read('quince', { ask: true });
+  const shown = await page.read('quince', { ask: true, usage: true });
   assert.deepEqual([shown.usage.totals.turns, shown.usage.totals.inputTokens], [2, 41]);
   assert.deepEqual(shown.unpairedUsage.map((entry) => [entry.relayId, entry.asOf, entry.unpaired, entry.usage.turns, entry.usage.inputTokens]), [[IDS.oak, at, true, 1, 40]]);
   assert.deepEqual(shown.activity.map((entry) => entry.relayId || entry.id), ['self', IDS.elm]);
   assert.equal(kept(w.tin, w.quince.id).find((entry) => entry.relayId === IDS.oak).unpaired, true);
+
+  // The usage read (the page's 📈) says a relay is asleep; the page's own read leaves that as it was.
+  w.tin.entry('elm').lastStatus = 'offline';
+  const elmOf = (body) => body.activity.find((entry) => entry.relayId === IDS.elm).reachable;
+  assert.equal(elmOf(await page.read('quince', { usage: true })), false);
+  assert.equal(elmOf(await page.read('quince')), true);
   w.tin.parts.stop();
 });

@@ -131,6 +131,8 @@ export function cleanOwnerPage(page, { home, viewerRelayId, relayNameOf = () => 
       title: third || relayId === viewer ? null : claimed.title || null,
       relayName: text(claimed.relayName) || nameOf(relayId),
       ...(relayId === viewer ? { viewer: true } : {}),
+      // Its claimer works now (the home's page read): the slice's spinner.
+      ...(claimed.working === true ? { working: true } : {}),
     };
   }
 
@@ -245,12 +247,16 @@ export function cleanOwnerPage(page, { home, viewerRelayId, relayNameOf = () => 
     currentMilestoneId: source.currentMilestoneId || null,
     milestones,
     releaseGroups: list(source.releaseGroups).map((group) => withoutThirdSessions(group)),
+    // The home's order for them (its Settings → General → Projects).
+    releaseOrder: ['newest', 'oldest'].includes(source.releaseOrder) ? source.releaseOrder : 'manual',
     warnings: list(source.warnings).map(warningOf),
     links,
     groups,
     verifications,
     activity,
+    // The whole usage block only when the page asked for it (its 📈 modal).
     usage: source.usage || null,
+    usageSums: isPlainObject(source.usageSums) ? source.usageSums : null,
     history: withoutThirdSessions(source.history || { entries: [], before: null, more: false }),
     moveStuck: source.moveStuck || null,
     home: { self: false, relayId: homeId, name: homeName },

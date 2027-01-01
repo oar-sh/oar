@@ -78,7 +78,8 @@ test('a step-only session: the tools of its step\'s servers within their allow-l
 test('prepare writes each shim\'s one-time code to its handoff file, in a step-only session too (its step\'s servers)', (t) => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-handoff-'));
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const env = { COPILOT_WEB_RELAY_DATA_DIR: dataDir };
+  // USERNAME as a worker's env has it: on Windows the handoff folder's ACL names that user.
+  const env = { COPILOT_WEB_RELAY_DATA_DIR: dataDir, USERNAME: os.userInfo().username };
   const gateway = { url: 'http://127.0.0.1:4567', servers: [{ name: 'docs', handoff: 'C'.repeat(43) }] };
   const file = path.join(dataDir, 'run', 'mcp-bridge', 'c1', 'docs.code');
   const stepOnly = createGeminiPlanMcpServers({ conversationId: 'c1', env, launch: null, toolsPolicy: 'decision', getMcpGateway: () => gateway });

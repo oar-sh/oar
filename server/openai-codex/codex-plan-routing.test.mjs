@@ -18,6 +18,7 @@ import { MODEL_BRIDGE_PROVIDERS, OPENAI_API_PROVIDER_TYPE } from '../../shared/m
 import { AGENT_TOKEN_ENV, mintAgentTokenWithKey } from '../../shared/relay-credentials.mjs';
 import { CODEX_AUTH_FILE, CODEX_PLAN_CODES } from './codex-account.mjs';
 import { buildCodexConfig, codexConfigToml, codexThreadConfig } from './codex-config.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 import { codexPlanHome, ensureCodexPlanHome } from './codex-paths.mjs';
 import {
   CODEX_PLAN_DISABLED_MESSAGE, OPENAI_CODEX_WORKER_AGENT_SDKS, OPENAI_CODEX_WORKER_DESCRIPTORS,
@@ -268,7 +269,10 @@ test('not installed: the Codex tab\'s reason points to its own install row, Open
   // A reason that names no tab passes as it is.
   const gone = createCodexPlanProvider({ readSetting: () => '', getAccount: () => account, stateOptions: { findSdkDir: () => null, resolveBinary: () => ({ ok: false, code: 'openai-codex.sdk_missing', message: 'Codex is gone (the install was moved or removed)' }) } });
   assert.equal(gone.state().install.message, 'Codex is gone (the install was moved or removed)');
-  assert.equal(describeOpenAICodexState({ readSetting: () => '', ...none }).install.message,'The Codex engine is not installed; install it in Settings → Providers → OpenAI API');
+  assert.equal(describeOpenAICodexState({ readSetting: () => '', ...none }).install.message, tEn('errors.openaiCodexNotInstalled'));
+  // The status code names the OpenAI API tab's sentence, so the Codex tab's own words go without it.
+  assert.equal(describeOpenAICodexState({ readSetting: () => '', ...none }).install.reasonCode, 'OPENAI_CODEX_NOT_INSTALLED');
+  assert.equal(Object.hasOwn(install, 'reasonCode'), false);
 });
 
 test('the catalog: codex-plan rows with the account\'s efforts, only while it is on', async () => {

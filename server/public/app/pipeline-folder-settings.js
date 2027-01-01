@@ -8,6 +8,7 @@
 import { IS_SHARED_VIEW } from './store.js';
 import { apiFetchOrThrow } from './api-client.js';
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
+import { t } from './i18n-core.mjs';
 
 const ROUTE = '/api/settings/pipeline-root';
 
@@ -32,10 +33,10 @@ export function describePipelineFolder(payload) {
   const workspace = toText(payload?.workspaceRoot);
   const problem = toText(payload?.problem);
   const lines = [];
-  if (payload?.source === 'env') lines.push(`Set by the environment (${toText(payload?.envName) || 'COPILOT_PIPELINE_ROOT'}); change it there and restart the relay.`);
-  if (value) lines.push(`Pipeline steps work inside ${value}.`);
-  else lines.push(workspace ? `Not set: pipeline steps work inside the workspace root (${workspace}).` : 'Not set, and this relay has no workspace root: it runs no pipeline scripts.');
-  if (problem) lines.push(`${problem} Pipeline steps that need it fail until it is fixed.`);
+  if (payload?.source === 'env') lines.push(t('pipelines.folder.fromEnv', 'Set by the environment ({name}); change it there and restart the relay.', { name: toText(payload?.envName) || 'COPILOT_PIPELINE_ROOT' }));
+  if (value) lines.push(t('pipelines.folder.inside', 'Pipeline steps work inside {folder}.', { folder: value }));
+  else lines.push(workspace ? t('pipelines.folder.unsetWorkspace', 'Not set: pipeline steps work inside the workspace root ({folder}).', { folder: workspace }) : t('pipelines.folder.unsetNoWorkspace', 'Not set, and this relay has no workspace root: it runs no pipeline scripts.'));
+  if (problem) lines.push(`${problem} ${t('pipelines.folder.problemFails', 'Pipeline steps that need it fail until it is fixed.')}`);
   return lines.join(' ');
 }
 
@@ -54,10 +55,10 @@ export function renderPipelineFolder() {
   if (save) {
     save.hidden = fromEnv;
     save.disabled = !state || saving;
-    save.textContent = saving ? 'Saving…' : 'Save';
+    save.textContent = saving ? t('common.status.saving', 'Saving…') : t('common.action.save', 'Save');
   }
   if (status) {
-    status.textContent = loadError || (state ? describePipelineFolder(state) : 'Loading…');
+    status.textContent = loadError || (state ? describePipelineFolder(state) : t('common.status.loading', 'Loading…'));
     if (loadError || state?.problem) status.dataset.state = 'error';
     else delete status.dataset.state;
   }
@@ -81,7 +82,7 @@ async function loadPipelineFolder() {
     state = payload;
     loadError = '';
   } catch (error) {
-    loadError = `Could not load the pipeline folder: ${error?.message || 'unknown error'}`;
+    loadError = t('pipelines.folder.loadFailed', 'Could not load the pipeline folder: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
   }
 }
 
@@ -94,10 +95,10 @@ export async function savePipelineFolder(value) {
   try {
     const payload = await apiFetchOrThrow(ROUTE, { method: 'PUT', body: JSON.stringify({ value: toText(value) }) });
     if (payload) state = payload;
-    setFormStatus('', toText(payload?.value) ? 'Saved. Steps that start from now on use it.' : 'Cleared. Steps that start from now on use the workspace root.');
+    setFormStatus('', toText(payload?.value) ? t('pipelines.folder.saved', 'Saved. Steps that start from now on use it.') : t('pipelines.folder.cleared', 'Cleared. Steps that start from now on use the workspace root.'));
     return true;
   } catch (error) {
-    setFormStatus('error', error?.message || 'The pipeline folder could not be saved.');
+    setFormStatus('error', error?.message || t('pipelines.folder.saveFailed', 'The pipeline folder could not be saved.'));
     return false;
   } finally {
     saving = false;

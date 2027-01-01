@@ -18,6 +18,10 @@
 
 import { ANSWER_THERE_QID_PATTERN } from './remote-relay-links.mjs';
 import { appendPipelineCardImages } from './pipeline-card-images.mjs';
+import { fmtDate, t } from './i18n-core.mjs';
+
+// toLocaleString's own fields, in the app's language.
+const CARD_TIME_FORMAT = Object.freeze({ year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
 
 export const ANSWER_THERE_CONFIRM_DELAY_MS = 800;
 const PARAMS = ['answer', 'option'];
@@ -67,7 +71,7 @@ export function readAnswerThereParams(href) {
  */
 export function answerThereSignInHint(href, relayName = '') {
   if (!readAnswerThereParams(href).present) return '';
-  return `Sign in to ${toText(relayName) || 'this relay'} to answer`;
+  return t('inbox.answerThere.signIn', 'Sign in to {relay} to answer', { relay: toText(relayName) || t('inbox.answerThere.thisRelay', 'this relay') });
 }
 
 /** Takes `answer` and `option` out of the address (the entry keeps its state). */
@@ -177,9 +181,9 @@ function plainText(text) {
  */
 export function buildAnswerThereCard(doc, question, { renderText = plainText } = {}) {
   const card = node(doc, 'div', 'relay-question-card answer-there-card');
-  const kind = isAsk(question) ? 'Question' : (toText(question?.kind) === 'approval' ? 'Approval' : 'Question');
+  const kind = !isAsk(question) && toText(question?.kind) === 'approval' ? t('inbox.kind.approval', 'Approval') : t('inbox.kind.question', 'Question');
   const when = toText(question?.createdAt);
-  const date = when && Number.isFinite(Date.parse(when)) ? new Date(when).toLocaleString() : '';
+  const date = when && Number.isFinite(Date.parse(when)) ? fmtDate(when, CARD_TIME_FORMAT) : '';
   card.append(node(doc, 'div', 'relay-question-head', [kind, date].filter(Boolean).join(' · ')));
   const header = toText(question?.context?.header) || toText(question?.header);
   if (header) card.append(node(doc, 'div', 'relay-question-header', header));
@@ -195,7 +199,7 @@ export function buildAnswerThereCard(doc, question, { renderText = plainText } =
   if (toText(question?.detail)) card.append(node(doc, 'pre', 'relay-question-context answer-there-detail', question.detail));
   appendPipelineCardImages(doc, card, question);
   const recommendation = toText(question?.recommendation);
-  if (recommendation) card.append(node(doc, 'div', 'relay-question-context', `Recommended: ${recommendation}`));
+  if (recommendation) card.append(node(doc, 'div', 'relay-question-context', t('inbox.ask.recommended', 'Recommended: {recommendation}', { recommendation })));
   return card;
 }
 
@@ -232,17 +236,17 @@ export async function startAnswerThere({
 } = {}) {
   const params = readAnswerThereParams(location?.href);
   if (!params.present) return null;
-  const name = toText(relayName) || toText(location?.host) || 'this relay';
+  const name = toText(relayName) || toText(location?.host) || t('inbox.answerThere.thisRelay', 'this relay');
   doc.getElementById(VIEW_ID)?.remove();
   const root = node(doc, 'section', 'answer-there-view');
   root.id = VIEW_ID;
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-labelledby', 'answer-there-title');
-  const title = node(doc, 'h1', 'answer-there-title', `Answer on ${name}`);
+  const title = node(doc, 'h1', 'answer-there-title', t('inbox.answerThere.title', 'Answer on {relay}', { relay: name }));
   title.id = 'answer-there-title';
   const content = node(doc, 'div', 'answer-there-content');
-  const status = node(doc, 'p', 'answer-there-status', 'Loading the question…');
+  const status = node(doc, 'p', 'answer-there-status', t('inbox.answerThere.loading', 'Loading the question…'));
   status.setAttribute('role', 'status');
   status.setAttribute('aria-live', 'polite');
   root.append(title, content, status);
@@ -265,7 +269,7 @@ export async function startAnswerThere({
     root.remove();
     try { onLeave(); } catch {}
   }
-  function closeButton(label = 'Close') {
+  function closeButton(label = t('common.action.close', 'Close')) {
     const button = node(doc, 'button', 'answer-there-close summary-btn', label);
     button.type = 'button';
     button.addEventListener('click', () => {
@@ -292,7 +296,7 @@ export async function startAnswerThere({
   }
 
   if (!params.valid) {
-    finish('This link does not name a question.');
+    finish(t('inbox.answerThere.badLink', 'This link does not name a question.'));
     return root;
   }
   let question = null;
@@ -306,21 +310,21 @@ export async function startAnswerThere({
     return null;
   }
   if (!question || typeof question !== 'object') {
-    finish(`This question is not on ${name}, or it is gone.`);
+    finish(t('inbox.answerThere.notFound', 'This question is not on {relay}, or it is gone.', { relay: name }));
     return root;
   }
   const refusal = answerThereRefusal(question);
   if (refusal === 'answered') {
-    finish(`Already answered on ${name}.`);
+    finish(t('inbox.answerThere.alreadyAnswered', 'Already answered on {relay}.', { relay: name }));
     content.prepend(buildAnswerThereCard(doc, question, { renderText }));
     return root;
   }
   if (refusal) {
-    const open = node(doc, 'a', 'answer-there-open summary-btn', 'Open its session');
+    const open = node(doc, 'a', 'answer-there-open summary-btn', t('inbox.answerThere.openSession', 'Open its session'));
     open.href = toText(question.conversationId) ? `./?conv=${encodeURIComponent(toText(question.conversationId))}` : './';
     finish(refusal === 'fields'
-      ? 'This question has fields or takes several picks: answer it in its session.'
-      : 'This question takes a typed answer: answer it in its session.', { buttons: [open, closeButton()] });
+      ? t('inbox.answerThere.fields', 'This question has fields or takes several picks: answer it in its session.')
+      : t('inbox.answerThere.typed', 'This question takes a typed answer: answer it in its session.'), { buttons: [open, closeButton()] });
     content.prepend(buildAnswerThereCard(doc, question, { renderText }));
     return root;
   }
@@ -332,7 +336,7 @@ export async function startAnswerThere({
   form.setAttribute('method', 'post');
   form.setAttribute('action', '#');
   const fieldset = node(doc, 'fieldset', 'answer-there-options');
-  fieldset.append(node(doc, 'legend', '', 'Your answer'));
+  fieldset.append(node(doc, 'legend', '', t('inbox.answerThere.legend', 'Your answer')));
   choices.forEach((choice, index) => {
     const label = node(doc, 'label', 'answer-there-option');
     const radio = doc.createElement('input');
@@ -343,10 +347,10 @@ export async function startAnswerThere({
     label.append(radio, ` ${choice}`);
     fieldset.append(label);
   });
-  const confirm = node(doc, 'button', 'answer-there-confirm summary-btn', 'Confirm');
+  const confirm = node(doc, 'button', 'answer-there-confirm summary-btn', t('common.action.confirm', 'Confirm'));
   confirm.type = 'submit';
   confirm.disabled = true;
-  const cancel = node(doc, 'button', 'answer-there-cancel summary-btn', 'Cancel');
+  const cancel = node(doc, 'button', 'answer-there-cancel summary-btn', t('common.action.cancel', 'Cancel'));
   cancel.type = 'button';
   const actions = node(doc, 'div', 'answer-there-actions');
   actions.append(confirm, cancel);
@@ -388,7 +392,7 @@ export async function startAnswerThere({
     if (!body) return;
     sending = true;
     sync();
-    status.textContent = 'Sending…';
+    status.textContent = t('inbox.answerThere.sending', 'Sending…');
     let result = null;
     try {
       result = await postAnswer(question.id || params.qid, body);
@@ -404,20 +408,20 @@ export async function startAnswerThere({
       teardown();
       stripAnswerThereParams({ location, history, title: doc.title });
       try { win.close?.(); } catch {}
-      const back = node(doc, 'a', 'answer-there-back', `Open ${name}`);
+      const back = node(doc, 'a', 'answer-there-back', t('inbox.answerThere.openRelay', 'Open {relay}', { relay: name }));
       back.href = './';
       content.replaceChildren(buildAnswerThereCard(doc, { ...question, status: 'answered' }, { renderText }));
-      status.textContent = `Answered: ${body.choice || body.answer}. You can close this window.`;
+      status.textContent = t('inbox.answerThere.answered', 'Answered: {answer}. You can close this window.', { answer: body.choice || body.answer });
       const row = node(doc, 'div', 'answer-there-actions');
       row.append(back);
       content.append(row);
       return;
     }
     if (result?.status === 409) {
-      finish(`Already answered on ${name}.`);
+      finish(t('inbox.answerThere.alreadyAnswered', 'Already answered on {relay}.', { relay: name }));
       return;
     }
-    status.textContent = toText(result?.error) || 'The answer did not go through. Try again.';
+    status.textContent = toText(result?.error) || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.');
     sync();
   });
   return root;

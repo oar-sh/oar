@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 import { createPipelineTriggerActions } from './pipeline-triggers-ui.mjs';
 
@@ -29,7 +30,7 @@ const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 test('Run… opens the form, Start sends the typed inputs, the answer shows; Close drops it', async () => {
   const { actions, calls, state, at } = setup({
-    answers: { 'POST /api/pipelines/ppl_1/runs': { ok: true, body: { ok: true, run: { seq: 2, state: 'queued' } } } },
+    answers: { 'POST /api/pipelines/ppl_1/runs': { ok: true, body: { ok: true, run: { seq: 2, state: 'queued' } } } }, // i18n-ignore: run state value as data
   });
   assert.equal(actions.runForm(), null);
   assert.equal(actions.click(at('[data-pipeline-run]')), true);
@@ -42,7 +43,7 @@ test('Run… opens the form, Start sends the typed inputs, the answer shows; Clo
   assert.equal(actions.submit(form), true);
   await settle();
   assert.deepEqual(calls, [['POST', '/api/pipelines/ppl_1/runs', { inputs: { topic: 'cats', n: 4 } }]]);
-  assert.equal(state.editor.run.result, 'Run 2 waits in the queue');
+  assert.equal(state.editor.run.result, tEn('pipelines.run.resultQueued', { seq: 2 }));
   assert.equal(actions.click(at('[data-pipeline-run-cancel]')), true);
   assert.equal(state.editor.run, null);
   assert.equal(actions.click(() => null), false, 'other clicks pass through');
@@ -58,7 +59,7 @@ test('a bad field is refused before any request; a refusal shows its problems', 
   actions.submit(form);
   await settle();
   assert.deepEqual(calls, []);
-  assert.deepEqual(state.editor.run.problems, ['tags: JSON (a list<text>)']);
+  assert.deepEqual(state.editor.run.problems, [tEn('pipelines.run.needJson', { name: 'tags', type: 'list<text>' })]);
   form = actions.runForm();
   form.elements.tags.value = '["a"]';
   actions.submit(form);

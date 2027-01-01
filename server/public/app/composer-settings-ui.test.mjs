@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Renders against the real index.html so the ids and the panel's place stay honest.
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
@@ -112,16 +113,27 @@ test('a cloud chat shows only the model', async () => {
 });
 
 test('the context-window field is named Image size for an image model', async () => {
-  el('context-tier-select').title = 'Image size';
-  el('reasoning-effort-select').title = 'Quality';
+  const expectFields = (size, quality) => {
+    assert.equal(el('context-tier-label').textContent, tEn(size ? 'composer.settings.imageSize' : 'composer.settings.contextWindow'));
+    assert.equal(el('reasoning-effort-label').textContent, tEn(quality ? 'composer.settings.quality' : 'composer.settings.effort'));
+  };
+  // The image chat's size options (image-composer-ui.js), whatever the titles say.
+  el('context-tier-select').dataset.imageOptions = '[]';
   await flush();
-  assert.equal(el('context-tier-label').textContent, 'Image size');
-  assert.equal(el('reasoning-effort-label').textContent, 'Quality');
-  el('context-tier-select').title = 'Context window';
-  el('reasoning-effort-select').title = 'Reasoning effort';
+  expectFields(true, true);
+  delete el('context-tier-select').dataset.imageOptions;
   await flush();
-  assert.equal(el('context-tier-label').textContent, 'Context window');
-  assert.equal(el('reasoning-effort-label').textContent, 'Effort');
+  expectFields(false, false);
+  // bootstrap.js's English Quality title still counts; the size select's
+  // title does not (its data-image-options alone names the image size).
+  el('context-tier-select').title = tEn('images.composer.sizeTitle');
+  el('reasoning-effort-select').title = tEn('app.model.quality');
+  await flush();
+  expectFields(false, true);
+  el('context-tier-select').title = tEn('common.label.contextWindow');
+  el('reasoning-effort-select').title = tEn('common.label.reasoningEffort');
+  await flush();
+  expectFields(false, false);
 });
 
 test('the ⚙ opens and closes the panel and keeps aria-expanded in step', () => {
@@ -181,14 +193,14 @@ test('the billing word follows the toggle and opens the panel at Billing', async
   await flush();
   assert.equal(label(), 'Opus 5.5 · high · Auto · Code');
   assert.equal(billingWord().dataset.billing, 'claude');
-  assert.equal(billingWord().title, 'Billing: Claude subscription');
-  assert.equal(el('composer-settings-label').title, 'Chat settings: Opus 5.5 · high · Auto · Code');
+  assert.equal(billingWord().title, tEn('composer.billing.codeTitle'));
+  assert.equal(el('composer-settings-label').title, tEn('composer.settings.titleWith', { settings: 'Opus 5.5 · high · Auto · Code' }));
 
   toggle.dataset.billing = 'claude-api';
   await flush();
   assert.equal(label(), 'Opus 5.5 · high · Auto · API');
   assert.equal(billingWord().dataset.billing, 'claude-api');
-  assert.equal(billingWord().title, 'Billing: API key');
+  assert.equal(billingWord().title, tEn('composer.billing.apiTitle'));
 
   billingWord().click();
   assert.equal(panel().hidden, false);
@@ -286,7 +298,7 @@ test('a session with tools off shows "🧰 N off"; a tap on it opens the 🧠 mo
   ui.syncComposerSettings();
   assert.match(label(), /· 🧰 2 off$/);
   const part = el('composer-settings-label').querySelector('[data-field="tools"]');
-  assert.equal(part.title, '2 tools off in this session');
+  assert.equal(part.title, tEn('tasks.tools.composerOffTitle', { count: 2 }));
   const before = contextOpened;
   part.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   assert.equal(contextOpened, before + 1);

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { tEn } from "./i18n-en.mjs";
 import { relayToken } from "./e2e-env.mjs";
 
 // Restart web relay must say what happened to the request: a refusal is an
@@ -39,7 +40,8 @@ test("a restart that gets no answer says so and does not claim success", async (
   page.on("dialog", (dialog) => { dialogs += 1; void dialog.dismiss(); });
   await confirmRestart(page);
   const toast = page.locator("#relay-toast");
-  await expect(toast).toContainText("could not be reached");
+  // The toast quotes the request error: api.unreachable.reason with the browser's own reason.
+  await expect(toast).toContainText(tEn("api.unreachable.reason", { reason: "{reason}" }).split("{reason}")[0]);
   await expect(toast).toContainText("If it took the restart");
   await expect(toast).not.toContainText("Relay restart requested");
   expect(dialogs).toBe(0);
@@ -53,5 +55,5 @@ test("an accepted restart still reports the queued restart", async ({ page }) =>
   }));
   await loadApp(page);
   await confirmRestart(page);
-  await expect(page.locator("#relay-toast")).toContainText("Relay restart queued (pending=2, processing=1).");
+  await expect(page.locator("#relay-toast")).toContainText(tEn('bots.restart.queued', { pending: 2, processing: 1 }));
 });

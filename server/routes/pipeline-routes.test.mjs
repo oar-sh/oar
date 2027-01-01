@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import Database from 'better-sqlite3';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { SEGMENT_TYPES } from '../../shared/pipeline-properties.mjs';
@@ -421,8 +423,8 @@ test('over a real Express router, /api/pipelines/schema and /check never reach t
     auth: (_req, _res, next) => next(),
     service: () => ({ ...service, read: (ref) => { reads.push(ref); return service.read(ref); } }),
   });
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise((resolve) => server.once('listening', resolve));
+  const server = http.createServer(app);
+  await listenOnFetchablePort(server, '127.0.0.1');
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
     const schema = await (await fetch(`${base}/api/pipelines/schema`)).json();

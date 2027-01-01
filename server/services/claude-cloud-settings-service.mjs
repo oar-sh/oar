@@ -13,6 +13,7 @@
 import { isSafeClaudeModelId } from '../../shared/model-id.mjs';
 import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
 import { CLAUDE_CLOUD_PROVIDER_TYPE, isSafeClaudeCloudId } from './claude-cloud-session-service.mjs';
+import { tServer } from '../i18n.mjs';
 
 export const CLAUDE_CLOUD_ENABLED_SETTING_KEY = 'claude_cloud_enabled';
 export const CLAUDE_CLOUD_ENVIRONMENT_SETTING_KEY = 'claude_cloud_environment_id';
@@ -235,7 +236,7 @@ export function createClaudeCloudSettingsService({
         ok: false,
         statusCode: 400,
         code: 'claude_cloud_login_missing',
-        error: 'Claude Cloud needs the Claude CLI login on this host. Log in on Settings → Providers → Claude, then switch it on.',
+        error: tServer('en', 'errors.claudeCloudLoginMissing', 'Claude Cloud needs the Claude CLI login on this host. Log in on Settings → Providers → Claude, then switch it on.'),
       };
     }
     if (hasOwn(parsed, 'enabled')) writeSetting(CLAUDE_CLOUD_ENABLED_SETTING_KEY, parsed.enabled ? 'true' : 'false');

@@ -16,9 +16,15 @@
  */
 
 import { checkKillTarget } from '../../shared/process-kill-guard.mjs';
+import { tServer } from '../i18n.mjs';
 
-/** Refusal used by every spawn path when the relay runs with CLI spawns off. */
-export const CLI_SPAWN_DISABLED_ERROR = 'cli spawns disabled';
+/**
+ * Refusal used by every spawn path when the relay runs with CLI spawns off.
+ * It stays English (agents and logs read it); a screen that shows it maps
+ * CLI_SPAWN_DISABLED_CODE to its errors.* key.
+ */
+export const CLI_SPAWN_DISABLED_ERROR = tServer('en', 'errors.cliSpawnsDisabled', 'cli spawns disabled');
+export const CLI_SPAWN_DISABLED_CODE = 'CLI_SPAWNS_DISABLED';
 
 /**
  * `--version` probe budget for the Copilot CLI, in the relay's CLI status and

@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 
@@ -24,7 +25,7 @@ Object.defineProperty(globalThis, 'navigator', { value: window.navigator, config
 const SCRIPT = { id: 'psc_a', name: 'room.py', version: 3, lines: 1, size: 11, empty: false, usedBy: [] };
 const pipeline = (id, version = 7) => ({
   id, key: id.replace('ppl_', 'demo-'), title: id, version, text: '---\npipeline: demo\n---\n', model: null,
-  errors: [], problems: [], state: 'draft', scripts: [SCRIPT],
+  errors: [], problems: [], state: 'draft', scripts: [SCRIPT], // i18n-ignore: pipeline state value as data
 });
 
 // The relay: by "METHOD path", a body or a function giving one; else a 404.
@@ -62,7 +63,7 @@ window.confirm = globalThis.confirm;
 const ui = await import('./pipelines-ui.js');
 ui.startPipelines();
 
-const LEAVE = 'Leave the editor? Your unsaved changes are lost.';
+const LEAVE = tEn('pipelines.editor.confirmLeave');
 const ticks = async (count = 4) => { for (let at = 0; at < count; at += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
 const messages = () => document.getElementById('messages');
 const openId = () => messages().querySelector('.pipeline-editor')?.dataset.pipelineId || '';
@@ -87,7 +88,7 @@ async function unsavedScript() {
   area.value = 'mine\n';
   area.dispatchEvent(new window.Event('input', { bubbles: true }));
   assert.equal(openId(), 'ppl_1');
-  assert.ok(![...messages().querySelectorAll('.pipeline-dirty')].some((mark) => mark.textContent === 'unsaved changes'), 'the pipeline itself is not unsaved');
+  assert.ok(![...messages().querySelectorAll('.pipeline-dirty')].some((mark) => mark.textContent === tEn('pipelines.view.unsaved')), 'the pipeline itself is not unsaved');
   asked.length = 0;
   calls.length = 0;
   answerYes = false;
@@ -267,15 +268,15 @@ test('the pipeline\'s Save during a script save: its own event is no change from
       held.script(scriptAnswer);
       await ticks();
       assert.equal(pipelineBanner(), null, `${first} first: no banner before the pipeline answers`);
-      held.pipeline({ ok: true, version: 8, state: 'draft' });
+      held.pipeline({ ok: true, version: 8, state: 'draft' }); // i18n-ignore: pipeline state value as data
     } else {
-      held.pipeline({ ok: true, version: 8, state: 'draft' });
+      held.pipeline({ ok: true, version: 8, state: 'draft' }); // i18n-ignore: pipeline state value as data
       await ticks();
       held.script(scriptAnswer);
     }
     await ticks(8);
     assert.equal(pipelineBanner(), null, `${first} first: no banner`);
-    assert.match(messages().textContent, /Saved as revision 8\./);
+    assert.match(messages().textContent, new RegExp(escapeRe(tEn('pipelines.editor.saved', { version: 8 }))));
   }
 });
 
@@ -288,7 +289,7 @@ test('a revision from elsewhere after the pipeline\'s own, during both saves: re
   assert.equal(pipelineBanner(), null, 'not before the pipeline answers');
   route('GET /api/pipelines/ppl_1', { ok: true, pipeline: { ...pipeline('ppl_1', 9), text: '---\npipeline: demo\n---\n# theirs\n' } });
   calls.length = 0;
-  held.pipeline({ ok: true, version: 8, state: 'draft' });
+  held.pipeline({ ok: true, version: 8, state: 'draft' }); // i18n-ignore: pipeline state value as data
   await ticks(8);
   assert.ok(calls.includes('GET /api/pipelines/ppl_1'), 'revision 9 read');
   assert.match(messages().querySelector('[data-pipeline-version], .pipeline-editor').textContent, /revision 9/);
@@ -355,7 +356,7 @@ async function scriptSaveAndOwnWriteOut(action) {
 const OWN_WRITES = [
   { name: 'Revert', route: 'POST /api/pipelines/ppl_1/revert', data: 'pipelineRevert', value: '5' },
   { name: 'the mirror import', route: 'POST /api/pipelines/ppl_1/mirror/import', data: 'pipelineMirror', value: 'import' },
-  { name: 'Delete', route: 'DELETE /api/pipelines/ppl_1?version=7', data: 'pipelineDelete', value: '' },
+  { name: 'Delete', route: 'DELETE /api/pipelines/ppl_1?version=7', data: 'pipelineDelete', value: '' }, // i18n-ignore: names of the test cases, not page text
 ];
 
 test('a revision from elsewhere during a script save that ends while Revert, the mirror or Delete is out, then refused: the banner over the unsaved text', async () => {
@@ -382,7 +383,7 @@ test('Revert\'s own revision heard while it is out is no change from elsewhere',
   held.own({ ok: true, version: 8 });
   await ticks(8);
   assert.equal(pipelineBanner(), null);
-  assert.match(messages().textContent, /Reverted to revision 5 \(now revision 8\)\./);
+  assert.match(messages().textContent, new RegExp(escapeRe(tEn('pipelines.editor.reverted', { rev: 5, version: 8 }))));
 });
 
 test('a revision from elsewhere while only the pipeline\'s Save is out, refused for another reason: the banner all the same', async () => {
@@ -411,11 +412,11 @@ test('a revision from elsewhere while only the pipeline\'s Save is out, refused 
 // out: a revision up to the server's number is that one, a later one is named
 // in it. Keep mine stays where the refusal puts it (Save, Make active, Delete).
 const REFUSED_WRITES = [
-  { name: 'Save', route: 'PATCH /api/pipelines/ppl_1', data: 'pipelineSave', value: '1', keep: true },
-  { name: 'Make active', route: 'PATCH /api/pipelines/ppl_1', data: 'pipelineState', value: 'active', keep: true },
+  { name: 'Save', route: 'PATCH /api/pipelines/ppl_1', data: 'pipelineSave', value: '1', keep: true }, // i18n-ignore: a case name
+  { name: 'Make active', route: 'PATCH /api/pipelines/ppl_1', data: 'pipelineState', value: 'active', keep: true }, // i18n-ignore: names of the test cases, not page text
   { name: 'Revert', route: 'POST /api/pipelines/ppl_1/revert', data: 'pipelineRevert', value: '5', keep: false },
   { name: 'the mirror import', route: 'POST /api/pipelines/ppl_1/mirror/import', data: 'pipelineMirror', value: 'import', keep: false },
-  { name: 'Delete', route: 'DELETE /api/pipelines/ppl_1?version=7', data: 'pipelineDelete', value: '', keep: true },
+  { name: 'Delete', route: 'DELETE /api/pipelines/ppl_1?version=7', data: 'pipelineDelete', value: '', keep: true }, // i18n-ignore: names of the test cases, not page text
 ];
 
 /** ppl_1 at revision 7, its text unsaved or not, and one of its writes out. */
@@ -447,7 +448,7 @@ test('a conflict refusal keeps its banner over a revision heard while it was out
   for (const action of REFUSED_WRITES) {
     for (const unsaved of [false, true]) {
       for (const heard of [8, 9, 10]) {
-        const at = `${action.name}, ${unsaved ? 'unsaved' : 'clean'}, heard ${heard}`;
+        const at = `${action.name}, ${unsaved ? 'unsaved' : 'clean'}, heard ${heard}`; // i18n-ignore: names of the test cases, not page text
         const answer = await ownWriteOut(action, { unsaved });
         ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: heard });
         assert.equal(pipelineBanner(), null, `${at}: not while it is out`);
@@ -469,7 +470,7 @@ test('a conflict refusal keeps its banner over a revision heard while it was out
 test('a conflict refusal without the server\'s number keeps its banner', async () => {
   for (const action of REFUSED_WRITES) {
     for (const unsaved of [false, true]) {
-      const at = `${action.name}, ${unsaved ? 'unsaved' : 'clean'}`;
+      const at = `${action.name}, ${unsaved ? 'unsaved' : 'clean'}`; // i18n-ignore: names of the test cases, not page text
       const answer = await ownWriteOut(action, { unsaved });
       ui.notePipelinesChanged({ action: 'update', pipelineId: 'ppl_1', key: 'demo-1', version: 8 });
       calls.length = 0;
@@ -508,6 +509,6 @@ test('a conflict refusal while a script save is out: its banner stays, and the n
     held.script(scriptAnswer);
     await ticks(8);
     assert.match(pipelineBanner()?.textContent || '', /revision 10/, `${action.name}: named once it answers`);
-    assert.equal(Boolean(keepMine()), action.name === 'Delete', `${action.name}: Keep mine as before`);
+    assert.equal(Boolean(keepMine()), action.name === 'Delete', `${action.name}: Keep mine as before`); // i18n-ignore: names of the test cases, not page text
   }
 });

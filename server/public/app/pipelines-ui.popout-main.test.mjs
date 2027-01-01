@@ -43,7 +43,7 @@ const checks = [];
 const answers = {
   '/api/pipelines': { ok: true, pipelines: [] },
   '/api/pipelines/schema': schema,
-  '/api/pipelines/ppl_1': { ok: true, pipeline: { id: 'ppl_1', key: 'demo', title: 'Demo', version: 1, text: generatedPipelineText(3), model: modelOf(3), errors: [], problems: [], state: 'draft', scripts: [] } },
+  '/api/pipelines/ppl_1': { ok: true, pipeline: { id: 'ppl_1', key: 'demo', title: 'Demo', version: 1, text: generatedPipelineText(3), model: modelOf(3), errors: [], problems: [], state: 'draft', scripts: [] } }, // i18n-ignore: pipeline state value as data
 };
 globalThis.fetch = async (target, options = {}) => {
   const path = new URL(String(target), 'http://localhost/').pathname;

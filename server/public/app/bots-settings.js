@@ -15,10 +15,13 @@
 import { IS_SHARED_VIEW, conversations, showTransientRelayNotice } from './store.js';
 import { apiFetchOrThrow } from './api-client.js';
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
+import { t } from './i18n-core.mjs';
 import {
   BOT_LINK_MODE_HELP,
   BOT_LINK_MODE_OPTIONS,
   botFlagValues,
+  botLocaleOptions,
+  botLocaleValue,
   chatLinkAction,
   describeBot,
   describeCodeExpiry,
@@ -26,6 +29,7 @@ import {
   describePoll,
   flagRequest,
   linkedSessionRows,
+  localeRequest,
   modeRequest,
   newBotRequest,
   sessionModeRequest,
@@ -104,18 +108,18 @@ function setStatus(node, state, text) {
 function buildAddForm() {
   const section = make('section', { className: 'settings-section', attrs: { id: 'bots-add-section', 'aria-labelledby': 'bots-add-title' } });
   section.append(
-    make('h3', { className: 'settings-section-title', text: 'Add a Telegram bot', attrs: { id: 'bots-add-title' } }),
-    make('div', { className: 'settings-help', text: 'Make a bot with @BotFather in Telegram and paste its token here. The relay checks it with Telegram, names the bot as Telegram does, and keeps the token in its secrets file; it is never shown again.' }),
+    make('h3', { className: 'settings-section-title', text: t('bots.add.title', 'Add a Telegram bot'), attrs: { id: 'bots-add-title' } }),
+    make('div', { className: 'settings-help', text: t('bots.add.help', 'Make a bot with @BotFather in Telegram and paste its token here. The relay checks it with Telegram, names the bot as Telegram does, and keeps the token in its secrets file; it is never shown again.') }),
   );
   const tokenRow = make('div', { className: 'settings-row settings-gap' });
-  tokenRow.append(make('label', { text: 'Bot token', attrs: { for: 'bots-add-token' } }), tokenInput('bots-add-token', 'Bot token'));
+  tokenRow.append(make('label', { text: t('bots.add.token', 'Bot token'), attrs: { for: 'bots-add-token' } }), tokenInput('bots-add-token', t('bots.add.token', 'Bot token')));
   const nameRow = make('div', { className: 'settings-row settings-gap-sm' });
   nameRow.append(
-    make('label', { text: 'Name (optional)', attrs: { for: 'bots-add-name' } }),
-    make('input', { attrs: { id: 'bots-add-name', type: 'text', maxlength: '60', autocomplete: 'off', spellcheck: 'false', placeholder: 'The name in Telegram' } }),
+    make('label', { text: t('bots.add.name', 'Name (optional)'), attrs: { for: 'bots-add-name' } }),
+    make('input', { attrs: { id: 'bots-add-name', type: 'text', maxlength: '60', autocomplete: 'off', spellcheck: 'false', placeholder: t('bots.add.namePlaceholder', 'The name in Telegram') } }),
   );
   const actions = make('div', { className: 'security-actions settings-gap' });
-  actions.append(button('Add bot', () => addBot(), { action: 'add' }));
+  actions.append(button(t('bots.add.button', 'Add bot'), () => addBot(), { action: 'add' }));
   const status = make('div', { className: 'settings-help settings-provider-status', attrs: { id: 'bots-add-status', role: 'status', 'aria-live': 'polite' } });
   status.hidden = true;
   section.append(tokenRow, nameRow, actions, status);
@@ -129,7 +133,7 @@ function ensureLayout() {
     root.textContent = '';
     const listSection = make('section', { className: 'settings-section', attrs: { id: 'bots-list-section', 'aria-labelledby': 'bots-list-title' } });
     listSection.append(
-      make('h3', { className: 'settings-section-title', text: 'Bots', attrs: { id: 'bots-list-title' } }),
+      make('h3', { className: 'settings-section-title', text: t('bots.list.title', 'Bots'), attrs: { id: 'bots-list-title' } }),
       make('div', { attrs: { id: 'bots-list' } }),
       make('div', { className: 'settings-help settings-provider-status', attrs: { id: 'bots-status', role: 'status', 'aria-live': 'polite' } }),
     );
@@ -150,7 +154,7 @@ function buildPollPart(bot, now) {
   part.append(line);
   if (poll.canRestart) {
     const key = `restart:${bot.id}`;
-    part.append(button(busy.has(key) ? 'Restarting…' : 'Restart polling', () => restartPoll(bot), { disabled: busy.has(key), action: 'restart' }));
+    part.append(button(busy.has(key) ? t('bots.poll.restarting', 'Restarting…') : t('bots.poll.restart', 'Restart polling'), () => restartPoll(bot), { disabled: busy.has(key), action: 'restart' }));
   }
   part.append(buildModeSwitch(bot));
   return part;
@@ -164,7 +168,7 @@ function buildModeSwitch(bot) {
   row.dataset.mode = mode.mode;
   if (mode.canSwitch) {
     const key = `mode:${bot.id}`;
-    const control = button(busy.has(key) ? 'Switching…' : mode.switchLabel, () => setMode(bot, mode.switchTo), { disabled: busy.has(key), action: 'mode' });
+    const control = button(busy.has(key) ? t('bots.mode.switching', 'Switching…') : mode.switchLabel, () => setMode(bot, mode.switchTo), { disabled: busy.has(key), action: 'mode' });
     control.title = mode.help;
     row.append(control);
   }
@@ -186,7 +190,7 @@ export async function setMode(bot, mode) {
     const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}/mode`, { method: 'POST', body: JSON.stringify(body) });
     replaceBot(payload?.bot);
     return payload?.bot || null;
-  }, 'The mode could not be switched.');
+  }, t('bots.mode.failed', 'The mode could not be switched.'));
 }
 
 function buildChatPart(bot, now) {
@@ -198,18 +202,18 @@ function buildChatPart(bot, now) {
   const shown = codes.get(bot.id);
   if (action.canCode) {
     const key = `code:${bot.id}`;
-    row.append(button(busy.has(key) ? 'Making…' : (shown ? 'Make a new start code' : 'Make a start code'), () => makeStartCode(bot), { disabled: busy.has(key), action: 'code' }));
+    row.append(button(busy.has(key) ? t('bots.code.making', 'Making…') : (shown ? t('bots.code.makeNew', 'Make a new start code') : t('bots.code.make', 'Make a start code')), () => makeStartCode(bot), { disabled: busy.has(key), action: 'code' }));
   }
   if (action.canUnlink) {
     const key = `unlink:${bot.id}`;
-    row.append(button(busy.has(key) ? 'Unlinking…' : 'Unlink chat', () => unlinkChat(bot), { disabled: busy.has(key), action: 'unlink' }));
+    row.append(button(busy.has(key) ? t('bots.chat.unlinking', 'Unlinking…') : t('bots.chat.unlink', 'Unlink chat'), () => unlinkChat(bot), { disabled: busy.has(key), action: 'unlink' }));
   }
   if (row.childElementCount) part.append(row);
   const expiry = shown ? describeCodeExpiry(shown.expiresAt, now) : '';
   if (shown && expiry && action.canCode) {
     const box = make('div', { className: 'security-signin-code bots-code settings-gap-sm' });
-    const code = make('input', { className: 'bots-code-input', attrs: { type: 'text', readonly: '', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Start code' } });
-    box.append(make('div', { className: 'settings-help', text: shown.link ? 'Open the link on the phone with Telegram and press Start, or send the bot:' : 'Send the bot:' }));
+    const code = make('input', { className: 'bots-code-input', attrs: { type: 'text', readonly: '', autocomplete: 'off', spellcheck: 'false', 'aria-label': t('bots.code.label', 'Start code') } });
+    box.append(make('div', { className: 'settings-help', text: shown.link ? t('bots.code.openLink', 'Open the link on the phone with Telegram and press Start, or send the bot:') : t('bots.code.send', 'Send the bot:') }));
     const commandRow = make('div', { className: 'security-copy-row' });
     commandRow.append(code);
     box.append(commandRow);
@@ -228,7 +232,7 @@ function buildChatPart(bot, now) {
 
 function buildFlagsPart(bot) {
   const part = make('fieldset', { className: 'bots-flags settings-gap-sm' });
-  part.append(make('legend', { className: 'settings-help', text: 'Send to Telegram' }));
+  part.append(make('legend', { className: 'settings-help', text: t('bots.flags.legend', 'Send to Telegram') }));
   for (const flag of botFlagValues(bot)) {
     const id = `bots-flag-${bot.id}-${flag.key}`;
     const row = make('div', { className: 'settings-row settings-row-full settings-gap-xs' });
@@ -244,16 +248,38 @@ function buildFlagsPart(bot) {
   return part;
 }
 
+// The language of the bot's own texts (cards, buttons, notices); what an
+// agent writes is sent as written.
+function buildLocalePart(bot) {
+  const id = `bots-locale-${bot.id}`;
+  const help = t('bots.locale.help', 'The language of the bot\'s own messages and buttons. What an agent writes is sent as written.');
+  const part = make('div', { className: 'settings-row settings-row-full settings-gap-sm bots-locale' });
+  const label = make('label', { text: t('bots.locale.label', 'Language'), attrs: { for: id, title: help } });
+  const select = make('select', { attrs: { id, title: help } });
+  select.dataset.botLocale = toText(bot.id);
+  const current = botLocaleValue(bot);
+  for (const option of botLocaleOptions()) {
+    const node = make('option', { text: option.label, attrs: { value: option.value } });
+    if (option.value) node.lang = option.value;
+    node.selected = option.value === current;
+    select.append(node);
+  }
+  select.disabled = busy.has(`locale:${bot.id}`);
+  select.addEventListener('change', () => { void setLocale(bot, select.value); });
+  part.append(label, select);
+  return part;
+}
+
 // Each linked session and what it sends: the owner's choice, never an agent's.
 function buildSessionsPart(bot) {
   const rows = linkedSessionRows(bot, (id) => conversations[id]?.title);
   const part = make('fieldset', { className: 'bots-sessions settings-gap-sm' });
   if (!rows.length) return part;
-  part.append(make('legend', { className: 'settings-help', text: 'Linked sessions', attrs: { title: BOT_LINK_MODE_HELP } }));
+  part.append(make('legend', { className: 'settings-help', text: t('bots.sessions.legend', 'Linked sessions'), attrs: { title: BOT_LINK_MODE_HELP } }));
   for (const row of rows) {
     const id = `bots-session-${bot.id}-${row.conversationId}`;
     const line = make('div', { className: 'settings-row settings-row-full settings-gap-xs' });
-    const label = make('label', { text: `${row.title}${row.isDefault ? ' (default)' : ''}${row.archived ? ' (archived)' : ''}`, attrs: { for: id, title: BOT_LINK_MODE_HELP } });
+    const label = make('label', { text: `${row.title}${row.isDefault ? ` ${t('bots.sessions.default', '(default)')}` : ''}${row.archived ? ` ${t('bots.sessions.archived', '(archived)')}` : ''}`, attrs: { for: id, title: BOT_LINK_MODE_HELP } });
     const select = make('select', { attrs: { id } });
     select.dataset.sessionMode = row.conversationId;
     for (const option of BOT_LINK_MODE_OPTIONS) {
@@ -276,7 +302,7 @@ export async function setSessionMode(bot, conversationId, mode) {
     const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}/sessions/${encodeURIComponent(conversationId)}/mode`, { method: 'POST', body: JSON.stringify(body) });
     replaceBot(payload?.bot);
     return payload?.bot || null;
-  }, 'The setting could not be saved.');
+  }, t('common.error.settingNotSaved', 'The setting could not be saved.'));
   // A refused change shows the stored value again.
   if (!result) renderBotsSection();
   return result;
@@ -286,11 +312,11 @@ function buildTokenPart(bot) {
   const part = make('div', { className: 'bots-replace-token settings-gap-sm' });
   const id = `bots-token-${bot.id}`;
   const row = make('div', { className: 'security-copy-row' });
-  const input = tokenInput(id, `New token for ${describeBot(bot)}`);
+  const input = tokenInput(id, t('bots.token.newFor', 'New token for {bot}', { bot: describeBot(bot) }));
   const key = `token:${bot.id}`;
-  row.append(input, button(busy.has(key) ? 'Saving…' : 'Replace token', () => replaceToken(bot, input), { disabled: busy.has(key), action: 'token' }));
+  row.append(input, button(busy.has(key) ? t('bots.token.saving', 'Saving…') : t('bots.token.replace', 'Replace token'), () => replaceToken(bot, input), { disabled: busy.has(key), action: 'token' }));
   part.append(
-    make('label', { className: 'settings-help', text: 'New token (after a revoke in BotFather); the chat stays linked', attrs: { for: id } }),
+    make('label', { className: 'settings-help', text: t('bots.token.newHelp', 'New token (after a revoke in BotFather); the chat stays linked'), attrs: { for: id } }),
     row,
   );
   return part;
@@ -301,10 +327,10 @@ function buildBot(bot, now) {
   card.dataset.botId = toText(bot.id);
   const head = make('div', { className: 'security-session-info' });
   head.append(make('div', { className: 'security-session-name bots-bot-name', text: describeBot(bot) }));
-  card.append(head, buildPollPart(bot, now), buildChatPart(bot, now), buildFlagsPart(bot), buildSessionsPart(bot), buildTokenPart(bot));
+  card.append(head, buildPollPart(bot, now), buildChatPart(bot, now), buildFlagsPart(bot), buildLocalePart(bot), buildSessionsPart(bot), buildTokenPart(bot));
   const key = `remove:${bot.id}`;
   const actions = make('div', { className: 'security-actions settings-gap-sm' });
-  actions.append(button(busy.has(key) ? 'Removing…' : 'Remove bot', () => removeBot(bot), { disabled: busy.has(key), className: 'danger', action: 'remove' }));
+  actions.append(button(busy.has(key) ? t('bots.bot.removing', 'Removing…') : t('bots.bot.remove', 'Remove bot'), () => removeBot(bot), { disabled: busy.has(key), className: 'danger', action: 'remove' }));
   card.append(actions);
   return card;
 }
@@ -318,13 +344,13 @@ export function renderBotsSection(now = Date.now()) {
   }
   const status = el('bots-status');
   if (loadError) setStatus(status, 'error', loadError);
-  else if (!loaded) setStatus(status, '', 'Loading the bots…');
-  else if (!bots.length) setStatus(status, '', 'No bot is added.');
+  else if (!loaded) setStatus(status, '', t('bots.list.loading', 'Loading the bots…'));
+  else if (!bots.length) setStatus(status, '', t('bots.list.empty', 'No bot is added.'));
   else setStatus(status, '', '');
   const add = document.querySelector('#bots-add-section [data-bot-action="add"]');
   if (add) {
     add.disabled = busy.has('add');
-    add.textContent = busy.has('add') ? 'Checking with Telegram…' : 'Add bot';
+    add.textContent = busy.has('add') ? t('bots.add.checking', 'Checking with Telegram…') : t('bots.add.button', 'Add bot');
   }
 }
 
@@ -390,13 +416,13 @@ async function loadBots() {
     for (const bot of bots) {
       if (bot.chatLinked === true && codes.has(bot.id)) {
         codes.delete(bot.id);
-        showTransientRelayNotice(`${describeBot(bot)} is linked to your Telegram chat.`);
+        showTransientRelayNotice(t('bots.chat.linkedNotice', '{bot} is linked to your Telegram chat.', { bot: describeBot(bot) }));
       }
     }
     for (const botId of [...codes.keys()]) if (!bots.some((bot) => bot.id === botId)) codes.delete(botId);
     if (!codes.size) stopTick();
   } catch (error) {
-    loadError = `Could not load the bots: ${error?.message || 'unknown error'}`;
+    loadError = t('bots.list.loadFailed', 'Could not load the bots: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
   }
 }
 
@@ -433,11 +459,11 @@ export async function addBot() {
     request.body.token = '';
     replaceBot(payload?.bot);
     if (nameInput) nameInput.value = '';
-    showTransientRelayNotice(`${describeBot(payload?.bot)} is added. Make a start code to link your chat.`);
+    showTransientRelayNotice(t('bots.add.added', '{bot} is added. Make a start code to link your chat.', { bot: describeBot(payload?.bot) }));
     return payload?.bot || null;
   } catch (error) {
     request.body.token = '';
-    setStatus(status, 'error', error?.message || 'The bot could not be added.');
+    setStatus(status, 'error', error?.message || t('bots.add.failed', 'The bot could not be added.'));
     return null;
   } finally {
     busy.delete('add');
@@ -449,20 +475,20 @@ export async function makeStartCode(bot) {
   return run(`code:${bot.id}`, async () => {
     const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}/link-code`, { method: 'POST', body: '{}' });
     const shown = startCodeFrom(payload, bot);
-    if (!shown) throw new Error('The relay sent no code.');
+    if (!shown) throw new Error(t('bots.code.none', 'The relay sent no code.'));
     codes.set(bot.id, shown);
     startTick();
     return shown;
-  }, 'The start code could not be made.');
+  }, t('bots.code.failed', 'The start code could not be made.'));
 }
 
 export async function unlinkChat(bot) {
-  if (typeof confirm === 'function' && !confirm(`Unlink the Telegram chat from ${describeBot(bot)}? The bot ignores that chat until you link it again with a new start code.`)) return null;
+  if (typeof confirm === 'function' && !confirm(t('bots.chat.unlinkConfirm', 'Unlink the Telegram chat from {bot}? The bot ignores that chat until you link it again with a new start code.', { bot: describeBot(bot) }))) return null;
   return run(`unlink:${bot.id}`, async () => {
     const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}/unlink-chat`, { method: 'POST', body: '{}' });
     replaceBot(payload?.bot);
     return payload?.bot || null;
-  }, 'The chat could not be unlinked.');
+  }, t('bots.chat.unlinkFailed', 'The chat could not be unlinked.'));
 }
 
 export async function restartPoll(bot) {
@@ -470,7 +496,7 @@ export async function restartPoll(bot) {
     const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}/restart-poll`, { method: 'POST', body: '{}' });
     replaceBot(payload?.bot);
     return payload?.bot || null;
-  }, 'Polling could not be restarted.');
+  }, t('bots.poll.restartFailed', 'Polling could not be restarted.'));
 }
 
 export async function setFlag(bot, key, value) {
@@ -480,7 +506,20 @@ export async function setFlag(bot, key, value) {
     const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}`, { method: 'PATCH', body: JSON.stringify(body) });
     replaceBot(payload?.bot);
     return payload?.bot || null;
-  }, 'The setting could not be saved.');
+  }, t('common.error.settingNotSaved', 'The setting could not be saved.'));
+  // A refused change shows the stored value again.
+  if (!result) renderBotsSection();
+  return result;
+}
+
+export async function setLocale(bot, locale) {
+  const body = localeRequest(locale);
+  if (!body) return null;
+  const result = await run(`locale:${bot.id}`, async () => {
+    const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+    replaceBot(payload?.bot);
+    return payload?.bot || null;
+  }, t('common.error.settingNotSaved', 'The setting could not be saved.'));
   // A refused change shows the stored value again.
   if (!result) renderBotsSection();
   return result;
@@ -498,19 +537,19 @@ export async function replaceToken(bot, input) {
   return run(key, async () => {
     const payload = await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}/token`, { method: 'POST', body: JSON.stringify({ token: token.trim() }) });
     replaceBot(payload?.bot);
-    showTransientRelayNotice(`${describeBot(payload?.bot || bot)} has its new token.`);
+    showTransientRelayNotice(t('bots.token.replaced', '{bot} has its new token.', { bot: describeBot(payload?.bot || bot) }));
     return payload?.bot || null;
-  }, 'The token could not be replaced.');
+  }, t('bots.token.replaceFailed', 'The token could not be replaced.'));
 }
 
 export async function removeBot(bot) {
-  if (typeof confirm === 'function' && !confirm(`Remove ${describeBot(bot)} from this relay? Its token, its chat link and its session links are deleted.`)) return false;
+  if (typeof confirm === 'function' && !confirm(t('bots.bot.removeConfirm', 'Remove {bot} from this relay? Its token, its chat link and its session links are deleted.', { bot: describeBot(bot) }))) return false;
   const done = await run(`remove:${bot.id}`, async () => {
     await apiFetchOrThrow(`/api/bots/${encodeURIComponent(bot.id)}`, { method: 'DELETE' });
     bots = bots.filter((row) => row.id !== bot.id);
     codes.delete(bot.id);
     return true;
-  }, 'The bot could not be removed.');
+  }, t('bots.bot.removeFailed', 'The bot could not be removed.'));
   return done === true;
 }
 

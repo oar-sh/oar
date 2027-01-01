@@ -23,6 +23,7 @@
 // menu or Alt+↑/↓, or by name (A–Z, Z–A), the order button cycling them.
 
 import { apiFetch, readableServerError } from './api-client.js';
+import { t } from './i18n-core.mjs';
 import {
   closeSummaryModal,
   currentConvId,
@@ -80,14 +81,23 @@ const REFRESH_MS = 60_000;
 const CHANGE_DEBOUNCE_MS = 400;
 const MENU_NAME_MAX = 60;
 const ATTACH_KIND = 'project-attach';
-const SORTED_TEXT = 'Sorted by name. Switch the order to Manual to move projects.';
-const MOVE_ITEMS = Object.freeze([['top', 'Move to top'], ['up', 'Move up'], ['down', 'Move down'], ['bottom', 'Move to bottom']]);
+const SORTED_TEXT = t('projects.list.sorted', 'Sorted by name. Switch the order to Manual to move projects.');
+const MOVE_ITEMS = Object.freeze([
+  ['top', t('projects.row.moveTop', 'Move to top')],
+  ['up', t('common.action.moveUp', 'Move up')],
+  ['down', t('common.action.moveDown', 'Move down')],
+  ['bottom', t('projects.row.moveBottom', 'Move to bottom')],
+]);
+const VIEW_TITLE = t('projects.view.title', 'Projects');
+const NOT_ON_RELAY = t('projects.link.notHere', 'That project is not on this relay.');
 // A link's project this relay does not hold: the list instead, with a note.
 const NOT_HERE = Object.freeze({
-  PROJECT_NOT_FOUND: 'That project is not on this relay.',
-  PROJECT_DELETED: 'That project was deleted.',
-  PROJECT_INVALID: 'That project is not on this relay.',
+  PROJECT_NOT_FOUND: NOT_ON_RELAY,
+  PROJECT_DELETED: t('projects.link.deleted', 'That project was deleted.'),
+  PROJECT_INVALID: NOT_ON_RELAY,
 });
+const ATTACH_FAILED = t('projects.group.attachFailed', 'The group could not be attached.');
+const DETACH_FAILED = t('projects.group.detachFailed', 'The group could not be detached.');
 
 let active = false;
 let previousConversationId = '';
@@ -160,7 +170,7 @@ function renderNow() {
   if (isProjectPageOpen()) {
     renderProjectPageInto(host);
     const title = document.getElementById('chat-title');
-    if (title) title.textContent = 'Projects';
+    if (title) title.textContent = VIEW_TITLE;
     host.scrollTop = top;
     return;
   }
@@ -188,7 +198,7 @@ function renderNow() {
     }, 50);
   }
   const title = document.getElementById('chat-title');
-  if (title) title.textContent = 'Projects';
+  if (title) title.textContent = VIEW_TITLE;
   const focused = focusProjectId ? host.querySelector('.project-row.is-focused') : null;
   if (scrollToFocus && focused) {
     scrollToFocus = false;
@@ -247,7 +257,7 @@ function moveProject({ relayId, id, target, edge, shown, name = '', part = '' })
   order = writeProjectOrder(storage(), { ...order, sections: { ...order.sections, [relayId]: { ids: next, at: Date.now() } } });
   const visible = new Set(shown);
   const place = next.filter((item) => visible.has(item)).indexOf(id) + 1;
-  announce = `Moved “${name || id}” to position ${place} of ${shown.length}`;
+  announce = t('projects.row.moved', 'Moved “{name}” to position {place} of {count}', { name: name || id, place, count: shown.length });
   if (part) refocus = { id, part };
   renderNow();
   return true;
@@ -279,7 +289,7 @@ function openRowMenu(button, part) {
     .map(([step, label]) => ({ id: `project-move-${step}`, label, onSelect: () => moveRow(row, step, part) }));
   if (!items.length) return;
   const rect = button.getBoundingClientRect();
-  openContextMenu(rect.left, rect.bottom, items, { label: `Move ${rowName(row)}`, onEscape: () => button.focus?.() });
+  openContextMenu(rect.left, rect.bottom, items, { label: t('projects.row.moveNamed', 'Move {name}', { name: rowName(row) }), onEscape: () => button.focus?.() });
 }
 
 function setOrderMode(mode) {
@@ -367,7 +377,7 @@ async function loadProjects() {
     const self = selfRelayOf(response.relays);
     if (self) setSelfRelay(self);
   } else if (full && !loaded) {
-    failed = readableServerError(refusal) || 'no answer from this relay';
+    failed = readableServerError(refusal) || t('projects.list.noAnswer', 'no answer from this relay');
   }
   renderNow();
   return response;
@@ -590,7 +600,7 @@ function openFromLine(event) {
   // A paired relay's project: its page read from there; none while that relay is no longer paired.
   const relay = link.dataset.homeRelayId || '';
   if (relay && link.classList.contains('is-greyed')) {
-    showTransientRelayNotice('The relay of that project is no longer paired with this one; its page cannot be opened here.', 6000);
+    showTransientRelayNotice(t('projects.line.unpaired', 'The relay of that project is no longer paired with this one; its page cannot be opened here.'), 6000);
     return;
   }
   void window.toggleProjectsView?.({ focus: link.dataset.projectId || '', ...(relay ? { relay, relayName: link.dataset.homeName || '' } : {}) });
@@ -650,17 +660,17 @@ function remoteWrite(relayId, projectId) {
 function attachGroup(projectId, groupId, relayId = '') {
   if (relayId) {
     const body = { op: 'group.attach', params: {}, body: { groupId, relayId: selfRelay?.relayId || '' } };
-    return changeGroup('POST', remoteWrite(relayId, projectId), body, 'The group could not be attached.');
+    return changeGroup('POST', remoteWrite(relayId, projectId), body, ATTACH_FAILED);
   }
-  return changeGroup('POST', `/api/projects/${encodeURIComponent(projectId)}/groups`, { groupId }, 'The group could not be attached.');
+  return changeGroup('POST', `/api/projects/${encodeURIComponent(projectId)}/groups`, { groupId }, ATTACH_FAILED);
 }
 
 function detachGroup(projectId, groupId, relayId = '') {
   if (relayId) {
     const body = { op: 'group.detach', params: { groupId, relayId: selfRelay?.relayId || '' }, body: {} };
-    return changeGroup('POST', remoteWrite(relayId, projectId), body, 'The group could not be detached.');
+    return changeGroup('POST', remoteWrite(relayId, projectId), body, DETACH_FAILED);
   }
-  return changeGroup('DELETE', `/api/projects/${encodeURIComponent(projectId)}/groups/${encodeURIComponent(groupId)}`, null, 'The group could not be detached.');
+  return changeGroup('DELETE', `/api/projects/${encodeURIComponent(projectId)}/groups/${encodeURIComponent(groupId)}`, null, DETACH_FAILED);
 }
 
 function fillAttachList(list, groupId) {
@@ -672,7 +682,9 @@ function fillAttachList(list, groupId) {
     button.className = 'chat-title-action-btn projects-attach-choice';
     button.dataset.projectId = choice.id;
     if (choice.relayId) button.dataset.relayId = choice.relayId;
-    button.textContent = `${menuName(choice.name)} · ${choice.relayId ? `on ${choice.relayName} · ` : ''}${choice.stateText}`;
+    button.textContent = choice.relayId
+      ? t('projects.group.choiceOn', '{name} · on {relay} · {state}', { name: menuName(choice.name), relay: choice.relayName, state: choice.stateText })
+      : `${menuName(choice.name)} · ${choice.stateText}`;
     button.addEventListener('click', (event) => {
       event.preventDefault();
       closeSummaryModal();
@@ -690,8 +702,8 @@ function fillAttachList(list, groupId) {
  */
 export function openAttachPicker(groupId) {
   openSummaryModal({
-    title: 'Attach to project',
-    subtitle: 'Its progress shows under the group\'s name.',
+    title: t('projects.group.attachTitle', 'Attach to project'),
+    subtitle: t('projects.group.attachSubtitle', 'Its progress shows under the group\'s name.'),
     kind: ATTACH_KIND,
     bodyHtml: '<ul class="projects-attach-list"></ul>',
   });
@@ -721,10 +733,12 @@ export function projectGroupMenuItems(groupId) {
   const attached = (lines.get(id)?.projects || []).filter((project) => !project.greyed);
   const choices = attachChoices(selfRelay, id, attachRelays);
   return [
-    ...(choices.length ? [{ id: 'project-attach', label: 'Attach to project…', onSelect: () => openAttachPicker(id) }] : []),
+    ...(choices.length ? [{ id: 'project-attach', label: t('projects.group.attach', 'Attach to project…'), onSelect: () => openAttachPicker(id) }] : []),
     ...attached.map((project) => ({
       id: `project-detach-${project.id}`,
-      label: `Detach from ${menuName(project.name)}${project.remote ? ` (${menuName(project.homeName || 'paired relay')})` : ''}`,
+      label: project.remote
+        ? t('projects.group.detachRemote', 'Detach from {name} ({relay})', { name: menuName(project.name), relay: menuName(project.homeName || t('projects.group.pairedRelay', 'paired relay')) })
+        : t('projects.group.detach', 'Detach from {name}', { name: menuName(project.name) }),
       onSelect: () => { void detachGroup(project.id, id, project.remote ? project.homeRelayId : ''); },
     })),
   ];

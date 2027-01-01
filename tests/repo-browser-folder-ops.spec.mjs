@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // Explorer edits: the New-folder row, in-place rename and the delete
 // confirmation, driven through the context menu and the toolbar.
@@ -139,7 +140,7 @@ test.describe("Repo browser folder operations", () => {
 
     // An empty name is refused in place; a taken name shows the relay's message.
     await input.press("Enter");
-    await expect(page.locator(".repo-inline-edit-error")).toHaveText("Enter a name");
+    await expect(page.locator(".repo-inline-edit-error")).toHaveText(tEn("explorer.edit.enterName"));
     await input.fill("beta");
     await input.press("Enter");
     await expect(page.locator(".repo-inline-edit-error")).toHaveText("That name is already taken");
@@ -233,7 +234,7 @@ test.describe("Repo browser folder operations", () => {
     await page.locator('#repo-folder [data-repo-open-file="notes.md"]').click({ button: "right" });
     await page.locator('.context-menu [data-menu-item="delete"]').click();
     const modal = page.locator("#summary-modal");
-    await expect(modal).toContainText("Delete the file");
+    await expect(modal).toContainText(tEn("explorer.delete.fileLead", { name: "notes.md" }).replace(/<[^>]+>/g, ""));
     await expect(modal.locator("[data-repo-delete-confirm-input]")).toHaveCount(0);
     await modal.locator("[data-repo-delete-confirm]").click();
     await expect(modal).not.toHaveClass(/visible/);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 import { PIPELINE_HOOK_SECRET_HEADER } from '../../services/pipeline-triggers.mjs';
 import {
@@ -45,15 +46,15 @@ test('the Run form: one field per port, kept values, busy and the answer', () =>
     ['topic', 'input'], ['count', 'input'], ['loud', 'select'], ['tags', 'textarea'],
   ]);
   assert.equal(form.querySelector('[name="topic"]').value, 'x');
-  assert.equal(form.querySelector('[name="count"]').placeholder, 'default: 3');
+  assert.equal(form.querySelector('[name="count"]').placeholder, tEn('pipelines.run.defaultValue', { value: 3 }));
   assert.match(form.textContent, /topic \* \(text\)/);
   assert.match(form.textContent, /what to look at/);
   assert.ok(form.querySelector('[data-pipeline-run-cancel]'));
-  const busy = renderRunForm(doc, { ports: [], busy: true, result: 'Run 3 started', problems: ['nope'] });
+  const busy = renderRunForm(doc, { ports: [], busy: true, result: tEn('pipelines.run.resultStarted', { seq: 3 }), problems: ['nope'] });
   assert.equal(busy.querySelector('button[type="submit"]').disabled, true);
-  assert.match(busy.textContent, /takes no inputs/);
+  assert.match(busy.textContent, new RegExp(escapeRe(tEn('pipelines.run.noInputs'))));
   assert.equal(busy.querySelector('.pipelines-problem').textContent, 'nope');
-  assert.equal(busy.querySelector('.pipeline-run-result').textContent, 'Run 3 started');
+  assert.equal(busy.querySelector('.pipeline-run-result').textContent, tEn('pipelines.run.resultStarted', { seq: 3 }));
 });
 
 test('the hook name field has its visible name as its label', () => {
@@ -61,17 +62,17 @@ test('the hook name field has its visible name as its label', () => {
   doc.body.append(tab);
   try {
     const name = tab.querySelector('[data-pipeline-hook-form] input[name="name"]');
-    assert.deepEqual([...name.labels].map((label) => label.textContent.trim()), ['Hook name']);
+    assert.deepEqual([...name.labels].map((label) => label.textContent.trim()), [tEn('pipelines.triggers.hookName')]);
   } finally {
     tab.remove();
   }
 });
 
 test('a run answer in one line', () => {
-  assert.equal(runResultText({ ok: true, run: { seq: 3, state: 'running' } }), 'Run 3 started');
-  assert.equal(runResultText({ ok: true, run: { seq: 4, state: 'queued' } }), 'Run 4 waits in the queue');
-  assert.equal(runResultText({ ok: false, run: { seq: 5, state: 'skipped' }, reason: 'paused' }), 'Run 5 skipped: paused');
-  assert.equal(runResultText({ ok: false, run: { seq: 6, state: 'skipped' }, problems: [{ message: 'topic is required' }] }), 'Run 6 skipped: topic is required');
+  assert.equal(runResultText({ ok: true, run: { seq: 3, state: 'running' } }), tEn('pipelines.run.resultStarted', { seq: 3 })); // i18n-ignore: run state values are data
+  assert.equal(runResultText({ ok: true, run: { seq: 4, state: 'queued' } }), tEn('pipelines.run.resultQueued', { seq: 4 })); // i18n-ignore: run state values are data
+  assert.equal(runResultText({ ok: false, run: { seq: 5, state: 'skipped' }, reason: 'paused' }), tEn('pipelines.run.resultSkipped', { seq: 5, reason: 'paused' })); // i18n-ignore: 'skipped' is the run state
+  assert.equal(runResultText({ ok: false, run: { seq: 6, state: 'skipped' }, problems: [{ message: 'topic is required' }] }), tEn('pipelines.run.resultSkipped', { seq: 6, reason: 'topic is required' })); // i18n-ignore: 'skipped' is the run state
 });
 
 test('the Triggers tab: live schedules, hooks with their address, the secret once, ignored counts', () => {
@@ -96,11 +97,11 @@ test('the Triggers tab: live schedules, hooks with their address, the secret onc
   assert.deepEqual([...tab.querySelectorAll('[data-pipeline-hook-rotate]')].map((b) => b.dataset.pipelineHookRotate), ['hk_1', 'hk_2']);
   assert.deepEqual([...tab.querySelectorAll('[data-pipeline-hook-delete]')].map((b) => b.dataset.pipelineHookDelete), ['hk_1', 'hk_2']);
   assert.ok(tab.querySelector('[data-pipeline-hook-form] input[name="name"]'));
-  assert.match(tab.textContent, /event:turn_end: 2 events its own runs caused, ignored/);
-  assert.match(tab.textContent, /event:turn_end: 7 events over 30 a minute left out/);
+  assert.match(tab.textContent, new RegExp(escapeRe(tEn('pipelines.triggers.ignoredOwn', { name: 'event:turn_end', count: 2, time: 't1' }))));
+  assert.match(tab.textContent, new RegExp(escapeRe(tEn('pipelines.triggers.ignoredRate', { name: 'event:turn_end', count: 7, time: 't2' }))));
   // Paused: the first trigger of a pause is a skipped run, the rest a count.
-  assert.match(tab.textContent, /hourly: 3 more while paused, no run; the first one of the pause is a skipped run \(last t3\)/);
-  assert.match(tab.textContent, /Triggers ignored/);
+  assert.match(tab.textContent, new RegExp(escapeRe(tEn('pipelines.triggers.ignoredPaused', { name: 'hourly', count: 3, time: 't3' }))));
+  assert.match(tab.textContent, new RegExp(escapeRe(tEn('pipelines.triggers.ignored'))));
   assert.doesNotMatch(tab.textContent, /none:/);
 
   const readOnly = renderTriggersTab(doc, { hooks: [{ id: 'hk_1', name: 'deploy', inUse: true }], readOnly: true });

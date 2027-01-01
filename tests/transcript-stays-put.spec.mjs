@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { attemptOf, bootstrapConversation, createFakeWorker, relayPresence, respondAsWorker, settleFakeWorkers } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // A running turn a test studied (`runningTurn`) ends with the test; any other
 // turn a fake worker still holds then fails it.
@@ -157,7 +158,7 @@ function createConversation() {
       conversationId,
       mode: "plan",
       boardType: "plan_ready",
-      title: "Plan ready for review",
+      title: "Plan ready for review", // i18n-ignore: board title the fixture sends
       body: "1. Rename the module\n2. Update the imports",
       actions: [
         { id: "autopilot", label: "Implement in autopilot", mode: "autopilot" },
@@ -473,7 +474,7 @@ for (const [name, device] of Object.entries(DEVICES)) {
       await watched.ask(watchedTurn, "Merge the orbit camera branch now?", ["Merge", "Wait"]);
       await expect(page.locator("#messages .msg.relay-event")).toHaveCount(1);
       await expectStayedPut(page, position);
-      await expectButton(page, "new", { badge: "1", label: "Jump to the latest message (1 new)" });
+      await expectButton(page, "new", { badge: "1", label: tEn("tasks.jump.labelCount", { count: 1 }) });
     });
 
     test("another agent's prompt arrives: the reader stays, the button counts it", async ({ page }) => {
@@ -509,8 +510,8 @@ for (const [name, device] of Object.entries(DEVICES)) {
       const card = page.locator("#messages .relay-question-container");
       await expect(card).toHaveCount(1);
       await expectStayedPut(page, position);
-      await expectButton(page, "question", { label: "A question is waiting for your answer. Jump to it" });
-      await expect(page.locator("#jump-to-bottom-status")).toHaveText("A question is waiting for your answer below.");
+      await expectButton(page, "question", { label: tEn("tasks.jump.question") });
+      await expect(page.locator("#jump-to-bottom-status")).toHaveText(tEn("tasks.jump.questionBelow"));
 
       // A second card while the first still waits.
       await reader.ask(running, "And tag it?");
@@ -633,8 +634,8 @@ for (const [name, device] of Object.entries(DEVICES)) {
         await expect(page.locator("#thinking-indicator")).toContainText(`Paragraph ${step}.`);
       }
       await expectStayedPut(page, position);
-      await expectButton(page, "new", { label: "Jump to the latest message (new below)" });
-      await expect(page.locator("#jump-to-bottom-status")).toHaveText("New messages below.");
+      await expectButton(page, "new", { label: tEn("tasks.jump.labelNew") });
+      await expect(page.locator("#jump-to-bottom-status")).toHaveText(tEn("tasks.jump.newBelow"));
 
       await reloadAfter(page, reader.conversationId, () => reader.answer(running, text));
       await expect(page.locator("#messages .msg.assistant").last()).toContainText("Paragraph 5.");
@@ -1227,7 +1228,7 @@ test.describe("the send setting", () => {
     expect(await page.evaluate((key) => localStorage.getItem(key), SEND_SETTING_KEY)).toBeNull();
     await page.evaluate(() => window.openSettingsModal("general"));
     const toggle = page.locator("#scroll-on-send-toggle");
-    await expect(page.locator('label[for="scroll-on-send-toggle"]')).toHaveText("Jump to the end when I send a message");
+    await expect(page.locator('label[for="scroll-on-send-toggle"]')).toHaveText(tEn("shell.settings.general.jumpEndWhenI"));
     await expect(toggle).toBeChecked();
 
     await toggle.click();

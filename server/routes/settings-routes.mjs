@@ -4,6 +4,8 @@
 // registered by registerSessionsRoutes.
 import { registerModelBridgeSettingsRoutes } from './model-bridge-settings-routes.mjs';
 import { registerGeminiPlanSettingsRoutes } from './gemini-plan-settings-routes.mjs';
+import { registerQwenSettingsRoutes } from './qwen-settings-routes.mjs';
+import { QWEN_IMAGE_DAILY_CAP_DEFAULT_USD, QWEN_IMAGE_SPEND_SETTING_KEYS } from '../../shared/qwen-image-spend.mjs';
 import { registerOpenAICodexSettingsRoutes } from './openai-codex-settings-routes.mjs';
 import { createOpenAIAudioSpendService } from '../services/openai-image-spend-service.mjs';
 import { describeWindowsAutostart, handMadeLines, switchBlockers } from '../services/windows-boot-autostart-service.mjs';
@@ -27,6 +29,7 @@ import {
 } from '../../shared/deepseek-models.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { claudeSafeFoldersSettingsFields } from '../../shared/claude-safe-folders.mjs';
+import { parseSafetyCheckTimeoutUpdate, safetyCheckTimeoutSettingsFields } from '../../shared/question-timeout.mjs';
 import { notPerson } from '../services/relay-principal.mjs';
 import { registerCliDirectSendRoutes } from './cli-direct-send-routes.mjs';
 import {
@@ -230,11 +233,16 @@ export function parseClaudeSettingsUpdateRequest(body = {}) {
     : null;
   // Checked in full by the settings service (shared/claude-safe-folders.mjs).
   const hasSafeFolders = Object.prototype.hasOwnProperty.call(payload, 'safeFolders');
-  if (!hasEnabled && !hasModel && !hasModels && !hasEnabledModels && !hasAutoEnableNew && !hasAttributionMode && !hasBackgroundCommandLimit && !hasSafeFolders) {
+  const hasSafetyCheckTimeout = Object.prototype.hasOwnProperty.call(payload, 'safetyCheckTimeoutMinutes');
+  const safetyCheckTimeout = hasSafetyCheckTimeout ? parseSafetyCheckTimeoutUpdate(payload.safetyCheckTimeoutMinutes) : null;
+  if (!hasEnabled && !hasModel && !hasModels && !hasEnabledModels && !hasAutoEnableNew && !hasAttributionMode && !hasBackgroundCommandLimit && !hasSafeFolders && !hasSafetyCheckTimeout) {
     return { ok: false, error: 'No Claude settings update provided' };
   }
   if (backgroundCommandLimit && !backgroundCommandLimit.ok) {
     return { ok: false, error: backgroundCommandLimit.error };
+  }
+  if (safetyCheckTimeout && !safetyCheckTimeout.ok) {
+    return { ok: false, error: safetyCheckTimeout.error };
   }
   if (hasAttributionMode && !attributionMode) {
     return { ok: false, error: `Invalid Claude attribution mode (one of ${CLAUDE_ATTRIBUTION_MODES.join(', ')})` };
@@ -250,6 +258,8 @@ export function parseClaudeSettingsUpdateRequest(body = {}) {
     // Clamped to 30 min … 8 h and snapped to 30-minute steps.
     ...(backgroundCommandLimit ? { backgroundCommandLimitMinutes: backgroundCommandLimit.minutes } : {}),
     ...(hasSafeFolders ? { safeFolders: payload.safeFolders } : {}),
+    // Whole minutes, 0 … 480; 0 = as long as any other question.
+    ...(safetyCheckTimeout ? { safetyCheckTimeoutMinutes: safetyCheckTimeout.minutes } : {}),
   };
 }
 
@@ -348,6 +358,8 @@ export function registerSettingsRoutes(app, deps, shared) {
     // (plan-usage-claude-api.mjs): a saved setting starts every chat afresh.
     claudeApiStopLedger = null,
     notifyOpenAIImageSpendChanged = () => {},
+    // The Qwen image spend (its own cap): told when its cap or override changes.
+    qwenImageSpend = null,
     notifyOpenAIAudioSpendChanged = null,
     setCursorDashboardTokenSettings = () => ({ ok: false, error: 'Cursor dashboard token settings are unavailable' }),
     setCursorPlanAllowanceSettings = () => ({ ok: false, error: 'Cursor allowance settings are unavailable' }),
@@ -362,6 +374,7 @@ export function registerSettingsRoutes(app, deps, shared) {
     setSharePathPrivacyMode = () => ({ ok: false, error: 'Path privacy settings are unavailable' }),
     getPwaAppName = () => '',
     setPwaAppName = () => ({ ok: false, status: 500, error: 'App name settings are unavailable' }),
+    setUiLocaleLast = () => ({ ok: false, status: 500, error: 'Locale settings are unavailable' }),
     getBackgroundTaskTimeoutMinutes = () => DEFAULT_BACKGROUND_TASK_TIMEOUT_MINUTES,
     setBackgroundTaskTimeoutMinutes = () => ({ ok: false, error: 'Background task timeout settings are unavailable' }),
     setTaskStallMinutes = () => ({ ok: false, error: 'Task stall settings are unavailable' }),
@@ -377,6 +390,8 @@ export function registerSettingsRoutes(app, deps, shared) {
     windowsBootAutostartService,
     // Cuts a provider's keys out of a text (provider-model-refresh.mjs).
     modelRefreshLedger = null,
+    // Qwen Image's settings (services/qwen-provider-settings.mjs). Absent: its routes answer 501.
+    qwenSettingsService = null,
   } = deps;
   const {
     getModelCatalogState,
@@ -794,6 +809,7 @@ export function registerSettingsRoutes(app, deps, shared) {
       availableModels: Array.isArray(settings?.availableModels) ? settings.availableModels : [],
       ...claudeAttributionSettingsFields(settings),
       ...claudeBackgroundCommandLimitSettingsFields(settings),
+      ...safetyCheckTimeoutSettingsFields(settings),
       ...safeFoldersFieldsFor(req, settings),
     });
   });
@@ -804,6 +820,10 @@ export function registerSettingsRoutes(app, deps, shared) {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     if (Object.prototype.hasOwnProperty.call(body, 'safeFolders') && notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound))) {
       return res.status(403).json({ error: 'Safe folders are this relay\'s owner\'s setting alone.' });
+    }
+    // How long a Safety check card waits is the owner's too.
+    if (Object.prototype.hasOwnProperty.call(body, 'safetyCheckTimeoutMinutes') && notPerson(req, readRemoteRelayRequest(req, remoteRelayInbound))) {
+      return res.status(403).json({ error: 'The Safety check timeout is this relay\'s owner\'s setting alone.' });
     }
     const parsed = parseClaudeSettingsUpdateRequest(req.body);
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
@@ -829,6 +849,7 @@ export function registerSettingsRoutes(app, deps, shared) {
       availableModels: Array.isArray(currentSettings?.availableModels) ? currentSettings.availableModels : [],
       ...claudeAttributionSettingsFields(currentSettings),
       ...claudeBackgroundCommandLimitSettingsFields(currentSettings),
+      ...safetyCheckTimeoutSettingsFields(currentSettings),
     };
     io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState()));
     io.emit('claude_settings_updated', { ...settingsPayload, ...claudeSafeFoldersSettingsFields(currentSettings) });
@@ -1125,6 +1146,18 @@ export function registerSettingsRoutes(app, deps, shared) {
   // Settings → Gemini → Google AI plan (gemini-plan-settings-routes.mjs).
   registerGeminiPlanSettingsRoutes(app, { auth, geminiPlanSettingsService });
 
+  // Settings → Providers → Qwen Image (qwen-settings-routes.mjs).
+  // Its daily cap and "allow for today" are kept as the OpenAI image cap's, under Qwen's own keys.
+  const qwenImageCap = {
+    parse: (body) => parseOpenAIImageSpendSettingsRequest(body),
+    read: () => {
+      const cap = spendSettingsOf(QWEN_IMAGE_SPEND_SETTING_KEYS, QWEN_IMAGE_DAILY_CAP_DEFAULT_USD);
+      return { imageDailyCapUsd: cap.capUsd, imagesAllowedToday: cap.allowed, imagesAllowedAt: cap.allowedAt };
+    },
+    write: (change) => writeOpenAISpendSettings(change, QWEN_IMAGE_SPEND_SETTING_KEYS, () => qwenImageSpend?.notifyImageSpendChanged?.()),
+  };
+  registerQwenSettingsRoutes(app, { auth, io, qwenSettingsService, qwenImageCap, redact: (text) => redactProviderSecrets(text, [qwenSettingsService?.getSettings?.()?.apiKey]) });
+
   // Settings → Providers → OpenAI API: the Codex state and the bridge-chats flag (openai-codex-settings-routes.mjs).
   registerOpenAICodexSettingsRoutes(app, { auth, io, openAICodexProvider, stopWorkers: (kind) => stopLiveProviderWorkersForKeyRotation(kind), onModelsChanged: () => io.emit('models_updated', modelsUpdatedPayload(getModelCatalogState())) });
 
@@ -1300,7 +1333,8 @@ export function registerSettingsRoutes(app, deps, shared) {
 
   // Where a new milestone or slice goes without `after`: bottom (default) or
   // top (project_new_items, services/project-placement.mjs). The service reads
-  // it at each add, so an open page follows it at once.
+  // it at each add, so an open page follows it at once. The same setting's
+  // releaseOrder (manual, newest, oldest) is how a project page shows its release groups.
   const projectPlacementPayload = (placement) => ({ ...readProjectPlacement(placement), default: DEFAULT_PROJECT_PLACEMENT });
 
   app.get('/api/settings/project-placement', auth, (_req, res) => {
@@ -1332,6 +1366,16 @@ export function registerSettingsRoutes(app, deps, shared) {
       return res.status(result.status || 400).json({ error: result.error });
     }
     return res.json(pwaAppNamePayload(result.appName));
+  });
+
+  // The app tells the locale of the device in use (on start and on a change
+  // of Settings > Appearance > Language); the last one wins. Cards, Telegram
+  // and push texts use it (server/i18n.mjs). With its `deviceId`, that
+  // device's push subscriptions take the locale (push-dispatch-service.mjs).
+  app.post('/api/settings/ui-locale', auth, (req, res) => {
+    const result = setUiLocaleLast(req.body?.locale, { deviceId: typeof req.body?.deviceId === 'string' ? req.body.deviceId : '' });
+    if (!result.ok) return res.status(result.status || 400).json({ error: result.error });
+    return res.json({ locale: result.locale });
   });
 
   /**

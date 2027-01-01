@@ -18,15 +18,18 @@ import {
   buildGitArgs,
   buildGitEnv,
   commitCheckEvidence,
+  commitCheckRefusalHint,
   createCommitChecker,
   isValidBranchName,
   isValidRefName,
   normalizeRepoUrl,
   parseGitVersion,
   readPartialCloneConfig,
+  readRefTip,
   readRemoteUrls,
   remoteTrackingRef,
   resolveGitBinary,
+  withRefusalHint,
 } from './project-commit-check.mjs';
 
 const IS_WINDOWS = process.platform === 'win32'; // host-platform: real git and process trees of this machine
@@ -151,7 +154,7 @@ else if (key === 'config --get-regexp') {
   if (mode === 'exit2') fail(2, 'error: something unexpected\n');
   if (mode === 'none-ok' && ref.includes('/origin/')) fail(128, 'fatal: Not a valid object name ' + ref + '\n');
   if (mode === 'unclean' && ref.includes('/origin/')) fail(2, 'hint: Support for <GIT_DIR>/info/grafts is deprecated\nhint:\nerror: something unexpected\n');
-  if (mode === 'all-clean' && ref.includes('/origin/')) process.exit(1);
+  if ((mode === 'all-clean' || mode.startsWith('tip-')) && ref.includes('/origin/')) process.exit(1);
   if (mode === 'unclean-then-ok' && ref.includes('/backup/')) fail(2, 'error: something unexpected\n');
   if (ref.includes('/backup/')) process.exit(1);
   process.exit(0);
@@ -159,6 +162,11 @@ else if (key === 'config --get-regexp') {
   if (mode === 'hang') setInterval(() => {}, 1000);
   else { out('https://user:fake-token@example.com/example-org/demo.git\n'); process.exit(0); }
 } else if (key === 'symbolic-ref --short') { out('feat/x\n'); process.exit(0); }
+else if (cmd[0] === 'for-each-ref') {
+  if (mode === 'tip-hang') setInterval(() => {}, 1000);
+  else if (mode === 'tip-fail') fail(128, 'fatal: something unexpected\n');
+  else { out(ref + '/below ' + 'e'.repeat(40) + ' 1700000000\n' + ref + ' ' + 'd'.repeat(40) + ' 1764579600\n'); process.exit(0); }
+}
 else { fail(129, 'fake git: unknown command ' + cmd.join(' ') + '\n'); }
 `;
 
@@ -242,6 +250,8 @@ test('branch and ref names follow the ref-name rules, checked in JS', () => {
   assert.equal(remoteTrackingRef('origin', '--output=x'), null);
 });
 
+const TIP_FORMAT = '--format=%(refname) %(objectname) %(committerdate:unix)';
+
 test('buildGitArgs: only the allowlist, with the hardening flags and -C in front', () => {
   const cwd = path.join(ROOT, 'repo');
   const prefix = ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=', '-c', 'core.untrackedCache=false', '-C', cwd];
@@ -256,6 +266,7 @@ test('buildGitArgs: only the allowlist, with the hardening flags and -C in front
     ['merge-base', '--is-ancestor', '--end-of-options', HEX_A, 'refs/remotes/origin/main'],
     ['show-ref', '--verify', '--quiet', 'refs/remotes/origin/main'],
     ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD'],
+    ['for-each-ref', TIP_FORMAT, 'refs/remotes/origin/main'],
   ];
   for (const args of allowed) assert.deepEqual(buildGitArgs(cwd, args), [...prefix, ...args]);
   assert.deepEqual(buildGitArgs(null, ['--version']), ['--version']);
@@ -275,6 +286,10 @@ test('buildGitArgs: only the allowlist, with the hardening flags and -C in front
     ['symbolic-ref', '-q', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'], ['symbolic-ref', 'refs/remotes/origin/HEAD'],
     ['symbolic-ref', '-q', 'refs/heads/main'], ['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD'],
     ['-c', 'core.sshCommand=x', 'rev-parse', '--show-toplevel'], ['--exec-path'], [], ['rev-parse', 42],
+    ['for-each-ref', TIP_FORMAT], ['for-each-ref', TIP_FORMAT, 'refs/heads/main'], ['for-each-ref', TIP_FORMAT, 'refs/remotes/'],
+    ['for-each-ref', TIP_FORMAT, 'refs/remotes/origin/main', 'refs/remotes/origin/x'], ['for-each-ref', 'refs/remotes/origin/main'],
+    ['for-each-ref', '--format=%(refname) %(objectname) %(signature)', 'refs/remotes/origin/main'],
+    ['for-each-ref', TIP_FORMAT, 'refs/remotes/origin/*'],
   ];
   for (const args of refused) {
     assert.throws(() => buildGitArgs(cwd, args), { code: 'command_not_allowed' }, JSON.stringify(args));
@@ -455,6 +470,81 @@ test('refProof: not_on_target only for a commit provably off the fetched remote-
   fs.rmSync(project.work, { recursive: true, force: true });
   const deleted = await check({ commit: project.local });
   assert.deepEqual([deleted.result, deleted.reason], ['pending', 'no_checkout']);
+});
+
+// --- a failed check's refusal words -----------------------------------------
+
+test('missing and not_on_target carry the tip of the ref read and its commit time; ok, pending and refProof do not', async () => {
+  const project = makeProject('ref-tip');
+  const tipAt = new Date(Number(git(project.work, 'log', '-1', '--format=%ct', project.pushed)) * 1000).toISOString();
+  const tip = { commit: project.pushed, committedAt: tipAt };
+  const local = await realChecker.checkCommit({ cwd: project.work, repo: project.repo, commit: project.local });
+  assert.deepEqual([local.result, local.ref, local.refTip], ['not_on_target', 'refs/remotes/origin/main', tip]);
+  const missing = await realChecker.checkCommit({ cwd: project.work, repo: project.repo, commit: ABSENT_COMMIT });
+  assert.deepEqual([missing.result, missing.refTip], ['missing', tip]);
+  const ok = await realChecker.checkCommit({ cwd: project.work, repo: project.repo, commit: project.pushed });
+  assert.deepEqual([ok.result, 'refTip' in ok], ['ok', false]);
+  const proven = await realChecker.checkCommit({ cwd: project.work, repo: project.repo, commit: project.local, refProof: true });
+  assert.deepEqual([proven.result, 'refTip' in proven], ['not_on_target', false]);
+  const pending = await realChecker.checkCommit({ cwd: project.work, repo: { url: project.bare, branch: 'release' }, commit: project.pushed });
+  assert.deepEqual([pending.result, 'refTip' in pending], ['pending', false]);
+  // The words name the checkout read, that tip and its age, and the fetch.
+  const hint = commitCheckRefusalHint({ checkout: project.work, check: local });
+  assert.ok(hint.includes(`The check read the checkout ${project.work} on this relay: its origin/main is at ${project.pushed.slice(0, 12)}, committed ${tipAt}`), hint);
+  assert.match(hint, /run git -C \S+ fetch origin main and book again\.$/);
+});
+
+test('a tip read that fails, hangs or is not understood leaves the result as it was, without the tip', async () => {
+  const cwd = scratch('tip');
+  const plain = await fakeChecker('all-clean').checker.checkCommit({ cwd, repo: FAKE_REPO, commit: HEX_A });
+  // The line of exactly that ref counts, never one below it.
+  assert.deepEqual([plain.result, plain.ref, plain.refTip], ['not_on_target', 'refs/remotes/backup/main', { commit: 'd'.repeat(40), committedAt: '2025-12-01T09:00:00.000Z' }]);
+  for (const mode of ['tip-fail', 'tip-hang']) {
+    const started = Date.now();
+    const result = await fakeChecker(mode, { timeoutMs: 1500 }).checker.checkCommit({ cwd, repo: FAKE_REPO, commit: HEX_A });
+    assert.deepEqual([result.result, result.reason, result.remote, result.ref, 'refTip' in result], ['not_on_target', undefined, 'backup', 'refs/remotes/backup/main', false], mode);
+    assert.ok(Date.now() - started < 8000, mode);
+  }
+});
+
+test('readRefTip and the refusal words: the exact ref, its age, a quoted path; nothing for other results', () => {
+  const ref = 'refs/remotes/origin/main';
+  const hex = 'd'.repeat(40);
+  assert.deepEqual(readRefTip(`${ref}/x ${'e'.repeat(40)} 1\n${ref} ${hex} 1764579600\n`, ref), { commit: hex, committedAt: '2025-12-01T09:00:00.000Z' });
+  assert.equal(readRefTip(`${ref}/x ${hex} 1\n`, ref), null);
+  assert.equal(readRefTip(`${ref} ${hex} \n`, ref), null, 'no commit time (a tag object)');
+  assert.equal(readRefTip('', ref), null);
+
+  const check = { result: 'not_on_target', remote: 'origin', ref, checkedAt: '2026-01-10T09:00:00.000Z', refTip: { commit: hex, committedAt: '2025-12-01T09:00:00.000Z' } };
+  // The quoting is the platform's (passed in), so every assert reads the same on a Linux and a Windows host.
+  const posix = 'linux';
+  assert.equal(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check, platform: posix }),
+    'The check read the checkout /home/dev/src/demo on this relay: its origin/main is at dddddddddddd, committed 2025-12-01T09:00:00.000Z (40 days before the check). '
+    + "A booker's working directory is to be a freshly fetched checkout of the project's repository: if the commit is on main there, run git -C /home/dev/src/demo fetch origin main and book again.");
+  const fresh = { ...check, checkedAt: '2025-12-01T14:30:00.000Z' };
+  assert.match(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check: fresh, platform: posix }), /\(5 hours before the check\)/);
+  assert.match(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check: { ...check, checkedAt: '2025-12-01T09:10:00.000Z' }, platform: posix }), /\(under an hour before the check\)/);
+  const { refTip: _tip, ...untipped } = check;
+  const missing = commitCheckRefusalHint({ checkout: "/home/dev/my demo's", check: { ...untipped, result: 'missing' }, platform: posix });
+  assert.match(missing, /^The check read the checkout \/home\/dev\/my demo's on this relay: the tip of its origin\/main could not be read\. /);
+  assert.ok(missing.includes(`run git -C '/home/dev/my demo'\\''s' fetch origin main and book again.`), missing);
+  // The same path on win32: double quotes, the ' inside them as it is.
+  const missingWindows = commitCheckRefusalHint({ checkout: "/home/dev/my demo's", check: { ...untipped, result: 'missing' }, platform: 'win32' });
+  assert.match(missingWindows, /^The check read the checkout \/home\/dev\/my demo's on this relay: the tip of its origin\/main could not be read\. /);
+  assert.ok(missingWindows.includes(`run git -C "/home/dev/my demo's" fetch origin main and book again.`), missingWindows);
+  assert.ok(commitCheckRefusalHint({ checkout: 'C:\\dev\\my demo', check, platform: 'win32' }).includes('run git -C "C:\\dev\\my demo" fetch origin main'));
+  assert.ok(commitCheckRefusalHint({ checkout: 'C:\\dev\\say "hi"', check, platform: 'win32' }).includes('run git -C "C:\\dev\\say ""hi""" fetch origin main'));
+  // A remote or branch name with shell characters is quoted too: the words are text, never run.
+  const odd = { ...check, remote: 'a;b', ref: 'refs/remotes/a;b/x$y' };
+  assert.ok(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check: odd, platform: posix }).endsWith("fetch 'a;b' 'x$y' and book again."));
+  assert.ok(commitCheckRefusalHint({ checkout: 'C:\\dev\\demo', check: odd, platform: 'win32' }).endsWith('fetch "a;b" "x$y" and book again.'));
+  for (const other of [{ ...check, result: 'ok' }, { ...check, result: 'pending', reason: 'ref_missing' }, { ...check, remote: undefined }, { ...check, ref: 'refs/remotes/other/main' }]) {
+    assert.equal(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check: other, platform: posix }), '', JSON.stringify(other));
+  }
+  assert.equal(commitCheckRefusalHint({ checkout: '', check, platform: posix }), '');
+  assert.equal(withRefusalHint('the commit check failed: not on origin/main', 'Fetch.'), 'the commit check failed: not on origin/main. Fetch.');
+  assert.equal(withRefusalHint('Refused.', 'Fetch.'), 'Refused. Fetch.');
+  assert.equal(withRefusalHint('Refused.', ''), 'Refused.');
 });
 
 test('a remote list past 64 KiB is pending remote_mismatch, never an answer from part of it', async () => {

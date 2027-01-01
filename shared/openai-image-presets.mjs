@@ -7,7 +7,9 @@
 // SDK-free and side-effect free: imported by the server and the session
 // workers (the browser keeps a tested copy, as for the options).
 
-import { OPENAI_IMAGE_OPTION_KEYS, validateOpenAIImageOptions } from './openai-image-options.mjs';
+import { OPENAI_IMAGE_OPTION_KEYS, imageOptionsForProvider, validateOpenAIImageOptions } from './openai-image-options.mjs';
+import { QWEN_PROVIDER_LABEL, QWEN_PROVIDER_TYPE } from './qwen-image.mjs';
+import { checkQwenImageSize } from './qwen-image-options.mjs';
 
 export const OPENAI_IMAGE_PRESETS_SETTING_KEY = 'openai_image_presets';
 
@@ -79,10 +81,23 @@ export function validateOwnOpenAIImagePreset(input) {
     return { ok: false, error: `"${cleaned.name}" is a built-in preset; pick another name` };
   }
   const { name: _name, ...rest } = input;
+  // A size Qwen Image takes (its area and aspect rules) is kept although
+  // gpt-image would refuse it: a preset saved in a Qwen chat, e.g. 1000x1000.
+  const qwenSize = rest.size === undefined ? null : qwenOnlyPresetSize(rest.size);
+  if (qwenSize) delete rest.size;
   const checked = validateOpenAIImageOptions(rest, { field: 'preset' });
   if (!checked.ok) return { ok: false, error: checked.error };
-  if (!Object.keys(checked.values).length) return { ok: false, error: `a preset needs at least one of: ${OPENAI_IMAGE_OPTION_KEYS.join(', ')}` };
-  return { ok: true, preset: { name: cleaned.name, ...checked.values } };
+  const values = qwenSize ? { size: qwenSize, ...checked.values } : checked.values;
+  if (!Object.keys(values).length) return { ok: false, error: `a preset needs at least one of: ${OPENAI_IMAGE_OPTION_KEYS.join(', ')}` };
+  return { ok: true, preset: { name: cleaned.name, ...values } };
+}
+
+// The size, as WxH, when the model-less OpenAI check refuses it and Qwen's
+// rules take it; else null (the OpenAI check then has the last word).
+function qwenOnlyPresetSize(size) {
+  if (validateOpenAIImageOptions({ size }, { field: 'preset' }).ok) return null;
+  const qwen = checkQwenImageSize(size);
+  return qwen.error || qwen.size === 'auto' ? null : qwen.size;
 }
 
 /**
@@ -131,6 +146,40 @@ export function findOpenAIImagePreset(name, ownPresets = []) {
     return { ok: false, error: `no image preset "${String(name).slice(0, 60)}" here; presets: ${all.map((preset) => preset.name).join(', ')}` };
   }
   return { ok: true, values: presetValues(found), name: found.name };
+}
+
+/**
+ * A preset's values for a session of `provider`. The presets are written in
+ * OpenAI's terms; a field the provider lacks (Qwen: quality, a webp or jpeg
+ * format, a size outside its limits) is left out, and `note` says so for the
+ * reply. `{ values, dropped, note }`: `dropped` lists "quality high"-style
+ * entries; `note` is '' when nothing was dropped. OpenAI's values pass as
+ * they are (the turn's validator checks them against the model).
+ */
+export function presetValuesForProvider(values, provider = 'openai', { name = '' } = {}) {
+  const own = values && typeof values === 'object' && !Array.isArray(values) ? values : {};
+  const rules = imageOptionsForProvider(provider);
+  if (!rules || rules.provider === 'openai') return { values: { ...own }, dropped: [], note: '' };
+  const kept = {};
+  const dropped = [];
+  for (const [key, value] of Object.entries(own)) {
+    if (value === undefined || value === null || value === '') continue;
+    const checked = rules.validate({ [key]: value }, { field: 'preset' });
+    const clean = checked.ok ? checked.values[key] : undefined;
+    if (clean === undefined) {
+      // A no-op for the provider (quality auto, format png): nothing to say.
+      if (checked.ok) continue;
+      dropped.push(`${key === 'output_format' ? 'format' : key} ${value}`);
+      continue;
+    }
+    kept[key] = clean;
+  }
+  const label = rules.provider === QWEN_PROVIDER_TYPE ? QWEN_PROVIDER_LABEL : rules.provider;
+  const shown = String(name || '').trim().slice(0, 60);
+  const note = dropped.length
+    ? `${shown ? `Preset "${shown}"` : 'The preset'} was applied without ${dropped.join(', ')}: ${label} does not take ${dropped.length === 1 ? 'it' : 'them'}.`
+    : '';
+  return { values: kept, dropped, note };
 }
 
 /**

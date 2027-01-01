@@ -1,0 +1,7 @@
+{
+  "serverCommon.approval.agentRight": "agent 權限",
+  "serverCommon.approval.loopGuard": "迴圈保護",
+  "serverCommon.approval.newSession": "新 session",
+  "serverCommon.approval.sessionSettings": "session 設定",
+  "serverCommon.approval.startSessions": "啟動 session"
+}

@@ -60,6 +60,8 @@ import { replaceRangesAcrossEscapes } from '../../shared/task-output-text.mjs';
 import { CLAUDE_API_KEY_SETTING_KEY, CLAUDE_API_PROVIDER_TYPE } from './claude-api-settings-service.mjs';
 import { DEEPSEEK_API_KEY_SETTING_KEY } from './deepseek-settings-service.mjs';
 import { GROK_API_KEY_SETTING_KEY, GROK_PROVIDER_TYPE } from './grok-provider-settings.mjs';
+import { QWEN_PROVIDER_TYPE } from '../../shared/qwen-image.mjs';
+import { QWEN_API_KEY_SETTING_KEY } from './qwen-provider-settings.mjs';
 // The values of the relay secrets MCP servers name and those agents stored or
 // may replace, for readOtherKeys.
 export { mcpReferencedSecretValues as readMcpSecretValues } from './mcp-server-secret-refs.mjs';
@@ -85,6 +87,8 @@ export const SAVED_PROVIDER_KEY_SETTINGS = Object.freeze([
   Object.freeze({ provider: DEEPSEEK_PROVIDER_TYPE, settingKey: DEEPSEEK_API_KEY_SETTING_KEY }),
   Object.freeze({ provider: CLAUDE_API_PROVIDER_TYPE, settingKey: CLAUDE_API_KEY_SETTING_KEY }),
   Object.freeze({ provider: GROK_PROVIDER_TYPE, settingKey: GROK_API_KEY_SETTING_KEY }),
+  // Qwen Image's Model Studio key (qwen_api_key).
+  Object.freeze({ provider: QWEN_PROVIDER_TYPE, settingKey: QWEN_API_KEY_SETTING_KEY }),
   // The bridge workers' (OpenAI API, Gemini); the OpenAI key is the saved one.
   ...Object.values(MODEL_BRIDGE_PROVIDERS).map(({ id, settings }) => Object.freeze({ provider: id, settingKey: settings.apiKey })),
 ]);

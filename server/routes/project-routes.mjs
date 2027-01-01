@@ -37,6 +37,12 @@
 //                                            verified slice ({ state:
 //                                            in_progress | implemented, note,
 //                                            version }); answers who is told
+//   POST   /api/projects/:projectId/slices/:sliceId/verify
+//                                            the owner's "Mark verified…" of
+//                                            an implemented, in-progress or
+//                                            ready slice ({ note?, commit?,
+//                                            force?, version }); answers the
+//                                            commit check and who is told
 //   POST   /api/projects/:projectId/slices/:sliceId/warnings/{dismiss,undismiss}
 //                                            the owner's dismissal of a
 //                                            commit-check warning ({ kind,
@@ -420,10 +426,11 @@ export function registerProjectRoutes(app, {
     .then((out) => res.status(out.status).json(out.body))
     .catch((error) => sendError(res, error, what));
 
-  // GET /api/projects/remote/:relayId/:projectId?historyBefore=<seq>
+  // GET /api/projects/remote/:relayId/:projectId?historyBefore=<seq>&usage=1
   app.get('/api/projects/remote/:relayId/:projectId', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    return answer(res, remotePage.read(req.params.relayId, req.params.projectId, { historyBefore: req.query?.historyBefore }), 'remote page read');
+    const usage = String(req.query?.usage || '') === '1';
+    return answer(res, remotePage.read(req.params.relayId, req.params.projectId, { historyBefore: req.query?.historyBefore, ...(usage ? { usage } : {}) }), 'remote page read');
   });
 
   // POST /api/projects/remote/:relayId/:projectId/write { op, params, body }
@@ -432,11 +439,13 @@ export function registerProjectRoutes(app, {
     return answer(res, remotePage.write(req.params.relayId, req.params.projectId, req.body || {}), 'remote page write');
   });
 
-  // GET /api/projects/:projectId — the project's page.
+  // GET /api/projects/:projectId?paired=1&usage=1 — the project's page; with
+  // usage=1 its whole usage block too (the page's 📈 modal).
   app.get('/api/projects/:projectId', auth, async (req, res) => {
     if (refuseRemote(req, res)) return;
     try {
-      res.json(await page.read(req.params.projectId, { ask: String(req.query?.paired || '') === '1' }));
+      const usage = String(req.query?.usage || '') === '1';
+      res.json(await page.read(req.params.projectId, { ask: String(req.query?.paired || '') === '1', ...(usage ? { usage } : {}) }));
     } catch (error) {
       if (error instanceof ProjectError && error.code === PROJECT_ERRORS.moved) {
         return res.status(error.status).json({ ok: false, error: error.message, code: error.code, details: await movedTo(error) });
@@ -482,6 +491,14 @@ export function registerProjectRoutes(app, {
   app.post('/api/projects/:projectId/slices/:sliceId/reopen', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
     return ownerOp(res, 'slice.reopen', req.params.projectId, { sliceId: req.params.sliceId }, req.body, 'reopen');
+  });
+
+  // POST /api/projects/:projectId/slices/:sliceId/verify — the owner's "Mark
+  // verified…"; a failed commit check is 409 PROJECT_COMMIT_CHECK_FAILED
+  // unless `force` (project-owner-ops.mjs slice.verify).
+  app.post('/api/projects/:projectId/slices/:sliceId/verify', auth, (req, res) => {
+    if (refuseRemote(req, res)) return;
+    return ownerOp(res, 'slice.verify', req.params.projectId, { sliceId: req.params.sliceId }, req.body, 'verify');
   });
 
   // POST /api/projects/:projectId/slices/:sliceId/warnings/dismiss — the

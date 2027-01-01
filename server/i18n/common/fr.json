@@ -1,0 +1,7 @@
+{
+  "serverCommon.approval.agentRight": "Droit d’agent",
+  "serverCommon.approval.loopGuard": "Garde-fou anti-boucle",
+  "serverCommon.approval.newSession": "Nouvelle session",
+  "serverCommon.approval.sessionSettings": "Réglages de la session",
+  "serverCommon.approval.startSessions": "Démarrer des sessions"
+}

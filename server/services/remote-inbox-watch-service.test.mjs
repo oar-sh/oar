@@ -27,11 +27,16 @@ function card(id, extra = {}) {
   };
 }
 
-function setup({ relays = [RELAY_B], subscribers = true, sockets = false, inbox = {} } = {}) {
+function setup({ relays = [RELAY_B], subscribers = true, sockets = false, inbox = {}, bots = undefined } = {}) {
   const calls = [];
   const pushes = [];
   const emitted = [];
-  const state = { relays, subscribers, sockets, inbox };
+  const closed = [];
+  const state = { relays, subscribers, sockets, inbox, bots };
+  const botPart = bots === undefined ? {} : {
+    botsTakeRemoteCards: () => state.bots,
+    remoteCardClosed: ({ relay, id, status }) => { closed.push(`${relay.id}:${id}:${status}`); return []; },
+  };
   const service = createRemoteInboxWatchService({
     registry: { list: () => state.relays },
     client: {
@@ -45,12 +50,13 @@ function setup({ relays = [RELAY_B], subscribers = true, sockets = false, inbox 
     push: {
       hasQuestionSubscribers: () => state.subscribers,
       notifyRemoteCard: async ({ relay, item }) => { pushes.push(`${relay.id}:${item.id}`); return { outcome: 'dispatched', sent: 1 }; },
+      ...botPart,
     },
     hasSockets: () => state.sockets,
     emit: (event) => emitted.push(event),
     logger: { warn() {}, log() {} },
   });
-  return { service, state, calls, pushes, emitted };
+  return { service, state, calls, pushes, emitted, closed };
 }
 
 test('a card claimed just now is pushed once; the same card claimed before is not pushed again', async () => {
@@ -185,14 +191,15 @@ test('a push that never settles does not hold the sweep: the next sweep is still
     logger: { warn: (line) => warnings.push(line) },
     random: () => 0.5,
     pushWaitMs: 10,
-    // The sweep timers are driven by hand; the push wait runs for real.
+    // The sweep timers are driven by hand; the push wait runs for real, and
+    // keeps the test alive (the service unrefs it, which would end the run).
     setTimer: (fn, ms) => {
-      if (ms === 10) return setTimeout(fn, ms);
+      if (ms === 10) return { wait: setTimeout(fn, ms) };
       const timer = { fn, ms };
       timers.push(timer);
       return timer;
     },
-    clearTimer: (timer) => { if (timer && !('fn' in timer)) clearTimeout(timer); },
+    clearTimer: (timer) => { if (timer?.wait) clearTimeout(timer.wait); },
   });
   service.start();
   await timers[0].fn();
@@ -234,4 +241,40 @@ test('stop() and start() during a sweep leave one timer chain', async () => {
   await timers[1].fn();
   assert.equal(timers.length, 3);
   service.stop();
+});
+
+test('a bot that takes approval cards claims them with no question subscriber, and reads their choices', async () => {
+  const fx = setup({ subscribers: false, bots: true, inbox: { 'r-b': [card('c1')] } });
+  await fx.service.sweep();
+  assert.deepEqual(fx.pushes, ['r-b:c1']);
+  assert.deepEqual(fx.calls.map((call) => call.path), [`${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify,commit_pending&push=1&answer=1`]);
+  // No such bot (any more), no subscriber, no browser: nothing is read.
+  fx.state.bots = false;
+  assert.deepEqual(await fx.service.sweep(), { skipped: true });
+  assert.equal(fx.calls.length, 1);
+});
+
+test('web push alone reads without the choices', async () => {
+  const fx = setup({ bots: false, inbox: { 'r-b': [card('c1')] } });
+  await fx.service.sweep();
+  assert.deepEqual(fx.calls.map((call) => call.path), [`${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=owner_verify,commit_pending&push=1`]);
+});
+
+test('a card pushed from here and no longer pending there is closed once: answered, or gone', async () => {
+  const fx = setup({ bots: true, inbox: { 'r-b': [card('c1'), card('c2'), card('c3', { notice: 'other', claimed: undefined })] } });
+  await fx.service.sweep();
+  assert.deepEqual(fx.pushes.sort(), ['r-b:c1', 'r-b:c2']);
+  assert.deepEqual(fx.closed, []);
+  // c1 answered there (still listed), c2 gone, c3 (never pushed from here) gone.
+  fx.state.inbox['r-b'] = [card('c1', { status: 'answered', notice: undefined, claimed: undefined })];
+  await fx.service.sweep();
+  assert.deepEqual(fx.closed.sort(), ['r-b:c1:answered', 'r-b:c2:closed']);
+  await fx.service.sweep();
+  assert.equal(fx.closed.length, 2, 'closed once');
+  // A relay that does not answer closes nothing.
+  const fy = setup({ bots: true, inbox: { 'r-b': [card('c1')] } });
+  await fy.service.sweep();
+  fy.state.inbox['r-b'] = new Error('timeout');
+  await fy.service.sweep();
+  assert.deepEqual(fy.closed, []);
 });

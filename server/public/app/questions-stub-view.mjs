@@ -1,6 +1,8 @@
 // 📓 The one-line stub an ask leaves in the bubble of the turn that asked
 // it (questions-panel-ui.js places it). Pure: no DOM.
 
+import { t } from './i18n-core.mjs';
+
 function toText(value) {
   return String(value ?? '').trim();
 }
@@ -21,10 +23,10 @@ export function askStubAnswerText(ask) {
  */
 export function askStubText(ask) {
   switch (ask?.status) {
-    case 'pending': return ask.urgency === 'now' ? '📓 Question for you · urgent' : '📓 Question for you';
-    case 'answered': return `📓 Answered: ${askStubAnswerText(ask)}`;
-    case 'dismissed': return '📓 Dismissed';
-    case 'withdrawn': return '📓 Withdrawn';
+    case 'pending': return `📓 ${ask.urgency === 'now' ? t('commands.stub.forYouUrgent', 'Question for you · urgent') : t('commands.stub.forYou', 'Question for you')}`;
+    case 'answered': return `📓 ${t('commands.stub.answered', 'Answered: {answer}', { answer: askStubAnswerText(ask) })}`;
+    case 'dismissed': return `📓 ${t('commands.stub.dismissed', 'Dismissed')}`;
+    case 'withdrawn': return `📓 ${t('commands.stub.withdrawn', 'Withdrawn')}`;
     default: return '';
   }
 }

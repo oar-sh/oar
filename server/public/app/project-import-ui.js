@@ -9,6 +9,7 @@
 // The bootstrap carries `projectImport`; the relay makes the draft and the
 // session and sends the session its first message itself.
 
+import { t } from './i18n-core.mjs';
 import { showTransientRelayNotice } from './store.js';
 import { START_ON_SUBSCRIPTION_ACTION } from './relay-error-ctas.mjs';
 import {
@@ -21,10 +22,10 @@ import {
 const ROW_ID = 'new-conversation-import-row';
 const ERROR_ID = 'new-conversation-import-error';
 const FIELDS = Object.freeze([
-  { name: 'key', label: 'Key', placeholder: 'a short lowercase key, e.g. walnut', required: true },
-  { name: 'name', label: 'Name', placeholder: 'The project\'s name', required: true },
-  { name: 'repo', label: 'Repo URL (optional)', placeholder: 'https://example.com/team/repo.git', inputMode: 'url' },
-  { name: 'branch', label: 'Branch (optional)', placeholder: 'The branch to read' },
+  { name: 'key', label: t('projects.import.keyLabel', 'Key'), placeholder: t('projects.import.keyPlaceholder', 'a short lowercase key, e.g. walnut'), required: true },
+  { name: 'name', label: t('projects.import.nameLabel', 'Name'), placeholder: t('projects.import.namePlaceholder', 'The project\'s name'), required: true },
+  { name: 'repo', label: t('projects.import.repoLabel', 'Repo URL (optional)'), placeholder: 'https://example.com/team/repo.git', inputMode: 'url' },
+  { name: 'branch', label: t('projects.import.branchLabel', 'Branch (optional)'), placeholder: t('projects.import.branchPlaceholder', 'The branch to read') },
 ]);
 
 // Asked for by the next opening of the modal; the mode of the open modal.

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // The install app name is stored on the relay and baked into every
 // /manifest.webmanifest response, because Android's WebAPK update check
@@ -64,11 +65,11 @@ test.describe("pwa app name", () => {
     // one that made it; that page still says the name was saved.
     for (const name of ["Rename One", "Rename Two", "Rename Three", "Rename Four"]) {
       await setAppNameViaUi(page, name);
-      await expect(page.locator("#relay-toast")).toHaveText(`Relay name updated to "${name}".`);
+      await expect(page.locator("#relay-toast")).toHaveText(tEn("core.relayName.updated", { name }));
       await expect(page.locator("#pwa-app-name-input")).toHaveValue(name);
     }
     await setAppNameViaUi(page, "");
-    await expect(page.locator("#relay-toast")).toHaveText("Relay name reset to default.");
+    await expect(page.locator("#relay-toast")).toHaveText(tEn("core.relayName.reset"));
     await expect.poll(async () => (await fetchManifest(request, baseURL)).name).toBe("OAR");
   });
 

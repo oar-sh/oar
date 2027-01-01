@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 import {
   AUTO_COMPACT_NOTE_TEXT,
@@ -59,7 +60,7 @@ test('renders the model, headline, categories and free space', () => {
   const html = renderContextUsageHtml(usage);
   assert.match(html, /claude-opus-5\[1m\]/);
   assert.match(html, /247\.1k \/ 1\.0M tokens \(25%\)/);
-  for (const name of ['System prompt', 'System tools', 'Skills', 'Messages', 'Free space']) {
+  for (const name of ['System prompt', 'System tools', 'Skills', 'Messages', tEn('media.usage.free')]) {
     assert.ok(html.includes(name), `missing category ${name}`);
   }
   assert.match(html, /221\.3k/);
@@ -110,6 +111,8 @@ test('capturedAt renders a staleness note naming the model', () => {
   });
   assert.match(html, /As of the last completed turn \(/);
   assert.match(html, /on claude-opus-5\[1m\]/);
+  // toLocaleString()'s fields: numeric date, time with seconds.
+  assert.match(html, /\d{1,2}\/\d{1,2}\/2026, \d{1,2}:\d\d:32\s[AP]M/);
   assert.ok(!renderContextUsageHtml({ ...usage, capturedAt: 'not-a-date' })
     .includes('As of the last completed turn'));
 });
@@ -144,15 +147,15 @@ test('deferred categories get a note explaining why the rows out-sum the total',
       { name: 'MCP tools (deferred)', tokens: 21000, percent: 2.1, color: 'blue', isDeferred: true },
     ],
   });
-  assert.match(html, /Deferred tools are listed but not loaded, so they are not counted in the total\./);
+  assert.match(html, new RegExp(escapeRe(tEn('media.usage.deferred'))));
   // The numbers themselves are untouched.
   assert.match(html, /247\.1k \/ 1\.0M tokens \(25%\)/);
 });
 
 test('free space row is omitted when unknown', () => {
   const html = renderContextUsageHtml({ ...usage, freeTokens: null });
-  assert.ok(!html.includes('Free space'));
-  assert.match(html, /Messages/);
+  assert.ok(!html.includes(tEn('media.usage.free')));
+  assert.match(html, new RegExp(escapeRe(tEn('general.activity.messages'))));
 });
 
 // ── Auto-compact window control (Claude only) ────────────────────────────────
@@ -229,7 +232,7 @@ test('no stop is annotated as beyond the model, whatever the payload reports', (
 
 test('a disabled session gets a read-only note and no toggle', () => {
   const html = renderAutoCompactControlHtml({ isAutoCompactEnabled: false });
-  assert.match(html, /Auto-compact is disabled for this session\./);
+  assert.match(html, new RegExp(escapeRe(tEn('media.autocompact.disabled'))));
   assert.ok(!html.includes('type="checkbox"'));
 });
 
@@ -281,29 +284,29 @@ test('the draft drives the slider position; the stored value stays the baseline'
 test('a draft below the tokens in use warns that the next message compacts', () => {
   const below = autoCompactWindowNotes({ draftWindow: 100000, storedWindow: null, usedTokens: 160000 });
   assert.equal(below.warning, AUTO_COMPACT_NOTE_TEXT.compactNext);
-  assert.equal(below.warning, 'The conversation will be compacted on the next message.');
+  assert.equal(below.warning, tEn('media.autocompact.compactNext'));
   assert.equal(autoCompactWindowNotes({ draftWindow: 200000, usedTokens: 160000 }).warning, '');
   assert.equal(autoCompactWindowNotes({ draftWindow: null, usedTokens: 160000 }).warning, '', 'Auto never warns');
   assert.equal(autoCompactWindowNotes({ draftWindow: 100000, usedTokens: null }).warning, '', 'unknown usage never warns');
   assert.match(
     renderAutoCompactNotesHtml({ draftWindow: 100000, storedWindow: 100000, activeWindow: 100000, usedTokens: 160000 }),
-    /data-autocompact-note="compact-next">The conversation will be compacted on the next message\./,
+    new RegExp(`data-autocompact-note="compact-next">${escapeRe(tEn('media.autocompact.compactNext'))}`),
   );
 });
 
 test('the pending note says what the change waits for', () => {
   const base = { draftWindow: 100000, storedWindow: 100000 };
   // Stored but not in effect yet.
-  assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 200000 }).pending, 'Applies on the next message (the session restarts once).');
-  assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 200000, deferred: 'turn' }).pending, 'Applies after the current turn.');
-  assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 200000, turnRunning: true }).pending, 'Applies after the current turn.');
-  assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 200000, deferred: 'background' }).pending, 'Applies when background work has finished.');
+  assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 200000 }).pending, tEn('media.autocompact.nextMessage'));
+  assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 200000, deferred: 'turn' }).pending, tEn('media.autocompact.afterTurn'));
+  assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 200000, turnRunning: true }).pending, tEn('media.autocompact.afterTurn'));
+  assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 200000, deferred: 'background' }).pending, tEn('media.autocompact.afterBackground'));
   // A deferral the relay reports counts even when the active value is unknown.
-  assert.equal(autoCompactWindowNotes({ ...base, deferred: 'background' }).pending, 'Applies when background work has finished.');
+  assert.equal(autoCompactWindowNotes({ ...base, deferred: 'background' }).pending, tEn('media.autocompact.afterBackground'));
   // In effect: nothing pending.
   assert.equal(autoCompactWindowNotes({ ...base, activeWindow: 100000 }).pending, '');
   // An unsaved draft is pending too.
-  assert.equal(autoCompactWindowNotes({ draftWindow: 150000, storedWindow: 100000, activeWindow: 100000 }).pending, 'Applies on the next message (the session restarts once).');
+  assert.equal(autoCompactWindowNotes({ draftWindow: 150000, storedWindow: 100000, activeWindow: 100000 }).pending, tEn('media.autocompact.nextMessage'));
   // Set back to the stored value: nothing.
   assert.equal(autoCompactWindowNotes({ draftWindow: 100000, storedWindow: 100000, activeWindow: 100000 }).pending, '');
   // Unknown deferral spellings are ignored.
@@ -405,7 +408,7 @@ test('a session started on Auto reports a stored window as waiting for the next 
 test('the owner\'s "may start sessions" switch: checked as stored, bound to its conversation, escaped', () => {
   const off = renderAgentSessionsControlHtml({ conversationId: 'conv-1' });
   assert.match(off, /id="ctx-may-create-sessions" data-conversation-id="conv-1">/);
-  assert.match(off, /Agents in this conversation may start sessions \(even though an agent started it\)/);
+  assert.match(off, new RegExp(escapeRe(tEn('media.agentSessions.label'))));
   assert.match(renderAgentSessionsControlHtml({ conversationId: 'conv-1', mayCreateSessions: true }), /data-conversation-id="conv-1" checked>/);
   assert.doesNotMatch(renderAgentSessionsControlHtml({ conversationId: '"><b>', mayCreateSessions: true }), /"><b>/);
 });
@@ -413,7 +416,22 @@ test('the owner\'s "may start sessions" switch: checked as stored, bound to its 
 test('the plan-only switch, for any session: checked as stored, named for its conversation', () => {
   const off = renderPlanOnlyControlHtml({ conversationId: 'conv-1' });
   assert.match(off, /id="ctx-plan-only" data-conversation-id="conv-1">/);
-  assert.match(off, /Plan only: agents can't take this session out of plan mode/);
+  assert.ok(off.includes(escapeHtml(tEn('media.planOnly.label'))));
   assert.match(renderPlanOnlyControlHtml({ conversationId: 'conv-1', planOnly: true }), /data-conversation-id="conv-1" checked>/);
   assert.match(renderPlanOnlyControlHtml({ conversationId: '"><x' }), /data-conversation-id="&quot;&gt;&lt;x"/);
+});
+
+// The formats keep RC3's fields in a fixed locale: 'en' formats as en-US, 'de' as de-DE.
+test('the captured time keeps the RC3 fields in en-US and de-DE', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  try {
+    for (const [ui, browser] of [['en', 'en-US'], ['de', 'de-DE']]) {
+      setActiveLocale(ui, {});
+      const stamp = new Date('2026-08-10T19:19:32.236Z');
+      const html = renderContextUsageHtml({ ...usage, capturedAt: stamp.toISOString() });
+      assert.ok(html.includes(stamp.toLocaleString(browser)), `${browser}: ${stamp.toLocaleString(browser)}`);
+    }
+  } finally {
+    setActiveLocale('en', {});
+  }
 });

@@ -12,7 +12,8 @@
 // What it does, in order:
 //   1. checks: on a topic branch, clean working tree, branch sits on top of
 //      the current public main (rebase first if main moved);
-//   2. gates: hygiene guard, unit suite, end-to-end suite. All three must
+//   2. gates: hygiene guard, the i18n bundles (rebuilt; stale ones leave
+//      changes and stop the landing), unit suite, end-to-end suite. All must
 //      pass on exactly the tree that is about to be published;
 //   3. builds the squashed commit with `git commit-tree` from the branch's
 //      tree, so the working tree is never touched. The relay usually runs
@@ -34,6 +35,9 @@ export const MAIN = 'main';
 
 export const DEFAULT_GATES = Object.freeze([
   { name: 'hygiene guard', command: 'node --test server/test-hygiene.test.mjs' },
+  // Rebuilds the language bundles from the merged catalogs: bundles that were
+  // not current leave changes, and the landing stops there (commit them).
+  { name: 'i18n bundles', command: 'node scripts/i18n-bundle.mjs' },
   { name: 'unit suite', command: 'pnpm test' },
   { name: 'end-to-end suite', command: 'pnpm run test:e2e', skippableBy: 'skipE2e' },
 ]);
@@ -218,7 +222,7 @@ export function land({
 const USAGE = `Usage: pnpm run land -m "Subject line" [--body-file <file>] [--dry-run] [--skip-e2e]
 
 Lands the current topic branch on main as one squashed commit. Runs the
-hygiene guard, the unit suite and the end-to-end suite first.
+hygiene guard, the i18n bundles, the unit suite and the end-to-end suite first.
 --skip-e2e is for changes that cannot affect the app (docs only), and only
 when the user agreed to it.`;
 

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tEn } from './i18n-test-helper.mjs';
 
 import { listedNamesOf, runExplorerUploads, splitDroppedItems, uploadSummaryText } from './explorer-upload.mjs';
 
@@ -16,7 +17,7 @@ function fakeRelay(present = {}) {
     upload: async (f, { overwrite }) => {
       calls.push({ name: f.name, overwrite });
       const kind = names.get(f.name);
-      if (kind === 'dir') return { ok: false, status: 409, directory: true, error: 'A folder has that name' };
+      if (kind === 'dir') return { ok: false, status: 409, directory: true, error: 'A folder has that name' }; // i18n-ignore: the relay's answer
       if (kind === 'file' && !overwrite) return { ok: false, status: 409, exists: true, error: 'That name is already taken' };
       if (f.name === 'broken.txt') return { ok: false, status: 500, error: 'Disk full' };
       names.set(f.name, 'file');
@@ -77,7 +78,8 @@ test('a folder of that name is never replaced and never asked about', async () =
   assert.deepEqual(ask.asked, []);
   // The listed folder is not even sent; the unlisted one is refused by the relay.
   assert.deepEqual(relay.calls.map((call) => call.name), ['hidden', 'ok.txt']);
-  assert.deepEqual(summary.errors, [{ name: 'src', error: 'A folder has that name' }, { name: 'hidden', error: 'A folder has that name' }]);
+  const folderExists = tEn('explorer.upload.folderExists');
+  assert.deepEqual(summary.errors, [{ name: 'src', error: folderExists }, { name: 'hidden', error: folderExists }]);
   assert.equal(summary.uploaded, 1);
 });
 
@@ -107,11 +109,27 @@ test('the same name twice in one batch asks the second time', async () => {
 });
 
 test('the result line', () => {
-  assert.equal(uploadSummaryText({ uploaded: 3 }), '3 uploaded');
-  assert.equal(uploadSummaryText({ uploaded: 1, skipped: 2 }), '1 uploaded, 2 skipped');
+  const uploaded = (count) => tEn('explorer.upload.uploaded', { count });
+  assert.equal(uploadSummaryText({ uploaded: 3 }), uploaded(3));
+  assert.equal(uploadSummaryText({ uploaded: 1, skipped: 2 }), `${uploaded(1)}, ${tEn('explorer.upload.skipped', { count: 2 })}`);
   assert.equal(
     uploadSummaryText({ uploaded: 0, errors: [{ name: 'a', error: 'x' }, { name: 'b', error: 'y' }, { name: 'c', error: 'z' }, { name: 'd', error: 'w' }] }),
-    '0 uploaded, 4 failed (a: x; b: y; c: z; …)',
+    `${uploaded(0)}, ${tEn('explorer.upload.failedCount', { count: 4, errors: 'a: x; b: y; c: z; …' })}`,
+  );
+});
+
+test('the result line joins through the common separators, whose English is RC3\'s', () => {
+  const list = (a, b) => tEn('common.sep.list', { a, b });
+  const clauses = (a, b) => tEn('common.sep.clauses', { a, b });
+  const label = (l, value) => tEn('common.sep.label', { label: l, value });
+  assert.equal(list('a', 'b'), 'a, b');
+  assert.equal(clauses('a', 'b'), 'a; b');
+  assert.equal(label('a', 'b'), 'a: b');
+  const errors = [{ name: 'n1', error: 'e1' }, { name: 'n2', error: 'e2' }];
+  assert.equal(
+    uploadSummaryText({ uploaded: 2, skipped: 1, errors }),
+    list(list(tEn('explorer.upload.uploaded', { count: 2 }), tEn('explorer.upload.skipped', { count: 1 })),
+      tEn('explorer.upload.failedCount', { count: 2, errors: clauses(label('n1', 'e1'), label('n2', 'e2')) })),
   );
 });
 

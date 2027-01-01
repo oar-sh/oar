@@ -1,6 +1,7 @@
 import { devices, expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { completeTurn, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -131,7 +132,7 @@ test.describe.serial("Change CWD picker on mobile", () => {
 
   test("the action row never moves when the menu opens or closes", async ({ page }) => {
     await openChangeCwdModal(page);
-    const saveButton = page.locator("#change-cwd-actions button", { hasText: "Save next-launch CWD" });
+    const saveButton = page.locator("#change-cwd-actions button", { hasText: tEn("newChat.cwd.saveNextLaunch") });
     const trigger = page.locator("#change-cwd-menu-trigger");
     const options = page.locator("#change-cwd-menu .change-cwd-menu-item[data-path]");
     // The line above the action row names the selected path. The default
@@ -256,7 +257,7 @@ test.describe.serial("Change CWD picker on mobile", () => {
     });
 
     await openChangeCwdModal(page);
-    const relaunchButton = page.locator("#change-cwd-actions button", { hasText: "Set new CWD and (re)launch" });
+    const relaunchButton = page.locator("#change-cwd-actions button", { hasText: tEn("newChat.cwd.setAndRelaunch") });
     if (await relaunchButton.isDisabled()) {
       test.skip(true, "no launchable session bound to this conversation");
       return;

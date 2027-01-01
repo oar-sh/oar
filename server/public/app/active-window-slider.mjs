@@ -14,6 +14,7 @@ import {
   readActiveWindowMs,
   writeActiveWindowMs,
 } from './conversation-list-filter.mjs';
+import { t } from './i18n-core.mjs';
 
 let windowMs = readActiveWindowMs();
 
@@ -86,7 +87,7 @@ export function syncActiveFilterControls({ activeOnly = false, archivedView = fa
   if (button.disabled !== archivedView) button.disabled = archivedView;
   if (button.getAttribute('aria-label') !== ACTIVE_FILTER_LABEL) button.setAttribute('aria-label', ACTIVE_FILTER_LABEL);
   const title = archivedView
-    ? 'The 🔥 filter applies to the live list, not the Archived view'
+    ? t('claude.activeWindow.archived', 'The 🔥 filter applies to the live list, not the Archived view')
     : describeActiveFilterTitle(on, count, windowMs);
   if (button.title !== title) button.title = title;
   const badge = button.querySelector('.conv-active-count');

@@ -3,9 +3,11 @@ import http from "node:http";
 import path from "node:path";
 
 import { expect, test } from "@playwright/test";
+import { tEn } from "./i18n-en.mjs";
 import Database from "better-sqlite3";
 import { codexHomeFor, codexPlanHome, ensureCodexPlanHome } from "../server/openai-codex/codex-paths.mjs";
 import { composerControl } from "./composer-settings-helpers.mjs";
+import { waitForLiveSocket } from "./helpers/browser-signin.mjs";
 import { relayDataDir, relayDbPath, relayToken } from "./e2e-env.mjs";
 
 // The composer's billing toggle of a Codex chat, in the browser: "ChatGPT
@@ -21,7 +23,7 @@ import { relayDataDir, relayDbPath, relayToken } from "./e2e-env.mjs";
 
 const TEST_KEY = ["sk", "proj", "e2eFAKEFAKEFAKEFAKE0001"].join("-");
 const MODEL = "gpt-6-astra";
-const ROWS = ["openai_api_key", "openai_api_enabled", "openai_base_url", "openai_api_models", "codex_plan_enabled"];
+const ROWS = ["openai_api_key", "openai_api_enabled", "openai_base_url", "openai_api_models", "codex_plan_enabled", "model_refresh_auto"];
 const THREAD = "0199aaaa-bbbb-7ccc-8ddd-eeeeffff00e2";
 const DATED = ["sessions", "2026", "10", "25"];
 const ROLLOUT = `rollout-2026-10-25T12-00-00-${THREAD}.jsonl`;
@@ -75,6 +77,10 @@ test.describe("Codex billing toggle", () => {
       upsert.run("openai_api_key", TEST_KEY, now);
       upsert.run("openai_api_enabled", "true", now);
       upsert.run("openai_base_url", fake.baseUrl, now);
+      // The relay's own check for new models (a minute after boot, then every
+      // quarter hour) would ask the fake for /v1/models whenever its tick falls
+      // inside this file; off here, so what the fake sees is the toggle's doing.
+      upsert.run("model_refresh_auto", "false", now);
       db.prepare("DELETE FROM app_settings WHERE key IN ('openai_api_models', 'codex_plan_enabled')").run();
     } finally {
       db.close();
@@ -110,9 +116,16 @@ test.describe("Codex billing toggle", () => {
     });
   });
 
+  // The app's start is over and its socket up: a chat opened, or a click
+  // made, after this is not undone by the start's own last steps.
+  async function appReady(page) {
+    await expect(page.locator("html")).toHaveAttribute("data-app-start", "done", { timeout: 30_000 });
+    await waitForLiveSocket(page);
+  }
+
   async function openApp(page) {
     await page.goto(`/?token=${encodeURIComponent(token)}`);
-    await page.waitForLoadState("networkidle");
+    await appReady(page);
     await expect(page.locator("#new-conv-btn")).toBeEnabled();
   }
 
@@ -131,7 +144,7 @@ test.describe("Codex billing toggle", () => {
 
   async function openChat(page, conversationId) {
     await page.goto(`/?token=${encodeURIComponent(token)}#${conversationId}`);
-    await page.waitForLoadState("networkidle");
+    await appReady(page);
     const item = page.locator(`.conv-item[onclick*="${conversationId}"]`);
     await expect(item).toHaveCount(1);
     if (!(await page.locator(`.conv-item.active[onclick*="${conversationId}"]`).count())) await item.click();
@@ -165,12 +178,12 @@ test.describe("Codex billing toggle", () => {
     const item = await openChat(page, conversationId);
     await composerControl(page, toggle);
     await expect(toggle).toBeVisible();
-    await expect(toggle.locator(".claude-billing-option")).toHaveText(["ChatGPT plan", "API key"]);
+    await expect(toggle.locator(".claude-billing-option")).toHaveText([tEn("providers.codexBilling.plan"), tEn("providers.codexBilling.key")]);
     await expect(toggle.locator('[data-billing="openai-codex"]')).toHaveAttribute("aria-pressed", "true");
     await expect(toggle.locator('[data-billing="codex-plan"]')).toHaveAttribute("aria-pressed", "false");
     await expect(toggle.locator('[data-billing="codex-plan"]')).not.toHaveAttribute("aria-disabled", "true");
-    await expect(toggle.locator(".claude-billing-status")).toHaveText("Billed per call to your API key.");
-    await expect(pill).toHaveText("API");
+    await expect(toggle.locator(".claude-billing-status")).toHaveText(tEn("providers.codexBilling.keyHelp"));
+    await expect(pill).toHaveText(tEn("composer.billing.api"));
     await expect(pill).toHaveAttribute("data-billing", "openai-codex");
     await expect(item.locator('.conv-provider-indicator[data-provider="openai-codex"]')).toHaveCount(1);
     await page.screenshot({ path: testInfo.outputPath("codex-billing-api-key.png") });
@@ -179,13 +192,13 @@ test.describe("Codex billing toggle", () => {
     await toggle.locator('[data-billing="codex-plan"]').click();
     await expect(toggle.locator('[data-billing="codex-plan"]')).toHaveAttribute("aria-pressed", "true");
     await expect(toggle).toHaveAttribute("data-billing", "codex-plan");
-    await expect(toggle.locator(".claude-billing-status")).toContainText("No API charges");
-    await expect(pill).toHaveText("Plan");
+    await expect(toggle.locator(".claude-billing-status")).toContainText(tEn("providers.codexBilling.planHelp"));
+    await expect(pill).toHaveText(tEn("composer.billing.plan"));
     await expect(pill).toHaveAttribute("data-billing", "codex-plan");
     await expect(page.locator("#model-lock-note")).toHaveAttribute("data-provider", "codex-plan");
     await expect(item.locator('.conv-provider-indicator[data-provider="codex-plan"]')).toHaveCount(1);
     await expect(item.locator('.conv-provider-indicator[data-provider="openai-codex"]')).toHaveCount(0);
-    await expect(page.locator(".msg.assistant", { hasText: "ChatGPT plan" })).toHaveCount(1);
+    await expect(page.locator(".msg.assistant", { hasText: tEn("providers.codexBilling.plan") })).toHaveCount(1);
     expect((await billingOf(page, conversationId)).provider).toBe("codex-plan");
     await page.screenshot({ path: testInfo.outputPath("codex-billing-chatgpt-plan.png") });
 
@@ -199,7 +212,7 @@ test.describe("Codex billing toggle", () => {
     const switched = page.waitForResponse((response) => response.url().endsWith(`/api/conversation/${conversationId}/billing`)
       && response.request().method() === "POST");
     await toggle.locator('[data-billing="openai-codex"]').click();
-    await expect(toggle.locator(".claude-billing-status")).toHaveText("Switching…");
+    await expect(toggle.locator(".claude-billing-status")).toHaveText(tEn("providers.codexBilling.switching"));
     await expect(toggle.locator('[data-billing="openai-codex"]')).toHaveAttribute("aria-disabled", "true");
     // The worker's word, once the relay waits for it.
     await expect.poll(async () => {
@@ -215,7 +228,7 @@ test.describe("Codex billing toggle", () => {
 
     await expect(toggle.locator('[data-billing="openai-codex"]')).toHaveAttribute("aria-pressed", "true");
     await expect(toggle).toHaveAttribute("data-billing", "openai-codex");
-    await expect(pill).toHaveText("API");
+    await expect(pill).toHaveText(tEn("composer.billing.api"));
     await expect(page.locator("#model-lock-note")).toHaveAttribute("data-provider", "openai-codex");
     await expect(item.locator('.conv-provider-indicator[data-provider="openai-codex"]')).toHaveCount(1);
     expect((await billingOf(page, conversationId)).provider).toBe("openai-codex");
@@ -270,7 +283,7 @@ test.describe("Codex billing toggle", () => {
     expect(answer.status()).toBe(502);
     expect((await answer.json()).code).toBe("CODEX_BILLING_RESUME_FAILED");
 
-    await expect(page.locator("body")).toContainText("Not switched:");
+    await expect(page.locator("body")).toContainText(tEn("providers.codexBilling.notSwitched", { error: "" }).trimEnd());
     await expect(toggle.locator('[data-billing="openai-codex"]')).toHaveAttribute("aria-pressed", "true");
     await expect(toggle).toHaveAttribute("data-billing", "openai-codex");
     await expect(item.locator('.conv-provider-indicator[data-provider="openai-codex"]')).toHaveCount(1);

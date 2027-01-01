@@ -33,16 +33,16 @@ test('the priority order is questions, pins, hidden, search, context, usage, pro
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   assert.match(html, /<button id="usage-btn"[^\n]*\n\s*<button id="projects-btn"/, 'the button right after 📊');
   assert.match(html, /<button id="chat-menu-usage"[^\n]*\n\s*<button id="chat-menu-projects"/, 'the twin right after Check Usage');
-  assert.match(html, /<button id="projects-btn" class="header-icon-btn" type="button" onclick="window\.toggleProjectsView\(\)" title="Projects" aria-label="Projects" aria-pressed="false">📁<\/button>/);
-  assert.match(html, /<button id="chat-menu-projects" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>📁 Projects<\/button>/);
+  assert.match(html, /<button id="projects-btn" class="header-icon-btn" type="button" onclick="window\.toggleProjectsView\(\)" title="Projects" aria-label="Projects" aria-pressed="false" data-i18n-attr="title:shell\.header\.projects;aria-label:shell\.header\.projects">📁<\/button>/);
+  assert.match(html, /<button id="chat-menu-projects" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" data-i18n="shell\.menu\.projects" hidden>📁 Projects<\/button>/);
   // 🔀 right after 📁, in the header and in ︙.
   const pipelines = HEADER_PRIORITY_ACTIONS.find((action) => action.key === 'pipelines');
   assert.deepEqual(pipelines, { key: 'pipelines', inlineId: 'pipelines-btn', menuId: 'chat-menu-pipelines' });
-  assert.match(html, /<button id="projects-btn"[^\n]*\n\s*<button id="pipelines-btn" class="header-icon-btn" type="button" onclick="window\.togglePipelinesView\(\)" title="Pipelines" aria-label="Pipelines" aria-pressed="false">🔀<\/button>/);
-  assert.match(html, /<button id="chat-menu-projects"[^\n]*\n\s*<button id="chat-menu-pipelines" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>🔀 Pipelines<\/button>/);
+  assert.match(html, /<button id="projects-btn"[^\n]*\n\s*<button id="pipelines-btn" class="header-icon-btn" type="button" onclick="window\.togglePipelinesView\(\)" title="Pipelines" aria-label="Pipelines" aria-pressed="false" data-i18n-attr="title:shell\.header\.pipelines;aria-label:shell\.header\.pipelines">🔀<\/button>/);
+  assert.match(html, /<button id="chat-menu-projects"[^\n]*\n\s*<button id="chat-menu-pipelines" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" data-i18n="shell\.menu\.pipelines" hidden>🔀 Pipelines<\/button>/);
   // ⚡ right after 🔀, hidden until the Quick switches bar has entries.
   assert.match(html, /<button id="pipelines-btn"[^\n]*\n\s*<button id="quick-switches-btn" class="header-icon-btn" type="button" onclick="window\.toggleQuickSwitches\?\.\(\)"[^>]*hidden>⚡<\/button>/);
-  assert.match(html, /<button id="chat-menu-pipelines"[^\n]*\n\s*<button id="chat-menu-quick-switches" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" hidden>⚡ Quick switches<\/button>/);
+  assert.match(html, /<button id="chat-menu-pipelines"[^\n]*\n\s*<button id="chat-menu-quick-switches" class="chat-actions-menu-item chat-menu-twin" type="button" role="menuitem" data-i18n="shell\.menu\.quickSwitches" hidden>⚡ Quick switches<\/button>/);
 });
 
 test('📁 falls into ︙ in its priority order: after 📊, before Day/Night', () => {

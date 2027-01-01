@@ -43,7 +43,7 @@ function text(value, max = ID_MAX) {
  * @param {() => void} [deps.touchCli]
  * @param {object} [deps.geminiPlanSettingsService] markSignedOut, saveWorkerModels
  */
-export function registerGeminiPlanWorkerRoutes(app, { auth, stmts, io = null, touchCli = () => {}, geminiPlanSettingsService = null } = {}) {
+export function registerGeminiPlanWorkerRoutes(app, { auth, stmts, io = null, touchCli = () => {}, geminiPlanSettingsService = null, bind } = {}) {
   // The conversation's runtime session when it is bound to gemini-plan, else
   // the refusal already sent.
   function boundRuntime(req, res) {
@@ -65,7 +65,7 @@ export function registerGeminiPlanWorkerRoutes(app, { auth, stmts, io = null, to
     return { conversationId, runtimeSession };
   }
 
-  app.post('/api/gemini-plan-native-session', auth, (req, res) => {
+  app.post('/api/gemini-plan-native-session', auth, bind, (req, res) => {
     const bound = boundRuntime(req, res);
     if (!bound) return;
     const nativeSessionId = text(req.body?.nativeSessionId);
@@ -77,7 +77,7 @@ export function registerGeminiPlanWorkerRoutes(app, { auth, stmts, io = null, to
     res.json({ ok: true });
   });
 
-  app.post('/api/gemini-plan-context-usage', auth, (req, res) => {
+  app.post('/api/gemini-plan-context-usage', auth, bind, (req, res) => {
     const bound = boundRuntime(req, res);
     if (!bound) return;
     const isObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -92,7 +92,7 @@ export function registerGeminiPlanWorkerRoutes(app, { auth, stmts, io = null, to
     res.json({ ok: true });
   });
 
-  app.post('/api/gemini-plan-models', auth, (req, res) => {
+  app.post('/api/gemini-plan-models', auth, bind, (req, res) => {
     const bound = boundRuntime(req, res);
     if (!bound) return;
     const listed = Array.isArray(req.body?.models) ? req.body.models.slice(0, MODELS_MAX) : null;
@@ -106,7 +106,7 @@ export function registerGeminiPlanWorkerRoutes(app, { auth, stmts, io = null, to
     res.json({ ok: true, saved });
   });
 
-  app.post('/api/gemini-plan-session-info', auth, (req, res) => {
+  app.post('/api/gemini-plan-session-info', auth, bind, (req, res) => {
     const bound = boundRuntime(req, res);
     if (!bound) return;
     const title = text(req.body?.title, TITLE_MAX).replace(/[\u0000-\u001f]+/g, ' ').trim();
@@ -120,7 +120,7 @@ export function registerGeminiPlanWorkerRoutes(app, { auth, stmts, io = null, to
     res.json({ ok: true, applied: true });
   });
 
-  app.post('/api/gemini-plan-signed-out', auth, (req, res) => {
+  app.post('/api/gemini-plan-signed-out', auth, bind, (req, res) => {
     const bound = boundRuntime(req, res);
     if (!bound) return;
     try { geminiPlanSettingsService?.markSignedOut?.(); } catch {}

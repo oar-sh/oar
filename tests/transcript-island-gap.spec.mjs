@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { bootstrapConversation, createFakeWorker, respondAsWorker, settleFakeWorkers } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -165,7 +166,7 @@ for (const [name, device] of Object.entries(DEVICES)) {
         const { messageId: third } = await relay.queue("When does the ferry run");
         await expect(badge).toHaveText("3");
         await expect(button).toBeVisible();
-        await expect(button).toHaveAttribute("aria-label", "Jump to the latest message (3 new)");
+        await expect(button).toHaveAttribute("aria-label", tEn("tasks.jump.labelCount", { count: 3 }));
         expect(await pageRows(page), "nothing was put under the window").toEqual(islandRows);
         // The turn starts: no live bubble under the window.
         await relay.dequeue(third);

@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { apiOf } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The Pipelines view and its editor, on a relay of its own:
@@ -131,7 +132,7 @@ test.describe.serial("the Pipelines editor", () => {
 
     for (const type of ["agent", "check", "owner_gate"]) await editor.locator(`.pipeline-palette-item[data-segment-type="${type}"]`).click();
     await expect(editor.locator(".pipeline-node:not(.is-inputs)")).toHaveCount(3);
-    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText(tEn("pipelines.view.unsaved"));
     // The new one is selected: the properties panel shows it.
     await expect(editor.locator(".pipeline-node.is-selected")).toHaveAttribute("data-node", "owner-gate");
     await expect(editor.locator(".pipeline-props")).toBeVisible();
@@ -237,10 +238,10 @@ test.describe.serial("the Pipelines editor", () => {
     }));
     await timeout.fill("30");
     await timeout.press("Tab");
-    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText(tEn("pipelines.view.unsaved"));
     await editor.locator("[data-pipeline-save]").click();
     await expect(editor.locator(".pipeline-banner.is-notice")).toContainText("Not saved. The change could not be checked");
-    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText(tEn("pipelines.view.unsaved"));
     expect((await api("/api/pipelines/demo")).payload.pipeline.version).toBe(before);
     await page.unroute("**/api/pipelines/check");
     await editor.locator("[data-pipeline-save]").click();
@@ -270,7 +271,7 @@ test.describe.serial("the Pipelines editor", () => {
     await page.unroute("**/api/pipelines/check");
 
     // A session's pipeline pill opens a run in place of the editor: unsaved changes ask first; Cancel keeps them.
-    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText(tEn("pipelines.view.unsaved"));
     await page.evaluate(() => {
       const pill = document.createElement("button");
       pill.type = "button";
@@ -288,15 +289,15 @@ test.describe.serial("the Pipelines editor", () => {
     await expect.poll(() => asked).toBe(1);
     await expect(editor).toBeVisible();
     await expect(cwd).toHaveValue("work");
-    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText(tEn("pipelines.view.unsaved"));
     await page.evaluate(() => document.querySelector("body > .conv-pipeline-pill")?.remove());
 
     // Leaving for another view with unsaved changes asks; Cancel stays in the editor.
-    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText(tEn("pipelines.view.unsaved"));
     page.once("dialog", (dialog) => dialog.dismiss());
     await page.evaluate(() => window.toggleProjectsView());
     await expect(editor).toBeVisible();
-    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText(tEn("pipelines.view.unsaved"));
     await expect(page.locator("#pipelines-btn")).toHaveAttribute("aria-pressed", "true");
     page.once("dialog", (dialog) => dialog.accept());
     await page.evaluate(() => window.toggleProjectsView());
@@ -406,7 +407,7 @@ test.describe.serial("the Pipelines editor", () => {
     await expect(editor.locator(".pipeline-key")).toHaveText("gated");
     await editor.locator("[data-pipeline-run]").click();
     const form = editor.locator("[data-pipeline-run-form]");
-    await expect(form).toContainText("It takes no inputs.");
+    await expect(form).toContainText(tEn("pipelines.run.noInputs"));
     const started = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/runs") && response.request().method() === "POST");
     await form.locator('button[type="submit"]').click();
     const runId = (await (await started).json()).run.id;
@@ -420,7 +421,7 @@ test.describe.serial("the Pipelines editor", () => {
     await page.evaluate(() => window.toggleInboxView());
     const item = page.locator(".inbox-view .inbox-item", { hasText: "Ship the release?" });
     await expect(item).toHaveCount(1, { timeout: 30_000 });
-    await expect(item.locator(".inbox-item-session")).toHaveText("Not in a session");
+    await expect(item.locator(".inbox-item-session")).toHaveText(tEn("inbox.card.notInSession"));
     await expect(item.locator(".inbox-open-session")).toHaveCount(0);
     await expect(item.locator('.inbox-choice[data-choice="Ship it"]')).toBeVisible();
 
@@ -502,7 +503,7 @@ test.describe.serial("the Pipelines editor", () => {
     const timeout = editor.locator(".pipeline-props").locator(`[data-path='${JSON.stringify(["segments", "third", "timeout_minutes"])}']`).first().locator("input").first();
     await timeout.fill("20");
     await timeout.press("Tab");
-    await expect(editor.locator(".pipeline-dirty")).toHaveText("unsaved changes");
+    await expect(editor.locator(".pipeline-dirty")).toHaveText(tEn("pipelines.view.unsaved"));
     await editor.locator("[data-pipeline-save]").click();
     await expect(editor.locator(".pipeline-banner.is-notice")).toHaveText(/Saved as revision 2\./);
     const saved = (await api("/api/pipelines/placed")).payload.pipeline;

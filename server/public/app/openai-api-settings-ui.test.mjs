@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // Settings → Providers → OpenAI API, the native section: it renders into markup
 // that lives in index.html, so this runs against the real file. JSDOM does
@@ -102,7 +103,7 @@ test('every switch in the OpenAI API and Codex tabs says what it costs, on the l
     }
   }
   assert.equal(el('openai-native-section').tagName, 'DETAILS', 'the Claude Code engine is a folded group');
-  assert.match(el('openai-native-section').querySelector('summary').textContent, /Claude Code engine \(beta\)/);
+  assert.match(el('openai-native-section').querySelector('summary').textContent, new RegExp(escapeRe(tEn('shell.settings.openai.claudeCodeEngineBeta'))));
 });
 
 test('Save cap sends only the cap, keeps the levers being edited, and needs the key', async () => {
@@ -134,7 +135,7 @@ test('Save cap sends only the cap, keeps the levers being edited, and needs the 
 test('a saved key is the OpenAI tab\'s: its masked hint, no second key field', async () => {
   reset();
   await ui.syncOpenAIApiSettingsInputs();
-  assert.equal(el('openai-native-key-note').textContent, 'Uses the OpenAI key above.');
+  assert.equal(el('openai-native-key-note').textContent, tEn('images.api.usesKey'));
   assert.equal(el('openai-native-key-input').hidden, true);
   assert.equal(el('openai-native-key-input').value, '');
   assert.equal(el('openai-native-enabled-toggle').checked, false);

@@ -33,6 +33,7 @@ import {
   toTrimmedString,
 } from './plan-usage-contract.mjs';
 import { CLAUDE_USAGE_URL, buildClaudeSessionSections, formatClaudeMoney } from './plan-usage-claude.mjs';
+import { tServer, tpServer } from '../i18n.mjs';
 
 export const CLAUDE_CLOUD_PROVIDER_ID = 'claude-cloud';
 export const CLAUDE_CLOUD_LABEL = 'Claude Cloud';
@@ -41,21 +42,24 @@ const CLAUDE_CODE_WEB_URL = 'https://claude.ai/code';
 
 // Null-prototype: the keys come from an API body.
 const DOLLAR_BUCKET_LABELS = Object.freeze(Object.assign(Object.create(null), {
-  iguana_necktie: 'Cloud sessions credit',
+  iguana_necktie: (locale) => tServer(locale, 'planUsage.claudeCloud.bucket.cloudSessions', 'Cloud sessions credit'),
 }));
 
-/** "maple_sprocket" → "Maple sprocket credit": the label of a bucket the table does not know. */
-export function humanizeDollarBucketKey(key) {
+/**
+ * "maple_sprocket" → "Maple sprocket credit": the label of a bucket the table
+ * does not know (the words are the API's codename, only "credit" is text).
+ */
+export function humanizeDollarBucketKey(key, { locale = 'en' } = {}) {
   const words = String(key ?? '').replace(/[^A-Za-z0-9]+/g, ' ').trim().toLowerCase();
-  if (!words) return 'Credit';
-  return `${words.charAt(0).toUpperCase()}${words.slice(1)} credit`;
+  if (!words) return tServer(locale, 'planUsage.claudeCloud.bucket.credit', 'Credit');
+  return tServer(locale, 'planUsage.claudeCloud.bucket.named', '{name} credit', { name: `${words.charAt(0).toUpperCase()}${words.slice(1)}` });
 }
 
 /**
  * The dollar buckets of an account usage body, in the body's order: every
  * top-level value that is an object with a numeric `limit_dollars`.
  */
-export function listClaudeDollarBuckets(usageBody) {
+export function listClaudeDollarBuckets(usageBody, { locale = 'en' } = {}) {
   if (!usageBody || typeof usageBody !== 'object' || Array.isArray(usageBody)) return [];
   const buckets = [];
   for (const [key, value] of Object.entries(usageBody)) {
@@ -64,7 +68,7 @@ export function listClaudeDollarBuckets(usageBody) {
     if (limitUsd === null) continue;
     buckets.push({
       key,
-      label: DOLLAR_BUCKET_LABELS[key] || humanizeDollarBucketKey(key),
+      label: DOLLAR_BUCKET_LABELS[key]?.(locale) || humanizeDollarBucketKey(key, { locale }),
       limitUsd,
       usedUsd: toFiniteNumber(value.used_dollars),
       remainingUsd: toFiniteNumber(value.remaining_dollars),
@@ -105,12 +109,13 @@ export function buildClaudeCloudPlanCard({
   usage = null,
   capturedAt = null,
   configured = true,
+  locale = 'en',
 } = {}) {
   // Opt-in like Grok: no card at all while the provider is off.
   if (!configured) return null;
 
   const hasAccount = !!account?.usage && typeof account.usage === 'object';
-  const buckets = hasAccount ? listClaudeDollarBuckets(account.usage) : [];
+  const buckets = hasAccount ? listClaudeDollarBuckets(account.usage, { locale }) : [];
   const meters = buckets.map((bucket) => buildMeter({
     id: `claude-cloud-credit-${bucket.key.replace(/[^A-Za-z0-9_]+/g, '-')}`,
     label: bucket.label,
@@ -130,38 +135,44 @@ export function buildClaudeCloudPlanCard({
   const conversationCount = Math.max(0, Math.round(toFiniteNumber(spend?.conversationCount) || 0));
   if (conversationCount > 0) {
     const totalUsd = pickNonNegative(spend?.totalUsd) ?? 0;
-    const countText = `${conversationCount} cloud conversation${conversationCount === 1 ? '' : 's'}`;
+    const countText = tpServer(locale, 'planUsage.claudeCloud.conversations', {
+      one: '{count} cloud conversation',
+      other: '{count} cloud conversations',
+    }, { count: conversationCount });
+    const spendLabel = tServer(locale, 'planUsage.claudeCloud.spend.label', 'Cloud spend (OAR sessions)');
     meters.push(buildMeter({
       id: 'claude-cloud-spend',
-      label: 'Cloud spend (OAR sessions)',
+      label: spendLabel,
       unit: 'usd',
       used: totalUsd,
       emphasis: hasCredit ? 'secondary' : 'primary',
-      note: `${countText} on this relay. Anthropic’s reported cost, not a billing statement.`,
+      note: tServer(locale, 'planUsage.claudeCloud.spend.meterNote', '{conversations} on this relay. Anthropic’s reported cost, not a billing statement.', { conversations: countText }),
     }));
-    const rows = [{ label: 'All cloud conversations', value: formatClaudeMoney(totalUsd), hint: countText }];
+    const rows = [{ label: tServer(locale, 'planUsage.claudeCloud.spend.allConversations', 'All cloud conversations'), value: formatClaudeMoney(totalUsd, null, locale), hint: countText, money: true }];
     if (spend?.conversation && typeof spend.conversation === 'object') {
       const cost = pickNonNegative(spend.conversation.costUsd);
       rows.push({
-        label: 'This conversation',
-        value: cost === null ? '—' : formatClaudeMoney(cost),
-        hint: cost === null ? 'No cost reported yet' : null,
+        label: tServer(locale, 'planUsage.claudeCloud.spend.thisConversation', 'This conversation'),
+        value: cost === null ? '—' : formatClaudeMoney(cost, null, locale),
+        hint: cost === null ? tServer(locale, 'planUsage.claudeCloud.spend.noCostYet', 'No cost reported yet') : null,
+        ...(cost === null ? {} : { money: true }),
       });
     }
     details.push(buildDetailSection({
       id: 'claude-cloud-spend',
-      label: 'Cloud spend (OAR sessions)',
-      note: 'The cost Anthropic reports per cloud session, summed over the cloud conversations this relay still has. Not a billing statement; sessions started elsewhere are not included.',
+      label: spendLabel,
+      note: tServer(locale, 'planUsage.claudeCloud.spend.sectionNote', 'The cost Anthropic reports per cloud session, summed over the cloud conversations this relay still has. Not a billing statement; sessions started elsewhere are not included.'),
       rows,
     }));
   }
 
   details.push(...buildClaudeSessionSections(usage?.session, {
     idPrefix: 'claude-cloud',
-    sessionLabel: 'Latest cloud session report',
-    modelsLabel: 'By model (latest cloud session report)',
-    costLabel: 'Reported cost',
-    costHint: 'Anthropic’s reported cost, not a billing statement',
+    locale,
+    sessionLabel: tServer(locale, 'planUsage.claudeCloud.session.label', 'Latest cloud session report'),
+    modelsLabel: tServer(locale, 'planUsage.claudeCloud.session.modelsLabel', 'By model (latest cloud session report)'),
+    costLabel: tServer(locale, 'planUsage.claudeCloud.session.costLabel', 'Reported cost'),
+    costHint: tServer(locale, 'planUsage.claudeCloud.session.costHint', 'Anthropic’s reported cost, not a billing statement'),
   }));
 
   const notes = [];
@@ -170,14 +181,14 @@ export function buildClaudeCloudPlanCard({
     notes.push({
       id: 'claude-cloud-credit-offer',
       text: offer.amount
-        ? `A cloud credit of ${offer.amount} is available to claim on claude.ai.`
-        : 'A cloud credit is available to claim on claude.ai.',
-      link: { label: 'Open the usage page', url: CLAUDE_USAGE_URL },
+        ? tServer(locale, 'planUsage.claudeCloud.offer.amount', 'A cloud credit of {amount} is available to claim on claude.ai.', { amount: offer.amount })
+        : tServer(locale, 'planUsage.claudeCloud.offer.plain', 'A cloud credit is available to claim on claude.ai.'),
+      link: { label: tServer(locale, 'planUsage.claudeCloud.openUsagePage', 'Open the usage page'), url: CLAUDE_USAGE_URL },
     });
   }
   notes.push({
     id: 'claude-cloud-billing',
-    text: 'Cloud turns spend the cloud credit first; without a credit they count against the Claude limits (5-hour and weekly).',
+    text: tServer(locale, 'planUsage.claudeCloud.billingNote', 'Cloud turns spend the cloud credit first; without a credit they count against the Claude limits (5-hour and weekly).'),
   });
 
   const resolvedMeters = meters.filter(Boolean);
@@ -186,11 +197,11 @@ export function buildClaudeCloudPlanCard({
   let message = null;
   if (!hasAccount) {
     status = resolvedMeters.length || resolvedDetails.length ? STATUS_PARTIAL : STATUS_UNAVAILABLE;
-    message = ['The account usage could not be read, so a cloud credit is not shown.', toTrimmedString(account?.error)]
+    message = [tServer(locale, 'planUsage.claudeCloud.accountUnread', 'The account usage could not be read, so a cloud credit is not shown.'), toTrimmedString(account?.error)]
       .filter(Boolean)
       .join(' ');
   } else if (!resolvedMeters.length) {
-    message = 'This account holds no cloud credit, and no cloud conversation on this relay has run yet.';
+    message = tServer(locale, 'planUsage.claudeCloud.nothingYet', 'This account holds no cloud credit, and no cloud conversation on this relay has run yet.');
   }
 
   return buildProviderCard({
@@ -204,8 +215,8 @@ export function buildClaudeCloudPlanCard({
     details: resolvedDetails,
     notes,
     links: [
-      { label: 'Claude usage settings', url: CLAUDE_USAGE_URL },
-      { label: 'Claude Code on the web', url: CLAUDE_CODE_WEB_URL },
+      { label: tServer(locale, 'planUsage.claudeCloud.usageSettingsLink', 'Claude usage settings'), url: CLAUDE_USAGE_URL },
+      { label: tServer(locale, 'planUsage.claudeCloud.codeWebLink', 'Claude Code on the web'), url: CLAUDE_CODE_WEB_URL },
     ],
   });
 }

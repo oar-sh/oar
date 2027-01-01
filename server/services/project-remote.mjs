@@ -35,7 +35,9 @@
 // what was queued. A queued write goes out again from here (replay), past
 // the same gates at that time but the reach, which was judged when the
 // session made the call; no card, no count. A write that carries a version
-// goes only to a relay that checks it (`remoteRelays.projects` 3 or more).
+// goes only to a relay that checks it (`remoteRelays.projects` 3 or more). A
+// queued state change with an appended note goes as two writes, the note
+// after the state, to a relay below 9 (`sendRow`).
 //
 // Every read_project answered there refreshes this relay's copy of that
 // project's standing rules (project-rules.mjs: delivered to sessions with
@@ -52,7 +54,7 @@ import {
   remoteRelayPermissionAllows,
 } from '../../shared/remote-relay-contract.mjs';
 import { failure, homePermissionRefusal, isRemoteRelayError, isTransientRemoteError, isMissingRemoteRoute, shortId } from './remote-relay-replies.mjs';
-import { PROJECT_ERRORS, ProjectError, normalizeCommit, normalizeProjectKey } from './project-service.mjs';
+import { PROJECT_ERRORS, ProjectError, normalizeCommit, normalizeProjectKey, ownerOnlyMove } from './project-service.mjs';
 import { settleOrigin } from './pending-link.mjs';
 import { creatorLineageField, requestedProjectRef } from './session-project-ref.mjs';
 import { compactRead, findSliceIn, logCode, neededRights, planProjectWrite, projectRefusal, readAction, refuseOwnerOnlyMove, refusePeerOwnerStep, sliceRead, withCommitCheck } from './project-peer.mjs';
@@ -60,6 +62,7 @@ import { RECHECK_ACTION, isSlowDown, mayQueueSlice, olderUpdatesText, outboxFail
 import { uncheckedUsageLinks, usageWarning } from './project-usage-links.mjs';
 import { sliceTargetBranch } from './project-slice-target.mjs';
 import { repoHintFor } from './project-repo-card.mjs';
+import { withRefusalHint } from './project-commit-check.mjs';
 import { createCallSnapshots } from './project-usage-snapshot.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
@@ -72,6 +75,16 @@ export const PROJECTS_WITH_VERSIONS = 3;
 export const PROJECTS_WITH_OWNER_PAGE = 4;
 // The tracker level that takes a slice's own target branch (target_branch).
 export const PROJECTS_WITH_SLICE_TARGET = 6;
+// The tracker level that takes update_slice repo (external evidence) and its
+// check under its own key, externalCheck. An older home would drop repo and
+// book the commit as its own repository's: such a write is never sent there.
+export const PROJECTS_WITH_EXTERNAL_EVIDENCE = 8;
+// The tracker level that says a queued update_slice with a state change and
+// an appended note is applied whole when it is replayed; below it the outbox
+// sends the note as its own write once the state change landed (sendRow).
+export const PROJECTS_WITH_NOTE_REPLAY = 9;
+// The write id of that note: the row's own, with this after it.
+const NOTE_WRITE_SUFFIX = ':note';
 const PROJECT_ID_RE = /^prj_[A-Za-z0-9_-]{1,190}$/;
 const SLICE_ID_RE = /^slc_[A-Za-z0-9_-]{1,190}$/;
 const LIST_TIMEOUT_MS = 5000;
@@ -143,7 +156,9 @@ function keyOf(ref) {
 /**
  * `relayAccess(conversationId, entry)`, `buildOrigin(ctx)` and
  * `mapRemoteError(error, relay, { action, args })` are the dispatcher's;
- * `askRights(call, needed, relay)` and `checkForVerify(args)` the project
+ * `askRights(call, needed, relay)`, `checkForVerify(args)` and
+ * `refusalHint(check)` (a failed check's words, naming this relay's
+ * checkout: added to the home's refusal here, never sent) the project
  * tool's; `projectRefs` the session refs (or null); `outbox` the tracker
  * outbox (or null); `callerGone(conversationId)` whether a session was
  * deleted here; `noteVerified(input)` hears of each `verified` the home
@@ -162,6 +177,7 @@ export function createProjectRemote({
   auditWrite = () => {},
   askRights,
   checkForVerify = async () => null,
+  refusalHint = () => '',
   ensureLine = async () => null,
   randomUUID,
   outbox = null,
@@ -264,6 +280,20 @@ export function createProjectRemote({
     if (!sliceTargetsOf(args) || ctx.trackerLevel >= PROJECTS_WITH_SLICE_TARGET) return;
     stop(409, REMOTE_RELAY_ERROR_CODES.projectHomeOutdated,
       `Relay "${ctx.relay.name}" runs an older OAR that does not know a slice's own target branch (${PROJECTS_CAPABILITY} ${PROJECTS_WITH_SLICE_TARGET}): nothing was sent or changed. Send it without target_branch.`,
+      { relay: ctx.relay.name, capability: PROJECTS_CAPABILITY, note: 'Ask the user to update that relay.' });
+  }
+
+  // Evidence from another repository (update_slice repo), to a relay that
+  // would drop repo and take the commit as its own repository's: refused,
+  // never sent.
+  function externalsOf(action, args) {
+    return action === 'update_slice' && args?.repo !== undefined;
+  }
+
+  function needExternal(ctx, action, args) {
+    if (!externalsOf(action, args) || ctx.trackerLevel >= PROJECTS_WITH_EXTERNAL_EVIDENCE) return;
+    stop(409, REMOTE_RELAY_ERROR_CODES.projectHomeOutdated,
+      `Relay "${ctx.relay.name}" runs an older OAR that does not know evidence from another repository (repo; ${PROJECTS_CAPABILITY} ${PROJECTS_WITH_EXTERNAL_EVIDENCE}): nothing was sent or changed.`,
       { relay: ctx.relay.name, capability: PROJECTS_CAPABILITY, note: 'Ask the user to update that relay.' });
   }
 
@@ -682,10 +712,12 @@ export function createProjectRemote({
    * needs the project's repo, from that read or the last one; its commit
    * check is made now. Null when it may not wait (it then answers as it
    * would without the outbox): also when it needs an agent right on the
-   * slice as seen here.
+   * slice as seen here. External evidence (repo) never waits unsent: the
+   * home's level is not known, and no check of the project's repository
+   * may stand for it.
    */
   async function queueUnsent(call, ctx, action, args, { view = null } = {}) {
-    if (!outbox?.available() || !mayQueueSlice(action, args)) return null;
+    if (!outbox?.available() || !mayQueueSlice(action, args) || externalsOf(action, args)) return null;
     const home = text(ctx.relay?.relayId);
     if (!home) return null;
     let ids = null;
@@ -704,11 +736,11 @@ export function createProjectRemote({
     }
     if (!ids) return null;
     const seen = view || outbox.knownView(home, ids.projectId, ids.sliceId);
-    // A move the owner alone makes is refused now, as the home refuses it.
-    refuseOwnerOnlyAsSeen(seen, ids.sliceId, args.state);
-    if (needsRightAsSeen(call, ctx, action, { ...args, slice: ids.sliceId }, seen)) return null;
-    // Refused now, as the home would refuse it when it lands.
+    // Refused now, as the home would refuse it when it lands: the commit
+    // first, then a move the owner alone makes (the home's order).
     if (args.commit !== undefined) normalizeCommit(args.commit);
+    if (!ownerOnlyMayWait(seen, ids.sliceId, args)) return null;
+    if (needsRightAsSeen(call, ctx, action, { ...args, slice: ids.sliceId }, seen)) return null;
     let commitCheck = null;
     let repo = null;
     if (args.state === 'verified') {
@@ -734,17 +766,23 @@ export function createProjectRemote({
     });
   }
 
-  // The owner-only rule on the slice as `seen` here; a slice it does not
-  // show waits by its ids (the home judges it).
-  function refuseOwnerOnlyAsSeen(seen, sliceId, state) {
-    if (!seen || !state) return;
+  // The owner-only rule on the slice as `seen` here, after the commit, as
+  // the home judges it: such a move is refused (its details as the home's);
+  // with a version other than the one seen (the home answers a conflict
+  // first) it is not judged here and does not wait (false). A slice `seen`
+  // does not show waits by its ids (the home judges it).
+  function ownerOnlyMayWait(seen, sliceId, args) {
+    if (!seen || !args.state) return true;
     let slice = null;
     try {
       slice = findSliceIn(seen, sliceId);
     } catch {
-      return;
+      return true;
     }
-    refuseOwnerOnlyMove(slice, state);
+    if (!ownerOnlyMove(slice.state, args.state)) return true;
+    if (args.version != null && Number(args.version) !== slice.version) return false;
+    refuseOwnerOnlyMove(slice, args.state);
+    return true;
   }
 
   // Whether the update needs an agent right on the project as `seen` here
@@ -776,6 +814,9 @@ export function createProjectRemote({
     } catch {
       return null;
     }
+    // A move the owner alone makes never waits: refused as the home refuses
+    // it (its commit was judged before it went out).
+    if (!ownerOnlyMayWait(view, slice.id, args)) return null;
     return enqueue(call, ctx, {
       projectId: view.project.id,
       writeId: payload.writeId,
@@ -783,6 +824,10 @@ export function createProjectRemote({
         args: payload.args,
         rights: [],
         ...(payload.commitCheck ? { commitCheck: payload.commitCheck, repo: plan.verify?.repo || null, ...(plan.verify?.targetBranch ? { targetBranch: plan.verify.targetBranch } : {}) } : {}),
+        // A write with repo may not wait today (mayQueueSlice); should it,
+        // its check waits under its own key, with no repo, and never becomes
+        // the project's commit check on replay.
+        ...(payload.externalCheck ? { externalCheck: payload.externalCheck } : {}),
         sliceId: slice.id,
         sliceKey: slice.key,
       },
@@ -846,14 +891,27 @@ export function createProjectRemote({
     refusePeerOwnerStep(plan);
     const needed = neededRights(plan);
     const granted = await askRights(call, needed, { name: ctx.relay.name, local: false });
-    const commitCheck = plan.verify
+    const check = plan.verify
       ? await checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, targetBranch: plan.verify.targetBranch, commit: plan.verify.commit, signal: call.signal })
       : null;
+    // A check of another repository (external evidence) goes under its own
+    // key: never commitCheck, never the project's verified or merged check.
+    const commitCheck = plan.verify?.external ? null : check;
+    const externalCheck = plan.verify?.external ? check : null;
+    // A backfill's merged commits, checked here in one batch as this relay checks its other bookings.
+    const backfillChecks = plan.backfill?.length ? [] : null;
+    if (backfillChecks) {
+      await Promise.all(plan.backfill.map(async (job) => {
+        backfillChecks[job.index] = await checkForVerify({ conversationId: call.conversationId, repo: job.repo, targetBranch: job.targetBranch, commit: job.commit, signal: call.signal });
+      }));
+    }
     const payload = {
       args: sent,
       writeId: text(randomUUID()),
       projectRightsAllowed: granted,
       ...(commitCheck ? { commitCheck } : {}),
+      ...(externalCheck ? { externalCheck } : {}),
+      ...(backfillChecks ? { backfillChecks: Array.from(backfillChecks, (item) => item || null) } : {}),
     };
     // An older home knows no slices.move, no milestones.update, no
     // repository proposal, no merged mark and no update_slice depends_on: it drops them unseen and runs the rest, or, with
@@ -865,6 +923,9 @@ export function createProjectRemote({
     const marks = plan.steps.some((step) => step.step === 'merged');
     const targets = plan.steps.some((step) => step.step === 'target_branch');
     const deps = plan.steps.some((step) => step.step === 'depends_on');
+    const backfills = plan.steps.some((step) => step.step === 'backfill');
+    // External evidence: a home that knows it says so on the step (an older one books the commit as its own repo's).
+    const externals = !!text(sent?.repo) && plan.steps.some((step) => step.step === 'state' || step.step === 'merged');
     const olderHome = (done, missing) => {
       const created = done.some((step) => step?.step === 'create');
       const what = missing.join(' and ');
@@ -886,6 +947,8 @@ export function createProjectRemote({
         ...(marks && !list.some((step) => step?.step === 'merged') ? ['the merged mark'] : []),
         ...(targets && !list.some((step) => step?.step === 'target_branch') ? ['target_branch'] : []),
         ...(deps && !list.some((step) => step?.step === 'depends_on') ? ['depends_on'] : []),
+        ...(backfills && !list.some((step) => step?.step === 'backfill') ? ['the backfill'] : []),
+        ...(externals && !list.some((step) => step?.external || step?.unchanged) ? ['the external evidence (repo)'] : []),
       ];
     };
     ctx.writing = true;
@@ -893,7 +956,13 @@ export function createProjectRemote({
     try {
       body = await onHome(ctx, action, payload, { retry: true, callId: view?.project?.id || null });
     } catch (error) {
-      if ((moves || updates || appends || proposes || marks || targets || deps) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
+      // The home refused this relay's failed check: its refusal names the
+      // checkout the check read here, for the calling agent only.
+      if (check && isRemoteRelayError(error) && isPlainObject(error.remoteBody) && text(error.remoteBody.code) === PROJECT_ERRORS.commitCheckFailed) {
+        const hint = refusalHint(check);
+        if (hint) error.remoteBody = { ...error.remoteBody, error: withRefusalHint(text(error.remoteBody.error) || text(error.message), hint) };
+      }
+      if ((moves || updates || appends || proposes || marks || targets || deps || backfills) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error))) olderHome([], missingOf([]));
       // No answer: an update that may wait is queued under its write id;
       // any other that may have reached the home is told so, with its write
       // id, and does not wait.
@@ -947,6 +1016,7 @@ export function createProjectRemote({
       if (writes) {
         needVersions(ctx, args);
         needSliceTarget(ctx, args);
+        needExternal(ctx, action, args);
       }
       let body;
       if (proposes) body = await propose(ctx, args, scope);
@@ -1002,6 +1072,99 @@ export function createProjectRemote({
 
   const homeNames = new Map();
 
+  // A replay that got no answer or a refusal: only a check here or the
+  // home's 4xx refuses a row; any 5xx is tried again, as a 429 (the 14 days
+  // bound it).
+  function replayFailure(error) {
+    const failed = outboxFailure(error);
+    if (error instanceof Reply) return { applied: false, status: error.reply.status, code: text(error.reply.body?.code) || REMOTE_RELAY_ERROR_CODES.internal };
+    if (failed === 'moving') return { stop: 'project' };
+    if (failed || isSlowDown(error) || Number(error?.status) >= 500 || !isRemoteRelayError(error) || !remoteCode(error)) return { stop: 'home' };
+    return { applied: false, status: Number(error.status) || 400, code: remoteCode(error), details: error.remoteBody?.details };
+  }
+
+  const doneOf = (answer) => (Array.isArray(answer?.done) ? answer.done : []);
+  const appliedRow = (done) => ({ applied: true, status: 200, done, duplicate: done.length > 0 && done.every((step) => step?.duplicate === true) });
+  // A note the home did not take: the row is refused and its caller told;
+  // `done` keeps what did land (the state change).
+  const noteNotTaken = (done) => ({ applied: false, status: 409, code: REMOTE_RELAY_PROJECT_OUTBOX_CODES.noteNotApplied, done });
+  const takesNote = (done) => done.some((step) => step?.step === 'append_note');
+  // An older home's refusal of an update_slice that, without the note it
+  // does not know, has nothing to do.
+  const isEmptyWrite = (error) => isRemoteRelayError(error) && remoteCode(error) === REMOTE_RELAY_ERROR_CODES.invalidInput && /needs something to do/.test(text(error?.remoteBody?.error));
+
+  /**
+   * One queued row sent to its home (past the gates of `replay`): the
+   * outcome as `replay` answers it; throws what the home answered otherwise.
+   * An update_slice with a state change and an appended note goes in two
+   * writes to a home below PROJECTS_WITH_NOTE_REPLAY (one that does not
+   * announce it applies both in one write: an older one drops the note
+   * unseen and applies the rest): the update without the note under the
+   * row's write id, then, once that landed, the note alone under
+   * `<write id>:note`, on the slice by its id, with no version, evidence or
+   * right. A row whose whole update may have reached the home already (sent
+   * at call time, or tried before with no step kept) goes whole, as it first
+   * went (the home applies a write id once). Which way,
+   * and a state write that landed, is kept on the row before the next send,
+   * so no step goes twice and a later pass goes on where this one stopped.
+   * A note the home did not take settles the row PROJECT_NOTE_NOT_APPLIED.
+   */
+  async function sendRow(ctx, row, body, conversationId) {
+    const args = isPlainObject(body.args) ? body.args : {};
+    const checked = isPlainObject(body.commitCheck) && !externalsOf(row.action, args);
+    const callId = PROJECT_ID_RE.test(text(row.project_id)) ? row.project_id : null;
+    const send = (sent, writeId, { evidence = true } = {}) => onHome(ctx, row.action, {
+      args: sent,
+      writeId,
+      projectRightsAllowed: evidence && Array.isArray(body.rights) ? body.rights : [],
+      ...(evidence && checked ? { commitCheck: body.commitCheck } : {}),
+      ...(evidence && isPlainObject(body.externalCheck) ? { externalCheck: body.externalCheck } : {}),
+    }, { retry: true, callId, replay: true });
+    const landed = (answer) => {
+      if (!checked) return;
+      const projectId = text(answer?.projectId) || text(row.project_id);
+      const repo = isPlainObject(body.repo) ? body.repo : outbox?.knownRepo(text(ctx.relay.relayId), projectId)?.repo || null;
+      tookVerified({ home: ctx.relay.relayId, projectId, sliceId: text(answer?.sliceId) || text(body.sliceId), commitCheck: body.commitCheck, repo, ...(text(body.targetBranch) ? { targetBranch: text(body.targetBranch) } : {}), conversationId, answer });
+    };
+    const notes = row.action === 'update_slice' && args.append_note !== undefined;
+    const sliceId = SLICE_ID_RE.test(text(body.sliceId)) ? text(body.sliceId) : '';
+    let step = notes ? outbox?.replayStep?.(row) || null : null;
+    if (notes && !step) {
+      // A row tried before without a step kept went whole (an earlier build).
+      const split = ctx.trackerLevel < PROJECTS_WITH_NOTE_REPLAY && !!text(args.state) && !row.maybe_sent && !(Number(row.attempts) > 0) && !!sliceId && !!callId;
+      step = { mode: split ? 'split' : 'whole' };
+      outbox?.keepReplayStep?.(row, step);
+    }
+    if (!notes || step.mode !== 'split') {
+      let answer;
+      try {
+        answer = await send(args, row.write_id);
+      } catch (error) {
+        if (notes && isEmptyWrite(error)) return noteNotTaken([]);
+        throw error;
+      }
+      landed(answer);
+      const done = doneOf(answer);
+      return notes && !takesNote(done) ? noteNotTaken(done) : appliedRow(done);
+    }
+    let stateDone = Array.isArray(step.stateDone) ? step.stateDone : null;
+    if (!stateDone) {
+      const { append_note: _note, ...rest } = args;
+      const answer = await send(rest, row.write_id);
+      landed(answer);
+      stateDone = doneOf(answer).map((item) => ({ step: text(item?.step), ...(text(item?.id) ? { id: text(item.id) } : {}), ...(item?.duplicate === true ? { duplicate: true } : {}) }));
+      outbox?.keepReplayStep?.(row, { ...step, stateDone });
+    }
+    try {
+      const done = doneOf(await send({ project: callId, slice: sliceId, append_note: args.append_note }, `${row.write_id}${NOTE_WRITE_SUFFIX}`, { evidence: false }));
+      return takesNote(done) ? appliedRow([...stateDone, ...done]) : noteNotTaken(stateDone);
+    } catch (error) {
+      if (isEmptyWrite(error)) return noteNotTaken(stateDone);
+      const failed = replayFailure(error);
+      return failed.stop ? failed : { ...failed, done: stateDone };
+    }
+  }
+
   /**
    * One row of the outbox, sent again to its home: `{ held }` (the home is
    * not paired now), `{ stop: 'home' | 'project' }` (no answer, slow down,
@@ -1029,32 +1192,17 @@ export function createProjectRemote({
         ctx.origin = { ...(await buildOrigin(ctx)), ...creatorLineageField(projectRefs, conversationId) };
         if (!(await hasTracker(ctx))) {
           result = { applied: false, code: REMOTE_RELAY_ERROR_CODES.unsupported };
-        } else if ((versionsOf(body.args) && ctx.trackerLevel < PROJECTS_WITH_VERSIONS) || (sliceTargetsOf(body.args) && ctx.trackerLevel < PROJECTS_WITH_SLICE_TARGET)) {
-          // A versioned write is never applied unchecked, nor a target branch dropped.
+        } else if ((versionsOf(body.args) && ctx.trackerLevel < PROJECTS_WITH_VERSIONS) || (sliceTargetsOf(body.args) && ctx.trackerLevel < PROJECTS_WITH_SLICE_TARGET)
+          || (externalsOf(row.action, body.args) && ctx.trackerLevel < PROJECTS_WITH_EXTERNAL_EVIDENCE)) {
+          // A versioned write is never applied unchecked, nor a target branch
+          // dropped, nor external evidence sent to a home that would book it
+          // as its own repository's.
           result = { applied: false, status: 409, code: REMOTE_RELAY_ERROR_CODES.projectHomeOutdated };
         } else {
-          const answer = await onHome(ctx, row.action, {
-            args: body.args || {},
-            writeId: row.write_id,
-            projectRightsAllowed: Array.isArray(body.rights) ? body.rights : [],
-            ...(isPlainObject(body.commitCheck) ? { commitCheck: body.commitCheck } : {}),
-          }, { retry: true, callId: PROJECT_ID_RE.test(text(row.project_id)) ? row.project_id : null, replay: true });
-          const done = Array.isArray(answer?.done) ? answer.done : [];
-          result = { applied: true, status: 200, done, duplicate: done.length > 0 && done.every((step) => step?.duplicate === true) };
-          if (isPlainObject(body.commitCheck)) {
-            const projectId = text(answer?.projectId) || text(row.project_id);
-            const repo = isPlainObject(body.repo) ? body.repo : outbox?.knownRepo(text(ctx.relay.relayId), projectId)?.repo || null;
-            tookVerified({ home: ctx.relay.relayId, projectId, sliceId: text(answer?.sliceId) || text(body.sliceId), commitCheck: body.commitCheck, repo, ...(text(body.targetBranch) ? { targetBranch: text(body.targetBranch) } : {}), conversationId, answer });
-          }
+          result = await sendRow(ctx, row, body, conversationId);
         }
       } catch (error) {
-        // Only a check here or the home's 4xx refuses a row; any 5xx is
-        // tried again, as a 429 (the 14 days bound it).
-        const failed = outboxFailure(error);
-        if (error instanceof Reply) result = { applied: false, status: error.reply.status, code: text(error.reply.body?.code) || REMOTE_RELAY_ERROR_CODES.internal };
-        else if (failed === 'moving') result = { stop: 'project' };
-        else if (failed || isSlowDown(error) || Number(error?.status) >= 500 || !isRemoteRelayError(error) || !remoteCode(error)) result = { stop: 'home' };
-        else result = { applied: false, status: Number(error.status) || 400, code: remoteCode(error), details: error.remoteBody?.details };
+        result = replayFailure(error);
       }
     }
     if (!result.stop && text(ctx.relay.relayId) !== home && (result.applied || lookedUp(result.code))) result.movedTo = text(ctx.relay.relayId);

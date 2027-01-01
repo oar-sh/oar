@@ -54,8 +54,8 @@ import { createPipelineSessionRepository } from '../repositories/pipeline-sessio
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { carriedBlock } from './pipeline-carry.mjs';
 import { pipelineRootOf } from './pipeline-root.mjs';
-import { stepLinkRefFields, stepLinkSendable } from './pipeline-step-link.mjs';
-import { createSessionProjectRefs } from './session-project-ref.mjs';
+import { createStepDispatchLinks, stepLinkRefFields } from './pipeline-step-link.mjs';
+import { createStepStop } from './pipeline-step-stop.mjs';
 import { confineCwd } from './pipeline-script-runner.mjs';
 import { fillPlaceholders, runMarker, upstreamOf } from './pipeline-scripts.mjs';
 import { PIPELINE_ENGINE_CREATOR, sameLineage } from './project-slice-rules.mjs';
@@ -73,6 +73,10 @@ export const PIPELINE_EXECUTOR_CREATOR = PIPELINE_ENGINE_CREATOR;
 export const PIPELINE_WINDOW_CARD_OPTIONS = Object.freeze(['Set by hand and continue', 'Continue without', 'Stop']);
 // How often a step on a paired relay asks whether its prompt's turn has ended.
 export const PIPELINE_PAIRED_POLL_MS = 10_000;
+// A step stopped (its run cancelled or stopped, cancel_step): how long its turn may take to end
+// after relay_tool stop, and how often it is asked meanwhile; one still running then ignored it.
+export const PIPELINE_TURN_STOP_GRACE_MS = 10_000;
+export const PIPELINE_TURN_STOP_CHECK_MS = 500;
 
 // An image handed as a bare path: its type from the extension.
 const IMAGE_TYPE_BY_EXT = Object.freeze({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' });
@@ -179,6 +183,8 @@ export function createPipelineExecutors({
   timers = { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle) },
   logger = console,
   pollMs = PIPELINE_PAIRED_POLL_MS,
+  stopGraceMs = PIPELINE_TURN_STOP_GRACE_MS,
+  stopCheckMs = PIPELINE_TURN_STOP_CHECK_MS,
   // The pipeline root (pipeline-root.mjs), read at each step start: a path
   // (the workspace root) or { root, kind, workspace }. A filled cwd of a
   // step here stays inside it.
@@ -187,7 +193,7 @@ export function createPipelineExecutors({
   // gateway's health of a server by name: the run-time check of executor.mcp.
   mcpServers = () => null,
   mcpHealthOf = () => null,
-  // (step, run) => the project link the step's session is created with
+  // (step, run) => the project link the step's session carries for that step
   // (pipeline-project-link.mjs sessionRefOf), or null; and this relay's
   // switch for calls from other relays (pipeline-step-link.mjs).
   stepLink = () => null,
@@ -203,10 +209,17 @@ export function createPipelineExecutors({
   const pendingArchives = new Map(); // conversation id -> timer
   const polls = new Map(); // step id on a paired relay -> { handle, runId } of its poll
   let capTimer = null;
-  let refs = null; // the sessions' project refs, made at the first reuse
+  // A step session's link, set at each step's dispatch (a new session's with its create).
+  const links = createStepDispatchLinks({ db, selfRelayId, now, stepLink, inboundEnabled, warn, roleOf: (ctx) => plan(ctx.step, ctx.run)?.role });
   const conversationSql = db.prepare('SELECT id, status, preferred_relay_mode, preferred_reasoning_effort, auto_compact_window FROM conversations WHERE id = ?');
   const windowSql = db.prepare('UPDATE conversations SET auto_compact_window = ?, updated_at = ? WHERE id = ?');
   const originSql = db.prepare('SELECT origin_json FROM conversations WHERE id = ?');
+  const queueStatusSql = db.prepare('SELECT status FROM queue WHERE id = ?');
+  const { stillRunning, refuseEnded, noteStopIds, sendTracked, stopTurn } = createStepStop({
+    runs, calls, liveConversationId, isLocal, stopPoll, timers, now, iso, stopGraceMs, stopCheckMs,
+    queueStatus: (id) => queueStatusSql.get(id)?.status,
+    stopCtxOf: async (stored, local, ctx) => pairedCtx(local ? await target('this') : await relayOf(stored), ctx),
+  });
 
   function isLocal(relay) {
     const name = relayName(relay).toLowerCase();
@@ -340,40 +353,6 @@ export function createPipelineExecutors({
   const pairedCtx = (relay, ctx = null) => ({ ...callCtx(relay), ownPoll: true, caller: { conversationId: PIPELINE_EXECUTOR_CREATOR, title: ctx ? `Pipeline ${ctx.pipeline.key}` : 'Pipelines' } });
   const stepRef = (ctx) => ({ pipelineId: ctx.pipeline.id, pipelineKey: ctx.pipeline.key, runId: ctx.run.id, seq: ctx.run.seq, stepId: ctx.step.id, segment: ctx.step.segment });
 
-  /** The link a step's new session carries: the run's own, and only toward a relay that shares projects with this one. */
-  function stepLinkFor(ctx, relay, role) {
-    if (role === 'maintainer' || !ctx?.step || !ctx?.run) return null;
-    let on = true;
-    try { on = inboundEnabled() === true; } catch { on = false; }
-    if (!stepLinkSendable(relay, { inboundEnabled: on })) return null;
-    try {
-      return stepLink(ctx.step, ctx.run) || null;
-    } catch (error) {
-      warn(`step ${ctx.step.id}: no project link (${error?.message || error})`);
-      return null;
-    }
-  }
-
-  /**
-   * A session of this relay that pipelines made and a later step runs in
-   * again: its link follows to that step's slice (a direct write, checked
-   * against this relay's own project). A permanent executor's session is
-   * never touched, and one on a paired relay keeps the link it was made with.
-   */
-  function relinkSession(ctx, conversationId, role) {
-    try {
-      const link = stepLinkFor(ctx, { local: true }, role);
-      if (!link) return;
-      refs ??= createSessionProjectRefs({ db, selfRelayId: () => text(selfRelayId()), now });
-      if (!refs.available()) return;
-      const kept = refs.read(conversationId);
-      if (kept && kept.homeRelayId === link.homeRelayId && kept.projectId === link.projectId && (kept.sliceId || null) === (link.sliceId || null)) return;
-      refs.writeChecked(conversationId, link);
-    } catch (error) {
-      warn(`step ${ctx.step.id}: the session's project link was not moved (${error?.message || error})`);
-    }
-  }
-
   async function createSession(ctx, exec, role) {
     const relay = await target(exec.relay);
     const ports = calls();
@@ -385,11 +364,13 @@ export function createPipelineExecutors({
     // With no provider named, create_session picks one: the window is asked
     // for and kept only when the session got a provider that applies it.
     const named = text(exec.provider);
+    // Pipeline image steps stay OpenAI's: no Qwen Image executor (relay_tool's create_session takes it).
+    if (named.toLowerCase() === 'qwen') throw Object.assign(new Error('executor.provider: qwen (Qwen Image) is not a pipeline executor; an image step runs on provider openai'), { code: 'executor_refused' });
     const asked = !named || PIPELINE_WINDOW_PROVIDERS.includes(named) ? executorWindow(exec) : null;
     const toolsPolicy = executorToolsPolicy(exec);
     if (toolsPolicy && !relay.local) throw Object.assign(new Error(`tools: ${exec.tools} is not enforced on a peer executor`), { code: 'executor_not_built' });
     const label = role === 'default' ? 'default' : ctx.step.segment;
-    const link = stepLinkFor(ctx, relay, role);
+    const link = links.linkFor(ctx, relay, role);
     const args = {
       ...(text(exec.provider) ? { provider: text(exec.provider) } : {}),
       ...(text(exec.model) ? { model: text(exec.model) } : {}),
@@ -681,7 +662,7 @@ export function createPipelineExecutors({
   }
 
   /** Queues the step's prompt into its session, with its images attached: the message id. */
-  function queuePrompt(conversationId, body, images = [], kind = PIPELINE_STEP_MESSAGE_KIND) {
+  function queuePrompt(conversationId, body, images = [], kind = PIPELINE_STEP_MESSAGE_KIND, messageId = randomUUID()) {
     // Attached by path like a reference upload (no sha256: that would point the worker at the upload store).
     const attachments = (Array.isArray(images) ? images : []).map((image) => (typeof image === 'string' ? { path: image } : image))
       .filter((image) => text(image?.path))
@@ -689,7 +670,6 @@ export function createPipelineExecutors({
     const attachmentsJson = attachments.length ? JSON.stringify(attachments) : null;
     const conversation = conversationSql.get(conversationId);
     if (!conversation || conversation.status === 'deleted') throw Object.assign(new Error('the step\'s session is gone'), { code: 'executor_session_gone' });
-    const messageId = randomUUID();
     const at = iso();
     const runtimeSession = stmts.getRuntimeSessionByConversation?.get?.(conversationId) || null;
     const latestModel = stmts.getLatestConversationModel?.get?.(conversationId)?.model || null;
@@ -702,6 +682,7 @@ export function createPipelineExecutors({
     const queueArgs = [messageId, conversationId, runtimeSession?.id || null, 0, model, model, text(conversation.preferred_reasoning_effort) || null, null, relayMode, body, attachmentsJson, at, owner, owner ? at : null, null, null];
     if (stmts.queueHasImageOperationId || stmts.insertQ?.source?.includes?.('image_operation_id')) queueArgs.push(null);
     const { unarchived } = queueIntoConversation(db, stmts, queueArgs);
+    if (kind === PIPELINE_STEP_MESSAGE_KIND) links.noteTurn(conversationId, messageId); // its turn books under the link it was queued with
     if (unarchived) { try { emit?.(...unarchivedConversationEvent(conversationId)); } catch {} }
     try {
       emit?.('user_message', { conversationId, messageId, senderClientId: null, message: { role: 'user', text: body, model, mode: relayMode, attachments, timestamp: at, kind } });
@@ -723,34 +704,61 @@ export function createPipelineExecutors({
     return { conversationId: made.conversationId, relay: made.relay.local ? '' : text(made.relay.relayId) };
   }
 
-  /** Queues a maintainer's case prompt (kind pipeline-maintainer) into its session here or on a paired relay: the message id. */
-  async function maintainerMessage({ conversationId, relay = '', body, pipeline }) {
-    if (!text(relay) || isLocal(relay)) return queuePrompt(conversationId, body, [], PIPELINE_MAINTAINER_MESSAGE_KIND);
-    const peer = await relayOf(relay);
-    const sent = await calls().actions.send(pairedCtx(peer, { pipeline }), { session: conversationId, text: body, wait_seconds: 0 });
-    const messageId = text(sent?.message_id);
-    if (!messageId) throw Object.assign(new Error(`relay "${peer.name}" did not queue the case (${text(sent?.status) || 'no message id'})`), { code: 'executor_failed' });
-    return messageId;
+  // -- the sends into a step's session and the stop of its turn (pipeline-step-stop.mjs) --
+
+  /** A paired relay's send of `body` under the chosen `messageId`: the id it took. */
+  async function pairedSend(relay, ctx, session, body, messageId, what) {
+    const sent = await calls().actions.send({ ...pairedCtx(relay, ctx), presetMessageId: messageId, ...links.sendFields(ctx, relay) }, { session, text: body, wait_seconds: 0 });
+    const took = text(sent?.message_id);
+    if (!took) throw Object.assign(new Error(`relay "${relay.name}" did not queue the ${what} (${text(sent?.status) || 'no message id'})`), { code: 'executor_failed' });
+    return took;
   }
 
-  /** Sends the step's prompt into its session (`stored`: the step's relay): the message id. */
+  /**
+   * Queues a maintainer's case prompt or nudge (kind pipeline-maintainer) into
+   * its session here or on a paired relay: the message id. `stepId`: the step a
+   * nudge is about; its id joins what that step's stopTurn acts on, and one
+   * into a step that no longer runs (a cancel meanwhile) is refused before it goes out.
+   */
+  async function maintainerMessage({ conversationId, relay = '', body, pipeline, stepId = '' }) {
+    const local = !text(relay) || isLocal(relay);
+    const about = text(stepId);
+    const send = async (messageId) => {
+      if (local) return queuePrompt(conversationId, body, [], PIPELINE_MAINTAINER_MESSAGE_KIND, messageId);
+      const to = await relayOf(relay);
+      if (about) refuseEnded(about);
+      return pairedSend(to, { pipeline }, conversationId, body, messageId, 'case');
+    };
+    if (!about) return send(randomUUID());
+    return sendTracked(about, 'stopMessageIds', (messageId) => {
+      refuseEnded(about);
+      noteStopIds(about, 'stopMessageIds', [messageId]);
+      return send(messageId);
+    });
+  }
+
+  /**
+   * Sends the step's prompt into its session (`stored`: the step's relay): the
+   * message id. The id is on the step before the send goes out; a step that
+   * ended before that sends nothing ('').
+   */
   async function deliver(ctx, conversationId, prompt, stored, images = []) {
-    let messageId;
     let relay = null;
-    if (ctx.segment?.type === 'image') {
-      messageId = await sendImage(ctx, conversationId, prompt);
-    } else if (!text(stored) || isLocal(stored)) {
-      messageId = queuePrompt(conversationId, `${prompt}${footer(ctx)}`, images);
-    } else {
+    let live = true;
+    const messageId = await sendTracked(ctx.step.id, 'queueMessageIds', async (chosen) => {
+      if (ctx.setState({ __executor: { ...(ctx.state().__executor || {}), queueMessageIds: [chosen], pending: null } }) === false) {
+        live = false;
+        return '';
+      }
+      if (ctx.segment?.type === 'image') return sendImage(ctx, conversationId, prompt, chosen);
+      if (!text(stored) || isLocal(stored)) return queuePrompt(conversationId, `${prompt}${footer(ctx)}`, images, PIPELINE_STEP_MESSAGE_KIND, chosen);
       // e: a send through the pairing, no wait; the poll below follows its turn.
       relay = await relayOf(stored);
-      const sent = await calls().actions.send(pairedCtx(relay, ctx), { session: conversationId, text: `${prompt}${footer(ctx, false)}`, wait_seconds: 0 });
-      messageId = text(sent?.message_id);
-      if (!messageId) throw Object.assign(new Error(`relay "${relay.name}" did not queue the prompt (${text(sent?.status) || 'no message id'})`), { code: 'executor_failed' });
-    }
-    ctx.setState({ __executor: { ...(ctx.state().__executor || {}), queueMessageIds: [messageId], pending: null } });
+      return pairedSend(relay, ctx, conversationId, `${prompt}${footer(ctx, false)}`, chosen, 'prompt');
+    });
     releasePlace(ctx.step.id);
-    if (relay) armPoll(ctx, relay, conversationId, messageId);
+    // A step that ended while the send was out keeps no poll: its stopTurn has the id.
+    if (relay && live && stillRunning(ctx.step.id)) armPoll(ctx, relay, conversationId, messageId);
     return messageId;
   }
 
@@ -760,13 +768,13 @@ export function createPipelineExecutors({
    * and options and no step_result footer; the image route answers it. The
    * daily cap's refusal keeps its code.
    */
-  async function sendImage(ctx, conversationId, prompt) {
+  async function sendImage(ctx, conversationId, prompt, messageId) {
     const { images = [], image = null } = ctx.state().__imageTurn || {};
     // The step's own session as its row records it: the internal call may read and prompt that one alone
     // (relay-auth.mjs, INTERNAL_STEP_ROUTES); the scope rides in the loopback's in-process tag, never in the request.
     const recorded = text(runs.stepById(ctx.step.id)?.conversation_id);
     if (!recorded || recorded !== text(conversationId)) throw Object.assign(new Error('the image step\'s session is not the one its step records'), { code: 'executor_failed' });
-    const sendCtx = pairedCtx(await target('this'), ctx);
+    const sendCtx = { ...pairedCtx(await target('this'), ctx), presetMessageId: messageId };
     sendCtx.callerAuth = { internal: true, pipelineStep: { conversationId: recorded } };
     let sent;
     try {
@@ -781,9 +789,9 @@ export function createPipelineExecutors({
       if (error?.extra?.remoteCode === OPENAI_IMAGE_DAILY_CAP_REACHED_CODE) throw Object.assign(new Error(clip(error.message, 2000)), { code: OPENAI_IMAGE_DAILY_CAP_REACHED_CODE });
       throw error;
     }
-    const messageId = text(sent?.message_id);
-    if (!messageId) throw Object.assign(new Error(`this relay did not queue the image turn (${text(sent?.status) || 'no message id'})`), { code: 'executor_failed' });
-    return messageId;
+    const took = text(sent?.message_id);
+    if (!took) throw Object.assign(new Error(`this relay did not queue the image turn (${text(sent?.status) || 'no message id'})`), { code: 'executor_failed' });
+    return took;
   }
 
   // -- the poll of a paired step (g) ------------------------------------------
@@ -896,7 +904,7 @@ export function createPipelineExecutors({
       // A paired relay's session has no row here: its ref went with the create (d).
       const local = isLocal(session.relay || 'this');
       if (local) repo.setRef(session.conversationId, stepRef(ctx));
-      if (local && !session.created && planned.exec.kind !== 'permanent') relinkSession(ctx, session.conversationId, planned.role);
+      if (local && !session.created) links.relink(ctx, session.conversationId, planned.role); // the link follows the step
       // A new session is told what the earlier attempts were sent; a reused one has it already.
       const carried = session.created && planned.segment.type !== 'image' ? carriedBlock(ctx.state().__carried) : '';
       if (carried) prompt = `${prompt}\n\n${carried}`;
@@ -984,21 +992,17 @@ export function createPipelineExecutors({
     if (!ctx.setState({ __reminded: iso() })) return false;
     try {
       const stored = text(row.relay);
-      let messageId;
       let relay = null;
-      if (!stored || isLocal(stored)) {
-        messageId = queuePrompt(liveConversationId(row.conversation_id), `${body}${footer(ctx)}`);
-      } else {
+      // The id is the step's own before the send goes out: a stop while it is out acts on it.
+      const messageId = await sendTracked(ctx.step.id, 'queueMessageIds', async (chosen) => {
+        const kept = ctx.state().__executor || {};
+        if (ctx.setState({ __executor: { ...kept, queueMessageIds: [...(Array.isArray(kept.queueMessageIds) ? kept.queueMessageIds : []), chosen] } }) === false) return '';
+        if (!stored || isLocal(stored)) return queuePrompt(liveConversationId(row.conversation_id), `${body}${footer(ctx)}`, [], PIPELINE_STEP_MESSAGE_KIND, chosen);
         relay = await relayOf(stored);
-        const sent = await calls().actions.send(pairedCtx(relay, ctx), { session: row.conversation_id, text: `${body}${footer(ctx, false)}`, wait_seconds: 0 });
-        messageId = text(sent?.message_id);
-        if (!messageId) throw new Error(`relay "${relay.name}" did not queue the reminder (${text(sent?.status) || 'no message id'})`);
-      }
-      // The send took time: a step that ended meanwhile keeps no id and gets no poll.
-      const now = runs.stepById(ctx.step.id);
-      if (!now || now.superseded_at || now.state !== 'running') return false;
-      const kept = ctx.state().__executor || {};
-      if (ctx.setState({ __executor: { ...kept, queueMessageIds: [...(Array.isArray(kept.queueMessageIds) ? kept.queueMessageIds : []), messageId] } }) === false) return false;
+        return pairedSend(relay, ctx, row.conversation_id, `${body}${footer(ctx, false)}`, chosen, 'reminder');
+      });
+      // The send took time: a step that ended meanwhile gets no poll.
+      if (!messageId || !stillRunning(ctx.step.id)) return false;
       if (relay) armPoll(ctx, relay, row.conversation_id, messageId);
       return true;
     } catch (error) {
@@ -1140,5 +1144,5 @@ export function createPipelineExecutors({
     return path.isAbsolute(raw) ? path.resolve(raw) : (root ? path.resolve(root, raw) : '');
   }
 
-  return { maintainerSession, maintainerMessage, register, start, restore, onEvent, ownTurnEnd, remind, beforeStart, onStepStarted, onStepEnded, onRunEnded, sessionsForItem, retireSession, archiveSession, close, repository: repo, plannedCwd, filledExecutor };
+  return { maintainerSession, maintainerMessage, register, start, restore, onEvent, ownTurnEnd, remind, stopTurn, beforeStart, onStepStarted, onStepEnded, onRunEnded, sessionsForItem, retireSession, archiveSession, close, repository: repo, plannedCwd, filledExecutor };
 }

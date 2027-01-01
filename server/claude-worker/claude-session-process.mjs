@@ -34,6 +34,7 @@ import { createDeliveryRespawn, takeSettingsRespawn } from './claude-delivery-re
 import { parseThinkingDisplay, parseThinkingEnabled, withoutHiddenThoughts } from '../../shared/claude-thinking.mjs';
 import { sameClaudeAttribution } from '../../shared/claude-attribution.mjs';
 import { relocateClaudeTranscriptForCwd } from './claude-transcript-relocator.mjs';
+import { createModelSwitchResume } from './claude-model-switch-resume.mjs';
 import {
   attemptFields,
   buildSteerSettleFailure,
@@ -56,13 +57,10 @@ import {
   STEER_FOLDED_TEXT,
   STEER_STOPPED_TEXT,
 } from '../../shared/steer-settle-markers.mjs';
-import { stripSteerNote, withSteerNoteContent } from '../../shared/steer-note.mjs';
+import { withSteerNoteContent } from '../../shared/steer-note.mjs';
 import { isRelayAutomatedDelivery } from '../../shared/relay-events.mjs';
-import {
-  stripSlashCommandGuard,
-  stripSlashCommandGuardContent,
-  withSlashCommandGuardContent,
-} from '../../shared/slash-command-guard.mjs';
+import { withSlashCommandGuardContent } from '../../shared/slash-command-guard.mjs';
+import { contentText, turnOpeningUserSignature, turnOpeningUserText } from './claude-user-replay.mjs';
 import { createUsageLimitTracker } from '../../shared/claude-usage-limit.mjs';
 import {
   discoverTaskOutputPaths, shellCommandsOf, exitCodeFromSummary, isShellTaskType, outputDirOf, usableOutputPath,
@@ -294,41 +292,6 @@ function createDefaultWorkflowSessionDirResolver() {
   };
 }
 
-/** The text a user content payload streams as — the replay-matching key. */
-function contentText(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((block) => block?.type === 'text')
-    .map((block) => String(block.text || ''))
-    .join('\n');
-}
-
-/**
- * A turn-opening user message in the SDK stream: top-level (not a subagent's),
- * carrying prompt text rather than tool_result blocks. Both our own pushed
- * messages and the CLI's task-notification continuations replay this way.
- */
-function turnOpeningUserSignature(sdkMessage) {
-  if (sdkMessage?.type !== 'user' || sdkMessage?.parent_tool_use_id) return null;
-  const content = sdkMessage?.message?.content;
-  // A steered push carries the hidden steer note, and a "/x" the slash-command
-  // guard (shared/slash-command-guard.mjs); every comparison is against the
-  // user's own text, so both are stripped here, once, for all of them.
-  if (typeof content === 'string') return stripSteerNote(stripSlashCommandGuard(content));
-  if (!Array.isArray(content)) return null;
-  if (content.some((block) => block?.type === 'tool_result')) return null;
-  // Unlike turnOpeningUserText this keeps '' — an attachment-only message
-  // replays with an empty text block, and the absorbed-steering match must
-  // still recognize it (expectedText is '' for those too).
-  return stripSteerNote(contentText(stripSlashCommandGuardContent(content)));
-}
-
-function turnOpeningUserText(sdkMessage) {
-  const text = turnOpeningUserSignature(sdkMessage);
-  return text || null;
-}
-
 /**
  * The CLI synthesizes a user-role message when a background task settles. The
  * SDK stamps its provenance structurally: `SDKUserMessage.origin` is an
@@ -471,6 +434,7 @@ export function createClaudeSessionRunner({
   readPlanUsageImpl = readPlanUsage,
   scanPlanBehaviorsImpl = undefined, // the transcript scan's own process (claude-turn-publisher.mjs's default)
   relocateTranscriptImpl = relocateClaudeTranscriptForCwd,
+  readTranscriptImpl = undefined, // a resumed transcript's last lines (claude-model-switch-resume.mjs's default)
   // The error a spawn in `cwd` fails with up front, or null (shared/worker-runtime/working-directory.mjs).
   checkWorkingDirectoryImpl = missingWorkingDirectoryError,
   idleShutdownMs = 10 * 60_000,
@@ -482,9 +446,9 @@ export function createClaudeSessionRunner({
   getAutoCompactWindow = () => null,
   // What this session's commits say (shared/claude-attribution.mjs); null
   // leaves the CLI's own attribution. Piggybacked on deliveries like the
-  // window above, as are the safe folders (shared/claude-safe-folders.mjs).
+  // window above, as are the safe folders and the Safety check timeout (ms).
   getAttribution = () => null,
-  getSafeFolders = () => null,
+  getSafeFolders = () => null, getSafetyCheckTimeoutMs = () => null,
   // How long a backgrounded Bash command may run without its own timeout
   // (ms; the relay's Claude setting). Read at spawn only: the CLI takes it
   // from its environment, so a change applies to the next process.
@@ -662,6 +626,9 @@ export function createClaudeSessionRunner({
     ? { observe: () => null, classifyResult: () => null, classifyException: () => null }
     : createUsageLimitTracker();
   const resolveWorkflowSessionDir = resolveWorkflowSessionDirImpl || createDefaultWorkflowSessionDirResolver();
+  // A resume on a model other than the one that wrote the transcript.
+  const modelSwitch = createModelSwitchResume({ api, cwd, dbg, enabled: !modelBackend, postActivity: publisher.postActivity,
+    requeueFields: publisher.turnStarts.requeueFields, ...(readTranscriptImpl ? { readTranscript: readTranscriptImpl } : {}) });
   let claudeNativeSessionId = '';
   let proc = null;
   // Turn-opening deliveries between entry and push (adaptProcess and a cold
@@ -1575,6 +1542,12 @@ export function createClaudeSessionRunner({
     await publisher.publishContextUsage({ message: ctx.message, state: ctx.state, model: procModel, sdkSessionId });
     await publisher.publishPlanUsage({ message: ctx.message, state: ctx.state, sdkSessionId, runId, resumedSessionId });
 
+    // The first turn of a resume on another model failed before any output:
+    // the message runs again in a fresh CLI (claude-model-switch-resume.mjs).
+    if (await modelSwitch.takeFreshStart(proc, ctx, { steered: consumedSteerIds.length > 0 })) {
+      gracefulShutdown('model switch: fresh CLI');
+      return closeContext(ctx, true);
+    }
     if (ctx.state.result?.isError) {
       await publisher.publishErrorResult({ message: ctx.message, state: ctx.state, responseModel, consumedSteerIds });
     } else {
@@ -3761,7 +3734,7 @@ export function createClaudeSessionRunner({
       readOnlyImport: () => readOnlyImport,
       importRoot: cwd, // the CLI's spawn folder: an import reads nothing outside it
       getSafeFolders,
-      dbg,
+      getSafetyCheckTimeoutMs, dbg,
       onExitPlanMode: async (input) => {
         const ctx = processRef.activeCtx || processRef.pendingDelivered[0]?.ctx || null;
         if (!ctx?.message?.id) return false;
@@ -3805,15 +3778,17 @@ export function createClaudeSessionRunner({
       }
     };
 
-    const resume = String(resumeOverride || message.claudeNativeSessionId || claudeNativeSessionId || '').trim();
+    const stored = String(resumeOverride || message.claudeNativeSessionId || claudeNativeSessionId || '').trim();
+    // The CLI resolves `resume` inside the project directory for *this* CWD, so
+    // a session whose workspace root changed has to bring its transcript along
+    // or every turn from here on fails with "No conversation found".
+    if (stored) relocateTranscriptImpl({ nativeSessionId: stored, cwd, dbg });
+    // '' when a transcript another model wrote failed to resume on this one.
+    const resume = modelSwitch.spawnResume(processRef, stored, { model, message });
     processRef.nativeSessionId = resume;
     // The session this process continues, for its usage reports: the CLI's first
     // result then carries that session's earlier totals (claude-turn-publisher.mjs, runningCounts).
     processRef.resumedSessionId = resume;
-    // The CLI resolves `resume` inside the project directory for *this* CWD, so
-    // a session whose workspace root changed has to bring its transcript along
-    // or every turn from here on fails with "No conversation found".
-    if (resume) relocateTranscriptImpl({ nativeSessionId: resume, cwd, dbg });
 
     processRef.turn = startClaudeSessionImpl({
       content: null,
@@ -4381,17 +4356,19 @@ export function createClaudeSessionRunner({
         // In a DeepSeek chat the CLI is Claude Code talking to DeepSeek; the
         // line names the backend so the wait is not read as a Claude turn.
         const startingWhat = backend ? `Claude Code for ${backend.label || 'DeepSeek'}` : 'the Claude CLI';
-        publisher.postActivity(message, (respawnResume || message.claudeNativeSessionId || claudeNativeSessionId)
-          ? `Starting ${startingWhat} (cold start — resuming the session transcript)…`
+        publisher.postActivity(message, proc?.resumedSessionId
+          ?`Starting ${startingWhat} (cold start — resuming the session transcript)…`
           : `Starting ${startingWhat} (cold start)…`);
       }
       // Released for the window, then joined a process another delivery
       // spawned in the meantime.
       delivery.note();
-      // A model that takes no image input gets every image by its path.
-      const content = buildClaudeUserContent(message, {
+      // A model that takes no image input gets every image by its path. A
+      // fresh CLI in place of a resume on another model leads with the
+      // conversation so far (claude-model-switch-resume.mjs).
+      const content = modelSwitch.withCarryOver(proc, buildClaudeUserContent(message, {
         embedImages: modelBackend ? modelBackend.acceptsImages(resolvePerTurnModel(message)) : true,
-      });
+      }));
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const procRef = proc;
         const ctx = createDeliveredContext(message);

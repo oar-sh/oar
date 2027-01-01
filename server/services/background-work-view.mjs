@@ -193,6 +193,8 @@ export function createBackgroundWorkView({
         conversationId,
         title: titleOf(conversationId),
         count: tasks.size,
+        // The task texts alone, for the browser, which words the line itself.
+        what,
         detail: `${tasks.size} background agent${tasks.size === 1 ? '' : 's'}: ${what}`,
       };
     });

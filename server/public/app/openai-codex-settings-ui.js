@@ -4,10 +4,11 @@
 // switch and the Features flag for new bridge (openai-api) chats. Never shows
 // the key.
 
-import { codexPlanAuthStep, loadCodexPlanAuthStatus, loadCodexPlanSettings, loadOpenAICodexSettings, updateCodexPlanSettings, updateOpenAIBridgeChats, updateOpenAICodexEnabled } from './api-client.js';
+import { codexPlanAuthStep, errorText, loadCodexPlanAuthStatus, loadCodexPlanSettings, loadOpenAICodexSettings, updateCodexPlanSettings, updateOpenAIBridgeChats, updateOpenAICodexEnabled } from './api-client.js';
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
 import { codexPlanLabel, codexPlanNotReadyText, openAICodexStatusText } from './openai-codex-picker.mjs';
 import { updateProviderReadinessInputs } from './provider-readiness.mjs';
+import { t } from './i18n-core.mjs';
 
 let state = null;
 let updateInFlight = false;
@@ -31,7 +32,7 @@ export function applyOpenAICodexSettingsState(settings) {
   updateProviderReadinessInputs({ openaiCodex: state });
   const status = element('openai-codex-settings-status');
   if (status) {
-    const { text, state: statusState } = openAICodexStatusText(state);
+    const { text, state: statusState } = openAICodexStatusText(state, (install) => errorText({ code: install?.reasonCode, message: install?.message }));
     status.textContent = text;
     status.dataset.state = statusState;
   }
@@ -67,7 +68,7 @@ async function saveSwitch(request, failureText) {
     if (!result) throw new Error(failureText);
     return result;
   } catch (error) {
-    alert(error?.message || failureText);
+    alert(errorText(error) || failureText);
     return null;
   } finally {
     updateInFlight = false;
@@ -77,12 +78,12 @@ async function saveSwitch(request, failureText) {
 
 /** Switches OpenAI API chats (openai_codex_enabled) on or off for New Chat. */
 export async function toggleOpenAICodexEnabled(on) {
-  return saveSwitch(() => updateOpenAICodexEnabled(on === true), 'Failed to save the OpenAI API chats switch.');
+  return saveSwitch(() => updateOpenAICodexEnabled(on === true), t('images.codex.fail.chatsSwitch', 'Failed to save the OpenAI API chats switch.'));
 }
 
 /** Turns new Claude Code engine chats on or off (the Features flag openai_bridge_chats). */
 export async function toggleOpenAIBridgeChats(on) {
-  return saveSwitch(() => updateOpenAIBridgeChats(on === true), 'Failed to save the OpenAI API (Claude Code engine) chats setting.');
+  return saveSwitch(() => updateOpenAIBridgeChats(on === true), t('images.codex.fail.bridgeChats', 'Failed to save the OpenAI API (Claude Code engine) chats setting.'));
 }
 
 export function __resetOpenAICodexSettingsUiForTests() {
@@ -102,13 +103,13 @@ export function __resetOpenAICodexSettingsUiForTests() {
 
 export const CODEX_PLAN_SIGNIN_ROOT_ID = 'codex-plan-signin';
 export const CODEX_PLAN_LOGIN_POLL_MS = 2_000;
-export const CODEX_PLAN_NOT_SIGNED_IN_TEXT = 'Not signed in. Sign in with your ChatGPT account to use Codex on your plan.';
+export const CODEX_PLAN_NOT_SIGNED_IN_TEXT = t('images.codex.notSignedIn', 'Not signed in. Sign in with your ChatGPT account to use Codex on your plan.');
 // ChatGPT refuses a sign-in with a code until "Device code sign-in" is on in
 // its Settings → Security: the part says so before the sign-in, links there,
 // and names it again when the relay reports the refusal (codex-account.mjs).
 export const CODEX_DEVICE_AUTH_SETTINGS_URL = 'https://chatgpt.com/#settings/Security';
 export const CODEX_DEVICE_AUTH_OFF_CODE = 'codex-plan.device_auth_off';
-export const CODEX_PLAN_DEVICE_AUTH_HINT_TEXT = 'Sign-in with a code needs device code sign-in switched on in ChatGPT first:';
+export const CODEX_PLAN_DEVICE_AUTH_HINT_TEXT = t('images.codex.deviceAuthHint', 'Sign-in with a code needs device code sign-in switched on in ChatGPT first:');
 export const CODEX_DEVICE_AUTH_SETTINGS_LABEL = 'ChatGPT → Settings → Security';
 // The only hosts a sign-in link may point at.
 const CODEX_SIGN_IN_HOSTS = Object.freeze(['openai.com', 'chatgpt.com']);
@@ -139,24 +140,33 @@ function planName(account) {
 
 /** The status line: `{ text, state }`. */
 export function codexPlanStatusText(account) {
-  if (!account || typeof account !== 'object') return { text: 'Unable to load the Codex state.', state: 'error' };
+  const unavailable = () => t('images.codex.loadFailed', 'Unable to load the Codex state.');
+  if (!account || typeof account !== 'object') return { text: unavailable(), state: 'error' };
   switch (account.state) {
     case 'signed_in': {
       const plan = planName(account);
-      const who = account.email ? `Signed in as ${account.email}` : 'Signed in';
-      return { text: `${who}${plan ? ` (ChatGPT ${plan})` : ''}.`, state: 'configured' };
+      const email = account.email;
+      let text;
+      if (email && plan) text = t('images.codex.signedInAsPlan', 'Signed in as {email} (ChatGPT {plan}).', { email, plan });
+      else if (email) text = t('images.codex.signedInAs', 'Signed in as {email}.', { email });
+      else if (plan) text = t('images.codex.signedInPlan', 'Signed in (ChatGPT {plan}).', { plan });
+      else text = t('images.codex.signedIn', 'Signed in.');
+      return { text, state: 'configured' };
     }
     case 'login_pending':
       return account.variant === 'browser'
-        ? { text: 'Finish the sign-in in the ChatGPT page that opened on this machine.', state: 'pending' }
-        : { text: 'Open the link on any device, sign in to ChatGPT and enter the code.', state: 'pending' };
+        ? { text: t('images.codex.pendingBrowser', 'Finish the sign-in in the ChatGPT page that opened on this machine.'), state: 'pending' }
+        : { text: t('images.codex.pendingDevice', 'Open the link on any device, sign in to ChatGPT and enter the code.'), state: 'pending' };
     case 'signed_out':
-      if (account.code === 'codex-plan.refresh_failed') return { text: 'Signed out: the sign-in could not be renewed. Sign in to Codex again.', state: 'unconfigured' };
-      if (account.code === CODEX_DEVICE_AUTH_OFF_CODE) return { text: `Not signed in: ${account.message || 'ChatGPT refused the sign-in with a code. Switch on device code sign-in in ChatGPT → Settings → Security, then sign in again.'}`, state: 'error' };
-      if (account.message && account.code) return { text: `${CODEX_PLAN_NOT_SIGNED_IN_TEXT} (${account.message})`, state: 'unconfigured' };
+      if (account.code === 'codex-plan.refresh_failed') return { text: t('images.codex.refreshFailed', 'Signed out: the sign-in could not be renewed. Sign in to Codex again.'), state: 'unconfigured' };
+      if (account.code === CODEX_DEVICE_AUTH_OFF_CODE) {
+        const reason = account.message || t('images.codex.deviceAuthOff', 'ChatGPT refused the sign-in with a code. Switch on device code sign-in in ChatGPT → Settings → Security, then sign in again.');
+        return { text: t('images.codex.notSignedInReason', 'Not signed in: {reason}', { reason }), state: 'error' };
+      }
+      if (account.message && account.code) return { text: t('images.codex.notSignedInWith', '{text} ({message})', { text: CODEX_PLAN_NOT_SIGNED_IN_TEXT, message: account.message }), state: 'unconfigured' };
       return { text: CODEX_PLAN_NOT_SIGNED_IN_TEXT, state: 'unconfigured' };
     default:
-      return { text: account.message ? `Codex sign-in unavailable: ${account.message}` : 'Unable to load the Codex state.', state: 'error' };
+      return { text: account.message ? t('images.codex.unavailable', 'Codex sign-in unavailable: {message}', { message: account.message }) : unavailable(), state: 'error' };
   }
 }
 
@@ -205,7 +215,7 @@ function buildPlanSignIn(root) {
   hintLink.href = CODEX_DEVICE_AUTH_SETTINGS_URL;
   hintLink.target = '_blank';
   hintLink.rel = 'noopener noreferrer';
-  hintLink.textContent = CODEX_DEVICE_AUTH_SETTINGS_LABEL;
+  hintLink.textContent = t('images.codex.deviceAuthSettings', 'ChatGPT → Settings → Security');
   hint.append(`${CODEX_PLAN_DEVICE_AUTH_HINT_TEXT} `, hintLink, '.');
   const pending = doc.createElement('div');
   pending.id = 'codex-plan-signin-pending';
@@ -216,15 +226,15 @@ function buildPlanSignIn(root) {
   link.id = 'codex-plan-signin-link';
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  link.textContent = 'Open the ChatGPT sign-in page';
+  link.textContent = t('images.codex.openSignIn', 'Open the ChatGPT sign-in page');
   pending.append(code, doc.createElement('br'), link);
   const row = doc.createElement('div');
   row.className = 'settings-actions';
   const buttons = {
-    signIn: makeButton(doc, 'codex-plan-signin-btn', 'Sign in with ChatGPT'),
-    signInHere: makeButton(doc, 'codex-plan-signin-here-btn', 'Sign in on this machine'),
-    cancel: makeButton(doc, 'codex-plan-signin-cancel-btn', 'Cancel'),
-    signOut: makeButton(doc, 'codex-plan-signout-btn', 'Sign out'),
+    signIn: makeButton(doc, 'codex-plan-signin-btn', t('images.codex.signInChatGPT', 'Sign in with ChatGPT')),
+    signInHere: makeButton(doc, 'codex-plan-signin-here-btn', t('images.codex.signInHere', 'Sign in on this machine')),
+    cancel: makeButton(doc, 'codex-plan-signin-cancel-btn', t('common.action.cancel', 'Cancel')),
+    signOut: makeButton(doc, 'codex-plan-signout-btn', t('images.codex.signOut', 'Sign out')),
   };
   buttons.signIn.addEventListener('click', () => { void startCodexPlanSignIn('device'); });
   buttons.signInHere.addEventListener('click', () => { void startCodexPlanSignIn('browser'); });
@@ -244,8 +254,8 @@ const CODEX_PLAN_TOGGLE_ID = 'codex-plan-enabled-toggle';
 /** The panel's readiness line for GET /api/settings/codex-plan, or null while unknown. */
 export function codexPlanSettingsStatusText(settings) {
   if (!settings || typeof settings !== 'object') return null;
-  if (settings.ready === true) return { text: 'Ready: signed in, and Codex is installed and verified.', state: 'configured' };
-  return { text: `Not ready: ${codexPlanNotReadyText(settings)}.`, state: 'unconfigured' };
+  if (settings.ready === true) return { text: t('images.codex.ready', 'Ready: signed in, and Codex is installed and verified.'), state: 'configured' };
+  return { text: t('images.codex.notReady', 'Not ready: {reason}.', { reason: codexPlanNotReadyText(settings) }), state: 'unconfigured' };
 }
 
 function renderPlanSettings() {
@@ -308,7 +318,7 @@ export async function toggleCodexPlanEnabled(on) {
   try {
     return applyCodexPlanSettingsState(await updateCodexPlanSettings({ enabled: on === true }));
   } catch (error) {
-    alert(error?.message || 'The Codex switch could not be saved.');
+    alert(errorText(error) || t('images.codex.switchFailed', 'The Codex switch could not be saved.'));
     return null;
   } finally {
     planBusy = false;
@@ -364,7 +374,7 @@ async function planStep(step, body, fallback) {
   try {
     return await codexPlanAuthStep(step, body);
   } catch (error) {
-    alert(error?.message || fallback);
+    alert(errorText(error) || fallback);
     return null;
   } finally {
     planBusy = false;
@@ -373,15 +383,15 @@ async function planStep(step, body, fallback) {
 }
 
 export function startCodexPlanSignIn(variant = 'device') {
-  return planStep('start', { variant: variant === 'browser' ? 'browser' : 'device' }, 'The Codex sign-in could not be started.');
+  return planStep('start', { variant: variant === 'browser' ? 'browser' : 'device' }, t('images.codex.fail.signInStart', 'The Codex sign-in could not be started.'));
 }
 
 export function cancelCodexPlanSignIn() {
-  return planStep('cancel', { loginId: String(planAccount?.loginId || '') }, 'The Codex sign-in could not be cancelled.');
+  return planStep('cancel', { loginId: String(planAccount?.loginId || '') }, t('images.codex.fail.signInCancel', 'The Codex sign-in could not be cancelled.'));
 }
 
 export function signOutCodexPlan() {
-  return planStep('logout', null, 'Sign-out from Codex failed.');
+  return planStep('logout', null, t('images.codex.fail.signOut', 'Sign-out from Codex failed.'));
 }
 
 /** Settings closed: no polling, and no code or link left in the page. */

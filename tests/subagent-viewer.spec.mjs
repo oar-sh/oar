@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import Database from "better-sqlite3";
 import { relayDbPath, relayToken } from "./e2e-env.mjs";
 import { attemptOf, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -188,8 +189,8 @@ test.describe("sub-agent viewer", () => {
       expect((await respondAsWorker(messageId, { conversationId, text: "The parser survey is done.", model: "gpt-5.4-mini", mode: "agent" })).ok).toBeTruthy();
       const row = page.locator(`.msg .subagent-row[data-subagent-row="${runId}"]`);
       await expect(row).toBeVisible();
-      await expect(row).toContainText("Completed");
-      await expect(row).toContainText("52.0k tok");
+      await expect(row).toContainText(tEn("tasks.status.completed"));
+      await expect(row).toContainText(tEn("tasks.tokensK", { count: "52.0" }));
       // The other page hears the run's status like any page, never its record.
       await expect.poll(() => otherEvents("subagent_status")).toBeGreaterThan(0);
       expect(otherEvents("subagent_timeline")).toBe(0);
@@ -376,9 +377,9 @@ test.describe("sub-agent viewer", () => {
     await expect(modal.locator(".sav-entry-thought")).toContainText("Step 0: the widget parser needs a look at part 0.");
     const call = modal.locator(".sav-entry-tool_call");
     await expect(call).toContainText("grep -rn widget src/part-1");
-    await expect(call).toContainText("Input removed after 90 days");
+    await expect(call).toContainText(tEn("tasks.timeline.inputRemovedAfter", { days: 90 }));
     await expect(call.locator("details")).toHaveCount(0);
-    await expect(modal.locator(".sav-entry-tool_result")).toContainText("output removed after 90 days");
+    await expect(modal.locator(".sav-entry-tool_result")).toContainText(tEn("tasks.timeline.outputRemovedAfter", { days: 90 }));
     await expect(modal.locator(".sav-entry-text")).toContainText("Part 3 checked.");
     await page.keyboard.press("Escape");
     await expect(modal).not.toHaveClass(/visible/);

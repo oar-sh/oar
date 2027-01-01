@@ -6,12 +6,19 @@
 // `milestones` and `slices` is 'bottom' (the default) or 'top'. The relay
 // that keeps the project places the row, so its setting counts, also for a
 // write from a paired relay. An `after` always wins; a move keeps its end.
+// The same setting keeps `releaseOrder`, how a project's page shows its
+// release groups: 'manual' (the default: their stored order, dragged by
+// hand), 'newest' or 'oldest' (by release version, project-release-display-order.mjs).
 
 export const PROJECT_PLACEMENT_SETTING_KEY = 'project_new_items';
 export const PROJECT_PLACEMENTS = Object.freeze(['bottom', 'top']);
-export const DEFAULT_PROJECT_PLACEMENT = Object.freeze({ milestones: 'bottom', slices: 'bottom' });
+export const RELEASE_ORDERS = Object.freeze(['manual', 'newest', 'oldest']);
+export const DEFAULT_PROJECT_PLACEMENT = Object.freeze({ milestones: 'bottom', slices: 'bottom', releaseOrder: 'manual' });
 
 const KINDS = Object.freeze(['milestones', 'slices']);
+const ANY_ERROR = 'milestones and slices are bottom or top; releaseOrder is manual, newest or oldest';
+
+const releaseOrderOf = (value) => (RELEASE_ORDERS.includes(value) ? value : 'manual');
 
 function parsed(raw) {
   if (raw && typeof raw === 'object') return raw;
@@ -22,15 +29,28 @@ function parsed(raw) {
   }
 }
 
-/** The setting as stored (JSON text or an object), each kind 'bottom' unless it says 'top'. */
+/** The setting as stored (JSON text or an object), each kind 'bottom' unless it says 'top', releaseOrder 'manual' unless it names another. */
 export function readProjectPlacement(raw) {
   const value = parsed(raw);
-  return Object.freeze(Object.fromEntries(KINDS.map((kind) => [kind, value?.[kind] === 'top' ? 'top' : 'bottom'])));
+  return Object.freeze({
+    ...Object.fromEntries(KINDS.map((kind) => [kind, value?.[kind] === 'top' ? 'top' : 'bottom'])),
+    releaseOrder: releaseOrderOf(value?.releaseOrder),
+  });
 }
 
-/** A change from the Settings route: `{ milestones?, slices? }` over `current`; `{ ok, placement }` or `{ ok: false, error }`. */
+/** The release groups' order the setting `setting()` names; 'manual' when it cannot be read. */
+export function releaseOrderSetting(setting) {
+  if (typeof setting !== 'function') return 'manual';
+  try {
+    return readProjectPlacement(setting()).releaseOrder;
+  } catch {
+    return 'manual';
+  }
+}
+
+/** A change from the Settings route: `{ milestones?, slices?, releaseOrder? }` over `current`; `{ ok, placement }` or `{ ok: false, error }`. */
 export function parseProjectPlacementUpdate(body, current = DEFAULT_PROJECT_PLACEMENT) {
-  if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'milestones and slices are bottom or top' };
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: ANY_ERROR };
   const next = { ...readProjectPlacement(current) };
   let named = false;
   for (const kind of KINDS) {
@@ -39,7 +59,12 @@ export function parseProjectPlacementUpdate(body, current = DEFAULT_PROJECT_PLAC
     next[kind] = body[kind];
     named = true;
   }
-  if (!named) return { ok: false, error: 'milestones and slices are bottom or top' };
+  if (body.releaseOrder !== undefined) {
+    if (!RELEASE_ORDERS.includes(body.releaseOrder)) return { ok: false, error: 'releaseOrder is manual, newest or oldest' };
+    next.releaseOrder = body.releaseOrder;
+    named = true;
+  }
+  if (!named) return { ok: false, error: ANY_ERROR };
   return { ok: true, placement: Object.freeze(next) };
 }
 

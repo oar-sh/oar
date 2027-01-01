@@ -22,6 +22,7 @@ const ENTRIES = [
   'cursor-worker/cursor-session-worker.mjs',
   'gemini-plan-worker/gemini-plan-session-worker.mjs',
   'grok-worker/grok-session-worker.mjs',
+  'image-worker/image-session-worker.mjs',
   'openai-codex-worker/codex-session-worker.mjs',
 ];
 

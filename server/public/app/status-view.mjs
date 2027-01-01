@@ -9,13 +9,27 @@ import {
   setCurrentConv,
 } from './store.js';
 import { createInfiniteLoader } from './infinite-loader.js';
+import { fmtDate, t, tp } from './i18n-core.mjs';
 import { loadServerStatusEventPage } from './api-client.js';
 import {
   clearStatusEvents,
   loadStatusEventPage,
   mergeStatusEvents,
+  STATUS_EVENT_TIME,
   subscribeStatusEvents,
 } from './status-store.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ("a, b", "label: value"); English keeps RC3's.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
+
+// An event's source is a protocol id; the view shows its label (RC3 showed the id itself).
+function eventSourceLabel(source) {
+  const id = String(source || 'client');
+  if (id === 'server') return t('usage.status.source.server', 'server');
+  if (id === 'client') return t('usage.status.source.client', 'client');
+  return id;
+}
 
 export const STATUS_CONVERSATION_ID = '__client_status__';
 const STATUS_SCROLL_STORAGE_KEY = 'copilot_status_history_scroll';
@@ -52,31 +66,39 @@ function formatStatusEvent(event) {
   if (type.startsWith('console-')) {
     return (details.arguments || []).map(formatValue).filter(Boolean).join(' ');
   }
-  if (type === 'relay-connected') return 'Web relay connected';
-  if (type === 'relay-unreachable') return 'Web relay unreachable';
-  if (type === 'cli-connected') return 'CLI connected';
-  if (type === 'cli-unreachable') return 'CLI offline';
-  if (type === 'relay-reconnect-forced') return 'Web relay reconnect forced by watchdog';
+  const unknown = () => t('usage.status.unknown', 'unknown');
+  if (type === 'relay-connected') return t('usage.status.relayConnected', 'Web relay connected');
+  if (type === 'relay-unreachable') return t('usage.status.relayUnreachable', 'Web relay unreachable');
+  if (type === 'cli-connected') return t('usage.status.cliConnected', 'CLI connected');
+  if (type === 'cli-unreachable') return t('usage.status.cliOffline', 'CLI offline');
+  if (type === 'relay-reconnect-forced') return t('usage.status.reconnectForced', 'Web relay reconnect forced by watchdog');
   if (type === 'foreground-recovery-skipped') {
-    return `Foreground recovery skipped, one already running (${details.reason || 'unknown'})`;
+    return t('usage.status.recoverySkipped', 'Foreground recovery skipped, one already running ({reason})', { reason: details.reason || unknown() });
   }
   if (type === 'foreground-recovery-timeout') {
-    return `Foreground recovery timed out after ${Math.round(Number(details.timeoutMs || 0) / 1000)}s (${details.reason || 'unknown'})`;
+    return t('usage.status.recoveryTimeout', 'Foreground recovery timed out after {seconds}s ({reason})', { seconds: Math.round(Number(details.timeoutMs || 0) / 1000), reason: details.reason || unknown() });
   }
   if (type === 'push-dispatched') {
     const failures = Number(details.failed || 0);
-    return `Push sent for ${details.eventType || 'event'} to ${Number(details.sent || 0)} device(s)${failures ? `, ${failures} failed` : ''}`;
+    const sent = t('usage.status.pushSent', 'Push sent for {event} to {count} device(s)', { event: details.eventType || 'event', count: Number(details.sent || 0) });
+    return failures ? t('usage.status.pushSentFailed', '{sent}, {count} failed', { sent, count: failures }) : sent;
   }
   if (type === 'push-suppressed') {
-    return `Push suppressed for ${details.eventType || 'event'} (a device is active)`;
+    return t('usage.status.pushSuppressed', 'Push suppressed for {event} (a device is active)', { event: details.eventType || 'event' });
   }
   if (type === 'push-subscription-pruned') {
-    return `Push subscription removed (${details.label || details.deviceId || 'unknown device'}${details.statusCode ? `, HTTP ${details.statusCode}` : ''}${details.failureCount ? `, ${details.failureCount} consecutive failures` : ''})`;
+    const parts = [details.label || details.deviceId || t('usage.status.unknownDevice', 'unknown device')];
+    if (details.statusCode) parts.push(`HTTP ${details.statusCode}`);
+    if (details.failureCount) parts.push(tp('usage.status.consecutiveFailures', { other: '{count} consecutive failures' }, { count: Number(details.failureCount) }));
+    return t('usage.status.pushPruned', 'Push subscription removed ({details})', { details: sepList(parts) });
   }
-  if (type === 'client-error') return `Error: ${formatValue(details.message || details.error)}`;
-  if (type === 'unhandled-rejection') return `Unhandled rejection: ${formatValue(details.reason)}`;
+  if (type === 'client-error') return t('usage.status.clientError', 'Error: {message}', { message: formatValue(details.message || details.error) });
+  if (type === 'unhandled-rejection') return t('usage.status.unhandledRejection', 'Unhandled rejection: {reason}', { reason: formatValue(details.reason) });
   if (type === 'shared-access-opened') {
-    return `Shared conversation opened (${details.shareId || 'unknown share'}) from ${details.viewerIp || 'unknown'}`;
+    return t('usage.status.sharedOpened', 'Shared conversation opened ({share}) from {ip}', {
+      share: details.shareId || t('usage.status.unknownShare', 'unknown share'),
+      ip: details.viewerIp || unknown(),
+    });
   }
   return formatValue(details);
 }
@@ -85,13 +107,15 @@ function formatStatusEventHtml(event) {
   const details = event?.details || {};
   const type = String(event?.type || 'event');
   if (type === 'shared-access-opened') {
-    const shareId = String(details.shareId || 'unknown share').trim() || 'unknown share';
-    const viewerIp = String(details.viewerIp || 'unknown').trim() || 'unknown';
+    const shareId = String(details.shareId || '').trim() || t('usage.status.unknownShare', 'unknown share');
+    const viewerIp = String(details.viewerIp || '').trim() || t('usage.status.unknown', 'unknown');
     const conversationId = String(details.conversationId || '').trim();
     const conversationAttr = conversationId
       ? ` data-conversation-id="${escHtml(conversationId)}"`
       : '';
-    return `Shared conversation opened (<a href="#" class="status-share-link"${conversationAttr}>${escHtml(shareId)}</a>) from ${escHtml(viewerIp)}`;
+    // The catalog's text with escaped values; the link is OAR's own markup.
+    return escHtml(t('usage.status.sharedOpened', 'Shared conversation opened ({share}) from {ip}', { share: '\u0000', ip: viewerIp }))
+      .replace('\u0000', `<a href="#" class="status-share-link"${conversationAttr}>${escHtml(shareId)}</a>`);
   }
   return escHtml(formatStatusEvent(event));
 }
@@ -102,7 +126,9 @@ function renderStatusHeader() {
   const metadata = document.getElementById('chat-title-cwd');
   const usage = document.getElementById('chat-title-session-usage');
   if (title) {
-    title.innerHTML = `Web Relay Status: <span class="${relayOnline ? 'status-online' : 'status-offline'}">${relayOnline ? 'Reachable' : 'Unreachable'}</span> | CLI: <span class="${cliOnline ? 'status-online' : 'status-offline'}">${cliOnline ? 'Online' : 'Offline'}</span>`;
+    const relayState = relayOnline ? t('usage.status.reachable', 'Reachable') : t('usage.status.unreachable', 'Unreachable');
+    const cliState = cliOnline ? t('common.status.online', 'Online') : t('common.status.offline', 'Offline');
+    title.innerHTML = `${escHtml(t('usage.status.relayTitle', 'Web Relay Status:'))} <span class="${relayOnline ? 'status-online' : 'status-offline'}">${escHtml(relayState)}</span> | CLI: <span class="${cliOnline ? 'status-online' : 'status-offline'}">${escHtml(cliState)}</span>`;
   }
   if (metadata) {
     const allWorkers = Array.from(sessionWorkerStates.values());
@@ -112,7 +138,14 @@ function renderStatusHeader() {
       return count + ((status === 'starting' || status === 'ready' || status === 'processing') ? 1 : 0);
     }, 0);
     const unassignedOnline = Math.max(0, onlineTotal - assignedOnline);
-    metadata.textContent = `Workers online: ${assignedOnline}${unassignedOnline ? ` (+${unassignedOnline} unassigned)` : ''} (total: ${sessionWorkerStates.size}) | Active runtime sessions: ${assignedOnline} | Total session bindings: ${Number(runtimeSessionBindingCount || 0)}`;
+    const online = unassignedOnline
+      ? t('usage.status.workersOnlineUnassigned', 'Workers online: {count} (+{unassigned} unassigned) (total: {total})', { count: assignedOnline, unassigned: unassignedOnline, total: sessionWorkerStates.size })
+      : t('usage.status.workersOnline', 'Workers online: {count} (total: {total})', { count: assignedOnline, total: sessionWorkerStates.size });
+    metadata.textContent = [
+      online,
+      t('usage.status.activeRuntime', 'Active runtime sessions: {count}', { count: assignedOnline }),
+      t('usage.status.bindings', 'Total session bindings: {count}', { count: Number(runtimeSessionBindingCount || 0) }),
+    ].join(' | ');
     metadata.hidden = false;
   }
   if (usage) {
@@ -124,8 +157,8 @@ function renderStatusHeader() {
     const clearButton = document.createElement('button');
     clearButton.id = 'clear-status-events';
     clearButton.type = 'button';
-    clearButton.textContent = 'Clear local client logs';
-    clearButton.title = 'Server status events are retained';
+    clearButton.textContent = t('usage.status.clearLogs', 'Clear local client logs');
+    clearButton.title = t('usage.status.clearLogsTitle', 'Server status events are retained');
     clearButton.addEventListener('click', async () => {
       await clearStatusEvents();
       events = events.filter((event) => event?.source === 'server');
@@ -146,14 +179,14 @@ function renderStatusView({ prepend = false, restoreScrollTop = null } = {}) {
   renderStatusHeader();
   const rows = events.map((event) => `
     <div class="status-event">
-      <time>${new Date(Number(event.timestamp || 0)).toLocaleString()}</time>
-      <span class="status-event-source">${escHtml(String(event.source || 'client'))}</span>
+      <time>${escHtml(fmtDate(Number(event.timestamp || 0), STATUS_EVENT_TIME))}</time>
+      <span class="status-event-source">${escHtml(eventSourceLabel(event.source))}</span>
       <code>${formatStatusEventHtml(event)}</code>
     </div>
   `).join('');
   host.innerHTML = `
     <section class="status-view" aria-live="polite">
-      <div class="status-events">${rows || '<p class="status-empty">No status events recorded.</p>'}</div>
+      <div class="status-events">${rows || `<p class="status-empty">${escHtml(t('usage.status.empty', 'No status events recorded.'))}</p>`}</div>
     </section>
   `;
   if (Number.isFinite(restoreScrollTop)) {

@@ -14,6 +14,7 @@ import {
   setSummaryModalLeaveHandler,
 } from './store.js';
 import { uploadExplorerFile } from './api-client.js';
+import { t, tHtml, tp } from './i18n-core.mjs';
 import { listedNamesOf, runExplorerUploads, splitDroppedItems, uploadSummaryText } from './explorer-upload.mjs';
 
 /**
@@ -39,14 +40,14 @@ export function initExplorerUpload(explorer) {
       finishReplace(false);
       replacePending = { resolve };
       openSummaryModal({
-        title: 'Replace',
+        title: t('explorer.replace.title', 'Replace'),
         subtitle: name,
         kind: 'explorer-replace',
-        bodyHtml: `<p>Replace <strong>${escHtml(name)}</strong>?</p>
-          <p>A file with this name is already in the folder.</p>
+        bodyHtml: `<p>${tHtml('explorer.replace.lead', 'Replace <b>{name}</b>?', { name })}</p>
+          <p>${tHtml('explorer.replace.exists', 'A file with this name is already in the folder.')}</p>
           <div class="summary-modal-actions">
-            <button class="chat-title-action-btn danger-btn" type="button" data-repo-replace-choice="replace">Replace</button>
-            <button class="chat-title-action-btn" type="button" data-repo-replace-choice="skip">Skip</button>
+            <button class="chat-title-action-btn danger-btn" type="button" data-repo-replace-choice="replace">${tHtml('explorer.replace.replace', 'Replace')}</button>
+            <button class="chat-title-action-btn" type="button" data-repo-replace-choice="skip">${tHtml('explorer.replace.skip', 'Skip')}</button>
           </div>`,
       });
       setSummaryModalLeaveHandler('explorer-replace', () => finishReplace(false));
@@ -60,7 +61,7 @@ export function initExplorerUpload(explorer) {
     const conversationId = explorer.conversationId();
     busy = true;
     explorer.refreshToolbar();
-    showTransientRelayNotice(`Uploading ${files.length} file${files.length === 1 ? '' : 's'}…`);
+    showTransientRelayNotice(tp('explorer.upload.uploading', { one: 'Uploading {count} file…', other: 'Uploading {count} files…' }, { count: files.length }));
     let summary;
     try {
       summary = await runExplorerUploads({
@@ -74,7 +75,7 @@ export function initExplorerUpload(explorer) {
       explorer.refreshToolbar();
     }
     if (explorer.state.activeRoot === root) await explorer.reload(target);
-    showTransientRelayNotice(`Upload: ${uploadSummaryText(summary)}.`, summary.errors.length ? 8000 : 4000);
+    showTransientRelayNotice(t('explorer.upload.summary', 'Upload: {summary}.', { summary: uploadSummaryText(summary) }), summary.errors.length ? 8000 : 4000);
   }
 
   // The file picker's input, made on the first use.
@@ -139,7 +140,11 @@ export function initExplorerUpload(explorer) {
     event.preventDefault();
     if (!canDropHere()) return;
     const { files, folders } = splitDroppedItems(event.dataTransfer);
-    if (folders) showTransientRelayNotice(folders === 1 ? 'Folders cannot be uploaded; drop files instead.' : `${folders} folders left out: folders cannot be uploaded.`, 6000);
+    if (folders) {
+      showTransientRelayNotice(folders === 1
+        ? t('explorer.upload.folderDropped', 'Folders cannot be uploaded; drop files instead.')
+        : tp('explorer.upload.foldersDropped', { other: '{count} folders left out: folders cannot be uploaded.' }, { count: folders }), 6000);
+    }
     if (files.length) void uploadInto(String(explorer.state.currentPath || ''), files);
   });
 

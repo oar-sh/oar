@@ -174,7 +174,7 @@ import { initHiddenMessagesView, openHiddenMessagesModal, setHiddenMessagesConve
 import { bindChatSelectionGuard, chatSelectionGuard, isChatInteractionHeld } from './selection-guard.mjs';
 import { loadRepoBrowserTree, openRepoBrowser, closeRepoBrowser, setRepoBrowserSessionInfo, resetWorkspaceRepoBrowserForRootChange } from './attachments-view.js';
 import { handleAttachmentInput, retryAttachmentUpload, openAnnotateEditorForPending, openAnnotateEditorForPreview, handleComposerPaste, handleComposerDrop, refreshComposerAttachmentWarning, removeAttachment, clearAttachments, openUploadedAttachmentViewer, setFilePreviewMode, toggleFilePreviewHtml, copyFilePreviewImage, closeFilePreview, goBackFilePreview, openWorkspaceFilePreview, openWorkspaceFilePreviewFromRepo, setRepoBrowserRoot, setRepoBrowserViewMode, toggleRepoBrowserHidden, toggleRepoBrowserHeavy, refreshRepoBrowser, focusRepoTree, setRepoCurrentPath, confirmRepoBrowserCwdPick, startRepoNewFolder } from './attachments-view.js';
-import { initEmojiPicker, toggleEmojiPicker } from './emoji-view.js';
+import { closeEmojiPicker, initEmojiPicker, toggleEmojiPicker } from './emoji-view.js';
 import { initSlashAutocomplete } from './slash-autocomplete.mjs';
 import { initMentionAutocomplete } from './mention-autocomplete.mjs';
 import { consumeConversationDeepLink } from './conversation-deep-link.mjs';
@@ -237,13 +237,13 @@ import {
   resolveContextTierValue,
 } from './context-tier-options.mjs';
 import {
-  isOpenAIImageModelId,
   providerDisplayName,
   providerSessionLabel,
   sessionLockNoteText,
   sessionLockProviderKey,
 } from './conversation-provider-indicator.mjs';
-import { imageQualityOptions } from './openai-image-composer.mjs';
+import { imageQualityOptions, isComposerImageModelId } from './openai-image-composer.mjs';
+import { imageProviderFor, isComposerImageChat, qwenModelSelectorOptions, qwenSessionLockModel } from './image-provider-ui.mjs';
 import { hideImageComposerControls, syncImageComposerControls } from './image-composer-ui.js';
 import {
   onOpenAIImageSpendChange,
@@ -301,7 +301,6 @@ import {
 } from './session-history-ui.js';
 // What back closes, beyond the closers imported elsewhere in this file.
 import { closeAnnotateEditor } from './annotate-editor.js';
-import { closeEmojiPicker } from './emoji-view.js';
 import { closeChangeCwdMenu } from './cwd-picker.js';
 import { closeRelayWatchPanel } from './relay-event-subscriptions-ui.js';
 import { closeQuestionsPanel, initQuestionsPanel, openQuestionsPanel, setQuestionsConversation } from './questions-panel-ui.js';
@@ -353,6 +352,7 @@ import {
   clearLegacyKnownCwdHistoryStorage,
 } from './cwd-picker.js';
 import { bindTapAction, bindMenuAction } from './tap-actions.js';
+import { t, tp, fmtDate, fmtFixed } from './i18n-core.mjs';
 
 let pendingExternalLinkUrl = '';
 
@@ -360,15 +360,15 @@ function showExternalLinkFallback(url) {
   pendingExternalLinkUrl = String(url || '').trim();
   if (!pendingExternalLinkUrl) return;
   openSummaryModal({
-    title: 'Open external link',
-    subtitle: 'Your browser blocked opening a separate tab',
+    title: t('app.externalLink.title', 'Open external link'),
+    subtitle: t('app.externalLink.blocked', 'Your browser blocked opening a separate tab'),
     bodyHtml: `
-      <p>The OAR app remains open. Copy this link and open it in your system browser:</p>
+      <p>${escHtml(t('app.externalLink.body', 'The OAR app remains open. Copy this link and open it in your system browser:'))}</p>
       <pre><code>${escHtml(pendingExternalLinkUrl)}</code></pre>
       <div class="summary-actions">
-        <button class="summary-btn" type="button" onclick="copyExternalLinkUrl()">Copy link</button>
-        <button class="summary-btn" type="button" onclick="retryExternalLinkOpen()">Open again</button>
-        <button class="summary-close" type="button" onclick="closeSummaryModal()">Close</button>
+        <button class="summary-btn" type="button" onclick="copyExternalLinkUrl()">${escHtml(t('common.action.copyLink', 'Copy link'))}</button>
+        <button class="summary-btn" type="button" onclick="retryExternalLinkOpen()">${escHtml(t('app.externalLink.openAgain', 'Open again'))}</button>
+        <button class="summary-close" type="button" onclick="closeSummaryModal()">${escHtml(t('common.action.close', 'Close'))}</button>
       </div>
     `,
     kind: 'external-link-fallback',
@@ -378,7 +378,7 @@ function showExternalLinkFallback(url) {
 async function copyExternalLinkUrl() {
   if (!pendingExternalLinkUrl) return;
   await copyTextToClipboard(pendingExternalLinkUrl);
-  showTransientRelayNotice('External link copied.');
+  showTransientRelayNotice(t('app.externalLink.copied', 'External link copied.'));
 }
 
 function retryExternalLinkOpen() {
@@ -578,24 +578,25 @@ const CLAUDE_LONG_CONTEXT_PATTERN = /\[1m\]$/i;
 const FALLBACK_MODEL = 'gpt-5.4-mini';
 const FALLBACK_REASONING_EFFORT = 'none';
 const FALLBACK_MODE = 'agent';
+// Product names stay as they are; only "Other" is translated (getter below).
 const PROVIDER_LABELS = {
   openai: 'OpenAI',
-  'openai-byok': 'OpenAI (BYOK)',
-  claude: 'Claude SDK',
-  'claude-api': 'Claude API',
-  'claude-cloud': 'Claude Cloud',
-  cursor: 'Cursor SDK',
+  'openai-byok': 'OpenAI (BYOK)', // i18n-ignore: product names
+  claude: 'Claude SDK', // i18n-ignore: product names
+  'claude-api': 'Claude API', // i18n-ignore: product names
+  'claude-cloud': 'Claude Cloud', // i18n-ignore: product names
+  cursor: 'Cursor SDK', // i18n-ignore: product names
   grok: 'Grok',
   deepseek: 'DeepSeek',
   ...MODEL_BRIDGE_KIND_LABELS,
-  'gemini-plan': 'Gemini (Google AI plan)',
-  'openai-codex': 'OpenAI API', 'codex-plan': 'Codex',
-  'github-copilot': 'GitHub Copilot',
+  'gemini-plan': 'Gemini (Google AI plan)', // i18n-ignore: product names
+  'openai-codex': 'OpenAI API', 'codex-plan': 'Codex', // i18n-ignore: product names
+  'github-copilot': 'GitHub Copilot', // i18n-ignore: product names
   // Vendor grouping for Copilot-served rows, distinct from the Claude SDK runtime.
   anthropic: 'Anthropic',
   google: 'Google',
   microsoft: 'Microsoft',
-  other: 'Other',
+  get other() { return t('app.provider.other', 'Other'); },
 };
 const CHAT_TITLE_MAX_LENGTH = 120;
 const LOCAL_PROCESSING_STALE_MS = 5 * 60 * 1000;
@@ -1132,11 +1133,11 @@ function initNetworkLifecycleHandling() {
 function syncThemeMenuLabel() {
   const isLight = document.documentElement.getAttribute('data-theme') === 'light';
   const button = document.getElementById('chat-menu-theme-toggle');
-  if (button) button.textContent = isLight ? '🌙 Night mode' : '☀️ Day mode';
+  const label = isLight ? t('app.theme.night', 'Night mode') : t('app.theme.day', 'Day mode');
+  if (button) button.textContent = `${isLight ? '🌙' : '☀️'} ${label}`;
   // The header twin: the glyph alone, the words in its tooltip.
   const inline = document.getElementById('theme-toggle-btn');
   if (inline) {
-    const label = isLight ? 'Night mode' : 'Day mode';
     inline.textContent = isLight ? '🌙' : '☀️';
     inline.title = label;
     inline.setAttribute('aria-label', label);
@@ -1185,7 +1186,7 @@ function initThemeMenuToggle() {
 }
 
 function disableSharedControl(element, {
-  title = 'Shared conversation (read-only)',
+  title = t('app.shared.readOnly', 'Shared conversation (read-only)'),
   hide = false,
 } = {}) {
   if (!element) return;
@@ -1242,7 +1243,7 @@ function applySharedReaderUi() {
   if (input) {
     input.readOnly = true;
     input.disabled = true;
-    input.placeholder = IS_SHARE_PREVIEW ? 'Preview as shared (read-only)' : 'Shared conversation (read-only)';
+    input.placeholder = IS_SHARE_PREVIEW ? t('app.shared.previewReadOnly', 'Preview as shared (read-only)') : t('app.shared.readOnly', 'Shared conversation (read-only)');
   }
   disableSharedControl(sendBtn);
   disableSharedControl(attachBtn);
@@ -1250,7 +1251,7 @@ function applySharedReaderUi() {
   disableSharedControl(repoDesktopBtn, { hide: true });
   disableSharedControl(repoInputBtn);
   if (repoFabBtn) repoFabBtn.hidden = true;
-  disableSharedControl(installBtn, { hide: true, title: 'PWA install is unavailable for shared conversations' });
+  disableSharedControl(installBtn, { hide: true, title: t('app.shared.installUnavailable', 'PWA install is unavailable for shared conversations') });
   if (modelSelect) modelSelect.hidden = true;
   if (effortSelect) effortSelect.hidden = true;
   if (modeSelect) modeSelect.hidden = true;
@@ -1281,7 +1282,7 @@ function syncChatTitleWatcherIndicator() {
   const convId = String(currentConvId || '').trim();
   const watcherCount = convId ? getConversationWatcherCount(convId) : 0;
   indicator.hidden = watcherCount <= 0;
-  indicator.title = watcherCount > 0 ? `${watcherCount} watcher${watcherCount === 1 ? '' : 's'} currently reading this conversation` : '';
+  indicator.title = watcherCount > 0 ? tp('app.watchers.reading', { one: '{count} watcher currently reading this conversation', other: '{count} watchers currently reading this conversation' }, { count: watcherCount }) : '';
 }
 
 function computeSharedConversationRenderKey(response = null) {
@@ -1326,9 +1327,9 @@ function endSharedConversationReader() {
   stopSharedModeTimers();
   document.getElementById('messages')?.replaceChildren();
   const titleEl = document.getElementById('chat-title');
-  if (titleEl) titleEl.textContent = 'Shared conversation';
+  if (titleEl) titleEl.textContent = t('app.shared.title', 'Shared conversation');
   sharedConversationLastError = '';
-  setModelBanner('This shared conversation is not available.');
+  setModelBanner(t('app.shared.unavailable', 'This shared conversation is not available.'));
 }
 
 async function refreshSharedConversation({ open = false } = {}) {
@@ -1354,7 +1355,7 @@ async function refreshSharedConversation({ open = false } = {}) {
     if (requestSeq < sharedConversationAppliedSeq) return;
     if (stale) return;
     if (!response?.ok) {
-      const message = String(response?.error || 'Could not load shared conversation.').trim();
+      const message = String(response?.error || t('app.shared.loadFailed', 'Could not load shared conversation.')).trim();
       if (message && message !== sharedConversationLastError) {
         setModelBanner(`⚠️ ${message}`);
         sharedConversationLastError = message;
@@ -1371,7 +1372,7 @@ async function refreshSharedConversation({ open = false } = {}) {
     conversations[convId] = {
       ...(conversations[convId] || {}),
       id: convId,
-      title: String(response.title || 'Shared conversation').trim() || 'Shared conversation',
+      title: String(response.title || '').trim() || t('app.shared.title', 'Shared conversation'),
       updatedAt: response.updatedAt || new Date().toISOString(),
       messageCount: Array.isArray(response.messages) ? response.messages.length : 0,
       sdkSessionId: null,
@@ -1412,7 +1413,7 @@ function initSharePreviewUi() {
   document.body.classList.add('share-preview-mode');
   const banner = document.getElementById('share-preview-banner');
   if (banner) {
-    banner.textContent = 'Preview as shared: this is what a share link shows. Green marks what viewers get instead of a path; amber marks what still looks like one. Free text is filtered on a best-effort basis.';
+    banner.textContent = t('app.shared.previewBanner', 'Preview as shared: this is what a share link shows. Green marks what viewers get instead of a path; amber marks what still looks like one. Free text is filtered on a best-effort basis.');
   }
   watchPreviewMarks(document.body);
 }
@@ -1447,7 +1448,7 @@ function syncPwaVersionMenuEntry() {
     value.textContent = version ? `v${version}` : 'v?';
     return;
   }
-  chip.textContent = version ? `PWA shell version: v${version}` : 'PWA shell version: v?';
+  chip.textContent = t('app.menu.pwaVersion', 'PWA shell version: {version}', { version: version ? `v${version}` : 'v?' });
 }
 
 function normalizeQueueCount(value) {
@@ -1469,12 +1470,12 @@ function syncQueueStatusMenuEntry(payload = null) {
   const chip = document.getElementById('chat-menu-queue-status');
   const value = document.getElementById('chat-menu-queue-status-value');
   if (!chip) return;
-  const statusText = `pending=${latestQueueStatus.pendingCount}, processing=${latestQueueStatus.processingCount}, parked=${latestQueueStatus.parkedCount}`;
+  const statusText = `pending=${latestQueueStatus.pendingCount}, processing=${latestQueueStatus.processingCount}, parked=${latestQueueStatus.parkedCount}`; // i18n-ignore: a technical queue readout, kept English
   if (value) {
     value.textContent = statusText;
     return;
   }
-  chip.textContent = `Queue: ${statusText}`;
+  chip.textContent = t('app.menu.queue', 'Queue: {status}', { status: statusText });
 }
 
 
@@ -1517,10 +1518,10 @@ function syncModelMetadataBlocker(message = '') {
   const blocker = document.getElementById('model-metadata-blocker');
   const text = document.getElementById('model-metadata-blocker-text');
   const retryBtn = document.getElementById('model-metadata-retry-btn');
-  const blocked = modelMetadataBlocked || !isModelMetadataHealthy();
+  const blocked = (modelMetadataBlocked || !isModelMetadataHealthy()) && imageProviderFor(activeComposerProviderType()) !== 'qwen';
   if (text) {
     text.textContent = String(message || '').trim()
-      || 'Model metadata is unavailable. Refresh to choose a model and reasoning effort.';
+      || t('app.model.metadataBlocked', 'Model metadata is unavailable. Refresh to choose a model and reasoning effort.');
   }
   if (retryBtn) retryBtn.disabled = modelMetadataRetryInFlight;
   blocker?.classList.toggle('visible', blocked);
@@ -1528,11 +1529,11 @@ function syncModelMetadataBlocker(message = '') {
   const reasoningSelect = document.getElementById('reasoning-effort-select');
   if (modelSelect) {
     modelSelect.disabled = blocked;
-    modelSelect.title = blocked ? 'Model metadata unavailable' : 'Model';
+    modelSelect.title = blocked ? t('app.model.metadataUnavailable', 'Model metadata unavailable') : t('app.model.title', 'Model');
   }
   if (reasoningSelect) {
     reasoningSelect.disabled = blocked;
-    reasoningSelect.title = blocked ? 'Reasoning metadata unavailable' : 'Reasoning effort';
+    reasoningSelect.title = blocked ? t('app.model.reasoningUnavailable', 'Reasoning metadata unavailable') : t('common.label.reasoningEffort', 'Reasoning effort');
   }
   window.syncComposerButtonState?.();
 }
@@ -1589,7 +1590,7 @@ function currentRuntimeModelLock() {
 
 // The runtime model decides the OpenAI/OpenAI Image distinction. Before the
 // first message the runtime model can still be rebound, so the composer
-// selection is the fresher source there.
+// selection is the fresher source there. A Qwen chat keeps its Qwen model.
 function sessionLockModelForCurrentConversation() {
   const conversation = currentConvId ? conversations[currentConvId] : null;
   const runtimeModel = String(
@@ -1599,7 +1600,7 @@ function sessionLockModelForCurrentConversation() {
     || conversation?.runtime_model
     || '',
   ).trim();
-  if (currentConversationHasMessages()) return runtimeModel;
+  if (currentConversationHasMessages() || qwenSessionLockModel(activeComposerProviderType())) return qwenSessionLockModel(activeComposerProviderType(), runtimeModel) || runtimeModel;
   return String(document.getElementById('model-select')?.value || '').trim() || runtimeModel;
 }
 
@@ -1632,7 +1633,7 @@ function syncAutoModelAvailability() {
   }
   if (autoOption) {
     autoOption.disabled = hasMessages;
-    autoOption.title = hasMessages ? 'Auto is available only for a new conversation' : '';
+    autoOption.title = hasMessages ? t('app.model.autoNewOnly', 'Auto is available only for a new conversation') : '';
   }
   if (hasMessages && select.value.toLowerCase() === AUTO_MODEL_OPTION) {
     const fallback = [
@@ -1657,8 +1658,10 @@ function syncAutoModelAvailability() {
   const metadataBlocked = modelMetadataBlocked || !isModelMetadataHealthy();
   select.disabled = metadataBlocked || !!runtimeLock;
   select.title = runtimeLock
-    ? `Model locked to ${runtimeLock.model || 'the configured provider model'} for this active session`
-    : (metadataBlocked ? 'Model metadata unavailable' : 'Model');
+    ? (runtimeLock.model
+      ? t('app.model.lockedTo', 'Model locked to {model} for this active session', { model: runtimeLock.model })
+      : t('app.model.lockedToProvider', 'Model locked to the configured provider model for this active session'))
+    : (metadataBlocked ? t('app.model.metadataUnavailable', 'Model metadata unavailable') : t('app.model.title', 'Model'));
   syncSessionLockNote({ pinnedModel: runtimeLock?.model || '' });
 }
 
@@ -1683,7 +1686,7 @@ function applyModelMetadataHardFail(message = '') {
   if (isSharedReaderMode()) return;
   modelMetadataBlocked = true;
   syncModelMetadataBlocker(message);
-  setModelBanner(`⚠️ ${String(message || 'Model metadata is unavailable.').trim()}`);
+  setModelBanner(`⚠️ ${String(message || t('app.model.metadataUnavailableNotice', 'Model metadata is unavailable.')).trim()}`);
 }
 
 function clearModelMetadataHardFail() {
@@ -1700,23 +1703,23 @@ let appStartedOnce = false;
 // How long the start waits for the security notices before it opens a
 // conversation (they still show when they come later).
 const SECURITY_NOTICES_START_WAIT_MS = 1500;
-const SIGNED_OUT_MESSAGE = 'This browser was signed out';
+const signedOutMessage = () => t('app.auth.signedOut', 'This browser was signed out');
 
 function isAuthGateVisible() {
   return document.getElementById('auth-gate')?.style.display === 'flex';
 }
 
-// A 401 on a regular call: the session no longer counts. The sign-in gate
-// opens with the reason, instead of the app failing silently. Settings and
-// the dialogs lie over the page (fixed, above #app): they close first, or the
-// gate would open unseen behind them. `message`: this browser signed itself
-// out (Settings → Security).
+// A 401 on a regular call: the session no longer counts; the sign-in gate opens
+// with the reason. Settings and the dialogs lie over the page (fixed, above
+// #app): they close first, or the gate would open unseen behind them.
+// `message`: this browser signed itself out (Settings → Security).
 function handleSignedOut(_url = null, { message = '' } = {}) {
   if (!appStartedOnce || isAuthGateVisible()) return;
+  delete document.documentElement.dataset.appSignedIn;
   try { closeSummaryModal(); } catch {}
   try { closeSettingsModal(); } catch {}
   hideSecurityNotices();
-  showAuthGate(message || SIGNED_OUT_MESSAGE);
+  showAuthGate(message || signedOutMessage());
 }
 
 async function startAppWithErrorHandling(afterStart = null) {
@@ -1727,13 +1730,13 @@ async function startAppWithErrorHandling(afterStart = null) {
     // manifest fetches (Android WebAPK checks included) stop reverting it.
     void adoptLegacyPwaAppName();
     void replayAutoCompactCloseSave().catch(() => {});
-    // The start is over once afterStart answered: <html data-app-start="done">.
-    void Promise.resolve(afterStart?.()).catch(() => {}).finally(() => { document.documentElement.dataset.appStart = 'done'; });
+    // The start is over once afterStart answered: <html data-app-start="done">, and data-app-signed-in="1" in the signed-in app (not a shared view, not signed out meanwhile).
+    void Promise.resolve(afterStart?.()).catch(() => {}).finally(() => { if (!appSharedMode && !isAuthGateVisible()) document.documentElement.dataset.appSignedIn = '1'; document.documentElement.dataset.appStart = 'done'; });
     return true;
   } catch (error) {
     console.error('[bootstrap] initApp failed', error);
     showAuthGate();
-    showAuthError(`App initialization failed: ${String(error?.message || error || 'unknown error')}`);
+    showAuthError(t('app.auth.initFailed', 'App initialization failed: {error}', { error: String(error?.message || error || t('common.error.unknown', 'unknown error')) }));
     return false;
   }
 }
@@ -1776,7 +1779,7 @@ function normalizeModelSelectorProviderType(providerType = '') {
   if (normalized === CLAUDE_CLOUD_PROVIDER) return CLAUDE_CLOUD_PROVIDER;
   if (normalized === 'cursor') return 'cursor';
   if (normalized === 'grok') return 'grok';
-  if (normalized === 'deepseek') return 'deepseek';
+  if (normalized === 'deepseek' || normalized === 'qwen') return normalized;
   if (isModelBridgeKind(normalized) || normalized === 'gemini-plan' || normalized === 'openai-codex' || normalized === 'codex-plan') return normalized;
   return 'github';
 }
@@ -1839,6 +1842,7 @@ function buildModelSelectorOptions(
   activeProviderType = '',
   metadataByModel = modelCatalogState.modelMetadataByModel,
 ) {
+  if (normalizeModelSelectorProviderType(activeProviderType) === 'qwen') return qwenModelSelectorOptions(); // Qwen Image: models the catalog does not list.
   if (normalizeModelSelectorProviderType(activeProviderType) === CLAUDE_CLOUD_PROVIDER) {
     return buildClaudeCloudModelSelectorOptions(models, providersByModel, metadataByModel);
   }
@@ -1909,8 +1913,8 @@ function selectedReasoningEffortValue() {
 function updateReasoningSelectorForModel(modelId, preferredEffort = '', { persist = false } = {}) {
   const select = document.getElementById('reasoning-effort-select');
   if (!select) return;
-  const imageModel = isOpenAIImageModelId(modelId);
-  select.title = imageModel ? 'Quality' : 'Reasoning effort';
+  const imageModel = isComposerImageChat(activeComposerProviderType(), modelId);
+  select.title = imageModel ? t('app.model.quality', 'Quality') : t('common.label.reasoningEffort', 'Reasoning effort');
   // An image model's Quality: the catalog's values its family takes.
   const options = imageModel
     ? imageQualityOptions(modelId, reasoningOptionsForModel(modelId))
@@ -1921,7 +1925,7 @@ function updateReasoningSelectorForModel(modelId, preferredEffort = '', { persis
   if (!options.length) {
     const opt = document.createElement('option');
     opt.value = '';
-    opt.textContent = 'Unavailable';
+    opt.textContent = t('app.model.reasoningNone', 'Unavailable');
     select.appendChild(opt);
     select.value = '';
     return;
@@ -1997,7 +2001,7 @@ function syncSelectModelsMenuDot(count) {
   const dot = document.getElementById('chat-menu-select-models-dot');
   if (dot) dot.hidden = unseenNewModelCount === 0;
   // The dot is decorative; the name says it.
-  if (unseenNewModelCount > 0) button?.setAttribute('aria-label', 'Select Models (new models)');
+  if (unseenNewModelCount > 0) button?.setAttribute('aria-label', t('app.menu.selectModelsNew', 'Select Models (new models)'));
   else button?.removeAttribute('aria-label');
 }
 
@@ -2116,12 +2120,12 @@ function updateModelCatalogState(payload) {
   if (!nextHealthy && !currentlyHealthy && isModelMetadataHealthy(lastHealthyModelCatalogState)) {
     modelCatalogState = { ...lastHealthyModelCatalogState };
     clearModelMetadataHardFail();
-    setModelBanner('⚠️ Model metadata refresh failed; restored last known good catalog.');
+    setModelBanner(`⚠️ ${t('app.model.refreshFailedRestored', 'Model metadata refresh failed; restored last known good catalog.')}`);
     syncModelMetadataBlocker();
     return;
   }
   if (!nextHealthy && currentlyHealthy) {
-    setModelBanner('⚠️ Model metadata refresh failed; keeping last known good catalog.');
+    setModelBanner(`⚠️ ${t('app.model.refreshFailedKept', 'Model metadata refresh failed; keeping last known good catalog.')}`);
     syncModelMetadataBlocker();
     return;
   }
@@ -2131,8 +2135,8 @@ function updateModelCatalogState(payload) {
   if (!nextHealthy) {
     applyModelMetadataHardFail(
       modelCatalogState.error
-        ? `Model metadata error: ${modelCatalogState.error}`
-        : (modelCatalogState.warning || 'Model metadata is stale or incomplete.'),
+        ? t('app.model.metadataError', 'Model metadata error: {error}', { error: modelCatalogState.error })
+        : (modelCatalogState.warning || t('app.model.metadataStale', 'Model metadata is stale or incomplete.')),
     );
   } else {
     lastHealthyModelCatalogState = modelCatalogState;
@@ -2169,7 +2173,7 @@ function updateModelCatalogState(payload) {
   if (modelCatalogState.warning && isModelMetadataHealthy(modelCatalogState)) {
     setModelBanner(`⚠️ ${modelCatalogState.warning}`);
   } else if (modelCatalogState.stale && isModelMetadataHealthy(modelCatalogState)) {
-    setModelBanner('⚠️ Model list is cached from CLI; selection may be stale.');
+    setModelBanner(`⚠️ ${t('app.model.cachedFromCli', 'Model list is cached from CLI; selection may be stale.')}`);
   } else if (isModelMetadataHealthy(modelCatalogState)) {
     setModelBanner('');
   }
@@ -2195,12 +2199,12 @@ function selectedModelValue() {
 function updateContextTierSelector(modelId) {
   const select = document.getElementById('context-tier-select');
   if (!select) return;
-  if (isOpenAIImageModelId(modelId)) {
-    // Size (with Custom…), Count, Format and Background: image-composer-ui.js,
-    // from the conversation's stored values.
+  if (isComposerImageModelId(modelId)) {
+    // Size (with Custom…), Count, Format and Background (Qwen: Background and
+    // Prompt rewriting, no Format): image-composer-ui.js, stored per chat.
     syncImageComposerControls(modelId, currentConvId);
-    // Today's image spend near or at the daily cap: the banner of an image chat.
-    syncOpenAIImageSpendBanner({ imageChat: true });
+    // Today's image spend near or at its provider's daily cap (Qwen's own for a Qwen chat): the chat's banner.
+    syncOpenAIImageSpendBanner({ imageChat: isComposerImageChat(activeComposerProviderType(), modelId), provider: imageProviderFor(activeComposerProviderType()) });
     updateModelPricingDetails(modelId, 'default');
     return;
   }
@@ -2223,7 +2227,7 @@ function updateContextTierSelector(modelId) {
     select.appendChild(option);
   }
   select.value = resolveContextTierValue(tierOptions, current);
-  select.title = 'Context window';
+  select.title = t('common.label.contextWindow', 'Context window');
   updateModelPricingDetails(modelId, select.value);
 }
 
@@ -2251,9 +2255,13 @@ function updateModelPricingDetails(modelId, tier) {
     return Number.isFinite(price) ? (price * 1000000) / batchSize : null;
   };
   const input = perMillion(pricing.input);
-  summary.textContent = `${tier === 'long_context' ? 'Long context' : 'Default'} pricing${input !== null ? ` · ${input} credits / 1M input` : ''}`;
+  const longContext = tier === 'long_context';
+  if (input === null) summary.textContent = longContext ? t('app.pricing.longContext', 'Long context pricing') : t('app.pricing.default', 'Default pricing');
+  else summary.textContent = longContext
+    ? t('app.pricing.longContextInput', 'Long context pricing · {credits} credits / 1M input', { credits: String(input) })
+    : t('app.pricing.defaultInput', 'Default pricing · {credits} credits / 1M input', { credits: String(input) });
   grid.replaceChildren();
-  for (const [label, value] of [['Input', pricing.input], ['Output', pricing.output], ['Cache read', pricing.cacheRead], ['Cache write', pricing.cacheWrite]]) {
+  for (const [label, value] of [[t('app.pricing.input', 'Input'), pricing.input], [t('app.pricing.output', 'Output'), pricing.output], [t('app.pricing.cacheRead', 'Cache read'), pricing.cacheRead], [t('app.pricing.cacheWrite', 'Cache write'), pricing.cacheWrite]]) {
     const credits = perMillion(value);
     if (credits === null) continue;
     const labelEl = document.createElement('span');
@@ -2273,7 +2281,12 @@ function updateModelPricingDetails(modelId, tier) {
 // gains) a mode only needs a change here. A Claude Cloud session runs in the
 // cloud's own permission mode and ignores relay modes, so it has the one
 // entry and its selector is hidden (body.claude-cloud-conversation).
-const RELAY_MODE_LABELS = { agent: 'Agent', ask: 'Ask', plan: 'Plan', autopilot: 'Autopilot' };
+const relayModeLabel = (mode) => ({
+  agent: t('app.mode.agent', 'Agent'),
+  ask: t('app.mode.ask', 'Ask'),
+  plan: t('app.mode.plan', 'Plan'),
+  autopilot: t('app.mode.autopilot', 'Autopilot'),
+})[mode];
 const RELAY_MODES_BY_PROVIDER = {
   github: ['agent', 'ask', 'plan', 'autopilot'],
   openai: ['agent', 'ask', 'plan', 'autopilot'],
@@ -2305,7 +2318,7 @@ function updateModeSelectorForProvider() {
   for (const mode of modes) {
     const option = document.createElement('option');
     option.value = mode;
-    option.textContent = RELAY_MODE_LABELS[mode] || mode;
+    option.textContent = relayModeLabel(mode) || mode;
     select.appendChild(option);
   }
   select.dataset.providerScope = scope;
@@ -2326,7 +2339,7 @@ function syncModeSelectPlanOnlyHint() {
   if (planOnly) select.dataset.planOnly = 'true';
   else delete select.dataset.planOnly;
   const planOption = Array.from(select.options).find((option) => option.value === 'plan');
-  if (planOption) planOption.textContent = planOnly ? hint.planLabel : (RELAY_MODE_LABELS.plan || hint.planLabel);
+  if (planOption) planOption.textContent = planOnly ? hint.planLabel : (relayModeLabel('plan') || hint.planLabel);
 }
 
 function modeOptions() {
@@ -2523,7 +2536,7 @@ function initModelSelector() {
         syncAutoModelAvailability();
         // The revert rewrites select.value; keep the placeholder describing it.
         syncComposerPlaceholder();
-        setModelBanner('⚠️ Auto model selection is available only for a new conversation.');
+        setModelBanner(`⚠️ ${t('app.model.autoNewOnlyNotice', 'Auto model selection is available only for a new conversation.')}`);
         return;
       }
       // Carry the current effort across the model change so switching models
@@ -2596,13 +2609,13 @@ function refreshModelCatalog(force = false) {
       // A failed load leaves provider readiness unknown: no setup wall on a blip.
       updateProviderReadinessInputs({ catalog: null });
       if (isModelMetadataHealthy(modelCatalogState) || isModelMetadataHealthy(lastHealthyModelCatalogState)) {
-        setModelBanner('⚠️ Could not refresh model metadata; using last known good catalog.');
+        setModelBanner(`⚠️ ${t('app.model.refreshFailedUsingGood', 'Could not refresh model metadata; using last known good catalog.')}`);
         syncModelMetadataBlocker();
         return null;
       }
       applyModelMetadataHardFail(force
-        ? 'Could not refresh live model metadata.'
-        : 'Could not load model metadata.');
+        ? t('app.model.liveRefreshFailed', 'Could not refresh live model metadata.')
+        : t('app.model.loadFailed', 'Could not load model metadata.'));
       return null;
     }
     updateModelCatalogState(r);
@@ -2617,12 +2630,12 @@ function reportOpenAIModelDiscoveryFailure(payload) {
 async function retryModelMetadataRefresh() {
   if (modelMetadataRetryInFlight) return;
   modelMetadataRetryInFlight = true;
-  syncModelMetadataBlocker('Refreshing model metadata…');
+  syncModelMetadataBlocker(t('app.model.refreshing', 'Refreshing model metadata…'));
   try {
     let variantError = null;
     try {
       const refreshed = await refreshModelVariantCatalog();
-      if (!refreshed) variantError = new Error('Model variant refresh returned empty');
+      if (!refreshed) variantError = new Error('Model variant refresh returned empty'); // i18n-ignore: console only
       reportOpenAIModelDiscoveryFailure(refreshed);
     } catch (e) {
       variantError = e;
@@ -2631,11 +2644,11 @@ async function retryModelMetadataRefresh() {
     if (variantError) console.warn('[retryModelMetadataRefresh] variant refresh issue:', variantError.message);
     if (modelCatalogState?.refreshedAt) console.log('[retryModelMetadataRefresh] refreshedAt:', modelCatalogState.refreshedAt);
     if (!isModelMetadataHealthy()) {
-      throw new Error('Model metadata is still unavailable after refresh');
+      throw new Error(t('app.model.stillUnavailable', 'Model metadata is still unavailable after refresh'));
     }
-    showTransientRelayNotice('Model metadata refreshed.');
+    showTransientRelayNotice(t('app.model.refreshed', 'Model metadata refreshed.'));
   } catch (error) {
-    applyModelMetadataHardFail(error?.message || 'Model metadata refresh failed.');
+    applyModelMetadataHardFail(error?.message || t('app.model.refreshFailed', 'Model metadata refresh failed.'));
   } finally {
     modelMetadataRetryInFlight = false;
     syncModelMetadataBlocker();
@@ -2821,7 +2834,7 @@ function buildReasoningEffortsByBaseModel(variants = [], reasoningByModel = {}) 
 function renderReasoningEffortChipRow(efforts = []) {
   const list = Array.from(efforts).sort();
   if (!list.length) {
-    return '<span class="model-reasoning-chip model-reasoning-chip-muted">standard</span>';
+    return `<span class="model-reasoning-chip model-reasoning-chip-muted">${escHtml(t('app.selectModels.reasoningStandard', 'standard'))}</span>`;
   }
   return list.map((effort) => `<span class="model-reasoning-chip">${escHtml(effort)}</span>`).join('');
 }
@@ -2996,8 +3009,11 @@ function renderModelVariantCatalogBody() {
     return aLabel.localeCompare(bLabel);
   });
   const refreshedLabel = modelVariantCatalogState.refreshedAt
-    ? new Date(modelVariantCatalogState.refreshedAt).toLocaleString()
-    : 'Never';
+    // RC3's toLocaleString(): the full numeric date and time, seconds included.
+    // fmtDate gives '' for a date it cannot read; RC3 showed 'Invalid Date' there.
+    ? (fmtDate(modelVariantCatalogState.refreshedAt, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
+      || t('app.selectModels.invalidDate', 'Invalid Date'))
+    : t('app.selectModels.never', 'Never');
   const providerBelongsToTab = (providerKey, tab) => (
     (grouped.get(String(providerKey || '').trim().toLowerCase()) || [])
       .some((entry) => variantBelongsToTab(entry, tab))
@@ -3087,9 +3103,9 @@ function renderModelVariantCatalogBody() {
           : '';
         const unavailable = row.releaseStatus === 'unavailable';
         const statusChip = unavailable
-          ? ' <span class="model-reasoning-chip model-reasoning-chip-warn">unavailable</span>'
+          ? ` <span class="model-reasoning-chip model-reasoning-chip-warn">${escHtml(t('app.selectModels.unavailable', 'unavailable'))}</span>`
           : '';
-        const fixedChip = !selectable ? ' <span class="model-reasoning-chip">managed in settings</span>' : '';
+        const fixedChip = !selectable ? ` <span class="model-reasoning-chip">${escHtml(t('app.selectModels.managedInSettings', 'managed in settings'))}</span>` : '';
         const newChip = isUnseenModelRow(row, tabUnseenIds) ? renderNewModelChipHtml() : '';
         const namedModelId = row.claudeApiModelId || NEW_PROVIDER_MODEL_TABS.map((entry) => row[entry.field]).find(Boolean) || '';
         return `
@@ -3106,7 +3122,7 @@ function renderModelVariantCatalogBody() {
           <div class="model-base-header">
             <div class="model-base-title">${escHtml(label)}${windowChip ? ` ${windowChip}` : ''}</div>
             <div class="model-base-reasoning">
-              <span class="model-base-reasoning-label">Reasoning</span>
+              <span class="model-base-reasoning-label">${escHtml(t('app.selectModels.reasoning', 'Reasoning'))}</span>
               ${renderReasoningEffortChipRow(meta.efforts)}
             </div>
             <code class="model-base-id">${escHtml(baseModelId)}</code>
@@ -3118,7 +3134,7 @@ function renderModelVariantCatalogBody() {
     return `
       <section class="model-provider-group">
         <div class="model-provider-title">${escHtml(providerLabel)}</div>
-        ${baseModelBlocks || '<div class="model-provider-empty">No models</div>'}
+        ${baseModelBlocks || `<div class="model-provider-empty">${escHtml(t('app.selectModels.noModels', 'No models'))}</div>`}
       </section>
     `;
   }).join('');
@@ -3128,26 +3144,26 @@ function renderModelVariantCatalogBody() {
       ${autoEnableRowHtml}
       ${fallbackWarningHtml}
       <div style="font-size:0.8rem;color:var(--muted)">
-        Saved globally for this relay. Refreshed: <strong>${escHtml(refreshedLabel)}</strong>
+        ${escHtml(t('app.selectModels.savedGlobally', 'Saved globally for this relay. Refreshed:'))} <strong>${escHtml(refreshedLabel)}</strong>
       </div>
       <div style="font-size:0.78rem;color:var(--muted)">
-        Variants marked unavailable are preserved from earlier selections so updates do not reset your models.
+        ${escHtml(t('app.selectModels.unavailableKept', 'Variants marked unavailable are preserved from earlier selections so updates do not reset your models.'))}
       </div>
       <div style="font-size:0.78rem;color:var(--muted)">
-        Each model shows all supported reasoning efforts above its selectable variants.
+        ${escHtml(t('app.selectModels.effortsShown', 'Each model shows all supported reasoning efforts above its selectable variants.'))}
       </div>
       ${warnings.map((line) => `<div style="font-size:0.78rem;color:var(--warn,#f7c873)">${line}</div>`).join('')}
-      <div style="display:grid;gap:calc(5px * var(--ui-scale))">${groupsHtml || '<div style="color:var(--muted)">No models discovered yet. Click Refresh.</div>'}</div>
+      <div style="display:grid;gap:calc(5px * var(--ui-scale))">${groupsHtml || `<div style="color:var(--muted)">${escHtml(t('app.selectModels.noneDiscovered', 'No models discovered yet. Click Refresh.'))}</div>`}</div>
     </div>
   `;
   selectModelsRenderedSignature = modelSelectionSignature(modelVariantCatalogState);
   renderSummaryModalContent({
-    title: '🤗 Select Models',
-    subtitle: "Choose model variants shown under Model in the composer's ⚙ settings",
+    title: `🤗 ${t('app.selectModels.title', 'Select Models')}`,
+    subtitle: t('app.selectModels.subtitle', "Choose model variants shown under Model in the composer's ⚙ settings"),
     bodyHtml,
     refresh: async () => {
       const refreshed = await refreshModelVariantCatalog();
-      if (!refreshed) throw new Error('Failed to refresh model variants');
+      if (!refreshed) throw new Error(t('app.selectModels.refreshFailed', 'Failed to refresh model variants'));
       reportOpenAIModelDiscoveryFailure(refreshed);
       applyModelVariantCatalogState(refreshed);
       // The render holds the refresh's unseen ids with the tags already
@@ -3165,7 +3181,7 @@ function renderModelVariantCatalogBody() {
     saveBtn.id = 'summary-modal-save-models';
     saveBtn.className = 'summary-btn';
     saveBtn.type = 'button';
-    saveBtn.textContent = '💾 Save enabled models';
+    saveBtn.textContent = `💾 ${t('app.selectModels.save', 'Save enabled models')}`;
     saveBtn.onclick = () => saveSelectedModelsFromModal();
     headerActions.insertBefore(saveBtn, refreshBtn);
   }
@@ -3183,24 +3199,24 @@ async function openSelectModelsModal(tab = 'copilot') {
   modelVariantCatalogProviderTab = String(tab || '').trim().toLowerCase() || 'copilot';
   selectModelsHeldUnseen = new Map();
   openSummaryModal({
-    title: '🤗 Select Models',
-    subtitle: 'Loading…',
-    bodyHtml: '<div class="summary-loading">Loading saved model variants…</div>',
+    title: `🤗 ${t('app.selectModels.title', 'Select Models')}`,
+    subtitle: t('app.summary.loading', 'Loading…'),
+    bodyHtml: `<div class="summary-loading">${escHtml(t('app.selectModels.loading', 'Loading saved model variants…'))}</div>`,
     kind: 'select-models',
   });
   setSummaryModalLoading(true);
   try {
     const payload = await loadModelVariantCatalog();
-    if (!payload) throw new Error('Failed to load model variants');
+    if (!payload) throw new Error(t('app.selectModels.loadFailed', 'Failed to load model variants'));
     applyModelVariantCatalogState(payload);
     renderModelVariantCatalogBody();
     // This modal keeps its tags until it is opened again.
     markSelectModelsSeen();
   } catch (error) {
     renderSummaryModalContent({
-      title: '🤗 Select Models',
-      subtitle: 'Unable to load',
-      bodyHtml: `<div class="summary-error">Failed to load model variants: ${escHtml(error?.message || 'Unknown error')}</div>`,
+      title: `🤗 ${t('app.selectModels.title', 'Select Models')}`,
+      subtitle: t('app.summary.unableToLoad', 'Unable to load'),
+      bodyHtml: `<div class="summary-error">${escHtml(t('app.selectModels.loadFailedReason', 'Failed to load model variants: {error}', { error: error?.message || t('app.summary.unknownError', 'Unknown error') }))}</div>`,
       kind: 'select-models',
     });
   } finally {
@@ -3253,12 +3269,12 @@ async function saveSelectedModelsFromModal() {
   }
   const hasVariantRows = renderedVariantCheckboxes.length > 0;
   if (hasVariantRows && !selectedVariantIds.length) {
-    alert('Select at least one model variant.');
+    alert(t('app.selectModels.pickVariant', 'Select at least one model variant.'));
     return;
   }
   // None ticked would read as "all on" for these providers.
   if (newProviderSelections.some((selection) => selection.inputs.length && !selection.enabled.length)) {
-    alert('Select at least one model.');
+    alert(t('app.selectModels.pickModel', 'Select at least one model.'));
     return;
   }
   setSummaryModalLoading(true);
@@ -3270,63 +3286,34 @@ async function saveSelectedModelsFromModal() {
         autoEnableNew: copilotAutoEnableNew,
         shownVariantIds: hasVariantRows ? shownVariantIds : undefined,
       });
-      if (!saved) throw new Error('Failed to save model selection');
+      if (!saved) throw new Error(t('app.selectModels.saveFailed', 'Failed to save model selection'));
       applyModelVariantCatalogState(saved);
     }
-    if (claudeSelection.inputs.length) {
-      const savedClaude = await updateClaudeSettings({
-        enabledModels: claudeSelection.enabled,
-        shownModels: claudeSelection.shown,
-        autoEnableNew: autoEnableNewFor('anthropic'),
-      });
-      if (!savedClaude) throw new Error('Failed to save Claude model selection');
-      applyClaudeSettingsState(savedClaude);
-    }
-    if (cursorSelection.inputs.length) {
-      const savedCursor = await updateCursorSettings({
-        enabledModels: cursorSelection.enabled,
-        shownModels: cursorSelection.shown,
-        autoEnableNew: autoEnableNewFor('cursor'),
-      });
-      if (!savedCursor) throw new Error('Failed to save Cursor model selection');
-      applyCursorSettingsState(savedCursor);
-    }
-    if (grokSelection.inputs.length) {
-      const savedGrok = await updateGrokSettings({
-        enabledModels: grokSelection.enabled,
-        shownModels: grokSelection.shown,
-        autoEnableNew: autoEnableNewFor('grok'),
-      });
-      if (!savedGrok) throw new Error('Failed to save Grok model selection');
-      applyGrokSettingsState(savedGrok);
-    }
-    if (deepseekSelection.inputs.length) {
-      const savedDeepSeek = await updateDeepSeekSettings({
-        enabledModels: deepseekSelection.enabled,
-        shownModels: deepseekSelection.shown,
-        autoEnableNew: autoEnableNewFor('deepseek'),
-      });
-      if (!savedDeepSeek) throw new Error('Failed to save DeepSeek model selection');
-      applyDeepSeekSettingsState(savedDeepSeek);
-    }
-    if (claudeApiSelection.inputs.length) {
-      const savedClaudeApi = await updateClaudeApiSettings({
-        enabledModels: claudeApiSelection.enabled,
-        shownModels: claudeApiSelection.shown,
-        autoEnableNew: autoEnableNewFor('claude-api'),
-      });
-      if (!savedClaudeApi) throw new Error('Failed to save Claude API model selection');
-      applyClaudeApiSettingsState(savedClaudeApi);
-    }
-    if (openaiSelection.inputs.length) {
-      const savedOpenAI = await updateOpenAISettings({
-        enabledModels: openaiSelection.enabled,
-        shownModels: openaiSelection.shown,
-        autoEnableNew: autoEnableNewFor('openai'),
-      });
-      if (!savedOpenAI) throw new Error('Failed to save OpenAI model selection');
-      applyOpenAISettingsState(savedOpenAI);
-    }
+    // A provider tab with its own settings route, saved only when its rows were shown.
+    const saveTabModels = async (selection, save, apply, failed) => {
+      if (!selection.inputs.length) return;
+      const saved = await save();
+      if (!saved) throw new Error(failed());
+      apply(saved);
+    };
+    await saveTabModels(claudeSelection, () => updateClaudeSettings({
+      enabledModels: claudeSelection.enabled, shownModels: claudeSelection.shown, autoEnableNew: autoEnableNewFor('anthropic'),
+    }), applyClaudeSettingsState, () => t('app.selectModels.saveFailedClaude', 'Failed to save Claude model selection'));
+    await saveTabModels(cursorSelection, () => updateCursorSettings({
+      enabledModels: cursorSelection.enabled, shownModels: cursorSelection.shown, autoEnableNew: autoEnableNewFor('cursor'),
+    }), applyCursorSettingsState, () => t('app.selectModels.saveFailedCursor', 'Failed to save Cursor model selection'));
+    await saveTabModels(grokSelection, () => updateGrokSettings({
+      enabledModels: grokSelection.enabled, shownModels: grokSelection.shown, autoEnableNew: autoEnableNewFor('grok'),
+    }), applyGrokSettingsState, () => t('app.selectModels.saveFailedGrok', 'Failed to save Grok model selection'));
+    await saveTabModels(deepseekSelection, () => updateDeepSeekSettings({
+      enabledModels: deepseekSelection.enabled, shownModels: deepseekSelection.shown, autoEnableNew: autoEnableNewFor('deepseek'),
+    }), applyDeepSeekSettingsState, () => t('app.selectModels.saveFailedDeepSeek', 'Failed to save DeepSeek model selection'));
+    await saveTabModels(claudeApiSelection, () => updateClaudeApiSettings({
+      enabledModels: claudeApiSelection.enabled, shownModels: claudeApiSelection.shown, autoEnableNew: autoEnableNewFor('claude-api'),
+    }), applyClaudeApiSettingsState, () => t('app.selectModels.saveFailedClaudeApi', 'Failed to save Claude API model selection'));
+    await saveTabModels(openaiSelection, () => updateOpenAISettings({
+      enabledModels: openaiSelection.enabled, shownModels: openaiSelection.shown, autoEnableNew: autoEnableNewFor('openai'),
+    }), applyOpenAISettingsState, () => t('app.selectModels.saveFailedOpenAI', 'Failed to save OpenAI model selection'));
     // The 0.9.49 providers: each through its own settings route. Every row is
     // rendered, so the ticked ids are the whole list.
     const saveNewProviderModels = {
@@ -3338,7 +3325,7 @@ async function saveSelectedModelsFromModal() {
     for (const selection of newProviderSelections) {
       if (!selection.inputs.length) continue;
       const saved = await saveNewProviderModels[selection.tab](selection.enabled);
-      if (!saved) throw new Error(`Failed to save ${modelTabLabel(selection.tab)} model selection`);
+      if (!saved) throw new Error(t('app.selectModels.saveFailedProvider', 'Failed to save {provider} model selection', { provider: modelTabLabel(selection.tab) }));
     }
     if ([claudeSelection, cursorSelection, grokSelection, deepseekSelection, claudeApiSelection, openaiSelection, ...newProviderSelections]
       .some((selection) => selection.inputs.length)) {
@@ -3347,9 +3334,9 @@ async function saveSelectedModelsFromModal() {
     }
     renderModelVariantCatalogBody();
     await refreshModelCatalog(true);
-    showTransientRelayNotice('Saved model selection.');
+    showTransientRelayNotice(t('app.selectModels.saved', 'Saved model selection.'));
   } catch (error) {
-    alert(error?.message || 'Failed to save model selection');
+    alert(error?.message || t('app.selectModels.saveFailed', 'Failed to save model selection'));
   } finally {
     setSummaryModalLoading(false);
   }
@@ -3454,7 +3441,7 @@ function renderUsageReport(report) {
   if (!planHtml) return false;
   initUsageTabControl();
   renderSummaryModalContent({
-    title: 'Plan usage',
+    title: t('app.usage.planTitle', 'Plan usage'),
     subtitle: planUsageSubtitle(report),
     bodyHtml: planHtml,
     refresh: refreshOpenUsageTab,
@@ -3496,7 +3483,7 @@ async function loadUsageSummaryAndRender() {
   ]);
   if (usageResult.status === 'rejected') throw usageResult.reason;
   const d = usageResult.value;
-  if (!d) throw new Error('Unable to load usage data');
+  if (!d) throw new Error(t('app.usage.loadFailed', 'Unable to load usage data'));
   if (authResult.status === 'fulfilled') usageAccount = claudeAccountFromAuthStatus(authResult.value);
   if (Array.isArray(d.providers)) {
     usageFlow.take(d);
@@ -3504,14 +3491,17 @@ async function loadUsageSummaryAndRender() {
   }
   // Legacy relay (or a relay without the plan-usage service): fall back to the
   // Copilot-only text summary rather than showing an empty modal.
-  const pct = d.premiumInteractions?.percentRemaining != null
-    ? ` (${d.premiumInteractions.percentRemaining.toFixed(1)}% left)`
-    : '';
-  const msg = `Chat/Completions: ${d.chat?.unlimited ? 'Unlimited ✅' : `${d.chat?.remaining} remaining`}\n` +
-    `Premium interactions: ${d.premiumInteractions?.remaining} / ${d.premiumInteractions?.entitlement} remaining${pct}`;
+  const premium = { remaining: String(d.premiumInteractions?.remaining), entitlement: String(d.premiumInteractions?.entitlement) };
+  const chatLine = d.chat?.unlimited
+    ? t('app.usage.legacy.chatUnlimited', 'Chat/Completions: Unlimited ✅')
+    : t('app.usage.legacy.chatRemaining', 'Chat/Completions: {remaining} remaining', { remaining: String(d.chat?.remaining) });
+  const premiumLine = d.premiumInteractions?.percentRemaining != null
+    ? t('app.usage.legacy.premiumPercent', 'Premium interactions: {remaining} / {entitlement} remaining ({percent}% left)', { ...premium, percent: fmtFixed(d.premiumInteractions.percentRemaining, 1) })
+    : t('app.usage.legacy.premium', 'Premium interactions: {remaining} / {entitlement} remaining', premium);
+  const msg = `${chatLine}\n${premiumLine}`;
   renderSummaryModalContent({
-    title: 'Copilot Usage',
-    subtitle: `Resets ${d.resetDate || 'unknown'}`,
+    title: t('app.usage.legacy.title', 'Copilot Usage'),
+    subtitle: t('app.usage.legacy.resets', 'Resets {date}', { date: d.resetDate || t('app.usage.legacy.resetUnknown', 'unknown') }),
     bodyHtml: `<pre>${escHtml(msg)}</pre>`,
     refresh: loadUsageSummaryAndRender,
     kind: 'usage',
@@ -3678,13 +3668,13 @@ function initAttributionControl() {
     select.disabled = true;
     try {
       const response = await updateWorkspaceRootAttribution(path, select.value || null);
-      if (!response || response.ok === false) throw new Error(String(response?.error || 'The relay refused the change'));
+      if (!response || response.ok === false) throw new Error(String(response?.error || t('app.prefs.refused', 'The relay refused the change')));
       showTransientRelayNotice(select.value
-        ? `Commit attribution for this folder: ${select.value}.`
-        : 'Commit attribution for this folder follows the provider setting again.');
+        ? t('app.prefs.attributionSet', 'Commit attribution for this folder: {value}.', { value: select.value })
+        : t('app.prefs.attributionDefault', 'Commit attribution for this folder follows the provider setting again.'));
       await refreshSummaryModal();
     } catch (error) {
-      showTransientRelayNotice(`Could not change the commit attribution: ${error?.message || error}`);
+      showTransientRelayNotice(t('app.prefs.attributionFailed', 'Could not change the commit attribution: {error}', { error: String(error?.message || error) }));
       select.disabled = false;
     } finally {
       attributionControlUpdateInFlight = false;
@@ -3715,16 +3705,16 @@ function initAgentSessionsControl() {
     box.disabled = true;
     try {
       const response = await updateConversationPreferences(convId, { clientId: CLIENT_ID, mayCreateSessions: wanted });
-      if (!response) throw new Error('The relay refused the change');
+      if (!response) throw new Error(t('app.prefs.refused', 'The relay refused the change'));
       const stored = response.mayCreateSessions === true;
       if (conversations[convId]) conversations[convId] = { ...conversations[convId], mayCreateSessions: stored };
       box.checked = stored;
       showTransientRelayNotice(stored
-        ? 'Agents in this conversation may now start sessions.'
-        : 'Agents in this conversation can no longer start sessions.');
+        ? t('app.prefs.agentSessionsOn', 'Agents in this conversation may now start sessions.')
+        : t('app.prefs.agentSessionsOff', 'Agents in this conversation can no longer start sessions.'));
     } catch (error) {
       box.checked = !wanted;
-      showTransientRelayNotice(`Could not change the setting: ${error?.message || error}`);
+      showTransientRelayNotice(t('app.prefs.settingFailed', 'Could not change the setting: {error}', { error: String(error?.message || error) }));
     } finally {
       box.disabled = false;
       agentSessionsControlUpdateInFlight = false;
@@ -3740,17 +3730,17 @@ async function changePlanOnly(box) {
   box.disabled = true;
   try {
     const response = await updateConversationPreferences(convId, { clientId: CLIENT_ID, planOnly: wanted });
-    if (!response) throw new Error('The relay refused the change');
+    if (!response) throw new Error(t('app.prefs.refused', 'The relay refused the change'));
     const stored = response.planOnly === true;
     if (conversations[convId]) conversations[convId] = { ...conversations[convId], planOnly: stored };
     box.checked = stored;
     if (convId === String(currentConvId || '').trim()) syncModeSelectPlanOnlyHint();
     showTransientRelayNotice(stored
-      ? 'Plan only: agents can no longer take this session out of plan mode.'
-      : 'Plan only is off: agents may switch this session to another mode.');
+      ? t('app.prefs.planOnlyOn', 'Plan only: agents can no longer take this session out of plan mode.')
+      : t('app.prefs.planOnlyOff', 'Plan only is off: agents may switch this session to another mode.'));
   } catch (error) {
     box.checked = !wanted;
-    showTransientRelayNotice(`Could not change the setting: ${error?.message || error}`);
+    showTransientRelayNotice(t('app.prefs.settingFailed', 'Could not change the setting: {error}', { error: String(error?.message || error) }));
   } finally {
     box.disabled = false;
     agentSessionsControlUpdateInFlight = false;
@@ -3800,7 +3790,7 @@ async function applyThinkingSelection(axis, key) {
       clientId: CLIENT_ID,
       ...patch,
     });
-    if (!response) throw new Error('Failed to update the thinking setting');
+    if (!response) throw new Error(t('app.thinking.updateFailed', 'Failed to update the thinking setting'));
     thinkingControlStored = {
       enabled: response.thinkingEnabled !== false,
       display: response.thinkingDisplay || 'summarized',
@@ -3811,14 +3801,14 @@ async function applyThinkingSelection(axis, key) {
     // process start.
     showTransientRelayNotice(axis === 'enabled'
       ? (thinkingControlStored.enabled
-        ? 'Thinking on; applies to the next message.'
-        : 'Thinking off; applies when the CLI session next restarts.')
+        ? t('app.thinking.on', 'Thinking on; applies to the next message.')
+        : t('app.thinking.off', 'Thinking off; applies when the CLI session next restarts.'))
       : (thinkingControlStored.display === 'summarized'
-        ? 'Thinking text visible (summarized); applies to the next message.'
-        : 'Thinking text hidden; applies to the next message.'));
+        ? t('app.thinking.visible', 'Thinking text visible (summarized); applies to the next message.')
+        : t('app.thinking.hidden', 'Thinking text hidden; applies to the next message.')));
   } catch (error) {
     setThinkingControlValue(thinkingControlStored);
-    alert(error?.message || 'Failed to update the thinking setting.');
+    alert(error?.message || t('app.thinking.updateFailedAlert', 'Failed to update the thinking setting.'));
   } finally {
     thinkingControlUpdateInFlight = false;
   }
@@ -3834,7 +3824,7 @@ async function saveAutoCompactWindow(convId, autoCompactWindow, pendingNote = ''
     }, { keepalive: pageClosing });
     // Nobody is left to tell on a page that is going away.
     if (pageClosing) return;
-    if (!response) throw new Error('Failed to update the auto-compact window');
+    if (!response) throw new Error(t('app.autoCompact.updateFailed', 'Failed to update the auto-compact window'));
     // The server, not the slider, decides what got stored (values snap to a
     // stop).
     const stored = response.autoCompactWindow ?? null;
@@ -3842,14 +3832,14 @@ async function saveAutoCompactWindow(convId, autoCompactWindow, pendingNote = ''
     // No note when the running session already uses this value.
     const when = pendingNote ? ` ${pendingNote}` : '';
     showTransientRelayNotice(stored === null
-      ? `Auto-compact window back to the model default.${when}`
-      : `Auto-compact window set to ${formatAutoCompactWindowLabel(stored)} tokens.${when}`);
+      ? `${t('app.autoCompact.default', 'Auto-compact window back to the model default.')}${when}`
+      : `${t('app.autoCompact.set', 'Auto-compact window set to {tokens} tokens.', { tokens: formatAutoCompactWindowLabel(stored) })}${when}`);
     // A modal reopened on this conversation meanwhile shows the new value.
     if (summaryModalState.kind === 'context' && convId === autoCompactControlConversationId) {
       await refreshSummaryModal();
     }
   } catch (error) {
-    alert(error?.message || 'Failed to update the auto-compact window.');
+    alert(error?.message || t('app.autoCompact.updateFailedAlert', 'Failed to update the auto-compact window.'));
   }
 }
 
@@ -3857,13 +3847,13 @@ async function saveAutoCompactWindow(convId, autoCompactWindow, pendingNote = ''
 // (plain "Session" when the relay names none), else the conversation.
 function contextSummarySubtitle(providerType, sessionId, convId) {
   if (sessionId) return `${providerSessionLabel(providerType)} ${sessionId.slice(0, 8)}`;
-  return convId ? `Conversation ${convId.slice(0, 8)}` : 'No conversation selected';
+  return convId ? t('app.context.conversation', 'Conversation {id}', { id: convId.slice(0, 8) }) : t('app.context.noConversation', 'No conversation selected');
 }
 
 async function loadContextSummaryAndRender(convId) {
   const trimmedConvId = String(convId || '').trim();
   const payload = await loadContextSummary(trimmedConvId);
-  if (!payload) throw new Error('Unable to load context');
+  if (!payload) throw new Error(t('app.context.loadFailed', 'Unable to load context'));
   const sessionId = String(payload.copilotSessionId || payload.snapshot?.copilot_session_id || '').trim();
   const refreshLookupId = sessionId || trimmedConvId || null;
   const subtitle = contextSummarySubtitle(payload.providerType, sessionId, trimmedConvId);
@@ -3954,14 +3944,14 @@ async function loadContextSummaryAndRender(convId) {
   // available underneath for the details it carries that categories don't.
   const contextHtml = usageHtml
     ? `${usageHtml}${autoCompactHtml}${thinkingHtml}${thoughtsHtml}${attributionHtml}${agentSessionsHtml}${detailText
-      ? `<details class="ctx-usage-raw"><summary>Raw details</summary><pre>${escHtml(detailText)}</pre></details>`
+      ? `<details class="ctx-usage-raw"><summary>${escHtml(t('app.context.rawDetails', 'Raw details'))}</summary><pre>${escHtml(detailText)}</pre></details>`
       : ''}`
-    : `${autoCompactHtml}${thinkingHtml}${thoughtsHtml}${attributionHtml}${agentSessionsHtml}<pre>${escHtml(detailText || 'No context data available.')}</pre>`;
+    : `${autoCompactHtml}${thinkingHtml}${thoughtsHtml}${attributionHtml}${agentSessionsHtml}<pre>${escHtml(detailText || t('app.context.noData', 'No context data available.'))}</pre>`;
   // Two categories: Context (this body) and the session's Media gallery.
   const bodyHtml = wrapContextBody(contextHtml, settingsConversationId);
 
   renderSummaryModalContent({
-    title: 'Context usage',
+    title: t('app.context.title', 'Context usage'),
     subtitle,
     bodyHtml,
     refresh: () => loadContextSummaryAndRender(refreshLookupId),
@@ -3982,15 +3972,15 @@ async function showUsage() {
   const usageButtons = ['chat-menu-usage', 'usage-btn'].map((id) => document.getElementById(id)).filter(Boolean);
   const setUsageBusy = (busy) => {
     for (const button of usageButtons) {
-      button.textContent = busy ? '⏳' : (button.id === 'chat-menu-usage' ? '📊 Check Usage' : '📊');
+      button.textContent = busy ? '⏳' : (button.id === 'chat-menu-usage' ? `📊 ${t('app.usage.check', 'Check Usage')}` : '📊');
       button.disabled = busy;
     }
   };
   setUsageBusy(true);
   openSummaryModal({
-    title: 'Plan usage',
-    subtitle: 'Loading…',
-    bodyHtml: '<div class="summary-loading">Fetching plan usage…</div>',
+    title: t('app.usage.planTitle', 'Plan usage'),
+    subtitle: t('app.summary.loading', 'Loading…'),
+    bodyHtml: `<div class="summary-loading">${escHtml(t('app.usage.fetching', 'Fetching plan usage…'))}</div>`,
     refresh: refreshOpenUsageTab,
     kind: 'usage',
   });
@@ -4002,9 +3992,9 @@ async function showUsage() {
     if (!(await usageFlow.open(openUsageProvider)) && summaryModalState.kind === 'usage') await loadUsageSummaryAndRender();
   } catch (e) {
     renderSummaryModalContent({
-      title: 'Plan usage',
-      subtitle: 'Unable to load',
-      bodyHtml: `<div class="summary-error">Failed to fetch usage: ${escHtml(e.message || 'Unknown error')}</div>`,
+      title: t('app.usage.planTitle', 'Plan usage'),
+      subtitle: t('app.summary.unableToLoad', 'Unable to load'),
+      bodyHtml: `<div class="summary-error">${escHtml(t('app.usage.fetchFailed', 'Failed to fetch usage: {error}', { error: e.message || t('app.summary.unknownError', 'Unknown error') }))}</div>`,
       refresh: loadUsageSummaryAndRender,
       kind: 'usage',
     });
@@ -4020,9 +4010,9 @@ async function showContext({ tab = 'context' } = {}) {
     // /api/context has no data without a conversation, so say so rather than
     // opening a modal that can only ever render an error.
     openSummaryModal({
-      title: 'Context usage',
-      subtitle: 'No conversation selected',
-      bodyHtml: '<div class="summary-loading">Open a conversation to see its context usage.</div>',
+      title: t('app.context.title', 'Context usage'),
+      subtitle: t('app.context.noConversation', 'No conversation selected'),
+      bodyHtml: `<div class="summary-loading">${escHtml(t('app.context.openConversation', 'Open a conversation to see its context usage.'))}</div>`,
       kind: 'context',
     });
     return;
@@ -4035,9 +4025,9 @@ async function showContext({ tab = 'context' } = {}) {
     btn.disabled = true;
   }
   openSummaryModal({
-    title: 'Context usage',
-    subtitle: `Conversation ${convId.slice(0, 8)}`,
-    bodyHtml: '<div class="summary-loading">Fetching context snapshot…</div>',
+    title: t('app.context.title', 'Context usage'),
+    subtitle: t('app.context.conversation', 'Conversation {id}', { id: convId.slice(0, 8) }),
+    bodyHtml: `<div class="summary-loading">${escHtml(t('app.context.fetching', 'Fetching context snapshot…'))}</div>`,
     refresh: () => loadContextSummaryAndRender(convId),
     kind: 'context',
   });
@@ -4046,9 +4036,9 @@ async function showContext({ tab = 'context' } = {}) {
     await loadContextSummaryAndRender(convId);
   } catch (e) {
     renderSummaryModalContent({
-      title: 'Context usage',
-      subtitle: 'Unable to load',
-      bodyHtml: `<div class="summary-error">Failed to fetch context: ${escHtml(e.message || 'Unknown error')}</div>`,
+      title: t('app.context.title', 'Context usage'),
+      subtitle: t('app.summary.unableToLoad', 'Unable to load'),
+      bodyHtml: `<div class="summary-error">${escHtml(t('app.context.fetchFailed', 'Failed to fetch context: {error}', { error: e.message || t('app.summary.unknownError', 'Unknown error') }))}</div>`,
       refresh: () => loadContextSummaryAndRender(convId || null),
       kind: 'context',
     });
@@ -4063,12 +4053,12 @@ async function showContext({ tab = 'context' } = {}) {
 function renderSessionInstructionDocs(docs) {
   const items = Array.isArray(docs) ? docs : [];
   if (!items.length) {
-    return '<div class="summary-loading">No session instruction files were found.</div>';
+    return `<div class="summary-loading">${escHtml(t('app.instructions.none', 'No session instruction files were found.'))}</div>`;
   }
 
   return `<div style="display:flex;flex-direction:column;gap:calc(6px * var(--ui-scale))">${
     items.map((doc) => {
-      const title = String(doc?.title || doc?.sessionId || 'Session instructions').trim();
+      const title = String(doc?.title || doc?.sessionId || t('app.instructions.title', 'Session instructions')).trim();
       const name = String(doc?.name || '').trim();
       const gender = String(doc?.gender || '').trim();
       const summary = [name, gender].filter(Boolean).join(' · ');
@@ -4438,7 +4428,7 @@ async function loadCurrentConversationEnd() {
 async function runConversationHistoryRefresh({ source = 'menu' } = {}) {
   const currentId = String(currentConvId || '').trim();
   if (!currentId) {
-    if (source !== 'pull') showTransientRelayNotice('Select a conversation first.');
+    if (source !== 'pull') showTransientRelayNotice(t('app.history.selectConversation', 'Select a conversation first.'));
     return false;
   }
   const eligibility = canRefreshConversationHistory(currentId);
@@ -4457,7 +4447,7 @@ async function runConversationHistoryRefresh({ source = 'menu' } = {}) {
   try {
     const refreshed = await refreshConversationHistory(currentId, { limit: requestLimit });
     if (!refreshed) {
-      throw new Error('History refresh request failed.');
+      throw new Error(t('app.history.requestFailed', 'History refresh request failed.'));
     }
     if (String(currentConvId || '').trim() === currentId) {
       applyLoadedConversationState(currentId, refreshed, { restoreScroll: false });
@@ -4475,10 +4465,10 @@ async function runConversationHistoryRefresh({ source = 'menu' } = {}) {
         saveConversationScrollTop(currentId, nextScrollTop);
       }
     }
-    showTransientRelayNotice('Conversation history refreshed.');
+    showTransientRelayNotice(t('app.history.refreshed', 'Conversation history refreshed.'));
     return true;
   } catch (error) {
-    const message = String(error?.message || '').trim() || 'Could not refresh conversation history.';
+    const message = String(error?.message || '').trim() || t('app.history.refreshFailed', 'Could not refresh conversation history.');
     showTransientRelayNotice(message);
     return false;
   } finally {
@@ -4604,9 +4594,11 @@ function initChatTitleCopy() {
     copyTextToClipboard(sessionId).then((ok) => {
       if (ok) {
         const provider = providerDisplayName(title.dataset.sdkSessionProvider);
-        showTransientRelayNotice(`Copied ${provider ? `${provider} session` : 'session'} ID: ${sessionId.slice(0, 8)}…`);
+        showTransientRelayNotice(provider
+          ? t('app.sessionId.copiedProvider', 'Copied {provider} session ID: {id}…', { provider, id: sessionId.slice(0, 8) })
+          : t('app.sessionId.copied', 'Copied session ID: {id}…', { id: sessionId.slice(0, 8) }));
       } else {
-        showTransientRelayNotice('Could not copy session ID.');
+        showTransientRelayNotice(t('app.sessionId.copyFailed', 'Could not copy session ID.'));
       }
     }).catch(() => {});
   }, true);
@@ -4872,8 +4864,8 @@ function syncHeaderPriorityTwinLabels() {
       urgent: Number(questions?.dataset.urgent || 0),
     });
   }
-  label('pinned-messages-btn', 'chat-menu-pins', 'Pinned messages', '📍');
-  label('hidden-messages-btn', 'chat-menu-hidden', 'Hidden from shared viewers', '🙈');
+  label('pinned-messages-btn', 'chat-menu-pins', t('common.label.pinnedMessages', 'Pinned messages'), '📍');
+  label('hidden-messages-btn', 'chat-menu-hidden', t('common.label.hiddenFromShared', 'Hidden from shared viewers'), '🙈');
 }
 
 // At most one fit per frame. A pass asked for by an observer of one of the
@@ -4911,7 +4903,7 @@ function initHeaderPriorityActions({ sharedMode = false } = {}) {
     bindHeaderPriorityAction('hidden', () => openHiddenMessagesModal(), { inline: false });
     bindHeaderPriorityAction('search', () => openMessageSearchModal(), { inline: false });
     bindHeaderPriorityAction('context', () => { void showContext(); }, { inline: false });
-    bindHeaderPriorityAction('usage', () => showUsage().catch((error) => alert(error?.message || 'Failed to load usage')));
+    bindHeaderPriorityAction('usage', () => showUsage().catch((error) => alert(error?.message || t('app.usage.loadFailedAlert', 'Failed to load usage'))));
     // 📁's own button opens Projects by its onclick (index.html); its twin here.
     bindHeaderPriorityAction('projects', () => { void window.toggleProjectsView?.(); }, { inline: false });
     // 🔀 and ⚡ likewise (pipelines-ui.js; ⚡'s twin opens its menu under ︙).
@@ -5066,7 +5058,7 @@ function toggleChatActionsMenu() {
   if (willOpen) {
     void syncChatMenuImageCost({
       conversationId: currentConvId,
-      imageChat: isOpenAIImageModelId(document.getElementById('model-select')?.value || ''),
+      imageChat: isComposerImageChat(activeComposerProviderType(), document.getElementById('model-select')?.value || ''), provider: imageProviderFor(activeComposerProviderType()),
     }).then(() => { if (!menu.hidden) placeChatActionsMenu(); });
   }
   menu.hidden = !willOpen;
@@ -5098,17 +5090,17 @@ function isConversationLocallyProcessing(conversation) {
 function canRefreshConversationHistory(conversationId) {
   const currentId = String(conversationId || '').trim();
   if (!currentId) {
-    return { ok: false, reason: 'Select a conversation first.' };
+    return { ok: false, reason: t('app.history.selectConversation', 'Select a conversation first.') };
   }
   if (isHistoryRefreshInFlight()) {
-    return { ok: false, reason: 'History refresh is already running.' };
+    return { ok: false, reason: t('app.history.running', 'History refresh is already running.') };
   }
   if (isSendInFlight()) {
-    return { ok: false, reason: 'Wait for the current send to finish before refreshing history.' };
+    return { ok: false, reason: t('app.history.waitSend', 'Wait for the current send to finish before refreshing history.') };
   }
   const conversation = conversations[currentId] || null;
   if (isConversationLocallyProcessing(conversation)) {
-    return { ok: false, reason: 'Wait for the current turn to finish before refreshing history.' };
+    return { ok: false, reason: t('app.history.waitTurn', 'Wait for the current turn to finish before refreshing history.') };
   }
   return { ok: true };
 }
@@ -5124,12 +5116,12 @@ function syncRefreshHistoryMenuState() {
   }
   if (isHistoryRefreshInFlight()) {
     button.disabled = true;
-    button.title = 'Refreshing conversation history';
+    button.title = t('app.history.refreshing', 'Refreshing conversation history');
     return;
   }
   const eligibility = canRefreshConversationHistory(currentConvId);
   button.disabled = !eligibility.ok;
-  button.title = eligibility.ok ? 'Rebuild this conversation history from SDK events.' : eligibility.reason;
+  button.title = eligibility.ok ? t('app.history.rebuildHint', 'Rebuild this conversation history from SDK events.') : eligibility.reason;
 }
 
 function lockChatActionsMenuShield(ms = 300) {
@@ -5189,7 +5181,9 @@ function syncChatTitleControls() {
   syncChatActionsMenuState();
   const archiveBtn = document.getElementById('chat-menu-archive');
   if (archiveBtn) {
-    archiveBtn.textContent = conversation?.archived === true ? '📂 Unarchive conversation' : '🗄️ Archive conversation';
+    archiveBtn.textContent = conversation?.archived === true
+      ? `📂 ${t('app.menu.unarchive', 'Unarchive conversation')}`
+      : `🗄️ ${t('app.menu.archive', 'Archive conversation')}`;
   }
   if (editor) {
     editor.hidden = !editing;
@@ -5317,19 +5311,19 @@ async function submitChatTitleEditor() {
   const { input } = getChatTitleElements();
   const nextTitle = String(input?.value || '').replace(/[\r\n]+/g, ' ').trim();
   if (!nextTitle) {
-    setModelBanner('⚠️ Conversation title cannot be empty.');
+    setModelBanner(`⚠️ ${t('app.title.empty', 'Conversation title cannot be empty.')}`);
     input?.focus();
     return;
   }
   if (nextTitle.length > CHAT_TITLE_MAX_LENGTH) {
-    setModelBanner(`⚠️ Conversation title must be ${CHAT_TITLE_MAX_LENGTH} characters or fewer.`);
+    setModelBanner(`⚠️ ${t('app.title.tooLong', 'Conversation title must be {max} characters or fewer.', { max: String(CHAT_TITLE_MAX_LENGTH) })}`);
     input?.focus();
     return;
   }
 
   const result = await updateConversationTitle(convId, nextTitle);
   if (!result) {
-    alert('Failed to update conversation title');
+    alert(t('app.title.updateFailed', 'Failed to update conversation title'));
     return;
   }
 
@@ -5535,7 +5529,7 @@ async function initApp() {
         lockChatActionsMenuShield(350);
         closeChatActionsMenu();
         compactCurrentConversation().catch((error) => {
-          alert(error?.message || 'Failed to compact conversation');
+          alert(error?.message || t('app.menu.compactFailed', 'Failed to compact conversation'));
         });
       });
     }
@@ -5568,20 +5562,20 @@ async function initApp() {
       closeChatActionsMenu();
       const convId = String(currentConvId || '').trim();
       if (!convId) {
-        showTransientRelayNotice('Select a conversation first.');
+        showTransientRelayNotice(t('app.history.selectConversation', 'Select a conversation first.'));
         return;
       }
       createConversationShareLink(convId).then(async (result) => {
         const shareUrl = String(result?.shareUrl || '').trim();
         if (!shareUrl) {
-          showTransientRelayNotice(result?.error || 'Could not create share link.');
+          showTransientRelayNotice(result?.error || t('app.share.createFailed', 'Could not create share link.'));
           return;
         }
         const copied = await copyTextToClipboard(shareUrl);
-        showTransientRelayNotice(copied ? 'Share link copied to clipboard.' : shareUrl);
+        showTransientRelayNotice(copied ? t('app.share.copied', 'Share link copied to clipboard.') : shareUrl);
         void refreshShares().catch(() => {});
       }).catch((error) => {
-        showTransientRelayNotice(error?.message || 'Could not create share link.');
+        showTransientRelayNotice(error?.message || t('app.share.createFailed', 'Could not create share link.'));
       });
     });
     // "Stop sharing": only shown while the open conversation has a live link.
@@ -5602,7 +5596,7 @@ async function initApp() {
       closeChatActionsMenu();
       const convId = String(currentConvId || '').trim();
       if (!convId) {
-        showTransientRelayNotice('Select a conversation first.');
+        showTransientRelayNotice(t('app.history.selectConversation', 'Select a conversation first.'));
         return;
       }
       // Never creates a share link: the preview reads through the owner's route.
@@ -5625,7 +5619,7 @@ async function initApp() {
       lockChatActionsMenuShield(350);
       closeChatActionsMenu();
       openSelectModelsModal().catch((error) => {
-        alert(error?.message || 'Failed to open model selector');
+        alert(error?.message || t('app.selectModels.openFailed', 'Failed to open model selector'));
       });
     });
     const chatMenuChangeCwdBtn = document.getElementById('chat-menu-change-cwd');
@@ -5724,7 +5718,7 @@ async function initApp() {
     chatTitleEditor.addEventListener('submit', (event) => {
       event.preventDefault();
       submitChatTitleEditor().catch((error) => {
-        alert(error?.message || 'Failed to update conversation title');
+        alert(error?.message || t('app.title.updateFailed', 'Failed to update conversation title'));
       });
     });
   }
@@ -5904,7 +5898,7 @@ async function initApp() {
 async function doAuth() {
   const tokenInput = document.getElementById('token-input');
   const val = tokenInput.value.trim() || getTokenFromUrl();
-  if (!val) return showAuthError('Please enter a token');
+  if (!val) return showAuthError(t('app.auth.enterToken', 'Please enter a token'));
   const result = await verifyToken(val);
   if (result?.ok) {
     setToken('');
@@ -5977,7 +5971,7 @@ async function bootstrap() {
     history: window.history,
     enabled: isInstalledAppMode(),
     target: window,
-    onFloor: () => showTransientRelayNotice('Press back again to close the app', 2500),
+    onFloor: () => showTransientRelayNotice(t('app.backGuard.pressAgain', 'Press back again to close the app'), 2500),
     entryAgain: sessionHistoryEntryAgain,
   });
   // Armed after the guard: on a phone the session list lies above its floor.
@@ -6002,7 +5996,7 @@ async function bootstrap() {
   // expired, or the relay token was replaced), or it came without its
   // session key (site data cleared): signed out, never a new key for it.
   const signedOutCode = ['AUTH_SIGNED_OUT', 'AUTH_SESSION_PROOF'].includes(existingSession?.payload?.code);
-  showAuthGate(signedOutCode ? SIGNED_OUT_MESSAGE : '');
+  showAuthGate(signedOutCode ? signedOutMessage() : '');
 }
 
 window.updateTheme = updateTheme;
@@ -6120,7 +6114,7 @@ window.initModeSelector = initModeSelector;
 window.initModelSelector = initModelSelector;
 window.refreshModelCatalog = refreshModelCatalog;
 window.retryModelMetadataRefresh = retryModelMetadataRefresh;
-window.isModelMetadataBlocked = () => modelMetadataBlocked || !isModelMetadataHealthy();
+window.isModelMetadataBlocked = () => (modelMetadataBlocked || !isModelMetadataHealthy()) && imageProviderFor(activeComposerProviderType()) !== 'qwen'; // a Qwen chat reads no catalog
 window.saveSelectedModelsFromModal = saveSelectedModelsFromModal;
 window.selectedModelValue = selectedModelValue;
 window.selectedReasoningEffortValue = selectedReasoningEffortValue;

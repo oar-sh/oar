@@ -35,16 +35,18 @@ globalThis.fetch = async (url, options = {}) => {
 };
 
 const ui = await import('./openai-codex-settings-ui.js');
+const { tEn } = await import('./i18n-test-helper.mjs');
 
 test('the status line: the plan texts, signed in with the plan name, pending, a refresh that failed', () => {
-  assert.deepEqual(ui.codexPlanStatusText({ state: 'signed_out' }), { text: 'Not signed in. Sign in with your ChatGPT account to use Codex on your plan.', state: 'unconfigured' });
-  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', email: 'user@example.com', planType: 'plus' }).text, 'Signed in as user@example.com (ChatGPT Plus).');
-  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', email: 'user@example.com', plan: 'Pro' }).text, 'Signed in as user@example.com (ChatGPT Pro).');
+  assert.deepEqual(ui.codexPlanStatusText({ state: 'signed_out' }), { text: tEn('images.codex.notSignedIn'), state: 'unconfigured' });
+  const email = 'user@example.com';
+  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', email, planType: 'plus' }).text, tEn('images.codex.signedInAsPlan', { email, plan: 'Plus' }));
+  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', email, plan: 'Pro' }).text, tEn('images.codex.signedInAsPlan', { email, plan: 'Pro' }));
   // The plan id wins over the server's name, through the one formatter.
-  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', email: 'user@example.com', planType: 'edu_plus', plan: 'Edu_plus' }).text, 'Signed in as user@example.com (ChatGPT Edu Plus).');
-  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', planType: 'enterprise_cbp_usage_based' }).text, 'Signed in (ChatGPT Enterprise).');
-  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', planType: 'unknown' }).text, 'Signed in.');
-  assert.match(ui.codexPlanStatusText({ state: 'signed_out', code: 'codex-plan.refresh_failed' }).text, /Sign in to Codex again/);
+  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', email, planType: 'edu_plus', plan: 'Edu_plus' }).text, tEn('images.codex.signedInAsPlan', { email, plan: 'Edu Plus' }));
+  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', planType: 'enterprise_cbp_usage_based' }).text, tEn('images.codex.signedInPlan', { plan: 'Enterprise' }));
+  assert.equal(ui.codexPlanStatusText({ state: 'signed_in', planType: 'unknown' }).text, tEn('images.codex.signedIn'));
+  assert.equal(ui.codexPlanStatusText({ state: 'signed_out', code: 'codex-plan.refresh_failed' }).text, tEn('images.codex.refreshFailed'));
   assert.equal(ui.codexPlanStatusText({ state: 'login_pending', variant: 'device' }).state, 'pending');
   assert.equal(ui.codexPlanStatusText(null).state, 'error');
 });
@@ -65,15 +67,15 @@ test('the view per state; links only to openai.com or chatgpt.com over https', (
 test('device code sign-in: the hint shows beside Sign in, and a refusal says to switch it on in ChatGPT', () => {
   assert.equal(ui.CODEX_DEVICE_AUTH_SETTINGS_URL, 'https://chatgpt.com/#settings/Security');
   assert.equal(ui.safeCodexSignInLink(ui.CODEX_DEVICE_AUTH_SETTINGS_URL), ui.CODEX_DEVICE_AUTH_SETTINGS_URL);
-  assert.equal(ui.CODEX_PLAN_DEVICE_AUTH_HINT_TEXT, 'Sign-in with a code needs device code sign-in switched on in ChatGPT first:');
+  assert.equal(ui.CODEX_PLAN_DEVICE_AUTH_HINT_TEXT, tEn('images.codex.deviceAuthHint'));
   assert.deepEqual([true, false, false], [
     ui.codexPlanSignInView({ state: 'signed_out' }).hint,
     ui.codexPlanSignInView({ state: 'login_pending', variant: 'device', userCode: FAKE_CODE, verificationUrl: 'https://auth.openai.com/codex/device' }).hint,
     ui.codexPlanSignInView({ state: 'signed_in' }).hint,
   ]);
-  const message = 'ChatGPT refused the sign-in with a code. Switch on device code sign-in in ChatGPT → Settings → Security, then sign in again.';
+  const message = 'The relay\'s own refusal text.';
   const refused = { state: 'signed_out', code: 'codex-plan.device_auth_off', message };
-  assert.deepEqual(ui.codexPlanStatusText(refused), { text: `Not signed in: ${message}`, state: 'error' });
+  assert.deepEqual(ui.codexPlanStatusText(refused), { text: tEn('images.codex.notSignedInReason', { reason: message }), state: 'error' });
   const view = ui.codexPlanSignInView(refused);
   assert.deepEqual([view.signIn, view.hint, view.deviceAuthOff], [true, true, true]);
   assert.equal(ui.codexPlanSignInView({ state: 'signed_out', code: 'codex-plan.login_failed', message: 'x' }).deviceAuthOff, false);
@@ -83,11 +85,11 @@ test('mounted into #codex-plan-signin: Sign in shows the code and link, Cancel c
   const root = document.getElementById('codex-plan-signin');
   assert.equal(ui.mountCodexPlanSignIn(document.createElement('div').querySelector('#none') || null), false, 'no element, nothing built');
   await ui.refreshCodexPlanSignIn();
-  assert.equal(root.querySelector('#codex-plan-signin-status').textContent, 'Not signed in. Sign in with your ChatGPT account to use Codex on your plan.');
+  assert.equal(root.querySelector('#codex-plan-signin-status').textContent, tEn('images.codex.notSignedIn'));
   assert.equal(root.querySelector('#codex-plan-signin-here-btn').hidden, true);
   const hint = root.querySelector('#codex-plan-signin-hint');
   assert.equal(hint.hidden, false, 'the device-code hint shows before the sign-in');
-  assert.equal(hint.textContent, 'Sign-in with a code needs device code sign-in switched on in ChatGPT first: ChatGPT → Settings → Security.');
+  assert.equal(hint.textContent, `${tEn('images.codex.deviceAuthHint')} ${tEn('images.codex.deviceAuthSettings')}.`);
   const hintLink = root.querySelector('#codex-plan-signin-hint-link');
   assert.equal(hintLink.getAttribute('href'), 'https://chatgpt.com/#settings/Security');
   assert.equal(hintLink.rel, 'noopener noreferrer');
@@ -110,8 +112,9 @@ test('mounted into #codex-plan-signin: Sign in shows the code and link, Cancel c
   assert.deepEqual(posted.map(([route, body]) => [route, body]), [['/api/codex-plan/auth/login/start', { variant: 'device' }], ['/api/codex-plan/auth/login/cancel', { loginId: 'login-1' }]]);
   assert.equal(root.querySelector('#codex-plan-signin-btn').hidden, false);
   // The relay reports the refusal: the line says it, the hint and its link stay beside it.
-  ui.applyCodexPlanSignInState({ account: { state: 'signed_out', code: 'codex-plan.device_auth_off', message: 'ChatGPT refused the sign-in with a code. Switch on device code sign-in in ChatGPT → Settings → Security, then sign in again.' } });
-  assert.match(root.querySelector('#codex-plan-signin-status').textContent, /^Not signed in: ChatGPT refused the sign-in with a code\. Switch on device code sign-in/);
+  const relayRefusal = 'The relay\'s own refusal text.';
+  ui.applyCodexPlanSignInState({ account: { state: 'signed_out', code: 'codex-plan.device_auth_off', message: relayRefusal } });
+  assert.equal(root.querySelector('#codex-plan-signin-status').textContent, tEn('images.codex.notSignedInReason', { reason: relayRefusal }));
   assert.equal(root.querySelector('#codex-plan-signin-status').dataset.state, 'error');
   assert.equal(hint.hidden, false);
   assert.equal(hint.dataset.state, 'error');

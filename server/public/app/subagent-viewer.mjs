@@ -15,6 +15,7 @@
 // a running agent's record is read again every few seconds; no Stop.
 
 import { apiFetch, cancelSubagentRun, loadSharedSubagentRecord } from './api-client.js';
+import { t, tHtml } from './i18n-core.mjs';
 import { renderMarkdownPreview } from './router.js';
 import { closeSummaryModal, currentConvId, getSubagentRun, IS_SHARED_VIEW, openSummaryModal, upsertSubagentRun } from './store.js';
 import { createViewerHistory } from './viewer-history.mjs';
@@ -106,7 +107,7 @@ function isAtBottom(body) {
 function renderHeader() {
   const { title, meta, stop, parent } = elements();
   const run = viewer.run;
-  if (title) title.textContent = run?.displayName || 'Sub-agent';
+  if (title) title.textContent = run?.displayName || t('tasks.subagent.icon', 'Sub-agent');
   if (meta) {
     const parts = run ? headerMetaParts(run, {
       formatModel: formatTaskModelLabel,
@@ -114,20 +115,20 @@ function renderHeader() {
       formatDuration: formatRunDuration,
       statusLabel: subagentStatusLabel,
     }) : [];
-    if (run?.truncated) parts.push('record cut at its limit');
-    if (run?.legacy) parts.push('recorded before the full record existed');
+    if (run?.truncated) parts.push(t('tasks.viewer.recordCut', 'record cut at its limit'));
+    if (run?.legacy) parts.push(t('tasks.viewer.legacy', 'recorded before the full record existed'));
     meta.textContent = parts.join(' · ');
   }
   if (stop) {
     const stoppable = !IS_SHARED_VIEW && runIsRunning(run) && (run?.stoppable === true || !!liveTaskFor(run));
     stop.hidden = !stoppable;
     stop.disabled = viewer.stopping;
-    stop.textContent = viewer.stopping ? 'Stopping…' : 'Stop';
+    stop.textContent = viewer.stopping ? t('tasks.stopping', 'Stopping…') : t('common.action.stop', 'Stop');
   }
   if (parent) {
     const top = viewer.stack[viewer.stack.length - 1];
     parent.hidden = !top;
-    parent.textContent = top ? `‹ ${top.title || 'Parent agent'}` : '';
+    parent.textContent = top ? `‹ ${top.title || t('tasks.viewer.parent', 'Parent agent')}` : '';
   }
 }
 
@@ -136,8 +137,10 @@ function renderStatus() {
   if (!status) return;
   const count = viewer.state ? viewer.state.entries.size : 0;
   if (viewer.error) status.textContent = viewer.error;
-  else if (viewer.loading && !count) status.textContent = 'Loading…';
-  else if (!count) status.textContent = runIsRunning(viewer.run) ? 'Nothing recorded yet. Entries appear as the agent works.' : 'Nothing was recorded for this agent.';
+  else if (viewer.loading && !count) status.textContent = t('common.status.loading', 'Loading…');
+  else if (!count) status.textContent = runIsRunning(viewer.run)
+    ? t('tasks.viewer.nothingYet', 'Nothing recorded yet. Entries appear as the agent works.')
+    : t('tasks.viewer.nothing', 'Nothing was recorded for this agent.');
   else status.textContent = '';
   status.hidden = !status.textContent;
 }
@@ -259,7 +262,7 @@ async function fetchRecord({ fromStart = false } = {}) {
         : await apiFetch(`/api/conversation/${encodeURIComponent(conversationId)}/subagent/${encodeURIComponent(runId)}?after=${after}&limit=${PAGE_LIMIT}`);
       if (token !== viewer.fetchToken || !viewer.open || viewer.state?.runId !== runId) return;
       if (!data) {
-        viewer.error = viewer.state.entries.size ? '' : 'This agent\'s record could not be loaded.';
+        viewer.error = viewer.state.entries.size ? '' : t('tasks.viewer.loadFailed', "This agent's record could not be loaded.");
         return;
       }
       viewer.error = '';
@@ -367,15 +370,15 @@ function askBeforeStopRun() {
   const run = viewer.run;
   if (IS_SHARED_VIEW || !run || viewer.stopping || !runIsRunning(run)) return;
   openSummaryModal({
-    title: 'Stop agent',
+    title: t('tasks.viewer.stopTitle', 'Stop agent'),
     subtitle: run.displayName || '',
     kind: 'subagent-stop',
     bodyHtml: `
-      <p>Stop <strong>${escHtml(run.displayName || 'this agent')}</strong>?</p>
-      <p>It ends where it is now; what it has done so far stays.</p>
+      <p>${tHtml('tasks.viewer.stopAsk', 'Stop <b>{name}</b>?', { name: run.displayName || t('tasks.viewer.thisAgent', 'this agent') })}</p>
+      <p>${escHtml(t('tasks.viewer.stopDetail', 'It ends where it is now; what it has done so far stays.'))}</p>
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn danger-btn" type="button" data-subagent-stop-confirm="1">⏹ Stop agent</button>
-        <button class="chat-title-action-btn" type="button" data-subagent-stop-cancel="1">Cancel</button>
+        <button class="chat-title-action-btn danger-btn" type="button" data-subagent-stop-confirm="1">⏹ ${escHtml(t('tasks.viewer.stopTitle', 'Stop agent'))}</button>
+        <button class="chat-title-action-btn" type="button" data-subagent-stop-cancel="1">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
       </div>
     `,
   });

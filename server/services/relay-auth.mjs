@@ -552,7 +552,7 @@ export function createRelayAuth({
   /** 403 for a principal the route's policy does not let in; false when it may go on. */
   function refuseByPolicy(req, res, principal) {
     if (principal.kind === 'owner' || principal.kind === 'browser') return false;
-    // The relay's own in-process call: the routes INTERNAL_API_ROUTES lists, nothing else; an image
+    // The relay's own in-process call: the routes INTERNAL_API_ROUTES lists, nothing else; a pipeline
     // step's routes (INTERNAL_STEP_ROUTES) with the step scope in its tag, toward that step's session alone.
     if (principal.kind === 'internal') {
       if (internalAllowed(req, principal)) return false;

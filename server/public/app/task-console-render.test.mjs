@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 
@@ -47,8 +49,8 @@ test('the stall hint appears after a quiet minute and turns amber at the thresho
   const now = Date.parse('2026-05-06T07:08:09Z');
   assert.equal(stallHint(now - 30_000, 10, now), null, 'fresh output says nothing');
   assert.equal(stallHint(null, 10, now), null, 'no health, no hint');
-  assert.deepEqual(stallHint(now - 4 * 60_000, 10, now), { minutes: 4, text: 'no output for 4 min', warn: false });
-  assert.deepEqual(stallHint(now - 12 * 60_000, 10, now), { minutes: 12, text: 'no output for 12 min', warn: true });
+  assert.deepEqual(stallHint(now - 4 * 60_000, 10, now), { minutes: 4, text: tEn('tasks.stall.quiet', { minutes: 4 }), warn: false });
+  assert.deepEqual(stallHint(now - 12 * 60_000, 10, now), { minutes: 12, text: tEn('tasks.stall.quiet', { minutes: 12 }), warn: true });
   assert.equal(stallHint(now - 2 * 60_000, 1, now).warn, true, 'a 1-minute threshold');
   assert.equal(stallHint(new Date(now - 11 * 60_000).toISOString(), undefined, now).warn, true, 'ISO time, default threshold');
 });
@@ -60,9 +62,9 @@ test('the chip reads "✓ passed ✘ failed" and turns red on a failure', () => 
   assert.deepEqual(runnerChip({ runner: 'vitest', counts: { passed: 412, failed: 2, skipped: 3 } }), {
     text: '✓ 412 ✘ 2',
     failed: true,
-    title: 'vitest: 412 passed, 2 failed, 3 skipped',
+    title: `vitest: ${tEn('tasks.chip.passed', { count: 412 })}, ${tEn('tasks.chip.failed', { count: 2 })}, ${tEn('tasks.chip.skipped', { count: 3 })}`,
   });
-  assert.deepEqual(runnerChip({ counts: { passed: 38, failed: 0 } }), { text: '✓ 38', failed: false, title: '38 passed, 0 failed' });
+  assert.deepEqual(runnerChip({ counts: { passed: 38, failed: 0 } }), { text: '✓ 38', failed: false, title: `${tEn('tasks.chip.passed', { count: 38 })}, ${tEn('tasks.chip.failed', { count: 0 })}` });
 });
 
 test('the chip takes the counts of every runner the relay parses', () => {
@@ -78,20 +80,20 @@ test('the chip takes the counts of every runner the relay parses', () => {
 
 test('an ended task reads ✓, ✘, ■ or ? from its status and exit code', () => {
   assert.deepEqual(endedOutcome({ status: 'completed', exitCode: 0 }), { icon: '✓', ok: true, failed: false, label: 'completed' });
-  assert.deepEqual(endedOutcome({ status: 'failed', exitCode: 2 }), { icon: '✘', ok: false, failed: true, label: 'failed, exit code 2' });
+  assert.deepEqual(endedOutcome({ status: 'failed', exitCode: 2 }), { icon: '✘', ok: false, failed: true, label: tEn('tasks.outcome.failedExit', { code: 2 }) });
   assert.equal(endedOutcome({ status: 'unknown', exitCode: 1 }).icon, '✘', 'a non-zero exit is a failure');
   assert.equal(endedOutcome({ status: 'failed', exitCode: null }).label, 'failed');
   assert.equal(endedOutcome({ status: 'stopped' }).icon, '■');
   // No report of how it ended (its worker was lost in a relay restart): not a success.
-  assert.deepEqual(endedOutcome({ status: 'unknown' }), { icon: '?', ok: false, failed: false, label: 'ended, result unknown' });
+  assert.deepEqual(endedOutcome({ status: 'unknown' }), { icon: '?', ok: false, failed: false, label: tEn('tasks.outcome.unknown') });
   assert.deepEqual(endedOutcome({ status: 'unknown', exitCode: 0 }), { icon: '✓', ok: true, failed: false, label: 'completed' });
   assert.deepEqual(endedOutcome({}), { icon: '✓', ok: true, failed: false, label: 'ended' });
 });
 
 test('steps read "22 steps", "1 step", or nothing', () => {
-  assert.equal(stepsLabel(22), '22 steps');
-  assert.equal(stepsLabel(1), '1 step');
-  assert.equal(stepsLabel(0), '0 steps');
+  assert.equal(stepsLabel(22), tEn('tasks.fold.steps', { count: 22 }));
+  assert.equal(stepsLabel(1), tEn('tasks.fold.steps', { count: 1 }));
+  assert.equal(stepsLabel(0), tEn('tasks.fold.steps', { count: 0 }));
   assert.equal(stepsLabel(undefined), '');
   assert.equal(stepsLabel(-1), '');
 });
@@ -179,17 +181,17 @@ test('a chunk applies where the view stands, repeats are ignored, gaps and shrin
 
 test('"Load earlier" hides at the start of the file and stops at the 5 MB cap', () => {
   assert.equal(loadEarlierState({ hasMoreBefore: false, loadedBytes: 0 }).hidden, true);
-  assert.deepEqual(loadEarlierState({ hasMoreBefore: true, loadedBytes: 1024 }), { hidden: false, disabled: false, text: 'Load earlier' });
-  assert.deepEqual(loadEarlierState({ hasMoreBefore: true, loadedBytes: 1024, loading: true }), { hidden: false, disabled: true, text: 'Loading…' });
-  assert.deepEqual(loadEarlierState({ hasMoreBefore: true, loadedBytes: 5 * 1024 * 1024 }), { hidden: false, disabled: true, text: 'older output not loaded' });
+  assert.deepEqual(loadEarlierState({ hasMoreBefore: true, loadedBytes: 1024 }), { hidden: false, disabled: false, text: tEn('tasks.console.loadEarlier') });
+  assert.deepEqual(loadEarlierState({ hasMoreBefore: true, loadedBytes: 1024, loading: true }), { hidden: false, disabled: true, text: tEn('common.status.loading') });
+  assert.deepEqual(loadEarlierState({ hasMoreBefore: true, loadedBytes: 5 * 1024 * 1024 }), { hidden: false, disabled: true, text: tEn('tasks.console.olderNotLoaded') });
 });
 
 test('the header meta names the kind, the time and the outcome', () => {
-  assert.deepEqual(consoleMetaParts({ task: { taskType: 'local_bash' }, elapsed: '4m 2s', ended: false }), ['Shell', '4m 2s', 'running']);
+  assert.deepEqual(consoleMetaParts({ task: { taskType: 'local_bash' }, elapsed: '4m 2s', ended: false }), [tEn('tasks.tools.name.shell'), '4m 2s', 'running']);
   assert.deepEqual(consoleMetaParts({ task: { taskType: 'local_bash' }, elapsed: '4m 2s', ended: false, status: 'held' }),
-    ['Shell', '4m 2s', 'waiting for its worker after the relay restart'], 'held since a relay restart');
-  assert.deepEqual(consoleMetaParts({ task: { taskType: 'monitor' }, elapsed: '', ended: true, status: 'failed', exitCode: 1 }), ['Monitor', 'failed, exit code 1']);
-  assert.deepEqual(consoleMetaParts({ task: { taskType: 'local_bash' }, ended: false, kind: 'snapshot' }), ['Shell', 'running', 'last 8 KB, read again every 3 s']);
+    [tEn('tasks.tools.name.shell'), '4m 2s', tEn('tasks.console.held')], 'held since a relay restart');
+  assert.deepEqual(consoleMetaParts({ task: { taskType: 'monitor' }, elapsed: '', ended: true, status: 'failed', exitCode: 1 }), [tEn('tasks.console.monitor'), 'failed, exit code 1']);
+  assert.deepEqual(consoleMetaParts({ task: { taskType: 'local_bash' }, ended: false, kind: 'snapshot' }), [tEn('tasks.tools.name.shell'), 'running', tEn('tasks.console.snapshot')]);
 });
 
 test('a command piped into tail holds its output; head, tail -f, tail +N, quoted pipes and comments do not', () => {
@@ -230,9 +232,9 @@ test('a command piped into tail holds its output; head, tail -f, tail +N, quoted
   assert.equal(taskPipeHold(null), '');
   assert.equal(pipeHoldNotice(''), null);
   assert.deepEqual(pipeHoldNotice('tail'), {
-    text: 'Output stops here: this command pipes into tail, so the rest arrives when it ends.',
-    hint: 'Logging to a file instead (> run.log 2>&1) and following that file shows it live.',
-    title: 'This command pipes into tail, so its output arrives when it ends. Logging to a file instead (> run.log 2>&1) and following that file shows it live.',
+    text: tEn('tasks.pipe.text', { program: 'tail' }),
+    hint: tEn('tasks.pipe.hint'),
+    title: tEn('tasks.pipe.title', { program: 'tail', hint: tEn('tasks.pipe.hint') }),
   });
 });
 
@@ -248,8 +250,21 @@ test('the stops-here marker shows on a live piped task until output comes in', (
 });
 
 test('one wording for a task without output, sentences all', () => {
-  assert.equal(TASK_OUTPUT_NONE_MESSAGES.provider, 'Output is not available for this provider.');
+  assert.equal(TASK_OUTPUT_NONE_MESSAGES.provider, tEn('tasks.none.provider'));
   for (const [name, text] of Object.entries(TASK_OUTPUT_NONE_MESSAGES)) {
     assert.match(text, /^[A-Z].*\.$/, name);
   }
+});
+
+// The common.sep.* separators as the ja catalog has them, nothing else translated.
+const SEP_JA = { 'common.sep.list': '{a}、{b}', 'common.sep.clauses': '{a}；{b}', 'common.sep.label': '{label}：{value}' };
+
+test('the runner chip title joins through common.sep.list and common.sep.label, RC3\'s English in en', (t) => {
+  t.after(() => setActiveLocale('en'));
+  const health = { runner: 'node', counts: { passed: 3, failed: 1, skipped: 2 } };
+  const parts = [tEn('tasks.chip.passed', { count: 3 }), tEn('tasks.chip.failed', { count: 1 }), tEn('tasks.chip.skipped', { count: 2 })];
+  assert.equal(runnerChip(health).title, `node: ${parts.join(', ')}`);
+  setActiveLocale('ja', SEP_JA);
+  assert.equal(runnerChip(health).title, `node：${parts.join('、')}`);
+  assert.equal(runnerChip({ counts: { passed: 3, failed: 1 } }).title, parts.slice(0, 2).join('、'));
 });

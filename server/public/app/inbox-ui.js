@@ -54,6 +54,7 @@ import {
   showTransientRelayNotice,
 } from './store.js';
 import { ARCHIVE_CARDS_KEEP, ARCHIVE_CARDS_WITHDRAW, archiveCardsWarning, openCardCount } from './archive-confirm.mjs';
+import { t, tp } from './i18n-core.mjs';
 
 export { archiveCardsBody } from './archive-confirm.mjs';
 import { isStatusViewActive, leaveStatusView } from './status-view.mjs';
@@ -88,6 +89,7 @@ import {
 import { planBoardConfirmText } from './plan-board-shared.mjs';
 import { captureListAnchor, inboxItemSection, INBOX_ITEM_SELECTOR, restoreListAnchor } from './inbox-scroll-anchor.mjs';
 import { inboxItemArchived } from './inbox-sections.mjs';
+import { backfillDoneText } from './project-backfill-view.mjs';
 import {
   inboxItemKey,
   mergeInboxViewChange,
@@ -272,8 +274,10 @@ function syncInboxBadge() {
   if (buttonEl) {
     buttonEl.classList.toggle('has-pending', count > 0);
     const label = urgent
-      ? `Inbox, ${urgentCount} urgent of ${count} waiting`
-      : (count ? `Inbox, ${count} question${count === 1 ? '' : 's'} waiting` : 'Inbox');
+      ? t('inbox.badge.urgentLabel', 'Inbox, {urgent} urgent of {count} waiting', { urgent: urgentCount, count })
+      : (count
+        ? tp('inbox.badge.waitingLabel', { one: 'Inbox, {count} question waiting', other: 'Inbox, {count} questions waiting' }, { count })
+        : t('inbox.title', 'Inbox'));
     buttonEl.setAttribute('aria-label', label);
     buttonEl.setAttribute('aria-pressed', inboxActive ? 'true' : 'false');
   }
@@ -348,7 +352,10 @@ function renderInboxNow({ opening = false } = {}) {
   const title = document.getElementById('chat-title');
   if (title) {
     const { pending: count, urgentCount } = inboxBadge(shown);
-    title.textContent = count ? `Inbox · ${urgentCount ? `${urgentCount} urgent · ` : ''}${count} waiting` : 'Inbox';
+    title.textContent = !count ? t('inbox.title', 'Inbox')
+      : (urgentCount
+        ? t('inbox.header.urgentWaiting', 'Inbox · {urgent} urgent · {count} waiting', { urgent: urgentCount, count })
+        : t('inbox.header.waiting', 'Inbox · {count} waiting', { count }));
   }
 }
 
@@ -511,7 +518,7 @@ export async function askAboutOpenCards(conversationId, { title = '', confirmati
       resolve(value);
     };
     openSummaryModal({
-      title: 'Archive session',
+      title: t('inbox.archive.title', 'Archive session'),
       subtitle: String(title || '').trim(),
       kind: ARCHIVE_CARDS_KIND,
       bodyHtml: `
@@ -520,7 +527,7 @@ export async function askAboutOpenCards(conversationId, { title = '', confirmati
         <div class="summary-modal-actions">
           <button class="chat-title-action-btn" type="button" data-archive-cards="${ARCHIVE_CARDS_KEEP}">🗄️ ${escHtml(warning.keepLabel)}</button>
           <button class="chat-title-action-btn" type="button" data-archive-cards="${ARCHIVE_CARDS_WITHDRAW}">${escHtml(warning.withdrawLabel)}</button>
-          <button class="chat-title-action-btn" type="button" data-archive-cards-cancel="1">Cancel</button>
+          <button class="chat-title-action-btn" type="button" data-archive-cards-cancel="1">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
         </div>
       `,
     });
@@ -632,13 +639,13 @@ const VERIFY_STALE_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_ALREADY_DECIDED
 async function answerVerification(card, data, decision) {
   const note = fieldText(card);
   if (decision === 'reject' && !note) {
-    showTransientRelayNotice('Say in the note why you reject it.');
+    showTransientRelayNotice(t('inbox.notice.rejectNeedsNote', 'Say in the note why you reject it.'));
     return false;
   }
   const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/verifications/${encodeURIComponent(data.itemId || '')}/answer`;
   const result = await postJson(url, { decision, note, version: data.version === undefined ? null : Number(data.version) });
   if (!result.ok) {
-    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.');
+    showTransientRelayNotice(result.refusal || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.'));
     // Decided meanwhile, or the slice changed: show it as it is now.
     if (VERIFY_STALE_CODES.has(result.code)) void refreshInbox();
     return false;
@@ -649,24 +656,26 @@ async function answerVerification(card, data, decision) {
 
 // What "Check again" answered, as the project page says it.
 export const COMMIT_CHECK_AGAIN_TEXT = Object.freeze({
-  ok: 'Checked: the commit is on the target branch.',
-  not_on_target: 'Checked: the commit is not on the target branch.',
-  missing: 'Checked: the commit is not in the checkout.',
-  pending: 'Not checked yet: the checkout could not say. Try again later.',
+  ok: t('inbox.checkAgain.ok', 'Checked: the commit is on the target branch.'),
+  not_on_target: t('inbox.checkAgain.notOnTarget', 'Checked: the commit is not on the target branch.'),
+  missing: t('inbox.checkAgain.missing', 'Checked: the commit is not in the checkout.'),
+  pending: t('inbox.checkAgain.pending', 'Not checked yet: the checkout could not say. Try again later.'),
 });
 // An older relay that made the check knows no slice target: it checked another branch.
-const COMMIT_CHECK_OTHER_BRANCH_TEXT = 'The relay that made the check runs an older OAR and did not check this slice\'s branch. Nothing was stored.';
+const COMMIT_CHECK_OTHER_BRANCH_TEXT = t('inbox.checkAgain.otherBranch', 'The relay that made the check runs an older OAR and did not check this slice\'s branch. Nothing was stored.');
 
 // "Check again" on a pending commit check's card: the project page's route.
 async function checkCommitAgain(data) {
   const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/slices/${encodeURIComponent(data.sliceId || '')}/check-again`;
   const result = await postJson(url, {});
   if (!result.ok) {
-    showTransientRelayNotice(result.refusal || 'The check did not run. Try again.', 6000);
+    showTransientRelayNotice(result.refusal || t('inbox.checkAgain.failed', 'The check did not run. Try again.'), 6000);
     return true;
   }
   const answer = result.response || {};
-  const said = answer.otherBranch ? COMMIT_CHECK_OTHER_BRANCH_TEXT : answer.superseded ? 'Checked, but the slice changed meanwhile.' : (COMMIT_CHECK_AGAIN_TEXT[answer.result] || 'Checked.');
+  const said = answer.otherBranch ? COMMIT_CHECK_OTHER_BRANCH_TEXT
+    : answer.superseded ? t('inbox.checkAgain.superseded', 'Checked, but the slice changed meanwhile.')
+      : (COMMIT_CHECK_AGAIN_TEXT[answer.result] || t('inbox.checkAgain.checked', 'Checked.'));
   showTransientRelayNotice(said, 6000);
   return true;
 }
@@ -693,7 +702,7 @@ async function answerPaired(data, fields, { dismiss = false } = {}) {
   const request = pairedAnswerRequest({ relayId, item: item || { id: itemId }, fields, dismiss, ids: pairedAnswerIds });
   const result = await postJson(request.url, request.body, { timeoutMs: PAIRED_ANSWER_TIMEOUT_MS });
   if (!result.ok) {
-    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
+    showTransientRelayNotice(result.refusal || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.'), 6000);
     // Answered or closed there meanwhile, or answered there only: show it as it is now.
     if (PAIRED_ANSWER_STALE_CODES.includes(result.code)) {
       pairedAnswerIds.delete(request.key);
@@ -711,12 +720,12 @@ async function answerPaired(data, fields, { dismiss = false } = {}) {
 async function withdrawHeldAnswer(data) {
   const result = await postJson(`/api/inbox/held-answers/${encodeURIComponent(data.heldId || '')}/withdraw`, {});
   if (!result.ok) {
-    showTransientRelayNotice(result.refusal || 'The answer could not be withdrawn. Try again.', 6000);
+    showTransientRelayNotice(result.refusal || t('inbox.notice.withdrawFailed', 'The answer could not be withdrawn. Try again.'), 6000);
     // Sent or settled meanwhile: show it as it is now.
     if (result.code === 'HELD_ANSWER_SETTLED' || result.code === 'HELD_ANSWER_SENDING') void refreshInbox();
     return false;
   }
-  showTransientRelayNotice('Withdrawn: that answer will not be sent.');
+  showTransientRelayNotice(t('inbox.notice.withdrawn', 'Withdrawn: that answer will not be sent.'));
   return true;
 }
 
@@ -725,14 +734,14 @@ async function answerAsk(card, data, { choice = '', dismiss = false } = {}) {
   const id = data.itemId;
   const typed = fieldText(card);
   if (!dismiss && !choice && !typed) {
-    showTransientRelayNotice('Pick an option or type an answer first.');
+    showTransientRelayNotice(t('inbox.notice.pickOrType', 'Pick an option or type an answer first.'));
     return false;
   }
   const body = dismiss ? {} : { choice, answer: typed };
   if (relayId !== 'self') return answerPaired(data, body, { dismiss });
   const result = await postJson(`/api/relay-question/${encodeURIComponent(id)}/${dismiss ? 'dismiss' : 'answer'}`, body);
   if (!result.ok) {
-    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.');
+    showTransientRelayNotice(result.refusal || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.'));
     return false;
   }
   drafts.delete(`${relayId}:${id}`);
@@ -745,7 +754,7 @@ async function answerAsk(card, data, { choice = '', dismiss = false } = {}) {
 async function answerCard(card, data, { choice = '' } = {}) {
   const answer = choice || fieldText(card);
   if (!answer) {
-    showTransientRelayNotice('Type an answer first.');
+    showTransientRelayNotice(t('inbox.notice.typeFirst', 'Type an answer first.'));
     return false;
   }
   if (data.relayId && data.relayId !== 'self') return answerPaired(data, { answer });
@@ -758,7 +767,7 @@ async function answerCard(card, data, { choice = '' } = {}) {
     },
   });
   if (!response) {
-    showTransientRelayNotice(refusal || 'The answer did not go through. Try again.');
+    showTransientRelayNotice(refusal || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.'));
     return false;
   }
   drafts.delete(`self:${data.itemId}`);
@@ -771,37 +780,40 @@ const MOVE_STALE_CODES = new Set(['PROJECT_MOVE_DECIDED', 'PROJECT_MOVE_WITHDRAW
 // Accept or Refuse a project a paired relay moves here; Refuse asks first.
 async function answerProjectMove(card, data, decision) {
   const note = fieldText(card).slice(0, MOVE_NOTE_CHARS);
-  if (decision === 'refuse' && !window.confirm('Refuse this project? It stays on the relay it comes from.')) return false;
+  if (decision === 'refuse' && !window.confirm(t('inbox.move.refuseConfirm', 'Refuse this project? It stays on the relay it comes from.'))) return false;
   if (data.relayId && data.relayId !== 'self') return answerPaired(data, { decision, note: decision === 'refuse' ? note : '' });
   const result = await postJson(`/api/inbox/project-moves/${encodeURIComponent(data.itemId || '')}/answer`, { decision, note: decision === 'refuse' ? note : '' });
   if (!result.ok) {
-    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
+    showTransientRelayNotice(result.refusal || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.'), 6000);
     if (MOVE_STALE_CODES.has(result.code)) void refreshInbox();
     return false;
   }
   drafts.delete(`self:${data.itemId}`);
-  showTransientRelayNotice(decision === 'accept' ? 'Accepted: the project lives on this relay now.' : 'Refused: the project stays where it was.');
+  showTransientRelayNotice(decision === 'accept'
+    ? t('inbox.move.accepted', 'Accepted: the project lives on this relay now.')
+    : t('inbox.move.refused', 'Refused: the project stays where it was.'));
   return true;
 }
 
 // Dismiss the card of same-name projects on paired relays (it comes back only with new pairs).
 async function dismissSameName() {
   const result = await postJson('/api/inbox/project-same-name/dismiss', {});
-  if (!result.ok) showTransientRelayNotice(result.refusal || 'The card was not dismissed. Try again.', 6000);
+  if (!result.ok) showTransientRelayNotice(result.refusal || t('inbox.notice.cardNotDismissed', 'The card was not dismissed. Try again.'), 6000);
   return result.ok;
 }
 
-// Undo or OK on agents' tags and groups of pipelines (all changes of the notice).
+// Undo or OK on agents' tags and groups of pipelines (the notice's changes up to the card's newest).
 async function answerPipelineOrg(data, answer) {
-  const result = await postJson(`/api/pipeline-organizer/agent-changes/${encodeURIComponent(data.itemId || '')}`, { answer });
-  if (!result.ok) showTransientRelayNotice(result.refusal || 'Nothing was changed. Try again.', 6000);
+  const body = data.lastChangeId ? { answer, lastChangeId: data.lastChangeId } : { answer };
+  const result = await postJson(`/api/pipeline-organizer/agent-changes/${encodeURIComponent(data.itemId || '')}`, body);
+  if (!result.ok) showTransientRelayNotice(result.refusal || t('inbox.notice.nothingChanged', 'Nothing was changed. Try again.'), 6000);
   return result.ok;
 }
 
 // Dismiss one notice of an agent's change to an MCP server.
 async function dismissMcpChange(itemId) {
   const result = await postJson('/api/inbox/mcp-agent-changes/dismiss', { ids: [itemId] });
-  if (!result.ok) showTransientRelayNotice(result.refusal || 'The notice was not dismissed. Try again.', 6000);
+  if (!result.ok) showTransientRelayNotice(result.refusal || t('inbox.notice.noticeNotDismissed', 'The notice was not dismissed. Try again.'), 6000);
   return result.ok;
 }
 
@@ -815,7 +827,7 @@ async function answerProjectImport(data, decision) {
   const request = projectImportAnswerRequest(data.projectId, decision);
   if (!request) return false;
   const key = String(data.key || '').trim();
-  if (decision === 'discard' && !window.confirm(`Discard the draft ${key || 'project'}? It is deleted with its milestones and slices.`)) return false;
+  if (decision === 'discard' && !window.confirm(t('inbox.import.discardConfirm', 'Discard the draft {key}? It is deleted with its milestones and slices.', { key: key || t('inbox.import.project', 'project') }))) return false;
   const result = await postJson(request.url, request.body);
   if (!result.ok) {
     showTransientRelayNotice(projectImportAnswerRefusal(result), 6000);
@@ -846,7 +858,7 @@ async function archiveImportSession(data) {
   if (!id) return false;
   const result = await archiveConversation(id);
   if (!result || result.ok === false) {
-    showTransientRelayNotice(String(result?.message || result?.error || '') || 'The session could not be archived.', 6000);
+    showTransientRelayNotice(String(result?.message || result?.error || '') || t('inbox.import.archiveFailed', 'The session could not be archived.'), 6000);
     return false;
   }
   if (outcome) outcome.archived = true;
@@ -963,7 +975,9 @@ async function handleAction(target) {
     previousConversationId = '';
     await window.toggleProjectsView?.({ focus: id, slice: String(data.sliceId || '') });
     if (!window.openProjectSliceReopen?.(String(data.sliceId || ''))) {
-      showTransientRelayNotice(`${data.sliceKey || 'That slice'} shows no Reopen now: it may have changed meanwhile.`, 6000);
+      showTransientRelayNotice(data.sliceKey
+        ? t('inbox.commitPending.noReopen', '{slice} shows no Reopen now: it may have changed meanwhile.', { slice: data.sliceKey })
+        : t('inbox.commitPending.noReopenThat', 'That slice shows no Reopen now: it may have changed meanwhile.'), 6000);
     }
     return;
   }
@@ -1024,6 +1038,8 @@ async function handleAction(target) {
     else if (data.inboxAction === 'repo-confirm') done = await answerRepoProposal(card, data, 'confirm');
     else if (data.inboxAction === 'repo-edit-confirm') done = await answerRepoProposal(card, data, 'edit');
     else if (data.inboxAction === 'repo-dismiss') done = await answerRepoProposal(card, data, 'dismiss');
+    else if (data.inboxAction === 'backfill-confirm') done = await answerBackfill(data, 'confirm');
+    else if (data.inboxAction === 'backfill-discard') done = await answerBackfill(data, 'discard');
   } finally {
     if (!done) for (const node of buttons) node.disabled = false;
   }
@@ -1033,22 +1049,22 @@ async function handleAction(target) {
 // Answers after which the rule card is not what the Inbox shows any more.
 const RULE_STALE_CODES = new Set(['PROJECT_ALREADY_DECIDED', 'PROJECT_NOT_FOUND', 'PROJECT_ARCHIVED', 'PROJECT_MOVING', 'PROJECT_MOVED']);
 const RULE_DONE_TEXT = Object.freeze({
-  add: 'Added to the project\'s standing rules.',
-  edit: 'Added to the project\'s standing rules, as you edited it.',
-  dismiss: 'Dismissed: the standing rules stay as they are.',
+  add: t('inbox.rule.added', 'Added to the project\'s standing rules.'),
+  edit: t('inbox.rule.addedEdited', 'Added to the project\'s standing rules, as you edited it.'),
+  dismiss: t('inbox.rule.dismissed', 'Dismissed: the standing rules stay as they are.'),
 });
 
 // Add, "Edit and add" (the text in the card's box) or Dismiss on a proposed rule.
 async function answerRuleProposal(card, data, decision) {
   const text = decision === 'edit' ? fieldText(card).slice(0, RULE_PROPOSAL_CHARS) : '';
   if (decision === 'edit' && !text) {
-    showTransientRelayNotice('Type the rule to add first, or Cancel.');
+    showTransientRelayNotice(t('inbox.rule.typeFirst', 'Type the rule to add first, or Cancel.'));
     return false;
   }
   const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/rule-proposals/${encodeURIComponent(data.itemId || '')}/answer`;
   const result = await postJson(url, decision === 'edit' ? { decision, text } : { decision });
   if (!result.ok) {
-    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
+    showTransientRelayNotice(result.refusal || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.'), 6000);
     if (RULE_STALE_CODES.has(result.code)) void refreshInbox();
     return false;
   }
@@ -1078,9 +1094,9 @@ function editRuleProposal(card, data, editing) {
 // more: decided, gone, or the confirmed line changed since it was drawn.
 const REPO_STALE_CODES = new Set([...RULE_STALE_CODES, 'PROJECT_CONFLICT']);
 const REPO_DONE_TEXT = Object.freeze({
-  confirm: 'Confirmed: commit checks use this repository now.',
-  edit: 'Confirmed as you edited it: commit checks use it now.',
-  dismiss: 'Dismissed: the repository stays as it is.',
+  confirm: t('inbox.repo.confirmed', 'Confirmed: commit checks use this repository now.'),
+  edit: t('inbox.repo.confirmedEdited', 'Confirmed as you edited it: commit checks use it now.'),
+  dismiss: t('inbox.repo.dismissed', 'Dismissed: the repository stays as it is.'),
 });
 
 // The confirmed line the card was drawn with (null for none).
@@ -1104,19 +1120,35 @@ async function answerRepoProposal(card, data, decision) {
     body.url = repoFieldText(card, 'url', REPO_URL_CHARS);
     body.branch = repoFieldText(card, 'branch', REPO_BRANCH_CHARS);
     if (!body.url || !body.branch) {
-      showTransientRelayNotice('Type the repository URL and its branch first, or Cancel.');
+      showTransientRelayNotice(t('inbox.repo.typeFirst', 'Type the repository URL and its branch first, or Cancel.'));
       return false;
     }
   }
   const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/repo-proposals/${encodeURIComponent(data.itemId || '')}/answer`;
   const result = await postJson(url, body);
   if (!result.ok) {
-    showTransientRelayNotice(result.refusal || 'The answer did not go through. Try again.', 6000);
+    showTransientRelayNotice(result.refusal || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.'), 6000);
     if (REPO_STALE_CODES.has(result.code)) void refreshInbox();
     return false;
   }
   forgetRepoDraft(data);
   showTransientRelayNotice(REPO_DONE_TEXT[decision]);
+  return true;
+}
+
+// Confirm or Discard on an agent's backfill, with the version the card showed.
+async function answerBackfill(data, decision) {
+  const body = { decision };
+  const version = Number(data.version);
+  if (Number.isInteger(version) && version > 0) body.version = version;
+  const url = `/api/projects/${encodeURIComponent(data.projectId || '')}/backfills/${encodeURIComponent(data.itemId || '')}/answer`;
+  const result = await postJson(url, body);
+  if (!result.ok) {
+    showTransientRelayNotice(result.refusal || t('inbox.notice.answerFailed', 'The answer did not go through. Try again.'), 6000);
+    if (REPO_STALE_CODES.has(result.code)) void refreshInbox();
+    return false;
+  }
+  showTransientRelayNotice(backfillDoneText(decision, result.response), 6000);
   return true;
 }
 

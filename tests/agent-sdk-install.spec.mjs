@@ -5,6 +5,10 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { repoRoot, startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
+
+// A row that is not installed yet: "Not installed · pinned <version> · none installed".
+const sdkStatus = (version) => [tEn('claude.sdk.missing'), tEn('claude.sdk.pinned', { version }), tEn('claude.sdk.noneInstalled')].join(' · ');
 
 /**
  * The Agent SDK rows in Settings: the relay installs the Claude and Cursor
@@ -79,7 +83,7 @@ test.describe.serial("Agent SDK rows", () => {
       await openSettings(page, "providers", providerTab);
       await expect(rowOf(page, rowId)).toBeVisible();
       await expect(rowOf(page, rowId).locator('[data-part="label"]')).toHaveText("Claude Agent SDK");
-      await expect(statusOf(page, rowId)).toHaveText(`Not installed · pinned ${CLAUDE_PINNED} · none installed`);
+      await expect(statusOf(page, rowId)).toHaveText(sdkStatus(CLAUDE_PINNED));
       await expect(buttonOf(page, rowId, "install")).toBeVisible();
     }
   });
@@ -87,7 +91,7 @@ test.describe.serial("Agent SDK rows", () => {
   test("Install streams the log and lands on the installed version, with Reinstall", async ({ page, request }) => {
     await loadApp(page);
     await openSettings(page, "providers", "cursor");
-    await expect(statusOf(page, "cursor")).toHaveText(`Not installed · pinned ${CURSOR_PINNED} · none installed`);
+    await expect(statusOf(page, "cursor")).toHaveText(sdkStatus(CURSOR_PINNED));
 
     await buttonOf(page, "cursor", "install").click();
     await expect(statusOf(page, "cursor")).toHaveText(/^Installing…/);
@@ -116,7 +120,7 @@ test.describe.serial("Agent SDK rows", () => {
     // host-platform: koffi exists only on Windows, and the relay under test runs on this host's OS.
     if (process.platform === "win32") { // host-platform: koffi is a Windows-only store entry
       await expect(rowOf(page, "koffi")).toBeVisible();
-      await expect(rowOf(page, "koffi").locator('[data-part="label"]')).toHaveText("Windows helper (koffi)");
+      await expect(rowOf(page, "koffi").locator('[data-part="label"]')).toHaveText(`${tEn('claude.sdk.windowsHelper')} (koffi)`);
       await expect(buttonOf(page, "koffi", "reinstall")).toBeHidden();
     } else {
       await expect(rowOf(page, "koffi")).toBeHidden();

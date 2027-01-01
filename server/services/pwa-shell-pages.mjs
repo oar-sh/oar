@@ -14,6 +14,8 @@ import { injectAppConfig } from './app-shell-config.mjs';
 import { applyPwaManifestTheme } from './pwa-manifest-theme.mjs';
 import { computePwaShellVersion } from './pwa-shell-version.mjs';
 import { resolvePwaManifestNames } from '../../shared/pwa-app-name.mjs';
+import { normalizeUiLocale, tServer } from '../i18n.mjs';
+import { SOURCE_LOCALE } from '../public/app/i18n-core.mjs';
 
 export const APP_CONFIG_PLACEHOLDER = /window\.__COPILOT_APP_CONFIG = \{ basePath: '[^']*' \};/;
 
@@ -57,8 +59,17 @@ export function createPwaShellPages(deps) {
     return fallback;
   }
 
-  function buildScopedPwaManifest({ shared = false, theme = 'dark' } = {}) {
-    const manifest = applyPwaManifestTheme(loadPwaManifestTemplate(), theme);
+  // The description in the page's language (`?lang=`, index.html adds it);
+  // the name stays the relay's. English keeps the template's.
+  function manifestDescription(lang, english) {
+    const locale = normalizeUiLocale(lang);
+    if (!locale || locale === SOURCE_LOCALE) return english;
+    return tServer(locale, 'core.manifest.description', 'OAR — Open Agent Relay: drive your local coding agents from any browser.');
+  }
+
+  function buildScopedPwaManifest({ shared = false, theme = 'dark', lang = '' } = {}) {
+    const template = applyPwaManifestTheme(loadPwaManifestTemplate(), theme);
+    const manifest = { ...template, description: manifestDescription(lang, template.description) };
     // The custom name must be baked into every served manifest: Android's WebAPK
     // update check re-fetches this route outside any page session, so a name the
     // route doesn't know reverts on the phone with an accept-or-uninstall prompt.

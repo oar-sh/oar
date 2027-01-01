@@ -46,3 +46,23 @@ test('model discovery elsewhere: the environment goes to the CLI whole', async (
   assert.deepEqual(asked[0].env, env);
   assert.equal(typeof asked[0].cwd, 'string');
 });
+
+test('the Safety check timeout: 10 min until the owner saves one, then the saved minutes; junk is refused', () => {
+  const stored = new Map([['claude_enabled', 'true']]);
+  const settings = createClaudeProviderSettings({
+    readAppSettingValue: (key) => stored.get(key) ?? '',
+    stmts: { upsertAppSetting: { run(key, value) { stored.set(key, value); } }, deleteAppSetting: { run(key) { stored.delete(key); } } },
+    providerModelState: { resolve: () => ({ models: [], autoEnableNew: true }), reconcile: () => ({ added: [] }) },
+    workspaceRootAttributionMode: () => null,
+    currentWorkspaceRootPath: () => '',
+  });
+  assert.equal(settings.getClaudeSafetyCheckTimeoutMinutes(), 10);
+  assert.equal(settings.getClaudeProviderSettings().safetyCheckTimeoutMinutes, 10);
+  assert.notEqual(settings.setClaudeProviderSettings({ safetyCheckTimeoutMinutes: 3 })?.ok, false);
+  assert.equal(stored.get('claude_safety_check_timeout_minutes'), '3');
+  assert.equal(settings.getClaudeSafetyCheckTimeoutMinutes(), 3);
+  assert.notEqual(settings.setClaudeProviderSettings({ safetyCheckTimeoutMinutes: 0 })?.ok, false);
+  assert.equal(settings.getClaudeSafetyCheckTimeoutMinutes(), 0, '0 is kept: as long as any other question');
+  assert.equal(settings.setClaudeProviderSettings({ safetyCheckTimeoutMinutes: 'soon' }).ok, false);
+  assert.equal(settings.getClaudeSafetyCheckTimeoutMinutes(), 0);
+});

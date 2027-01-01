@@ -71,6 +71,8 @@ export function supportedReasoningEffortsForProviderModel({
   }
   // A cloud session takes no effort choice: the only tier is the default one.
   if (provider === 'claude-cloud') return [...CLAUDE_CLOUD_REASONING_EFFORTS];
+  // Qwen Image has no quality or effort: none, as for a cloud session.
+  if (provider === 'qwen') return ['none'];
   // gemini-plan: the efforts agy listed for the model (its ids carry them);
   // unknown (null) before agy listed any, and the worker picks the nearest.
   if (provider === 'gemini-plan') return geminiPlanEffortsForModel(model, geminiPlanSettings);

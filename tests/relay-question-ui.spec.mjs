@@ -5,6 +5,10 @@ import { expect, test } from "@playwright/test";
 import { relayToken, relayBaseUrl, relayDataDir, relayDbPath } from "./e2e-env.mjs";
 import { clickHeaderAction, expectHeaderActionUnavailable } from "./header-actions-helpers.mjs";
 import { attemptOf, completeTurn, fakeWorkerFor, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
+
+// The hidden-files toggle shows either state; both read the shown English.
+const HIDDEN_SYSTEM_RE = new RegExp(escapeRe(tEn("explorer.toolbar.systemOn")) + "|" + escapeRe(tEn("explorer.toolbar.systemOff")));
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -211,7 +215,7 @@ test("an Allow / Deny card shows its header and no reply box, and the relay refu
         choices: ["Allow", "Deny"],
         allowFreeform: false,
         timeout_ms: 120000,
-        context: { source: "playwright-e2e", header: "Agent sessions" },
+        context: { source: "playwright-e2e", header: "Agent sessions" }, // i18n-ignore: card data this test sends
       },
     });
     expect(created.ok()).toBeTruthy();
@@ -225,7 +229,7 @@ test("an Allow / Deny card shows its header and no reply box, and the relay refu
 
     const questionCard = page.locator(".relay-question-container", { hasText: questionPrompt });
     await expect(questionCard).toBeVisible();
-    await expect(questionCard.locator(".relay-question-header")).toHaveText("Agent sessions");
+    await expect(questionCard.locator(".relay-question-header")).toHaveText("Agent sessions"); // i18n-ignore: the header this test sent, shown as is
     await expect(questionCard.getByRole("button", { name: "Allow" })).toBeVisible();
     await expect(questionCard.locator("textarea")).toHaveCount(0);
     await expect(questionCard.locator(".relay-question-submit")).toHaveCount(0);
@@ -318,7 +322,7 @@ test("renders a multi-select question card with checkmarks and answers with ever
     await questionCard.getByLabel("Option A").check();
     await questionCard.getByLabel("Option C").check();
     await expect(questionCard).toBeVisible();
-    await questionCard.getByRole("button", { name: "Reply with selection" }).click();
+    await questionCard.getByRole("button", { name: tEn("inbox.askUser.replySelection") }).click();
     await expect(questionCard).not.toBeVisible({ timeout: 10000 });
 
     const questionState = await request.get(`/api/relay-question/${questionId}`, { headers });
@@ -381,14 +385,14 @@ test("a Copilot choice card offers Select several: one-click by default, checkma
     await expect(questionCard).toBeVisible();
     // Untouched: one-click buttons, and the switch is off.
     await expect(questionCard.getByRole("button", { name: "staging" })).toBeVisible();
-    const toggle = questionCard.getByLabel("Select several");
+    const toggle = questionCard.getByLabel(tEn("inbox.askUser.selectSeveral"));
     await expect(toggle).not.toBeChecked();
     // Switched on: checkmarks and one "Reply with selection".
     await toggle.check();
     await expect(questionCard.getByRole("button", { name: "staging" })).toHaveCount(0);
     await questionCard.getByLabel("staging").check();
     await questionCard.getByLabel("preview").check();
-    await questionCard.getByRole("button", { name: "Reply with selection" }).click();
+    await questionCard.getByRole("button", { name: tEn("inbox.askUser.replySelection") }).click();
     await expect(questionCard).not.toBeVisible({ timeout: 10000 });
 
     const stateBody = await (await request.get(`/api/relay-question/${questionId}`, { headers })).json();
@@ -1002,19 +1006,19 @@ test("shows Copilot usage from the usage modal", async ({ page, request }) => {
     // 📊 in the header, or Check Usage in ︙ when the header is too narrow.
     await clickHeaderAction(page, "usage");
     await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
-    await expect(page.locator("#summary-modal-title")).toHaveText("Copilot Usage");
+    await expect(page.locator("#summary-modal-title")).toHaveText(tEn("app.usage.legacy.title"));
     await expect(page.locator("#summary-modal-subtitle")).toHaveText("Resets 2026-06-01");
     await expect(page.locator("#summary-modal-body")).toContainText("12 remaining");
     // Both copies are back from the wait.
-    await expect(page.locator("#chat-menu-usage")).toContainText("Check Usage");
+    await expect(page.locator("#chat-menu-usage")).toContainText(tEn("app.usage.check"));
     await expect(page.locator("#usage-btn")).toHaveText("📊");
     // The answer is the old Copilot-only one, without cards. The modal first
     // asks the relay for the cards it holds (no provider is read for that),
     // gets none, and then asks once more with the chat's provider read live
-    // (Copilot, whose id is "github").
+    // (Copilot, whose id is "github"). Each asks in the page's UI locale.
     expect(usageRequests).toEqual([
-      { conversationId, cached: "1" },
-      { conversationId, providers: "github" },
+      { conversationId, cached: "1", locale: "en" },
+      { conversationId, providers: "github", locale: "en" },
     ]);
   } finally {
     if (conversationId) {
@@ -1097,8 +1101,8 @@ test("shows a compact CWD picker menu for long known CWD lists", async ({ page, 
     await page.click("#chat-actions-menu-btn");
     await page.click("#chat-menu-change-cwd");
     await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
-    await expect(page.locator("#summary-modal-title")).toHaveText("Change CWD");
-    await expect(page.locator("#change-cwd-manual-path")).toHaveAttribute("placeholder", "Manual path");
+    await expect(page.locator("#summary-modal-title")).toHaveText(tEn("newChat.cwd.title"));
+    await expect(page.locator("#change-cwd-manual-path")).toHaveAttribute("placeholder", tEn("newChat.cwd.manualPath"));
     await expect(page.locator("#change-cwd-manual-path")).toHaveValue("");
     // No settling delay: the picker binds synchronously, so the trigger must
     // work on the first frame (there used to be a 350ms dead window here).
@@ -1125,10 +1129,10 @@ test("shows a compact CWD picker menu for long known CWD lists", async ({ page, 
     await expect(page.locator("#change-cwd-selected-path")).toHaveValue(pickedPath);
     await expect(trigger).toHaveAttribute("title", pickedPath);
     await expect(page.locator("#change-cwd-details")).toContainText(pickedPath);
-    await expect(page.locator("button.summary-btn", { hasText: "Save next-launch CWD" })).toBeVisible();
+    await expect(page.locator("button.summary-btn", { hasText: tEn("newChat.cwd.saveNextLaunch") })).toBeVisible();
     await page.locator("#change-cwd-manual-path").fill(` ${manualPath} `);
     await expect(page.locator("#change-cwd-details")).toContainText(manualPath);
-    await page.locator("button.summary-btn", { hasText: "Save next-launch CWD" }).click();
+    await page.locator("button.summary-btn", { hasText: tEn("newChat.cwd.saveNextLaunch") }).click();
     await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
     expect(postedRootPath).toBe(manualPath);
 
@@ -1221,7 +1225,7 @@ test("shows current context from the context button", async ({ page, request }) 
 
     await clickHeaderAction(page, "context");
     await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
-    await expect(page.locator("#summary-modal-title")).toHaveText("Context usage");
+    await expect(page.locator("#summary-modal-title")).toHaveText(tEn("app.context.title"));
     await expect(page.locator("#summary-modal-subtitle")).toHaveText("Copilot session context-");
     await expect(page.locator("#summary-modal-body")).toContainText("Prompt/Input: 42,000 tokens");
     await expect(page.locator("#summary-modal-body")).not.toContainText("```text");
@@ -1544,7 +1548,7 @@ test("mobile chat title exposes and copies the sdk session id", async ({ page, r
     const title = page.locator("#chat-title");
 
     await expect(title).toHaveAttribute("data-sdk-session-id", sdkSessionId);
-    await expect(title).toHaveAttribute("title", `Copilot session ${sdkSessionId} (click to copy)`);
+    await expect(title).toHaveAttribute("title", tEn("core.session.copyTitle", { provider: "Copilot session", id: sdkSessionId }));
     await title.evaluate((el) => el.click());
     await expect.poll(async () => page.evaluate(() => window.__copiedSessionId || "")).toBe(sdkSessionId);
   } finally {
@@ -1718,7 +1722,7 @@ test("supports win32 drive-letter explorer roots and drive file preview API", as
 
   await openDrivesExplorer(page, token);
   await expect(page.locator("#repo-toggle-heavy-btn")).toBeDisabled();
-  await expect(page.locator("#repo-toggle-hidden-btn")).toContainText("Hidden/System");
+  await expect(page.locator("#repo-toggle-hidden-btn")).toContainText(HIDDEN_SYSTEM_RE);
   await expect(page.locator("#repo-tree")).toContainText(drivePath);
 });
 
@@ -1744,7 +1748,7 @@ test("supports the POSIX root explorer listing and drive file preview API", asyn
   await expectRepoReadmeDrivePreview(request, headers);
 
   await openDrivesExplorer(page, token);
-  await expect(page.locator("#repo-toggle-hidden-btn")).toContainText("Hidden/System");
+  await expect(page.locator("#repo-toggle-hidden-btn")).toContainText(HIDDEN_SYSTEM_RE);
   await expect(page.locator("#repo-tree")).toContainText(entryLabel);
 });
 

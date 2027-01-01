@@ -8,19 +8,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 
 import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 
 import {
-  exitWhenIdle, main, runBackup, runDoctor, runRestart, runService, runSetup, runStart, runStatus, runStop, runUninstall, runUrl,
+  exitWhenIdle, main, runAutostart, runBackup, runDoctor, runOpen, runRelays, runRestart, runService, runSetup, runStart, runStatus, runStop, runUninstall, runUrl,
 } from '../bin/oar.js';
 import { CLI_LONG_PROBE_TIMEOUT_MS } from './services/cli-process-runner.mjs';
 import { PromptAborted } from './services/oar-cli-menu.mjs';
 import { generatedCopilotWrapperSources } from './services/oar-cli-helpers.mjs';
 import { needsSourceBuild } from './services/native-addon-build-service.mjs';
+import { readSettingsDeepLink } from './public/app/settings-deep-link.mjs';
 import { OWNER_HASH_SETTING_KEY, createOwnerSecretStore } from './services/owner-secret-store.mjs';
 import { processIdentity } from './services/relay-singleton-guard.mjs';
+import { buildReadyBannerData } from './services/relay-tunnels.mjs';
 import { SCHEMA_VERSION } from './db-schema.mjs';
 import { useTestSdkStore } from '../tests/helpers/test-sdk-store.mjs';
 import { agentKeyBytes, hashOwnerToken, mintAgentTokenWithKey, verifyAgentTokenWithKey } from '../shared/relay-credentials.mjs';
@@ -65,7 +68,8 @@ const LAN = { eth0: [{ family: 'IPv4', internal: false, address: '192.168.7.20' 
 function fakeRelay(install, { port, lan = false, running = true, busy = false, fixed = false, foreign = false, refuseStop = false } = {}) {
   // `signInAnswer`: what POST /api/auth/signin-codes/terminal answers (null: a
   // made-up code, valid 10 minutes).
-  const relay = { port, running, busy, foreign, refuseStop, requests: [], shutdowns: [], shutdown: 'idle', lan, readyBanner: null, signInAnswer: null, signInCodes: [] };
+  // `pairedRelays`: what GET /api/remote-relays/local-list answers the cli token.
+  const relay = { port, running, busy, foreign, refuseStop, requests: [], shutdowns: [], shutdown: 'idle', lan, readyBanner: null, signInAnswer: null, signInCodes: [], pairedRelays: [] };
   relay.loadConfig = () => {
     const config = JSON.parse(fs.readFileSync(install.configPath, 'utf8'));
     Object.assign(relay, { port: config.port, lan: config.localhostOnly === false, running: true, shutdown: 'idle' });
@@ -86,7 +90,7 @@ function fakeRelay(install, { port, lan = false, running = true, busy = false, f
           localhostOnly: !relay.lan,
           relayShutdown: { status: relay.shutdown },
           readyBanner: relay.readyBanner,
-          remotePath: '',
+          remotePath: relay.remotePath || '',
           // A relay of this release: the version gate lets every command through.
           version: '9.9.9',
           schemaVersion: SCHEMA_VERSION,
@@ -109,6 +113,10 @@ function fakeRelay(install, { port, lan = false, running = true, busy = false, f
       const code = `oarc1_${crypto.randomBytes(32).toString('base64url')}`;
       relay.signInCodes.push(code);
       return { ok: true, status: 200, json: async () => ({ code, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() }) };
+    }
+    if (target.pathname === '/api/remote-relays/local-list') {
+      if (agent.kind !== 'c') return { ok: false, status: 403, json: async () => ({}) };
+      return { ok: true, status: 200, json: async () => ({ relays: relay.pairedRelays }) };
     }
     return { ok: false, status: 404 };
   };
@@ -885,6 +893,21 @@ test('oar update removes the Copilot CLI wrapper an earlier version wrote, and l
   }
 });
 
+test('oar update on a stable release never installs a release candidate the stable entry names', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const npm = [];
+  const options = install.options({
+    fetchImpl: async () => ({ ok: true, json: async () => ({ schemaVersion: 1, channels: { stable: { version: '9.9.10-RC1' } } }) }),
+    spawnImpl: (command, args) => {
+      npm.push(args.join(' '));
+      const child = { on(event, listener) { if (event === 'close') setImmediate(() => listener(0)); return child; } };
+      return child;
+    },
+  });
+  assert.deepEqual(await main({ ...options, argv: ['update'] }), { code: 1, reason: 'manifest-empty' });
+  assert.deepEqual(npm, []);
+});
+
 // Where no SQLite binding ships (here: an injected Termux), with the checks
 // before the install and the fallback after it faked.
 function sourceBuildUpdate(install, selfUpdateNative) {
@@ -1088,6 +1111,26 @@ test('url prints the URL, a QR code for a LAN address, and the tunnel a running 
   assert.deepEqual(await runUrl(fresh.options()), { code: 1, reason: 'no-config' });
 });
 
+test('url and url --sign-in use the whole tunnel host of the relay\'s ready banner, past 30 characters', async (t) => {
+  const host = 'relay-0123456789abcdefghij.example.com';
+  assert.ok(host.length > 30);
+  const readyBanner = buildReadyBannerData({ port: 4100, localIp: '192.168.7.20', localhostOnly: false, tunnel: { enabled: true, mode: 'managed', host, remoteBindMode: 'public' } });
+  const plain = makeInstall(t, { config: { ...EXISTING, localhostOnly: false } });
+  const relay = fakeRelay(plain, { port: 4100, lan: true });
+  relay.readyBanner = readyBanner;
+  await runUrl(plain.options({ fetchImpl: relay.fetch }));
+  assert.ok(plain.lines.includes(`[oar] Tunnel URL: https://${host}/`), plain.output());
+  assert.deepEqual(plain.qrCodes, ['http://192.168.7.20:4100/', `https://${host}/`]);
+
+  const signIn = makeInstall(t, { config: { ...EXISTING, localhostOnly: false } });
+  const signInRelay = fakeRelay(signIn, { port: 4100, lan: true });
+  signInRelay.readyBanner = readyBanner;
+  await runUrl(signIn.options({ fetchImpl: signInRelay.fetch, argv: ['--sign-in'], stdin: TTY, stdout: TTY }));
+  const link = `https://${host}/?signin=${signInRelay.signInCodes[0]}`;
+  assert.ok(signIn.lines.includes(`[oar] Sign-in link: ${link}`), signIn.output());
+  assert.deepEqual(signIn.qrCodes, [link]);
+});
+
 // `oar url --sign-in` (agent auth §13.2, 2c). The codes are made up by the
 // fake relay at run time; assertions on them say yes or no.
 test('url --sign-in in a terminal prints the link to the address a phone reaches, its QR code and how long it works', async (t) => {
@@ -1133,10 +1176,18 @@ test('url --sign-in is refused without a terminal (--yes included), with OAR_AGE
       assert.match(install.output(), /only in a terminal \(stdin and stdout\); --yes does not change that/);
     }
   }
-  const agentShell = install.options({ fetchImpl: relay.fetch, argv: ['--sign-in'], stdin: TTY, stdout: TTY });
-  agentShell.env = { ...agentShell.env, OAR_AGENT_TOKEN: 'oara1_made-up' };
+  for (const tty of [TTY, { isTTY: false }]) {
+    const agentShell = install.options({ fetchImpl: relay.fetch, argv: ['--sign-in'], stdin: tty, stdout: tty });
+    agentShell.env = { ...agentShell.env, OAR_AGENT_TOKEN: 'oara1_made-up' };
+    install.lines.length = 0;
+    assert.equal((await runUrl(agentShell)).code, 1);
+    assert.ok(!install.output().includes('signin='));
+  }
+  assert.match(install.output(), /only in a terminal/, 'without --json the terminal check comes first');
   install.lines.length = 0;
-  assert.deepEqual(await runUrl(agentShell), { code: 1, reason: 'agent-env' });
+  const agentTerminal = install.options({ fetchImpl: relay.fetch, argv: ['--sign-in'], stdin: TTY, stdout: TTY });
+  agentTerminal.env = { ...agentTerminal.env, OAR_AGENT_TOKEN: 'oara1_made-up' };
+  assert.deepEqual(await runUrl(agentTerminal), { code: 1, reason: 'agent-env' });
   assert.match(install.output(), /OAR_AGENT_TOKEN is set/);
   assert.equal(asked(), 0, 'nothing reached the relay so far');
 
@@ -1185,6 +1236,406 @@ test('status tells running, stopped, a foreign port holder and a missing config 
   const fresh = makeInstall(t);
   assert.deepEqual(await runStatus(fresh.options()), { code: 3, reason: 'no-config' });
   assert.match(fresh.output(), /Not set up yet — run: oar setup/);
+});
+
+// ─── --json, the tray's channel ──────────────────────────────────────────────
+
+// What a --json command printed: its one line on stdout, parsed. The logger
+// of these tests takes stderr too; those lines start with "[oar]".
+function jsonOf(install) {
+  const lines = install.lines.filter((line) => !line.startsWith('[oar]'));
+  assert.equal(lines.length, 1, install.output());
+  return JSON.parse(lines[0]);
+}
+
+// Nothing a --json answer prints may look like a key or a code: no agent
+// token, no sign-in code, no long hex run.
+const TOKEN_SHAPED = [/oara1_/, /oarc1_/, /[0-9a-f]{32,}/i];
+function assertNoTokenShaped(install, what) {
+  for (const pattern of TOKEN_SHAPED) assert.doesNotMatch(install.output(), pattern, `${what}: ${pattern}`);
+}
+
+test('status --json: state, url, version, pid and autostart, with the exit codes of oar status', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100 });
+  const run = async (overrides = {}) => {
+    install.lines.length = 0;
+    const result = await runStatus(install.options({ fetchImpl: relay.fetch, argv: ['--json'], ...overrides }));
+    return { result, out: jsonOf(install) };
+  };
+
+  const running = await run();
+  assert.equal(running.result.code, 0);
+  assert.equal(running.out.state, 'running');
+  assert.match(running.out.url, /^http:\/\/localhost:4100\//);
+  assert.equal(running.out.version, '9.9.9');
+  assert.ok(running.out.pid === null || Number.isInteger(running.out.pid));
+  assert.equal(running.out.autostart, 'off', 'no systemd here');
+  assert.deepEqual(Object.keys(running.out).sort(), ['autostart', 'pid', 'state', 'url', 'version', 'warnings']);
+  assertNoTokenShaped(install, 'running');
+
+  relay.running = false;
+  const stopped = await run();
+  assert.equal(stopped.result.code, 3);
+  assert.equal(stopped.out.state, 'stopped');
+  assert.equal(stopped.out.pid, null);
+
+  relay.running = true;
+  relay.foreign = true;
+  const taken = await run();
+  assert.equal(taken.result.code, 3);
+  assert.equal(taken.out.state, 'port_taken', 'not "stopped": Start would fail on a taken port');
+
+  const fresh = makeInstall(t);
+  fresh.lines.length = 0;
+  assert.deepEqual(await runStatus(fresh.options({ argv: ['--json'] })), { code: 3, reason: 'no-config' });
+  assert.equal(jsonOf(fresh).state, 'not_set_up');
+});
+
+test('url --json: the address, no expiry; --sign-in --json: the one-time link and when it ends, refusals as { error }', async (t) => {
+  const lan = makeInstall(t, { config: { ...EXISTING, localhostOnly: false } });
+  const relay = fakeRelay(lan, { port: 4100, lan: true });
+  relay.readyBanner = { remoteUrl: 'https://relay.example.com/' };
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--json'] })), { code: 0, reason: 'url' });
+  const plain = jsonOf(lan);
+  assert.equal(plain.url, 'http://192.168.7.20:4100/');
+  assert.equal(plain.expiresAt, null);
+  assert.equal(plain.tunnelUrl, 'https://relay.example.com/');
+  assert.deepEqual(lan.qrCodes, [], 'no QR code in JSON');
+  assertNoTokenShaped(lan, 'url --json');
+
+  lan.lines.length = 0;
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--sign-in', '--json'], stdin: TTY, stdout: TTY })), { code: 0, reason: 'sign-in-link' });
+  const link = jsonOf(lan);
+  assert.equal(link.url, `https://relay.example.com/?signin=${relay.signInCodes[0]}`);
+  assert.ok(Number.isFinite(Date.parse(link.expiresAt)));
+  assert.deepEqual(Object.keys(link).sort(), ['code', 'expiresAt', 'relayUrl', 'url'], 'the sign-in link never fills tunnelUrl');
+  // The address and the code apart, for a tray's copy fields: the link is the two joined.
+  assert.equal(link.relayUrl, 'https://relay.example.com/');
+  assert.equal(link.code, relay.signInCodes[0]);
+  assert.equal(link.url, `${link.relayUrl}?signin=${encodeURIComponent(link.code)}`);
+  assert.equal(new URL(link.url).searchParams.get('signin'), link.code);
+  assert.deepEqual(lan.qrCodes, []);
+
+  // A tunnel address that carries a query or fragment: tunnelUrl is its plain base.
+  relay.readyBanner = { remoteUrl: 'https://relay.example.com/?k=made-up#frag' };
+  lan.lines.length = 0;
+  await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--json'] }));
+  assert.equal(jsonOf(lan).tunnelUrl, 'https://relay.example.com/');
+  // ... and relayUrl of a sign-in link too.
+  lan.lines.length = 0;
+  await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--sign-in', '--json'] }));
+  const stripped = jsonOf(lan);
+  assert.equal(stripped.relayUrl, 'https://relay.example.com/');
+  assert.equal(stripped.url, `https://relay.example.com/?signin=${encodeURIComponent(stripped.code)}`);
+  relay.readyBanner = { remoteUrl: 'https://relay.example.com/' };
+
+  // --sign-in --json needs no terminal (a tray shows the link in its own window).
+  for (const [stdin, stdout] of [[{ isTTY: false }, { isTTY: false }], [{ isTTY: false }, TTY], [TTY, { isTTY: false }]]) {
+    lan.lines.length = 0;
+    assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--sign-in', '--json'], stdin, stdout })), { code: 0, reason: 'sign-in-link' });
+    const out = jsonOf(lan);
+    assert.deepEqual(out, { url: `https://relay.example.com/?signin=${relay.signInCodes.at(-1)}`, relayUrl: 'https://relay.example.com/', code: relay.signInCodes.at(-1), expiresAt: out.expiresAt });
+    assert.deepEqual(lan.qrCodes, []);
+  }
+
+  // An agent's shell is refused with --json too, in a terminal or not, before a code is made.
+  const asked = relay.signInCodes.length;
+  for (const [stdin, stdout] of [[TTY, TTY], [{ isTTY: false }, { isTTY: false }]]) {
+    const agentShell = lan.options({ fetchImpl: relay.fetch, argv: ['--sign-in', '--json'], stdin, stdout });
+    agentShell.env = { ...agentShell.env, OAR_AGENT_TOKEN: 'oara1_made-up' };
+    lan.lines.length = 0;
+    assert.deepEqual(await runUrl(agentShell), { code: 1, reason: 'agent-env' });
+    assert.deepEqual(jsonOf(lan), { error: 'agent-env' });
+    assert.ok(!lan.output().includes('signin='), 'no link on a refusal');
+  }
+  assert.equal(relay.signInCodes.length, asked, 'no code asked for on a refusal');
+  assertNoTokenShaped(lan, 'refusals');
+
+  const fresh = makeInstall(t);
+  assert.deepEqual(await runUrl(fresh.options({ argv: ['--json'] })), { code: 1, reason: 'no-config' });
+  assert.deepEqual(jsonOf(fresh), { error: 'no-config' });
+});
+
+test('url: the relay\'s remotePath survives a query on the tunnel address; relayUrl never carries credentials, a query or a fragment', async (t) => {
+  const lan = makeInstall(t, { config: { ...EXISTING, localhostOnly: false } });
+  const relay = fakeRelay(lan, { port: 4100, lan: true });
+  relay.remotePath = '/oar';
+  for (const remoteUrl of ['https://relay.example.com', 'https://relay.example.com/?k=made-up', 'https://user:pw@relay.example.com/?k=made-up#frag']) {
+    relay.readyBanner = { remoteUrl };
+    lan.lines.length = 0;
+    await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--json'] }));
+    assert.equal(jsonOf(lan).tunnelUrl, 'https://relay.example.com/oar/', remoteUrl);
+    lan.lines.length = 0;
+    await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--sign-in', '--json'] }));
+    const link = jsonOf(lan);
+    assert.equal(link.relayUrl, 'https://relay.example.com/oar/', remoteUrl);
+    assert.equal(link.url, `https://relay.example.com/oar/?signin=${encodeURIComponent(link.code)}`);
+    const parsed = new URL(link.relayUrl);
+    assert.deepEqual([parsed.username, parsed.password, parsed.search, parsed.hash], ['', '', '', '']);
+    lan.lines.length = 0;
+    await runUrl(lan.options({ fetchImpl: relay.fetch }));
+    assert.ok(lan.lines.includes('[oar] Tunnel URL: https://relay.example.com/oar/'), lan.output());
+  }
+  // A tunnel address that is none (not http or https) is left out: the LAN link.
+  relay.readyBanner = { remoteUrl: 'javascript:alert(1)' };
+  lan.lines.length = 0;
+  await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--sign-in', '--json'] }));
+  assert.equal(jsonOf(lan).relayUrl, 'http://192.168.7.20:4100/');
+});
+
+test('url --sign-in with no address to build refuses before a code is made, never a "null?signin" link', async (t) => {
+  const install = makeInstall(t, { config: { ...EXISTING, localhostOnly: false } });
+  const relay = fakeRelay(install, { port: 4100, lan: true });
+  const interfaces = { eth0: [{ family: 'IPv4', internal: false, address: 'not a host' }] };
+  for (const [argv, tty] of [[['--sign-in', '--json'], { isTTY: false }], [['--sign-in'], TTY]]) {
+    install.lines.length = 0;
+    assert.deepEqual(await runUrl(install.options({ fetchImpl: relay.fetch, interfaces, argv, stdin: tty, stdout: tty })), { code: 1, reason: 'no-address' });
+    assert.match(install.output(), /no address to put in a sign-in link; no sign-in link/);
+    assert.doesNotMatch(install.output(), /null|signin=/);
+    if (argv.includes('--json')) assert.deepEqual(jsonOf(install), { error: 'no-address' });
+  }
+  assert.deepEqual(relay.signInCodes, [], 'no code was made');
+  assert.deepEqual(install.qrCodes, []);
+});
+
+test('relays --json: the paired relays from the running relay, with no token; the relay\'s state when it is down', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100 });
+  relay.pairedRelays = [
+    { name: 'relay-a', url: 'https://relay-a.example.test', online: true, lastSeenAt: '2026-01-02T03:04:05.000Z', token: 'f'.repeat(48) },
+    { name: 'relay-b', url: 'http://192.168.10.20:3333', online: false },
+  ];
+  const run = async (argv = ['--json']) => {
+    install.lines.length = 0;
+    return runRelays(install.options({ fetchImpl: relay.fetch, argv }));
+  };
+
+  assert.deepEqual(await run(), { code: 0, reason: 'relays' });
+  assert.deepEqual(jsonOf(install), { relays: [
+    { name: 'relay-a', url: 'https://relay-a.example.test', online: true, lastSeenAt: '2026-01-02T03:04:05.000Z' },
+    { name: 'relay-b', url: 'http://192.168.10.20:3333', online: false, lastSeenAt: null },
+  ] });
+  assertNoTokenShaped(install, 'relays --json');
+  const call = relay.requests.find((request) => request.path === '/api/remote-relays/local-list');
+  assert.equal(call.auth, install.cliAuth(), 'the cli agent token, over loopback');
+
+  assert.deepEqual(await run([]), { code: 0, reason: 'relays' });
+  assert.deepEqual(install.lines, [
+    '[oar] relay-a  https://relay-a.example.test  online, last seen 2026-01-02T03:04:05.000Z',
+    '[oar] relay-b  http://192.168.10.20:3333  offline',
+  ]);
+
+  relay.running = false;
+  assert.equal((await run()).code, 3);
+  assert.deepEqual(jsonOf(install), { state: 'stopped', relays: [] });
+  relay.running = true;
+  relay.foreign = true;
+  assert.equal((await run()).code, 3);
+  assert.deepEqual(jsonOf(install), { state: 'port_taken', relays: [] });
+
+  const fresh = makeInstall(t);
+  fresh.lines.length = 0;
+  assert.deepEqual(await runRelays(fresh.options({ argv: ['--json'] })), { code: 3, reason: 'relay-not_set_up' });
+  assert.deepEqual(jsonOf(fresh), { state: 'not_set_up', relays: [] });
+});
+
+test('autostart status --json: { mode }; --json with another target is a usage error', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  install.lines.length = 0;
+  assert.deepEqual(await runAutostart(install.options({ argv: ['status', '--json'] })), { code: 0, reason: 'autostart-status' });
+  assert.deepEqual(jsonOf(install), { mode: 'off' });
+
+  install.lines.length = 0;
+  assert.deepEqual(await runAutostart(install.options({ argv: ['boot', '--json'] })), { code: 2, reason: 'usage' });
+  assert.match(install.output(), /--json goes with oar autostart status only/);
+
+  install.lines.length = 0;
+  assert.deepEqual(await runAutostart(install.options({ argv: ['status', '--json'], platform: 'darwin' })), { code: 1, reason: 'unsupported' });
+  assert.deepEqual(jsonOf(install), { error: 'unsupported' });
+});
+
+// `oar open --sign-in`: a browser handler that starts (`spawn`) or fails
+// (`error`, its message and arguments carrying the link as Node's do).
+function fakeOpener({ fail = null } = {}) {
+  const opener = { calls: [] };
+  opener.impl = (command, args, spawnOptions) => {
+    opener.calls.push({ command, args, spawnOptions });
+    const child = new EventEmitter();
+    child.unref = () => { opener.unrefed = true; };
+    setImmediate(() => {
+      if (!fail) return child.emit('spawn');
+      const error = Object.assign(new Error(`spawn ${command} ${fail}: ${args.join(' ')}`), { code: fail, path: command, spawnargs: args });
+      child.emit('error', error);
+    });
+    return child;
+  };
+  return opener;
+}
+
+test('open --sign-in opens a loopback sign-in link in the browser, never printed, with no terminal', async (t) => {
+  // LAN access and a tunnel: the link is still this machine's loopback one.
+  const install = makeInstall(t, { config: { ...EXISTING, localhostOnly: false } });
+  const relay = fakeRelay(install, { port: 4100, lan: true });
+  relay.readyBanner = { remoteUrl: 'https://relay.example.com/' };
+  const opener = fakeOpener();
+  assert.deepEqual(await runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, argv: ['--sign-in', '--json'] })), { code: 0, reason: 'opened' });
+  const [code] = relay.signInCodes;
+  assert.ok(code, 'one code was asked for');
+  assert.deepEqual(opener.calls.map(({ command, args }) => [command, args]), [['xdg-open', [`http://localhost:4100/?signin=${encodeURIComponent(code)}`]]]);
+  assert.deepEqual(opener.calls[0].spawnOptions, { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
+  assert.equal(opener.unrefed, true);
+  const out = jsonOf(install);
+  assert.deepEqual(Object.keys(out).sort(), ['expiresAt', 'opened']);
+  assert.equal(out.opened, true);
+  assert.ok(Number.isFinite(Date.parse(out.expiresAt)));
+  assert.ok(!install.output().includes(code) && !install.output().includes('signin='), 'the link is not printed');
+  assert.deepEqual(install.qrCodes, []);
+  const call = relay.requests.find((request) => request.path === '/api/auth/signin-codes/terminal');
+  assert.equal(call.auth, install.cliAuth());
+
+  // Without --json: one line, no link.
+  install.lines.length = 0;
+  assert.equal((await runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: fakeOpener().impl, argv: ['--sign-in'] }))).code, 0);
+  assert.match(install.output(), /Opened a sign-in link in your browser; it works once/);
+  assert.ok(!install.output().includes('signin='));
+});
+
+test('open --sign-in: a browser that does not start gives opened:false with its error code, never the link', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100 });
+  const opener = fakeOpener({ fail: 'ENOENT' });
+  assert.deepEqual(await runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, argv: ['--sign-in', '--json'] })), { code: 1, reason: 'ENOENT' });
+  assert.deepEqual(jsonOf(install), { opened: false, error: 'ENOENT' });
+  const [code] = relay.signInCodes;
+  assert.ok(code);
+  for (const leak of [code, encodeURIComponent(code), 'signin=']) assert.ok(!install.output().includes(leak), `stdout and stderr hold no ${leak === 'signin=' ? 'signin=' : 'code'}`);
+  assert.match(install.output(), /Could not open the browser \(ENOENT\); the link is not shown/);
+
+  // A spawn that throws, with an error that is no code.
+  install.lines.length = 0;
+  const throwing = () => { throw new Error(`cannot run with http://localhost:4100/?signin=${code}`); };
+  assert.deepEqual(await runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: throwing, argv: ['--sign-in', '--json'] })), { code: 1, reason: 'OPEN_FAILED' });
+  assert.ok(!install.output().includes('signin='));
+});
+
+test('open --sign-in is refused, before any code is made, with OAR_AGENT_TOKEN set, the relay down, no config, or without --sign-in', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100 });
+  const opener = fakeOpener();
+  const run = async (overrides = {}, argv = ['--sign-in', '--json']) => {
+    install.lines.length = 0;
+    return runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, argv, ...overrides }));
+  };
+  const agentShell = install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, argv: ['--sign-in', '--json'] });
+  agentShell.env = { ...agentShell.env, OAR_AGENT_TOKEN: 'oara1_made-up' };
+  install.lines.length = 0;
+  assert.deepEqual(await runOpen(agentShell), { code: 1, reason: 'agent-env' });
+  assert.deepEqual(jsonOf(install), { opened: false, error: 'agent-env' });
+
+  relay.running = false;
+  assert.deepEqual(await run(), { code: 1, reason: 'not-running' });
+  assert.deepEqual(jsonOf(install), { opened: false, error: 'not-running' });
+  relay.running = true;
+
+  assert.deepEqual(await run({}, ['--json']), { code: 2, reason: 'usage' });
+  assert.match(install.output(), /oar open takes --sign-in/);
+
+  relay.signInAnswer = { ok: false, status: 429, json: async () => ({ retryAfterSeconds: 400 }) };
+  assert.deepEqual(await run(), { code: 1, reason: 'rate-limited' });
+  assert.deepEqual(jsonOf(install), { opened: false, error: 'rate-limited' });
+
+  const fresh = makeInstall(t);
+  fresh.lines.length = 0;
+  assert.deepEqual(await runOpen(fresh.options({ spawnImpl: opener.impl, argv: ['--sign-in', '--json'] })), { code: 1, reason: 'no-config' });
+  assert.deepEqual(jsonOf(fresh), { opened: false, error: 'no-config' });
+
+  assert.equal(relay.signInCodes.length, 0, 'no code was made');
+  assert.deepEqual(opener.calls, [], 'no browser was started');
+});
+
+// What the web app makes of a link: bootstrap takes `signin` out, then the
+// Settings deep link is read (the form itself: remote-relays-settings.test.mjs).
+function landing(link) {
+  const url = new URL(link);
+  url.searchParams.delete('signin');
+  return readSettingsDeepLink(url.href);
+}
+
+test('open --sign-in --target add-relay lands on Settings → Relays → Add a relay, the loopback link as before', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100 });
+  for (const argv of [['--sign-in', '--target', 'add-relay', '--json'], ['--sign-in', '--target=add-relay']]) {
+    const opener = fakeOpener();
+    install.lines.length = 0;
+    assert.deepEqual(await runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, argv })), { code: 0, reason: 'opened' }, argv.join(' '));
+    const code = relay.signInCodes.at(-1);
+    const link = `http://localhost:4100/?signin=${encodeURIComponent(code)}&settings=relays&add-relay=1`;
+    assert.deepEqual(opener.calls.map(({ command, args }) => [command, args]), [['xdg-open', [link]]]);
+    assert.deepEqual(opener.calls[0].spawnOptions, { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
+    assert.deepEqual(landing(link), { tab: 'relays', addRelay: true, cleanedPath: '/' });
+    assert.ok(!install.output().includes('signin='), 'the link is not printed');
+    if (argv.includes('--json')) assert.deepEqual(Object.keys(jsonOf(install)).sort(), ['expiresAt', 'opened']);
+  }
+  // On Windows: rundll32 with the link as its one argument.
+  const opener = fakeOpener();
+  assert.equal((await runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, platform: 'win32', argv: ['--sign-in', '--target', 'add-relay'] }))).code, 0);
+  assert.equal(opener.calls[0].command, 'rundll32');
+  assert.equal(opener.calls[0].args.at(-1), `http://localhost:4100/?signin=${encodeURIComponent(relay.signInCodes.at(-1))}&settings=relays&add-relay=1`);
+});
+
+test('url --sign-in --json --target add-relay: url lands on the Add a relay form; relayUrl and code stay', async (t) => {
+  const lan = makeInstall(t, { config: { ...EXISTING, localhostOnly: false } });
+  const relay = fakeRelay(lan, { port: 4100, lan: true });
+  relay.readyBanner = { remoteUrl: 'https://relay.example.com/' };
+  relay.remotePath = '/oar';
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--sign-in', '--json', '--target', 'add-relay'] })), { code: 0, reason: 'sign-in-link' });
+  const link = jsonOf(lan);
+  assert.deepEqual(Object.keys(link).sort(), ['code', 'expiresAt', 'relayUrl', 'url']);
+  assert.equal(link.relayUrl, 'https://relay.example.com/oar/');
+  assert.equal(link.code, relay.signInCodes.at(-1));
+  assert.equal(link.url, `https://relay.example.com/oar/?signin=${encodeURIComponent(link.code)}&settings=relays&add-relay=1`);
+  assert.equal(new URL(link.url).searchParams.get('signin'), link.code);
+  assert.deepEqual(landing(link.url), { tab: 'relays', addRelay: true, cleanedPath: '/oar/' });
+});
+
+test('--target takes add-relay only: any other value is refused, exit 2 and a fixed line, before a code, a link or a browser', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100 });
+  const opener = fakeOpener();
+  const values = [['--target', 'https://evil.example.com/'], ['--target', '//evil.example.com'], ['--target=settings=security'], ['--target', 'ADD-RELAY'],
+    ['--target', '__proto__'], ['--target', 'constructor'], ['--target', ''], ['--target='], ['--target']];
+  const fixed = '[oar] --target takes: add-relay (the Add a relay form); no sign-in link.';
+  for (const target of values) {
+    for (const json of [true, false]) {
+      install.lines.length = 0;
+      const argv = ['--sign-in', ...(json ? ['--json'] : []), ...target];
+      assert.deepEqual(await runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, argv })), { code: 2, reason: 'unknown-target' }, argv.join(' '));
+      if (json) assert.deepEqual(jsonOf(install), { opened: false, error: 'unknown-target' });
+      assert.ok(install.lines.includes(fixed), install.output());
+      install.lines.length = 0;
+      assert.deepEqual(await runUrl(install.options({ fetchImpl: relay.fetch, argv, stdin: TTY, stdout: TTY })), { code: 2, reason: 'unknown-target' }, argv.join(' '));
+      if (json) assert.deepEqual(jsonOf(install), { error: 'unknown-target' });
+      assert.ok(install.lines.includes(fixed), install.output());
+      for (const leak of ['signin=', 'http://', 'evil']) assert.ok(!install.output().includes(leak), `${argv.join(' ')}: no ${leak}`);
+    }
+  }
+  // --target without --sign-in: no plain address with it either.
+  install.lines.length = 0;
+  assert.deepEqual(await runUrl(install.options({ fetchImpl: relay.fetch, argv: ['--json', '--target', 'add-relay'] })), { code: 2, reason: 'unknown-target' });
+  assert.deepEqual(jsonOf(install), { error: 'unknown-target' });
+  assert.deepEqual(await runOpen(install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, argv: ['--target', 'add-relay'] })), { code: 2, reason: 'usage' });
+  assert.equal(relay.signInCodes.length, 0, 'no code was made');
+  assert.deepEqual(opener.calls, [], 'no browser was started');
+
+  // An agent's shell is still refused as before, with the target too.
+  const agentShell = install.options({ fetchImpl: relay.fetch, spawnImpl: opener.impl, argv: ['--sign-in', '--json', '--target', 'add-relay'] });
+  agentShell.env = { ...agentShell.env, OAR_AGENT_TOKEN: 'oara1_made-up' };
+  install.lines.length = 0;
+  assert.deepEqual(await runOpen(agentShell), { code: 1, reason: 'agent-env' });
+  assert.deepEqual(jsonOf(install), { opened: false, error: 'agent-env' });
+  assert.equal(relay.signInCodes.length, 0);
+  assert.deepEqual(opener.calls, []);
 });
 
 // ─── start, stop, restart ────────────────────────────────────────────────────

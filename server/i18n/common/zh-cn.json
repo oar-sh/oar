@@ -1,0 +1,7 @@
+{
+  "serverCommon.approval.agentRight": "智能体权限",
+  "serverCommon.approval.loopGuard": "循环保护",
+  "serverCommon.approval.newSession": "新建会话",
+  "serverCommon.approval.sessionSettings": "会话设置",
+  "serverCommon.approval.startSessions": "启动会话"
+}

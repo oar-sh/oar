@@ -20,11 +20,11 @@ test('a menu shows its entries, separators and danger items; a click runs the en
   openContextMenu(10, 20, [
     { id: 'open', label: 'Open', onSelect: () => picked.push('open') },
     MENU_SEPARATOR,
-    { id: 'delete', label: 'Delete', danger: true, onSelect: () => picked.push('delete') },
-    { id: 'stop', label: 'Stop', disabled: true, onSelect: () => picked.push('stop') },
+    { id: 'delete', label: 'Delete', danger: true, onSelect: () => picked.push('delete') }, // i18n-ignore: fixture data
+    { id: 'stop', label: 'Stop', disabled: true, onSelect: () => picked.push('stop') }, // i18n-ignore: fixture data
   ]);
   assert.ok(menu());
-  assert.deepEqual(items(), ['Open', 'Delete', 'Stop']);
+  assert.deepEqual(items(), ['Open', 'Delete', 'Stop']); // i18n-ignore: fixture data
   assert.equal(document.querySelectorAll('.context-menu-sep').length, 1);
   assert.equal(document.querySelector('[data-menu-item="delete"]').classList.contains('context-menu-item-danger'), true);
   assert.equal(document.querySelector('[data-menu-item="stop"]').disabled, true);

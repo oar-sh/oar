@@ -5,6 +5,13 @@
 // routes (routes/pipeline-trigger-routes.mjs). Every text from the server
 // is drawn as text (textContent), never as markup.
 
+import { t, tp } from './i18n-core.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
+const sepClauses = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.clauses', '{a}; {b}', { a, b })) : '');
+
 export const PIPELINE_HOOK_SECRET_HEADER_NAME = 'X-OAR-Hook-Secret';
 
 const toText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -24,7 +31,6 @@ function button(doc, className, text, data = {}) {
   return node;
 }
 
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // The port types a plain field takes; every other type is written as JSON.
 const PLAIN_TYPES = new Set(['text', 'number', 'boolean']);
 
@@ -46,15 +52,15 @@ export function readRunInputs(ports = [], values = {}) {
     } else if (port.type === 'number') {
       const value = Number(raw);
       if (Number.isFinite(value)) inputs[name] = value;
-      else problems.push(`${name}: a number`);
+      else problems.push(t('pipelines.run.needNumber', '{name}: a number', { name }));
     } else if (port.type === 'boolean') {
       if (raw === 'true' || raw === 'false') inputs[name] = raw === 'true';
-      else problems.push(`${name}: yes or no`);
+      else problems.push(t('pipelines.run.needYesNo', '{name}: yes or no', { name }));
     } else {
       try {
         inputs[name] = JSON.parse(raw);
       } catch {
-        problems.push(`${name}: JSON (a ${port.type || 'value'})`);
+        problems.push(t('pipelines.run.needJson', '{name}: JSON (a {type})', { name, type: port.type || t('pipelines.run.anyType', 'value') }));
       }
     }
   }
@@ -65,31 +71,31 @@ export function readRunInputs(ports = [], values = {}) {
 export function runResultText(answer) {
   const run = isMap(answer?.run) ? answer.run : {};
   const seq = Number(run.seq) || 0;
-  const label = seq ? `Run ${seq}` : 'The run';
   if (run.state === 'skipped') {
     const problems = Array.isArray(answer.problems) ? answer.problems.map((problem) => toText(problem?.message)).filter(Boolean) : [];
-    return `${label} skipped: ${problems.length ? problems.join('; ') : toText(answer.reason) || 'skipped'}`;
+    const reason = problems.length ? sepClauses(problems) : toText(answer.reason) || t('pipelines.run.skippedReason', 'skipped');
+    return seq ? t('pipelines.run.resultSkipped', 'Run {seq} skipped: {reason}', { seq, reason }) : t('pipelines.run.resultSkippedNoSeq', 'The run skipped: {reason}', { reason });
   }
-  if (run.state === 'queued') return `${label} waits in the queue`;
-  return `${label} started`;
+  if (run.state === 'queued') return seq ? t('pipelines.run.resultQueued', 'Run {seq} waits in the queue', { seq }) : t('pipelines.run.resultQueuedNoSeq', 'The run waits in the queue');
+  return seq ? t('pipelines.run.resultStarted', 'Run {seq} started', { seq }) : t('pipelines.run.resultStartedNoSeq', 'The run started');
 }
 
 /** The Run form: one field per input port, Start and Cancel. */
 export function renderRunForm(doc, { ports = [], values = {}, busy = false, result = '', problems = [] } = {}) {
   const form = el(doc, 'form', 'pipeline-run-form');
   form.dataset.pipelineRunForm = '1';
-  form.append(el(doc, 'strong', '', 'Run this pipeline'));
+  form.append(el(doc, 'strong', '', t('pipelines.run.formTitle', 'Run this pipeline')));
   const list = Array.isArray(ports) ? ports.filter((port) => toText(port?.name)) : [];
-  if (!list.length) form.append(el(doc, 'span', 'pipelines-empty', 'It takes no inputs.'));
+  if (!list.length) form.append(el(doc, 'span', 'pipelines-empty', t('pipelines.run.noInputs', 'It takes no inputs.')));
   for (const port of list) {
     const name = toText(port.name);
     const field = el(doc, 'label', 'pipeline-run-field');
     const required = port.required !== false && port.default === undefined;
-    field.append(el(doc, 'span', 'pipeline-run-label', `${name}${required ? ' *' : ''} (${toText(port.type) || 'value'})`));
+    field.append(el(doc, 'span', 'pipeline-run-label', `${name}${required ? ' *' : ''} (${toText(port.type) || t('pipelines.run.anyType', 'value')})`));
     let control;
     if (port.type === 'boolean') {
       control = el(doc, 'select', 'pipelines-input');
-      for (const [value, label] of [['', port.default === undefined ? '—' : `default (${port.default ? 'yes' : 'no'})`], ['true', 'yes'], ['false', 'no']]) {
+      for (const [value, label] of [['', port.default === undefined ? '—' : (port.default ? t('pipelines.run.defaultYes', 'default (yes)') : t('pipelines.run.defaultNo', 'default (no)'))], ['true', t('pipelines.run.yes', 'yes')], ['false', t('pipelines.run.no', 'no')]]) {
         const option = el(doc, 'option', '', label);
         option.value = value;
         control.append(option);
@@ -97,11 +103,11 @@ export function renderRunForm(doc, { ports = [], values = {}, busy = false, resu
     } else if (PLAIN_TYPES.has(port.type)) {
       control = el(doc, 'input', 'pipelines-input');
       control.type = port.type === 'number' ? 'number' : 'text';
-      if (port.default !== undefined) control.placeholder = `default: ${String(port.default)}`;
+      if (port.default !== undefined) control.placeholder = t('pipelines.run.defaultValue', 'default: {value}', { value: String(port.default) });
     } else {
       control = el(doc, 'textarea', 'pipelines-input pipeline-run-json');
       control.rows = 2;
-      control.placeholder = port.default !== undefined ? `default: ${JSON.stringify(port.default)}` : 'JSON';
+      control.placeholder = port.default !== undefined ? t('pipelines.run.defaultValue', 'default: {value}', { value: JSON.stringify(port.default) }) : 'JSON';
     }
     control.name = name;
     if (values[name] !== undefined) control.value = String(values[name]);
@@ -110,10 +116,10 @@ export function renderRunForm(doc, { ports = [], values = {}, busy = false, resu
     form.append(field);
   }
   const actions = el(doc, 'div', 'pipeline-run-actions');
-  const go = el(doc, 'button', 'chat-title-action-btn is-primary', busy ? 'Starting…' : 'Start run');
+  const go = el(doc, 'button', 'chat-title-action-btn is-primary', busy ? t('pipelines.run.starting', 'Starting…') : t('pipelines.run.start', 'Start run'));
   go.type = 'submit';
   go.disabled = busy;
-  actions.append(go, button(doc, 'chat-title-action-btn', 'Close', { pipelineRunCancel: '1' }));
+  actions.append(go, button(doc, 'chat-title-action-btn', t('common.action.close', 'Close'), { pipelineRunCancel: '1' }));
   form.append(actions);
   for (const problem of problems) form.append(el(doc, 'p', 'pipelines-problem', problem));
   if (result) form.append(el(doc, 'p', 'pipelines-empty pipeline-run-result', result));
@@ -122,10 +128,10 @@ export function renderRunForm(doc, { ports = [], values = {}, busy = false, resu
 
 function scheduleText(row) {
   const parts = [];
-  if (row.everyMinutes) parts.push(`every ${plural(row.everyMinutes, 'minute', 'minutes')}`);
-  if (row.at) parts.push(`${row.everyMinutes ? 'from' : 'at'} ${row.at}`);
-  if (row.once) parts.push('once');
-  return parts.join(', ');
+  if (row.everyMinutes) parts.push(tp('pipelines.triggers.everyMinutes', { one: 'every {count} minute', other: 'every {count} minutes' }, { count: row.everyMinutes }));
+  if (row.at) parts.push(row.everyMinutes ? t('pipelines.triggers.from', 'from {time}', { time: row.at }) : t('pipelines.triggers.at', 'at {time}', { time: row.at }));
+  if (row.once) parts.push(t('pipelines.triggers.once', 'once'));
+  return sepList(parts);
 }
 
 /**
@@ -144,49 +150,49 @@ export function renderTriggersTab(doc, {
   readOnly = false,
 } = {}) {
   const root = el(doc, 'div', 'pipeline-triggers');
-  root.append(el(doc, 'p', 'pipeline-props-help', 'Triggers start runs without you pressing Run…: a schedule (at a time or every N minutes), a webhook (another program sends a POST) or an event on this relay (a session finished, a project slice moved, …). Add them as entries of `triggers:` in the Text tab. The Run button always works.'));
+  root.append(el(doc, 'p', 'pipeline-props-help', t('pipelines.triggers.help', 'Triggers start runs without you pressing Run…: a schedule (at a time or every N minutes), a webhook (another program sends a POST) or an event on this relay (a session finished, a project slice moved, …). Add them as entries of `triggers:` in the Text tab. The Run button always works.')));
   if (loading) {
-    root.append(el(doc, 'p', 'pipelines-empty', 'Loading…'));
+    root.append(el(doc, 'p', 'pipelines-empty', t('common.status.loading', 'Loading…')));
     return root;
   }
   if (failed) root.append(el(doc, 'p', 'pipelines-problem', failed));
 
-  root.append(el(doc, 'h3', 'pipeline-triggers-head', 'Schedules'));
-  root.append(el(doc, 'p', 'pipeline-props-help', 'Start a run at a set time, or again every N minutes (5 to 10080). Schedules only fire while the pipeline is active.'));
+  root.append(el(doc, 'h3', 'pipeline-triggers-head', t('pipelines.triggers.schedules', 'Schedules')));
+  root.append(el(doc, 'p', 'pipeline-props-help', t('pipelines.triggers.schedulesHelp', 'Start a run at a set time, or again every N minutes (5 to 10080). Schedules only fire while the pipeline is active.')));
   const live = schedules.filter((row) => !row.endedAt);
-  if (!live.length) root.append(el(doc, 'p', 'pipelines-empty', 'None. A `schedule: { every_minutes: 60 }` entry adds one (at most 10).'));
+  if (!live.length) root.append(el(doc, 'p', 'pipelines-empty', t('pipelines.triggers.noSchedules', 'None. A `{example}` entry adds one (at most 10).', { example: 'schedule: { every_minutes: 60 }' })));
   const list = el(doc, 'ul', 'pipeline-trigger-list');
   for (const row of live) {
     const item = el(doc, 'li', 'pipeline-trigger-row');
     item.append(el(doc, 'span', 'pipeline-name', toText(row.title) || toText(row.key)));
     item.append(el(doc, 'span', 'pipelines-empty', scheduleText(row)));
-    if (row.nextFireAt) item.append(el(doc, 'span', 'pipelines-empty', `next ${row.nextFireAt}`));
-    if (row.firedCount) item.append(el(doc, 'span', 'pipelines-empty', `fired ${plural(row.firedCount, 'time', 'times')}`));
-    if (row.skippedCount) item.append(el(doc, 'span', 'pipelines-empty', `${row.skippedCount} skipped (the run before still waited)`));
+    if (row.nextFireAt) item.append(el(doc, 'span', 'pipelines-empty', t('pipelines.triggers.next', 'next {time}', { time: row.nextFireAt })));
+    if (row.firedCount) item.append(el(doc, 'span', 'pipelines-empty', tp('pipelines.triggers.fired', { one: 'fired {count} time', other: 'fired {count} times' }, { count: row.firedCount })));
+    if (row.skippedCount) item.append(el(doc, 'span', 'pipelines-empty', tp('pipelines.triggers.skipped', { other: '{count} skipped (the run before still waited)' }, { count: row.skippedCount })));
     list.append(item);
   }
   if (live.length) root.append(list);
 
-  root.append(el(doc, 'h3', 'pipeline-triggers-head', 'Webhooks'));
-  root.append(el(doc, 'p', 'pipeline-props-help', 'Let another program start a run by sending a POST with JSON to the hook\'s address and its secret. The JSON\'s keys become the run\'s inputs.'));
+  root.append(el(doc, 'h3', 'pipeline-triggers-head', t('pipelines.triggers.webhooks', 'Webhooks')));
+  root.append(el(doc, 'p', 'pipeline-props-help', t('pipelines.triggers.webhooksHelp', 'Let another program start a run by sending a POST with JSON to the hook\'s address and its secret. The JSON\'s keys become the run\'s inputs.')));
   if (secret) {
     const banner = el(doc, 'div', 'pipeline-banner is-warn pipeline-hook-secret');
-    banner.append(el(doc, 'span', '', `Secret of hook ${toText(secret.name)}, shown only now: send it in the ${PIPELINE_HOOK_SECRET_HEADER_NAME} header.`));
+    banner.append(el(doc, 'span', '', t('pipelines.triggers.secretShown', 'Secret of hook {name}, shown only now: send it in the {header} header.', { name: toText(secret.name), header: PIPELINE_HOOK_SECRET_HEADER_NAME })));
     banner.append(el(doc, 'code', 'pipeline-secret', toText(secret.secret)));
-    banner.append(button(doc, 'chat-title-action-btn', 'Done, I kept it', { pipelineHookSecretDone: '1' }));
+    banner.append(button(doc, 'chat-title-action-btn', t('pipelines.triggers.secretDone', 'Done, I kept it'), { pipelineHookSecretDone: '1' }));
     root.append(banner);
   }
-  if (!hooks.length) root.append(el(doc, 'p', 'pipelines-empty', 'No hooks yet. Make one, then name it in a `webhook: { hook: <name> }` entry.'));
+  if (!hooks.length) root.append(el(doc, 'p', 'pipelines-empty', t('pipelines.triggers.noHooks', 'No hooks yet. Make one, then name it in a `{example}` entry.', { example: 'webhook: { hook: <name> }' })));
   const hookList = el(doc, 'ul', 'pipeline-trigger-list');
   for (const hook of hooks) {
     const item = el(doc, 'li', 'pipeline-trigger-row');
     item.append(el(doc, 'span', 'pipeline-name', toText(hook.name)));
     item.append(el(doc, 'code', 'pipeline-key', `POST ${hookUrl(hook.id)}`));
-    item.append(el(doc, 'span', hook.inUse ? 'pipelines-empty' : 'pipelines-problem', hook.inUse ? 'in use' : 'no webhook entry names it: calls get 401'));
-    if (hook.lastUsedAt) item.append(el(doc, 'span', 'pipelines-empty', `last call ${hook.lastUsedAt}`));
+    item.append(el(doc, 'span', hook.inUse ? 'pipelines-empty' : 'pipelines-problem', hook.inUse ? t('pipelines.triggers.inUse', 'in use') : t('pipelines.triggers.unused', 'no webhook entry names it: calls get 401')));
+    if (hook.lastUsedAt) item.append(el(doc, 'span', 'pipelines-empty', t('pipelines.triggers.lastCall', 'last call {time}', { time: hook.lastUsedAt })));
     if (!readOnly) {
-      item.append(button(doc, 'chat-title-action-btn', 'New secret', { pipelineHookRotate: toText(hook.id) }));
-      item.append(button(doc, 'chat-title-action-btn is-danger', 'Delete…', { pipelineHookDelete: toText(hook.id) }));
+      item.append(button(doc, 'chat-title-action-btn', t('pipelines.triggers.rotate', 'New secret'), { pipelineHookRotate: toText(hook.id) }));
+      item.append(button(doc, 'chat-title-action-btn is-danger', t('common.action.deleteOpen', 'Delete…'), { pipelineHookDelete: toText(hook.id) }));
     }
     hookList.append(item);
   }
@@ -196,11 +202,11 @@ export function renderTriggersTab(doc, {
     form.dataset.pipelineHookForm = '1';
     const name = el(doc, 'input', 'pipelines-input');
     name.name = 'name';
-    name.placeholder = 'hook name (a-z, 0-9, - _)';
+    name.placeholder = t('pipelines.triggers.hookNamePlaceholder', 'hook name (a-z, 0-9, - _)');
     name.autocomplete = 'off';
     const nameField = el(doc, 'label', 'pipelines-field');
-    nameField.append(el(doc, 'span', 'pipelines-field-text', 'Hook name'), name);
-    const make = el(doc, 'button', 'chat-title-action-btn', 'Make hook');
+    nameField.append(el(doc, 'span', 'pipelines-field-text', t('pipelines.triggers.hookName', 'Hook name')), name);
+    const make = el(doc, 'button', 'chat-title-action-btn', t('pipelines.triggers.makeHook', 'Make hook'));
     make.type = 'submit';
     form.append(nameField, make);
     root.append(form);
@@ -208,18 +214,18 @@ export function renderTriggersTab(doc, {
 
   const counts = Object.entries(isMap(ignored) ? ignored : {}).filter(([, value]) => Number(value?.count) > 0);
   if (counts.length) {
-    root.append(el(doc, 'h3', 'pipeline-triggers-head', 'Triggers ignored'));
-    root.append(el(doc, 'p', 'pipeline-props-help', 'Events that did not start a run: a pipeline\'s own changes, too many events a minute, or the pipeline was paused.'));
+    root.append(el(doc, 'h3', 'pipeline-triggers-head', t('pipelines.triggers.ignored', 'Triggers ignored')));
+    root.append(el(doc, 'p', 'pipeline-props-help', t('pipelines.triggers.ignoredHelp', 'Events that did not start a run: a pipeline\'s own changes, too many events a minute, or the pipeline was paused.')));
     const ignoredList = el(doc, 'ul', 'pipeline-trigger-list');
     for (const [key, value] of counts) {
       const [name, why] = key.endsWith('#rate') ? [key.slice(0, -5), 'rate'] : key.endsWith('#paused') ? [key.slice(0, -7), 'paused'] : [key, 'own'];
       const count = Number(value.count);
-      const last = `(last ${toText(value.lastAt)})`;
+      const params = { name, count, time: toText(value.lastAt) };
       ignoredList.append(el(doc, 'li', 'pipelines-empty', why === 'rate'
-        ? `${name}: ${plural(count, 'event', 'events')} over 30 a minute left out ${last}`
+        ? tp('pipelines.triggers.ignoredRate', { one: '{name}: {count} event over 30 a minute left out (last {time})', other: '{name}: {count} events over 30 a minute left out (last {time})' }, params)
         : why === 'paused'
-          ? `${name}: ${count} more while paused, no run; the first one of the pause is a skipped run ${last}`
-          : `${name}: ${plural(count, 'event', 'events')} its own runs caused, ignored ${last}`));
+          ? tp('pipelines.triggers.ignoredPaused', { other: '{name}: {count} more while paused, no run; the first one of the pause is a skipped run (last {time})' }, params)
+          : tp('pipelines.triggers.ignoredOwn', { one: '{name}: {count} event its own runs caused, ignored (last {time})', other: '{name}: {count} events its own runs caused, ignored (last {time})' }, params)));
     }
     root.append(ignoredList);
   }

@@ -133,6 +133,24 @@ test('the page lists this relay\'s usage booked under a link toward the home it 
   assert.deepEqual(second.body.warnings, [kept]);
 });
 
+test('usage: the page asks the home for the whole usage block only when asked; an older home\'s block passes either way', async () => {
+  const block = { measure: 'tokens+cost', totals: { turns: 4 }, slices: [{ sliceId: 'slc_soil', key: 's1', milestoneId: 'mil_1', turns: 4 }], milestones: [], weeks: [] };
+  const sums = { measure: 'tokens+cost', slices: { slc_soil: { turns: 4 } }, milestones: {}, releaseGroups: {} };
+  const fx = boot({ answers: [
+    { ok: true, relay: 'lab-relay', projectId: 'prj_walnut', page: { ...PAGE, usage: null, usageSums: sums } },
+    { ok: true, relay: 'lab-relay', projectId: 'prj_walnut', page: { ...PAGE, usage: block, usageSums: sums } },
+    { ok: true, relay: 'lab-relay', projectId: 'prj_walnut', page: { ...PAGE, usage: block } },
+  ] });
+  const plain = await fx.page.read(HOME, 'walnut');
+  assert.deepEqual(fx.calls.filter((row) => row.path === PATHS.owner_page).at(-1).body, { args: { projectId: 'walnut' } });
+  assert.deepEqual([plain.body.usage, plain.body.usageSums], [null, sums]);
+  const asked = await fx.page.read(HOME, 'walnut', { usage: true });
+  assert.deepEqual(fx.calls.filter((row) => row.path === PATHS.owner_page).at(-1).body, { args: { projectId: 'walnut', usage: true } });
+  assert.deepEqual(asked.body.usage, block);
+  const older = await fx.page.read(HOME, 'walnut');
+  assert.deepEqual([older.body.usage, 'usageSums' in older.body], [block, false], 'an older home sends its block always; the page reads its sums from it');
+});
+
 test('older history: historyBefore is a change number; the answer is the history alone', async () => {
   const fx = boot({ answers: [{ ok: true, relay: 'lab-relay', projectId: 'prj_walnut', history: { entries: [{ seq: 4 }], before: 4, more: false } }] });
   for (const bad of ['x', '0', '-3', '1.5']) {

@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
+
+const replaceText = (name) => tEn("explorer.replace.lead", { name }).replace(/<[^>]+>/g, "");
 
 // Explorer upload: the toolbar button's file picker with Replace / Skip for a
 // name already there, a folder name that is never replaced, and files dropped
@@ -58,7 +61,7 @@ function installStubs(page, tree, log) {
       log.push({ folder, name, overwrite, body, type: request.headers()["content-type"] });
       const target = folder ? `${folder}/${name}` : name;
       const existing = tree.get(target);
-      if (existing?.type === "dir") return json(route, { error: "A folder has that name", directory: true }, 409);
+      if (existing?.type === "dir") return json(route, { error: "A folder has that name", directory: true }, 409); // i18n-ignore: a fake relay answer
       if (existing && !overwrite) return json(route, { error: "That name is already taken", exists: true }, 409);
       if (!existing) tree.get(folder).children.push(name);
       tree.set(target, { type: "file", body });
@@ -90,7 +93,7 @@ test.describe("Repo browser upload", () => {
   test("the Upload button uploads the picked files; Replace and Skip decide per file, a folder name is refused", async ({ page }, testInfo) => {
     const button = page.locator("#repo-upload-btn");
     await expect(button).toBeEnabled();
-    await expect(button).toHaveText("💾 Upload");
+    await expect(button).toHaveText(tEn("shell.repoBrowser.upload"));
     await page.locator("#repo-browser-modal .repo-browser-dialog").screenshot({ path: testInfo.outputPath("explorer-upload.png") });
 
     // Round 1: readme.md is listed → asked → Replace; fresh.txt goes up as it is.
@@ -99,10 +102,10 @@ test.describe("Repo browser upload", () => {
     await (await chooser).setFiles([textFile("readme.md", "new readme"), textFile("fresh.txt", "fresh")]);
     const modal = page.locator("#summary-modal");
     await expect(modal).toHaveClass(/visible/);
-    await expect(modal).toContainText("Replace readme.md?");
+    await expect(modal).toContainText(replaceText("readme.md"));
     await modal.locator('[data-repo-replace-choice="replace"]').click();
     await expect(page.locator('#repo-folder [data-repo-open-file="alpha/fresh.txt"]')).toBeVisible();
-    await expect(page.locator("#relay-toast")).toContainText("2 uploaded");
+    await expect(page.locator("#relay-toast")).toContainText(tEn("explorer.upload.uploaded", { count: 2 }));
     expect(log.map(({ name, overwrite, body }) => [name, overwrite, body])).toEqual([["readme.md", true, "new readme"], ["fresh.txt", false, "fresh"]]);
     expect(log.every((entry) => entry.folder === "alpha" && entry.type === "application/octet-stream")).toBe(true);
 
@@ -112,10 +115,14 @@ test.describe("Repo browser upload", () => {
     chooser = page.waitForEvent("filechooser");
     await button.click();
     await (await chooser).setFiles([textFile("readme.md", "third"), textFile("beta", "x"), textFile("other.md", "other")]);
-    await expect(modal).toContainText("Replace readme.md?");
+    await expect(modal).toContainText(replaceText("readme.md"));
     await modal.locator('[data-repo-replace-choice="skip"]').click();
     await expect(page.locator('#repo-folder [data-repo-open-file="alpha/other.md"]')).toBeVisible();
-    await expect(page.locator("#relay-toast")).toContainText("1 uploaded, 1 skipped, 1 failed (beta: A folder has that name)");
+    await expect(page.locator("#relay-toast")).toContainText([
+      tEn("explorer.upload.uploaded", { count: 1 }),
+      tEn("explorer.upload.skipped", { count: 1 }),
+      tEn("explorer.upload.failedCount", { count: 1, errors: tEn("common.sep.label", { label: "beta", value: tEn("explorer.upload.folderExists") }) }),
+    ].reduce((a, b) => tEn("common.sep.list", { a, b })));
     await expect(modal).not.toHaveClass(/visible/);
     expect(log.map(({ name, overwrite }) => [name, overwrite])).toEqual([["other.md", false]]);
     expect(tree.get("alpha/readme.md").body).toBe("new readme");
@@ -144,7 +151,7 @@ test.describe("Repo browser upload", () => {
       Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], items: [folderItem], files: [] } });
       pane.dispatchEvent(event);
     });
-    await expect(page.locator("#relay-toast")).toContainText("Folders cannot be uploaded");
+    await expect(page.locator("#relay-toast")).toContainText(tEn("explorer.upload.folderDropped"));
     expect(log).toEqual([]);
   });
 });

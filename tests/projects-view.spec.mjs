@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The Projects view, the project line under a group's head and the group
@@ -115,7 +116,7 @@ test.describe.serial("the Projects view", () => {
     await expect(here.locator(".project-row")).toHaveCount(2);
     const walnut = here.locator(".project-row", { hasText: "Raised beds" });
     await expect(walnut.locator(".project-name")).toHaveText(XSS_NAME);
-    await expect(walnut.locator(".project-state")).toHaveText("Active");
+    await expect(walnut.locator(".project-state")).toHaveText(tEn("projects.state.active"));
     await expect(walnut.locator(".project-progress-label")).toHaveText("0 of 2 verified");
     await expect(walnut.locator('.project-row-extra[data-slot="cards"]')).toHaveCount(1);
     expect(await view.locator("img, b").count()).toBe(0);
@@ -124,7 +125,7 @@ test.describe.serial("the Projects view", () => {
     await expect(there.locator(".projects-section-name")).toHaveText("lab-relay");
     // B answered the list call: its head says online, with the relays' dot.
     const state = there.locator(".projects-section-head .projects-section-status");
-    await expect(state).toHaveText("Online");
+    await expect(state).toHaveText(tEn("common.status.online"));
     await expect(state).toHaveAttribute("data-status", "online");
     await expect(state.locator('.remote-relay-dot[data-status="online"]')).toHaveCount(1);
     await expect(there.locator(".projects-problem")).toHaveCount(0);
@@ -155,7 +156,7 @@ test.describe.serial("the Projects view", () => {
     const projectPage = page.locator(".project-page");
     await expect(projectPage.locator(".project-page-name")).toHaveText("Hedge");
     expect(await projectPage.getAttribute("data-project-id")).toBe(hedgeId);
-    await expect(projectPage.locator(".project-state").first()).toHaveText("Active");
+    await expect(projectPage.locator(".project-state").first()).toHaveText(tEn("projects.state.active"));
     await expect(projectPage).toContainText("North side");
     // Online: no offline line; what only the home does links there.
     await expect(projectPage.locator(".project-page-read-only")).toHaveCount(0);

@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
+import { tEn } from "./i18n-en.mjs";
 import { relayToken, relayDbPath } from "./e2e-env.mjs";
 import { attemptOf, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 
@@ -75,9 +76,9 @@ test("a held Claude turn offers Queue with the reason, and its Stop stays in vie
     // Enabled, reads Queue, and the tooltip names the reason.
     const sendButton = page.locator("#send-btn");
     await page.fill("#msg-input", "a follow-up for after the answer");
-    await expect(sendButton).toHaveText("Queue");
+    await expect(sendButton).toHaveText(tEn("composer.queue"));
     await expect(sendButton).toBeEnabled();
-    await expect(sendButton).toHaveAttribute("title", /after you answer the question/i);
+    await expect(sendButton).toHaveAttribute("title", tEn("composer.hold.question"));
 
     // A long live turn on a phone: the Stop header sticks to the top of the
     // scroller while the bubble's body scrolls under it.

@@ -321,7 +321,7 @@ test('the Gemini API is listed when on, as "Gemini API" with the Gen AI SDK from
   const rows = (await service.describe()).providers;
   assert.deepEqual(rows.map((row) => [row.id, row.label, row.sdkPackage, row.sdkVersion]), [
     ['gemini', 'Gemini API', '@google/genai', '3.12.0'],
-    ['gemini-plan', 'Gemini (Google AI plan)', null, null],
+    ['gemini-plan', 'Gemini (Google AI plan)', null, null], // i18n-ignore: product name, about-service.mjs does not translate it
   ]);
 });
 

@@ -2,6 +2,8 @@
 // New Chat modal (journal-view.js). Pure module: callers pass in the store and
 // repo-browser values so the list stays testable without a DOM.
 
+import { t } from './i18n-core.mjs';
+
 // Mirrors normalizeDriveLetterOnlyPath in server/services/workspace-root-path-policy.mjs.
 // It cannot be imported: only server/public is served to the browser.
 export function normalizeKnownCwdPath(value) {
@@ -30,12 +32,12 @@ export function buildKnownCwdOptions({
     options.push({ label, path: pathValue, note });
   };
 
-  add('Current session CWD', currentSessionCwd, 'Selected session');
-  add('Relay workspace', workspaceRootPath, 'Relay host cwd');
-  add('Current browser folder', browserCwd, 'From file explorer');
+  add(t('newChat.knownCwd.session', 'Current session CWD'), currentSessionCwd, t('newChat.knownCwd.sessionNote', 'Selected session'));
+  add(t('newChat.knownCwd.relay', 'Relay workspace'), workspaceRootPath, t('newChat.knownCwd.relayNote', 'Relay host cwd'));
+  add(t('newChat.knownCwd.browser', 'Current browser folder'), browserCwd, t('newChat.knownCwd.browserNote', 'From file explorer'));
   const history = Array.isArray(recentRoots) ? recentRoots : [];
   history.forEach((pathValue, index) => {
-    add(`Recent CWD ${index + 1}`, pathValue, 'Relay history');
+    add(t('newChat.knownCwd.recent', 'Recent CWD {number}', { number: index + 1 }), pathValue, t('newChat.knownCwd.recentNote', 'Relay history'));
   });
   return options;
 }

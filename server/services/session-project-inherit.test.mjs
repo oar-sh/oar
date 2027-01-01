@@ -188,7 +188,8 @@ test('a creator with a project of this relay: the link is checked here and nobod
   w.refs.write(MAKER, own);
 
   const linked = await w.settle();
-  assert.deepEqual(linked, { args: { title: 'Helper', project: own.projectId, slice: own.sliceId }, ref: null, note: '' });
+  // The ids go on for the machine; the card names the keys read here.
+  assert.deepEqual(linked, { args: { title: 'Helper', project: own.projectId, slice: own.sliceId }, ref: null, note: '', shown: { project: 'alpha', slice: 's1' } });
   assert.equal(linked.later, undefined);
   assert.deepEqual(w.calls, []);
 
@@ -209,6 +210,8 @@ test('a creator with a project on a paired relay: its ref is copied and the sett
   assert.deepEqual(linked.ref, PENDING);
   assert.equal(linked.note, '');
   assert.equal(typeof linked.later, 'function');
+  // The key of a paired home's project is not known here: the card names none, and no id either.
+  assert.equal(linked.shown, undefined);
   // Nothing left this relay before the session exists.
   assert.deepEqual(w.calls, []);
 });

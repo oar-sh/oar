@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
-import { apiOf, cliAgentToken, pageApi, signInByCode, waitForApp } from "./helpers/browser-signin.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
+import { apiOf, cliAgentToken, pageApi, signInByCode, waitForApp, waitForLiveSocket } from "./helpers/browser-signin.mjs";
+
+// A pinned English text with "@@" where a value goes, as an anchored pattern.
+function enRe(key, params) {
+  return new RegExp("^" + escapeRe(tEn(key, params)).split("@@").join(".+") + "$");
+}
 
 /**
  * New sign-in notices in the page (agent auth §13.2, 2d), on a relay of its
@@ -57,6 +63,8 @@ test.describe.serial("new sign-in notices", () => {
 
   test("a second browser signs in with a link: the first sees it at once, and Sign it out works", async ({ browser }) => {
     await expect(signinRows(firstPage)).toHaveCount(0);
+    // The notice comes over the first page's socket: connected before the sign-in.
+    await waitForLiveSocket(firstPage);
     const second = await browser.newContext({ viewport: { width: 390, height: 844 } });
     others.push(second);
     const secondPage = await second.newPage();
@@ -67,19 +75,19 @@ test.describe.serial("new sign-in notices", () => {
     // Live, without a reload (Socket.IO auth_new_signin).
     const row = signinRows(firstPage).first();
     await expect(row).toBeVisible({ timeout: 15_000 });
-    await expect(row.locator(".security-notice-text")).toHaveText(/^New browser signed in: .+, via a sign-in link$/);
+    await expect(row.locator(".security-notice-text")).toHaveText(enRe("security.signin.newBrowser", { who: tEn("security.signin.whoVia", { who: "@@", via: tEn("security.via.code") }) }));
     await expect(row).toHaveAttribute("data-via", "code");
-    await expect(row.locator("button")).toHaveText(["Sign it out", "Got it"]);
+    await expect(row.locator("button")).toHaveText([tEn("security.signin.signItOut"), tEn("security.signin.gotIt")]);
 
     await row.locator(".security-signin-signout").click();
-    await expect(row.locator(".security-notice-text")).toHaveText(/\(signed out\)$/);
-    await expect(firstPage.locator("#relay-toast")).toContainText("Signed out");
+    await expect(row.locator(".security-notice-text")).toHaveText(enRe("security.signin.entrySignedOut", { entry: tEn("security.signin.newBrowser", { who: tEn("security.signin.whoVia", { who: "@@", via: tEn("security.via.code") }) }) }));
+    await expect(firstPage.locator("#relay-toast")).toContainText(new RegExp(escapeRe(tEn("security.signedOutName", { name: "@@" })).split("@@").join(".+")));
     await expect(firstPage.locator("#auth-gate")).toBeHidden();
 
     // The second browser's next call is refused: the sign-in box.
     await secondPage.evaluate(() => window.openSettingsModal("security"));
     await expect(secondPage.locator("#auth-gate")).toBeVisible();
-    await expect(secondPage.locator("#auth-error")).toHaveText("This browser was signed out");
+    await expect(secondPage.locator("#auth-error")).toHaveText(tEn("app.auth.signedOut"));
 
     // Got it: gone here, for this browser only.
     await row.locator(".security-notice-dismiss").click();
@@ -103,9 +111,11 @@ test.describe.serial("new sign-in notices", () => {
     expect(upgraded.status).toBe(200);
     expect(upgraded.headers.get("set-cookie") || "", "it got a session").toContain("copilot_auth=oars1_");
     expect(/^oark1_/.test((await upgraded.json()).proof || ""), "and its key").toBe(true);
-    await firstPage.waitForTimeout(1_500);
-    await expect(signinRows(firstPage)).toHaveCount(0);
+    // The relay made no notice; a late one would also show in the next test,
+    // whose terminal notice must then be the first page's only one.
     expect((await noticesOf(firstPage)).length).toBe(before);
+    await waitForLiveSocket(firstPage);
+    await expect(signinRows(firstPage)).toHaveCount(0);
   });
 
   test("a terminal sign-in code: \"via the terminal\", and the list says \"from the terminal\"", async ({ browser }) => {
@@ -120,20 +130,21 @@ test.describe.serial("new sign-in notices", () => {
     const third = await browser.newContext();
     others.push(third);
     const thirdPage = await third.newPage();
+    await waitForLiveSocket(firstPage);
     await thirdPage.goto(`${relay.baseUrl}/?signin=${encodeURIComponent(code)}`);
     await waitForApp(thirdPage);
     // The terminal code's sign-in answered the session's key, and the page kept it.
     expect(await thirdPage.evaluate(() => /^oark1_/.test(localStorage.getItem("oar_session_proof") || ""))).toBe(true);
 
-    const row = signinRows(firstPage).filter({ hasText: "via the terminal" });
+    const row = signinRows(firstPage).filter({ hasText: new RegExp(escapeRe(tEn("security.signin.whoVia", { who: "@@", via: tEn("security.via.terminal") })).split("@@").join(".+")) });
     await expect(row).toHaveCount(1, { timeout: 15_000 });
-    await expect(row.locator(".security-notice-text")).toHaveText(/^New browser signed in: .+, via the terminal$/);
+    await expect(row.locator(".security-notice-text")).toHaveText(enRe("security.signin.newBrowser", { who: tEn("security.signin.whoVia", { who: "@@", via: tEn("security.via.terminal") }) }));
     await expect(row).toHaveAttribute("data-via", "terminal");
 
     await firstPage.evaluate(() => window.openSettingsModal("security"));
     const listed = firstPage.locator('#security-session-list .security-session-row[data-via="terminal"]');
     await expect(listed).toHaveCount(1);
-    await expect(listed.locator(".security-session-meta")).toContainText("from the terminal (oar url --sign-in)");
+    await expect(listed.locator(".security-session-meta")).toContainText(tEn("security.method.terminal"));
     await firstPage.evaluate(() => window.closeSettingsModal());
 
     // A browser that signs in later sees the notices of the others it has
@@ -144,7 +155,7 @@ test.describe.serial("new sign-in notices", () => {
     await signinRows(thirdPage).locator(".security-signin-toggle").click();
     const entries = banner(thirdPage).locator("#security-signin-list .security-signin-entry");
     await expect(entries).toHaveCount(2);
-    await expect(entries.filter({ hasText: "via the terminal" })).toHaveCount(0);
+    await expect(entries.filter({ hasText: new RegExp(escapeRe(tEn("security.signin.whoVia", { who: "@@", via: tEn("security.via.terminal") })).split("@@").join(".+")) })).toHaveCount(0);
   });
 
   test("five sign-ins are one row of one height; the list lies over the transcript; one Got it for all", async () => {
@@ -165,9 +176,12 @@ test.describe.serial("new sign-in notices", () => {
     const messages = firstPage.locator("#messages");
     const composer = firstPage.locator("#input-area");
 
+    await waitForLiveSocket(firstPage);
     await signInOnce(1);
     await expect(row).toHaveCount(1);
     await expect(row).toHaveAttribute("data-count", "1");
+    // Measured once the one-row text is in: the row as it will stay.
+    await expect(row.locator(".security-notice-text")).toHaveText(enRe("security.signin.newBrowser", { who: tEn("security.signin.whoVia", { who: "@@", via: tEn("security.via.token") }) }));
     const bannerBox = await banner(firstPage).boundingBox();
     const messagesBox = await messages.boundingBox();
     const composerBox = await composer.boundingBox();
@@ -175,7 +189,7 @@ test.describe.serial("new sign-in notices", () => {
     for (let index = 2; index <= 5; index += 1) await signInOnce(index);
     await expect(row).toHaveAttribute("data-count", "5");
     await expect(signinRows(firstPage)).toHaveCount(1);
-    await expect(row.locator(".security-notice-text")).toHaveText(/^5 new browsers signed in \(latest: .+, via the relay token\)$/);
+    await expect(row.locator(".security-notice-text")).toHaveText(enRe("security.signin.several", { count: 5, who: tEn("security.signin.whoVia", { who: "@@", via: tEn("security.via.token") }) }));
     expect((await banner(firstPage).boundingBox()).height).toBe(bannerBox.height);
     expect(await messages.boundingBox()).toEqual(messagesBox);
     expect(await composer.boundingBox()).toEqual(composerBox);

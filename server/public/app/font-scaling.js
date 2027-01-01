@@ -1,4 +1,5 @@
 import { captureTranscriptAnchor, restoreTranscriptAnchor } from './transcript-viewport-anchor.mjs';
+import { fmtPercentText } from './i18n-core.mjs';
 
 const FONT_SCALE_STORAGE_KEY = 'copilot_font_scale';
 const FONT_SCALE_MIN = 0.5;
@@ -10,6 +11,12 @@ const FONT_SCALE_PILL_VISIBLE_MS = 900;
 
 /** Fired on window after --font-scale changed; detail: { scale }. */
 export const FONT_SCALE_CHANGE_EVENT = 'oar:font-scale-change';
+
+// RC3 wrote the font-scale labels by hand as "110%": an English UI keeps that
+// in any browser locale, another UI formats the percent in its own.
+export function fontScaleLabel(percent) {
+  return fmtPercentText(percent);
+}
 
 let fontScaleValue = FONT_SCALE_DEFAULT;
 let fontScaleIndicatorTimer = null;
@@ -87,7 +94,7 @@ export function syncFontScaleSelect() {
     return;
   }
   const dynamicValue = String(currentPercent);
-  const dynamicLabel = `${currentPercent}%`;
+  const dynamicLabel = fontScaleLabel(currentPercent);
   let dynamicOption = select.querySelector('option[data-dynamic-font-scale="1"]');
   if (!dynamicOption) {
     dynamicOption = document.createElement('option');
@@ -128,7 +135,7 @@ function showFontScaleIndicator(scaleValue) {
   const indicator = document.getElementById('font-scale-indicator');
   if (!indicator) return;
   const normalized = clampFontScale(scaleValue);
-  indicator.textContent = `${Math.round(normalized * 100)}%`;
+  indicator.textContent = fontScaleLabel(Math.round(normalized * 100));
   indicator.hidden = false;
   indicator.classList.add('visible');
   if (fontScaleIndicatorTimer) clearTimeout(fontScaleIndicatorTimer);
@@ -225,7 +232,7 @@ function populateFontScaleSelect() {
   for (let value = 50; value <= 150; value += 10) {
     const option = document.createElement('option');
     option.value = String(value);
-    option.textContent = `${value}%`;
+    option.textContent = fontScaleLabel(value);
     select.appendChild(option);
   }
 }

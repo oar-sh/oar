@@ -459,12 +459,19 @@ export function createRemoteRelayRegistry({
       // 4, PROJECTS_WITH_OWNER_PAGE: a paired relay's person opens a project
       // page here and acts on it, owner_page and owner_write; 5: group_link;
       // 6: a slice's own target branch; 7, PROJECTS_WITH_STEP_LINKS: a
-      // pipeline step's session takes its run's project and slice link).
+      // pipeline step's session takes its run's project and slice link; 8,
+      // PROJECTS_WITH_EXTERNAL_EVIDENCE: update_slice repo, evidence from
+      // another repository, its check under its own key; 9,
+      // PROJECTS_WITH_NOTE_REPLAY: a replayed update_slice with a state change
+      // and append_note applies both in one write).
       // browser: a paired relay's agent may call the browsers linked here
       // (POST /api/remote-browser/call), when the owner lets that relay.
       // pipelineScripts: a paired relay's script steps run here (POST
       // /api/remote-pipeline-script/call), when the owner lets that relay.
-      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 7, browser: 1, pipelineScripts: 1 },
+      // qwenImages: send, create_session and update_session take provider
+      // qwen, image.prompt_extend_mode, image.seed and up to 10 images
+      // (remote-relay-image-contract.mjs; OAR 0.9.53-RC3 and later).
+      remoteRelays: { protocol: REMOTE_RELAY_PROTOCOL, inbound: settings.inboundEnabled, imageInputs: true, qwenImages: 1, peerKeys: true, inboundKeys: true, projects: 9, browser: 1, pipelineScripts: 1 },
       // answerLink: this relay's page takes `?answer=<id>&option=<n>` (a
       // paired relay's Inbox opens it in a popup; the person confirms here).
       capabilities: { answerLink: true },

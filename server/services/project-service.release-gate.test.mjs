@@ -157,7 +157,7 @@ test('a verified slice sent back and implemented again is open until its new com
   assert.deepEqual(close(service).release.shipped.map((item) => item.commit), [SECOND]);
 });
 
-test('a verified check that answers ok for the marked commit after rework sets the mark anew, for the rework', () => {
+test('a verified check that answers ok for the marked commit after rework leaves the stale mark alone; only markMerged sets it anew', () => {
   const { service } = seeded();
   service.setSliceState(checker, 'alpha', 's1', { state: 'verified', checkNote: 'ran the tests', commit: MERGE }, okCheck(MERGE));
   assert.deepEqual([slice(service).merged.commit, slice(service).merged.implemented.commit], [MERGE, FIRST]);
@@ -166,7 +166,11 @@ test('a verified check that answers ok for the marked commit after rework sets t
   service.setSliceState(worker, 'alpha', 's1', { state: 'implemented', commit: SECOND });
   assert.deepEqual(openKeys(service), [['s1', 'implemented', null, true]]);
   service.setSliceState(checker, 'alpha', 's1', { state: 'verified', checkNote: 'the target holds the rework', commit: MERGE }, okCheck(MERGE));
-  assert.deepEqual([slice(service).merged.commit, slice(service).merged.implemented.commit], [MERGE, SECOND]);
+  assert.deepEqual([slice(service).merged.commit, slice(service).merged.implemented.commit], [MERGE, FIRST], 'the old mark, left alone');
+  assert.deepEqual(openKeys(service), [['s1', 'verified', null, true]]);
+  refusedClose(service);
+  service.markMerged(planner, 'alpha', 's1', { commit: MERGE }, okCheck(MERGE));
+  assert.deepEqual([slice(service).merged.commit, slice(service).merged.implemented.commit], [MERGE, SECOND], 'the explicit mark sets it anew');
   assert.deepEqual(group(service).open, []);
 });
 

@@ -26,6 +26,7 @@ import {
 } from './known-cwd-options.mjs';
 import { buildCloudLineModel, cloudHeaderLabel, isClaudeCloudConversation } from './claude-cloud-ui.mjs';
 import { CHAT_META_LONG_CLASS, CHAT_META_SHORT_CLASS, cwdFolderName } from './chat-header-meta.mjs';
+import { t } from './i18n-core.mjs';
 
 export { normalizeKnownCwdPath };
 
@@ -82,7 +83,7 @@ function buildKnownCwdOptions() {
 
 function renderKnownCwdMenuItems(options, selectedPath) {
   if (!options.length) {
-    return '<div class="change-cwd-menu-empty">No known CWDs available</div>';
+    return `<div class="change-cwd-menu-empty">${escHtml(t('newChat.cwd.noneAvailable', 'No known CWDs available'))}</div>`;
   }
   const selectedKey = normalizeKnownCwdPath(selectedPath).toLowerCase();
   // role="option" divs, not buttons: a <button> is an invalid listbox child, and
@@ -92,7 +93,7 @@ function renderKnownCwdMenuItems(options, selectedPath) {
     const selected = optionPath.toLowerCase() === selectedKey;
     return `
       <div class="change-cwd-menu-item${selected ? ' selected' : ''}" role="option" id="change-cwd-option-${index}" aria-selected="${selected ? 'true' : 'false'}" data-path="${escHtml(optionPath)}" data-label="${escHtml(option.label || '')}" data-note="${escHtml(option.note || '')}" title="${escHtml(optionPath)}">
-        <span class="change-cwd-menu-item-primary">${escHtml(option.label || 'Known CWD')}</span>
+        <span class="change-cwd-menu-item-primary">${escHtml(option.label || t('newChat.cwd.knownFallback', 'Known CWD'))}</span>
         <span class="change-cwd-menu-item-secondary">${escHtml(optionPath)}</span>
       </div>
     `;
@@ -353,26 +354,25 @@ function syncChangeCwdPickerView() {
     if (manualMatch) manualMatchItem = item;
   }
   if (triggerText) {
-    triggerText.textContent = selectedPath || 'Select a known CWD';
-    if (trigger) trigger.title = selectedPath || 'Select a known CWD';
+    triggerText.textContent = selectedPath || t('newChat.cwd.selectKnown', 'Select a known CWD');
+    if (trigger) trigger.title = selectedPath || t('newChat.cwd.selectKnown', 'Select a known CWD');
   }
   if (details) {
     if (manualPath) {
       const matchLabel = String(manualMatchItem?.getAttribute('data-label') || '').trim();
       details.textContent = matchLabel
-        ? `Manual path: ${manualPath} — same as "${matchLabel}"`
-        : `Manual path: ${manualPath}`;
+        ? t('newChat.cwd.manualSameAs', 'Manual path: {path} — same as "{label}"', { path: manualPath, label: matchLabel })
+        : t('newChat.cwd.manualDetail', 'Manual path: {path}', { path: manualPath });
       return;
     }
     if (!selectedPath) {
-      details.textContent = 'No known CWDs are available yet.';
+      details.textContent = t('newChat.cwd.noneYet', 'No known CWDs are available yet.');
       return;
     }
     const label = String(selectedItem?.getAttribute('data-label') || '').trim();
     const note = String(selectedItem?.getAttribute('data-note') || '').trim();
-    const labelPrefix = label ? `${label}: ` : '';
-    const noteSuffix = note ? ` (${note})` : '';
-    details.textContent = `${labelPrefix}${selectedPath}${noteSuffix}`;
+    const labeled = label ? t('newChat.cwd.labeledPath', '{label}: {path}', { label, path: selectedPath }) : selectedPath;
+    details.textContent = note ? t('newChat.cwd.withNote', '{text} ({note})', { text: labeled, note }) : labeled;
   }
 }
 
@@ -536,32 +536,32 @@ export function openChangeCwdModal() {
   const menuItemsHtml = renderKnownCwdMenuItems(options, defaultPath);
   const launchableSessionId = getCurrentLaunchableSessionId();
   const launchDisabledReason = !launchableSessionId
-    ? 'Open a conversation with a bound session before launching.'
-    : (isSelectedSessionRunning() ? 'Ready sessions will restart in the selected CWD. Active turns must finish first.' : '');
+    ? t('newChat.cwd.needBoundSession', 'Open a conversation with a bound session before launching.')
+    : (isSelectedSessionRunning() ? t('newChat.cwd.readyRestart', 'Ready sessions will restart in the selected CWD. Active turns must finish first.') : '');
   openSummaryModal({
-    title: 'Change CWD',
-    subtitle: 'Select a known launch directory',
+    title: t('newChat.cwd.title', 'Change CWD'),
+    subtitle: t('newChat.cwd.subtitle', 'Select a known launch directory'),
     kind: 'change-cwd',
     bodyHtml: `
       <p style="margin-bottom:calc(5px * var(--ui-scale));color:var(--muted);line-height:1.45">
-        Pick the selected session's launch directory. An idle CLI restarts in the selected CWD; active turns must finish first.
+        ${escHtml(t('newChat.cwd.intro', "Pick the selected session's launch directory. An idle CLI restarts in the selected CWD; active turns must finish first."))}
       </p>
       <div style="display:grid;gap:calc(4px * var(--ui-scale));margin-bottom:calc(5px * var(--ui-scale));font-size:0.78rem;color:var(--muted)">
-        <div><strong style="color:var(--text)">Current CWD:</strong> ${escHtml(currentCwd || 'Unknown')}</div>
-        <div><strong style="color:var(--text)">Next launch:</strong> ${escHtml(nextLaunchCwd || currentCwd || 'Unknown')}</div>
+        <div><strong style="color:var(--text)">${escHtml(t('newChat.cwd.currentLabel', 'Current CWD:'))}</strong> ${escHtml(currentCwd || t('newChat.cwd.unknown', 'Unknown'))}</div>
+        <div><strong style="color:var(--text)">${escHtml(t('newChat.cwd.nextLaunchLabel', 'Next launch:'))}</strong> ${escHtml(nextLaunchCwd || currentCwd || t('newChat.cwd.unknown', 'Unknown'))}</div>
       </div>
       <div class="change-cwd-picker" style="margin-bottom:calc(5px * var(--ui-scale))">
-        <label class="change-cwd-picker-label" for="change-cwd-manual-path">Manual path</label>
+        <label class="change-cwd-picker-label" for="change-cwd-manual-path">${escHtml(t('newChat.cwd.manualPath', 'Manual path'))}</label>
         <div class="cwd-browse-row">
-          <input id="change-cwd-manual-path" class="change-cwd-manual-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Manual path">
-          <button id="change-cwd-browse-btn" class="cwd-browse-btn" type="button" title="Pick a folder with the file explorer" aria-label="Pick a folder with the file explorer">📁</button>
+          <input id="change-cwd-manual-path" class="change-cwd-manual-input" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${escHtml(t('newChat.cwd.manualPath', 'Manual path'))}">
+          <button id="change-cwd-browse-btn" class="cwd-browse-btn" type="button" title="${escHtml(t('newChat.cwd.browse', 'Pick a folder with the file explorer'))}" aria-label="${escHtml(t('newChat.cwd.browse', 'Pick a folder with the file explorer'))}">📁</button>
         </div>
       </div>
       <div id="change-cwd-picker" class="change-cwd-picker">
-        <span id="change-cwd-picker-label" class="change-cwd-picker-label">Known CWDs</span>
+        <span id="change-cwd-picker-label" class="change-cwd-picker-label">${escHtml(t('newChat.cwd.knownLabel', 'Known CWDs'))}</span>
         <input id="change-cwd-selected-path" type="hidden" value="${escHtml(defaultPath)}">
         <button id="change-cwd-menu-trigger" class="change-cwd-menu-trigger" type="button" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="change-cwd-menu" aria-labelledby="change-cwd-picker-label change-cwd-trigger-text"${options.length ? '' : ' disabled'}>
-          <span id="change-cwd-trigger-text" class="change-cwd-menu-trigger-text">Select a known CWD</span>
+          <span id="change-cwd-trigger-text" class="change-cwd-menu-trigger-text">${escHtml(t('newChat.cwd.selectKnown', 'Select a known CWD'))}</span>
           <span class="change-cwd-menu-trigger-caret" aria-hidden="true">▾</span>
         </button>
         <div id="change-cwd-menu-backdrop" class="change-cwd-menu-backdrop" hidden></div>
@@ -571,9 +571,9 @@ export function openChangeCwdModal() {
       </div>
       <div id="change-cwd-details" style="margin-top:calc(5px * var(--ui-scale));font-size:0.78rem;color:var(--muted);line-height:1.45;word-break:break-word"></div>
       <div class="summary-modal-actions" id="change-cwd-actions">
-        <button class="summary-btn" type="button" onclick="confirmChangeCwd()">🗂️ Save next-launch CWD</button>
-        <button class="summary-btn" type="button" ${launchableSessionId ? 'onclick="confirmChangeCwdAndLaunch()"' : 'disabled data-keep-disabled="1"'} title="${escHtml(launchDisabledReason || 'Set the CWD and (re)launch the current session worker')}">🚀 Set new CWD and (re)launch</button>
-        <button class="summary-close" type="button" onclick="closeSummaryModal()">Cancel</button>
+        <button class="summary-btn" type="button" onclick="confirmChangeCwd()">🗂️ ${escHtml(t('newChat.cwd.saveNextLaunch', 'Save next-launch CWD'))}</button>
+        <button class="summary-btn" type="button" ${launchableSessionId ? 'onclick="confirmChangeCwdAndLaunch()"' : 'disabled data-keep-disabled="1"'} title="${escHtml(launchDisabledReason || t('newChat.cwd.relaunchHint', 'Set the CWD and (re)launch the current session worker'))}">🚀 ${escHtml(t('newChat.cwd.setAndRelaunch', 'Set new CWD and (re)launch'))}</button>
+        <button class="summary-close" type="button" onclick="closeSummaryModal()">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
       </div>
     `,
   });
@@ -602,12 +602,12 @@ async function submitChangeCwd(launchAfterChange = false) {
   if (changeCwdInFlight) return;
   const targetPath = getEffectiveChangeCwdPath();
   if (!targetPath) {
-    alert('Enter a manual path or select a known CWD first.');
+    alert(t('newChat.cwd.needPath', 'Enter a manual path or select a known CWD first.'));
     return;
   }
   const launchableSessionId = launchAfterChange ? getCurrentLaunchableSessionId() : '';
   if (launchAfterChange && !launchableSessionId) {
-    alert('Open a conversation with a bound session before launching.');
+    alert(t('newChat.cwd.needBoundSession', 'Open a conversation with a bound session before launching.'));
     return;
   }
   changeCwdInFlight = true;
@@ -617,7 +617,7 @@ async function submitChangeCwd(launchAfterChange = false) {
       ? await relaunchSessionWorkerWithWorkspaceRoot(currentConvId, targetPath, newChangeCwdRequestId())
       : await updateWorkspaceRoot(targetPath, currentConvId);
     if (!result) {
-      alert('Failed to update the launch CWD');
+      alert(t('newChat.cwd.updateFailed', 'Failed to update the launch CWD'));
       return;
     }
     deps.applyConversationWorkspaceRootUpdate({
@@ -628,17 +628,19 @@ async function submitChangeCwd(launchAfterChange = false) {
     if (launchAfterChange) {
       closeSummaryModal();
       showTransientRelayNotice(result.workspaceRootApplied === false
-        ? `CWD saved as ${updatedPath}, but the running CLI kept its current directory. Stop it and launch again to apply.`
-        : `CWD set to ${updatedPath} and CLI relaunched.`);
+        ? t('newChat.cwd.savedNotApplied', 'CWD saved as {path}, but the running CLI kept its current directory. Stop it and launch again to apply.', { path: updatedPath })
+        : t('newChat.cwd.setAndRelaunched', 'CWD set to {path} and CLI relaunched.', { path: updatedPath }));
       await deps.refreshSessionWorkerStatus().catch(() => {});
       return;
     }
     closeSummaryModal();
     showTransientRelayNotice(isSelectedSessionRunning()
-      ? `Next launch CWD saved as ${updatedPath}. The running CLI keeps its current CWD.`
-      : `Next launch CWD saved as ${updatedPath}.`);
+      ? t('newChat.cwd.savedRunningKeeps', 'Next launch CWD saved as {path}. The running CLI keeps its current CWD.', { path: updatedPath })
+      : t('newChat.cwd.savedNextLaunch', 'Next launch CWD saved as {path}.', { path: updatedPath }));
   } catch (error) {
-    alert(error?.message ? `Failed to update the launch CWD: ${error.message}` : 'Failed to update the launch CWD');
+    alert(error?.message
+      ? t('newChat.cwd.updateFailedReason', 'Failed to update the launch CWD: {reason}', { reason: error.message })
+      : t('newChat.cwd.updateFailed', 'Failed to update the launch CWD'));
   } finally {
     changeCwdInFlight = false;
     setSummaryModalLoading(false);

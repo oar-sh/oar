@@ -35,6 +35,8 @@ import {
   isValidBranchName as sharedIsValidBranchName,
   normalizeGitHubRepoUrl as sharedNormalizeGitHubRepoUrl,
 } from '../../../shared/claude-cloud/repo-url.mjs';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 const REPO_URL = 'https://github.com/example-org/sample-repo';
 // The ssh user is put in front here: written out, "<user>@<host>" reads as an
@@ -147,13 +149,13 @@ test('each field that needs fixing gets its own message', () => {
   const empty = validateCloudSourceInputs({ repo: '', branch: '' });
   assert.equal(empty.ok, false);
   assert.equal(empty.cloudSource, null);
-  assert.equal(empty.errors.repo, 'Enter a GitHub repository.');
+  assert.equal(empty.errors.repo, tEn('claude.cloud.enterRepo'));
   assert.equal(empty.errors.branch, undefined);
 
   const both = validateCloudSourceInputs({ repo: 'not a repo', branch: 'bad branch' });
   assert.equal(both.ok, false);
   assert.match(both.errors.repo, /Not a GitHub repository/);
-  assert.equal(both.errors.branch, 'Not a valid branch name.');
+  assert.equal(both.errors.branch, tEn('claude.cloud.badBranch'));
 
   const branchOnly = validateCloudSourceInputs({ repo: REPO_URL, branch: 'a..b' });
   assert.equal(branchOnly.ok, false);
@@ -197,7 +199,7 @@ test('the folder line says the folder only fills the fields', () => {
   // platform-agnostic: the path is only quoted back, never resolved.
   assert.equal(
     cloudFolderStatusText('/home/dev/sample-repo'),
-    'Repository and branch are read from /home/dev/sample-repo. The chat itself runs in the cloud.',
+    tEn('claude.cloud.folderRead', { path: '/home/dev/sample-repo' }),
   );
   assert.match(cloudFolderStatusText(''), /^The chat runs in the cloud\./);
 });
@@ -212,11 +214,11 @@ test('unpushed commits are counted in the warning line', () => {
   const one = buildCloudSourceWarnings({
     remote: { ...CLEAN_REMOTE, ahead: 1 }, repo: REPO_URL, branch: 'main', environmentId: 'env_01EXAMPLE',
   });
-  assert.deepEqual(one, [{ kind: 'unpushed', text: '1 commit not pushed — the cloud clone will not have it.' }]);
+  assert.deepEqual(one, [{ kind: 'unpushed', text: tEn('claude.cloud.warn.unpushed', { count: 1 }) }]);
   const three = buildCloudSourceWarnings({
     remote: { ...CLEAN_REMOTE, ahead: 3 }, repo: REPO_URL, branch: 'main', environmentId: 'env_01EXAMPLE',
   });
-  assert.deepEqual(three, [{ kind: 'unpushed', text: '3 commits not pushed — the cloud clone will not have them.' }]);
+  assert.deepEqual(three, [{ kind: 'unpushed', text: tEn('claude.cloud.warn.unpushed', { count: 3 }) }]);
 });
 
 test('uncommitted changes and a branch without upstream each get a line', () => {
@@ -228,7 +230,7 @@ test('uncommitted changes and a branch without upstream each get a line', () => 
   });
   assert.deepEqual(warnings.map((warning) => warning.kind), ['no-upstream', 'dirty']);
   assert.match(warnings[0].text, /^Branch dev\/topic has no upstream/);
-  assert.equal(warnings[1].text, 'Uncommitted changes stay local.');
+  assert.equal(warnings[1].text, tEn('claude.cloud.warn.dirty'));
 });
 
 test('the state of the folder stops mattering once the fields name something else', () => {
@@ -267,7 +269,7 @@ test('a missing environment is always reported, after the folder lines', () => {
     remote: { ...CLEAN_REMOTE, dirty: true }, repo: REPO_URL, branch: 'main', environmentId: '',
   });
   assert.deepEqual(warnings.map((warning) => warning.kind), ['dirty', 'no-environment']);
-  assert.match(warnings[1].text, /Settings → Providers → Claude Cloud/);
+  assert.match(warnings[1].text, new RegExp(escapeRe(tEn('claude.cloud.settingsPath'))));
   assert.deepEqual(
     buildCloudSourceWarnings({ remote: null, environmentId: '', checkEnvironment: false }),
     [],
@@ -279,6 +281,12 @@ test('server error codes map to the field they are about', () => {
     cloudBootstrapErrorModel({ code: 'claude_cloud_repo_invalid', message: 'Only github.com repositories are supported.' }),
     { code: 'claude_cloud_repo_invalid', field: 'repo', text: 'Only github.com repositories are supported.' },
   );
+  setActiveLocale('de', { 'errors.claudeCloudRepoInvalid': 'fixture-de' });
+  try {
+    assert.equal(cloudBootstrapErrorModel({ code: 'claude_cloud_repo_invalid', message: 'Only github.com repositories are supported.' }).text, 'fixture-de');
+  } finally {
+    setActiveLocale('en');
+  }
   assert.equal(cloudBootstrapErrorModel({ code: 'claude_cloud_branch_invalid' }).field, 'branch');
   assert.match(cloudBootstrapErrorModel({ code: 'claude_cloud_disabled' }).text, /turned off/);
   assert.match(cloudBootstrapErrorModel({ code: 'claude_cloud_environment_missing' }).text, /environment/);
@@ -287,7 +295,7 @@ test('server error codes map to the field they are about', () => {
     cloudBootstrapErrorModel({ code: 'claude_cloud_something_new', message: 'New rule.' }),
     { code: 'claude_cloud_something_new', field: null, text: 'New rule.' },
   );
-  assert.equal(cloudBootstrapErrorModel({ code: 'claude_cloud_something_new' }).text, 'The relay could not start this cloud chat.');
+  assert.equal(cloudBootstrapErrorModel({ code: 'claude_cloud_something_new' }).text, tEn('claude.cloud.err.startFailed'));
   // Not a cloud rejection: the caller keeps its usual notice.
   assert.equal(cloudBootstrapErrorModel({ code: 'workspace_root_invalid', message: 'Bad path.' }), null);
   assert.equal(cloudBootstrapErrorModel({ message: 'Bad path.' }), null);
@@ -303,6 +311,10 @@ test('only a cloud chat swaps the reasoning and context rows for repository and 
     }, provider);
   }
   assert.equal(newChatRowVisibility('openai-image').imageSize, true);
+  // Qwen Image: the Size row, no effort (Qwen has no quality or effort).
+  assert.deepEqual(newChatRowVisibility('qwen-image'), {
+    cloudSource: false, reasoning: false, contextTier: true, imageSize: true,
+  });
 });
 
 test('the New Chat model list is the settings list, no default model added', () => {
@@ -562,16 +574,23 @@ test('the attachment filter keeps the images and names what it left out', () => 
   assert.deepEqual(rejected, [{ attachment: doc, reason: 'type' }, { attachment: huge, reason: 'size' }]);
   assert.equal(
     cloudAttachmentRejectionNotice(rejected),
-    'Claude Cloud chats take images only (JPEG, PNG, GIF or WebP up to 5 MB). Not attached: report.pdf, poster.png.',
+    tEn('claude.cloud.attach.imagesOnly', { files: tEn('common.sep.list', { a: 'report.pdf', b: 'poster.png' }) }),
   );
   assert.equal(
     cloudAttachmentRejectionNotice([{ attachment: huge, reason: 'size' }]),
-    'Claude Cloud chats take images up to 5 MB. Not attached: poster.png.',
+    tEn('claude.cloud.attach.tooBig', { files: 'poster.png' }),
   );
   const many = [doc, doc, doc, doc].map((attachment) => ({ attachment, reason: 'type' }));
   assert.match(cloudAttachmentRejectionNotice(many), /Not attached: report\.pdf, report\.pdf and 2 more\.$/);
   assert.equal(cloudAttachmentRejectionNotice([]), '');
   assert.deepEqual(partitionCloudAttachments(null), { accepted: [], rejected: [] });
+});
+
+test('the rejection notice joins the names with the locale\'s list separator (common.sep.list)', (t) => {
+  setActiveLocale('ja', { 'common.sep.list': '{a}、{b}', 'common.sep.label': '{label}：{value}' });
+  t.after(() => setActiveLocale('en'));
+  const rejected = ['a.pdf', 'b.pdf'].map((name) => ({ attachment: { name, type: 'application/pdf', size: 1 }, reason: 'type' }));
+  assert.equal(cloudAttachmentRejectionNotice(rejected), tEn('claude.cloud.attach.imagesOnly', { files: 'a.pdf、b.pdf' }));
 });
 
 // ── Repository and branch suggestions ──
@@ -615,7 +634,7 @@ test('a pasted URL is matched by its owner/name, exact match first', () => {
 test('the suggestion meta line says private/public, used here and no access', () => {
   assert.equal(cloudRepoSuggestionMeta(REPO_LIST.repos[0]), 'used here · private');
   assert.equal(cloudRepoSuggestionMeta(REPO_LIST.repos[1]), 'used here · no access');
-  assert.equal(cloudRepoSuggestionMeta(REPO_LIST.repos[2]), 'public');
+  assert.equal(cloudRepoSuggestionMeta(REPO_LIST.repos[2]), tEn('claude.cloud.meta.public'));
   assert.equal(cloudRepoSuggestionMeta({ slug: 'x/y', archived: true, private: true }), 'private · archived');
   assert.equal(cloudRepoSuggestionMeta(null), '');
 });
@@ -650,4 +669,24 @@ test('branch suggestions put the default first and filter by what is typed', () 
   assert.deepEqual(filterCloudBranchSuggestions(branches, 'zzz'), []);
   assert.deepEqual(filterCloudBranchSuggestions(['a', 'b', 'c'], '', { limit: 2 }), ['a', 'b']);
   assert.deepEqual(filterCloudBranchSuggestions(null, ''), []);
+});
+
+test('the cloud cost reads as RC3 did in an English UI under any browser locale, and formats in German', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const edges = [0.004, 0.015, 0.184, 1.005, 2.5, 2.675, 1234.5];
+  try {
+    for (const browser of ['en-US', 'de-DE', 'en-GB', 'fr-FR', 'ar-EG']) {
+      setActiveLocale('en', {}, browser);
+      // RC3: cost < 0.01 ? '<$0.01' : `$${cost.toFixed(2)}`
+      assert.deepEqual(edges.map(formatCloudCost), ['<$0.01', '$0.01', '$0.18', '$1.00', '$2.50', '$2.67', '$1234.50'], browser);
+      assert.equal(formatCloudCost(0), '');
+      assert.equal(formatCloudCost(''), '');
+    }
+    setActiveLocale('de', {}, 'de-DE');
+    const de = (amount) => new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'USD', useGrouping: false }).format(amount);
+    assert.equal(formatCloudCost(1234.5), de(1234.5));
+    assert.equal(formatCloudCost(0.004), `<${de(0.01)}`);
+  } finally {
+    setActiveLocale('en');
+  }
 });

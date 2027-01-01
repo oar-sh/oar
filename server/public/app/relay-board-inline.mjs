@@ -11,6 +11,7 @@
 // board when the agent wrote its plan as the answer. Then the text is shown
 // once, as the reply, and the board adds only its buttons.
 
+import { t } from './i18n-core.mjs';
 import { PLAN_BOARD_LABELS } from './plan-board-shared.mjs';
 
 function plain(text) {
@@ -43,8 +44,8 @@ export function boardOutcomeLine(board) {
   const status = String(board?.status || 'pending').trim().toLowerCase();
   if (status === 'pending') return '';
   const label = chosenActionLabel(board);
-  if (label) return `Chosen: ${label}`;
-  return status === 'dismissed' ? 'Dismissed' : 'Closed';
+  if (label) return t('relays.board.chosen', 'Chosen: {label}', { label });
+  return status === 'dismissed' ? t('relays.board.dismissed', 'Dismissed') : t('relays.board.closed', 'Closed');
 }
 
 /** The boards of one conversation, oldest first, each id once. */

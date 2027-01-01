@@ -12,6 +12,7 @@ import { createSessionRepository } from '../repositories/session-repository.mjs'
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createRemoteRelayRepository } from '../repositories/remote-relay-repository.mjs';
 import { applySchema } from '../db-schema.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // POST /api/message to an EXISTING Copilot (github) conversation that leaves
 // out the model, the effort or both, against the real route and the real
@@ -183,7 +184,7 @@ test('an old chat with no model of its own is refused with "Choose a model in �
   const { status, body } = await fx.send({ text: 'first words' });
   assert.equal(status, 409, JSON.stringify(body));
   assert.equal(body.code, 'CONVERSATION_MODEL_REQUIRED');
-  assert.equal(body.error, 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.');
+  assert.equal(body.error, tEn('errors.conversationModelRequired'));
   assert.equal(fx.queueCount(), 0, 'nothing queued');
   assertPreferences(fx, null, null);
   // With a model named, the same send goes through on it.
@@ -421,7 +422,7 @@ for (const providerType of Object.keys(OWN_MODEL_PROVIDERS)) {
     const { status, body } = await fx.send({ text: 'carry on' });
     assert.equal(status, 409);
     assert.deepEqual(body, {
-      error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+      error: tEn('errors.conversationModelRequired'),
       code: 'CONVERSATION_MODEL_REQUIRED',
       conversationId: CONV,
       supportedModels: offered,
@@ -443,7 +444,7 @@ for (const providerType of Object.keys(OWN_MODEL_PROVIDERS)) {
       const { status, body } = await fx.send(sent);
       assert.equal(status, 409, JSON.stringify(body));
       assert.deepEqual(body, {
-        error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+        error: tEn('errors.conversationModelRequired'),
         code: 'CONVERSATION_MODEL_REQUIRED',
         conversationId: CONV,
         supportedModels: offered,
@@ -462,7 +463,7 @@ for (const providerType of Object.keys(OWN_MODEL_PROVIDERS)) {
     const { status, body } = await fx.send({ text: 'carry on' });
     assert.equal(status, 409, JSON.stringify(body));
     assert.deepEqual(body, {
-      error: 'This conversation has no model of its own. Choose a model in ⚙ and send again. Nothing was sent.',
+      error: tEn('errors.conversationModelRequired'),
       code: 'CONVERSATION_MODEL_REQUIRED',
       conversationId: CONV,
       supportedModels: offered,

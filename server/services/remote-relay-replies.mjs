@@ -15,7 +15,8 @@ import {
   isRemoteRelayApprovalQuestion,
 } from '../../shared/remote-relay-contract.mjs';
 import { IMAGE_INPUT_REFUSED_CODE, formatOpenAIImageSummary } from '../../shared/openai-image-options.mjs';
-import { OPENAI_IMAGE_DAILY_CAP_REACHED_CODE, formatOpenAIImageUsd } from '../../shared/openai-image-spend.mjs';
+import { formatOpenAIImageUsd } from '../../shared/openai-image-spend.mjs';
+import { QWEN_IMAGE_USAGE_FIELD } from '../../shared/qwen-image-spend.mjs';
 import { schemaFields } from '../../shared/question-schema.mjs';
 import { stallMinutes } from '../../shared/task-output-text.mjs';
 import { ANSWERED_ELSEWHERE_KIND } from '../../shared/steer-settle-markers.mjs';
@@ -159,13 +160,6 @@ export function imageInputRefusalText(error) {
   return toText(body.error).replace(/[.\s]+$/, '') || 'refused';
 }
 
-/** The target's words when its OpenAI image cap refused a send (409), or null for any other error. */
-export function imageCapRefusalText(error) {
-  const body = isPlainObject(error?.remoteBody) ? error.remoteBody : null;
-  if (toText(body?.code) !== OPENAI_IMAGE_DAILY_CAP_REACHED_CODE) return null;
-  return toText(body.error) || 'the daily cap of OpenAI image spend is reached';
-}
-
 /** A route the target does not have: an OAR from before it. */
 export function isMissingRemoteRoute(error) {
   return Number(error?.status) === 404 || toText(error?.code) === REMOTE_RELAY_ERROR_CODES.notFound;
@@ -176,6 +170,23 @@ export function isMissingRemoteRoute(error) {
  * `usage` action's entry), or null for a state that says nothing.
  */
 export function openAIImageSpendEntry(state) {
+  return imageSpendEntry(state, { label: 'OpenAI images', turns: 'image turns' });
+}
+
+/**
+ * The same for the target's Qwen images, against their own cap (the answer's
+ * `qwen` state): null when the target has none, or Qwen is not set up there
+ * and nothing was booked this month.
+ */
+export function qwenImageSpendEntry(answer) {
+  const state = isPlainObject(answer) ? answer[QWEN_IMAGE_USAGE_FIELD] : null;
+  if (!isPlainObject(state)) return null;
+  const booked = [state.spentUsd, state.reservedUsd, state.monthUsd].some((value) => Number(value) > 0);
+  if (state.configured !== true && !booked) return null;
+  return imageSpendEntry(state, { label: 'Qwen images', turns: 'Qwen image turns' });
+}
+
+function imageSpendEntry(state, { label, turns }) {
   if (!isPlainObject(state)) return null;
   const number = (value) => {
     const parsed = Number(value);
@@ -190,9 +201,9 @@ export function openAIImageSpendEntry(state) {
   const text = capUsd === null
     ? `today ${formatOpenAIImageUsd(used)}, no daily cap`
     : `today ${formatOpenAIImageUsd(used)} of the daily cap of ${formatOpenAIImageUsd(capUsd)} (${Math.round((used / capUsd) * 100)} %), ${formatOpenAIImageUsd(remaining)} left`
-      + (reached ? (allowedToday ? '; past the cap, allowed for today by the owner' : '; new image turns are refused until tomorrow (relay time) or until the owner allows more for today') : '');
+      + (reached ? (allowedToday ? '; past the cap, allowed for today by the owner' : `; new ${turns} are refused until tomorrow (relay time) or until the owner allows more for today`) : '');
   return {
-    label: 'OpenAI images',
+    label,
     day: toText(state.day) || null,
     usedUsd: used,
     capUsd,

@@ -3,6 +3,136 @@
 All notable changes to OAR are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
+## [0.9.53] — 2027-01-01
+
+0.9.53 is 0.9.53-RC5 under its final version number, with no code changes. The RC1 to RC5 sections below list everything since 0.9.52.
+
+## [0.9.53-RC5] — 2027-01-01
+
+### Security
+
+- **A session's agent token could act for another session (0.9.27 or earlier):** write its turns and replies, press Stop, answer cards, end schedules, report cost. Every worker route now checks each session or queue row in header, query and body: another's, or none, gets 403 `AUTH_CONVERSATION_MISMATCH`, one id with two values 400, an unknown turn 404 `unknown_message`, a sub-agent run under another session's run 409. The cli token is unchanged.
+
+RC5 is RC4 plus this fix alone.
+
+## [0.9.53-RC4] — 2027-01-01
+
+### Added
+
+- **Language:** the app in German, Spanish, French, Japanese and Chinese (Simplified and Traditional). **⚙️ Settings → Appearance → Language**, per device, *Automatic (browser)* by default, each language named in its own; a change reloads the app. OAR's own i18n library on the browser's `Intl` (no new dependency): texts keep their English in the code, the UI catalogs ship as one bundle per language (`server/public/app/i18n/dist/`, network-first in the installed app), and `<html lang>` follows the setting before the first paint, with the system's Japanese and Chinese fonts first. Dates, numbers, money and lists follow the language; an English UI reads exactly as before, in any browser locale.
+- **Texts the relay sends in the device's language:** the signed-in app tells the relay the locale of the device in use (`POST /api/settings/ui-locale`, person only), and the relay writes its usage cards, push notifications and Telegram cards in it. Bots have a per-bot **Language** select: the last active device's language, or one app language.
+- **Developing:** `pnpm run i18n:extract`, `i18n:bundle` and `i18n:check`, a gate test of the catalogs, `tEn()` for tests that pin English, and `pnpm run land` rebuilding the bundles (see DEVELOPING.md, Translations). `errorText(err)` in `api-client.js` shows a relay error by its code where a translation exists. The npm package grows by the six language bundles and the i18n modules; the pack guard's ceilings below are raised for them.
+
+### Changed
+
+- **Developers:** pnpm 11.29.1 is 21 days old, so its release-age exception is gone:
+  `minimumReleaseAgeExclude` in `pnpm-workspace.yaml` is empty again, and the commands under
+  "Getting pnpm" in DEVELOPING.md no longer pass `--min-release-age-exclude=pnpm`.
+- **Developers:** the npm pack guard's unpacked ceiling is 23,931,064 bytes
+  (20 MiB before), raised by the measured growth of the translation catalogs
+  that crossed it.
+- **Developers:** the npm pack guard's entry ceiling is 1302 (1300 before),
+  raised once by the two modules the RC4 source-size splits add.
+- **Claude and Grok sign-out:** with one worker running, the warning now reads "…it keeps its
+  session" instead of "…they keep their sessions"; the text for several workers is unchanged.
+
+### Fixed
+
+- **Share viewer and sign-in page:** only the signed-in app reports its UI locale; a share link, a share preview and the sign-in page make no locale call, and a 401 that signs the page out during the start leaves no signed-in mark.
+- **Translations:** catalog fixes in every language after three terms audits: glossary wording, leftover English values, plural and number-neutral forms, and names that stay English.
+
+Whole unit gate, migration check and full e2e ran at ec6a8384. Everything after it is covered: the catalog-only fixes by catalog reruns, and the share-locale code fix (f8100de3) by the whole unit gate, the migration check and the share, privacy and app-start specs.
+
+## [0.9.53-RC3] — 2026-12-31
+
+### Added
+
+- **Qwen Image**, a new image provider (`qwen`): chats that make and edit images with Alibaba Cloud Model Studio's `qwen-image-3.5` on your own Model Studio API key and workspace (**⚙️ Settings → Providers → Qwen Image**: key, workspace id, region, default Singapore, and price scope, default International; **Test key** costs nothing). The relay runs each turn on Model Studio's async task API, polls it (`qwenImageTaskTimeoutMs`, default 600000) and resumes a running task after a restart; the chat's worker is an image-only worker with no agent SDK. Prompt rewriting is `direct` by default, `agent` on request; **Edit this image** sends the result back as the base with consistent edit, and a transparent background (`force_rgba`) turns consistent edit off with a note. Up to 4 images and 10 input images per turn. Turns are priced from Model Studio's price table (read 2026-12-31) and the usage each task reports, against Qwen's own daily cap (USD 5 by default, with its own **Allow for today**), shown as a **Qwen images** line in **Check Usage**. Agents start and drive Qwen sessions over `relay_tool` (provider `qwen`, `prompt_extend_mode`, `seed`, up to 10 `images`); a paired relay older than 0.9.53-RC3 refuses them with a note. See [Qwen Image](docs/providers.md#qwen-image).
+- **Tests:** a fake of Model Studio's async image API (`tests/fake-qwen-images.mjs`: create, poll PENDING → RUNNING → SUCCEEDED or FAILED, the result download, 429 and `DataInspectionFailed` on demand) and `tests/qwen-image-session.spec.mjs`, end to end in the browser: set-up, a 1K generation, an edit with consistent edit, a transparent edit, a 429 retry, a moderation refusal and the cap. A test relay is pointed at the fake by a `node --import` preload; the relay takes its URL only as loopback http.
+
+### Fixed
+
+- **Qwen Image, a relay with nothing else on:** the empty screen and New Chat no longer say "setup required" when Qwen Image is the only provider on, and a Qwen chat's Send is no longer held back by "Refresh model metadata to send" (a Qwen chat reads no model catalog).
+- **Qwen Image, sizes:** a size in the composer that Qwen cannot make (one kept from an OpenAI chat, say) goes out as `auto`, as in an OpenAI Image chat, instead of a 400.
+- **Qwen Image, settings:** a save of the provider settings together with the cap fields checks both before writing either, so a refused switch or a cap that fails to save leaves nothing half saved.
+- **Qwen Image, agents:** `update_session` image defaults on a Qwen session that name a Qwen-only field beside one Qwen refuses (`{ seed, quality }`) answer `IMAGE_INPUT_REFUSED`, like the same refusal without it, not `SESSION_SETTINGS_INVALID`.
+
+## [0.9.53-RC2] — 2026-12-31
+
+### Added
+
+- Projects: **Settings → General → Projects → Release groups** (Manual, the default, Newest first or Oldest first) sorts every project page's release groups by release version (keys that are no version last); under Newest or Oldest first drags and Move up / Move down are off with a hint, and a paired relay's page follows the home relay's choice.
+- Bots: a per-bot "Approval cards" flag (`forwardApprovals`, off by default) sends every card that blocks an agent (an agent's call waiting for Allow, the pipeline access, gate, hold and stall cards, the loop guard) with its summary, the session, the relay and the card's choices as buttons, also while OAR is open; at its close the message shows the outcome. Safety checks, sensitive-file and tool-permission cards, plans and forms stay the bare notice.
+- Bots: with "Approval cards" on, a paired relay's approval card this relay's Inbox claims goes to the bot too, with that relay's name; a press answers it through the paired Inbox answer and its checks, an unreachable relay gets "Relay <name> not reachable, try again." with the buttons kept, its close there edits the message, and a card a bot of its own relay sent is not sent again.
+
+### Changed
+
+- Projects: the card for a new agent session that takes its creator's link to a project of this relay names the project and slice by their keys ("Project: … · Slice: …"; the ids stay in the call); an `update_session` whose later step fails after the link was set answers `filedTurns` too; the project's Usage dialog says that a session linked later brings its earlier turns along, and that only turns from before OAR counted usage do not count.
+- Pipelines: a step session's project link follows the step that runs in it, set at each step's dispatch (a permanent or spawned executor's session too; on a paired relay only a session that pipeline made there, checked like a bootstrap's link, and another project's or slice's link is refused with `PIPELINE_STEP_LINK_REFUSED`); each turn books under the link its prompt was queued with, and a turn already booked keeps its slice.
+- Project page: a slice's implementer, claimer or contributor session that no activity row shows maps to the root of its compaction chain from the slice's and milestone's live entries, so "Being verified" and the hidden owner-only Contributors list fold it to its root as they do for an activity row.
+- Agent sessions: a `create_session` on this relay from a session an agent created, without the owner's "may create sessions", answers `REMOTE_RELAY_NESTED_SESSION` at once, before the calling session's context, the target's project, group and model checks, and any approval card or wait.
+- Pipelines: a webhook's `202` with its run token is `Cache-Control: no-store`; the hook read shows a fan-out `itemKey` only where the segment sets `hook_visible`; a settle of a gate whose card this relay cannot take back answers `409` `owner_only` and leaves the gate to the owner; the run view marks a gate a hook settled with "settled by <hook>".
+- Pipelines: the hook read lists a `hook_settle` gate whose card this relay cannot take back (missing, or another relay's) as `settle: false`; a settle of it still answers `409` `owner_only` and the owner still answers it.
+- Projects: an agent's reopen of a verified slice on a paired relay whose home did not answer the write is refused at once with `PROJECT_OWNER_ONLY` and never waits in the outbox; while the home is away, a bad commit is refused first, a version other than the one last read does not wait, and the refusal carries the slice's version, as the home answers it.
+- Projects: a `verified` or merged mark refused with `PROJECT_COMMIT_CHECK_FAILED` (missing, not on target) names the checkout the check read on the booker's relay, the tip of its remote-tracking branch with that commit's time, and the fetch to run; on a paired relay's project too, added by the booker's own relay.
+- Pipelines: cancel, stop and `cancel_step` stop an agent or check step's own turn and withdraw its queued prompt (on a paired relay the turn is stopped, a queued prompt is not withdrawn) before anything else starts, the `finally` segment included; another turn in the session is left running, `read_run` shows the outcome as `turnStop`, and a session that does not stop is a warning in the relay's log.
+- Pipelines: the stop of a cancelled step also covers a prompt or reminder whose send had not answered yet and the maintainer's nudges into its session; a step cancelled before its prompt went out sends none.
+- Telegram bots: a button press in the bot's linked chat answers a relay's approval card with the pressed choice, as the Inbox does ("Allow once" once, "Allow for this session" for the session), and the relay's loop guard and pipeline cards; a settled card answers "Already settled: …". Safety checks, sensitive files and tool permissions stay "Answer this one in OAR.".
+- Pipelines: a step's stop waits 10 seconds in all; a send still out after that is no longer taken for ended (the step says `failed` until it lands, then its turn is stopped and `turnStop` says what came of it), and a nudge whose send would start after the step was cancelled is refused.
+- Projects: the backfill answer route (`POST /api/projects/:projectId/backfills/:backfillId/answer`) needs the card's `version`: none or a malformed one is `400` `PROJECT_INVALID` (`details.field: "version"`), a stale one `409` `PROJECT_CONFLICT`; the Confirm toast says what each merged slice's commit check found (found on the target branch, still pending, not found, not checked) instead of "their commits checked"; the slices a Confirm adds read "Slice X added by a backfill, confirmed by the owner" under the proposing agent; each slice in the Confirm's answer names the state it was `filed` as.
+
+### Fixed
+
+- **Project usage modal:** on a paired relay's view, usage that does not come says the home or this relay runs an older OAR (not "not counted"), and a third relay's line says its share shows on the home's page; the texts say a link brings at most the newest 2000 earlier turn rows. The API reference names `usage` (only with `?usage=1`) and `usageSums`.
+- **Tests, Telegram presses and the commit-check hint:** the card-close and webhook press tests expect "Already settled: <outcome>" for a settled card and an answered loop guard, keep the agent's question as the stored card it is (still "Answer this one in OAR."), pin the maintainer's Allow as refused, and the refusal-hint test passes the platform and checks both posix and win32 quoting.
+- **Tests, Windows unit run:** the MCP gateway handoff tests give their env the USERNAME a Windows worker has and expect the data folder as the worker resolves it; the pinned agy copy test reads the copy's ACL and checks the refused delete only where the process does not get past ACLs; the script job test retries removing its temp folder.
+- **Projects, stale merged marks:** a slice row no longer shows "merged" for a merged mark of earlier work (the slice was sent back, or implemented again with another commit); it now agrees with the release card, using the same rule (`project-merged-mark.mjs`). A verified ok check of the old marked commit after rework leaves the stale mark alone; only an explicit mark merged sets it anew.
+- **Tests, route servers on a fetchable port:** the Gemini plan, pipeline and pipeline trigger route tests listen through `listenOnFetchablePort`, so a drawn port that fetch refuses no longer fails them.
+- **Waiting questions and the maintenance-hold banner:** a waiting question no longer opens its session over the Projects or Pipelines page, and beside an open desktop sidebar the pending-action banner (maintenance hold, suspend, restart) centres over the main pane instead of overlapping the sidebar.
+- **Install docs, exact pins from the release tarball:** the steps make the bin folder with `mkdir -p` before they link `oar` into it.
+- **Docs, Check Usage:** the web UI guide says the Cost / Tokens switch also turns the figures around the charts to tokens, with a "money" mark on amounts that are money only, and the Gemini plan section reads as the 0.9.52 notes do.
+- **Projects, queued updates:** a queued `update_slice` with a state change and `append_note` is no longer lost silently on a paired home relay on an older OAR. Below tracker level 9 the note goes as its own write once the state change landed; a home that takes no note tells the calling session once (`PROJECT_NOTE_NOT_APPLIED`).
+- **Projects, Mark verified…:** a full commit id typed in capitals or with blanks around it is trimmed and lowercased before its commit check runs; anything else is refused with the full-id message before any check runs.
+- **Update check, release candidates:** a stable relay is never offered an `rc`/`RC` prerelease (an RC relay follows the `rc` channel), and RC10 now sorts above RC2.
+- **Claude, model switch at the retry limit:** the fresh session's run no longer counts as a retry, so a message that had used up its retries runs again as the note says instead of failing while a fresh start waited for the next message.
+- **Claude, model switch with an older relay:** the note no longer promises a new run that a relay without the model-switch hand-back may not give; the run that comes says it starts fresh.
+- **Gemini Plan, tests:** the check that agy is killed hard after its SIGTERM grace runs on a fake clock tied to the real grace, so it no longer fails on a loaded machine.
+- **Browser specs, flakes:** late images above the message read are let in when the test says, not after a 1.5 s timer, and stay under the transcript's picture caps, so the CLI offline line showing up later no longer moves the message read; Claude Cloud's Stop waits for its confirmation dialog and the stopped row gets the turn timeout; the Check Usage "money" mark is checked to be there before it is checked hidden.
+- **Session groups, tests:** the phone row menu's long press goes to the row on screen, found again when a live repaint replaced it between the test's two browser round trips, so the menu check no longer fails on a slow machine.
+- **Browser tests, four flaky specs:** the Codex billing toggle, card links, new sign-in notice and 🔥 active filter specs wait for the app's start and its live socket (and the list fetch made on connect) before they act; the billing spec turns off the relay's background model check that could reach its counting server; the age-out check starts 25 seconds before the window's edge instead of four.
+- **Check Usage, tests:** the kept-cards check is two tests of two page starts each, waits for the app's start to finish instead of an idle network, and reloads only after the closed modal's history entry is gone, so it no longer runs out of its time under moderate load with the Copilot card still muted.
+- **Secrets, tests:** the `value_file` check that a file swapped after the read is refused swaps it once the file is closed, so on Windows (which refuses a rename over an open file) it reaches the file-identity check instead of storing the original file.
+- **Conversations, draft on a quick switch back:** a conversation list read while the draft of the conversation just left is still being saved no longer empties that draft, so clicking straight back shows the text typed there; its browser test also waits for the app's start before it opens a phone's list, which the start's open of the last conversation closed again.
+- **Pipelines, agents' Inbox card:** Undo and OK cover only the changes the card showed; ones the session made after it was drawn come on a later card. Undo leaves a tag, group or move that the owner or a later change touched since (an agent's group that still holds a pipeline or a sub-group stays), and says how many it left (`skipped`).
+- **Tap targets, tests:** the pages open once the app's start is over, and the repo browser's crumbs are measured once the breadcrumb shows the open folder and is drawn, and again when none is drawn at the count (a crumb under 28px still fails every time), so "repo crumbs: none drawn" no longer shows up on a loaded machine.
+
+## [0.9.53-RC1] — 2026-12-30
+
+### Added
+
+- **Pipelines: webhook runs with gates.** The webhook's `202` carries a run token (`X-OAR-Run-Token`) to poll the run and answer gates marked `hook_settle`; `hook_visible` picks the outputs it may read.
+- **Projects: evidence from another repository.** `update_slice` with
+  `repo` books an implemented, verified or merged commit that lives in
+  another repository; it is checked only in a checkout of it, else shown
+  as unchecked, and never counts for the project's own repository. Such
+  a booking for a paired home relay on an older OAR is refused before it
+  is sent.
+- **Projects: backfill shipped history in one call.** `update_project` with `backfill` books up to 50 shipped slices (implemented or merged, each with its full commit); they count nowhere until the owner confirms the one Inbox card, which then checks the commits once; Discard removes it, and a backfill never sets verified.
+- **Projects: the owner marks a slice verified by hand.** "Mark verified…" in a slice's ⋮ (implemented, or ready and in progress after a confirm) takes an optional note and the commit; on a project with a repository the commit check runs first and a failed one asks once to verify anyway; history says "verified by the owner", an "owner verifies" card is answered, and the sessions that worked on it are told; on a paired relay's project too.
+
+### Changed
+
+- Project page: the page funnel has a Releases section below Milestones (All, Open, Released, each counted); it filters the release groups with their milestones, is kept per project in this browser and lights the funnel when not All, on a paired relay's page too; a group's Move up and Move down pass the groups it hides.
+- Project page: every slice state chip has its own colour in both themes (planned dashed grey, ready teal, in progress amber, implemented violet, verified green instead of blue; dropped stays muted and struck through), with its label kept.
+- Project page: an in-progress slice spins while the session that claimed it works (a turn or a background task), also when that session carries no project, was compacted since, or runs on a paired relay; its milestone follows, an open page follows its turns, and "Running now" is unchanged.
+- Project page: the Usage block moves into a 📈 modal in the header with a tab per part (In all, By milestone, By slice, By week, Relays, Notes), read only when it opens, so opening and refreshing a big project no longer loads it; an unfolded slice, milestone or release group shows its own usage sums.
+
+### Fixed
+
+- **Claude, model switch on an idle session:** when the old transcript cannot be resumed on the new model, the message runs again in a fresh session with the recent conversation carried over, and a session whose turns keep failing stays amber in the list instead of going green between failures.
+- **Pipelines list, Group by:** the choice is kept in this browser and survives a reload or an app relaunch; search and the chips stay per tab.
+- **Release checks:** an agent's Claude session is offered `relay_tool`'s `backfill` field, the runtime route inventory lists the new backfill, verify and hook-run routes, and a relay that has only started writes no relay id; the id is still made on its first use.
+
 ## [0.9.52] — 2026-12-29
 
 ### Added

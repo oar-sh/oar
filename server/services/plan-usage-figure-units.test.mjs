@@ -12,6 +12,7 @@ import { buildGeminiPlanCard } from './plan-usage-gemini-plan.mjs';
 import { buildGrokPlanCard } from './plan-usage-grok.mjs';
 import { buildModelBridgePlanCards } from './plan-usage-model-bridge.mjs';
 import { buildOpenAIImagePlanCard } from './plan-usage-openai-image.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // The Cost / Tokens switch outside the charts, per card builder. A figure the
 // relay has tokens for carries them as `tokens: { value, hint? }` beside its
@@ -60,7 +61,7 @@ test('the contract: a money meter is marked by its unit, a figure by its twin or
   }
   assert.equal(buildCardNote({ id: 'c', label: 'Credits', value: '5.00 EUR', text: 'Credits: 5.00 EUR', money: true }).money, true);
   // Not money: neither field.
-  const plain = buildCardNote({ id: 'd', label: 'Last check', value: 'failed', text: 'The last check failed.' });
+  const plain = buildCardNote({ id: 'd', label: 'Last check', value: 'failed', text: 'The last check failed.' }); // i18n-ignore: fixture data
   assert.equal('money' in plain || 'tokens' in plain, false);
   const sentence = buildCardNote({ id: 'e', text: 'Prices are per million tokens: $0.28 in.' });
   assert.equal('money' in sentence || 'tokens' in sentence, false);
@@ -83,9 +84,9 @@ test('the contract: a money meter is marked by its unit, a figure by its twin or
   ]);
 });
 
-test('what reads as money: a currency sign or code before a digit', () => {
-  for (const value of ['$1.23', '¥0.0042', 'USD 4.10', 'CNY 3', '$0.02 (estimate incomplete)', '$ 5']) assert.equal(looksLikeMoney(value), true, value);
-  for (const value of ['', null, undefined, '3', 'no price known', 'in 1.2M · out 340k', '1.2M tokens', '2026-09-01', 'off', '—', '5.00 EUR']) {
+test('what reads as money: a currency sign before or after a digit, or a code before one', () => {
+  for (const value of ['$1.23', '¥0.0042', 'USD 4.10', 'CNY 3', '$0.02 (estimate incomplete)', '$ 5', '0,50\u00a0$', '12,50 €', '0,50 US$', 'JPY\u00a0300', 'CNY\u00a02.00', 'EUR 5']) assert.equal(looksLikeMoney(value), true, value);
+  for (const value of ['', null, undefined, '3', 'no price known', 'in 1.2M · out 340k', '1.2M tokens', '2026-09-01', 'off', '—', '5.00 EUR', 'GPT 4', 'API 2', 'UTC 12:00', 'GLM 4.5']) { // i18n-ignore: fixture data
     assert.equal(looksLikeMoney(value), false, String(value));
   }
 });
@@ -111,10 +112,10 @@ test('Copilot: the billing rows are vendor dollars, marked; the quota meters are
     },
   });
   assert.deepEqual(costSide(card), [
-    ['copilot-billing-totals', 'Billed (net)', '$1.75', null],
+    ['copilot-billing-totals', tEn('planUsage.copilot.billing.net'), '$1.75', null],
     ['copilot-billing-totals', 'Gross', '$2.25', null],
-    ['copilot-billing-totals', 'Included / discounted', '$0.50', null],
-    ['copilot-billing-totals', 'Billable quantity', '160', null],
+    ['copilot-billing-totals', tEn('planUsage.copilot.billing.discount'), '$0.50', null],
+    ['copilot-billing-totals', tEn('planUsage.copilot.billing.quantity'), '160', null],
     ['copilot-billing-models', 'gpt-5', '$1.50', '150 units'],
     ['copilot-billing-products', 'copilot', '$1.50', '150 units'],
     ['copilot-billing-products', 'actions', '$0.25', '10 units'],
@@ -139,12 +140,12 @@ test('Cursor: the pool meters and the pool spend are money, marked', () => {
     cycle: resolveCursorBillingCycle({ resetDay: 1, now: new Date('2026-08-08T00:00:00.000Z') }),
   });
   assert.deepEqual(costSide(card), [
-    ['cursor-pools', 'Cursor Models', '$5.00', 'charged $0.00'],
-    ['cursor-pools', 'Other Models', '$15.00', 'charged $2.50'],
+    ['cursor-pools', tEn('planUsage.cursor.pool.cursorModels'), '$5.00', 'charged $0.00'],
+    ['cursor-pools', tEn('planUsage.cursor.pool.otherModels'), '$15.00', 'charged $2.50'],
     ['cursor-pools', 'Unclassified', '$3.00', 'charged $0.00'],
-    ['cursor-totals', 'Raw model cost', '$23.00', null],
-    ['cursor-totals', 'Actually charged', '$2.50', 'Zero for plan-included, BYOK and credit-grant usage'],
-    ['cursor-cycle', 'Cycle started', '2026-08-01', null],
+    ['cursor-totals', tEn('planUsage.cursor.totals.rawCost'), '$23.00', null],
+    ['cursor-totals', tEn('planUsage.cursor.totals.charged'), '$2.50', tEn('planUsage.cursor.totals.chargedHint')],
+    ['cursor-cycle', tEn('planUsage.cursor.cycle.started'), '2026-08-01', null],
     ['cursor-cycle', 'Resets', '2026-09-01', 'Day 1 of each month'],
   ]);
   assert.deepEqual(tokenSide(card), {});
@@ -172,12 +173,12 @@ test('Claude: the session cost and the cost per model flip to the four token kin
   });
   const card = buildClaudePlanCard({ usage: { ...usage, session: CLAUDE_SESSION() } });
   assert.deepEqual(costSide(card), [
-    ['claude-session', 'Session cost (estimate)', '$0.22', 'Client-side estimate, not a billing statement'],
+    ['claude-session', tEn('planUsage.claude.session.costLabel'), '$0.22', tEn('planUsage.claude.session.costHint')],
     ['claude-models', 'claude-sonnet-5-5', '$0.21', 'in 5.2k · out 800 · cache r 40.0k · cache w 1.0k'],
     ['claude-models', 'claude-haiku-4-5', '$0.01', null],
   ]);
   assert.deepEqual(tokenSide(card), {
-    'claude-session/Session cost (estimate)': { value: '47k tokens', hint: 'All models of the session, the four token kinds together' },
+    [`claude-session/${tEn('planUsage.claude.session.costLabel')}`]: { value: '47k tokens', hint: tEn('planUsage.claude.session.tokensHint') }, // platform-agnostic: a card row key, '<section>/<label>', never a path
     'claude-models/claude-sonnet-5-5': { value: '47k tokens' },
   });
   assert.deepEqual(moneyFigures(card), ['claude-models/claude-haiku-4-5']);
@@ -201,7 +202,7 @@ test('Claude: the session cost and the cost per model flip to the four token kin
     error: null,
   };
   const credits = buildClaudePlanCard({ account }).details.find((section) => section.id === 'claude-credits');
-  assert.deepEqual(credits.rows, [{ label: 'Prepaid credits', value: '5.00 EUR', hint: 'Balance of the organisation', money: true }]);
+  assert.deepEqual(credits.rows, [{ label: tEn('planUsage.claude.credits.prepaid'), value: '5.00 EUR', hint: tEn('planUsage.claude.credits.prepaidHint'), money: true }]);
 });
 
 test('Claude Cloud: the credit buckets and the relay\'s reported spend stay money; the latest session report flips', () => {
@@ -223,14 +224,14 @@ test('Claude Cloud: the credit buckets and the relay\'s reported spend stay mone
     capturedAt: '2026-10-02T09:30:00.000Z',
   });
   assert.deepEqual(costSide(card), [
-    ['claude-cloud-spend', 'All cloud conversations', '$1.23', '3 cloud conversations'],
-    ['claude-cloud-spend', 'This conversation', '$0.18', null],
-    ['claude-cloud-session', 'Reported cost', '$0.22', 'Anthropic’s reported cost, not a billing statement'],
+    ['claude-cloud-spend', tEn('planUsage.claudeCloud.spend.allConversations'), '$1.23', '3 cloud conversations'],
+    ['claude-cloud-spend', tEn('planUsage.claudeCloud.spend.thisConversation'), '$0.18', null],
+    ['claude-cloud-session', tEn('planUsage.claudeCloud.session.costLabel'), '$0.22', tEn('planUsage.claudeCloud.session.costHint')],
     ['claude-cloud-models', 'claude-sonnet-5-5', '$0.21', 'in 5.2k · out 800 · cache r 40.0k · cache w 1.0k'],
     ['claude-cloud-models', 'claude-haiku-4-5', '$0.01', null],
   ]);
   assert.deepEqual(tokenSide(card), {
-    'claude-cloud-session/Reported cost': { value: '47k tokens', hint: 'All models of the session, the four token kinds together' },
+    [`claude-cloud-session/${tEn('planUsage.claudeCloud.session.costLabel')}`]: { value: '47k tokens', hint: tEn('planUsage.claude.session.tokensHint') }, // platform-agnostic: a card row key, '<section>/<label>', never a path
     'claude-cloud-models/claude-sonnet-5-5': { value: '47k tokens' },
   });
   // The relay keeps dollars only for its cloud conversations: no token count is made up for them.
@@ -253,9 +254,9 @@ test('Grok: the last turn, the cost per model and the cycle spend flip; the mont
   });
   const cost = costSide(card).filter(([, , value]) => looksLikeMoney(value));
   assert.deepEqual(cost, [
-    ['grok-last-turn', 'Last turn cost (estimate)', '$0.15', null],
+    ['grok-last-turn', tEn('planUsage.grok.last.cost'), '$0.15', null],
     ['grok-models', 'grok-4.5-build', '$0.15', 'in 14.0k · out 36'],
-    ['grok-cycle', 'Cycle spend (estimate)', '$5.00', null],
+    ['grok-cycle', tEn('planUsage.grok.cycle.spend'), '$5.00', null],
   ]);
   assert.deepEqual(tokenSide(card), {
     'grok-last-turn/Last turn cost (estimate)': { value: '14k tokens' },
@@ -293,7 +294,7 @@ test('DeepSeek: the spend flips to its tokens and the spend by model to cache hi
   });
   assert.deepEqual(costSide(card), [
     ['deepseek-balance-cny', 'Balance (CNY)', '¥110.00', 'topped up ¥100.00 · granted ¥10.00'],
-    ['deepseek-spend', 'Estimated spend on this relay', '¥0.45', 'since 2026-10-20'],
+    ['deepseek-spend', tEn('planUsage.deepseek.spend.label'), '¥0.45', 'since 2026-10-20'],
     ['deepseek-spend-by-model', 'DeepSeek Flash', '¥0.35', '12 turns since 2026-10-20'],
     ['deepseek-spend-by-model', 'DeepSeek V4 Pro', '¥0.0042', '1 turn since 2026-10-21'],
     ['deepseek-spend-by-model', 'Search', '¥0.10', '40 searches · 1 fetch'],
@@ -359,8 +360,8 @@ test('OpenAI API / Codex and Gemini API: today, this month and each path flip to
   });
   const openai = cards.find((card) => card.provider === 'openai-api');
   assert.deepEqual(costSide(openai), [
-    ['openai-api-spend-today', 'Estimated today', '$0.25', null],
-    ['openai-api-spend-month', 'Estimated this month', '$3.50', null],
+    ['openai-api-spend-today', tEn('planUsage.modelBridge.today.label'), '$0.25', null],
+    ['openai-api-spend-month', tEn('planUsage.modelBridge.month.label'), '$3.50', null],
     ['openai-api-spend-month-openai-api', 'OpenAI API · Claude Code engine (beta), this month', '$1.50', 'today $0.25'],
     ['openai-api-spend-month-openai-codex', 'OpenAI API · Codex engine, this month', '$2.00', 'today $0.00'],
   ]);
@@ -378,8 +379,8 @@ test('OpenAI API / Codex and Gemini API: today, this month and each path flip to
 
   const gemini = cards.find((card) => card.provider === 'gemini');
   assert.deepEqual(costSide(gemini), [
-    ['gemini-spend-today', 'Estimated today', '$0.10', null],
-    ['gemini-spend-month', 'Estimated this month', '$0.40', null],
+    ['gemini-spend-today', tEn('planUsage.modelBridge.today.label'), '$0.10', null],
+    ['gemini-spend-month', tEn('planUsage.modelBridge.month.label'), '$0.40', null],
   ]);
   assert.deepEqual(tokenSide(gemini), { 'gemini-spend-today': { value: '4k tokens' }, 'gemini-spend-month': { value: '12.2k tokens' } });
   assert.deepEqual(moneyMeters(gemini), ['gemini-monthly-cap']);
@@ -404,8 +405,8 @@ test('OpenAI images: every figure is vendor dollars, marked; the Gemini plan and
   });
   assert.deepEqual(costSide(images), [
     ['openai-images-today', 'Today', 'USD 4.10', 'USD 0.10 in progress · USD 0.20 estimated'],
-    ['openai-images-month', 'This month', 'USD 7.80', null],
-    ['openai-images-override', 'Allow for today', 'off', null],
+    ['openai-images-month', tEn('planUsage.openaiImage.month.label'), 'USD 7.80', null],
+    ['openai-images-override', tEn('planUsage.openaiImage.override.label'), 'off', null],
   ]);
   assert.deepEqual(tokenSide(images), {});
   assert.deepEqual(moneyFigures(images), ['openai-images-today', 'openai-images-month']);

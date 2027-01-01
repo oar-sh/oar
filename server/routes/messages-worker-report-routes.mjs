@@ -24,7 +24,7 @@ import {
   buildTerminalFailureTextForChat,
   normalizeSessionWorkerId,
 } from './messages-helpers.mjs';
-import { agentConversationOf, isAgent } from '../services/relay-principal.mjs';
+import { agentConversationOf, agentMayAct, isAgent, refuseOtherSession } from '../services/relay-principal.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { MODEL_BRIDGE_SPEND_CAP_PATH, modelBridgeKeyOwner } from '../../shared/model-bridge-providers.mjs';
 import { modelBridgeCapState } from '../services/plan-usage-model-bridge.mjs';
@@ -87,6 +87,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     relayActivityForQueueMessage,
     MAX_REQUEUE_RETRIES = 5,
     stallClock = relayStallClock,
+    sameConversation,
   } = deps;
   const turnStarts = turnStartLedgerFor(db);
   const {
@@ -105,6 +106,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     failConsumedQueueRow,
     settleRelayAbortControlsForQueueMessage,
     settleRelaySubagentAbortControlsForQueueMessage,
+    bind,
   } = shared;
 
   const listRecoverableProcessingOwnedBySession = db.prepare(`
@@ -311,6 +313,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     touchCli();
     const requester = readBridgeIdentity(req);
     const requesterSessionId = normalizeSessionWorkerId(requester?.sessionId);
+    if (requesterSessionId && !agentMayAct(req, requesterSessionId, sameConversation)) return refuseOtherSession(res);
     const settleFailedHandled = [];
     const settleFailedSkipped = [];
     let resyncBackgroundTasks = false;
@@ -517,7 +520,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
 
   // POST /api/grok-native-session — Grok worker persists the ACP session id so
   // later turns can session/load it across worker restarts.
-  app.post('/api/grok-native-session', auth, (req, res) => {
+  app.post('/api/grok-native-session', auth, bind, (req, res) => {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     const grokNativeSessionId = String(req.body?.grokNativeSessionId || '').trim();
@@ -590,7 +593,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // context-window breakdown after a turn. Claude sessions have no Copilot
   // events.jsonl to tail, so this is what feeds the composer indicator and the
   // context-usage modal for them.
-  app.post('/api/claude-context-usage', auth, (req, res) => {
+  app.post('/api/claude-context-usage', auth, bind, (req, res) => {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });
@@ -633,7 +636,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // the session/prompt result `_meta`. There is no ACP plan-quota API; the
   // relay stores the last turn and optionally accumulates spend into a local
   // monthly cycle when the user sets an allowance.
-  app.post('/api/grok-plan-usage', auth, (req, res) => {
+  app.post('/api/grok-plan-usage', auth, bind, (req, res) => {
     touchCli();
     if (!planUsageService) return res.status(500).json({ error: 'Plan usage storage is unavailable' });
     const conversationId = String(req.body?.conversationId || '').trim();
@@ -664,7 +667,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // account/rateLimits/updated it sees ({ conversationId, rateLimits }).
   // Only a codex-plan chat's: a key chat's limits are not the plan's. The
   // update is sparse; it is merged into the stored `codex-plan` row.
-  app.post(CODEX_PLAN_RATE_LIMITS_ROUTE, auth, (req, res) => {
+  app.post(CODEX_PLAN_RATE_LIMITS_ROUTE, auth, bind, (req, res) => {
     touchCli();
     if (!planUsageService?.saveSnapshot) return res.status(500).json({ error: 'Plan usage storage is unavailable' });
     const conversationId = String(req.body?.conversationId || '').trim();
@@ -687,7 +690,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // (a forced refresh on the account host): a refusal for good ends the
   // sign-in and stops every plan chat (onAccountEvent); an auth.json another
   // Codex rotated meanwhile stays signed in (codex-account.mjs).
-  app.post(CODEX_PLAN_SIGNED_OUT_ROUTE, auth, (req, res) => {
+  app.post(CODEX_PLAN_SIGNED_OUT_ROUTE, auth, bind, (req, res) => {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });
@@ -717,7 +720,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // come as `requests`: with a run id the process's running counts, booked
   // like the tokens; without one the turn's counts, booked as they are.
   // Priced from 2026-10-31 16:00 UTC.
-  app.post('/api/deepseek-plan-usage', auth, (req, res) => {
+  app.post('/api/deepseek-plan-usage', auth, bind, (req, res) => {
     touchCli();
     if (!planUsageService?.recordDeepSeekUsageReport) {
       return res.status(500).json({ error: 'Plan usage storage is unavailable' });
@@ -746,7 +749,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // keeps the session's mark, against which a resumed run's first result is
   // measured. What a report ran on is the posting worker's registered kind;
   // a body that says otherwise is logged as a fence failure.
-  app.post('/api/claude-api-usage', auth, (req, res) => {
+  app.post('/api/claude-api-usage', auth, bind, (req, res) => {
     touchCli();
     if (!claudeApiUsageService) return res.status(501).json({ error: 'Claude API usage storage is unavailable' });
     const conversationId = String(req.body?.conversationId || '').trim();
@@ -791,6 +794,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
     if (!parsed.ok) return res.status(400).json({ error: parsed.error });
     const { report } = parsed;
     const conversationId = report.conversationId;
+    if (!agentMayAct(req, conversationId, sameConversation)) return refuseOtherSession(res);
     if (!stmts.getConv?.get?.(conversationId)) return res.status(404).json({ error: 'Conversation not found' });
     // The binding's provider wins over the report's. A chat whose binding is
     // gone for a moment (a cache rebuild) still books, as the provider the
@@ -859,7 +863,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // Read from the live query transport at the end of a turn; the relay never
   // opens an extra turn to refresh it, so the newest reading is whatever the
   // last real turn produced.
-  app.post('/api/claude-plan-usage', auth, (req, res) => {
+  app.post('/api/claude-plan-usage', auth, bind, (req, res) => {
     touchCli();
     if (!planUsageService) return res.status(500).json({ error: 'Plan usage storage is unavailable' });
     // Same binding validation as every other provider usage route: only a
@@ -901,7 +905,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // POST /api/claude-usage-limit — the Claude worker forwards what the CLI
   // reported about the subscription's usage limit (a `rate_limit_event`): the
   // clients warn before the limit and show the reset once it is reached.
-  app.post('/api/claude-usage-limit', auth, (req, res) => {
+  app.post('/api/claude-usage-limit', auth, bind, (req, res) => {
     touchCli();
     if (!usageLimitPauseService) return res.status(501).json({ error: 'Usage limit handling is unavailable' });
     // The report is the account's, so only a Claude-bound conversation's
@@ -928,7 +932,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // spend; the event's `cost` is the premium multiplier, not money) and
   // `quotaSnapshots.cfi_overage` (overage, which `account.getQuota()`'s cached
   // read never shows).
-  app.post('/api/copilot-plan-usage', auth, (req, res) => {
+  app.post('/api/copilot-plan-usage', auth, bind, (req, res) => {
     touchCli();
     if (!planUsageService) return res.status(500).json({ error: 'Plan usage storage is unavailable' });
     // Stricter than the Claude route's binding check on purpose, and it has to
@@ -962,7 +966,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // billed usage. The relay diffs it against the stored checkpoint and books
   // the increase into the current billing cycle under the pool implied by the
   // model that ran the turn.
-  app.post('/api/cursor-plan-usage', auth, (req, res) => {
+  app.post('/api/cursor-plan-usage', auth, bind, (req, res) => {
     touchCli();
     if (!planUsageService) return res.status(500).json({ error: 'Plan usage storage is unavailable' });
     const agentId = String(req.body?.agentId || '').trim();
@@ -1001,7 +1005,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
 
   // POST /api/cursor-agent-id — Cursor worker persists the Cursor agent id so
   // later turns can resume the agent across worker restarts.
-  app.post('/api/cursor-agent-id', auth, (req, res) => {
+  app.post('/api/cursor-agent-id', auth, bind, (req, res) => {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     const cursorAgentId = String(req.body?.cursorAgentId || '').trim();
@@ -1030,7 +1034,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // context-window breakdown after a turn. Cursor sessions have no Copilot
   // events.jsonl to tail, so this is what feeds the composer indicator and the
   // context-usage modal for them.
-  app.post('/api/cursor-context-usage', auth, (req, res) => {
+  app.post('/api/cursor-context-usage', auth, bind, (req, res) => {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });
@@ -1069,7 +1073,7 @@ export function registerMessagesWorkerReportRoutes(app, deps, shared) {
   // context-window breakdown after a turn (per-prompt tokens from the ACP
   // result `_meta`). Grok sessions have no Copilot events.jsonl to tail, so
   // this is what feeds the composer indicator and the context-usage modal.
-  app.post('/api/grok-context-usage', auth, (req, res) => {
+  app.post('/api/grok-context-usage', auth, bind, (req, res) => {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });

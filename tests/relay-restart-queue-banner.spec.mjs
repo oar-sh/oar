@@ -2,6 +2,16 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { fakeWorkerFor, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn, escapeRe } from "./i18n-en.mjs";
+
+// The English of a key as a RegExp; a param given as ANY matches any text.
+const ANY = "\u0001";
+const textRe = (key, params, { whole = false } = {}) => {
+  const body = escapeRe(tEn(key, params)).split(ANY).join(".+");
+  return new RegExp(whole ? `^${body}$` : body);
+};
+const min = (minutes) => tEn("relays.restart.minutes", { minutes });
+const sessions = (count) => tEn("relays.restart.sessions", { count });
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -121,13 +131,13 @@ test.describe.serial("queued relay restart banner", () => {
     await loadApp(page, relay);
     await page.evaluate(() => window.openRestartRelayConfirmation());
     const body = page.locator("#summary-modal-body");
-    await expect(body).toContainText("The restart waits until these running turns end");
-    await expect(body).toContainText("new messages are held");
-    await expect(body).toContainText("After 30 min the banner asks");
-    await expect(body).toContainText("These background tasks keep running");
+    await expect(body).toContainText(tEn("relays.restart.confirmWaits"));
+    await expect(body).toContainText(new RegExp(`${textRe("relays.restart.confirmHeld").source}|${textRe("relays.restart.confirmHeldCount", { messages: ANY }).source}`));
+    await expect(body).toContainText(tEn("relays.restart.confirmAsksAfter", { wait: min(30) }));
+    await expect(body).toContainText(tEn("relays.restart.tasksKeepRunning"));
     await expect(body).toContainText("1 background agent: npm run export");
-    await expect(body.locator("button", { hasText: "Restart when idle" })).toBeVisible();
-    await expect(body.locator("button", { hasText: "Restart now" })).toBeVisible();
+    await expect(body.locator("button", { hasText: tEn("relays.restart.whenIdle") })).toBeVisible();
+    await expect(body.locator("button", { hasText: tEn("relays.restart.restartNow") })).toBeVisible();
     await page.evaluate(() => window.closeSummaryModal());
     background.worker.tasks.length = 0;
     await background.worker.publish();
@@ -143,13 +153,13 @@ test.describe.serial("queued relay restart banner", () => {
     const banner = page.locator("#pending-action-banner");
     await expect(banner).toHaveClass(/visible/);
     const row = banner.locator('.pending-action-row[data-pending="relay-shutdown"]');
-    await expect(row.locator(".pending-action-text")).toHaveText("🌄 Relay restart queued — waiting for 1 session");
-    await expect(row.locator(".relay-restart-waited")).toContainText("waited less than a minute of 30 min");
-    await expect(row.locator(".relay-restart-held")).toContainText("New messages are held until the restart");
+    await expect(row.locator(".pending-action-text")).toHaveText(`🌄 ${tEn("relays.restart.queuedWaiting", { what: sessions(1) })}`);
+    await expect(row.locator(".relay-restart-waited")).toContainText(tEn("relays.restart.waitedOf", { waited: tEn("relays.restart.lessThanMinute"), limit: min(30) }));
+    await expect(row.locator(".relay-restart-held")).toContainText(new RegExp(`${textRe("relays.restart.held").source}|${textRe("relays.restart.heldWaiting", { messages: ANY }).source}`));
     const link = row.locator(`.relay-restart-waiting-for a[data-conversation-id="${turn.conversationId}"]`);
     await expect(link).toBeVisible();
-    await expect(row.locator("button", { hasText: "Restart now" })).toBeVisible();
-    await expect(page.locator("#chat-menu-restart-relay")).toHaveText("🌄 Restart pending…");
+    await expect(row.locator("button", { hasText: tEn("relays.restart.restartNow") })).toBeVisible();
+    await expect(page.locator("#chat-menu-restart-relay")).toHaveText(`🌄 ${tEn('bots.restart.menuPending')}`);
 
     // The link opens the session it waits for.
     await link.click();
@@ -161,11 +171,11 @@ test.describe.serial("queued relay restart banner", () => {
     try {
       await loadApp(other, relay);
       const otherRow = other.locator('#pending-action-banner .pending-action-row[data-pending="relay-shutdown"]');
-      await expect(otherRow).toContainText("waiting for 1 session");
-      await otherRow.locator("button", { hasText: "Cancel restart" }).click();
+      await expect(otherRow).toContainText(tEn("relays.restart.queuedWaiting", { what: sessions(1) }));
+      await otherRow.locator("button", { hasText: tEn("relays.restart.cancelRestart") }).click();
       await expect(other.locator("#pending-action-banner")).not.toHaveClass(/visible/);
       await expect(banner).not.toHaveClass(/visible/);
-      await expect(page.locator("#chat-menu-restart-relay")).toHaveText("🌄 Restart web relay");
+      await expect(page.locator("#chat-menu-restart-relay")).toHaveText(`🌄 ${tEn('bots.restart.menu')}`);
     } finally {
       await otherContext.close();
     }
@@ -185,11 +195,11 @@ test.describe.serial("queued relay restart banner", () => {
       sent.push(route.request().postDataJSON());
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, accepted: true, status: "shutting_down" }) });
     });
-    await row.locator("button", { hasText: "Restart now" }).click();
+    await row.locator("button", { hasText: tEn("relays.restart.restartNow") }).click();
     const body = page.locator("#summary-modal-body");
-    await expect(body).toContainText("Restart now without waiting for 1 session");
-    await expect(body).toContainText("report back to the restarted relay");
-    await body.locator("button", { hasText: "Restart now" }).click();
+    await expect(body).toContainText(tEn("relays.restart.nowWithoutWaiting", { sessions: sessions(1) }));
+    await expect(body).toContainText(tEn("relays.restart.workersKeepRunning"));
+    await body.locator("button", { hasText: tEn("relays.restart.restartNow") }).click();
     await expect.poll(() => sent.length).toBe(1);
     expect(sent[0]).toEqual(expect.objectContaining({ restart: true, immediate: true }));
   });
@@ -223,9 +233,8 @@ test.describe.serial("queued relay restart past its maximum wait", () => {
     await queueRestart(relay);
     const row = page.locator('#pending-action-banner .pending-action-row[data-pending="relay-shutdown"]');
     await expect(row).toHaveAttribute("data-asking", "1", { timeout: MAX_WAIT_MS + 10_000 });
-    await expect(row.locator(".pending-action-text")).toContainText("has waited");
-    await expect(row.locator(".pending-action-text")).toContainText("for 1 session — restart now, keep waiting or cancel?");
-    await expect(row.locator("button")).toHaveText(["Restart now", /^Keep waiting/, "Cancel restart"]);
+    await expect(row.locator(".pending-action-text")).toContainText(textRe("relays.restart.askRestartFor", { waited: ANY, what: sessions(1) }));
+    await expect(row.locator("button")).toHaveText([tEn("relays.restart.restartNow"), textRe("relays.restart.keepWaiting", { wait: ANY }, { whole: true }), tEn("relays.restart.cancelRestart")]);
 
     // Still queued well past the wait: it asks, it does not restart.
     await sleep(MAX_WAIT_MS);
@@ -233,15 +242,15 @@ test.describe.serial("queued relay restart past its maximum wait", () => {
     expect(asking.payload.status).toBe("queued");
     expect(asking.payload.question).not.toBeNull();
 
-    await row.locator("button", { hasText: "Keep waiting" }).click();
+    await row.locator("button", { hasText: textRe("relays.restart.keepWaiting", { wait: ANY }) }).click();
     await expect(row).not.toHaveAttribute("data-asking", "1");
-    await expect(row.locator(".pending-action-text")).toHaveText("🌄 Relay restart queued — waiting for 1 session");
+    await expect(row.locator(".pending-action-text")).toHaveText(`🌄 ${tEn("relays.restart.queuedWaiting", { what: sessions(1) })}`);
     const extended = await apiOf(relay)("/api/relay/shutdown");
     expect(extended.payload.keptWaiting).toBe(1);
     // …and asks again after the next period.
     await expect(row).toHaveAttribute("data-asking", "1", { timeout: MAX_WAIT_MS + 10_000 });
 
-    await row.locator("button", { hasText: "Cancel restart" }).click();
+    await row.locator("button", { hasText: tEn("relays.restart.cancelRestart") }).click();
     await expect(page.locator("#pending-action-banner")).not.toHaveClass(/visible/);
     expect((await apiOf(relay)("/api/relay/shutdown")).payload.status).toBe("idle");
   });

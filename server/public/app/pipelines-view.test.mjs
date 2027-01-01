@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
+
 import { PIPELINES_CHANGED_EVENT as SERVER_EVENT } from '../../routes/pipeline-routes.mjs';
 import {
   PIPELINES_CHANGED_EVENT,
@@ -45,44 +47,44 @@ test('a newer revision counts; the engine\'s run edges and other pipelines do no
   const open = { id: 'ppl_1', key: 'demo', version: 3 };
   assert.equal(isNewRevision({ pipelineId: 'ppl_1', key: 'demo', version: 4, action: 'update' }, open), true);
   assert.equal(isNewRevision({ pipelineId: 'ppl_1', version: 3, action: 'update' }, open), false);
-  assert.equal(isNewRevision({ pipelineId: 'ppl_1', version: 9, action: 'run', runId: 'r1', change: 'step', state: 'running' }, open), false);
+  assert.equal(isNewRevision({ pipelineId: 'ppl_1', version: 9, action: 'run', runId: 'r1', change: 'step', state: 'running' }, open), false); // i18n-ignore: state and kind values are data
   assert.equal(isNewRevision({ pipelineId: 'ppl_2', version: 9, action: 'update' }, open), false);
   assert.equal(isNewRevision({ pipelineId: 'ppl_1', version: 4, action: 'control', controls: [] }, open), false, 'a flip is no revision');
   assert.equal(isNewRevision(null, open), false);
 });
 
 test('texts: state, actor, conflict', () => {
-  assert.equal(pipelineStateText({ state: 'active', paused: true }), 'active · paused');
-  assert.equal(pipelineStateText({}), 'draft');
-  assert.equal(actorText({ kind: 'person' }), 'you');
-  assert.equal(actorText({ kind: 'agent', conversationId: '0123456789abcdef', relayName: 'relay A' }), 'session 01234567 on relay A');
-  assert.equal(actorText(null), 'someone');
+  assert.equal(pipelineStateText({ state: 'active', paused: true }), tEn('pipelines.view.statePaused', { state: tEn('pipelines.view.stateActive') })); // i18n-ignore: state and kind values are data
+  assert.equal(pipelineStateText({}), tEn('pipelines.view.stateDraft'));
+  assert.equal(actorText({ kind: 'person' }), tEn('pipelines.view.actorYou'));
+  assert.equal(actorText({ kind: 'agent', conversationId: '0123456789abcdef', relayName: 'relay A' }), tEn('pipelines.view.actorSessionOn', { session: '01234567', relay: 'relay A' }));
+  assert.equal(actorText(null), tEn('pipelines.view.actorSomeone'));
   assert.match(conflictText({ version: 5, by: { kind: 'agent', conversationId: 'abcdefghij' } }), /changed elsewhere by session abcdefgh; it is at revision 5 now\.$/);
-  assert.equal(conflictText({}), 'This pipeline was changed elsewhere.');
+  assert.equal(conflictText({}), tEn('pipelines.view.conflict'));
 });
 
 test('the list: rows with state, revision and problems; the new form; empty and failed', () => {
   const list = renderPipelineList(doc, {
     pipelines: [
-      { id: 'ppl_1', key: 'demo', title: 'Demo', state: 'active', version: 4, problemCount: 0, updatedAt: '2026-12-01T08:00:00Z' },
-      { id: 'ppl_2', key: 'raw', title: '', state: 'draft', version: 1, problemCount: 2, mirror: { warning: { code: 'mirror_changed' } } },
+      { id: 'ppl_1', key: 'demo', title: 'Demo', state: 'active', version: 4, problemCount: 0, updatedAt: '2026-12-01T08:00:00Z' }, // i18n-ignore: state and kind values are data
+      { id: 'ppl_2', key: 'raw', title: '', state: 'draft', version: 1, problemCount: 2, mirror: { warning: { code: 'mirror_changed' } } }, // i18n-ignore: state and kind values are data
     ],
   });
   const rows = [...list.querySelectorAll('.pipeline-row')];
   assert.deepEqual(rows.map((row) => row.dataset.pipelineId), ['ppl_1', 'ppl_2']);
   assert.equal(rows[0].querySelector('.pipeline-name').textContent, 'Demo');
   assert.equal(rows[1].querySelector('.pipeline-name').textContent, 'raw');
-  assert.deepEqual([...rows[1].querySelectorAll('.pipeline-warn-badge')].map((badge) => badge.textContent), ['2 problems', 'mirror file changed']);
+  assert.deepEqual([...rows[1].querySelectorAll('.pipeline-warn-badge')].map((badge) => badge.textContent), [tEn('pipelines.view.problems', { count: 2 }), tEn('pipelines.shared.mirrorChanged')]);
   assert.ok(list.querySelector('[data-pipeline-new]'));
   const runs = renderPipelineList(doc, {
     pipelines: [
-      { id: 'ppl_3', key: 'busy', state: 'active', version: 1, runs: { last: { seq: 7, state: 'running', at: '2026-12-18T08:00:00Z' }, queued: 3, queueCap: 3, full: true } },
-      { id: 'ppl_4', key: 'idle', state: 'active', version: 1, runs: { last: null, queued: 0, queueCap: null, full: false } },
+      { id: 'ppl_3', key: 'busy', state: 'active', version: 1, runs: { last: { seq: 7, state: 'running', at: '2026-12-18T08:00:00Z' }, queued: 3, queueCap: 3, full: true } }, // i18n-ignore: state and kind values are data
+      { id: 'ppl_4', key: 'idle', state: 'active', version: 1, runs: { last: null, queued: 0, queueCap: null, full: false } }, // i18n-ignore: state and kind values are data
     ],
   });
   const [busy, idle] = runs.querySelectorAll('.pipeline-row-facts');
   assert.match(busy.textContent, /last run running .*3 runs queued/);
-  assert.deepEqual([...busy.querySelectorAll('.pipeline-warn-badge')].map((badge) => badge.textContent), ['queue full (3)']);
+  assert.deepEqual([...busy.querySelectorAll('.pipeline-warn-badge')].map((badge) => badge.textContent), [tEn('pipelines.view.queueFull', { cap: 3 })]);
   assert.doesNotMatch(idle.textContent, /last run|queued/);
   assert.equal(idle.querySelector('.pipeline-warn-badge'), null);
   assert.equal(renderPipelineList(doc, { narrow: true }).querySelector('[data-pipeline-new]'), null, 'no New on a narrow screen');
@@ -91,7 +93,7 @@ test('the list: rows with state, revision and problems; the new form; empty and 
   const form = renderPipelineList(doc, { creating: { key: 'x', title: '' }, createError: 'taken' });
   assert.equal(form.querySelector('input[name="key"]').value, 'x');
   assert.equal(form.querySelector('.pipelines-problem').textContent, 'taken');
-  assert.equal(renderPipelineList(doc, {}).querySelector('.pipelines-empty').textContent, 'No pipelines yet.');
+  assert.equal(renderPipelineList(doc, {}).querySelector('.pipelines-empty').textContent, tEn('pipelines.view.noPipelines'));
   assert.match(renderPipelineList(doc, { failed: 'HTTP 500' }).textContent, /could not be loaded: HTTP 500/);
 });
 
@@ -101,12 +103,12 @@ test('every field has its visible name as its label: the new pipeline\'s key and
   doc.body.append(form, text);
   try {
     const named = (control) => [...control.labels].map((label) => label.textContent.trim());
-    assert.deepEqual(named(form.querySelector('input[name="key"]')), ['Key']);
-    assert.deepEqual(named(form.querySelector('input[name="title"]')), ['Title']);
+    assert.deepEqual(named(form.querySelector('input[name="key"]')), [tEn('pipelines.view.keyField')]);
+    assert.deepEqual(named(form.querySelector('input[name="title"]')), [tEn('common.label.title')]);
     const area = text.querySelector('[data-pipeline-text]');
     assert.match(area.id, /^pipeline-text-area-\d+$/);
-    assert.equal(text.querySelector(`label[for="${area.id}"]`).textContent, 'Pipeline file');
-    assert.deepEqual(named(area), ['Pipeline file']);
+    assert.equal(text.querySelector(`label[for="${area.id}"]`).textContent, tEn('pipelines.view.textLabel'));
+    assert.deepEqual(named(area), [tEn('pipelines.view.textLabel')]);
     assert.notEqual(renderTextView(doc, { text: 'a' }).querySelector('textarea').id, area.id, 'an id of its own each time');
     for (const control of [...form.querySelectorAll('input'), area]) assert.equal(control.getAttribute('aria-label'), null, 'the label is its name');
   } finally {
@@ -116,22 +118,22 @@ test('every field has its visible name as its label: the new pipeline\'s key and
 });
 
 test('the editor frame: the Paused switch shows with the organizer and before the list answers, not without it', () => {
-  const pipeline = { id: 'ppl_1', key: 'demo', title: 'Demo', state: 'active', version: 2, paused: false, pausedBy: [] };
+  const pipeline = { id: 'ppl_1', key: 'demo', title: 'Demo', state: 'active', version: 2, paused: false, pausedBy: [] }; // i18n-ignore: state and kind values are data
   assert.ok(renderEditorFrame(doc, { pipeline }).querySelector('[data-pipeline-pause]'), 'unloaded: shown');
   assert.ok(renderEditorFrame(doc, { pipeline, organizer: true }).querySelector('[data-pipeline-pause]'));
   assert.equal(renderEditorFrame(doc, { pipeline, organizer: false }).querySelector('[data-pipeline-pause]'), null);
 });
 
 test('the editor frame: actions follow dirty, errors and problems; read-only has none', () => {
-  const pipeline = { id: 'ppl_1', key: 'demo', title: 'Demo', state: 'draft', version: 2 };
+  const pipeline = { id: 'ppl_1', key: 'demo', title: 'Demo', state: 'draft', version: 2 }; // i18n-ignore: state and kind values are data
   const clean = renderEditorFrame(doc, { pipeline });
   assert.equal(clean.querySelector('[data-pipeline-save]').disabled, true);
-  assert.equal(clean.querySelector('[data-pipeline-state]').dataset.pipelineState, 'active');
-  assert.equal(clean.querySelector('.pipeline-ok').textContent, 'no problems');
+  assert.equal(clean.querySelector('[data-pipeline-state]').dataset.pipelineState, 'active'); // i18n-ignore: state and kind values are data
+  assert.equal(clean.querySelector('.pipeline-ok').textContent, tEn('pipelines.view.noProblems'));
   const dirty = renderEditorFrame(doc, { pipeline, dirty: true, counts: { errors: 0, problems: 2 } });
   assert.equal(dirty.querySelector('[data-pipeline-save]').disabled, false);
   assert.equal(dirty.querySelector('[data-pipeline-state]').disabled, true, 'not active with problems');
-  assert.equal(dirty.querySelector('.pipeline-dirty').textContent, 'unsaved changes');
+  assert.equal(dirty.querySelector('.pipeline-dirty').textContent, tEn('pipelines.view.unsaved'));
   const broken = renderEditorFrame(doc, { pipeline, dirty: true, counts: { errors: 1, problems: 0 } });
   assert.equal(broken.querySelector('[data-pipeline-save]').disabled, true);
   const narrow = renderEditorFrame(doc, { pipeline, readOnly: true, narrow: true, mirror: { warning: { code: 'mirror_changed', message: 'changed on disk' } } });
@@ -146,9 +148,9 @@ test('the editor frame: actions follow dirty, errors and problems; read-only has
 });
 
 test('the editor frame: Run… runs an active pipeline, on a narrow screen too; the run form sits above the tabs', () => {
-  const draft = renderEditorFrame(doc, { pipeline: { id: 'ppl_1', key: 'demo', state: 'draft' } });
+  const draft = renderEditorFrame(doc, { pipeline: { id: 'ppl_1', key: 'demo', state: 'draft' } }); // i18n-ignore: state and kind values are data
   assert.equal(draft.querySelector('[data-pipeline-run]').disabled, true);
-  const active = { id: 'ppl_1', key: 'demo', state: 'active' };
+  const active = { id: 'ppl_1', key: 'demo', state: 'active' }; // i18n-ignore: state and kind values are data
   const narrow = renderEditorFrame(doc, { pipeline: active, readOnly: true, narrow: true });
   assert.equal(narrow.querySelector('[data-pipeline-run]').disabled, false);
   const form = doc.createElement('form');
@@ -189,7 +191,7 @@ test('the history: rows, the open diff coloured, Revert only for an older revisi
   assert.match(heads[0], /^#3reverted by you/);
   assert.match(heads[1], /^#2changed by session conv-123/);
   assert.equal(view.querySelector('.pipeline-revision-note').textContent, 'Reverted to revision 1');
-  assert.deepEqual([...view.querySelectorAll('.pipeline-diff-line')].map((line) => line.className.split('is-')[1]), ['file', 'file', 'hunk', 'context', 'removed', 'added']);
+  assert.deepEqual([...view.querySelectorAll('.pipeline-diff-line')].map((line) => line.className.split('is-')[1]), ['file', 'file', 'hunk', 'context', 'removed', 'added']); // i18n-ignore: state and kind values are data
   assert.equal(view.querySelector('[data-pipeline-revert]').dataset.pipelineRevert, '2');
   assert.equal(view.querySelector('[data-pipeline-older]').dataset.pipelineOlder, '1');
   assert.equal(renderHistory(doc, { revisions, version: 3, open: { rev: 3, diff } }).querySelector('[data-pipeline-revert]'), null, 'not the current one');
@@ -207,8 +209,8 @@ const SWITCHES = () => [
 test('the switches: real toggles named by their title; nothing without controls', () => {
   const line = renderControlSwitches(doc, { id: 'ppl_1', key: 'demo', title: 'Demo', controls: SWITCHES() });
   assert.equal(line.getAttribute('role'), 'group');
-  assert.equal(line.getAttribute('aria-label'), 'Switches of Demo');
-  assert.equal(renderControlSwitches(doc, { id: 'ppl_1', key: 'demo', controls: SWITCHES() }).getAttribute('aria-label'), 'Switches of demo');
+  assert.equal(line.getAttribute('aria-label'), tEn('pipelines.view.switchesOf', { name: 'Demo' }));
+  assert.equal(renderControlSwitches(doc, { id: 'ppl_1', key: 'demo', controls: SWITCHES() }).getAttribute('aria-label'), tEn('pipelines.view.switchesOf', { name: 'demo' }));
   const items = [...line.querySelectorAll('.pipeline-switch')];
   assert.deepEqual(items.map((item) => [item.tagName, item.type, item.getAttribute('role'), item.getAttribute('aria-checked'), item.textContent, item.dataset.pipelineControl, item.dataset.pipelineControlOf]), [
     ['BUTTON', 'button', 'switch', 'false', 'Maintenance window', 'window', 'ppl_1'],
@@ -223,17 +225,17 @@ test('the switches: real toggles named by their title; nothing without controls'
 test('the switches in the list (under the row) and in the editor\'s head', () => {
   const list = renderPipelineList(doc, {
     pipelines: [
-      { id: 'ppl_1', key: 'demo', state: 'active', version: 2, controls: SWITCHES() },
-      { id: 'ppl_2', key: 'plain', state: 'draft', version: 1 },
+      { id: 'ppl_1', key: 'demo', state: 'active', version: 2, controls: SWITCHES() }, // i18n-ignore: state and kind values are data
+      { id: 'ppl_2', key: 'plain', state: 'draft', version: 1 }, // i18n-ignore: state and kind values are data
     ],
   });
   const [withSwitches, without] = list.querySelectorAll('.pipeline-row');
   assert.equal(withSwitches.lastElementChild.className, 'pipeline-controls');
   assert.equal(withSwitches.querySelectorAll('[role="switch"]').length, 2);
   assert.equal(without.querySelector('.pipeline-controls'), null, 'nothing extra without controls');
-  const frame = renderEditorFrame(doc, { pipeline: { id: 'ppl_1', key: 'demo', state: 'draft', version: 2, controls: SWITCHES() } });
+  const frame = renderEditorFrame(doc, { pipeline: { id: 'ppl_1', key: 'demo', state: 'draft', version: 2, controls: SWITCHES() } }); // i18n-ignore: state and kind values are data
   assert.equal(frame.querySelectorAll('.pipeline-controls [role="switch"]').length, 2);
-  const narrow = renderEditorFrame(doc, { pipeline: { id: 'ppl_1', key: 'demo', state: 'draft', version: 2, controls: SWITCHES() }, readOnly: true, narrow: true });
+  const narrow = renderEditorFrame(doc, { pipeline: { id: 'ppl_1', key: 'demo', state: 'draft', version: 2, controls: SWITCHES() }, readOnly: true, narrow: true }); // i18n-ignore: state and kind values are data
   assert.equal(narrow.querySelectorAll('.pipeline-controls [role="switch"]').length, 2, 'a phone flips them too');
   assert.equal(narrow.querySelectorAll('[data-pipeline-agents-may-run][role="switch"]').length, 1, 'and the owner\'s agents switch');
 });
@@ -244,7 +246,7 @@ test('Agents may run and control: a switch on the pipeline\'s page, its line, th
   assert.equal(item.dataset.pipelineAgentsMayRun, 'ppl_1');
   assert.equal(item.getAttribute('role'), 'switch');
   assert.equal(item.getAttribute('aria-checked'), 'false');
-  assert.equal(item.textContent, 'Agents may run and control');
+  assert.equal(item.textContent, tEn('pipelines.view.agentsMayRunControl'));
   assert.equal(off.querySelectorAll('.pipeline-agent-access-note').length, 2, 'a line for each switch, no script note without scripts');
   assert.match(off.textContent, /without asking you/);
   const scripted = renderAgentAccess(doc, { id: 'ppl_1', agentsMayRun: true, model: { segments: { build: { type: 'script' }, review: { type: 'agent' }, test: { type: 'script' } } } });
@@ -269,8 +271,8 @@ test('Agent edits keep agents may run: the owner\'s second switch, off by defaul
   assert.equal(keep.dataset.pipelineAgentEditsKeep, 'ppl_1');
   assert.equal(keep.getAttribute('role'), 'switch');
   assert.equal(keep.getAttribute('aria-checked'), 'false');
-  assert.equal(keep.textContent, 'Agent edits keep agents may run');
-  assert.match(off.textContent, /On: a change by an agent you gave an edit grant or made maintainer leaves Agents may run as it is\. Paired relays still turn it off\./);
+  assert.equal(keep.textContent, tEn('pipelines.view.agentEditsKeep'));
+  assert.match(off.textContent, new RegExp(escapeRe(tEn('pipelines.view.agentEditsKeepNote'))));
   assert.match(off.textContent, /an agent's change turns this off\./);
   const on = renderAgentAccess(doc, { id: 'ppl_1', agentsMayRun: true, agentEditsKeep: true });
   assert.equal(on.querySelector('[data-pipeline-agent-edits-keep]').getAttribute('aria-checked'), 'true');
@@ -325,10 +327,10 @@ test('a refused flip goes back and says why; a failed request too', async () => 
   assert.deepEqual(fx.seen, ['on', 'off']);
   assert.equal(fx.listed.controls[0].value, 'off');
   assert.equal(fx.open.controls[0].value, 'off');
-  assert.deepEqual(fx.notices, ['Maintenance window stays off: This needs the pipeline\'s run grant.']);
+  assert.deepEqual(fx.notices, [tEn('pipelines.view.switchStaysOff', { name: 'Maintenance window', error: 'This needs the pipeline\'s run grant.' })]);
   assert.equal(await fx.flips.flip('ppl_1', 'reviewer'), false);
   assert.equal(fx.listed.controls[1].value, 'on');
-  assert.equal(fx.notices[1], 'reviewer stays on: network down');
+  assert.equal(fx.notices[1], tEn('pipelines.view.switchStaysOn', { name: 'reviewer', error: 'network down' }));
 });
 
 test('a second tap while the first is out does nothing; the socket\'s flip shows at once', async () => {
@@ -346,9 +348,9 @@ test('a second tap while the first is out does nothing; the socket\'s flip shows
 
 test('a flip paints in place: the same nodes, the focused switch keeps focus, in the list and the editor\'s head', () => {
   const { document: page } = new JSDOM('<!doctype html><body></body>').window;
-  const pipeline = { id: 'ppl_1', key: 'demo', state: 'active', version: 2, controls: SWITCHES() };
+  const pipeline = { id: 'ppl_1', key: 'demo', state: 'active', version: 2, controls: SWITCHES() }; // i18n-ignore: state and kind values are data
   const root = page.createElement('div');
-  root.append(renderPipelineList(page, { pipelines: [pipeline, { id: 'ppl_2', key: 'other', state: 'draft', version: 1, controls: SWITCHES() }] }), renderEditorFrame(page, { pipeline }));
+  root.append(renderPipelineList(page, { pipelines: [pipeline, { id: 'ppl_2', key: 'other', state: 'draft', version: 1, controls: SWITCHES() }] }), renderEditorFrame(page, { pipeline })); // i18n-ignore: state and kind values are data
   page.body.append(root);
   const switchesOf = (id, key) => [...root.querySelectorAll(`.pipeline-switch[data-pipeline-control-of="${id}"][data-pipeline-control="${key}"]`)];
   const [inList, inHead] = switchesOf('ppl_1', 'window');
@@ -369,30 +371,30 @@ test('a flip paints in place: the same nodes, the focused switch keeps focus, in
 });
 
 test('the maintainer line in the editor\'s head: who, allowed, Allow pending, not allowed, problems; none without one', () => {
-  const pipeline = { id: 'ppl_1', key: 'demo', state: 'draft', version: 1 };
+  const pipeline = { id: 'ppl_1', key: 'demo', state: 'draft', version: 1 }; // i18n-ignore: state and kind values are data
   assert.equal(renderMaintainerLine(doc, pipeline), null);
   assert.equal(renderEditorFrame(doc, { pipeline }).querySelector('.pipeline-maintainer'), null);
-  assert.equal(maintainerWhoText({ kind: 'permanent', session: '0123456789abcdef' }), 'session 01234567');
-  assert.equal(maintainerWhoText({ kind: 'spawned' }), 'a session started for its cases');
+  assert.equal(maintainerWhoText({ kind: 'permanent', session: '0123456789abcdef' }), tEn('pipelines.view.actorSession', { session: '01234567' }));
+  assert.equal(maintainerWhoText({ kind: 'spawned' }), tEn('pipelines.view.maintainerSpawned'));
   const line = (maintainer) => renderMaintainerLine(doc, { ...pipeline, maintainer });
   const parts = (node) => [...node.children].map((child) => child.textContent);
-  assert.deepEqual(parts(line({ kind: 'spawned', state: 'allowed' })), ['Maintainer: a session started for its cases', 'allowed']);
-  const waiting = line({ kind: 'permanent', session: 'abcdef0123456789', state: 'waiting', message: 'maintainer waiting for the owner\'s Allow' });
-  assert.deepEqual(parts(waiting), ['Maintainer: session abcdef01', 'Allow pending', 'Allow it on its card in the Inbox; until then its cases go to you.']);
+  assert.deepEqual(parts(line({ kind: 'spawned', state: 'allowed' })), [tEn('pipelines.view.maintainer', { who: tEn('pipelines.view.maintainerSpawned') }), tEn('pipelines.view.maintainerAllowed')]); // i18n-ignore: state and kind values are data
+  const waiting = line({ kind: 'permanent', session: 'abcdef0123456789', state: 'waiting', message: 'maintainer waiting for the owner\'s Allow' }); // i18n-ignore: state and kind values are data
+  assert.deepEqual(parts(waiting), [tEn('pipelines.view.maintainer', { who: tEn('pipelines.view.actorSession', { session: 'abcdef01' }) }), tEn('pipelines.view.maintainerWaiting'), tEn('pipelines.view.maintainerAllowNote')]);
   assert.equal(waiting.querySelector('.pipeline-maintainer-state').className, 'pipeline-maintainer-state is-waiting');
-  assert.deepEqual(parts(line({ kind: 'spawned', state: 'denied', message: 'the owner said <b>no</b>' })), ['Maintainer: a session started for its cases', 'not allowed', 'the owner said <b>no</b>']);
+  assert.deepEqual(parts(line({ kind: 'spawned', state: 'denied', message: 'the owner said <b>no</b>' })), [tEn('pipelines.view.maintainer', { who: tEn('pipelines.view.maintainerSpawned') }), tEn('pipelines.view.maintainerDenied'), 'the owner said <b>no</b>']);
   assert.equal(line({ kind: 'spawned', state: 'denied', message: 'the owner said <b>no</b>' }).querySelector('b'), null, 'drawn as text');
-  assert.deepEqual(parts(line({ kind: 'spawned', state: 'invalid', message: 'maintainer has problems' })).slice(1), ['has problems', 'maintainer has problems']);
-  assert.equal(line({ kind: 'spawned', state: 'odd' }).querySelector('.pipeline-maintainer-state').textContent, 'has problems', 'an unknown state is not called allowed');
+  assert.deepEqual(parts(line({ kind: 'spawned', state: 'invalid', message: 'maintainer has problems' })).slice(1), [tEn('pipelines.view.maintainerInvalid'), 'maintainer has problems']);
+  assert.equal(line({ kind: 'spawned', state: 'odd' }).querySelector('.pipeline-maintainer-state').textContent, tEn('pipelines.view.maintainerInvalid'), 'an unknown state is not called allowed');
   // The head shows it, after the owner's switch, before the tabs; a narrow screen too.
-  const frame = renderEditorFrame(doc, { pipeline: { ...pipeline, maintainer: { kind: 'spawned', state: 'waiting' } }, readOnly: true, narrow: true });
-  assert.equal(frame.querySelector('.pipeline-maintainer-state').textContent, 'Allow pending');
+  const frame = renderEditorFrame(doc, { pipeline: { ...pipeline, maintainer: { kind: 'spawned', state: 'waiting' } }, readOnly: true, narrow: true }); // i18n-ignore: state and kind values are data
+  assert.equal(frame.querySelector('.pipeline-maintainer-state').textContent, tEn('pipelines.view.maintainerWaiting'));
   assert.ok(frame.querySelector('.pipeline-maintainer').compareDocumentPosition(frame.querySelector('.pipeline-tabs')) & 4);
 });
 
 test('the maintainer line: an allowed maintainer shows no note, whatever its message says', () => {
-  const pipeline = { id: 'ppl_1', key: 'demo', state: 'draft', version: 1 };
-  const allowed = renderMaintainerLine(doc, { ...pipeline, maintainer: { kind: 'permanent', session: 'abcdef0123456789', state: 'allowed', message: 'maintainer allowed by the owner' } });
-  assert.deepEqual([...allowed.children].map((child) => child.textContent), ['Maintainer: session abcdef01', 'allowed']);
+  const pipeline = { id: 'ppl_1', key: 'demo', state: 'draft', version: 1 }; // i18n-ignore: state and kind values are data
+  const allowed = renderMaintainerLine(doc, { ...pipeline, maintainer: { kind: 'permanent', session: 'abcdef0123456789', state: 'allowed', message: 'maintainer allowed by the owner' } }); // i18n-ignore: state and kind values are data
+  assert.deepEqual([...allowed.children].map((child) => child.textContent), [tEn('pipelines.view.maintainer', { who: tEn('pipelines.view.actorSession', { session: 'abcdef01' }) }), tEn('pipelines.view.maintainerAllowed')]);
   assert.equal(allowed.querySelector('.pipeline-maintainer-note'), null);
 });

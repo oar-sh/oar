@@ -9,6 +9,7 @@ import express from 'express';
 import Database from 'better-sqlite3';
 
 import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 import { registerAuthRoutes, createSessionRevocationEffects, affectedRelaysOf, requestBaseUrl, signInLink, AUTH_NOTICE_IDS } from './auth-routes.mjs';
 import { createRelayAuth } from '../services/relay-auth.mjs';
 import { createOwnerSecretStore, OWNER_HASH_SETTING_KEY } from '../services/owner-secret-store.mjs';
@@ -608,7 +609,7 @@ test('new sign-in notices: shown to every other browser and sent to their socket
     assert.deepEqual(forLaptop.signins.map((notice) => notice.sessionId), [phone.id]);
     const notice = forLaptop.signins[0];
     assert.equal(notice.label, 'Chrome on Android');
-    assert.equal(notice.viaLabel, 'the relay token');
+    assert.equal(notice.viaLabel, tEn('security.via.token'));
     assert.equal(notice.dismissible, true);
     assert.deepEqual(forLaptop.recommendations, []);
     // The phone sees the laptop's sign-in, not its own.

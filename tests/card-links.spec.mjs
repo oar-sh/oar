@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { attemptOf, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { waitForLiveSocket } from "./helpers/browser-signin.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -69,6 +70,10 @@ test.describe.serial("links in question cards", () => {
     await page.goto(`${relayA.baseUrl}/?token=${encodeURIComponent(relayA.token)}`);
     await page.waitForFunction(() => typeof window.openConversation === "function" && typeof window.toggleInboxView === "function");
     await expect(page.locator("#startup-loading")).toHaveCount(0);
+    // The start is over (it opens a chat or a view of its own until then) and
+    // the socket is up: what the test opens next stays open.
+    await expect(page.locator("html")).toHaveAttribute("data-app-start", "done", { timeout: 30_000 });
+    await waitForLiveSocket(page);
   }
 
   /** The one link under `host`: the preview address, opening in a new tab. */

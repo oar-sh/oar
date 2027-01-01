@@ -14,6 +14,7 @@ import {
   remoteRelayReAddAdvice,
 } from '../../shared/remote-relay-contract.mjs';
 import { isDirectAgentRequest } from './remote-relay-inbound.mjs';
+import { tServer } from '../i18n.mjs';
 
 // Peer keys: a paired relay signs in here with a key of its own (`oarp1_…`),
 // so the relay part of every origin it sends is the registry entry the key
@@ -608,7 +609,7 @@ export function createPeerKeyService({
       if (!(Number(entry.protocol) >= REMOTE_RELAY_PEER_KEY_PROTOCOL)) {
         return { ok: false, code: 'older', error: `Relay "${entry.name}" runs an older OAR without keys` };
       }
-      if (!toText(entry.relayId)) return { ok: false, code: 'unknown-id', error: 'The relay id of that relay is not known yet' };
+      if (!toText(entry.relayId)) return { ok: false, code: 'unknown-id', error: tServer('en', 'errors.unknownId', 'The relay id of that relay is not known yet') };
       const credential = credentialFor(entry);
       if (!credential) return { ok: false, code: 'no-credential', error: `This relay holds no credential for "${entry.name}" to send a key with` };
       const key = mintPeerKey(randomBytes);
@@ -934,7 +935,7 @@ export function createPeerKeyService({
     const input = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
     const relayId = toText(input.relayId).slice(0, 100);
     if (!relayId) return { status: 400, body: { error: 'relayId is required', code: REMOTE_RELAY_ERROR_CODES.invalidInput } };
-    if (relayId === registry.instanceId()) return { status: 400, body: { error: 'A relay cannot pair with itself', code: 'SELF' } };
+    if (relayId === registry.instanceId()) return { status: 400, body: { error: tServer('en', 'errors.self', 'A relay cannot pair with itself'), code: 'SELF' } };
     const protocol = Number(input.protocol);
     let holder;
     try {

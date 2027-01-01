@@ -5,7 +5,13 @@
 // uses them too). DOM nodes are built with createElement and textContent
 // only: every string here comes from a worker's output.
 
+import { t, tp } from './i18n-core.mjs';
 import { ansiToSegments, stallMinutes } from './task-output-text.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
+const sepLabel = (label, value) => t('common.sep.label', '{label}: {value}', { label, value });
 
 // Mirrors the stall setting's bounds in shared/task-output-text.mjs.
 export const DEFAULT_TASK_STALL_MINUTES = 10;
@@ -37,12 +43,12 @@ export function runnerChip(health) {
   if (!passed && !failed && !skipped) return null;
   const text = failed ? `✓ ${passed} ✘ ${failed}` : `✓ ${passed}`;
   const runner = String(health?.runner || '').trim();
-  const titleParts = [`${passed} passed`, `${failed} failed`];
-  if (skipped) titleParts.push(`${skipped} skipped`);
+  const titleParts = [t('tasks.chip.passed', '{count} passed', { count: passed }), t('tasks.chip.failed', '{count} failed', { count: failed })];
+  if (skipped) titleParts.push(t('tasks.chip.skipped', '{count} skipped', { count: skipped }));
   return {
     text,
     failed: failed > 0,
-    title: `${runner ? `${runner}: ` : ''}${titleParts.join(', ')}`,
+    title: runner ? sepLabel(runner, sepList(titleParts)) : sepList(titleParts),
   };
 }
 
@@ -55,7 +61,7 @@ export function stallHint(lastOutputAt, thresholdMinutes, now = Date.now()) {
   if (minutes == null || minutes < 1) return null;
   return {
     minutes,
-    text: `no output for ${minutes} min`,
+    text: t('tasks.stall.quiet', 'no output for {minutes} min', { minutes }),
     warn: minutes >= normalizeStallThreshold(thresholdMinutes),
   };
 }
@@ -73,10 +79,10 @@ export function endedOutcome(task) {
   const stopped = status === 'stopped' || status === 'killed' || status === 'cancelled';
   const unknown = !failed && !stopped && !hasExit && status === 'unknown';
   const label = failed
-    ? (hasExit ? `failed, exit code ${Number(exitCode)}` : 'failed')
-    : stopped ? 'stopped'
-      : unknown ? 'ended, result unknown'
-        : status === 'completed' || (hasExit && Number(exitCode) === 0) ? 'completed' : 'ended';
+    ? (hasExit ? t('tasks.outcome.failedExit', 'failed, exit code {code}', { code: Number(exitCode) }) : t('tasks.outcome.failed', 'failed'))
+    : stopped ? t('tasks.outcome.stopped', 'stopped')
+      : unknown ? t('tasks.outcome.unknown', 'ended, result unknown')
+        : status === 'completed' || (hasExit && Number(exitCode) === 0) ? t('tasks.outcome.completed', 'completed') : t('tasks.outcome.ended', 'ended');
   return {
     icon: failed ? '✘' : stopped ? '■' : unknown ? '?' : '✓',
     ok: !failed && !stopped && !unknown,
@@ -90,7 +96,7 @@ export function stepsLabel(steps) {
   const number = Number(steps);
   if (!Number.isFinite(number) || number < 0) return '';
   const whole = Math.floor(number);
-  return `${whole} step${whole === 1 ? '' : 's'}`;
+  return tp('tasks.fold.steps', { one: '{count} step', other: '{count} steps' }, { count: whole });
 }
 
 /** Whether a row opens the console: shell and Monitor tasks with output. */
@@ -112,11 +118,24 @@ export function taskOutputUnavailable(task) {
  * output route imports these) and the row's hover title, in one wording.
  */
 export const TASK_OUTPUT_NONE_MESSAGES = Object.freeze({
-  provider: 'Output is not available for this provider.',
-  subagent: 'Sub-agents have no shell output; open the sub-agent view.',
-  noOutputFile: 'This session did not report an output file for this task. Sessions started before the task console need a restart to show output.',
-  noPath: 'Output is not available for this task.',
+  provider: 'Output is not available for this provider.', // i18n-ignore: the relay's answer, also to agents; the page reads taskOutputNoneText
+  subagent: 'Sub-agents have no shell output; open the sub-agent view.', // i18n-ignore: as above
+  noOutputFile: 'This session did not report an output file for this task. Sessions started before the task console need a restart to show output.', // i18n-ignore: as above
+  noPath: 'Output is not available for this task.', // i18n-ignore: as above
 });
+
+const TASK_OUTPUT_NONE_TEXT = {
+  provider: () => t('tasks.none.provider', 'Output is not available for this provider.'),
+  subagent: () => t('tasks.none.subagent', 'Sub-agents have no shell output; open the sub-agent view.'),
+  noOutputFile: () => t('tasks.none.noOutputFile', 'This session did not report an output file for this task. Sessions started before the task console need a restart to show output.'),
+  noPath: () => t('tasks.none.noPath', 'Output is not available for this task.'),
+};
+
+/** One of the relay's no-output answers in the page's language; any other text as it came. */
+export function taskOutputNoneText(message) {
+  const name = Object.keys(TASK_OUTPUT_NONE_MESSAGES).find((key) => TASK_OUTPUT_NONE_MESSAGES[key] === message);
+  return name ? TASK_OUTPUT_NONE_TEXT[name]() : String(message ?? '');
+}
 
 // ─── Commands piped into tail ────────────────────────────────────────────────
 
@@ -238,11 +257,11 @@ export function taskPipeHold(task) {
 /** What the console and the quiet row say about a command piped into `program`. */
 export function pipeHoldNotice(program) {
   if (!program) return null;
-  const hint = 'Logging to a file instead (> run.log 2>&1) and following that file shows it live.';
+  const hint = t('tasks.pipe.hint', 'Logging to a file instead (> run.log 2>&1) and following that file shows it live.');
   return {
-    text: `Output stops here: this command pipes into ${program}, so the rest arrives when it ends.`,
+    text: t('tasks.pipe.text', 'Output stops here: this command pipes into {program}, so the rest arrives when it ends.', { program }),
     hint,
-    title: `This command pipes into ${program}, so its output arrives when it ends. ${hint}`,
+    title: t('tasks.pipe.title', 'This command pipes into {program}, so its output arrives when it ends. {hint}', { program, hint }),
   };
 }
 
@@ -347,14 +366,14 @@ export function findFirstFailureIndex(lines) {
 export function consoleMetaParts({ task, elapsed, ended, status, exitCode, kind }) {
   const parts = [];
   const type = String(task?.taskType || '').trim();
-  parts.push(type === 'monitor' ? 'Monitor' : type === 'local_bash' ? 'Shell' : (type || 'Task'));
+  parts.push(type === 'monitor' ? t('tasks.console.monitor', 'Monitor') : type === 'local_bash' ? t('tasks.tools.name.shell', 'Shell') : (type || t('tasks.console.task', 'Task')));
   if (elapsed) parts.push(elapsed);
   if (ended) parts.push(endedOutcome({ status, exitCode }).label);
   // Held since a relay restart until its worker reports.
-  else if (status === 'held') parts.push('waiting for its worker after the relay restart');
-  else parts.push('running');
-  if (kind === 'snapshot') parts.push('last 8 KB, read again every 3 s');
-  if (kind === 'spool' && task?.mirrored) parts.push("output mirrored from the runtime's recent window");
+  else if (status === 'held') parts.push(t('tasks.console.held', 'waiting for its worker after the relay restart'));
+  else parts.push(t('common.state.running', 'running'));
+  if (kind === 'snapshot') parts.push(t('tasks.console.snapshot', 'last 8 KB, read again every 3 s'));
+  if (kind === 'spool' && task?.mirrored) parts.push(t('tasks.console.mirrored', "output mirrored from the runtime's recent window"));
   return parts;
 }
 
@@ -395,7 +414,7 @@ export const TASK_CONSOLE_MAX_LOADED_BYTES = 5 * 1024 * 1024;
 export function loadEarlierState({ hasMoreBefore, loadedBytes, loading = false }) {
   if (!hasMoreBefore) return { hidden: true, disabled: true, text: '' };
   if (Number(loadedBytes) >= TASK_CONSOLE_MAX_LOADED_BYTES) {
-    return { hidden: false, disabled: true, text: 'older output not loaded' };
+    return { hidden: false, disabled: true, text: t('tasks.console.olderNotLoaded', 'older output not loaded') };
   }
-  return { hidden: false, disabled: !!loading, text: loading ? 'Loading…' : 'Load earlier' };
+  return { hidden: false, disabled: !!loading, text: loading ? t('common.status.loading', 'Loading…') : t('tasks.console.loadEarlier', 'Load earlier') };
 }

@@ -12,9 +12,13 @@
 // and titles go into the page as text only.
 
 import { IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
-import { apiFetchOrThrow } from './api-client.js';
+import { apiFetchOrThrow, errorText } from './api-client.js';
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
-import { formatRelativeTime } from './remote-relays-settings.js';
+import { fmtAgo, fmtDate, sourceFormats, t, tp } from './i18n-core.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
 
 const CODE_TICK_MS = 1_000;
 const COPY_RESET_MS = 2_000;
@@ -46,21 +50,28 @@ export function describePairingExpiry(expiresAt, now = Date.now()) {
   const at = Date.parse(toText(expiresAt));
   if (!Number.isFinite(at) || at <= now) return '';
   const seconds = Math.ceil((at - now) / 1000);
-  const until = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const left = seconds >= 60 ? `${Math.ceil(seconds / 60)} min left` : `${seconds} s left`;
-  return `Works once, until ${until} (${left}).`;
+  const until = fmtDate(at, { hour: '2-digit', minute: '2-digit' });
+  const left = seconds >= 60
+    ? t('general.browserLink.minutesLeft', '{minutes} min left', { minutes: sourceFormats().fmtNumber(Math.ceil(seconds / 60)) })
+    : t('general.browserLink.secondsLeft', '{seconds} s left', { seconds: sourceFormats().fmtNumber(seconds) });
+  return t('general.browserLink.codeExpiry', 'Works once, until {until} ({left}).', { until, left });
 }
 
-/** One shared tab as a line: "example.com · Title (look, paused)". */
+/**
+ * One shared tab as a line: "example.com · Title (look, paused)". The modes
+ * are the extension's own words (look, debug), as its share menu names them.
+ */
 export function describeSharedTab(tab) {
-  const where = toText(tab?.site) || toText(tab?.url) || 'a tab';
+  const where = toText(tab?.site) || toText(tab?.url) || t('general.browserLink.aTab', 'a tab');
   const title = toText(tab?.title);
   const flags = [toText(tab?.mode) === 'debug' ? 'debug' : 'look'];
-  if (tab?.paused === true) flags.push('paused');
-  return `${where}${title ? ` · ${title}` : ''} (${flags.join(', ')})`;
+  if (tab?.paused === true) flags.push(t('general.browserLink.paused', 'paused'));
+  return `${where}${title ? ` · ${title}` : ''} (${sepList(flags)})`;
 }
 
-export const SECOND_COPY_HINT = 'Share from the copy with this ID. Another copy of the extension cannot reach agents.';
+function secondCopyHint() {
+  return t('general.browserLink.secondCopyHint', 'Share from the copy with this ID. Another copy of the extension cannot reach agents.');
+}
 
 /**
  * The links a later pairing under the same browser name replaced: id → the
@@ -95,17 +106,21 @@ export function replacedLinks(list) {
 export function describeBrowserLink(link, now = Date.now(), { replacedAt = '' } = {}) {
   const tabs = Array.isArray(link?.tabs) ? link.tabs : [];
   const parts = [
-    link?.connected === true ? 'Connected' : 'Not connected',
-    `linked ${formatRelativeTime(link?.createdAt, now)}`,
+    link?.connected === true ? t('general.browserLink.connected', 'Connected') : t('general.browserLink.notConnected', 'Not connected'),
+    t('general.browserLink.linked', 'linked {when}', { when: fmtAgo(link?.createdAt, 'round', { now }) }),
   ];
-  if (replacedAt) parts.push(`replaced ${formatRelativeTime(replacedAt, now)}`);
-  parts.push(link?.lastSeenAt ? `last seen ${formatRelativeTime(link.lastSeenAt, now)}` : 'never connected');
-  if (link?.connected === true) parts.push(tabs.length === 1 ? '1 shared tab' : `${tabs.length} shared tabs`);
+  if (replacedAt) parts.push(t('general.browserLink.replaced', 'replaced {when}', { when: fmtAgo(replacedAt, 'round', { now }) }));
+  parts.push(link?.lastSeenAt
+    ? t('general.browserLink.lastSeen', 'last seen {when}', { when: fmtAgo(link.lastSeenAt, 'round', { now }) })
+    : t('general.browserLink.neverConnected', 'never connected'));
+  if (link?.connected === true) {
+    parts.push(tp('general.browserLink.sharedTabs', { one: '{count} shared tab', other: '{count} shared tabs' }, { count: tabs.length }));
+  }
   return {
-    name: toText(link?.label) || 'Browser',
+    name: toText(link?.label) || t('general.browserLink.browser', 'Browser'),
     meta: parts.join(' · '),
     extension: toText(link?.extensionId),
-    hint: replacedAt ? '' : SECOND_COPY_HINT,
+    hint: replacedAt ? '' : secondCopyHint(),
     replaced: Boolean(replacedAt),
     tabs: link?.connected === true ? tabs.map(describeSharedTab) : [],
   };
@@ -154,7 +169,7 @@ function buildLinkRow(link, now, replacedAt) {
   if (toText(link.userAgent)) line.title = toText(link.userAgent);
   const ext = document.createElement('div');
   ext.className = 'settings-help browser-link-extension';
-  ext.textContent = `Extension ${extension}`;
+  ext.textContent = t('general.browserLink.extension', 'Extension {id}', { id: extension });
   info.append(title, line, ext);
   if (hint) {
     const hintLine = document.createElement('div');
@@ -174,7 +189,7 @@ function buildLinkRow(link, now, replacedAt) {
   }
 
   const rowBusy = busy.has(`revoke:${link.id}`);
-  row.append(info, rowButton(rowBusy ? 'Revoking…' : 'Revoke', () => revokeBrowserLink(link), {
+  row.append(info, rowButton(rowBusy ? t('general.browserLink.revoking', 'Revoking…') : t('common.action.revoke', 'Revoke'), () => revokeBrowserLink(link), {
     disabled: rowBusy,
     className: 'browser-link-revoke-btn',
   }));
@@ -189,8 +204,8 @@ export function renderBrowserLinks(now = Date.now()) {
     for (const link of links) list.append(buildLinkRow(link, now, replaced.get(link.id) || ''));
   }
   if (linksError) setStatus('browser-link-status', 'error', linksError);
-  else if (!linksLoaded) setStatus('browser-link-status', '', 'Loading the linked browsers…');
-  else if (!links.length) setStatus('browser-link-status', '', 'No browser is linked.');
+  else if (!linksLoaded) setStatus('browser-link-status', '', t('general.browserLink.loading', 'Loading the linked browsers…'));
+  else if (!links.length) setStatus('browser-link-status', '', t('general.browserLink.none', 'No browser is linked.'));
   else setStatus('browser-link-status', '', '');
   const toggle = el('browser-link-agents-toggle');
   if (toggle) {
@@ -198,7 +213,7 @@ export function renderBrowserLinks(now = Date.now()) {
     toggle.disabled = busy.has('agents') || !linksLoaded;
   }
   const urlLine = el('browser-link-relay-url');
-  if (urlLine) urlLine.textContent = relayUrl || 'unknown';
+  if (urlLine) urlLine.textContent = relayUrl || t('general.browserLink.urlUnknown', 'unknown');
 }
 
 function stopPairingTimer() {
@@ -219,7 +234,9 @@ export function renderPairingCode(now = Date.now()) {
   const button = el('browser-link-code-btn');
   if (button) {
     button.disabled = busy.has('code');
-    button.textContent = pairing ? 'Make a new pairing code' : 'Make a pairing code';
+    button.textContent = pairing
+      ? t('general.browserLink.newCode', 'Make a new pairing code')
+      : t('general.browserLink.makeCode', 'Make a pairing code');
   }
   const box = el('browser-link-code');
   const input = el('browser-link-code-input');
@@ -255,10 +272,12 @@ async function loadBrowserLinks() {
     // A link made after the code: the code is used up.
     if (pairing && links.some((link) => !pairing.linkIds.has(link.id) && !before.has(link.id))) {
       clearPairingCode();
-      showTransientRelayNotice('A browser was linked with the pairing code. Make a new code to link another.');
+      showTransientRelayNotice(t('general.browserLink.codeUsed', 'A browser was linked with the pairing code. Make a new code to link another.'));
     }
   } catch (error) {
-    linksError = `Could not load the linked browsers: ${error?.message || 'unknown error'}`;
+    linksError = t('general.browserLink.loadFailed', 'Could not load the linked browsers: {error}', {
+      error: errorText(error) || t('common.error.unknown', 'unknown error'),
+    });
   }
 }
 
@@ -269,7 +288,7 @@ export async function makePairingCode() {
   try {
     const payload = await apiFetchOrThrow('/api/browser-link/codes', { method: 'POST', body: '{}' });
     const code = toText(payload?.code);
-    if (!code) throw new Error('The relay sent no code.');
+    if (!code) throw new Error(t('general.browserLink.noCode', 'The relay sent no code.'));
     if (toText(payload?.relayUrl)) relayUrl = toText(payload.relayUrl);
     pairing = { code, expiresAt: payload.expiresAt, madeAt: Date.now(), linkIds: new Set(links.map((link) => link.id)) };
     stopPairingTimer();
@@ -277,7 +296,7 @@ export async function makePairingCode() {
     pairingTimer?.unref?.();
     return pairing;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'The pairing code could not be made.');
+    showTransientRelayNotice(errorText(error) || t('general.browserLink.codeFailed', 'The pairing code could not be made.'));
     return null;
   } finally {
     busy.delete('code');
@@ -295,10 +314,12 @@ export async function revokeBrowserLink(link) {
   try {
     await apiFetchOrThrow(`/api/browser-link/${encodeURIComponent(id)}`, { method: 'DELETE' });
     links = links.filter((row) => row.id !== id);
-    showTransientRelayNotice(`${toText(link.label) || 'The browser'} is no longer linked.`);
+    showTransientRelayNotice(toText(link.label)
+      ? t('general.browserLink.revokedNamed', '{name} is no longer linked.', { name: toText(link.label) })
+      : t('general.browserLink.revoked', 'The browser is no longer linked.'));
     return true;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'The browser link could not be revoked.');
+    showTransientRelayNotice(errorText(error) || t('general.browserLink.revokeFailed', 'The browser link could not be revoked.'));
     return false;
   } finally {
     busy.delete(key);
@@ -316,7 +337,7 @@ export async function setBrowserLinkAgents(enabled) {
     setStatus('browser-link-agents-status', '', '');
     return agentsEnabled;
   } catch (error) {
-    setStatus('browser-link-agents-status', 'error', error?.message || 'The setting could not be saved.');
+    setStatus('browser-link-agents-status', 'error', errorText(error) || t('common.error.settingNotSaved', 'The setting could not be saved.'));
     return null;
   } finally {
     busy.delete('agents');
@@ -338,9 +359,11 @@ async function copyCode(button) {
     try { input?.focus(); input?.select(); } catch {}
   }
   if (button) {
-    button.textContent = copied ? '✓ Copied' : 'Select and copy';
+    button.textContent = copied
+      ? `✓ ${t('common.status.copied', 'Copied')}`
+      : t('general.browserLink.selectAndCopy', 'Select and copy');
     clearTimeout(button.__browserLinkCopyTimer);
-    button.__browserLinkCopyTimer = setTimeout(() => { button.textContent = 'Copy'; }, COPY_RESET_MS);
+    button.__browserLinkCopyTimer = setTimeout(() => { button.textContent = t('common.action.copy', 'Copy'); }, COPY_RESET_MS);
   }
 }
 

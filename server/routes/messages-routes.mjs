@@ -37,7 +37,7 @@ import { sanitizeSubagentRunId } from '../../shared/subagent-run-id.mjs';
 import { DEFAULT_TASK_STALL_MINUTES } from '../../shared/task-output-text.mjs';
 import { readBefore, readTail, shapeSnapshot, taskOutputSource } from '../services/task-output-service.mjs';
 import { taskKindOf } from '../services/session-activity-tracker.mjs';
-import { createOpenAIImageSpendService } from '../services/openai-image-spend-service.mjs';
+import { createOpenAIImageSpendService, createQwenImageSpendService } from '../services/openai-image-spend-service.mjs';
 import {
   createSubagentTimelineService,
   TIMELINE_READ_DEFAULT_LIMIT,
@@ -46,7 +46,7 @@ import { createStaleAttemptLogLimiter } from '../services/stale-attempt-log-limi
 import { createLocalRequestCheck, isCliOverLoopback } from '../services/request-boundary.mjs';
 import { TASK_OUTPUT_NONE_MESSAGES } from '../public/app/task-console-render.mjs';
 import { createClaudeApiStopNoteLedger } from '../services/plan-usage-claude-api.mjs';
-import { notPerson, principalLabel, principalOf } from '../services/relay-principal.mjs';
+import { agentMayAct, agentTargetGuard, notPerson, principalLabel, principalOf, refuseOtherSession } from '../services/relay-principal.mjs';
 import { admitSessionWrite } from '../services/agent-session-reach.mjs';
 import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { registerTurnStartedRoute } from './messages-turn-started-route.mjs';
@@ -54,6 +54,7 @@ import {
   admitRemoteRelayRequest,
   readRemoteRelayRequest,
 } from '../services/remote-relay-inbound.mjs';
+import { tServer } from '../i18n.mjs';
 
 // Hold finalization after a relay question is answered so the SDK has time to fire the next
 // onUserInputRequest (multi-step ask_user). Without this, the transcript is used prematurely and
@@ -156,6 +157,8 @@ export function registerMessagesRoutes(app, deps) {
     // the runtime shares one instance with the settings routes. Without it
     // (tests) the routes make their own over tokenUsageService.
     openAIImageSpend = null,
+    // Qwen image spend and its own daily cap, likewise.
+    qwenImageSpend = null,
     // The delivery fence's runtime half for GET /api/pending, as on the
     // socket: the Claude API claim check (null: no refusal) and what a fenced
     // row does (the swap, or fail closed).
@@ -198,7 +201,10 @@ export function registerMessagesRoutes(app, deps) {
     // start a DeepSeek worker reports is recorded there for the delete
     // (claude-session-leftovers.mjs).
     deepseekClaudeConfigDir = '',
+    sameConversation,
   } = deps;
+  // One worker-target bind for every worker route (relay-principal.mjs).
+  const bind = agentTargetGuard(sameConversation, stmts);
 
   // An app_settings value as text ('' when unset or unreadable).
   const readAppSettingText = (key) => {
@@ -210,13 +216,15 @@ export function registerMessagesRoutes(app, deps) {
   };
   // OpenAI image spend: the cap check and reservation before each try, its
   // booking after, the send-time refusal and the spend state.
-  const imageSpend = openAIImageSpend || createOpenAIImageSpendService({
+  const imageSpendDeps = {
     tokenUsageService,
     readSetting: readAppSettingText,
     db,
     emit: (event, payload) => io?.emit?.(event, payload),
     logger: console,
-  });
+  };
+  const imageSpend = openAIImageSpend || createOpenAIImageSpendService(imageSpendDeps);
+  const qwenSpend = qwenImageSpend || createQwenImageSpendService(imageSpendDeps);
 
   // ─── Sub-agent runs: header, timeline, live events ─────────────────────────
   const subagentTimeline = createSubagentTimelineService({ db, stmts });
@@ -1212,7 +1220,7 @@ export function registerMessagesRoutes(app, deps) {
     });
   });
 
-  app.get('/api/control/active', auth, (req, res) => {
+  app.get('/api/control/active', auth, bind, (req, res) => {
     const bridgeIdentity = readBridgeIdentity(req);
     const sdkSessionId = normalizeSessionWorkerId(req.query?.sdkSessionId || bridgeIdentity?.sessionId);
     const queueMessageId = String(req.query?.queueMessageId || req.query?.messageId || '').trim();
@@ -1292,6 +1300,7 @@ export function registerMessagesRoutes(app, deps) {
     if (!control) {
       return res.status(404).json({ error: 'Control request not found' });
     }
+    if (!agentMayAct(req, control.sdk_session_id || control.conversation_id, sameConversation)) return refuseOtherSession(res);
 
     const now = new Date().toISOString();
     const ok = req.body?.ok === true;
@@ -1469,6 +1478,7 @@ export function registerMessagesRoutes(app, deps) {
     remoteRelayInbound,
     readAppSettingText,
     imageSpend,
+    qwenImageSpend: qwenSpend,
     readBridgeIdentity,
     emitSessionWorkerTelemetry,
     getConversationSessionState,
@@ -1476,6 +1486,7 @@ export function registerMessagesRoutes(app, deps) {
   });
 
   registerMessagesWorkerReportRoutes(app, deps, {
+    bind,
     backgroundWorkView,
     noteRestartTurnOutcome,
     planUsageService,
@@ -1493,13 +1504,14 @@ export function registerMessagesRoutes(app, deps) {
     settleRelaySubagentAbortControlsForQueueMessage,
   });
 
-  registerTurnStartedRoute(app, { auth, db, stmts, touchCli: deps.touchCli, staleAttemptLog });
+  registerTurnStartedRoute(app, { auth, db, stmts, touchCli: deps.touchCli, staleAttemptLog, bind });
   // The gemini-plan worker's own reports (native session, context, models, title, sign-out).
-  registerGeminiPlanWorkerRoutes(app, { auth, stmts, io: deps.io, touchCli: deps.touchCli, geminiPlanSettingsService: deps.geminiPlanSettingsService || null });
+  registerGeminiPlanWorkerRoutes(app, { auth, stmts, io: deps.io, touchCli: deps.touchCli, geminiPlanSettingsService: deps.geminiPlanSettingsService || null, bind });
   // The Codex worker's own reports (thread id, context).
   registerOpenAICodexWorkerRoutes(app, { auth, stmts, touchCli: deps.touchCli });
 
   registerMessagesWorkerClaimRoutes(app, deps, {
+    bind,
     getCursorProviderSettings,
     getClaudeCloudProviderSettings,
     claudeApiClaimCheck,
@@ -1638,9 +1650,10 @@ export function registerMessagesRoutes(app, deps) {
 
   // The image routes make the one imagePreviews instance; the output routes
   // and /api/requeue get that same object.
-  const { imageTurnRequeueStop, imagePreviews } = registerMessagesImageRoutes(app, deps, { imageSpend });
+  const { imageTurnRequeueStop, imagePreviews } = registerMessagesImageRoutes(app, deps, { imageSpend, qwenImageSpend: qwenSpend, bind });
 
   registerMessagesWorkerOutputRoutes(app, deps, {
+    bind,
     taskOutputSnapshots,
     pokeTaskHealth,
     fetchUsageSummary,
@@ -1666,6 +1679,7 @@ export function registerMessagesRoutes(app, deps) {
     staleAttemptLog,
     subagentTimeline,
     imageSpend,
+    qwenImageSpend: qwenSpend,
     imagePreviews,
   });
 
@@ -1761,7 +1775,7 @@ export function registerMessagesRoutes(app, deps) {
     if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
     if (!found) {
       const tracked = trackedTask(conversationId, taskId);
-      if (!tracked) return res.status(404).json({ error: 'Task not found', code: 'task-not-found' });
+      if (!tracked) return res.status(404).json({ error: tServer('en', 'errors.taskNotFound', 'Task not found'), code: 'task-not-found' });
       const running = String(tracked.status || 'running') === 'running';
       const subagent = tracked.kind !== 'shell';
       return res.json({
@@ -1818,7 +1832,7 @@ export function registerMessagesRoutes(app, deps) {
       const cached = taskOutputSnapshots?.get?.([key, sessionId, conversationId], taskId) || null;
       if (!ended) {
         const sent = sendWorkerControl?.(sessionId, { type: 'task_output_snapshot', taskId });
-        if (!sent && !cached) return res.status(409).json({ error: 'Session worker is not connected', code: 'worker-not-connected' });
+        if (!sent && !cached) return res.status(409).json({ error: tServer('en', 'errors.workerNotConnected', 'Session worker is not connected'), code: 'worker-not-connected' });
       }
       if (!cached) return res.json({ ...head, pending: true, text: '', lines: [], startOffset: 0, endOffset: 0, size: 0, mtime: null, hasMoreBefore: false });
       return res.json({ ...head, ...shapeSnapshot(cached) });
@@ -1861,6 +1875,7 @@ export function registerMessagesRoutes(app, deps) {
   });
 
   registerMessagesWorkerRequeueRoute(app, deps, {
+    bind,
     failQueueMessage,
     failConsumedQueueRow,
     settleRelayAbortControlsForQueueMessage,

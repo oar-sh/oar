@@ -4,6 +4,7 @@ import { devices, expect, test } from "@playwright/test";
 
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The Projects list's own order, kept in the browser (`oar.projects.order`),
@@ -30,7 +31,7 @@ import { startRelayServer } from "./relay-server-harness.mjs";
 const DESKTOP = { width: 1280, height: 800 };
 const PHONE = { width: 390, height: 844 };
 const ORDER_KEY = "oar.projects.order";
-const SORTED = "Sorted by name. Switch the order to Manual to move projects.";
+const SORTED = tEn("projects.list.sorted");
 const owner = { kind: "person" };
 
 test.describe.serial("the Projects list's own order", () => {
@@ -217,7 +218,7 @@ test.describe.serial("the Projects list's own order", () => {
     expect(await names(page, false)).toEqual(["Fig", "Elm"]);
     await row(page, "Elm").locator(".project-row-menu").click();
     const menu = page.locator(".context-menu");
-    await expect(menu.locator("[data-menu-item]")).toHaveText(["Move to top", "Move up"]);
+    await expect(menu.locator("[data-menu-item]")).toHaveText([tEn("projects.row.moveTop"), tEn("common.action.moveUp")]);
     await menu.locator('[data-menu-item="project-move-top"]').click();
     await expect.poll(() => names(page, false)).toEqual(["Elm", "Fig"]);
     expect(await names(page)).toEqual(["Cedar", "Apple", "Birch"]);

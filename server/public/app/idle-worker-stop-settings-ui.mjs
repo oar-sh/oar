@@ -6,6 +6,7 @@
 
 import { apiFetch } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
+import { t } from './i18n-core.mjs';
 import {
   DEFAULT_IDLE_WORKER_STOP_HOURS,
   DEFAULT_WORKER_STOP_GRACE_MS,
@@ -77,13 +78,13 @@ export async function updateIdleWorkerStopSetting(sliderValue, doc = globalThis.
   syncIdleWorkerStopSlider(doc);
   try {
     const result = await saveIdleWorkerStopSetting(requested);
-    if (!result) throw new Error('Failed to update when idle session workers are stopped.');
+    if (!result) throw new Error(t('bots.idleStop.failed', 'Failed to update when idle session workers are stopped.'));
     hours = Number.isFinite(Number(result.hours)) ? Number(result.hours) : requested;
     showTransientRelayNotice(hours === IDLE_WORKER_STOP_NEVER
-      ? 'Idle session workers are never stopped.'
-      : `The worker of a session idle for ${formatIdleWorkerStopLabel(hours)} is stopped; the session wakes on its next message.`);
+      ? t('bots.idleStop.savedNever', 'Idle session workers are never stopped.')
+      : t('bots.idleStop.saved', 'The worker of a session idle for {hours} is stopped; the session wakes on its next message.', { hours: formatIdleWorkerStopLabel(hours) }));
   } catch (error) {
-    globalThis.alert?.(error?.message || 'Failed to update when idle session workers are stopped.');
+    globalThis.alert?.(error?.message || t('bots.idleStop.failed', 'Failed to update when idle session workers are stopped.'));
   } finally {
     updateInFlight = false;
     syncIdleWorkerStopSlider(doc);
@@ -150,13 +151,13 @@ export async function updateWorkerStopGraceSetting(sliderValue, doc = globalThis
   syncWorkerStopGraceSlider(doc);
   try {
     const result = await apiFetch(GRACE_ROUTE, { method: 'POST', body: JSON.stringify({ ms: requested }) });
-    if (!result) throw new Error('Failed to update the worker stop grace period.');
+    if (!result) throw new Error(t('bots.stopGrace.failed', 'Failed to update the worker stop grace period.'));
     graceMs = Number.isFinite(Number(result.ms)) ? normalizeWorkerStopGraceMs(result.ms) : requested;
     showTransientRelayNotice(graceMs === 0
-      ? 'The relay stops session workers at once, without asking them first.'
-      : `The relay asks a session worker to stop and gives it ${formatWorkerStopGraceLabel(graceMs)} before it ends it.`);
+      ? t('bots.stopGrace.savedNone', 'The relay stops session workers at once, without asking them first.')
+      : t('bots.stopGrace.saved', 'The relay asks a session worker to stop and gives it {grace} before it ends it.', { grace: formatWorkerStopGraceLabel(graceMs) }));
   } catch (error) {
-    globalThis.alert?.(error?.message || 'Failed to update the worker stop grace period.');
+    globalThis.alert?.(error?.message || t('bots.stopGrace.failed', 'Failed to update the worker stop grace period.'));
   } finally {
     graceUpdateInFlight = false;
     syncWorkerStopGraceSlider(doc);

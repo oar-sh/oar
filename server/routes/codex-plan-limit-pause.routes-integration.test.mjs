@@ -12,6 +12,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createUsageLimitPauseService } from '../services/usage-limit-pause-service.mjs';
 import { mergeCodexPlanRateLimits } from '../services/plan-usage-codex-plan.mjs';
 import { classifyCodexFailure, codexTerminalError } from '../openai-codex-worker/codex-errors.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // Integration: a codex-plan turn refused at the ChatGPT plan's usage limit
 // (what the Codex worker posts, codex-errors.mjs), through the real response
@@ -116,7 +117,7 @@ test('a codex-plan turn at the 5-hour limit pauses and carries on by itself afte
   assert.ok(resumeMs > epoch(resetMs) * 1000 && resumeMs <= epoch(resetMs) * 1000 + 61_000, held.next_attempt_at);
   assert.match(held.text, /^Automatic message from OAR: the work was paused at the Codex usage limit\.\n\nThis request was refused at the limit:\n\n> write the report/);
   const pause = ctx.usageLimitPauseService.getPause(CONV);
-  assert.deepEqual([pause.provider, pause.providerLabel, pause.label, pause.auto], ['codex-plan', 'Codex', '5-hour limit', true]);
+  assert.deepEqual([pause.provider, pause.providerLabel, pause.label, pause.auto], ['codex-plan', 'Codex', tEn('planUsage.codexPlan.window.fiveHour'), true]);
   assert.ok(ctx.emitted.some((entry) => entry.event === 'usage_limit_pause' && entry.payload.pause?.provider === 'codex-plan'));
   // Held until the reset, taken after it.
   assert.equal(dequeuePendingMessage({ db: ctx.db, stmts: ctx.stmts, nowIso: new Date(resumeMs - 1000).toISOString(), requesterSessionId: CONV }), null);

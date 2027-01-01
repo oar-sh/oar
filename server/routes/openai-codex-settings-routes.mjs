@@ -28,6 +28,7 @@
 //   POST /api/settings/codex-plan  { enabled?: boolean, enabledModels?: string[] } (person only)
 import { CODEX_PLAN_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID } from '../../shared/openai-codex.mjs';
 import { isStrictlyLocal } from '../services/request-boundary.mjs';
+import { tServer } from '../i18n.mjs';
 
 export const OPENAI_CODEX_SETTINGS_ROUTE = `/api/settings/${OPENAI_CODEX_PROVIDER_ID}`;
 export const CODEX_PLAN_SETTINGS_ROUTE = `/api/settings/${CODEX_PLAN_PROVIDER_ID}`;
@@ -100,7 +101,7 @@ function registerCodexPlanAuthRoutes(app, { auth, openAICodexProvider, isLocalRe
     if (variant !== 'device' && variant !== 'browser') return res.status(400).json({ error: 'variant must be device or browser' });
     // The browser variant's redirect goes to a loopback port of the relay host.
     if (variant === 'browser' && !isLocalRequest(req)) {
-      return res.status(403).json({ error: 'Sign in on this machine works only in a browser on the relay host; use the code instead.', code: 'codex-plan.browser_not_local' });
+      return res.status(403).json({ error: tServer('en', 'errors.codexPlanBrowserNotLocal', 'Sign in on this machine works only in a browser on the relay host; use the code instead.'), code: 'codex-plan.browser_not_local' });
     }
     const result = await host.startLogin({ variant });
     if (!result?.ok) return res.status(409).json({ error: result?.message || 'The sign-in could not be started', code: result?.code || null });

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 import crypto from 'node:crypto';
 
 import { MCP_SCHEMA_DEPTH, canonicalJson, compareTools, jsonDepth, toolFingerprints, toolsDigest } from '../../services/mcp-gateway/pinning.mjs';
@@ -139,7 +141,7 @@ test('the tab sits right after Tools, with its panel and root', () => {
 test('the form check: names, reserved names and the transport field', () => {
   const base = { ...ui.mcpServerFormFields(), url: 'https://mcp.example.com/mcp' };
   assert.equal(ui.mcpServerFormProblem({ ...base, name: 'docs' }), '');
-  assert.match(ui.mcpServerFormProblem({ ...base, name: '' }), /Enter a name/);
+  assert.match(ui.mcpServerFormProblem({ ...base, name: '' }), new RegExp(escapeRe(tEn('explorer.edit.enterName'))));
   assert.match(ui.mcpServerFormProblem({ ...base, name: 'Docs' }), /small letter/);
   assert.match(ui.mcpServerFormProblem({ ...base, name: 'docs__get' }), /no __/);
   assert.match(ui.mcpServerFormProblem({ ...base, name: 'docs_' }), /no __/);
@@ -269,9 +271,9 @@ test('editing patches by name without the name; switch and delete', async () => 
 });
 
 test('tools: the summary, the rows and the health say what changed since the accept', () => {
-  assert.equal(ui.mcpToolsSummary({}), 'Tools not seen yet: press Test.');
+  assert.equal(ui.mcpToolsSummary({}), tEn('general.mcp.tools.notSeen'));
   assert.equal(ui.mcpToolsSummary({ tools: { state: 'not_accepted', added: ['a', 'b'] } }), '2 tools to accept: press Accept tools before you switch it on.');
-  assert.equal(ui.mcpToolsSummary({ tools: { state: 'accepted' } }), 'Tools accepted as the server lists them.');
+  assert.equal(ui.mcpToolsSummary({ tools: { state: 'accepted' } }), tEn('general.mcp.tools.accepted'));
   assert.match(ui.mcpToolsSummary({ tools: CHANGED }), /new: extra; changed: search; gone: gone\)\. New and changed tools stay hidden/);
   assert.deepEqual(ui.mcpToolRows({ tools: CHANGED, toolsSeen: SEEN }).map((row) => [row.name, row.mark]), [['extra', 'new'], ['fetch', 'accepted'], ['search', 'changed']]);
   assert.equal(ui.mcpToolRows({ tools: CHANGED, toolsSeen: SEEN })[2].change.before.description, 'Search the docs.');
@@ -279,13 +281,13 @@ test('tools: the summary, the rows and the health say what changed since the acc
   assert.deepEqual(ui.mcpToolRows({ tools: { state: 'not_accepted', added: ['search'], digest: DIGEST }, toolsSeen: [{ name: 'search', description: 'S.' }] }).map((row) => row.mark), ['new']);
   assert.deepEqual(ui.mcpToolRows({ tools: { state: 'none_seen', digest: null }, toolsSeen: SEEN }), []);
   assert.deepEqual(ui.mcpToolRows({ tools: { state: 'none_seen' } }), []);
-  assert.deepEqual(ui.mcpServerHealth({ enabled: true, secretsMissing: [], tools: CHANGED }), { state: 'tools_changed', label: 'Tools changed: accept them again' });
-  assert.equal(ui.mcpServerHealth({ enabled: false, tools: { state: 'not_accepted' } }).label, 'Tools not accepted yet');
+  assert.deepEqual(ui.mcpServerHealth({ enabled: true, secretsMissing: [], tools: CHANGED }), { state: 'tools_changed', label: tEn('general.mcp.health.toolsChanged') });
+  assert.equal(ui.mcpServerHealth({ enabled: false, tools: { state: 'not_accepted' } }).label, tEn('general.mcp.health.toolsNotAccepted'));
   assert.equal(ui.mcpServerHealth({ enabled: true, tools: { state: 'accepted' }, health: { state: 'auth', lastError: 'credential refused' } }).label, 'Last call: auth (credential refused)');
   assert.equal(ui.mcpServerHealth({ enabled: true, tools: { state: 'accepted' }, health: { state: 'ok' } }).state, 'on');
   // On from before tool pinning, nothing seen or accepted: no tool reaches a session, so not "On".
   assert.deepEqual(ui.mcpServerHealth({ enabled: true, secretsMissing: [], tools: { state: 'none_seen', added: [], changed: [], removed: [], digest: null } }),
-    { state: 'tools_changed', label: 'Tools not seen yet: Test and accept them' });
+    { state: 'tools_changed', label: tEn('general.mcp.health.toolsNotSeen') });
   assert.equal(ui.mcpServerHealth({ enabled: false, tools: { state: 'none_seen' } }).state, 'off');
 });
 
@@ -334,9 +336,9 @@ test('the accept panel shows each tool\'s title, parameters with their texts and
   assert.equal(lines.includes('Its input schema or hints changed.'), false);
   // Accepted before the texts were kept: all parameters now, said so.
   assert.deepEqual(ui.mcpSchemaChangeLines({ schema: true, params: { added: [{ name: 'q', description: 'Query.' }], changed: [], removed: [], unknownBefore: true }, hints: { before: null, now: null } }),
-    ['Its input schema changed. The parameters before were not recorded; all of them now:', 'Parameter q: Query.']);
+    [tEn('general.mcp.schema.changedUnknownBefore'), 'Parameter q: Query.']);
   assert.deepEqual(ui.mcpSchemaChangeLines({ schema: true, params: { added: [], changed: [], removed: [], unknownBefore: false }, hints: { before: null, now: null } }),
-    ['Its input schema changed outside the parameter texts (for example allowed values or defaults): see Full schema.']);
+    [tEn('general.mcp.schema.changedOutside')]);
   assert.deepEqual(ui.mcpSchemaChangeLines({ schema: false }), []);
 });
 
@@ -373,7 +375,7 @@ test('Full schema: a change in any part of the schema changes the digest and sho
     await ui.refreshMcpServersSection();
     const section = el('mcp-servers-list').querySelector('li.mcp-tool[data-mcp-tool="send"] details.mcp-tool-full-schema');
     assert.equal(section.open, false, `${part}: collapsed`);
-    assert.equal(section.querySelector('summary').textContent, 'Full schema');
+    assert.equal(section.querySelector('summary').textContent, tEn('general.mcp.schema.full'));
     const now = section.querySelector('.mcp-tool-full-schema-now').textContent;
     assert.ok(now.includes(MARK), `${part}: shown`);
     // What is shown hashes to the tool's schemaHash: the section is what the digest covers, all of it.
@@ -602,14 +604,14 @@ test('a package server: the form, the body and the facts as plain lines', () => 
   const back = ui.mcpServerFormFields({ name: 'files', transport: 'stdio', package: { source: 'npm', name: 'example-mcp', version: '1.2.3' } });
   assert.deepEqual([back.runs, back.packageName, back.packageVersion], ['package', 'example-mcp', '1.2.3']);
   assert.equal(ui.describeMcpServer({ transport: 'stdio', package: { name: 'example-mcp', version: '1.2.3' } }), 'stdio · npm example-mcp@1.2.3');
-  assert.deepEqual(ui.mcpPackageFacts({ name: 'example-mcp', version: '1.2.3', state: 'unchecked' }), ['example-mcp@1.2.3 from npm', 'Not installed yet: press Install.']);
+  assert.deepEqual(ui.mcpPackageFacts({ name: 'example-mcp', version: '1.2.3', state: 'unchecked' }), ['example-mcp@1.2.3 from npm', tEn('general.mcp.package.notInstalled')]);
   const facts = ui.mcpPackageFacts({ name: 'example-mcp', version: '1.2.3', ...INSTALLED, checkNote: 'reads files only' });
   assert.ok(facts.includes(`Integrity: ${INSTALLED.integrity}`));
   assert.ok(facts.includes('Install scripts skipped: postinstall (node <script>alert(1)</script>)'));
   assert.ok(facts.includes('Checked: reads files only'));
-  assert.equal(facts.at(-1), 'Not confirmed: look at it, then press Confirm package.');
-  assert.equal(ui.mcpServerHealth({ enabled: false, package: { state: 'unchecked' } }).label, 'Package not installed yet');
-  assert.equal(ui.mcpServerHealth({ enabled: false, package: INSTALLED }).label, 'Package not confirmed yet');
+  assert.equal(facts.at(-1), tEn('general.mcp.package.notConfirmed'));
+  assert.equal(ui.mcpServerHealth({ enabled: false, package: { state: 'unchecked' } }).label, tEn('general.mcp.health.packageNotInstalled'));
+  assert.equal(ui.mcpServerHealth({ enabled: false, package: INSTALLED }).label, tEn('general.mcp.health.packageNotConfirmed'));
 });
 
 test('the package card: Install, then Confirm with the integrity shown; texts stay text, the link is https only', async () => {
@@ -618,7 +620,7 @@ test('the package card: Install, then Confirm with the integrity shown; texts st
   const card = () => el('mcp-servers-list').querySelector('.mcp-package-card');
   assert.ok(card(), 'an unconfirmed package opens its card');
   assert.equal(card().querySelector('.mcp-package-confirm-btn'), null);
-  assert.equal(card().querySelector('.mcp-package-install-btn').textContent, 'Install');
+  assert.equal(card().querySelector('.mcp-package-install-btn').textContent, tEn('common.action.install'));
   assert.equal(await ui.installMcpPackage('files'), true);
   assert.deepEqual([requests.at(-1).method, requests.at(-1).path], ['POST', '/api/settings/mcp-servers/files/package/install']);
   assert.match(card().textContent, /<b>someone<\/b>/);
@@ -626,7 +628,7 @@ test('the package card: Install, then Confirm with the integrity shown; texts st
   assert.equal(card().querySelector('b, script'), null);
   const link = card().querySelector('a.mcp-package-repo');
   assert.deepEqual([link.getAttribute('href'), link.target, link.rel], ['https://example.com/example-mcp', '_blank', 'noopener noreferrer']);
-  assert.equal(card().querySelector('.mcp-package-install-btn').textContent, 'Install again');
+  assert.equal(card().querySelector('.mcp-package-install-btn').textContent, tEn('general.mcp.package.installAgain'));
   assert.equal(await ui.confirmMcpPackage('files'), true);
   assert.deepEqual(requests.at(-1).body, { integrity: INSTALLED.integrity });
   assert.equal(servers[0].package.state, 'confirmed');
@@ -714,4 +716,38 @@ test('a relay that does not send the switches shows none', async () => {
   window.dispatchEvent(new window.CustomEvent(SETTINGS_TAB_SHOWN_EVENT, { detail: { tab: 'mcp-servers' } }));
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(el('mcp-agent-access'), null);
+});
+
+test('an English UI keeps the RC3 test latency digits in en-US, de-DE and ar-EG browsers', async (t) => {
+  const tools = [{ name: 'search', description: 'Search the docs.' }];
+  const digest = 'c'.repeat(64);
+  const original = globalThis.fetch;
+  globalThis.fetch = async (rawUrl, opts = {}) => {
+    if (String(rawUrl).endsWith('/docs/test')) {
+      return reply(200, { ok: true, test: { ok: true, latencyMs: 1234, tools, hidden: [], toolsHash: digest, error: null }, server: { ...servers[0] }, health: { state: 'ok' }, calls: [] });
+    }
+    return original(rawUrl, opts);
+  };
+  t.after(() => {
+    globalThis.fetch = original;
+    setActiveLocale('en');
+  });
+  for (const browser of ['en-US', 'de-DE', 'ar-EG']) {
+    setActiveLocale('en', {}, browser);
+    fresh([{ name: 'docs', transport: 'http', url: 'https://mcp.example.com/mcp', enabled: false, secretsMissing: [], toolsSeen: tools, tools: { state: 'not_accepted', added: ['search'], changed: [], removed: [], digest } }]);
+    await ui.refreshMcpServersSection();
+    assert.equal(await ui.testMcpServer('docs'), true, browser);
+    assert.ok(el('mcp-servers-list').textContent.includes(tEn('general.mcp.test.answeredIn', { ms: '1234' })), browser);
+  }
+});
+
+// The common.sep.* separators as the ja catalog has them, nothing else translated.
+const SEP_JA = { 'common.sep.list': '{a}、{b}', 'common.sep.clauses': '{a}；{b}', 'common.sep.label': '{label}：{value}' };
+
+test('missing secret names join through common.sep.list, RC3\'s \', \' in en', (t) => {
+  t.after(() => setActiveLocale('en'));
+  const server = { enabled: true, secretsMissing: ['DOCS_TOKEN', 'API_KEY'] };
+  assert.equal(ui.mcpServerHealth(server).label, tEn('general.mcp.health.secretMissing', { names: 'DOCS_TOKEN, API_KEY' }));
+  setActiveLocale('ja', SEP_JA);
+  assert.equal(ui.mcpServerHealth(server).label, tEn('general.mcp.health.secretMissing', { names: 'DOCS_TOKEN、API_KEY' }));
 });

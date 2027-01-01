@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { attemptOf, createFakeWorker, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -290,7 +291,7 @@ test.describe.serial("a turn a relay restart cut off", () => {
     await openApp(page, started.conversationId);
     const row = page.locator(`.msg.relay-restart-resume[data-message-id="${note.id}"]`);
     await expect(row).toBeVisible({ timeout: 30_000 });
-    await expect(row.locator(".relay-event-tag")).toHaveText("relay");
-    await expect(row.locator(".relay-event-text")).toHaveText("Relay restarted · the interrupted turn was asked to carry on");
+    await expect(row.locator(".relay-event-tag")).toHaveText(tEn("relays.event.tag"));
+    await expect(row.locator(".relay-event-text")).toHaveText(tEn("relays.restartNote.summary"));
   });
 });

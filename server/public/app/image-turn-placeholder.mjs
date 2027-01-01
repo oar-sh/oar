@@ -10,6 +10,7 @@
 // the start, so a partial arriving does not move the transcript.
 
 import { BASE, IS_SHARED_VIEW, currentConvId } from './store.js';
+import { escapeHtml, t } from './i18n-core.mjs';
 import {
   formatImageElapsed,
   imageAspectRatio,
@@ -70,11 +71,13 @@ function buildPlaceholder(state) {
   root.className = 'image-turn-placeholder';
   root.setAttribute('data-image-placeholder', '');
   root.setAttribute('role', 'status');
+  const label = escapeHtml(t('images.placeholder.making', 'Making the image'));
+  const retry = escapeHtml(t('images.placeholder.retrying', 'trying again'));
   root.innerHTML = `
     <div class="image-turn-placeholder-meta">
-      <span class="image-turn-placeholder-label">Making the image</span>
+      <span class="image-turn-placeholder-label">${label}</span>
       <span class="image-turn-placeholder-timer" data-image-placeholder-timer>0:00</span>
-      <span class="image-turn-placeholder-retry" data-image-placeholder-retry hidden>trying again</span>
+      <span class="image-turn-placeholder-retry" data-image-placeholder-retry hidden>${retry}</span>
     </div>
     <div class="image-turn-placeholder-details" data-image-placeholder-details></div>
     <div class="image-turn-placeholder-grid" data-image-placeholder-grid></div>`;
@@ -107,7 +110,9 @@ function syncGrid(grid, state) {
       img = document.createElement('img');
       img.setAttribute('data-image-placeholder-preview', '');
       img.dataset.imageIndex = String(index);
-      img.alt = count > 1 ? `Preview of image ${index + 1}` : 'Preview of the image';
+      img.alt = count > 1
+        ? t('images.placeholder.previewOf', 'Preview of image {number}', { number: index + 1 })
+        : t('images.placeholder.preview', 'Preview of the image');
       img.decoding = 'async';
       tile.appendChild(img);
     }

@@ -6,7 +6,10 @@
 // (`urgency: 'now'`) ahead of the rest, each group newest first; then those
 // closed in the last day, the latest close first.
 
+import { t } from './i18n-core.mjs';
+
 export const QUESTIONS_CLOSED_KEEP_MS = 24 * 60 * 60_000;
+const QUESTIONS = () => t('commands.questions.title', 'Questions');
 
 function toText(value) {
   return String(value ?? '').trim();
@@ -65,25 +68,29 @@ export function questionsBadge({ pending = 0, urgent = 0 } = {}) {
 export function questionsAria({ pending = 0, urgent = 0 } = {}) {
   const open = Math.max(0, Number(pending) || 0);
   const hot = Math.max(0, Number(urgent) || 0);
-  if (hot > 0) return `Questions (${hot} urgent of ${open} open)`;
-  if (open > 0) return `Questions (${open} open)`;
-  return 'Questions';
+  if (hot > 0) return t('commands.questions.ariaUrgent', 'Questions ({urgent} urgent of {open} open)', { urgent: hot, open });
+  if (open > 0) return t('commands.questions.ariaOpen', 'Questions ({open} open)', { open });
+  return QUESTIONS();
 }
 
 /** The ︙ twin's text: "📓 Questions (2 urgent)" / "(3 open)". */
 export function questionsTwinLabel({ pending = 0, urgent = 0 } = {}) {
   const open = Math.max(0, Number(pending) || 0);
   const hot = Math.max(0, Number(urgent) || 0);
-  if (hot > 0) return `📓 Questions (${hot} urgent)`;
-  if (open > 0) return `📓 Questions (${open} open)`;
-  return '📓 Questions';
+  if (hot > 0) return `📓 ${t('commands.questions.twinUrgent', 'Questions ({urgent} urgent)', { urgent: hot })}`;
+  if (open > 0) return `📓 ${t('commands.questions.ariaOpen', 'Questions ({open} open)', { open })}`;
+  return `📓 ${QUESTIONS()}`;
 }
 
 /** The panel's head line: "📓 Questions · 2 urgent · 5 open". */
 export function questionsPanelTitle({ pending = 0, urgent = 0 } = {}) {
   const open = Math.max(0, Number(pending) || 0);
   const hot = Math.max(0, Number(urgent) || 0);
-  return ['📓 Questions', hot > 0 ? `${hot} urgent` : '', open > 0 ? `${open} open` : 'none open']
+  return [
+    `📓 ${QUESTIONS()}`,
+    hot > 0 ? t('commands.questions.urgentCount', '{count} urgent', { count: hot }) : '',
+    open > 0 ? t('commands.questions.openCount', '{count} open', { count: open }) : t('commands.questions.noneOpen', 'none open'),
+  ]
     .filter(Boolean)
     .join(' · ');
 }

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+import { tEn, escapeRe } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -19,10 +21,15 @@ const ui = await import('./relay-restart-ui.js');
 
 test.beforeEach(() => ui.__resetRelayRestartUiForTests());
 
+const min = (minutes) => tEn('relays.restart.minutes', { minutes });
+const waitedOf = (waited, limit) => tEn('relays.restart.waitedOf', { waited: min(waited), limit: min(limit) });
+const sessions = (count) => tEn('relays.restart.sessions', { count });
+const re = (text) => new RegExp(escapeRe(text));
+
 const NOW = Date.parse('2026-10-19T08:12:00Z');
 const QUEUED = {
   status: 'queued',
-  action: 'restart',
+  action: 'restart', // i18n-ignore: protocol values, not shown
   restart: true,
   requestedAt: '2026-10-19T08:00:00Z',
   waitingSince: '2026-10-19T08:00:00Z',
@@ -38,17 +45,17 @@ const QUEUED = {
   backgroundTasks: [
     { conversationId: 'c4', title: 'nightly export', count: 1, detail: '1 background agent: export', survives: true },
   ],
-  survival: { action: 'restart', workersSurvive: true, summary: 'Session workers are separate processes and keep running through a relay restart.' },
+  survival: { action: 'restart', workersSurvive: true, summary: 'Session workers are separate processes and keep running through a relay restart.' }, // i18n-ignore: protocol values, not shown
 };
 
 test('formatWaited and the waited line', () => {
-  assert.equal(ui.formatWaited(20_000), 'less than a minute');
-  assert.equal(ui.formatWaited(12 * 60_000), '12 min');
-  assert.equal(ui.formatWaited(65 * 60_000), '1 h 5 min');
-  assert.equal(ui.formatWaited(120 * 60_000), '2 h');
-  assert.equal(ui.formatMaxWait(0), 'no limit');
-  assert.equal(ui.relayRestartWaitedText(QUEUED, NOW), 'waited 12 min of 30 min');
-  assert.equal(ui.relayRestartWaitedText({ ...QUEUED, maxWaitMs: 0 }, NOW), 'waited 12 min, no time limit');
+  assert.equal(ui.formatWaited(20_000), tEn('relays.restart.lessThanMinute'));
+  assert.equal(ui.formatWaited(12 * 60_000), min(12));
+  assert.equal(ui.formatWaited(65 * 60_000), tEn('relays.restart.hoursMinutes', { hours: 1, minutes: 5 }));
+  assert.equal(ui.formatWaited(120 * 60_000), tEn('relays.restart.hours', { hours: 2 }));
+  assert.equal(ui.formatMaxWait(0), tEn('relays.restart.noLimit'));
+  assert.equal(ui.relayRestartWaitedText(QUEUED, NOW), waitedOf(12, 30));
+  assert.equal(ui.relayRestartWaitedText({ ...QUEUED, maxWaitMs: 0 }, NOW), tEn('relays.restart.waitedNoLimit', { waited: min(12) }));
   assert.equal(ui.relayRestartWaitedText({ status: 'idle' }, NOW), '');
 });
 
@@ -56,17 +63,17 @@ test('the row links the sessions it waits for, says new messages are held and li
   const opened = [];
   const row = ui.renderRelayRestartRow(QUEUED, { nowMs: NOW, handlers: { onOpen: (id) => opened.push(id) } });
   assert.equal(row.dataset.pending, 'relay-shutdown');
-  assert.equal(row.querySelector('.pending-action-text').textContent, '🌄 Relay restart queued — waiting for 2 sessions');
-  assert.equal(row.querySelector('.relay-restart-waited').textContent, '· waited 12 min of 30 min');
+  assert.equal(row.querySelector('.pending-action-text').textContent, `🌄 ${tEn('relays.restart.queuedWaiting', { what: sessions(2) })}`);
+  assert.equal(row.querySelector('.relay-restart-waited').textContent, `· ${waitedOf(12, 30)}`);
   const links = [...row.querySelectorAll('.relay-restart-waiting-for .relay-restart-session-link')];
   assert.deepEqual(links.map((link) => link.textContent), ['sidebar polish', 'report builder']);
-  assert.match(row.querySelector('.relay-restart-waiting-for').textContent, /report builder \(2 turns\)/);
+  assert.match(row.querySelector('.relay-restart-waiting-for').textContent, re(`report builder ${tEn('relays.restart.turnsSuffix', { count: 2 })}`));
   links[1].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
   assert.deepEqual(opened, ['c2']);
-  assert.equal(row.querySelector('.relay-restart-held').textContent, 'New messages are held until the restart: 2 messages waiting.');
-  assert.match(row.querySelector('.relay-restart-background').textContent, /nightly export — 1 background agent: export \(keeps running\)/);
+  assert.equal(row.querySelector('.relay-restart-held').textContent, tEn('relays.restart.heldWaiting', { messages: tEn('relays.restart.messages', { count: 2 }) }));
+  assert.match(row.querySelector('.relay-restart-background').textContent, re(`nightly export — 1 background agent: export (${tEn('relays.restart.taskKeepsRunning')})`));
   const buttons = [...row.querySelectorAll('button')].map((btn) => btn.textContent);
-  assert.deepEqual(buttons, ['Restart now', 'Cancel restart']);
+  assert.deepEqual(buttons, [tEn('relays.restart.restartNow'), tEn('relays.restart.cancelRestart')]);
 });
 
 test('the question: Restart now, Keep waiting (another period) and Cancel', () => {
@@ -81,48 +88,48 @@ test('the question: Restart now, Keep waiting (another period) and Cancel', () =
     },
   });
   assert.equal(row.dataset.asking, '1');
-  assert.match(row.querySelector('.pending-action-text').textContent, /has waited 30 min for 2 sessions — restart now, keep waiting or cancel\?/);
+  assert.match(row.querySelector('.pending-action-text').textContent, re(tEn('relays.restart.askRestartFor', { waited: min(30), what: sessions(2) })));
   const buttons = [...row.querySelectorAll('button')];
-  assert.deepEqual(buttons.map((btn) => btn.textContent), ['Restart now', 'Keep waiting (30 min)', 'Cancel restart']);
+  assert.deepEqual(buttons.map((btn) => btn.textContent), [tEn('relays.restart.restartNow'), tEn('relays.restart.keepWaiting', { wait: min(30) }), tEn('relays.restart.cancelRestart')]);
   for (const btn of buttons) btn.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
   assert.deepEqual(calls, ['now', 'keep', 'cancel']);
 });
 
 test('a restarting row has no buttons', () => {
-  const row = ui.renderRelayRestartRow({ status: 'shutting_down', action: 'restart' }, { nowMs: NOW });
+  const row = ui.renderRelayRestartRow({ status: 'shutting_down', action: 'restart' }, { nowMs: NOW }); // i18n-ignore: protocol values, not shown
   assert.equal(row.querySelectorAll('button').length, 0);
-  assert.equal(row.textContent, '🌄 Relay restarting now…');
+  assert.equal(row.textContent, `🌄 ${tEn('relays.restart.restartingNow')}`);
 });
 
 test('waited labels update in place', () => {
   const root = document.createElement('div');
   root.appendChild(ui.renderRelayRestartRow(QUEUED, { nowMs: NOW }));
   ui.refreshRelayRestartWaitedLabels(QUEUED, NOW + 5 * 60_000, root);
-  assert.equal(root.querySelector('.relay-restart-waited').textContent, '· waited 17 min of 30 min');
+  assert.equal(root.querySelector('.relay-restart-waited').textContent, `· ${waitedOf(17, 30)}`);
 });
 
 test('the confirmation: running turns get "when idle" and "now", background tasks say whether they survive', () => {
   const html = ui.renderRestartConfirmBody(QUEUED, { maxWaitMs: 30 * 60_000 });
-  assert.match(html, /waits until these running turns end/);
+  assert.match(html, re(tEn('relays.restart.confirmWaits')));
   assert.match(html, /<strong>sidebar polish<\/strong>/);
-  assert.match(html, /<strong>report builder<\/strong> \(2 turns\)/);
-  assert.match(html, /new messages are held \(2 messages already waiting\)/);
-  assert.match(html, /After 30 min the banner asks/);
-  assert.match(html, /These background tasks keep running:/);
+  assert.match(html, re(`<strong>report builder</strong> ${tEn('relays.restart.turnsSuffix', { count: 2 })}`));
+  assert.match(html, re(tEn('relays.restart.confirmHeldCount', { messages: tEn('relays.restart.messages', { count: 2 }) })));
+  assert.match(html, re(tEn('relays.restart.confirmAsksAfter', { wait: min(30) })));
+  assert.match(html, re(tEn('relays.restart.tasksKeepRunning')));
   assert.match(html, /nightly export<\/strong> — 1 background agent: export/);
-  assert.match(html, /onclick="confirmRestartWebRelay\(\)">🌄 Restart when idle</);
-  assert.match(html, /onclick="confirmRestartRelayNow\(\)">Restart now</);
+  assert.match(html, re(`onclick="confirmRestartWebRelay()">🌄 ${tEn('relays.restart.whenIdle')}<`));
+  assert.match(html, re(`onclick="confirmRestartRelayNow()">${tEn('relays.restart.restartNow')}<`));
 
   const idle = ui.renderRestartConfirmBody({ waitingFor: [], held: { count: 0 }, backgroundTasks: [] });
-  assert.match(idle, /Nothing is running: the relay restarts at once/);
-  assert.match(idle, /🌄 Restart web relay</);
+  assert.match(idle, re(tEn('relays.restart.confirmIdle')));
+  assert.match(idle, re(`🌄 ${tEn('relays.restart.restartWebRelay')}<`));
   assert.doesNotMatch(idle, /confirmRestartRelayNow/);
 });
 
 test('restart now names the sessions it does not wait for; tasks that stop are listed first', () => {
   const html = ui.renderRestartNowBody(QUEUED);
-  assert.match(html, /Restart now without waiting for 2 sessions/);
-  assert.match(html, /workers keep running and report back/);
+  assert.match(html, re(tEn('relays.restart.nowWithoutWaiting', { sessions: sessions(2) })));
+  assert.match(html, re(tEn('relays.restart.workersKeepRunning')));
   const stopping = ui.renderRestartNowBody({
     ...QUEUED,
     survival: { workersSurvive: false, summary: 'The relay runs as a systemd service' },
@@ -131,26 +138,26 @@ test('restart now names the sessions it does not wait for; tasks that stop are l
       { title: 'cloud chat', detail: '1 background agent: build', survives: true },
     ],
   }, { action: 'shutdown' });
-  assert.match(stopping, /Shut down now may cut off 2 sessions/);
-  assert.match(stopping, /These background tasks may stop:[\s\S]*nightly export[\s\S]*These background tasks keep running:[\s\S]*cloud chat/);
+  assert.match(stopping, re(tEn('relays.restart.shutdownNowMayCutOff', { sessions: sessions(2) })));
+  assert.match(stopping, new RegExp(`${escapeRe(tEn('relays.restart.tasksMayStop'))}[\\s\\S]*nightly export[\\s\\S]*${escapeRe(tEn('relays.restart.tasksKeepRunning'))}[\\s\\S]*cloud chat`));
   assert.match(stopping, /systemd service/);
   const queued = ui.renderRestartNowBody(QUEUED, { offerCancel: true });
-  assert.match(queued, /onclick="cancelQueuedRelayRestart\(\)">Cancel restart</);
+  assert.match(queued, re(`onclick="cancelQueuedRelayRestart()">${tEn('relays.restart.cancelRestart')}<`));
 });
 
 test('describeRestartBackgroundTask reads as a session line with its fate', () => {
-  assert.equal(ui.describeRestartBackgroundTask({ title: 'a', detail: '2 background agents: x; y', survives: true }), 'a — 2 background agents: x; y (keeps running)');
-  assert.equal(ui.describeRestartBackgroundTask({ title: 'b', count: 1, survives: false }), 'b — 1 background task (may stop)');
+  assert.equal(ui.describeRestartBackgroundTask({ title: 'a', detail: '2 background agents: x; y', survives: true }), tEn('relays.restart.taskLine', { title: 'a', detail: '2 background agents: x; y', fate: tEn('relays.restart.taskKeepsRunning') }));
+  assert.equal(ui.describeRestartBackgroundTask({ title: 'b', count: 1, survives: false }), tEn('relays.restart.taskLine', { title: 'b', detail: tEn('relays.restart.backgroundTasks', { count: 1 }), fate: tEn('relays.restart.taskMayStop') }));
 });
 
 test('a task held since the last restart reads as not yet confirmed', () => {
   const held = { title: 'soak', detail: '1 task not yet confirmed since the last relay restart: npm run soak', survives: null };
-  assert.equal(ui.describeRestartBackgroundTask(held), 'soak — 1 task not yet confirmed since the last relay restart: npm run soak (not yet confirmed)');
+  assert.equal(ui.describeRestartBackgroundTask(held), tEn('relays.restart.taskLine', { title: 'soak', detail: held.detail, fate: tEn('relays.restart.taskUnconfirmed') }));
   const row = ui.renderRelayRestartRow({ ...QUEUED, backgroundTasks: [held] }, { nowMs: NOW });
-  assert.match(row.querySelector('.relay-restart-background').textContent, /\(not yet confirmed\)/);
+  assert.match(row.querySelector('.relay-restart-background').textContent, re(`(${tEn('relays.restart.taskUnconfirmed')})`));
   const html = ui.renderRestartConfirmBody({ ...QUEUED, backgroundTasks: [held] });
-  assert.match(html, /Not yet confirmed by their worker since the last relay restart/);
-  assert.doesNotMatch(html, /These background tasks keep running/);
+  assert.match(html, re(tEn('relays.restart.tasksUnconfirmed')));
+  assert.doesNotMatch(html, re(tEn('relays.restart.tasksKeepRunning')));
 });
 
 test('restart now on a queued shutdown sends a shutdown, naming the request it was shown', async () => {
@@ -161,7 +168,7 @@ test('restart now on a queued shutdown sends a shutdown, naming the request it w
   };
   const shutdown = { ...QUEUED, action: 'shutdown', restart: false };
   ui.openRestartNowConfirmation(shutdown);
-  assert.match(document.getElementById('summary-modal-body').innerHTML, /Shut down now/);
+  assert.match(document.getElementById('summary-modal-body').innerHTML, re(tEn('relays.restart.shutDownNow')));
   await ui.confirmRestartRelayNow();
   const post = sent.find((entry) => entry.body?.immediate);
   assert.ok(post, 'an immediate request went out');

@@ -37,6 +37,7 @@ import { MODEL_BRIDGE_PROVIDERS } from '../../shared/model-bridge-providers.mjs'
 import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
 import { buildTerminalFailureTextForChat } from '../routes/messages-helpers.mjs';
 import { modelBridgeCatalog } from '../../shared/model-bridge-catalogs.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -2603,7 +2604,7 @@ test('relay_info describes providers, workspaces and modes, tolerating missing r
   assert.equal(result.body.platform, 'linux');
   assert.equal(result.body.protocol, 0, 'no identity route: an older relay');
   const byName = Object.fromEntries(result.body.providers.map((entry) => [entry.provider, entry]));
-  assert.deepEqual(Object.keys(byName), ['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan']);
+  assert.deepEqual(Object.keys(byName), ['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api', 'openai-api', 'gemini', 'gemini-plan', 'openai-codex', 'codex-plan', 'qwen']);
   assert.deepEqual(byName['claude-cloud'], { provider: 'claude-cloud', configured: false, models: [] },
     'a relay without the Claude Cloud settings route has no such provider');
   assert.deepEqual(byName.deepseek, { provider: 'deepseek', configured: false, models: [] },
@@ -3817,6 +3818,36 @@ test('one level only: a session an agent created cannot create sessions, and nob
   }
 });
 
+test('a nested create_session is refused at once: before the caller\'s context, any read of the target, card or ask', async () => {
+  for (const origin of [
+    { relayId: 'relay-self-id', relayName: 'win-test', conversationId: 'c-0', hops: 0, local: true },
+    { relayId: 'relay-linux-id', relayName: 'linux-test', conversationId: 'conv-elsewhere', hops: 1 },
+  ]) {
+    // Everything that could wait never answers: the caller's context and any card.
+    const never = new Promise(() => {});
+    const asked = [];
+    const { run, local } = setupLocal({
+      getCallerContext: () => never,
+      requestApproval: (request) => { asked.push(request); return never; },
+    });
+    local.addConversation({ id: 'c-1', title: 'report builder', origin });
+    let timer;
+    const tooSlow = new Promise((resolve) => { timer = setTimeout(() => resolve('timed out'), 1000); });
+    const refused = await Promise.race([
+      run('create_session', { relay: 'this', text: PROMPT, model: 'claude-sonnet-5', group: 'Reports', wait_seconds: 0 }),
+      tooSlow,
+    ]);
+    clearTimeout(timer);
+    assert.notEqual(refused, 'timed out', 'the nested call must not wait');
+    assert.equal(refused.status, 403);
+    assert.equal(refused.body.code, CODES.nestedSession);
+    assert.deepEqual(Object.keys(refused.body).sort(), ['code', 'error', 'ok', 'relay']);
+    assert.equal(asked.length, 0, 'no card');
+    assert.equal(local.questions.size, 0, 'no ask');
+    assert.equal(local.calls.length, 0, 'nothing read on the target');
+  }
+});
+
 test('the one-level rule is the local target\'s: a created session may still create on a paired relay it may use', async () => {
   const { run, local, remote } = setupLocal({ unlocked: ['rr_linux'] });
   local.addConversation({ id: 'c-1', title: 'report builder', origin: { relayId: 'relay-self-id', relayName: 'win-test', conversationId: 'c-0', hops: 0, local: true } });
@@ -4517,10 +4548,10 @@ const USAGE_REPORT = Object.freeze({
       accountLabel: 'dev@example.com',
       source: 'live',
       capturedAt: '2026-09-20T09:00:00.000Z',
-      meters: [{ id: 'cursor-total', label: 'Plan usage (total)', unit: 'usd', used: 14.5, allowance: 20, remaining: 5.5, utilization: 72.5, resetAt: '2026-10-01T00:00:00.000Z', secretish: 'x' }],
-      details: [{ id: 'cycle', label: 'Billing cycle', rows: [{ label: 'Resets', value: '2026-10-01' }, { label: 'Signed in as', value: 'dev@example.com' }] }],
+      meters: [{ id: 'cursor-total', label: tEn('planUsage.cursor.planTotal'), unit: 'usd', used: 14.5, allowance: 20, remaining: 5.5, utilization: 72.5, resetAt: '2026-10-01T00:00:00.000Z', secretish: 'x' }],
+      details: [{ id: 'cycle', label: tEn('planUsage.cursor.cycle.title'), rows: [{ label: 'Resets', value: '2026-10-01' }, { label: 'Signed in as', value: 'dev@example.com' }] }],
       notes: [{ id: 'n1', text: `Token ${'a'.repeat(40)} expires soon` }],
-      links: [{ label: 'Cursor Spending dashboard', url: 'https://cursor.example.test/spending' }],
+      links: [{ label: tEn('planUsage.cursor.spendingLink'), url: 'https://cursor.example.test/spending' }],
     },
     { provider: 'grok', label: 'Grok', status: 'not-configured', message: 'Grok is not set up on this relay.', meters: [] },
     { provider: 'claude', label: 'Claude', status: 'ok', planName: 'Max', meters: [{ label: '5-hour window', unit: 'percent', utilization: 41, resetAt: '2026-09-20T12:00:00.000Z' }] },
@@ -4541,7 +4572,7 @@ test('usage reports each provider plan and the usage-limit state, with nothing p
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.match(result.body.summary, /^usage → spare-test: cursor, claude reported, 1 paused at a usage limit$/);
   const [cursor, grok, claude] = result.body.providers;
-  assert.deepEqual(cursor.meters, [{ label: 'Plan usage (total)', unit: 'usd', used: 14.5, allowance: 20, remaining: 5.5, utilization: 72.5, resetAt: '2026-10-01T00:00:00.000Z' }]);
+  assert.deepEqual(cursor.meters, [{ label: tEn('planUsage.cursor.planTotal'), unit: 'usd', used: 14.5, allowance: 20, remaining: 5.5, utilization: 72.5, resetAt: '2026-10-01T00:00:00.000Z' }]);
   assert.equal(cursor.plan, 'Pro');
   assert.deepEqual(cursor.details[0].rows, [{ label: 'Resets', value: '2026-10-01' }, { label: 'Signed in as', value: '[address]' }]);
   assert.deepEqual(cursor.notes, ['Token [hidden] expires soon']);
@@ -4613,7 +4644,7 @@ test('usage: a tab\'s Tokens sections reach the agent whole, own-key group inclu
   const tokenSection = (id, label) => ({
     id,
     label,
-    rows: [{ label: 'Today', value: worst }, { label: 'This month', value: worst }, { label: 'All time', value: 'in 1.2M · out 340k · cache w — · cache r 45.3M' }],
+    rows: [{ label: 'Today', value: worst }, { label: tEn('planUsage.tokens.period.month'), value: worst }, { label: tEn('planUsage.tokens.period.allTime'), value: 'in 1.2M · out 340k · cache w — · cache r 45.3M' }],
     note: 'OpenAI does not report cache writes. Counting since Oct 1, 2026.',
   });
   const own = (id) => ({ id, label: id, rows: [{ label: 'Row', value: 'value' }] });
@@ -4628,7 +4659,7 @@ test('usage: a tab\'s Tokens sections reach the agent whole, own-key group inclu
         details: [
           own('a'), own('b'), own('c'), own('d'),
           tokenSection('github-token-usage', 'Tokens'),
-          tokenSection('github-token-usage-by-model', 'Tokens by model, this month'),
+          tokenSection('github-token-usage-by-model', tEn('planUsage.tokens.byModel')),
           tokenSection('github-token-usage-byok-openai', 'Tokens — own OpenAI key'),
           tokenSection('github-token-usage-by-model-byok-openai', 'Tokens by model, this month — own OpenAI key'),
         ],
@@ -5468,6 +5499,34 @@ test('create_session here without project or slice gives the new session its cre
   await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
   assert.equal(lastBootstrap(local).project, beta.projectId);
   assert.equal('slice' in lastBootstrap(local), false);
+});
+
+test('the card of a create_session that inherits a project of this relay names its keys; the call still sends the ids', async () => {
+  const { db, service } = projectDb();
+  const alpha = service.resolveSessionRef('alpha', 's1');
+  linkCaller(db, { homeRelayId: 'relay-self-id', ...alpha });
+  const { run, local, approvals } = setupLocal({ db });
+  local.identity.relayId = 'relay-self-id';
+  local.projectRefs = (project, slice) => service.resolveSessionRef(project, slice);
+  const created = await run('create_session', { relay: 'this', text: PROMPT, wait_seconds: 0 });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const card = approvals.find((request) => request.action === 'create_session');
+  assert.deepEqual(card.projectShown, { project: 'alpha', slice: 's1' });
+  assert.deepEqual([card.args.project, card.args.slice], [alpha.projectId, alpha.sliceId]);
+  assert.deepEqual([lastBootstrap(local).project, lastBootstrap(local).slice], [alpha.projectId, alpha.sliceId]);
+});
+
+test('the card of a create_session that names its project has no inherited project line', async () => {
+  const { db, service } = projectDb();
+  linkCaller(db, { homeRelayId: 'relay-self-id', ...service.resolveSessionRef('alpha', 's1') });
+  const { run, local, approvals } = setupLocal({ db });
+  local.identity.relayId = 'relay-self-id';
+  local.projectRefs = (project, slice) => service.resolveSessionRef(project, slice);
+  const created = await run('create_session', { relay: 'this', text: PROMPT, project: 'alpha', wait_seconds: 0 });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const card = approvals.find((request) => request.action === 'create_session');
+  assert.ok(card);
+  assert.equal('projectShown' in card, false);
 });
 
 test('a creator\'s project that cannot take a session is not inherited: the session is created without one and the answer says so', async () => {
@@ -6867,7 +6926,7 @@ test('create_session with images for a session that makes no images is refused b
   assert.equal(own.status, 400, JSON.stringify(own.body));
   assert.equal(own.body.code, CODES.invalidInput);
   assert.equal(own.body.remoteCode, 'IMAGE_INPUT_REFUSED');
-  assert.match(own.body.error, /^images and image go to an OpenAI image session .*this one would run claude claude-sonnet-5\. .*No session was created\.$/);
+  assert.match(own.body.error, /^images and image go to an image session \(provider "openai" with a gpt-image or dall-e model, or provider "qwen" .*this one would run claude claude-sonnet-5\. .*No session was created\.$/);
   assert.equal(own.body.session, undefined);
   assert.equal(fromCaller.remote.callsTo('POST', '/api/conversation/bootstrap').length, 0);
   assert.equal(fromCaller.remote.callsTo('POST', '/api/message').length, 0);
@@ -7121,15 +7180,125 @@ test('a send the target\'s cap refuses comes back with its words and that nothin
   assert.equal(worded.body.error, 'Relay "linux-test" refused the image turn: The daily cap of USD 5.00 is reached. Nothing was sent. Ask the user.');
 });
 
+// ─── Qwen Image sessions over relay_tool (provider qwen) ─────────────────────
+
+const QWEN_SETTINGS = Object.freeze({ provider: 'qwen', configured: true, ready: true, enabled: true, region: 'ap-southeast-1', scope: 'international' });
+const TEN_PATHS = Object.freeze(Array.from({ length: 10 }, (_, index) => `/home/dev/project/ref-${index + 1}.png`));
+
+function takesQwenImages(remote, { flag = true, version = '0.9.53-RC3' } = {}) {
+  remote.identity = { ...remote.identity, version, remoteRelays: { ...remote.identity.remoteRelays, imageInputs: true, ...(flag ? { qwenImages: 1 } : {}) } };
+  remote.settings.qwen = { ...QWEN_SETTINGS };
+  return remote;
+}
+
+test('relay_info lists qwen with its models, imagesMax and limits while the target has it on', async () => {
+  const { run, remote } = setup();
+  takesQwenImages(remote);
+  const full = await run('relay_info', { relay: 'linux-test', provider: 'qwen' });
+  assert.equal(full.status, 200, JSON.stringify(full.body));
+  const [entry] = full.body.providers;
+  assert.equal(entry.provider, 'qwen');
+  assert.equal(entry.configured, true);
+  assert.deepEqual(entry.models, ['qwen-image-3.5']);
+  assert.equal(entry.imagesMax, 10);
+  assert.equal(entry.limits.countMax, 4);
+  assert.equal(entry.limits.inputImageMb, 10);
+  assert.match(entry.limits.options, /prompt_extend_mode \(direct, agent\), seed; no quality, PNG only/);
+  const summary = await run('relay_info', { relay: 'linux-test' });
+  const listed = summary.body.providers.find((candidate) => candidate.provider === 'qwen');
+  assert.equal(listed.modelCount, 1);
+  assert.equal(listed.imagesMax, 10);
+  // Switched off, or an OAR without the route: not set up.
+  remote.settings.qwen = { ...QWEN_SETTINGS, enabled: false };
+  assert.deepEqual((await run('relay_info', { relay: 'linux-test', provider: 'qwen' })).body.providers[0].models, []);
+  delete remote.settings.qwen;
+  assert.equal((await run('relay_info', { relay: 'linux-test', provider: 'qwen' })).body.providers[0].configured, false);
+});
+
+test('create_session {provider:"qwen"} with 10 images goes to a relay that knows Qwen Image', async () => {
+  const { run, remote } = setup();
+  takesQwenImages(remote);
+  const created = await run('create_session', { ...CREATE, provider: 'qwen', model: 'qwen-image-3.5', images: [...TEN_PATHS], image: { prompt_extend_mode: 'agent', seed: 7 } });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const bootstrap = remote.callsTo('POST', '/api/conversation/bootstrap')[0].body;
+  assert.equal(bootstrap.providerType, 'qwen');
+  assert.equal(bootstrap.model, 'qwen-image-3.5');
+  const message = remote.callsTo('POST', '/api/message')[0].body;
+  assert.deepEqual(message.imagePaths, [...TEN_PATHS]);
+  assert.deepEqual(message.image, { prompt_extend_mode: 'agent', seed: 7 });
+});
+
+test('the per-provider checks of create_session run once the provider is settled (the caller\'s), before the bootstrap', async () => {
+  // No provider named: the contract passes what either image provider takes; this session's provider decides here.
+  const qwenCaller = setup({ caller: { provider: 'qwen', model: 'qwen-image-3.5' } });
+  takesQwenImages(qwenCaller.remote);
+  const quality = await qwenCaller.run('create_session', { ...CREATE, image: { quality: 'high' } });
+  assert.equal(quality.status, 400, JSON.stringify(quality.body));
+  assert.equal(quality.body.remoteCode, 'IMAGE_INPUT_REFUSED');
+  assert.match(quality.body.error, /a Qwen Image session has no quality setting.* No session was created\.$/);
+  const ten = await qwenCaller.run('create_session', { ...CREATE, images: [...TEN_PATHS] });
+  assert.equal(ten.status, 200, JSON.stringify(ten.body));
+  assert.equal(qwenCaller.remote.callsTo('POST', '/api/conversation/bootstrap')[0].body.providerType, 'qwen');
+
+  const openaiCaller = setup({ caller: { provider: 'openai', model: 'gpt-image-2' } });
+  takesQwenImages(openaiCaller.remote);
+  openaiCaller.remote.models.models.push('gpt-image-2');
+  openaiCaller.remote.models.providersByModel['gpt-image-2'] = ['openai-byok'];
+  const tooMany = await openaiCaller.run('create_session', { ...CREATE, images: [...TEN_PATHS.slice(0, 5)] });
+  assert.equal(tooMany.status, 400, JSON.stringify(tooMany.body));
+  assert.match(tooMany.body.error, /^images takes at most 4 paths for an OpenAI image session\. No session was created\.$/);
+  assert.equal(openaiCaller.remote.callsTo('POST', '/api/conversation/bootstrap').length, 0);
+});
+
+test('an older paired relay (0.9.53-RC2) is refused Qwen Image with its version; OpenAI image calls go on as before', async () => {
+  const { run, remote, approvals } = setup({ caller: { mode: 'ask' } });
+  takesQwenImages(remote, { flag: false, version: '0.9.53-RC2' });
+  withSession(remote, { provider: 'openai', model: 'gpt-image-2' });
+  const created = await run('create_session', { ...CREATE, provider: 'qwen', model: 'qwen-image-3.5' });
+  assert.equal(created.status, 409, JSON.stringify(created.body));
+  assert.equal(created.body.code, CODES.unsupported);
+  assert.equal(created.body.error, 'Relay "linux-test" runs OAR 0.9.53-RC2, which does not know Qwen Image sessions over relay_tool (provider "qwen", '
+    + 'image.prompt_extend_mode, image.seed, more than 4 images). They need OAR 0.9.53-RC3 or later there: nothing was created or sent.');
+  assert.equal(created.body.needed, '0.9.53-RC3');
+  assert.equal(created.body.version, '0.9.53-RC2');
+  const seeded = await run('send', { ...SEND, image: { seed: 3 } });
+  assert.equal(seeded.status, 409);
+  assert.match(seeded.body.error, /need OAR 0\.9\.53-RC3 or later there: nothing was sent\.$/);
+  const many = await run('send', { ...SEND, images: [...TEN_PATHS.slice(0, 6)] });
+  assert.equal(many.status, 409);
+  const defaults = await run('update_session', { relay: 'linux-test', session: 'conv-1', image: { prompt_extend_mode: 'agent' } });
+  assert.equal(defaults.status, 409);
+  assert.match(defaults.body.error, /nothing was changed\.$/);
+  assert.equal(remote.callsTo('POST', '/api/conversation/bootstrap').length, 0);
+  assert.equal(remote.callsTo('POST', '/api/message').length, 0);
+  assert.equal(approvals.length, 0, 'no card for a call that cannot run');
+});
+
+test('a send Qwen\'s cap refuses comes back as OpenAI\'s does, with Qwen\'s code and place', async () => {
+  const { run, remote } = setup();
+  takesQwenImages(remote);
+  withSession(remote, { provider: 'qwen', model: 'qwen-image-3.5' });
+  remote.fail('POST', '/api/message', remoteError(`${CODES.httpPrefix}409`, 'Relay "linux-test" answered HTTP 409', 409, {
+    ok: false, code: 'QWEN_IMAGE_DAILY_CAP_REACHED', error: 'Today\'s Qwen image spend would pass the daily cap of USD 2.00.',
+  }));
+  const refused = await run('send', { ...SEND, image: { seed: 5 } });
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(refused.body.code, CODES.providerUnavailable);
+  assert.equal(refused.body.remoteCode, 'QWEN_IMAGE_DAILY_CAP_REACHED');
+  assert.equal(refused.body.error, 'Relay "linux-test" refused the image turn: Today\'s Qwen image spend would pass the daily cap of USD 2.00. Nothing was sent.');
+  assert.match(refused.body.note, /Settings → Providers → Qwen Image on that relay/);
+  assert.equal(refused.body.session, 'conv-1');
+});
+
 test('usage adds the target\'s OpenAI images against its daily cap, in place of the card', async () => {
   const { run, remote } = setup();
-  const imageCard = { provider: 'openai', label: 'OpenAI images', status: 'ok', meters: [{ label: 'Daily cap', unit: 'usd', used: 4.3, allowance: 5 }] };
+  const imageCard = { provider: 'openai', label: tEn('planUsage.openaiImage.cardLabel'), status: 'ok', meters: [{ label: tEn('planUsage.openaiImage.cap.label'), unit: 'usd', used: 4.3, allowance: 5 }] };
   withUsageRoutes(remote, { usage: { providers: [...USAGE_REPORT.providers, imageCard] } });
   withImageSpendRoutes(remote, { usage: SPEND_STATE });
   const result = await run('usage', { relay: 'spare-test' });
   assert.equal(result.status, 200, JSON.stringify(result.body));
   assert.deepEqual(result.body.openaiImages, {
-    label: 'OpenAI images',
+    label: 'OpenAI images', // i18n-ignore: remote-relay-replies' own agent text, not the card's
     day: '2026-09-20',
     usedUsd: 4.3,
     capUsd: 5,
@@ -7151,6 +7320,40 @@ test('usage adds the target\'s OpenAI images against its daily cap, in place of 
   assert.equal(uncapped.body.openaiImages.capUsd, null);
   assert.equal(uncapped.body.openaiImages.remainingUsd, null);
   assert.equal(uncapped.body.openaiImages.text, 'today USD 4.30, no daily cap');
+});
+
+test('usage adds the target\'s Qwen images against their own cap, beside OpenAI\'s, when Qwen is set up or booked', async () => {
+  const { run, remote } = setup();
+  withUsageRoutes(remote, { usage: USAGE_REPORT });
+  const qwen = { ...SPEND_STATE, spentUsd: 1.5, reservedUsd: 0, capUsd: 2, monthUsd: 3.25, ratio: 0.75, warning: false, reached: false, configured: true };
+  withImageSpendRoutes(remote, { usage: { ...SPEND_STATE, qwen } });
+  const result = await run('usage', { relay: 'spare-test' });
+  assert.equal(result.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.openaiImages.usedUsd, 4.3, 'the OpenAI entry keeps its own figures');
+  assert.deepEqual(result.body.qwenImages, {
+    label: 'Qwen images', // i18n-ignore: remote-relay-replies' own agent text, not the card's
+    day: SPEND_STATE.day,
+    usedUsd: 1.5,
+    capUsd: 2,
+    remainingUsd: 0.5,
+    monthUsd: 3.25,
+    warning: false,
+    reached: false,
+    allowedToday: false,
+    text: 'today USD 1.50 of the daily cap of USD 2.00 (75 %), USD 0.50 left',
+  });
+  assert.match(result.body.summary, /; OpenAI images today USD 4\.30 of the daily cap of USD 5\.00 \(86 %\), USD 0\.70 left; Qwen images today USD 1\.50 of the daily cap of USD 2\.00 \(75 %\), USD 0\.50 left$/);
+
+  withImageSpendRoutes(remote, { usage: { ...SPEND_STATE, qwen: { ...qwen, spentUsd: 2, ratio: 1, reached: true } } });
+  const reached = await run('usage', { relay: 'spare-test' });
+  assert.match(reached.body.qwenImages.text, /; new Qwen image turns are refused until tomorrow \(relay time\) or until the owner allows more for today$/);
+  // Not set up and nothing booked: no Qwen entry; an older target sends no `qwen`.
+  withImageSpendRoutes(remote, { usage: { ...SPEND_STATE, qwen: { ...qwen, spentUsd: 0, monthUsd: 0, configured: false } } });
+  assert.equal(Object.prototype.hasOwnProperty.call((await run('usage', { relay: 'spare-test' })).body, 'qwenImages'), false);
+  withImageSpendRoutes(remote, { usage: SPEND_STATE });
+  const older = await run('usage', { relay: 'spare-test' });
+  assert.equal(Object.prototype.hasOwnProperty.call(older.body, 'qwenImages'), false);
+  assert.doesNotMatch(older.body.summary, /Qwen/);
 });
 
 test('usage of a target without the image spend route has no entry; a failed read says so', async () => {

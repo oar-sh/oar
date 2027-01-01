@@ -16,6 +16,7 @@ import {
   renderProjects,
   writeProjectOrder,
 } from './projects-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The Projects list's own order, kept in this browser: the entry, how rows
 // are put in order, the moves, and what the view draws for each mode.
@@ -99,7 +100,7 @@ test('the modes: Manual → A–Z → Z–A → Manual, with their words', () =>
   assert.equal(nextOrderMode('name-asc'), 'name-desc');
   assert.equal(nextOrderMode('name-desc'), 'manual');
   assert.equal(nextOrderMode('junk'), 'manual');
-  assert.deepEqual(['manual', 'name-asc', 'name-desc', 'x'].map(orderModeText), ['Manual', 'A–Z', 'Z–A', 'Manual']);
+  assert.deepEqual(['manual', 'name-asc', 'name-desc', 'x'].map(orderModeText), [tEn('projects.order.manual'), tEn('projects.order.nameAsc'), tEn('projects.order.nameDesc'), tEn('projects.order.manual')]);
 });
 
 test('manual order: the kept ids first, new ones at the bottom in the relay\'s order, unknown ids ignored', () => {
@@ -187,7 +188,7 @@ test('the view: the order button per mode, ⋮ only in manual order and with a r
   assert.equal(menu.getAttribute('aria-label'), 'Move Dune');
   assert.equal(menu.previousElementSibling.matches('.projects-open-there'), true, 'after Open there, at the head\'s end');
   assert.equal(manual.querySelectorAll('.projects-live[aria-live="polite"]').length, 1);
-  for (const [mode, text, next] of [['name-asc', 'A–Z', 'Z–A'], ['name-desc', 'Z–A', 'Manual']]) {
+  for (const [mode, text, next] of [['name-asc', tEn('projects.order.nameAsc'), tEn('projects.order.nameDesc')], ['name-desc', tEn('projects.order.nameDesc'), tEn('projects.order.manual')]]) {
     const view = draw(mode);
     const toggle = view.querySelector('[data-projects-order]');
     assert.equal(toggle.textContent, `Order: ${text}`);

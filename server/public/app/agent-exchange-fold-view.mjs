@@ -18,6 +18,7 @@
 // the dashed bubble, the marker attached under it), and a row in its place
 // would break that flow.
 
+import { t } from './i18n-core.mjs';
 import { isRelayEventMessage } from './relay-event-view.mjs';
 import { relayErrorCodeFromText } from './relay-error-ctas.mjs';
 import { isLocalAgentOrigin, localAgentOriginModel, normalizeRemoteOrigin } from './remote-relay-origin-view.mjs';
@@ -25,12 +26,13 @@ import { isLocalAgentOrigin, localAgentOriginModel, normalizeRemoteOrigin } from
 export const AGENT_EXCHANGE_HEAD_CLASS = 'agent-exchange-head';
 export const AGENT_EXCHANGE_CLOSED_CLASS = 'agent-exchange-closed';
 
+// Getters: each reads its text in the page's language when it is asked.
 export const AGENT_EXCHANGE_STATUS_TEXT = Object.freeze({
-  working: 'working…',
-  replied: 'answered below',
-  failed: 'failed',
-  stopped: 'stopped',
-  none: 'no reply yet',
+  get working() { return t('journal.agentExchange.working', 'working…'); },
+  get replied() { return t('journal.agentExchange.replied', 'answered below'); },
+  get failed() { return t('journal.agentExchange.failed', 'failed'); },
+  get stopped() { return t('journal.agentExchange.stopped', 'stopped'); },
+  get none() { return t('journal.agentExchange.none', 'no reply yet'); },
 });
 
 // The code a turn the user stopped ends with (shared/relay-stop-failure.mjs).
@@ -163,10 +165,10 @@ export function agentExchangeFoldOpen(status, choice) {
 export function agentExchangeSummary(origin, status, { conversations = null } = {}) {
   const local = localAgentOriginModel(origin, { conversations, linkable: false });
   const remote = local ? null : normalizeRemoteOrigin(origin);
-  const from = local ? (oneLine(origin?.relayName) || 'this relay') : (remote?.relayName || 'another relay');
+  const from = local ? (oneLine(origin?.relayName) || t('journal.agentExchange.thisRelay', 'this relay')) : (remote?.relayName || t('journal.agentExchange.anotherRelay', 'another relay'));
   const title = local ? local.fullTitle : (remote?.conversationTitle || '');
   const known = Object.prototype.hasOwnProperty.call(AGENT_EXCHANGE_STATUS_TEXT, status) ? status : 'none';
-  const head = [`note from ${from}`, title].filter(Boolean).join(' · ');
+  const head = [t('journal.agentExchange.noteFrom', 'note from {from}', { from }), title].filter(Boolean).join(' · ');
   const statusText = AGENT_EXCHANGE_STATUS_TEXT[known];
   return { from, title, status: known, statusText, head, text: `${head} · ${statusText}` };
 }

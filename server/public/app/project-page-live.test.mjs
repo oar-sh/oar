@@ -14,6 +14,7 @@ import {
   liveWhere,
 } from './project-page-live.mjs';
 import { PROJECT_PAGE_CSS, pageModel, renderProjectPage } from './project-page-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Who works on a project now, on its page: the chip of a slice's row, the
 // count for several, the milestone's line and a pipeline step. Invented
@@ -84,13 +85,13 @@ test('a chip says the state, the relay, what the session does and its model', ()
 
 test('a session of this relay opens here, one of a paired relay there, one of an unknown relay not at all', () => {
   const where = liveWhere(RELAYS, null);
-  assert.deepEqual(where(own('conv-own')), { relay: 'this relay', sessionId: 'conv-own', url: '' });
+  assert.deepEqual(where(own('conv-own')), { relay: tEn('project.relay.this'), sessionId: 'conv-own', url: '' });
   const there = where(far('conv-far'));
   assert.equal(there.sessionId, '');
   assert.match(there.url, /^https:\/\/relay-a\.example\.test\//);
   assert.ok(there.url.includes('conv-far'));
   assert.deepEqual(where(far('conv-gone', { relayId: 'instance-other', relay: 'relay B' })), { relay: 'relay B', sessionId: '', url: '' });
-  assert.equal(where(far('conv-gone', { relayId: 'instance-other', relay: '' })).relay, 'another relay');
+  assert.equal(where(far('conv-gone', { relayId: 'instance-other', relay: '' })).relay, tEn('project.relay.another'));
   // A relay's address that is no http(s) address opens nothing.
   const odd = liveWhere([{ id: 'r-odd', relayId: FAR, name: 'relay A', url: 'javascript:alert(1)', self: false }], null);
   assert.equal(odd(far('conv-far')).url, '');
@@ -132,7 +133,7 @@ test('one chip stands alone: a button for a session here, a link for one there, 
   const stale = liveNode(doc, liveModel([far('conv-gone', { relayId: 'instance-other', relay: 'relay B', state: 'stale' })], where)).firstChild;
   assert.equal(stale.tagName, 'SPAN');
   assert.equal(stale.className, 'project-live-chip is-stale');
-  assert.equal(stale.title, 'No news from this session for over 2 minutes.');
+  assert.equal(stale.title, tEn('project.live.staleTitle'));
 });
 
 test('several sessions stack as a count that unfolds to a chip each', () => {

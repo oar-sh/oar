@@ -19,52 +19,56 @@
 // card does; Edit puts it in the fields, and Save makes it the line. Until
 // then the fields hold the confirmed line, the one commit checks use.
 
+import { SOURCE_LOCALE, activeLocale, fmtNumber, t, tp } from './i18n-core.mjs';
 import { formatPausedUntil } from './projects-view.mjs';
 
 export const SETTINGS_STATES = Object.freeze(['active', 'paused', 'done']);
 
-const STATE_TEXT = Object.freeze({ active: 'Active', paused: 'Paused', done: 'Done' });
+const STATE_TEXT = Object.freeze({
+  active: t('projects.settings.stateActive', 'Active'),
+  paused: t('projects.settings.statePaused', 'Paused'),
+  done: t('projects.settings.stateDone', 'Done'),
+});
 // A reason the other relay's owner gave, as the server clips it.
 const MOVE_NOTE_CHARS = 500;
 // The longest standing rules, in characters (the server's PROJECT_LIMITS.rules).
 export const RULES_MAX = 4000;
 // From here on the counter is read out.
 export const RULES_NEAR = 3600;
-export const RULES_HELP_TEXT = 'Every session on this project gets these rules in its first prompt, quoted as your words. '
-  + 'A session that is running already reads them with read_project. Agents can propose a rule; it waits for you in the Inbox.';
-export const RULES_KEPT_TEXT = 'The project changed while you typed the rules: your text is kept here. Save puts it in place of the rules saved meanwhile.';
+export const RULES_HELP_TEXT = t('projects.settings.rulesHelp', 'Every session on this project gets these rules in its first prompt, quoted as your words. A session that is running already reads them with read_project. Agents can propose a rule; it waits for you in the Inbox.');
+export const RULES_KEPT_TEXT = t('projects.settings.rulesKept', 'The project changed while you typed the rules: your text is kept here. Save puts it in place of the rules saved meanwhile.');
 
 // Why an open move waits, once it is stuck.
 export const MOVE_STUCK_TEXT = Object.freeze({
-  unpaired: 'the other relay is no longer paired with this one',
-  too_old: 'the other relay runs an older OAR',
-  no_answer: 'the other relay does not answer',
-  unknown: 'the other relay has not answered what became of the move',
+  unpaired: t('projects.move.stuckUnpaired', 'the other relay is no longer paired with this one'),
+  too_old: t('projects.move.stuckTooOld', 'the other relay runs an older OAR'),
+  no_answer: t('projects.move.stuckNoAnswer', 'the other relay does not answer'),
+  unknown: t('projects.move.stuckUnknown', 'the other relay has not answered what became of the move'),
 });
 // What ends that wait: nothing cancels the move here alone.
 export const MOVE_STUCK_ENDS_TEXT = Object.freeze({
-  unpaired: 'It stays moving until the relays are paired again and that relay answers.',
-  too_old: 'It stays moving until that relay is updated and answers.',
-  no_answer: 'It stays moving until that relay answers; this relay keeps asking.',
-  unknown: 'It stays moving until that relay answers; this relay keeps asking.',
+  unpaired: t('projects.move.endsUnpaired', 'It stays moving until the relays are paired again and that relay answers.'),
+  too_old: t('projects.move.endsTooOld', 'It stays moving until that relay is updated and answers.'),
+  no_answer: t('projects.move.endsAsking', 'It stays moving until that relay answers; this relay keeps asking.'),
+  unknown: t('projects.move.endsAsking', 'It stays moving until that relay answers; this relay keeps asking.'),
 });
 
 // Why a move did not start: the project stays here.
 const REFUSED_TEXT = Object.freeze({
-  not_paired: 'that relay is not paired with this one now',
-  unreachable: 'that relay did not answer',
-  too_old: 'that relay runs an older OAR without projects for paired relays',
-  target_refused: 'that relay did not take it',
-  unavailable: 'this relay needs a database upgrade first',
+  not_paired: t('projects.move.notPaired', 'that relay is not paired with this one now'),
+  unreachable: t('projects.move.unreachable', 'that relay did not answer'),
+  too_old: t('projects.move.tooOld', 'that relay runs an older OAR without projects for paired relays'),
+  target_refused: t('projects.move.targetRefused', 'that relay did not take it'),
+  unavailable: t('projects.move.unavailable', 'this relay needs a database upgrade first'),
 });
 // The other relay's reason with PROJECT_MOVE_REFUSED (details.targetReason).
 const REFUSED_TARGET_TEXT = Object.freeze({
-  too_many_offers: 'that relay holds too many moves its owner has not answered yet; try again later',
+  too_many_offers: t('projects.move.tooManyOffers', 'that relay holds too many moves its owner has not answered yet; try again later'),
 });
 const REFUSED_CODE_TEXT = Object.freeze({
-  PROJECT_KEY_TAKEN: 'that relay already has a project with this key',
-  PROJECT_TOO_LONG: 'the project is too large to move',
-  PROJECT_MOVING: 'it is moving already',
+  PROJECT_KEY_TAKEN: t('projects.move.keyTaken', 'that relay already has a project with this key'),
+  PROJECT_TOO_LONG: t('projects.move.tooLarge', 'the project is too large to move'),
+  PROJECT_MOVING: t('projects.move.movingAlready', 'it is moving already'),
 });
 
 function toText(value) {
@@ -99,16 +103,20 @@ function dateInput(value) {
 /** The words for an open move: where to, since when, and why once stuck. */
 export function moveText(move, { formatDate = formatPausedUntil } = {}) {
   const data = obj(move);
-  const to = toText(data.toRelayName) || shortId(data.toRelayId) || 'another relay';
-  const since = toText(data.since) ? ` since ${formatDate(data.since)}` : '';
+  const to = toText(data.toRelayName) || shortId(data.toRelayId) || t('projects.move.anotherRelay', 'another relay');
   const stuck = data.stuck ? obj(data.stuck) : null;
   const stuckCase = stuck && MOVE_STUCK_TEXT[toText(stuck.case)] ? toText(stuck.case) : 'unknown';
+  const why = stuck ? { why: MOVE_STUCK_TEXT[stuckCase], ends: MOVE_STUCK_ENDS_TEXT[stuckCase] } : null;
   return {
-    text: `Moving to ${to}${since}. It is read-only here until the move settles.`,
-    awaitingText: data.awaiting === 'owner' ? `Waiting for the owner of ${to} to accept it.` : '',
-    stuckText: stuck
-      ? `Stuck${toText(stuck.since) ? ` since ${formatDate(stuck.since)}` : ''}: ${MOVE_STUCK_TEXT[stuckCase]}. ${MOVE_STUCK_ENDS_TEXT[stuckCase]}`
-      : '',
+    text: toText(data.since)
+      ? t('projects.move.movingSince', 'Moving to {relay} since {date}. It is read-only here until the move settles.', { relay: to, date: formatDate(data.since) })
+      : t('projects.move.moving', 'Moving to {relay}. It is read-only here until the move settles.', { relay: to }),
+    awaitingText: data.awaiting === 'owner' ? t('projects.move.awaiting', 'Waiting for the owner of {relay} to accept it.', { relay: to }) : '',
+    stuckText: !stuck
+      ? ''
+      : toText(stuck.since)
+        ? t('projects.move.stuckSince', 'Stuck since {date}: {why}. {ends}', { date: formatDate(stuck.since), ...why })
+        : t('projects.move.stuck', 'Stuck: {why}. {ends}', why),
   };
 }
 
@@ -147,7 +155,10 @@ export function settingsModel(page, { formatDate = formatPausedUntil } = {}) {
     states: SETTINGS_STATES.map((value) => ({ value, text: STATE_TEXT[value] })),
     proposal: proposalModel(data.repoProposal),
     repoWarning: pending
-      ? `${pending} Verify card${pending === 1 ? '' : 's'} wait${pending === 1 ? 's' : ''} on you. A new repository or branch withdraws ${pending === 1 ? 'it' : 'them'}: the commit checks were made against the old one.`
+      ? tp('projects.settings.repoWarning', {
+        one: '{count} Verify card waits on you. A new repository or branch withdraws it: the commit checks were made against the old one.',
+        other: '{count} Verify cards wait on you. A new repository or branch withdraws them: the commit checks were made against the old one.',
+      }, { count: pending })
       : '',
   };
 }
@@ -162,7 +173,7 @@ function proposalModel(value) {
     proposalId,
     url,
     branch: oneLine(proposal.branch, PROPOSAL_BRANCH_CHARS),
-    byText: oneLine(proposal.proposedByText, PROPOSAL_BY_CHARS) || 'an agent',
+    byText: oneLine(proposal.proposedByText, PROPOSAL_BY_CHARS) || t('projects.settings.anAgent', 'an agent'),
   };
 }
 
@@ -191,7 +202,8 @@ export function settingsChanges(model, form) {
   return { changes, version: model?.version ?? null, repoChanged: 'repo' in changes };
 }
 
-const count = (n) => n.toLocaleString('en-US');
+// An English page keeps RC3's en-US digits; another language its own.
+const count = (n) => (activeLocale() === SOURCE_LOCALE ? n.toLocaleString('en-US') : fmtNumber(n));
 
 /**
  * The rules' counter for `length` characters: `text` shown at once, `band`
@@ -200,9 +212,9 @@ const count = (n) => n.toLocaleString('en-US');
  */
 export function rulesCount(length) {
   const n = Math.max(0, Number(length) || 0);
-  const text = `${count(n)} / ${count(RULES_MAX)} characters`;
-  if (n >= RULES_MAX) return { text, band: 'at', live: `The limit is ${count(RULES_MAX)} characters.` };
-  if (n >= RULES_NEAR) return { text, band: 'near', live: `${count(RULES_MAX - n)} characters left of ${count(RULES_MAX)}.` };
+  const text = t('projects.settings.rulesCount', '{count} / {max} characters', { count: count(n), max: count(RULES_MAX) });
+  if (n >= RULES_MAX) return { text, band: 'at', live: t('projects.settings.rulesLimit', 'The limit is {max} characters.', { max: count(RULES_MAX) }) };
+  if (n >= RULES_NEAR) return { text, band: 'near', live: t('projects.settings.rulesLeft', '{left} characters left of {max}.', { left: count(RULES_MAX - n), max: count(RULES_MAX) }) };
   return { text, band: 'under', live: '' };
 }
 
@@ -243,26 +255,28 @@ export function keepTypedRules(fold, kept) {
 export function moveOutcomeText(result) {
   const answer = obj(result?.response);
   if (result?.ok) {
-    const name = toText(obj(answer.relay).name) || shortId(answer.homeRelayId) || 'the other relay';
-    if (answer.state === 'moved') return `Moved to ${name}.`;
+    const name = toText(obj(answer.relay).name) || shortId(answer.homeRelayId) || t('projects.move.theOtherRelay', 'the other relay');
+    if (answer.state === 'moved') return t('projects.move.moved', 'Moved to {relay}.', { relay: name });
     if (answer.state === 'cancelled' && answer.by === 'owner') {
       const note = typeof answer.note === 'string' ? answer.note.trim().slice(0, MOVE_NOTE_CHARS) : '';
-      return `Refused by the other relay's owner${note ? `: ${note}` : '.'} The project stays here.`;
+      return note
+        ? t('projects.move.ownerRefusedNote', "Refused by the other relay's owner: {note} The project stays here.", { note })
+        : t('projects.move.ownerRefused', "Refused by the other relay's owner. The project stays here.");
     }
-    if (answer.state === 'cancelled') return 'Cancelled: the project stays here.';
-    if (answer.state === 'moving' && answer.awaiting === 'owner') return 'Waiting for the other relay\'s owner to accept it. The project stays moving until then.';
-    if (answer.state === 'moving') return 'The other relay has not answered yet: the project stays moving, and this relay asks again.';
-    return 'Done.';
+    if (answer.state === 'cancelled') return t('projects.move.cancelled', 'Cancelled: the project stays here.');
+    if (answer.state === 'moving' && answer.awaiting === 'owner') return t('projects.move.awaitingOwner', 'Waiting for the other relay\'s owner to accept it. The project stays moving until then.');
+    if (answer.state === 'moving') return t('projects.move.noAnswerYet', 'The other relay has not answered yet: the project stays moving, and this relay asks again.');
+    return t('projects.move.done', 'Done.');
   }
   const code = toText(result?.code);
   const details = obj(result?.details);
   if (code === 'PROJECT_MOVE_REFUSED') {
-    if (toText(details.reason) === 'not_moving') return 'The project is not moving any more.';
-    const why = REFUSED_TARGET_TEXT[toText(details.targetReason)] || REFUSED_CODE_TEXT[toText(details.code)] || REFUSED_TEXT[toText(details.reason)] || toText(details.code) || 'it was refused';
-    return `Not moved: ${why}. The project stays here.`;
+    if (toText(details.reason) === 'not_moving') return t('projects.move.notMoving', 'The project is not moving any more.');
+    const why = REFUSED_TARGET_TEXT[toText(details.targetReason)] || REFUSED_CODE_TEXT[toText(details.code)] || REFUSED_TEXT[toText(details.reason)] || toText(details.code) || t('projects.move.refused', 'it was refused');
+    return t('projects.move.notMoved', 'Not moved: {why}. The project stays here.', { why });
   }
-  if (REFUSED_CODE_TEXT[code]) return `Not moved: ${REFUSED_CODE_TEXT[code]}. The project stays here.`;
-  return toText(result?.refusal) || 'No answer from this relay.';
+  if (REFUSED_CODE_TEXT[code]) return t('projects.move.notMoved', 'Not moved: {why}. The project stays here.', { why: REFUSED_CODE_TEXT[code] });
+  return toText(result?.refusal) || t('projects.move.noAnswer', 'No answer from this relay.');
 }
 
 /** The relays a project can move to, from GET …/move-targets. */
@@ -275,12 +289,17 @@ export function targetsModel(answer) {
     if (!relayId) continue;
     const label = toText(row?.name) || shortId(relayId);
     if (row?.offered === true) offered.push({ relayId, label: toText(row?.note) ? `${label} (${toText(row.note)})` : label });
-    else others.push({ relayId, label, reason: toText(row?.reason) || 'not offered' });
+    else others.push({ relayId, label, reason: toText(row?.reason) || t('projects.move.notOffered', 'not offered') });
   }
-  return { offered, others, emptyText: rows.length ? '' : 'No paired relay to move it to.' };
+  return { offered, others, emptyText: rows.length ? '' : t('projects.move.noTargets', 'No paired relay to move it to.') };
 }
 
 // ─── The DOM ────────────────────────────────────────────────────────────────
+
+// A text with nodes in it: t() fills each {name} with slot(name), withNodes puts the node there.
+const SLOT = '\u0000';
+const slot = (name) => `${SLOT}${name}${SLOT}`;
+const withNodes = (text, nodes) => text.split(SLOT).map((part, at) => (at % 2 ? nodes[part] : part)).filter((part) => part !== '' && part != null);
 
 function el(doc, tag, className, text) {
   const node = doc.createElement(tag);
@@ -326,7 +345,7 @@ function rulesNode(doc, rules) {
   shown.setAttribute('aria-hidden', 'true');
   const live = el(doc, 'span', 'project-settings-live');
   live.setAttribute('aria-live', 'polite');
-  node.append(field(doc, 'Standing rules', box, RULES_HELP_TEXT), shown, live);
+  node.append(field(doc, t('projects.settings.rules', 'Standing rules'), box, RULES_HELP_TEXT), shown, live);
   const now = rulesCount(rules.length);
   shown.textContent = now.text;
   shown.dataset.band = now.band;
@@ -337,13 +356,13 @@ function rulesNode(doc, rules) {
 
 function homeNode(doc, model, targets) {
   const node = el(doc, 'div', 'project-settings-home');
-  node.append(el(doc, 'p', 'project-settings-home-line', 'Home relay: this relay.'));
+  node.append(el(doc, 'p', 'project-settings-home-line', t('projects.move.homeHere', 'Home relay: this relay.')));
   if (!targets) {
-    node.append(button(doc, 'Move to another relay…', 'settings-targets', { projectId: model.projectId }));
+    node.append(button(doc, t('projects.move.toAnother', 'Move to another relay…'), 'settings-targets', { projectId: model.projectId }));
     return node;
   }
   if (targets.loading) {
-    node.append(el(doc, 'p', 'project-settings-hint', 'Asking the paired relays…'));
+    node.append(el(doc, 'p', 'project-settings-hint', t('projects.move.asking', 'Asking the paired relays…')));
     return node;
   }
   const list = targetsModel(targets.answer);
@@ -356,8 +375,8 @@ function homeNode(doc, model, targets) {
       option.value = target.relayId;
       select.append(option);
     }
-    node.append(field(doc, 'Move to', select));
-    node.append(button(doc, 'Move', 'settings-move', { projectId: model.projectId }));
+    node.append(field(doc, t('projects.move.to', 'Move to'), select));
+    node.append(button(doc, t('projects.move.move', 'Move'), 'settings-move', { projectId: model.projectId }));
   }
   if (list.others.length) {
     const rows = el(doc, 'ul', 'project-settings-others');
@@ -372,8 +391,8 @@ function homeNode(doc, model, targets) {
   return node;
 }
 
-export const SETTINGS_DIALOG_TITLE = 'Project settings';
-export const SETTINGS_MOVING_TEXT = 'It is moving to another relay: its settings can change again once the move settles. The move shows on the page, under its name.';
+export const SETTINGS_DIALOG_TITLE = t('projects.settings.title', 'Project settings');
+export const SETTINGS_MOVING_TEXT = t('projects.settings.moving', 'It is moving to another relay: its settings can change again once the move settles. The move shows on the page, under its name.');
 
 /**
  * The settings, as the settings dialog holds them, or null. `targets`: null
@@ -393,15 +412,15 @@ export function renderProjectSettings(doc, page, { targets = null, formatDate } 
     return fold;
   }
   if (model.mode === 'archived') {
-    fold.append(el(doc, 'p', 'project-settings-hint', 'Archived: unarchive it to change it.'));
-    fold.append(button(doc, 'Unarchive', 'settings-unarchive', { projectId: model.projectId }));
+    fold.append(el(doc, 'p', 'project-settings-hint', t('projects.settings.archivedHint', 'Archived: unarchive it to change it.')));
+    fold.append(button(doc, t('projects.settings.unarchive', 'Unarchive'), 'settings-unarchive', { projectId: model.projectId }));
     return fold;
   }
   const form = el(doc, 'div', 'project-settings-form');
   const f = model.fields;
-  form.append(field(doc, 'Name', input(doc, 'name', f.name)));
-  form.append(field(doc, 'Goal', input(doc, 'goal', f.goal, { multiline: true })));
-  form.append(field(doc, 'Key', input(doc, 'key', f.key), 'Agents name the project by its key.'));
+  form.append(field(doc, t('projects.settings.name', 'Name'), input(doc, 'name', f.name)));
+  form.append(field(doc, t('projects.settings.goal', 'Goal'), input(doc, 'goal', f.goal, { multiline: true })));
+  form.append(field(doc, t('projects.settings.key', 'Key'), input(doc, 'key', f.key), t('projects.settings.keyHint', 'Agents name the project by its key.')));
   const state = el(doc, 'select', 'project-settings-input');
   state.name = 'state';
   for (const option of model.states) {
@@ -410,17 +429,17 @@ export function renderProjectSettings(doc, page, { targets = null, formatDate } 
     state.append(node);
   }
   state.value = f.state;
-  form.append(field(doc, 'State', state, 'Paused: an agent\'s new session on it waits for your Allow.'));
-  form.append(field(doc, 'Paused until', input(doc, 'pausedUntil', f.pausedUntil, { type: 'date' })));
-  form.append(field(doc, 'Pause note', input(doc, 'pauseNote', f.pauseNote, { multiline: true })));
+  form.append(field(doc, t('projects.settings.state', 'State'), state, t('projects.settings.stateHint', 'Paused: an agent\'s new session on it waits for your Allow.')));
+  form.append(field(doc, t('projects.settings.pausedUntil', 'Paused until'), input(doc, 'pausedUntil', f.pausedUntil, { type: 'date' })));
+  form.append(field(doc, t('projects.settings.pauseNote', 'Pause note'), input(doc, 'pauseNote', f.pauseNote, { multiline: true })));
   if (model.proposal) form.append(proposalNode(doc, model));
-  form.append(field(doc, 'Repository URL', input(doc, 'repoUrl', f.repoUrl), 'A user name or password in the URL is not kept.'));
-  form.append(field(doc, 'Branch', input(doc, 'repoBranch', f.repoBranch)));
+  form.append(field(doc, t('projects.settings.repoUrl', 'Repository URL'), input(doc, 'repoUrl', f.repoUrl), t('projects.settings.repoUrlHint', 'A user name or password in the URL is not kept.')));
+  form.append(field(doc, t('projects.settings.branch', 'Branch'), input(doc, 'repoBranch', f.repoBranch)));
   if (model.repoWarning) form.append(el(doc, 'p', 'project-settings-warning', model.repoWarning));
-  form.append(field(doc, 'Stale after (days)', input(doc, 'staleDays', f.staleDays, { type: 'number' })));
+  form.append(field(doc, t('projects.settings.staleDays', 'Stale after (days)'), input(doc, 'staleDays', f.staleDays, { type: 'number' })));
   form.append(rulesNode(doc, f.rules));
   const actions = el(doc, 'div', 'project-settings-actions');
-  actions.append(button(doc, 'Save', 'settings-save', { projectId: model.projectId }), button(doc, 'Archive', 'settings-archive', { projectId: model.projectId }));
+  actions.append(button(doc, t('common.action.save', 'Save'), 'settings-save', { projectId: model.projectId }), button(doc, t('projects.settings.archive', 'Archive'), 'settings-archive', { projectId: model.projectId }));
   form.append(actions);
   fold.append(form);
   fold.append(homeNode(doc, model, targets));
@@ -436,12 +455,12 @@ export function renderMoveStatus(doc, page, { formatDate } = {}) {
   if (model?.mode !== 'moving') return null;
   const node = el(doc, 'section', 'project-move-status');
   node.dataset.projectId = model.projectId;
-  node.setAttribute('aria-label', 'Home relay');
+  node.setAttribute('aria-label', t('projects.move.homeRelay', 'Home relay'));
   node.append(el(doc, 'p', 'project-settings-moving', model.move.text));
   if (model.move.awaitingText) node.append(el(doc, 'p', 'project-settings-moving project-settings-awaiting', model.move.awaitingText));
   if (model.move.stuckText) node.append(el(doc, 'p', 'project-settings-stuck', model.move.stuckText));
   const actions = el(doc, 'div', 'project-settings-actions');
-  actions.append(button(doc, 'Resolve now', 'settings-resolve', { projectId: model.projectId }), button(doc, 'Cancel move', 'settings-cancel-move', { projectId: model.projectId }));
+  actions.append(button(doc, t('projects.move.resolve', 'Resolve now'), 'settings-resolve', { projectId: model.projectId }), button(doc, t('projects.move.cancel', 'Cancel move'), 'settings-cancel-move', { projectId: model.projectId }));
   node.append(actions);
   return node;
 }
@@ -461,8 +480,8 @@ export function settingsDialogNode(doc) {
   const close = el(doc, 'button', 'project-settings-dialog-close', '✕');
   close.type = 'button';
   close.dataset.settingsClose = '';
-  close.setAttribute('aria-label', 'Close');
-  close.title = 'Close';
+  close.setAttribute('aria-label', t('common.action.close', 'Close'));
+  close.title = t('common.action.close', 'Close');
   head.append(title, close);
   dialog.append(head, el(doc, 'div', 'project-settings-dialog-body'));
   return dialog;
@@ -474,16 +493,18 @@ function proposalNode(doc, model) {
   const node = el(doc, 'div', 'project-settings-proposal');
   node.dataset.proposalId = proposal.proposalId;
   const line = el(doc, 'p', 'project-settings-proposal-line');
-  line.append(`Proposed by ${proposal.byText}: `, el(doc, 'code', 'project-settings-proposal-url', proposal.url));
-  if (proposal.branch) line.append(' on ', el(doc, 'code', 'project-settings-proposal-branch', proposal.branch));
+  const url = el(doc, 'code', 'project-settings-proposal-url', proposal.url);
+  line.append(...(proposal.branch
+    ? withNodes(t('projects.settings.proposedOn', 'Proposed by {who}: {url} on {branch}', { who: proposal.byText, url: slot('url'), branch: slot('branch') }), { url, branch: el(doc, 'code', 'project-settings-proposal-branch', proposal.branch) })
+    : withNodes(t('projects.settings.proposed', 'Proposed by {who}: {url}', { who: proposal.byText, url: slot('url') }), { url })));
   node.append(line);
-  node.append(el(doc, 'p', 'project-settings-hint', 'Not in use until you confirm it: commit checks use the repository below. Edit puts it in the fields; Save then makes it the repository.'));
+  node.append(el(doc, 'p', 'project-settings-hint', t('projects.settings.proposalHint', 'Not in use until you confirm it: commit checks use the repository below. Edit puts it in the fields; Save then makes it the repository.')));
   const data = { projectId: model.projectId, proposalId: proposal.proposalId };
   const actions = el(doc, 'div', 'project-settings-actions');
   actions.append(
-    button(doc, 'Confirm', 'settings-repo-confirm', data),
-    button(doc, 'Edit', 'settings-repo-edit', data),
-    button(doc, 'Dismiss', 'settings-repo-dismiss', data),
+    button(doc, t('common.action.confirm', 'Confirm'), 'settings-repo-confirm', data),
+    button(doc, t('common.action.edit', 'Edit'), 'settings-repo-edit', data),
+    button(doc, t('projects.settings.dismiss', 'Dismiss'), 'settings-repo-dismiss', data),
   );
   node.append(actions);
   return node;

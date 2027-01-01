@@ -25,6 +25,7 @@ import {
 } from './composer-settings-ui.js';
 import { PHONE_LANDSCAPE_CHANGE_EVENT, syncPhoneLandscapeAttribute } from './phone-landscape.mjs';
 import { createPhoneTypingBaseline, resolvePhoneTyping } from './phone-typing-state.mjs';
+import { t } from './i18n-core.mjs';
 
 export const PHONE_TYPING_CLASS = 'phone-typing';
 export const TASKS_OVERLAY_OPEN_CLASS = 'tasks-overlay-open';
@@ -70,7 +71,9 @@ function syncFloats() {
   if (robot) {
     robot.hidden = !(typing && panelShows());
     const summary = String(el('background-tasks-summary')?.textContent || '').trim();
-    const label = summary ? `Background tasks: ${summary}` : 'Background tasks';
+    const label = summary
+      ? t('general.phoneTyping.tasksWithSummary', 'Background tasks: {summary}', { summary })
+      : t('general.phoneTyping.tasks', 'Background tasks');
     if (robot.title !== label) robot.title = label;
     if (robot.getAttribute('aria-label') !== label) robot.setAttribute('aria-label', label);
   }

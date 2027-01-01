@@ -1,5 +1,7 @@
 'use strict';
 
+import { agentTargetGuard } from '../services/relay-principal.mjs';
+
 // Routes of the Claude Cloud provider (`claude-cloud`):
 //
 //   GET  /api/settings/claude-cloud   the provider tab: switch, environment,
@@ -38,6 +40,7 @@ export function registerClaudeCloudRoutes(app, deps = {}) {
     claudeCloudLoginStatus = null,
     claudeAuthService = null,
   } = deps;
+  const bind = agentTargetGuard(deps.sameConversation, deps.stmts);
 
   if (claudeCloudSettingsService) {
     app.get('/api/settings/claude-cloud', auth, async (_req, res) => {
@@ -74,7 +77,7 @@ export function registerClaudeCloudRoutes(app, deps = {}) {
     // pushedBranch?, costUsd?, model? }` after the session was created, after
     // every result, and on a push. The stored sequence is where a restarted
     // worker resumes the event stream.
-    app.post('/api/claude-cloud-session', auth, (req, res) => {
+    app.post('/api/claude-cloud-session', auth, bind, (req, res) => {
       touchCli();
       const result = claudeCloudSessionService.recordWorkerReport(req.body);
       if (!result.ok) return res.status(result.statusCode || 400).json({ error: result.error });
@@ -88,7 +91,7 @@ export function registerClaudeCloudRoutes(app, deps = {}) {
     // from its start). The id may be the conversation id or the sdk session
     // id. `{ ok, sessionId, lastSequence }`, `sessionId: null` when there is
     // no cloud session; 404 only for an unknown conversation.
-    app.get('/api/claude-cloud-session', auth, (req, res) => {
+    app.get('/api/claude-cloud-session', auth, bind, (req, res) => {
       touchCli();
       const raw = req.query?.conversationId ?? req.query?.sdkSessionId;
       const id = Array.isArray(raw) ? raw[0] : raw;

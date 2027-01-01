@@ -10,6 +10,7 @@ export const BOT_VIEW_KEYS = Object.freeze([
   'hasToken',
   'id',
   'linkCode',
+  'locale',
   'mode',
   'name',
   'poll',

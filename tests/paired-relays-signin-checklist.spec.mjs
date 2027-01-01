@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { apiOf, localhostOrigin, signInByCode, waitForApp } from "./helpers/browser-signin.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * Settings → Relays → "This browser on your paired relays" (agent auth
@@ -65,8 +66,8 @@ test.describe.serial("this browser on the paired relays", () => {
     await page.evaluate(() => window.openSettingsModal("relays"));
     const section = page.locator("#remote-relays-browser-section");
     await expect(section).toBeVisible();
-    await expect(page.locator("#remote-relays-browser-title")).toHaveText("This browser on your paired relays");
-    await expect(section).toContainText("Each relay keeps its own sign-in; this page cannot see it.");
+    await expect(page.locator("#remote-relays-browser-title")).toHaveText(tEn("shell.settings.relays.browserYourPairedRelays"));
+    await expect(section).toContainText(tEn("relays.browsers.note"));
     await expect(page.locator("#remote-relays-browser-list .remote-relays-browser-row")).toHaveCount(2);
 
     const b = rowOf("linux-test");
@@ -84,7 +85,7 @@ test.describe.serial("this browser on the paired relays", () => {
     const c = rowOf("mac-test");
     await expect(c.locator(".remote-relays-browser-signin")).toHaveAttribute("href", `${localhostOrigin(relayC)}/`);
     await expect(c.locator(".remote-relays-browser-warning")).toBeVisible();
-    await expect(c.locator(".remote-relays-browser-warning")).toContainText("sign each other out");
+    await expect(c.locator(".remote-relays-browser-warning")).toContainText(tEn("relays.browsers.sameHost"));
   });
 
   test("Turn on push there: B's sign-in box, then B's Settings at Notifications", async () => {

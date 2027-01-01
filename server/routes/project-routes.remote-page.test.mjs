@@ -12,6 +12,7 @@ import { IDS, owner, quiet, timedOut, world } from '../services/project-move-tes
 import { withPrincipal } from '../services/relay-principal-test-harness.mjs';
 import { renderProjectPage } from '../public/app/project-page-view.mjs';
 import { registerProjectRoutes } from './project-routes.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // A paired relay's project page through this relay's routes, with two real
 // relays (project-move-test-harness.mjs): oak's person opens "quince", kept
@@ -85,6 +86,7 @@ test('every owner op goes oak → owner_write on tin → back, as oak\'s person 
     ['slice.warning_dismiss', () => [{ sliceId: 's1' }, { kind: 'commit_check', note: 'checked by hand', commit: 'a'.repeat(40) }]],
     ['slice.check_again', () => [{ sliceId: 's1' }, {}]],
     ['slice.reopen', () => [{ sliceId: 's1' }, { state: 'implemented', note: 'One more row.', version: fx.slice('s1').version }]],
+    ['slice.verify', () => [{ sliceId: 's1' }, { note: 'Looked at it by hand.', version: fx.slice('s1').version }]],
     ['link.remove', () => [{ linkId: String(linkId) }, {}]],
     ['group.detach', () => [{ groupId: 'grp_orchard' }, {}]],
     ['group.attach', () => [{}, { groupId: 'grp_new' }]],
@@ -98,7 +100,7 @@ test('every owner op goes oak → owner_write on tin → back, as oak\'s person 
     const out = fx.writes().at(-1);
     assert.equal(out.to, IDS.tin, op);
     assert.equal(out.args.op, op);
-    assert.equal(out.timeoutMs, ['slice.check_again', 'group.attach'].includes(op) ? PROJECT_OWNER_SLOW_OP_TIMEOUT_MS : PROJECT_OWNER_WRITE_TIMEOUT_MS, op);
+    assert.equal(out.timeoutMs, ['slice.check_again', 'slice.verify', 'group.attach'].includes(op) ? PROJECT_OWNER_SLOW_OP_TIMEOUT_MS : PROJECT_OWNER_WRITE_TIMEOUT_MS, op);
     if (op === 'slice.check_again') {
       // The verify kept no commit check to run again: tin's refusal, passed on.
       assert.equal(answer.body.code, E.noRecheck, JSON.stringify(answer.body));
@@ -116,7 +118,9 @@ test('every owner op goes oak → owner_write on tin → back, as oak\'s person 
   const after = fx.tin();
   assert.equal(fx.milestone('m2').title, 'Pruning, late');
   assert.deepEqual(fx.milestone('m2').slices.map((row) => row.key), ['s2', 's3']);
-  assert.equal(fx.slice('s1').state, 'implemented');
+  // Reopened to implemented, then verified by hand.
+  assert.equal(fx.slice('s1').state, 'verified');
+  assert.equal(fx.slice('s1').verified.byOwner, true);
   assert.equal(after.links.length, 0);
   assert.equal(after.project.rules.includes('Water at dawn.'), true);
   assert.deepEqual(w.tin.db.prepare('SELECT group_id FROM project_groups WHERE project_id = ?').all(after.project.id).map((row) => row.group_id), ['grp_new']);
@@ -160,6 +164,25 @@ test('the page\'s release groups: tin\'s group (a milestone and a single slice) 
   assert.deepEqual(page.body.releaseGroups.map((g) => [g.id, g.key, g.title, g.state, g.milestones, g.slices]), [[id, '1.2.0', 'Fence release', 'open', [fx.milestone('m2').id], [fx.slice('s2').id]]]);
   const slices = page.body.milestones.flatMap((m) => m.slices);
   assert.deepEqual(slices.map((s) => [s.key, s.releaseGroupId ?? null]), [['s1', null], ['s2', id], ['t1', id]]);
+});
+
+test('the paired page\'s usage: tin is asked for it only with usage=1 (the 📈 modal); the page read carries the small sums alone', async () => {
+  const fx = boot();
+  const pageArgs = () => fx.sent.filter((row) => row.path === PEER.owner_page).at(-1).args;
+  const plain = await fx.call('GET', READ, { params: { relayId: IDS.tin, projectId: 'quince' } });
+  assert.equal(plain.status, 200, JSON.stringify(plain.body));
+  assert.equal('usage' in pageArgs(), false, 'the page read asks tin for no usage');
+  assert.equal(plain.body.usage ?? null, null, 'no usage block on the page read');
+  assert.equal(typeof plain.body.usageSums, 'object');
+  for (const query of [{ usage: '0' }, { usage: 'yes' }]) {
+    await fx.call('GET', READ, { params: { relayId: IDS.tin, projectId: 'quince' }, query });
+    assert.equal('usage' in pageArgs(), false, JSON.stringify(query));
+  }
+  const withUsage = await fx.call('GET', READ, { params: { relayId: IDS.tin, projectId: 'quince' }, query: { usage: '1' } });
+  assert.equal(withUsage.status, 200, JSON.stringify(withUsage.body));
+  assert.equal(pageArgs().usage, true);
+  assert.equal(typeof withUsage.body.usage, 'object');
+  assert.notEqual(withUsage.body.usage, null);
 });
 
 test('the page\'s release groups and closed milestones: a third relay\'s session is named nowhere; tin\'s and oak\'s sessions show as before', async () => {
@@ -230,7 +253,7 @@ test('oak\'s page of tin\'s project, drawn nested: each group with its milestone
   assert.equal(ghost.querySelector('.project-slice-release').textContent, '→ 1.3.0');
   assert.equal(root.querySelectorAll(`li.project-slice[data-slice-id="${fx.slice('t2').id}"]`).length, 1, 'shown once as active');
   // The milestone in no group below its heading.
-  assert.equal(root.querySelector('.project-ungrouped-title').textContent, 'Milestones in no release group');
+  assert.equal(root.querySelector('.project-ungrouped-title').textContent, tEn('project.milestones.ungrouped'));
   const below = [...root.querySelectorAll('[data-block="milestones"] > .project-milestone-fold, [data-block="milestones"] > .project-milestone > .project-milestone-fold')].map((fold) => fold.dataset.milestoneId);
   assert.deepEqual(below, [fx.milestone('m1').id]);
   // The groups read-only (no owner op of a paired relay keeps them): no group's ⋮, no Add release group.

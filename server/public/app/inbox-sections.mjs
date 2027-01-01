@@ -14,9 +14,14 @@
 // count as waiting (the badge, the sidebar's 🔥). Those the archive closed
 // (`cancelled`) are listed as closed, for as long as the relay sends them.
 
+import { t, tp } from './i18n-core.mjs';
+
 export const INBOX_ANSWERED_KEEP_MS = 24 * 60 * 60_000;
 export const INBOX_FILTERS = Object.freeze(['all', 'mine', 'agents']);
-export const INBOX_NO_GROUP_LABEL = 'No group';
+/** The name of the sub-section of items in no group. */
+export function inboxNoGroupLabel() {
+  return t('inbox.sections.noGroup', 'No group');
+}
 // A group name as shown; the relay caps its own at 60.
 const GROUP_NAME_MAX = 80;
 
@@ -67,7 +72,7 @@ export function inboxGroupOf(item) {
   const group = item?.session?.group;
   const id = toText(group?.id);
   if (!id) return null;
-  return { id, name: toText(group.name).replace(/\s+/g, ' ').slice(0, GROUP_NAME_MAX) || 'Group' };
+  return { id, name: toText(group.name).replace(/\s+/g, ' ').slice(0, GROUP_NAME_MAX) || t('inbox.sections.unnamedGroup', 'Group') };
 }
 
 /** Whether an item's session is archived (its card shows only on request). */
@@ -127,7 +132,7 @@ export function inboxGroupChoices(relays, { now = Date.now(), archived = false }
     for (const item of listedItems(relay, now, { archived })) {
       const group = inboxGroupOf(item);
       const id = group?.id || '';
-      if (!found.has(id)) found.set(id, { id, name: group?.name || INBOX_NO_GROUP_LABEL });
+      if (!found.has(id)) found.set(id, { id, name: group?.name || inboxNoGroupLabel() });
     }
     for (const group of [...found.values()].sort(byName)) {
       choices.push({
@@ -160,7 +165,10 @@ export function inboxGroupSelection(groups, relays, { now = Date.now(), archived
 export function inboxCountsText(pending, closed) {
   const waiting = Array.isArray(pending) ? pending.length : Number(pending) || 0;
   const done = Array.isArray(closed) ? closed.length : Number(closed) || 0;
-  return [waiting ? `${waiting} waiting` : '', done ? `${done} answered` : ''].filter(Boolean).join(' · ');
+  return [
+    waiting ? tp('inbox.sections.waiting', { one: '{count} waiting', other: '{count} waiting' }, { count: waiting }) : '',
+    done ? tp('inbox.sections.answered', { one: '{count} answered', other: '{count} answered' }, { count: done }) : '',
+  ].filter(Boolean).join(' · ');
 }
 
 function byClosedAt(a, b) {
@@ -192,7 +200,7 @@ export function inboxSections(relays, { filter = 'all', now = Date.now() } = {})
       for (const item of entries) {
         const group = inboxGroupOf(item);
         const id = group?.id || '';
-        if (!buckets.has(id)) buckets.set(id, { key: inboxGroupKey(relayId, id), id, name: group?.name || INBOX_NO_GROUP_LABEL, pending: [], closed: [] });
+        if (!buckets.has(id)) buckets.set(id, { key: inboxGroupKey(relayId, id), id, name: group?.name || inboxNoGroupLabel(), pending: [], closed: [] });
         buckets.get(id)[part].push(item);
       }
     }

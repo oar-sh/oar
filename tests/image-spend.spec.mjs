@@ -10,6 +10,7 @@ import { closeComposerSettings, composerControl, selectComposerOption } from "./
 import { FAKE_IMAGE_USAGE, FAKE_OPENAI_KEY, startFakeOpenAIImages } from "./fake-openai-images.mjs";
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { createFakeWorker, settleFakeWorkers } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -291,12 +292,12 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     expect(capBody.imageDailyCapUsd).toBe(CAP_USD);
     expect(capBody.imagesAllowedToday).toBe(false);
     await expect(page.locator(SEL.spendError)).toBeHidden();
-    await expect(page.locator(SEL.spendStatus)).toHaveText(`Daily image cap saved: ${formatOpenAIImageUsd(CAP_USD)}.`);
+    await expect(page.locator(SEL.spendStatus)).toHaveText(tEn("images.imageCap.saved", { amount: formatOpenAIImageUsd(CAP_USD) }));
     await expect(page.locator(SEL.capInput)).toHaveValue(String(CAP_USD));
     // Nothing spent yet; the override is offered, not on.
     await expect(page.locator(SEL.spendLine)).toContainText(`Today ${formatOpenAIImageUsd(0)} of ${CAP_USD.toFixed(2)}`);
     await expect(page.locator(SEL.allowToday)).toBeVisible();
-    await expect(page.locator(SEL.allowToday)).toHaveText("Allow past the cap for today");
+    await expect(page.locator(SEL.allowToday)).toHaveText(tEn("images.cap.allowPast"));
     await expect(page.locator(SEL.stopAllowing)).toBeHidden();
 
     const settings = await api("/api/settings/openai");
@@ -406,7 +407,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     expect(conversationId, "the image chat of the step before").toBeTruthy();
     await openImageChat(page);
     await expect(page.locator(SEL.spendBanner)).toHaveAttribute("data-kind", "reached");
-    await expect(page.locator(SEL.spendBanner)).toContainText("Daily image cap reached");
+    await expect(page.locator(SEL.spendBanner)).toContainText(tEn("images.banner.reached"));
 
     await pickImageOptions(page, { size: "1024x1024", format: "png" });
     const prompt = "A kite over a hill at noon, flat colours";
@@ -439,9 +440,9 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
 
     // Allow for today, in Settings.
     await openOpenAISettings(page);
-    await expect(page.locator(SEL.spendLine)).toContainText("cap reached");
+    await expect(page.locator(SEL.spendLine)).toContainText(tEn("images.spend.line.reached"));
     await expect(page.locator(SEL.allowToday)).toBeVisible();
-    await expect(page.locator(SEL.allowToday)).toHaveText("Allow for today");
+    await expect(page.locator(SEL.allowToday)).toHaveText(tEn("images.cap.allowToday"));
     const allowed = page.waitForResponse((response) => isPath(response, "/api/settings/openai", "POST"));
     await page.locator(SEL.allowToday).click();
     const allowResponse = await allowed;
@@ -454,7 +455,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     expect(allowBody.imageDailyCapUsd).toBe(CAP_USD);
     await expect(page.locator(SEL.stopAllowing)).toBeVisible();
     await expect(page.locator(SEL.allowToday)).toBeHidden();
-    await expect(page.locator(SEL.spendLine)).toContainText("allowed past the cap today");
+    await expect(page.locator(SEL.spendLine)).toContainText(tEn("images.spend.line.allowed"));
     const usage = await imageUsage();
     expect(usage).toEqual(expect.objectContaining({ reached: true, allowedToday: true, capUsd: CAP_USD }));
     expect(typeof usage.allowedAt).toBe("string");
@@ -462,7 +463,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
 
     // The banner turns into the figures; the draft is still there.
     await expect(page.locator(SEL.spendBanner)).toHaveAttribute("data-kind", "warning");
-    await expect(page.locator(SEL.spendBanner)).toContainText("allowed past the cap today");
+    await expect(page.locator(SEL.spendBanner)).toContainText(tEn("images.spend.line.allowed"));
     await expect(page.locator(SEL.messageInput)).toHaveValue(prompt);
 
     const sent = await sendFromComposer(page);
@@ -493,7 +494,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     expect(report.status).toBe(200);
     const card = (report.payload?.providers || []).find((entry) => entry?.provider === "openai");
     expect(card, JSON.stringify((report.payload?.providers || []).map((entry) => entry?.provider))).toBeTruthy();
-    expect(card.label).toBe("OpenAI images");
+    expect(card.label).toBe(tEn("planUsage.openaiImage.cardLabel"));
     expect(card.imageSpend.spentUsd).toBeCloseTo(usage.spentUsd, 6);
 
     await openImageChat(page);
@@ -503,7 +504,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     await tab.click();
     const panel = page.locator(SEL.usagePanel);
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText("OpenAI images");
+    await expect(panel).toContainText(tEn("planUsage.openaiImage.cardLabel"));
     await expect(panel.locator(SEL.usageMeter)).toBeVisible();
     await expect(panel.locator(SEL.usageToday)).toContainText(`${today} of ${CAP_USD.toFixed(2)}`);
     // Past the cap, allowed for today.
@@ -530,7 +531,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     const put = page.waitForResponse((response) => isPath(response, "/api/openai-image-presets", "PUT"));
     await saveButton.click();
     const putResponse = await put;
-    expect(asked).toEqual([{ type: "prompt", message: "Name of the image preset" }]);
+    expect(asked).toEqual([{ type: "prompt", message: tEn("images.composer.presetName") }]);
     expect(putResponse.status()).toBe(200);
     expect(putResponse.request().postDataJSON().preset).toEqual(expect.objectContaining({
       name: PRESET_NAME,
@@ -538,7 +539,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
       quality: "low",
       output_format: "webp",
     }));
-    await expect(page.locator(SEL.presetNote)).toHaveText(`Saved as preset "${PRESET_NAME}".`);
+    await expect(page.locator(SEL.presetNote)).toHaveText(tEn("images.composer.presetSaved", { name: PRESET_NAME }));
     await expect(page.locator(SEL.presetSelect)).toHaveValue(PRESET_NAME);
     const presets = await api("/api/openai-image-presets");
     expect(presets.status).toBe(200);
@@ -552,7 +553,7 @@ test.describe("OpenAI image spend: the daily cap, Allow for today, Check Usage a
     await page.evaluate(() => window.closeSettingsModal());
 
     // Back to other values, then the preset picked: the selects show it.
-    await selectComposerOption(page, SEL.presetSelect, { label: "None" });
+    await selectComposerOption(page, SEL.presetSelect, { label: tEn("images.composer.presets.none") });
     await expect(page.locator(SEL.presetSelect)).toHaveValue("");
     await selectComposerOption(page, SEL.size, "1024x1024");
     await selectComposerOption(page, SEL.format, "png");

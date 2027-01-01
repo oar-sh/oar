@@ -25,6 +25,8 @@ import { BOT_SESSION_LINKS_TABLE, BOTS_TABLE } from '../migrations/0054-bots.mjs
 import { validateRemoteRelayToolInput } from '../../shared/remote-relay-contract.mjs';
 import { REMOTE_RELAY_NOTIFY_ACTION } from '../../shared/remote-relay-notify.mjs';
 import { markdownToTelegram } from '../../shared/telegram-markdown.mjs';
+import { SOURCE_LOCALE } from '../public/app/i18n-core.mjs';
+import { tServer } from '../i18n.mjs';
 
 export const BOT_NOTIFY_CODES = Object.freeze({
   noBotLinked: 'NO_BOT_LINKED',
@@ -73,9 +75,14 @@ export function createBotReplyMarks({ now = () => Date.now() } = {}) {
   };
 }
 
-/** The notice text: the session's title, then the agent's text. */
-export function renderNotifyText({ title = '', text = '', urgent = false } = {}) {
-  return `${urgent ? 'Urgent · ' : ''}${clip(toText(title) || 'A session', TITLE_MAX)}\n\n${text}`;
+/**
+ * The notice text: the session's title, then the agent's text. The heading
+ * is in the bot's language (`locale`); the agent's text goes as written.
+ * (The tool's answers and errors are the agent's, and stay English.)
+ */
+export function renderNotifyText({ title = '', text = '', urgent = false, locale = SOURCE_LOCALE } = {}) {
+  const head = clip(toText(title) || tServer(locale, 'telegram.notify.aSession', 'A session'), TITLE_MAX);
+  return `${urgent ? tServer(locale, 'telegram.notify.urgent', 'Urgent · {title}', { title: head }) : head}\n\n${text}`;
 }
 
 /**
@@ -83,15 +90,15 @@ export function renderNotifyText({ title = '', text = '', urgent = false } = {})
  * formatting after the plain heading (its entities shifted past it).
  * Markdown that cannot be converted goes as renderNotifyText, entities null.
  */
-export function renderNotifyMessage({ title = '', text = '', urgent = false } = {}) {
+export function renderNotifyMessage({ title = '', text = '', urgent = false, locale = SOURCE_LOCALE } = {}) {
   let body;
   try {
     body = markdownToTelegram(text);
   } catch {
-    return { text: renderNotifyText({ title, text, urgent }), entities: null };
+    return { text: renderNotifyText({ title, text, urgent, locale }), entities: null };
   }
-  if (!body.text) return { text: renderNotifyText({ title, text, urgent }), entities: null };
-  const prefix = renderNotifyText({ title, text: '', urgent });
+  if (!body.text) return { text: renderNotifyText({ title, text, urgent, locale }), entities: null };
+  const prefix = renderNotifyText({ title, text: '', urgent, locale });
   return { text: `${prefix}${body.text}`, entities: body.entities.map((entity) => ({ ...entity, offset: entity.offset + prefix.length })) };
 }
 
@@ -157,9 +164,11 @@ export function createBotNotify({ db, repository, botService, messages = null, r
   }
 
   async function sendText(bots, chat, { text, urgent }) {
-    const message = renderNotifyMessage({ title: chat.title, text, urgent });
     const names = [];
     for (const bot of bots) {
+      let locale = SOURCE_LOCALE;
+      try { locale = botService.localeOf?.(bot) || SOURCE_LOCALE; } catch {}
+      const message = renderNotifyMessage({ title: chat.title, text, urgent, locale });
       let result = null;
       try { result = await botService.sendNotice(bot.id, message); } catch { result = null; }
       if (!result) continue;
@@ -180,10 +189,10 @@ export function createBotNotify({ db, repository, botService, messages = null, r
     const checked = validateRemoteRelayToolInput({ ...(args && typeof args === 'object' ? args : {}), action: REMOTE_RELAY_NOTIFY_ACTION });
     if (!checked.ok) return refuse(400, checked.code, checked.error);
     const chat = conversation(toText(conversationId));
-    if (!chat) return refuse(404, BOT_NOTIFY_CODES.noBotLinked, 'This session is not linked to a Telegram bot.');
-    if (chat.archived === 1) return refuse(409, BOT_NOTIFY_CODES.sessionArchived, 'This session is archived; its bots send nothing for it.');
+    if (!chat) return refuse(404, BOT_NOTIFY_CODES.noBotLinked, 'This session is not linked to a Telegram bot.'); // i18n-ignore: agent text (a relay_tool notify result)
+    if (chat.archived === 1) return refuse(409, BOT_NOTIFY_CODES.sessionArchived, 'This session is archived; its bots send nothing for it.'); // i18n-ignore: agent text (a relay_tool notify result)
     const bots = linkedBots(chat.id);
-    if (!bots.length) return refuse(409, BOT_NOTIFY_CODES.noBotLinked, 'This session is not linked to a Telegram bot with a linked chat.');
+    if (!bots.length) return refuse(409, BOT_NOTIFY_CODES.noBotLinked, 'This session is not linked to a Telegram bot with a linked chat.'); // i18n-ignore: agent text (a relay_tool notify result)
     const { text = '', urgency, forward_reply: forwardReply = false } = checked.args;
     if (forwardReply && !hasRunningTurn(chat.id)) return refuse(409, BOT_NOTIFY_CODES.noRunningTurn, 'forward_reply needs a running turn of this session.');
     let slot = null;
@@ -191,7 +200,7 @@ export function createBotNotify({ db, repository, botService, messages = null, r
       slot = takeRate(chat.id);
       if (slot.retryAfterSeconds !== undefined) {
         const { retryAfterSeconds } = slot;
-        return { status: 429, body: { ok: false, code: BOT_NOTIFY_CODES.rateLimited, error: `At most ${NOTIFY_PER_HOUR} notify messages per session in an hour. Try again in ${retryAfterSeconds} s.`, retryAfterSeconds } };
+        return { status: 429, body: { ok: false, code: BOT_NOTIFY_CODES.rateLimited, error: `At most ${NOTIFY_PER_HOUR} notify messages per session in an hour. Try again in ${retryAfterSeconds} s.`, retryAfterSeconds } }; // i18n-ignore: agent text (a relay_tool notify result)
       }
     }
     if (forwardReply) replyMarks?.mark?.(chat.id);
@@ -199,7 +208,7 @@ export function createBotNotify({ db, repository, botService, messages = null, r
     if (!text) return { status: 200, body: { ok: true, summary: 'notify: this turn\'s final reply goes to Telegram when it ends', ...marked } };
     const names = await sendText(bots, chat, { text, urgent: urgency === 'now' });
     if (!names.length) slot.release();
-    if (!names.length) return { status: 502, body: { ok: false, code: BOT_NOTIFY_CODES.sendFailed, error: 'No linked bot could send the message; see the relay log.', ...marked } };
+    if (!names.length) return { status: 502, body: { ok: false, code: BOT_NOTIFY_CODES.sendFailed, error: 'No linked bot could send the message; see the relay log.', ...marked } }; // i18n-ignore: agent text (a relay_tool notify result)
     return { status: 200, body: { ok: true, summary: `notify → ${names.join(', ')}`, sent: names, ...marked } };
   }
 

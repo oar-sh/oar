@@ -16,6 +16,7 @@ import {
   summaryModalState,
 } from './store.js';
 import { updateMessagePin } from './api-client.js';
+import { t } from './i18n-core.mjs';
 import { notifyHeaderActionsChanged } from './header-priority-actions.mjs';
 
 export const PINNED_MESSAGES_MODAL_KIND = 'pinned-messages';
@@ -53,18 +54,19 @@ export function isMessagePinned(conversationId, messageId) {
 
 export function pinnedCountLabel(count) {
   const total = Number(count) || 0;
-  return total ? `${total} pinned` : '';
+  return total ? t('commands.pins.count', '{count} pinned', { count: total }) : '';
 }
 
 function pinRoleLabel(role) {
-  return String(role || '').trim().toLowerCase() === 'user' ? 'You' : 'Agent';
+  return String(role || '').trim().toLowerCase() === 'user' ? t('commands.pins.you', 'You') : t('commands.pins.agent', 'Agent');
 }
 
 export function renderPinnedListHtml(pins) {
   const list = normalizePins(pins);
   if (!list.length) {
-    return '<div class="pinned-empty">No pinned messages. Use Pin on a message to add one.</div>';
+    return `<div class="pinned-empty">${escHtml(t('commands.pins.empty', 'No pinned messages. Use Pin on a message to add one.'))}</div>`;
   }
+  const unpin = escHtml(t('commands.pins.unpin', 'Unpin'));
   return `<div class="pinned-list">${list.map((pin) => {
     const id = escHtml(pin.messageId);
     const when = fmtDate(pin.timestamp);
@@ -73,19 +75,19 @@ export function renderPinnedListHtml(pins) {
       escHtml(pinRoleLabel(pin.role)),
       when ? escHtml(when) : '',
       attachmentCount ? `📎 ${attachmentCount}` : '',
-      pin.hiddenFromShares === true ? '<span class="pinned-row-chip">hidden from shared</span>' : '',
+      pin.hiddenFromShares === true ? `<span class="pinned-row-chip">${escHtml(t('commands.pins.hiddenFromShared', 'hidden from shared'))}</span>` : '',
     ].filter(Boolean).join(' · ');
     const preview = String(pin.preview || '').trim();
     const previewHtml = preview
       ? escHtml(preview)
-      : '<span class="pinned-row-no-text">(no text)</span>';
+      : `<span class="pinned-row-no-text">${escHtml(t('commands.pins.noText', '(no text)'))}</span>`;
     return `
       <div class="pinned-row">
         <button type="button" class="pinned-row-jump" data-pin-jump="${id}">
           <span class="pinned-row-meta">${meta}</span>
           <span class="pinned-row-preview">${previewHtml}</span>
         </button>
-        <button type="button" class="pinned-row-unpin" data-pin-unpin="${id}" title="Unpin" aria-label="Unpin">🗑</button>
+        <button type="button" class="pinned-row-unpin" data-pin-unpin="${id}" title="${unpin}" aria-label="${unpin}">🗑</button>
       </div>`;
   }).join('')}</div>`;
 }
@@ -100,7 +102,7 @@ function syncPinnedHeaderButton() {
   button.dataset.count = IS_SHARED_VIEW ? '0' : String(count);
   const countEl = button.querySelector('.header-icon-count');
   if (countEl) countEl.textContent = count ? String(count) : '';
-  const label = count ? `Pinned messages (${count})` : 'Pinned messages';
+  const label = count ? t('commands.pins.buttonCount', 'Pinned messages ({count})', { count }) : t('common.label.pinnedMessages', 'Pinned messages');
   button.setAttribute('title', label);
   button.setAttribute('aria-label', label);
   notifyHeaderActionsChanged();
@@ -109,7 +111,7 @@ function syncPinnedHeaderButton() {
 function pinnedModalContent() {
   const pins = getConversationPins(currentConversationId);
   return {
-    title: '📍 Pinned messages',
+    title: `📍 ${t('common.label.pinnedMessages', 'Pinned messages')}`,
     subtitle: pinnedCountLabel(pins.length),
     bodyHtml: renderPinnedListHtml(pins),
     kind: PINNED_MESSAGES_MODAL_KIND,
@@ -162,8 +164,8 @@ function setPinButtonBusy(messageId, busy, pinned) {
   if (!button) return;
   button.disabled = busy;
   button.textContent = busy
-    ? (pinned ? 'Unpinning…' : 'Pinning…')
-    : (pinned ? 'Unpin' : 'Pin');
+    ? (pinned ? t('commands.pins.unpinning', 'Unpinning…') : t('commands.pins.pinning', 'Pinning…'))
+    : (pinned ? t('commands.pins.unpin', 'Unpin') : t('commands.pins.pin', 'Pin'));
 }
 
 // `pinned` is the state the control showed when it was pressed; the request
@@ -184,12 +186,12 @@ export async function toggleMessagePin(conversationId, messageId, pinned) {
   if (!result?.ok) {
     if (conversationKey === currentConversationId) setPinButtonBusy(targetMessageId, false, pinned);
     showTransientRelayNotice(String(result?.error || '').trim() || (pinned
-      ? 'Could not unpin the message.'
-      : 'Could not pin the message.'));
+      ? t('commands.pins.unpinFailed', 'Could not unpin the message.')
+      : t('commands.pins.pinFailed', 'Could not pin the message.')));
     return;
   }
 
-  showTransientRelayNotice(result.pinned ? 'Message pinned.' : 'Message unpinned.');
+  showTransientRelayNotice(result.pinned ? t('commands.pins.pinned', 'Message pinned.') : t('commands.pins.unpinned', 'Message unpinned.'));
   if (conversationKey === currentConversationId) setPinButtonBusy(targetMessageId, false, result.pinned === true);
   setConversationPins(conversationKey, result.pins, result.pinsRevision);
 }
@@ -213,7 +215,7 @@ export async function jumpToPinnedMessage(messageId) {
     focusMessageId: targetMessageId,
   });
   if (currentConversationId !== conversationId || isMessageOnPage(targetMessageId)) return;
-  showTransientRelayNotice('That message is no longer in this conversation.');
+  showTransientRelayNotice(t('commands.pins.gone', 'That message is no longer in this conversation.'));
   // A message the relay no longer has answers with an empty window; put the
   // end of the conversation back instead of leaving the page blank.
   if (!document.querySelector('#messages .msg[data-message-id]')) {

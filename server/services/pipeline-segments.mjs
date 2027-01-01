@@ -237,7 +237,11 @@ export function createOwnerGateHandler({ upstream = () => ({}), runRelay = () =>
       }
       const finalNote = note || kept;
       const route = isMap(ctx.segment?.on) && text(ctx.segment.on[picked]) ? text(ctx.segment.on[picked]) : null;
-      ctx.complete({ choice: picked, note: finalNote }, { route, note: finalNote });
+      // A webhook caller's settle (pipeline-hook-runs.mjs, which checked its edits against the gate's ports).
+      const settled = isMap(data.settledBy) && text(data.settledBy.name);
+      if (settled) ctx.setState({ settledBy: { kind: 'hook', name: text(data.settledBy.name) } });
+      const edits = settled && isMap(data.edits) ? data.edits : {};
+      ctx.complete({ ...edits, choice: picked, note: finalNote }, { route, note: finalNote });
     },
     restore(ctx) {
       // Held: the hold and its card are in the run. Started but not held yet: hold now.
@@ -604,8 +608,10 @@ export function createAgentHandlers({ executors, steps = () => [], localPathFor 
   }
   // The step's session keeps running across a restart; its events reach the step again.
   const restore = () => {};
-  const agent = Object.freeze({ start, onEvent, restore, cancel() {} });
-  const check = Object.freeze({ start, onEvent, restore, cancel() {}, onResult: checkResult });
+  // A run cancelled or stopped, or cancel_step: the engine stops the step's turn (relay_tool stop) before it goes on.
+  const stopTurn = (ctx) => executors().stopTurn?.(ctx) ?? null;
+  const agent = Object.freeze({ start, onEvent, restore, stopTurn, cancel() {} });
+  const check = Object.freeze({ start, onEvent, restore, stopTurn, cancel() {}, onResult: checkResult });
   return { agent, check };
 }
 

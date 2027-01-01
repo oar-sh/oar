@@ -2,6 +2,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 
 import {
   parseUnifiedDiff,
@@ -82,14 +83,14 @@ test('collapseContextLines with no changes collapses everything into one gap', (
 });
 
 test('describeGitFileStatus maps porcelain codes to labels', () => {
-  assert.equal(describeGitFileStatus('M'), 'Modified');
-  assert.equal(describeGitFileStatus('D'), 'Deleted');
-  assert.equal(describeGitFileStatus('U'), 'Untracked');
-  assert.equal(describeGitFileStatus('?'), 'Changed');
+  assert.equal(describeGitFileStatus('M'), tEn('explorer.git.status.modified'));
+  assert.equal(describeGitFileStatus('D'), tEn('explorer.git.status.deleted'));
+  assert.equal(describeGitFileStatus('U'), tEn('explorer.git.status.untracked'));
+  assert.equal(describeGitFileStatus('?'), tEn('explorer.git.status.changed'));
 });
 
 test('summarizeGitStatusHeader shows branch with ahead/behind markers', () => {
   assert.equal(summarizeGitStatusHeader({ branch: 'dev', ahead: 2, behind: 1 }), 'dev ↑2 ↓1');
   assert.equal(summarizeGitStatusHeader({ branch: 'main' }), 'main');
-  assert.equal(summarizeGitStatusHeader({ branch: 'x', detached: true }), 'detached HEAD');
+  assert.equal(summarizeGitStatusHeader({ branch: 'x', detached: true }), tEn('explorer.git.detached'));
 });

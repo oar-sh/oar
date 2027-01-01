@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Settings → Providers → Claude API and the composer's billing toggle render
 // into markup that lives in index.html, so this runs against the real file:
@@ -72,7 +73,7 @@ test('the Claude API sub-tab sits after Claude (A to Z by label) and opens its o
   selectSettingsTab('providers');
   const order = Array.from(document.querySelectorAll('#settings-modal [data-settings-provider-tab]'))
     .map((button) => button.dataset.settingsProviderTab);
-  assert.deepEqual(order, ['claude', 'claude-api', 'claude-cloud', 'codex', 'copilot', 'cursor', 'deepseek', 'gemini', 'grok', 'openai']);
+  assert.deepEqual(order, ['claude', 'claude-api', 'claude-cloud', 'codex', 'copilot', 'cursor', 'deepseek', 'gemini', 'grok', 'openai', 'qwen']);
   assert.equal(el('settings-provider-tab-claude-api').textContent.trim(), 'Claude API');
   assert.equal(el('settings-provider-panel-claude-api').hasAttribute('hidden'), true);
   const result = selectSettingsTab('providers', 'claude-api');
@@ -89,7 +90,7 @@ test('the key field is a password field the relay never fills', async () => {
   await ui.syncClaudeApiSettingsInputs();
   // The relay sends no key; the field only says one is saved.
   assert.equal(keyInput.value, '');
-  assert.equal(keyInput.placeholder, 'Saved API key (enter to replace)');
+  assert.equal(keyInput.placeholder, tEn('claude.api.keySaved'));
   assert.equal(el('claude-api-enabled-toggle').checked, true);
   assert.equal(el('claude-api-monthly-cap-input').value, '40');
   assert.equal(el('claude-api-settings-status').dataset.state, 'active');
@@ -223,7 +224,7 @@ test('with no key saved the switch, Remove and Refresh are off, and Save asks fo
   assert.equal(el('claude-api-enabled-toggle').disabled, true);
   assert.equal(el('claude-api-remove-btn').disabled, true);
   assert.equal(el('claude-api-refresh-btn').disabled, true);
-  assert.equal(el('claude-api-key-input').placeholder, 'Claude Console API key…');
+  assert.equal(el('claude-api-key-input').placeholder, tEn('claude.api.keyPlaceholder'));
   assert.equal(el('claude-api-settings-status').dataset.state, 'unconfigured');
   alerts.length = 0;
   requests.length = 0;
@@ -240,7 +241,7 @@ test('a refusal\'s status line names no default model, even from a relay that se
     discoveryError: { ...refused.discoveryError, defaultModelChanged: { from: 'claude-sonnet-6', to: 'claude-opus-5' } },
   });
   assert.equal(line.state, 'error');
-  assert.equal(line.text, 'API key saved, but Anthropic refused it: invalid x-api-key (401)');
+  assert.equal(line.text, tEn('claude.api.keyRefused', { error: 'invalid x-api-key (401)' }));
 });
 
 // ── The composer's billing toggle ────────────────────────────────────────
@@ -275,8 +276,8 @@ test('the toggle shows in a subscription chat once Claude API is on, and switche
   assert.equal(row.hidden, false);
   const buttons = Array.from(row.querySelectorAll('.claude-billing-option'));
   assert.deepEqual(buttons.map((button) => [button.textContent, button.getAttribute('aria-pressed')]), [
-    ['Subscription', 'true'],
-    ['API key', 'false'],
+    [tEn('claude.billing.subscription'), 'true'],
+    [tEn('claude.billing.apiKey'), 'false'],
   ]);
   assert.match(buttons[1].title, /no prompt cache/);
 
@@ -292,7 +293,7 @@ test('the toggle shows in a subscription chat once Claude API is on, and switche
   assert.equal(store.conversations['conv-sub'].runtimeProviderType, 'claude-api');
   assert.deepEqual(providerChanges.at(-1), ['conv-sub', 'claude-api']);
   assert.equal(row.dataset.billing, 'claude-api');
-  assert.equal(row.querySelector('[aria-pressed="true"]').textContent, 'API key');
+  assert.equal(row.querySelector('[aria-pressed="true"]').textContent, tEn('claude.billing.apiKey'));
   assert.match(row.querySelector('.claude-billing-status').textContent, /no prompt cache and costs more/);
   assert.equal(row.querySelector('.claude-billing-status').dataset.kind, 'warning');
 });
@@ -303,7 +304,7 @@ test('the waiting state follows the relay\'s billing events', () => {
     billing: billing('claude-api', { pending: { to: 'claude-api', waitingFor: 'background', backgroundTaskCount: 2, swapping: false } }),
   });
   const status = el('claude-billing-toggle').querySelector('.claude-billing-status');
-  assert.equal(status.textContent, 'Moves to the API key once 2 background tasks finish.');
+  assert.equal(status.textContent, tEn('claude.billing.afterTasks', { place: tEn('claude.billing.theApiKey'), count: 2 }));
   assert.equal(status.dataset.kind, 'pending');
 });
 
@@ -447,4 +448,20 @@ test('the dark theme: the tab\'s links take the accent, and New Chat\'s selects 
   for (const link of el('settings-provider-panel-claude-api').querySelectorAll('a')) {
     assert.ok(link.closest('.settings-help'), link.getAttribute('href'));
   }
+});
+
+test('a refused composer switch says why: the relay\'s text, or its errors.* translation by code', async (t) => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  t.after(() => setActiveLocale('en'));
+  const english = 'The billing switch is unavailable';
+  const toast = () => document.getElementById('relay-toast')?.textContent || '';
+  usageLimit.applyConversationBilling({ conversationId: 'conv-sub', billing: billing('claude') });
+  postResponder = async () => ({ status: 501, body: { ok: false, error: english, code: 'CLAUDE_BILLING_UNAVAILABLE' } });
+  await toggle.switchClaudeBilling('conv-sub', 'claude-api');
+  assert.ok(toast().includes(tEn('claude.billing.notSwitched', { reason: english })), toast());
+  assert.ok(toast().includes(`Not switched: ${english}`), toast());
+  usageLimit.applyConversationBilling({ conversationId: 'conv-sub', billing: billing('claude') });
+  setActiveLocale('de', { 'errors.claudeBillingUnavailable': 'fixture-de', 'claude.billing.notSwitched': 'Nicht gewechselt: {reason}' });
+  await toggle.switchClaudeBilling('conv-sub', 'claude-api');
+  assert.ok(toast().includes('Nicht gewechselt: fixture-de'), toast());
 });

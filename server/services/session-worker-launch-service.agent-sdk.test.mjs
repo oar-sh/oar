@@ -9,7 +9,7 @@ test('each worker kind runs on its agent SDK, or on none', () => {
   assert.equal(agentSdkForWorkerKind('claude-api'), 'claude');
   assert.equal(agentSdkForWorkerKind('DeepSeek'), 'claude');
   assert.equal(agentSdkForWorkerKind('cursor'), 'cursor');
-  for (const kind of ['copilot', 'copilot-sdk', 'grok', 'claude-cloud', '', null, 'toString']) {
+  for (const kind of ['copilot', 'copilot-sdk', 'grok', 'claude-cloud', 'image', '', null, 'toString']) {
     assert.equal(agentSdkForWorkerKind(kind), null, String(kind));
   }
 });

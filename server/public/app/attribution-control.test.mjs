@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { attributionEffectText, renderAttributionControlHtml } from './attribution-control.mjs';
+import { escapeHtml } from './i18n-core.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // platform-agnostic: the row shows the folder path as text and never
 // interprets its shape; the win32 path below only checks the escaping.
@@ -38,4 +40,12 @@ test('the effect text follows the effective mode', () => {
   assert.match(attributionEffectText({ effectiveMode: 'vanilla' }), /Claude Code's own/);
   assert.match(attributionEffectText({ effectiveMode: 'off' }), /no attribution line/);
   assert.match(attributionEffectText({ effectiveMode: 'oar', attributionExample: 'X' }), /Commits end with: X/);
+});
+
+test('a folder path with $ patterns is shown as typed', () => {
+  for (const path of ['/home/dev/cost $$ fix', '/home/dev/run $& now', '/home/dev/a $` b']) {
+    const html = renderAttributionControlHtml({ path, attributionMode: null, providerMode: 'oar', effectiveMode: 'off' });
+    const scope = escapeHtml(tEn('claude.attribution.scope')).split('{path}').join(`<code>${path.replace(/&/g, '&amp;')}</code>`);
+    assert.ok(html.includes(scope), html);
+  }
 });

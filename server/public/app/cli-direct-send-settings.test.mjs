@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Settings → Security → Direct prompts from host scripts renders into markup
 // that lives in index.html, so this runs against the real file.
@@ -50,7 +51,7 @@ test('the section sits in the Security panel, after the pipeline folder, with it
   const panel = el('settings-panel-security');
   assert.ok(panel.contains(el('cli-direct-send-section')));
   assert.ok(el('pipeline-folder-section').compareDocumentPosition(el('cli-direct-send-section')) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
-  assert.equal(el('cli-direct-send-title').textContent, 'Direct prompts from host scripts');
+  assert.equal(el('cli-direct-send-title').textContent, tEn('shell.settings.security.directPromptsHostScripts'));
   const toggle = el('cli-direct-send-toggle');
   assert.equal(toggle.type, 'checkbox');
   assert.equal(toggle.checked, false, 'off in the markup');

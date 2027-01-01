@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 // Settings › Appearance: the look-and-feel rows that were General's first
 // block, in a tab of their own right after General. Rendered against the real
 // index.html; the tab logic is the real settings-tabs.js.
@@ -20,6 +22,7 @@ const { selectSettingsTab } = await import('./settings-tabs.js');
 
 const el = (id) => document.getElementById(id);
 const APPEARANCE_IDS = [
+  'language-select',
   'theme-select',
   'font-scale-select',
   'thoughts-expanded-toggle',
@@ -34,7 +37,7 @@ test('Appearance is the second tab, right after General', () => {
   assert.equal(el('settings-tab-features'), null);
   assert.equal(el('settings-panel-features'), null);
   const tab = el('settings-tab-appearance');
-  assert.equal(tab.textContent.trim(), 'Appearance');
+  assert.equal(tab.textContent.trim(), tEn('shell.settings.tabs.appearance'));
   assert.equal(tab.getAttribute('role'), 'tab');
   assert.equal(tab.getAttribute('aria-controls'), 'settings-panel-appearance');
   assert.equal(tab.getAttribute('aria-selected'), 'false');
@@ -46,10 +49,10 @@ test('Appearance is the second tab, right after General', () => {
   assert.equal(panel.hidden, true);
 });
 
-test('it holds the six rows in their old order, under one line saying they stay in this browser', () => {
+test('it holds Language and the six rows in their old order, under one line saying they stay in this browser', () => {
   const panel = el('settings-panel-appearance');
   assert.equal(panel.firstElementChild, el('appearance-browser-note'));
-  assert.equal(el('appearance-browser-note').textContent, 'These settings are kept in this browser; other devices keep their own.');
+  assert.equal(el('appearance-browser-note').textContent, tEn('shell.settings.appearance.theseSettingsKeptBrowser'));
   const found = APPEARANCE_IDS.map((id) => {
     assert.equal(document.querySelectorAll(`[id="${id}"]`).length, 1, `${id} once`);
     assert.equal(el(id).closest('[data-settings-panel]'), panel, `${id} in Appearance`);

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { attemptOf, completeTurn, createFakeWorker, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
@@ -157,7 +158,17 @@ for (const profile of [
     };
     const openRowMenu = async (page, locator) => {
       if (profile.touch) {
-        await locator.evaluate(async (node) => {
+        await locator.evaluate(async (resolved) => {
+          // The handle is one round trip old: a live event in between repaints
+          // the list (innerHTML), and a press on the replaced node never
+          // reaches it. A finger touches the row on screen: the same row, found
+          // again by its keys in this task. The press holds the list's
+          // repaints, so the release goes to the same node.
+          const key = resolved.dataset.conversationId
+            ? `[data-conversation-id="${CSS.escape(resolved.dataset.conversationId)}"]`
+            : `.conv-group-synthetic[data-group-id="${CSS.escape(resolved.dataset.groupId || "")}"]`;
+          const node = resolved.isConnected ? resolved : document.querySelector(`#conv-list .conv-item${key}`);
+          if (!node) throw new Error(`the row ${key} is no longer in the list`);
           const box = node.getBoundingClientRect();
           const init = { bubbles: true, pointerType: "touch", clientX: box.x + 20, clientY: box.y + 10, pointerId: 7 };
           node.dispatchEvent(new PointerEvent("pointerdown", init));
@@ -233,7 +244,7 @@ for (const profile of [
       // Both members have their first turn queued: running.
       // The head's own turn runs and both members have theirs queued: the
       // pill counts every row of the group, the head included.
-      await expect(head.locator(".conv-group-summary")).toHaveText("3 · 3 running");
+      await expect(head.locator(".conv-group-summary")).toHaveText(`3 · ${tEn("sidebar.groupSummary.running", { count: 3 })}`);
       await expect(row(page, seeded.docs)).toHaveClass(/conv-group-member/);
       await expect(row(page, seeded.tests)).toHaveClass(/conv-group-member/);
       const headBox = await head.boundingBox();
@@ -253,11 +264,11 @@ for (const profile of [
       // into the live row; each is measured at once, before the next poll
       // redraws the list.
       const states = [
-        ["running only", "3 · 2 running", null],
-        ["waiting only", "3 · 1 waiting for you", null],
-        ["both", "3 · 1 waiting for you, 2 running", null],
-        ["long counts", "12 · 3 waiting for you, 10 running", null],
-        ["long title", "3 · 1 waiting for you, 2 running", "A very long title for the release lead session that does not end soon"],
+        ["running only", "3 · 2 running", null], // i18n-ignore: layout fixture, the test writes this text into the row itself
+        ["waiting only", "3 · 1 waiting for you", null], // i18n-ignore: layout fixture, the test writes this text into the row itself
+        ["both", "3 · 1 waiting for you, 2 running", null], // i18n-ignore: layout fixture, the test writes this text into the row itself
+        ["long counts", "12 · 3 waiting for you, 10 running", null], // i18n-ignore: layout fixture, the test writes this text into the row itself
+        ["long title", "3 · 1 waiting for you, 2 running", "A very long title for the release lead session that does not end soon"], // i18n-ignore: layout fixture, the test writes this text into the row itself
       ];
       for (const [label, pill, title] of states) {
         await expectHeadRowContained(head, label, { pill, title });
@@ -270,7 +281,7 @@ for (const profile of [
       expect(made.status).toBe(200);
       const synthetic = page.locator('#conv-list .conv-group-synthetic');
       await expect(synthetic).toHaveCount(1);
-      await expectHeadRowContained(synthetic, "hand-named group", { pill: "12 · 3 waiting for you, 10 running" });
+      await expectHeadRowContained(synthetic, "hand-named group", { pill: "12 · 3 waiting for you, 10 running" }); // i18n-ignore: layout fixture, the test writes this text into the row itself
       const dissolved = await api(`/api/conversation-groups/${encodeURIComponent(made.payload.group.id)}`, { method: "DELETE" });
       expect(dissolved.status).toBe(200);
       await expect(synthetic).toHaveCount(0);
@@ -306,7 +317,7 @@ for (const profile of [
       });
       expect(asked.status, JSON.stringify(asked.payload)).toBe(200);
       const pill = row(page, seeded.lead).locator(".conv-group-summary");
-      await expect(pill).toHaveText("3 · 1 waiting for you, 2 running", { timeout: 10_000 });
+      await expect(pill).toHaveText(`3 · ${tEn("common.sep.list", { a: tEn("sidebar.groupSummary.waiting", { count: 1 }), b: tEn("sidebar.groupSummary.running", { count: 2 }) })}`, { timeout: 10_000 });
       await expect(pill).toHaveClass(/conv-group-summary-waiting/);
       await expect(pill).toHaveAttribute("data-open-waiting", seeded.docs);
       await expect.poll(() => listedIds(page)).toEqual([seeded.solo, seeded.lead]);
@@ -336,7 +347,7 @@ for (const profile of [
       await expect(page.locator("#chat-title")).toHaveText(/Lone chat/);
       await openSidebar(page);
       const pill = row(page, seeded.lead).locator(".conv-group-summary");
-      await expect(pill).toHaveText("3 · 3 running");
+      await expect(pill).toHaveText(`3 · ${tEn("sidebar.groupSummary.running", { count: 3 })}`);
       await expect(row(page, seeded.tests)).toHaveClass(/conv-working/);
       await expect(page.locator("#conv-list .conv-processing-dots")).toHaveCount(0);
       // The tests member answers: its turn ends while the lone chat is open.
@@ -344,10 +355,10 @@ for (const profile of [
       // the live event alone.
       const replied = await completeTurn({ conversationId: seeded.tests, messageId: seeded.testsMessage }, { text: "all green", model: "gpt-5.4-mini", mode: "agent" }, { ...onRelay, stay: true });
       expect(replied.status).toBe(200);
-      await expect(pill).toHaveText("3 · 2 running", { timeout: 10_000 });
+      await expect(pill).toHaveText(`3 · ${tEn("sidebar.groupSummary.running", { count: 2 })}`, { timeout: 10_000 });
       await expect(row(page, seeded.tests)).not.toHaveClass(/conv-working/);
       const menu = await openRowMenu(page, row(page, seeded.lead));
-      await expect(menu.locator('[data-menu-item="group-stop"]')).toHaveText("Stop all running (2)");
+      await expect(menu.locator('[data-menu-item="group-stop"]')).toHaveText(tEn("journal.menu.stopAllCount", { count: 2 }));
       await page.keyboard.press("Escape");
 
       // Background work after the turn: the member's worker (alive: it
@@ -357,14 +368,14 @@ for (const profile of [
       expect(await createFakeWorker({ ...onRelay, sessionId: seeded.tests, conversationId: seeded.tests }).beat()).toBe(true);
       const published = await api("/api/background-tasks", { method: "POST", body: { conversationId: seeded.tests, tasks: [{ taskId: "task-build", taskType: "shell", description: "npm run build", startedAt: Date.now() }] } });
       expect(published.status).toBe(200);
-      await expect(pill).toHaveText("3 · 3 running", { timeout: 10_000 });
+      await expect(pill).toHaveText(`3 · ${tEn("sidebar.groupSummary.running", { count: 3 })}`, { timeout: 10_000 });
       await expect(row(page, seeded.tests)).toHaveClass(/conv-working/);
       const withTask = await openRowMenu(page, row(page, seeded.lead));
-      await expect(withTask.locator('[data-menu-item="group-stop"]')).toHaveText("Stop all running (3)");
+      await expect(withTask.locator('[data-menu-item="group-stop"]')).toHaveText(tEn("journal.menu.stopAllCount", { count: 3 }));
       await page.keyboard.press("Escape");
       const cleared = await api("/api/background-tasks", { method: "POST", body: { conversationId: seeded.tests, tasks: [] } });
       expect(cleared.status).toBe(200);
-      await expect(pill).toHaveText("3 · 2 running", { timeout: 10_000 });
+      await expect(pill).toHaveText(`3 · ${tEn("sidebar.groupSummary.running", { count: 2 })}`, { timeout: 10_000 });
       await expect(row(page, seeded.tests)).not.toHaveClass(/conv-working/);
     });
 
@@ -379,7 +390,7 @@ for (const profile of [
       await page.waitForLoadState("networkidle");
       await openSidebar(page);
       await expect.poll(() => listedIds(page)).toEqual([seeded.lead, seeded.tests, seeded.docs, seeded.solo]);
-      await expect(row(page, seeded.lead).locator(".conv-group-summary")).toHaveText("3 · 2 running");
+      await expect(row(page, seeded.lead).locator(".conv-group-summary")).toHaveText(`3 · ${tEn("sidebar.groupSummary.running", { count: 2 })}`);
 
       await page.locator("#conv-filter-input").fill("tests");
       await expect.poll(() => listedIds(page)).toEqual([seeded.lead, seeded.tests]);
@@ -408,7 +419,7 @@ for (const profile of [
       await expect(synthetic).toHaveCount(1);
       await expect(synthetic.locator(".conv-title")).toContainText("Sample batch");
       // The meta line says when it was last active and how many sessions it holds; no pill while idle.
-      await expect(synthetic.locator(".conv-meta-primary")).toHaveText(/ · 1 session$/);
+      await expect(synthetic.locator(".conv-meta-primary")).toHaveText(new RegExp(` · ${escapeRe(tEn("sidebar.groupSummary.sessions", { count: 1 }))}$`));
       await expect(synthetic.locator(".conv-group-summary")).toHaveCount(0);
       const listed = await api("/api/conversations");
       const soloRow = listed.payload.conversations.find((entry) => entry.id === seeded.solo);
@@ -453,8 +464,8 @@ for (const profile of [
       }, { timeout: 10_000 }).toBe(false);
       await openApp(page);
       const menu = await openRowMenu(page, row(page, seeded.lead));
-      await expect(menu.locator('[data-menu-item="group-archive"]')).toHaveText("Archive group (3)");
-      await expect(menu.locator('[data-menu-item="group-stop"]')).toHaveText("Stop all running (1)");
+      await expect(menu.locator('[data-menu-item="group-archive"]')).toHaveText(tEn("journal.menu.archiveGroupCount", { count: 3 }));
+      await expect(menu.locator('[data-menu-item="group-stop"]')).toHaveText(tEn("journal.menu.stopAllCount", { count: 1 }));
       await menu.locator('[data-menu-item="group-archive"]').click();
       const confirm = page.locator("#summary-modal [data-confirm]");
       await expect(confirm).toBeVisible();
@@ -480,10 +491,10 @@ for (const profile of [
       await page.locator("#conv-archived-banner .conv-archived-back").click();
 
       const stopMenu = await openRowMenu(page, page.locator("#conv-list .conv-group-synthetic"));
-      await expect(stopMenu.locator('[data-menu-item="group-stop"]')).toHaveText("Stop all running (1)");
+      await expect(stopMenu.locator('[data-menu-item="group-stop"]')).toHaveText(tEn("journal.menu.stopAllCount", { count: 1 }));
       await stopMenu.locator('[data-menu-item="group-stop"]').click();
       await page.locator("#summary-modal [data-confirm]").click();
-      await expect(page.locator("#relay-toast")).toContainText("Stop requested for 1 turn", { timeout: 10_000 });
+      await expect(page.locator("#relay-toast")).toContainText(tEn("journal.group.stopRequested", { what: tEn("journal.group.stopTurns", { count: 1 }) }).slice(0, -1), { timeout: 10_000 });
     });
 
     test("a group action on a row beyond the first page shows without a reload; a dissolved group leaves the picker", async ({ page }) => {

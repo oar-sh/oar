@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { completeTurn, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -148,7 +149,7 @@ for (const profile of [
         await page.evaluate((conversationId) => window.openConversation(conversationId), id);
         const banner = page.locator("#storage-hold-banner");
         await expect(banner).toBeVisible();
-        await expect(banner).toContainText("Relay on hold");
+        await expect(banner).toContainText(tEn("usage.hold.banner").split("{cause}")[0].trim());
         await expect(page.locator("#chat-header")).toBeVisible();
         // The bar's height is set once it is laid out.
         await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--storage-hold-height").trim())).toMatch(/^[1-9]\d*px$/);

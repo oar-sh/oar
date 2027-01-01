@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { setActiveLocale } from './i18n-core.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The auth UI writes into markup that lives in index.html, so the smoke test
 // renders against the real file rather than a hand-rolled fixture: a renamed
@@ -72,13 +74,13 @@ globalThis.fetch = async (url) => {
   return { ok: true, status: 200, json: async () => body };
 };
 
-const { applyGrokAuthState, grokAccountLineText, refreshGrokAuthSection, startGrokSignIn } = await import('./grok-auth-ui.js');
+const { applyGrokAuthState, grokAccountLineText, openGrokLogoutConfirmation, refreshGrokAuthSection, startGrokSignIn } = await import('./grok-auth-ui.js');
 
 const el = (id) => document.getElementById(id);
 
 test('the pre-read placeholder reads as "checking", not as signed out', () => {
   applyGrokAuthState(payload(UNKNOWN_STATUS, { state: 'idle' }));
-  assert.equal(el('grok-auth-account').textContent, 'Checking the Grok account…');
+  assert.equal(el('grok-auth-account').textContent, tEn('providers.grok.accountChecking'));
   assert.equal(el('grok-auth-account').dataset.state, 'pending');
   assert.equal(el('grok-auth-logout-btn').disabled, true);
   assert.equal(el('grok-auth-signin-btn').disabled, false);
@@ -86,7 +88,7 @@ test('the pre-read placeholder reads as "checking", not as signed out', () => {
 
 test('a signed-in account composes plan · usage · period', () => {
   applyGrokAuthState(payload(SIGNED_IN_STATUS, { state: 'idle' }, 2));
-  assert.equal(el('grok-auth-account').textContent, 'GrokBuild · 23% of weekly quota used');
+  assert.equal(el('grok-auth-account').textContent, `GrokBuild · ${tEn('providers.grok.quotaUsedPeriod', { percent: 23, period: 'weekly' })}`);
   assert.equal(el('grok-auth-account').dataset.state, 'active');
   assert.equal(el('grok-auth-login-area').hidden, true);
   assert.equal(el('grok-auth-logout-btn').disabled, false);
@@ -96,7 +98,7 @@ test('the account line degrades one field at a time', () => {
   // plan is a billing product name and is often null; usage may be missing too.
   assert.equal(
     grokAccountLineText({ ...SIGNED_IN_STATUS, plan: null }),
-    '23% of weekly quota used',
+    tEn('providers.grok.quotaUsedPeriod', { percent: 23, period: 'weekly' }),
   );
   assert.equal(
     grokAccountLineText({ ...SIGNED_IN_STATUS, usagePercent: null, periodType: null }),
@@ -104,24 +106,24 @@ test('the account line degrades one field at a time', () => {
   );
   assert.equal(
     grokAccountLineText({ ...SIGNED_IN_STATUS, plan: null, usagePercent: null }),
-    'Signed in',
+    tEn('providers.grok.signedIn'),
   );
   assert.equal(
     grokAccountLineText({ ...SIGNED_IN_STATUS, periodType: null }),
-    'GrokBuild · 23% of quota used',
+    `GrokBuild · ${tEn('providers.grok.quotaUsed', { percent: 23 })}`,
   );
   // Exactly 0% is real data and must render; only absent/NaN drops the segment.
   assert.equal(
     grokAccountLineText({ ...SIGNED_IN_STATUS, usagePercent: 0 }),
-    'GrokBuild · 0% of weekly quota used',
+    `GrokBuild · ${tEn('providers.grok.quotaUsedPeriod', { percent: 0, period: 'weekly' })}`,
   );
-  assert.equal(grokAccountLineText(null), 'Grok account status unavailable.');
+  assert.equal(grokAccountLineText(null), tEn('providers.grok.accountUnavailable'));
 });
 
 test('an elapsed token expiry is a hint, not a logged-out verdict', () => {
   applyGrokAuthState(payload({ ...SIGNED_IN_STATUS, expired: true }, { state: 'idle' }));
   assert.equal(el('grok-auth-account').dataset.state, 'active');
-  assert.match(el('grok-auth-account').textContent, /token expired, may need a new sign-in$/);
+  assert.equal(el('grok-auth-account').textContent, tEn('providers.grok.tokenExpired', { line: grokAccountLineText(SIGNED_IN_STATUS) }));
   assert.equal(el('grok-auth-logout-btn').disabled, false);
 });
 
@@ -130,7 +132,7 @@ test('signed out disables Sign out and surfaces the reason', () => {
     { ...UNKNOWN_STATUS, ok: true, error: 'auth store unreadable', checkedAt: '2026-08-31T12:00:00.000Z' },
     { state: 'idle' },
   ));
-  assert.equal(el('grok-auth-account').textContent, 'Not signed in — auth store unreadable');
+  assert.equal(el('grok-auth-account').textContent, tEn('providers.grok.notSignedInError', { error: 'auth store unreadable' }));
   assert.equal(el('grok-auth-account').dataset.state, 'error');
   assert.equal(el('grok-auth-logout-btn').disabled, true);
   assert.equal(el('grok-auth-signin-btn').disabled, false);
@@ -152,7 +154,7 @@ test('awaiting_authorization exposes the device URL, Copy, and the code to confi
   assert.equal(el('grok-auth-code-row').hidden, false);
   assert.equal(el('grok-auth-user-code').textContent, 'D7SV-M4TR');
   assert.equal(el('grok-auth-actions-row').hidden, false);
-  assert.equal(el('grok-auth-cancel-btn').textContent, 'Cancel');
+  assert.equal(el('grok-auth-cancel-btn').textContent, tEn('common.action.cancel'));
   // A login owns the CLI: neither Sign in nor Sign out may fire underneath it.
   assert.equal(el('grok-auth-signin-btn').disabled, true);
   assert.equal(el('grok-auth-logout-btn').disabled, true);
@@ -197,11 +199,11 @@ test('success arrives twice and renders the same both times', () => {
   // First emit rides the cached (still signed-out) status; the confirming read
   // follows. Neither may reopen or restart anything.
   applyGrokAuthState(payload(UNKNOWN_STATUS, { state: 'success', startedAt }));
-  assert.equal(el('grok-auth-login-status').textContent, 'Signed in to Grok.');
+  assert.equal(el('grok-auth-login-status').textContent, tEn('providers.grok.loginSuccess'));
   assert.equal(el('grok-auth-login-status').dataset.state, 'active');
   assert.equal(el('grok-auth-login-area').hidden, false);
   applyGrokAuthState(payload(SIGNED_IN_STATUS, { state: 'success', startedAt }));
-  assert.equal(el('grok-auth-login-status').textContent, 'Signed in to Grok (GrokBuild).');
+  assert.equal(el('grok-auth-login-status').textContent, tEn('providers.grok.loginSuccessPlan', { plan: 'GrokBuild' }));
   assert.equal(el('grok-auth-login-area').hidden, false);
   assert.equal(el('grok-auth-signin-btn').disabled, false);
   assert.equal(el('grok-auth-actions-row').hidden, true);
@@ -217,7 +219,7 @@ test('error keeps the area open with a Dismiss and re-enables Sign in', () => {
   assert.equal(el('grok-auth-login-status').textContent, 'grok login exited with code 1');
   assert.equal(el('grok-auth-login-status').dataset.state, 'error');
   assert.equal(el('grok-auth-actions-row').hidden, false);
-  assert.equal(el('grok-auth-cancel-btn').textContent, 'Dismiss');
+  assert.equal(el('grok-auth-cancel-btn').textContent, tEn('common.action.dismiss'));
   assert.equal(el('grok-auth-signin-btn').disabled, false);
 });
 
@@ -248,7 +250,7 @@ test('a status read that predates a sign-in cannot rewind the login area', async
   // The account half of the late read still applies; the login half does not.
   assert.equal(el('grok-auth-url-row').hidden, false);
   assert.equal(el('grok-auth-user-code').textContent, 'LATE-READ');
-  assert.equal(el('grok-auth-account').textContent, 'GrokBuild · 23% of weekly quota used');
+  assert.equal(el('grok-auth-account').textContent, `GrokBuild · ${tEn('providers.grok.quotaUsedPeriod', { percent: 23, period: 'weekly' })}`);
 
   statusResponder = async () => payload(SIGNED_IN_STATUS, { state: 'success' });
   loginStartResponder = async () => payload(SIGNED_IN_STATUS, { state: 'starting' });
@@ -284,5 +286,35 @@ test('rows hidden from script never declare display inline, so [hidden] can win'
       !/(^|;)\s*display\s*:/i.test(node.getAttribute('style') || ''),
       `${id} declares display inline; [hidden] cannot override it, so hiding it from script silently fails`,
     );
+  }
+});
+
+test('the period name reads through providers.grok.period.*, as RC3 showed it; an unknown type stays raw', (t) => {
+  const line = (periodType) => grokAccountLineText({ ...SIGNED_IN_STATUS, plan: null, periodType });
+  for (const known of ['daily', 'weekly', 'monthly']) {
+    assert.equal(tEn(`providers.grok.period.${known}`), known);
+    assert.equal(line(known), tEn('providers.grok.quotaUsedPeriod', { percent: 23, period: tEn(`providers.grok.period.${known}`) }));
+  }
+  // Provider data: a type the app does not know, or one named like an Object key.
+  for (const raw of ['fortnightly', 'constructor', 'toString']) {
+    assert.equal(line(raw), tEn('providers.grok.quotaUsedPeriod', { percent: 23, period: raw }));
+  }
+  t.after(() => setActiveLocale('en'));
+  setActiveLocale('de', { 'providers.grok.period.weekly': 'wöchentlich', 'providers.grok.quotaUsedPeriod': '{percent} % des {period}en Kontingents genutzt' });
+  assert.equal(line('weekly'), '23 % des wöchentlichen Kontingents genutzt');
+  assert.equal(line('fortnightly'), '23 % des fortnightlyen Kontingents genutzt');
+});
+
+test('the sign-out warning counts running workers in the singular and the plural', async () => {
+  const before = statusResponder;
+  try {
+    for (const count of [1, 2]) {
+      statusResponder = async () => payload(SIGNED_IN_STATUS, { state: 'idle' }, count);
+      await openGrokLogoutConfirmation();
+      const body = el('summary-modal-body').textContent;
+      assert.ok(body.includes(tEn('providers.grok.logoutWorkers', { count })), body);
+    }
+  } finally {
+    statusResponder = before;
   }
 });

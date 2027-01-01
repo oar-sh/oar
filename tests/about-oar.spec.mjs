@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { expect, test } from "@playwright/test";
+import { tEn } from "./i18n-en.mjs";
 
 import { clickHeaderAction, expectHeaderActionReachable, isHeaderActionAvailable, waitForHeaderFit } from "./header-actions-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
@@ -90,7 +91,7 @@ for (const profile of [
       const modal = page.locator("#summary-modal");
       await expect(modal).toHaveClass(/visible/);
       await expect(modal).toHaveAttribute("data-kind", "about");
-      await expect(page.locator("#summary-modal-title")).toHaveText("About OAR");
+      await expect(page.locator("#summary-modal-title")).toHaveText(tEn("general.about.title"));
       await expect(page.locator('[data-about-section="build"]')).toBeVisible();
       return modal;
     }
@@ -125,8 +126,8 @@ for (const profile of [
       // Both copies carry the label of what a press switches to.
       await waitForHeaderFit(page);
       await expect(page.locator("#theme-toggle-btn")).toHaveText(before === "light" ? "🌙" : "☀️");
-      await expect(page.locator("#theme-toggle-btn")).toHaveAttribute("title", before === "light" ? "Night mode" : "Day mode");
-      await expect(page.locator("#chat-menu-theme-toggle")).toHaveText(before === "light" ? "🌙 Night mode" : "☀️ Day mode");
+      await expect(page.locator("#theme-toggle-btn")).toHaveAttribute("title", before === "light" ? tEn("app.theme.night") : tEn("app.theme.day"));
+      await expect(page.locator("#chat-menu-theme-toggle")).toHaveText(before === "light" ? `🌙 ${tEn("app.theme.night")}` : `☀️ ${tEn("app.theme.day")}`);
       await pressTheme();
       await expect.poll(() => page.evaluate(() => document.documentElement.getAttribute("data-theme")))
         .toBe(before === "light" ? "dark" : "light");
@@ -144,7 +145,7 @@ for (const profile of [
       // This checkout's commit, read from its .git (a linked worktree too).
       const head = execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: REPO_ROOT, encoding: "utf8" }).trim();
       await expect(page.locator('[data-about-section="build"] code')).toHaveText(head);
-      await expect(page.locator('[data-about-section="relay"]')).toContainText("Database");
+      await expect(page.locator('[data-about-section="relay"]')).toContainText(tEn("general.relay.database"));
       for (const [href, text] of [["https://github.com/oar-sh/oar", "github.com/oar-sh/oar"], ["https://oar.sh", "oar.sh"]]) {
         const link = page.locator(`[data-about-section="links"] a[href="${href}"]`);
         await expect(link).toHaveText(text);
@@ -182,7 +183,7 @@ for (const profile of [
         await loadApp(page);
         await openAbout(page);
         const update = page.locator('[data-about-section="update"]');
-        await expect(update).toContainText("Latest: 99.0.0");
+        await expect(update).toContainText(tEn("general.update.latest", { version: "99.0.0" }).split(" · ")[0]);
         const notes = update.locator('a[href="https://github.com/oar-sh/oar/releases/tag/v99.0.0"]');
         await expect(notes).toHaveAttribute("target", "_blank");
         await expect(notes).toHaveAttribute("rel", /\bnoopener\b/);

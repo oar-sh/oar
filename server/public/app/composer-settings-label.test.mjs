@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 
 import {
   composerBillingWord,
@@ -19,6 +20,14 @@ const base = {
 
 test('model, effort and mode, in that order; Autopilot reads Auto', () => {
   assert.equal(composerSettingsLabelText(base), 'Opus 5.5 · high · Auto');
+});
+
+test('the short mode name follows the select value, not its shown name', () => {
+  const short = tEn('composer.mode.autoShort');
+  const text = (input) => composerSettingsLabelParts({ ...base, ...input }).find((part) => part.field === 'mode')?.text;
+  assert.equal(text({ mode: 'Autopilote', modeValue: 'autopilot' }), short);
+  assert.equal(text({ mode: 'Autopilot', modeValue: 'agent' }), 'Autopilot');
+  assert.equal(text({ mode: 'Plan', modeValue: 'plan' }), 'Plan'); // i18n-ignore: a mode select's shown name
 });
 
 test('the lock goes in front of the model, only when locked', () => {
@@ -68,7 +77,7 @@ test('parts name their field for the panel', () => {
   assert.deepEqual(parts.map((part) => [part.field, part.text]), [
     ['model', 'Opus 5.5'],
     ['effort', 'high'],
-    ['mode', 'Auto'],
+    ['mode', tEn('composer.mode.autoShort')],
     ['tier', '1M'],
   ]);
   assert.equal(composerSettingsLabelText(parts), 'Opus 5.5 · high · Auto · 1M');
@@ -76,17 +85,17 @@ test('parts name their field for the panel', () => {
 
 test('the billing word follows the toggle: Code for the subscription, API for a key', () => {
   assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'claude' }), {
-    visible: true, billing: 'claude', text: 'Code', title: 'Billing: Claude subscription',
+    visible: true, billing: 'claude', text: tEn('composer.billing.code'), title: tEn('composer.billing.codeTitle'),
   });
   assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'claude-api' }), {
-    visible: true, billing: 'claude-api', text: 'API', title: 'Billing: API key',
+    visible: true, billing: 'claude-api', text: tEn('composer.billing.api'), title: tEn('composer.billing.apiTitle'),
   });
   // A Codex chat's two sides.
   assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'codex-plan' }), {
-    visible: true, billing: 'codex-plan', text: 'Plan', title: 'Billing: ChatGPT plan',
+    visible: true, billing: 'codex-plan', text: tEn('composer.billing.plan'), title: tEn('composer.billing.planTitle'),
   });
   assert.deepEqual(composerBillingWord({ toggleVisible: true, billing: 'openai-codex' }), {
-    visible: true, billing: 'openai-codex', text: 'API', title: 'Billing: API key',
+    visible: true, billing: 'openai-codex', text: tEn('composer.billing.api'), title: tEn('composer.billing.apiTitle'),
   });
   assert.equal(composerBillingWord({ toggleVisible: false, billing: 'codex-plan' }).visible, false);
   assert.equal(composerBillingWord({ toggleVisible: false, billing: 'claude' }).visible, false);
@@ -102,7 +111,7 @@ test('the billing word ends the label as a part that opens the Billing field', (
     'Opus 5.5 · high · Auto · 1M · API',
   );
   const parts = composerSettingsLabelParts({ ...base, billing: 'claude' });
-  assert.deepEqual(parts.at(-1), { field: 'billing', text: 'Code', billing: 'claude', title: 'Billing: Claude subscription' });
+  assert.deepEqual(parts.at(-1), { field: 'billing', text: tEn('composer.billing.code'), billing: 'claude', title: tEn('composer.billing.codeTitle') });
   assert.equal(composerSettingsLabelText({ ...base, billing: '' }), 'Opus 5.5 · high · Auto', 'no billing, no word');
 });
 
@@ -119,7 +128,7 @@ test('tools off add "🧰 N off" at the end, with its field and title; none off,
   assert.equal(composerSettingsLabelText({ ...base, toolsOff: 0 }), 'Opus 5.5 · high · Auto');
   const parts = composerSettingsLabelParts({ ...base, billing: 'claude', toolsOff: 1 });
   assert.deepEqual(parts.map((part) => part.field), ['model', 'effort', 'mode', 'billing', 'tools']);
-  assert.deepEqual(parts.at(-1), { field: 'tools', text: '🧰 1 off', title: '1 tool off in this session' });
+  assert.deepEqual(parts.at(-1), { field: 'tools', text: `🧰 ${tEn('tasks.tools.composerOff', { count: 1 })}`, title: tEn('tasks.tools.composerOffTitle', { count: 1 }) });
   assert.equal(composerSettingsLabelText({ ...base, cloud: true, toolsOff: 3 }), 'Opus 5.5 · 🧰 3 off');
   for (const toolsOff of [-1, 1.5, '2', null]) {
     assert.equal(composerSettingsLabelParts({ ...base, toolsOff }).some((part) => part.field === 'tools'), false, String(toolsOff));

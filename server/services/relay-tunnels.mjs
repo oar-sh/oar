@@ -38,3 +38,37 @@ export function createRelayTunnels(deps) {
 
   return { sshTunnelManager, tunnelState, cloudflaredTunnelManager };
 }
+
+// The ready banner. `oar url` builds its links from remoteUrl, so URLs keep
+// the whole host; a long one widens its box row.
+export function buildReadyBannerData({ port, localIp, localhostOnly, listenHost, tunnel = {} }) {
+  const localUrl = `http://localhost:${port}/`;
+  const networkUrl = localhostOnly ? null : `http://${String(localIp)}:${port}/`;
+  const networkText = localhostOnly ? 'disabled (localhost only)' : networkUrl;
+  const tunnelActive = tunnel.enabled === true && tunnel.mode === 'managed';
+  const remoteUrl = tunnelActive ? `https://${String(tunnel.host || '')}/` : null;
+  const authText = 'token required';
+
+  return {
+    title: 'Copilot Web Proxy  -  Ready',
+    localUrl,
+    networkUrl,
+    networkText,
+    remoteUrl,
+    remoteBindMode: tunnel.remoteBindMode,
+    authText,
+    localhostOnly,
+    listenHost,
+    lines: [
+      '╔══════════════════════════════════════════════════════════════╗',
+      '║         Copilot Web Proxy  -  Ready                          ║',
+      '╠══════════════════════════════════════════════════════════════╣',
+      `║  Local:      ${localUrl.padEnd(47)} ║`,
+      `║  Network:    ${String(networkText || '').padEnd(47)} ║`,
+      ...(remoteUrl ? [`║  Remote:     ${remoteUrl.padEnd(47)} ║`] : []),
+      ...(remoteUrl ? [`║  Tunnel:     ${(`mode=${tunnel.remoteBindMode}`).padEnd(47)} ║`] : []),
+      `║  Auth:       ${authText.padEnd(47)} ║`,
+      '╚══════════════════════════════════════════════════════════════╝',
+    ],
+  };
+}

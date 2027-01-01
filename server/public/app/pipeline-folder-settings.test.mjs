@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // Settings → Security → Pipeline folder renders into markup that lives in
 // index.html, so this runs against the real file.
@@ -53,17 +54,17 @@ test('the section sits in the Security panel, after Secrets, with its controls',
 });
 
 test('describePipelineFolder: unset, set, without a workspace root, from the environment, with a problem', () => {
-  assert.equal(settings.describePipelineFolder({ value: '', source: 'unset', workspaceRoot: '/home/dev/ws' }), 'Not set: pipeline steps work inside the workspace root (/home/dev/ws).');
-  assert.equal(settings.describePipelineFolder({ value: '', source: 'unset', workspaceRoot: '' }), 'Not set, and this relay has no workspace root: it runs no pipeline scripts.');
-  assert.equal(settings.describePipelineFolder({ value: '/home/dev/pipelines', source: 'config' }), 'Pipeline steps work inside /home/dev/pipelines.');
-  assert.match(settings.describePipelineFolder({ value: 'D:\\pipelines', source: 'env', envName: 'COPILOT_PIPELINE_ROOT' }), /^Set by the environment \(COPILOT_PIPELINE_ROOT\); change it there and restart the relay\. Pipeline steps work inside D:\\pipelines\.$/); // platform-agnostic: the folder is opaque text the relay sent
-  assert.match(settings.describePipelineFolder({ value: '/gone', source: 'config', problem: 'The pipeline folder /gone does not exist or cannot be read.' }), /does not exist or cannot be read\. Pipeline steps that need it fail until it is fixed\.$/);
+  assert.equal(settings.describePipelineFolder({ value: '', source: 'unset', workspaceRoot: '/home/dev/ws' }), tEn('pipelines.folder.unsetWorkspace', { folder: '/home/dev/ws' }));
+  assert.equal(settings.describePipelineFolder({ value: '', source: 'unset', workspaceRoot: '' }), tEn('pipelines.folder.unsetNoWorkspace'));
+  assert.equal(settings.describePipelineFolder({ value: '/home/dev/pipelines', source: 'config' }), tEn('pipelines.folder.inside', { folder: '/home/dev/pipelines' }));
+  assert.match(settings.describePipelineFolder({ value: 'D:\\pipelines', source: 'env', envName: 'COPILOT_PIPELINE_ROOT' }), new RegExp(`^${escapeRe(`${tEn('pipelines.folder.fromEnv', { name: 'COPILOT_PIPELINE_ROOT' })} ${tEn('pipelines.folder.inside', { folder: 'D:\\pipelines' })}`)}$`)); // platform-agnostic: the folder is opaque text the relay sent
+  assert.match(settings.describePipelineFolder({ value: '/gone', source: 'config', problem: 'The pipeline folder /gone does not exist or cannot be read.' }), new RegExp(`does not exist or cannot be read\\. ${escapeRe(tEn('pipelines.folder.problemFails'))}$`));
 });
 
 test('the person saves, is refused for a relative path, and clears; the status follows', async () => {
   settings.resetPipelineFolderSettingsForTest();
   await settings.refreshPipelineFolderSection();
-  assert.match(el('pipeline-folder-status').textContent, /Not set: pipeline steps work inside the workspace root \(\/home\/dev\/ws\)/);
+  assert.match(el('pipeline-folder-status').textContent, new RegExp(escapeRe(tEn('pipelines.folder.unsetWorkspace', { folder: '/home/dev/ws' }))));
   assert.equal(el('pipeline-folder-input').value, '');
   assert.equal(await settings.savePipelineFolder('relative'), false);
   assert.match(el('pipeline-folder-form-status').textContent, /absolute path/);
@@ -71,9 +72,9 @@ test('the person saves, is refused for a relative path, and clears; the status f
   assert.equal(await settings.savePipelineFolder('  /home/dev/pipelines  '), true);
   assert.deepEqual(requests.at(-1), { method: 'PUT', path: '/api/settings/pipeline-root', body: { value: '/home/dev/pipelines' } });
   assert.equal(el('pipeline-folder-input').value, '/home/dev/pipelines');
-  assert.match(el('pipeline-folder-form-status').textContent, /Saved\. Steps that start from now on use it\./);
+  assert.match(el('pipeline-folder-form-status').textContent, new RegExp(escapeRe(tEn('pipelines.folder.saved'))));
   assert.equal(await settings.savePipelineFolder(''), true);
-  assert.match(el('pipeline-folder-form-status').textContent, /Cleared/);
+  assert.equal(el('pipeline-folder-form-status').textContent, tEn('pipelines.folder.cleared'));
   assert.match(el('pipeline-folder-status').textContent, /Not set/);
 });
 
@@ -83,7 +84,7 @@ test('set by the environment: the field is read only, Save is hidden and no save
   await settings.refreshPipelineFolderSection();
   assert.equal(el('pipeline-folder-input').readOnly, true);
   assert.equal(el('pipeline-folder-save-btn').hidden, true);
-  assert.match(el('pipeline-folder-status').textContent, /^Set by the environment \(COPILOT_PIPELINE_ROOT\)/);
+  assert.match(el('pipeline-folder-status').textContent, new RegExp(`^${escapeRe(tEn('pipelines.folder.fromEnv', { name: 'COPILOT_PIPELINE_ROOT' }))}`));
   const before = requests.length;
   assert.equal(await settings.savePipelineFolder('/home/dev/other'), false);
   assert.equal(requests.length, before);

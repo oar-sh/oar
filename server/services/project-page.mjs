@@ -17,9 +17,10 @@
 import { actorClass } from './project-changed-events.mjs';
 import { CLAIM_RELEASE_NOTES } from './project-claim-release.mjs';
 import { HISTORY_PAGE } from './project-service.mjs';
-import { cleanActivity } from './project-activity.mjs';
+import { cleanActivity, inProgressClaims } from './project-activity.mjs';
 import { proposedByText } from './project-repo-card.mjs';
 import { peerKey } from './project-usage.mjs';
+import { releaseGroupsInOrder } from './project-release-display-order.mjs';
 
 // Values a history row's before and after keep; any other field is named only.
 const HISTORY_VALUES = new Set(['state', 'key', 'kind', 'milestoneId', 'commitCheck', 'decision']);
@@ -83,10 +84,33 @@ function dismissValues(value, who) {
   return out;
 }
 
+// The owner's "Mark verified…" (project-owner-verify.mjs): the owner's note
+// (at most 500 characters) and the failed check it went past.
+function verifiedValues(value, who) {
+  const out = reopenValues(value, who);
+  if (out && typeof value.checkOverridden === 'string') out.checkOverridden = value.checkOverridden.slice(0, VALUE_MAX);
+  return out;
+}
+
+// A backfill proposed, confirmed or discarded (project-backfill.mjs): its
+// counts, which the page's line names.
+const BACKFILL_COUNTS = ['added', 'count', 'merged'];
+
+function backfillValues(value) {
+  const out = historyValues(value);
+  if (!out) return out;
+  for (const field of BACKFILL_COUNTS) {
+    if (Number.isSafeInteger(value[field]) && value[field] >= 0) out[field] = value[field];
+  }
+  return out;
+}
+
 function afterValues(entry, who) {
   if (entry.action === 'project.move_end') return moveEndValues(entry.after);
+  if (typeof entry.action === 'string' && entry.action.startsWith('backfill.')) return backfillValues(entry.after);
   if (entry.action === 'slice.warning_dismiss') return dismissValues(entry.after, who);
   if (entry.action === 'slice.state' && entry.before?.state === 'verified') return reopenValues(entry.after, who);
+  if (entry.action === 'slice.state' && entry.after?.state === 'verified' && entry.after?.byOwner === true) return verifiedValues(entry.after, who);
   if (entry.action === 'slice.state' && entry.before?.state === 'in_progress' && entry.after?.state === 'ready') return releaseValues(entry.after, who);
   return historyValues(entry.after);
 }
@@ -121,6 +145,31 @@ export function pageHistory(service, projectId, selfRelayId, { before = null } =
 }
 
 /**
+ * The per-item sums of a usage summary (project-usage.mjs summary()), by
+ * id: what an unfolded slice, milestone or release group shows. Null
+ * without a summary.
+ */
+export function usageSumsOf(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  const byId = (list, idField) => {
+    const out = {};
+    for (const entry of Array.isArray(list) ? list : []) {
+      const id = entry?.[idField];
+      if (typeof id !== 'string' || !id) continue;
+      const { [idField]: _id, key: _key, milestoneId: _milestone, ...sums } = entry;
+      out[id] = sums;
+    }
+    return out;
+  };
+  return {
+    measure: usage.measure || null,
+    slices: byId(usage.slices, 'sliceId'),
+    milestones: byId(usage.milestones, 'milestoneId'),
+    releaseGroups: byId(usage.releaseGroups, 'releaseGroupId'),
+  };
+}
+
+/**
  * `parts` from createProjectParts; `sessionOf(id)` this relay's session
  * `{ id, title }` or null; `relayNameOf(relayId)` a paired relay's name;
  * `gather(projectId, { ask })` the paired relays' parts (project-activity.mjs);
@@ -142,7 +191,8 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     return { toRelayId: text(state.toRelayId), toRelayName: text(relayNameOf(text(state.toRelayId))), since: state.since || null, stuck, awaiting: state.awaiting === 'owner' ? 'owner' : null };
   }
 
-  function claimedOf(claimed, self) {
+  // `working`: the claimers that work now, as `${relayId} ${conversationId}` (claimWork).
+  function claimedOf(claimed, self, working = new Set()) {
     if (!isPlainObject(claimed) || !text(claimed.conversationId)) return null;
     const relayId = text(claimed.relayId);
     const local = !relayId || relayId === self;
@@ -154,7 +204,33 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       local: local && !!session,
       title: session ? text(session.title) || null : null,
       relayName: local ? '' : text(relayNameOf(relayId)),
+      ...(working.has(`${relayId || self} ${text(claimed.conversationId)}`) ? { working: true } : {}),
     };
+  }
+
+  // The claimers of the in-progress slices that work now, whatever their
+  // sessions are linked to: this relay's by their turns and background
+  // tasks, a paired relay's as it answered last (project-activity.mjs).
+  // `ids`: this relay's claimers with their later compactions, working or
+  // not, so an open page follows their turns (project-page-ui.js).
+  function claimWork(view, self, gathered) {
+    const working = new Set();
+    const ids = [];
+    const here = inProgressClaims(view).filter((claim) => !claim.relayId || claim.relayId === self).map((claim) => claim.conversationId);
+    let rows = [];
+    try {
+      rows = here.length ? parts.filings().claimActivity?.(here) || [] : [];
+    } catch {
+      rows = [];
+    }
+    for (const row of rows) {
+      if (row?.working === true) working.add(`${self} ${row.id}`);
+      for (const id of Array.isArray(row?.chain) ? row.chain : [row?.id]) if (typeof id === 'string' && id && !ids.includes(id)) ids.push(id);
+    }
+    for (const relay of gathered) {
+      for (const row of Array.isArray(relay?.claimers) ? relay.claimers : []) if (row?.working === true) working.add(`${peerKey(relay)} ${row.id}`);
+    }
+    return { working, ids };
   }
 
   // A contributor as the page names it: a session here by its title, one
@@ -206,10 +282,24 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     return { ...proposal, sessionId: here ? text(by.conversationId) : null, proposedByText: proposedByText(by, session, self) };
   }
 
-  async function read(projectRef, { ask = false } = {}) {
+  function releaseOrderNow() {
+    try {
+      const order = parts.releaseOrder?.();
+      return order === 'newest' || order === 'oldest' ? order : 'manual';
+    } catch {
+      return 'manual';
+    }
+  }
+
+  /**
+   * The page's read. `usage`: with the whole usage block (`usage`,
+   * `unpairedUsage`), as the 📈 modal loads it; without, only `usageSums`.
+   */
+  async function read(projectRef, { ask = false, usage: withUsage = false } = {}) {
     const service = parts.service();
     const self = parts.selfRelayId();
     const read = service.readProject(projectRef, { historyLimit: 0 });
+    const releaseOrder = releaseOrderNow();
     const warnings = parts.warnings?.() || null;
     const view = warnings ? warnings.attach(read) : { ...read, warnings: [] };
     const projectId = view.project.id;
@@ -218,11 +308,11 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       : (view.project.archived ? 'archived' : (view.project.moving ? 'moving' : null));
     const keys = new Map();
     for (const milestone of view.milestones) for (const slice of milestone.slices) keys.set(slice.id, slice.key);
-    const sliced = (from) => from.milestones.map((milestone) => ({
+    const sliced = (from, working) => from.milestones.map((milestone) => ({
       ...milestone,
       slices: milestone.slices.map((slice) => ({
         ...slice,
-        claimed: claimedOf(slice.claimed, self),
+        claimed: claimedOf(slice.claimed, self, slice.state === 'in_progress' ? working : undefined),
         ...(Array.isArray(slice.contributors) ? { contributors: slice.contributors.map((who) => contributorOf(who, self)) } : {}),
       })),
     }));
@@ -238,7 +328,8 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     const titles = new Map(filed.cards.map((card) => [card.id, text(card.title)]));
     local.cards = local.cards.map((card) => ({ ...card, title: titles.get(card.id) || null }));
     local.sessions = local.sessions.map((session) => ({ ...session, title: text(filed.sessions.find((row) => row.id === session.id)?.title) || null }));
-    const gathered = await gather(projectId, { ask });
+    // The usage read says which relays are asleep (their lines in the 📈 modal).
+    const gathered = await gather(projectId, withUsage ? { ask, lastState: true } : { ask });
     try { warnings?.notePaired(projectId, gathered); } catch {}
     const counter = parts.usage?.() || null;
     let localUsage = null;
@@ -258,10 +349,11 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
     try {
       worked = parts.live?.()?.attach(worked) || worked;
     } catch {}
-    const milestones = sliced(worked);
+    const claims = claimWork(view, self, gathered);
+    const milestones = sliced(worked, claims.working);
     const shareOf = (part) => (counter && part ? counter.partTotals(part) : null);
     // Each relay's share as totals; its rows go into the project's sums only.
-    const paired = gathered.map(({ usage: part, ...relay }) => ({ ...relay, ...withSliceKeys(relay, keys), usage: shareOf(part) }));
+    const paired = gathered.map(({ usage: part, claimers: _claimers, ...relay }) => ({ ...relay, ...withSliceKeys(relay, keys), usage: shareOf(part) }));
     // The last usage of relays that are no longer paired: it still counts.
     let unpairedUsage = [];
     try {
@@ -287,17 +379,26 @@ export function createProjectPage({ parts, sessionOf = () => null, relayNameOf =
       currentMilestoneId: view.currentMilestone?.id || null,
       milestones,
       // The release groups (project-release-groups.mjs); each slice in one carries its releaseGroupId.
-      releaseGroups: Array.isArray(view.releaseGroups) ? view.releaseGroups : [],
+      // In this relay's order (Settings → General → Projects): under 'newest'
+      // or 'oldest' sorted by version, and the page offers no drag.
+      releaseGroups: releaseGroupsInOrder(view.releaseGroups, releaseOrder),
+      releaseOrder,
       // The project's warnings (project-warnings.mjs); each slice with any carries its own.
       warnings: view.warnings,
       links: view.links,
       // This relay's groups with their names; another relay's group by its id (that relay names it).
       groups: view.groups.map((group) => (group.relayId === self && filed.groupNames?.[group.groupId] ? { ...group, name: filed.groupNames[group.groupId] } : group)),
       verifications,
-      activity: [{ id: 'self', self: true, reachable: true, ...local, usage: shareOf(localUsage) }, ...paired],
-      usage,
-      // Each unpaired relay's share of it: its id, its last answer's time and totals.
-      unpairedUsage: unpairedUsage.map((entry) => ({ relayId: entry.relayId, asOf: entry.at, unpaired: true, usage: shareOf(entry.usage) })),
+      // `claimers`: this relay's sessions that claimed an in-progress slice, an open page follows their turns.
+      activity: [{ id: 'self', self: true, reachable: true, ...local, ...(claims.ids.length ? { claimers: claims.ids } : {}), usage: shareOf(localUsage) }, ...paired],
+      // Each slice's, milestone's and release group's sums, for their unfolded lines.
+      usageSums: usageSumsOf(usage),
+      // The whole usage block (the page's 📈 modal) only when asked for.
+      ...(withUsage ? {
+        usage,
+        // Each unpaired relay's share of it: its id, its last answer's time and totals.
+        unpairedUsage: unpairedUsage.map((entry) => ({ relayId: entry.relayId, asOf: entry.at, unpaired: true, usage: shareOf(entry.usage) })),
+      } : {}),
       history: pageHistory(service, projectId, self),
       moveStuck: view.project?.moveStuck || null,
       // The settings: this relay is the home; the open move; the Verify

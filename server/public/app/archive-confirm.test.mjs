@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 
 import { archiveConfirmationFor } from './archive-confirm.mjs';
 
@@ -12,7 +13,7 @@ test('an offline chat archives at once', () => {
 test('a green chat with an idle process asks first', () => {
   const confirmation = archiveConfirmationFor({ visualState: 'ready' });
   assert.equal(confirmation.reason, 'active');
-  assert.equal(confirmation.message, 'Archive this session? Its process is still active.');
+  assert.equal(confirmation.message, tEn('sidebar.archive.activeMessage'));
   assert.equal(archiveConfirmationFor({ visualState: ' Ready ' })?.reason, 'active');
 });
 
@@ -20,7 +21,7 @@ test('a chat with a running turn asks first, whatever its row shows', () => {
   for (const visualState of ['ready', 'offline', 'question', 'error', '']) {
     assert.equal(archiveConfirmationFor({ visualState, running: true })?.reason, 'running');
   }
-  assert.match(archiveConfirmationFor({ running: true }).message, /still working on a reply/);
+  assert.equal(archiveConfirmationFor({ running: true }).message, tEn('sidebar.archive.runningMessage'));
 });
 
 test('the other row states are not green and archive at once', () => {
@@ -48,12 +49,13 @@ test('unanswered cards: counted from the session\'s asks, worded for one or many
   assert.equal(openCardCount(null, 'conv-a'), 0);
   assert.equal(archiveCardsWarning({ count: 0 }), null);
   const one = archiveCardsWarning({ count: 1 });
-  assert.equal(one.message, 'This session has 1 unanswered card in the Inbox.');
-  assert.deepEqual([one.keepLabel, one.withdrawLabel], ['Archive, keep the card', 'Archive, withdraw the card']);
+  assert.equal(one.message, tEn('sidebar.archive.cardsMessage', { count: 1 }));
+  assert.deepEqual([one.keepLabel, one.withdrawLabel], [tEn('sidebar.archive.keep', { count: 1 }), tEn('sidebar.archive.withdraw', { count: 1 })]);
   const many = archiveCardsWarning({ count: 3, confirmation: archiveConfirmationFor({ visualState: 'ready' }) });
-  assert.equal(many.message, 'This session has 3 unanswered cards in the Inbox.');
-  assert.equal(many.details[0], 'Archive this session? Its process is still active.');
-  assert.match(many.details.at(-1), /^Keep them: they stay answerable in the Inbox under "Show cards from archived sessions"\. Withdraw them: they close and nobody is told\.$/);
+  assert.equal(many.message, tEn('sidebar.archive.cardsMessage', { count: 3 }));
+  assert.equal(many.details[0], tEn('sidebar.archive.activeMessage'));
+  assert.equal(many.details.at(-1), tEn('sidebar.archive.cardsChoice', { count: 3 }));
+  assert.notEqual(one.details.at(-1), many.details.at(-1), 'one card and many read differently');
   assert.deepEqual(archiveCardsBody('withdraw'), { asks: 'withdraw' });
   assert.deepEqual(archiveCardsBody('keep'), { asks: 'keep' });
   assert.deepEqual(archiveCardsBody(''), {});

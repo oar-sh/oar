@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 // The sidebar's head against the real index.html: Status and Inbox each an
 // icon and a word, named by their label and title (📁 Projects went to the
 // chat header's actions); icons only (a
@@ -52,8 +54,10 @@ const rule = (css, selector) => {
 };
 
 test('Status and Inbox: an icon and a word, the name as label and title; Projects is no longer in the head', () => {
-  assert.deepEqual(parts('status-btn'), { title: 'Status', label: 'Status', icon: '📋', iconHidden: 'true', word: 'Status' });
-  assert.deepEqual(parts('inbox-btn'), { title: 'Inbox', label: 'Inbox', icon: '📥', iconHidden: 'true', word: 'Inbox' });
+  const status = tEn('shell.sidebar.status');
+  const inbox = tEn('shell.sidebar.inbox');
+  assert.deepEqual(parts('status-btn'), { title: status, label: status, icon: '📋', iconHidden: 'true', word: status });
+  assert.deepEqual(parts('inbox-btn'), { title: inbox, label: inbox, icon: '📥', iconHidden: 'true', word: inbox });
   assert.equal(button('inbox-btn').getAttribute('aria-pressed'), 'false');
   assert.equal(document.querySelector('.sidebar-header #projects-btn'), null, '📁 left the sidebar\'s head');
   assert.equal(button('projects-btn').closest('#chat-header-actions')?.id, 'chat-header-actions', 'it is one of the chat header\'s actions');
@@ -74,7 +78,7 @@ test('the Inbox count is a badge in the button, after the word; the label says i
   assert.equal(badge.textContent, '3');
   assert.equal(badge.classList.contains('is-urgent'), false);
   assert.equal(button('inbox-btn').getAttribute('aria-label'), 'Inbox, 3 questions waiting');
-  assert.equal(parts('inbox-btn').title, 'Inbox', 'the title keeps the name');
+  assert.equal(parts('inbox-btn').title, tEn('shell.sidebar.inbox'), 'the title keeps the name');
   assert.equal(parts('inbox-btn').icon, '📥', 'the count leaves the icon');
 
   items = [ask('fern', { urgency: 'now' }), ask('ivy')];

@@ -22,6 +22,7 @@
 // it in the repository fields for Save.
 
 import { readableServerError } from './api-client.js';
+import { t, tp } from './i18n-core.mjs';
 import { showTransientRelayNotice } from './store.js';
 import {
   PROJECT_SETTINGS_CSS,
@@ -40,6 +41,13 @@ import {
 const NOTICE_MS = 6000;
 // Answers after which the page shows the project as it is now.
 const RELOAD_CODES = new Set(['PROJECT_CONFLICT', 'PROJECT_MOVING', 'PROJECT_MOVED', 'PROJECT_ARCHIVED', 'PROJECT_MOVE_REFUSED', 'PROJECT_MOVE_UNRESOLVED']);
+const TRY_AGAIN_TEXT = () => t('common.error.answerFailed', 'The answer did not go through. Try again.');
+
+// A done text, with the Verify cards it withdrew.
+function withdrawnText(doneText, withdrawn) {
+  if (!withdrawn) return doneText;
+  return tp('projects.settings.withdrawn', { one: '{done} {count} Verify card was withdrawn.', other: '{done} {count} Verify cards were withdrawn.' }, { done: doneText, count: withdrawn });
+}
 
 // The picker's relays, for the project it was opened on.
 let targets = null;
@@ -227,16 +235,16 @@ async function patch(target, ctx, body, doneText) {
   const result = await ctx.request(urlOf(ctx.projectId), { method: 'PATCH', body });
   if (!result.ok) {
     if (result.code === 'PROJECT_CONFLICT') {
-      showTransientRelayNotice('The project changed meanwhile: it shows the new values now. Make your change again.', NOTICE_MS);
+      showTransientRelayNotice(t('projects.settings.changed', 'The project changed meanwhile: it shows the new values now. Make your change again.'), NOTICE_MS);
       forgetTyped(target);
     } else {
-      showTransientRelayNotice(readableServerError(result.refusal) || 'The change did not go through. Try again.', NOTICE_MS);
+      showTransientRelayNotice(readableServerError(result.refusal) || t('projects.settings.changeFailed', 'The change did not go through. Try again.'), NOTICE_MS);
     }
     if (RELOAD_CODES.has(result.code)) await ctx.reload();
     return result;
   }
   const withdrawn = Number(result.response?.verificationsWithdrawn) || 0;
-  showTransientRelayNotice(withdrawn ? `${doneText} ${withdrawn} Verify card${withdrawn === 1 ? ' was' : 's were'} withdrawn.` : doneText, NOTICE_MS);
+  showTransientRelayNotice(withdrawnText(doneText, withdrawn), NOTICE_MS);
   forgetTyped(target, { saved: true });
   await ctx.reload();
   return result;
@@ -247,18 +255,18 @@ async function save(target, ctx) {
   if (!model || model.mode !== 'edit') return null;
   const { changes, version, repoChanged } = settingsChanges(model, readSettingsForm(target.closest('.project-settings')));
   if (!Object.keys(changes).length) {
-    showTransientRelayNotice('Nothing changed.', NOTICE_MS);
+    showTransientRelayNotice(t('projects.settings.nothingChanged', 'Nothing changed.'), NOTICE_MS);
     return null;
   }
-  if (repoChanged && model.repoWarning && !ctx.confirm(`${model.repoWarning}\n\nSave anyway?`)) return null;
-  return patch(target, ctx, { ...changes, version }, 'Saved.');
+  if (repoChanged && model.repoWarning && !ctx.confirm(`${model.repoWarning}\n\n${t('projects.settings.saveAnyway', 'Save anyway?')}`)) return null;
+  return patch(target, ctx, { ...changes, version }, t('projects.settings.saved', 'Saved.'));
 }
 
 async function archive(target, ctx, archived) {
   const model = settingsModel(ctx.page);
   if (!model) return null;
-  if (archived && !ctx.confirm(`Archive "${model.key}"? It turns read-only and leaves the list; Unarchive brings it back.`)) return null;
-  return patch(target, ctx, { version: model.version, archived }, archived ? 'Archived.' : 'Unarchived.');
+  if (archived && !ctx.confirm(t('projects.settings.archiveConfirm', 'Archive "{key}"? It turns read-only and leaves the list; Unarchive brings it back.', { key: model.key }))) return null;
+  return patch(target, ctx, { version: model.version, archived }, archived ? t('projects.settings.archived', 'Archived.') : t('projects.settings.unarchived', 'Unarchived.'));
 }
 
 // Confirm or Dismiss of the waiting repository proposal, on the confirmed line the page shows.
@@ -269,13 +277,13 @@ async function answerProposal(target, ctx, decision) {
   const current = repo && typeof repo === 'object' && repo.url ? { url: String(repo.url), branch: String(repo.branch ?? '') } : null;
   const result = await ctx.request(urlOf(ctx.projectId, `/repo-proposals/${encodeURIComponent(proposalId)}/answer`), { method: 'POST', body: { decision, current } });
   if (!result.ok) {
-    showTransientRelayNotice(readableServerError(result.refusal) || 'The answer did not go through. Try again.', NOTICE_MS);
+    showTransientRelayNotice(readableServerError(result.refusal) || TRY_AGAIN_TEXT(), NOTICE_MS);
     await ctx.reload();
     return result;
   }
   const withdrawn = Number(result.response?.verificationsWithdrawn) || 0;
-  const doneText = decision === 'confirm' ? 'Confirmed: commit checks use this repository now.' : 'Dismissed: the repository stays as it is.';
-  showTransientRelayNotice(withdrawn ? `${doneText} ${withdrawn} Verify card${withdrawn === 1 ? ' was' : 's were'} withdrawn.` : doneText, NOTICE_MS);
+  const doneText = decision === 'confirm' ? t('projects.settings.repoConfirmed', 'Confirmed: commit checks use this repository now.') : t('projects.settings.repoDismissed', 'Dismissed: the repository stays as it is.');
+  showTransientRelayNotice(withdrawnText(doneText, withdrawn), NOTICE_MS);
   await ctx.reload();
   return result;
 }
@@ -302,7 +310,7 @@ async function loadTargets(ctx) {
   if (result.ok) targets = { answer: result.response };
   else {
     targets = null;
-    showTransientRelayNotice(readableServerError(result.refusal) || 'The paired relays could not be listed.', NOTICE_MS);
+    showTransientRelayNotice(readableServerError(result.refusal) || t('projects.settings.targetsFailed', 'The paired relays could not be listed.'), NOTICE_MS);
   }
   ctx.paint();
   return result;
@@ -314,7 +322,7 @@ async function move(target, ctx) {
   const toRelayId = String(select?.value || '');
   if (!model || !toRelayId) return null;
   const label = targetsModel(targets?.answer).offered.find((row) => row.relayId === toRelayId)?.label || toRelayId;
-  const question = `Move "${model.key}" to ${label}? It goes read-only here while it moves; after the move it lives there, and this relay sends you there.`;
+  const question = t('projects.settings.moveConfirm', 'Move "{key}" to {relay}? It goes read-only here while it moves; after the move it lives there, and this relay sends you there.', { key: model.key, relay: label });
   if (!ctx.confirm(question)) return null;
   const result = await ctx.request(urlOf(ctx.projectId, '/move'), { method: 'POST', body: { toRelayId } });
   showTransientRelayNotice(moveOutcomeText(result), NOTICE_MS);

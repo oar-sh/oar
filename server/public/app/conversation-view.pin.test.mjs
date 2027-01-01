@@ -11,8 +11,9 @@ test('completed message bubbles carry the pin control in the corner row, beside 
   assert.match(source, /<div class="msg-share-visibility">\s*\$\{buildMessagePinControlsHtml\(msgId, pinned\)\}/);
   assert.match(source, /const pinned = isMessagePinned\(currentConvId, msgId\);/);
   assert.match(source, /class="msg-pin-btn" data-action="toggle-pin"/);
-  assert.match(source, /<span class="msg-pinned-label">📍 Pinned<\/span>/);
-  assert.match(source, /\$\{pinned \? 'Unpin' : 'Pin'\}<\/button>/);
+  assert.match(source, /<span class="msg-pinned-label">📍 \$\{escHtml\(t\('transcript\.pin\.label', /);
+  assert.match(source, /\$\{escHtml\(pinButtonText\(pinned\)\)\}<\/button>/);
+  assert.match(read('./conversation-view-labels.mjs'), /pinned \? t\('transcript\.pin\.unpin', 'Unpin'\) : t\('transcript\.pin\.pin', 'Pin'\)/);
 });
 
 test('the bubble click handler routes the pin control to the pin view', () => {
@@ -73,7 +74,7 @@ test('the header buttons are in the page hidden, 📍 then 🙈 before search, a
   const source = read('../index.html');
 
   // 📓 comes first, then 📍 and 🙈.
-  assert.match(source, /<div id="chat-header-actions">\s*\n\s*<button id="questions-btn" class="header-icon-btn has-count" type="button"[^>]* aria-haspopup="dialog" aria-expanded="false" aria-controls="questions-panel" hidden>📓<span class="header-icon-count"><\/span><\/button>\s*\n\s*<button id="pinned-messages-btn"/);
+  assert.match(source, /<div id="chat-header-actions">\s*\n\s*<button id="questions-btn" class="header-icon-btn has-count" type="button"[^>]* aria-haspopup="dialog" aria-expanded="false" aria-controls="questions-panel"[^>]* hidden>📓<span class="header-icon-count"><\/span><\/button>\s*\n\s*<button id="pinned-messages-btn"/);
   assert.match(source, /<button id="pinned-messages-btn" class="header-icon-btn has-count" type="button"[^>]* hidden>📍<span class="header-icon-count"><\/span><\/button>\s*\n\s*<button id="hidden-messages-btn" class="header-icon-btn has-count" type="button"[^>]* hidden>🙈<span class="header-icon-count"><\/span><\/button>\s*\n\s*<button id="message-search-btn"/);
   assert.match(source, /#questions-btn\[hidden\],\s*\n\s*#pinned-messages-btn\[hidden\],\s*\n\s*#hidden-messages-btn\[hidden\] \{ display: none; \}/);
 });

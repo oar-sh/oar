@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { clickHeaderAction } from "./header-actions-helpers.mjs";
 import { attemptOf, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 
@@ -53,12 +54,12 @@ test("a running compaction is one line that turns into the final one; the window
     expect((await publish({ text: "Compacting context…", metadata: { kind: "compact_boundary", state: "pending" } })).ok()).toBeTruthy();
     await expect(lines).toHaveCount(1);
     const line = lines.first();
-    await expect(line).toHaveText("Compacting context…");
+    await expect(line).toHaveText(tEn("tasks.compact.pending"));
     await expect(line).toHaveClass(/is-pending/);
     await expect(line).toHaveAttribute("data-separator-key", `compact:${messageId}`);
     await expect(line.locator(".dots span")).toHaveCount(3);
     await expect(page.locator("#messages > .transcript-separator.is-compact + #thinking-indicator")).toHaveCount(1);
-    await expect(bubble.locator(".thinking-compacting-note")).toHaveText("Compacting the conversation…");
+    await expect(bubble.locator(".thinking-compacting-note")).toHaveText(tEn("transcript.thinking.compacting"));
     await expect(bubble.locator(".thinking-activity-item", { hasText: "Compacting" })).toHaveCount(0);
     // Marks the node: the end of the compaction relabels it rather than drawing a second one.
     await line.evaluate((node) => { node.dataset.e2eMark = "kept"; });
@@ -68,7 +69,7 @@ test("a running compaction is one line that turns into the final one; the window
       text: "Context compacted",
       metadata: { kind: "compact_boundary", trigger: "auto", preTokens: 120000, postTokens: 40000 },
     })).ok()).toBeTruthy();
-    await expect(line).toHaveText("Context compacted · 120k → 40k tokens");
+    await expect(line).toHaveText(tEn("tasks.compact.both", { pre: "120k", post: "40k" }));
     await expect(line).not.toHaveClass(/is-pending/);
     await expect(line).toHaveAttribute("data-e2e-mark", "kept");
     await expect(lines).toHaveCount(1);
@@ -81,7 +82,7 @@ test("a running compaction is one line that turns into the final one; the window
     await expect(bubble).toHaveCount(0);
     await expect(page.locator(".msg.assistant", { hasText: `Compacted ${stamp}` })).toBeVisible();
     await expect(lines).toHaveCount(1);
-    await expect(lines.first()).toHaveText("Context compacted · 120k → 40k tokens");
+    await expect(lines.first()).toHaveText(tEn("tasks.compact.both", { pre: "120k", post: "40k" }));
     await expect(page.locator(".msg.assistant .msg-activity-item", { hasText: "Compact" })).toHaveCount(0);
 
     // ── The compaction window slider ──
@@ -123,15 +124,19 @@ test("a running compaction is one line that turns into the final one; the window
     const modal = page.locator("#summary-modal");
     const slider = page.locator("#ctx-autocompact-slider");
     await expect(slider).toBeVisible();
-    await expect(page.locator(".ctx-usage-headline")).toHaveText("160.0k used · compaction window 200.0k · model limit 1M");
-    await expect(page.locator("#ctx-autocompact-value")).toHaveText("Auto");
+    await expect(page.locator(".ctx-usage-headline")).toHaveText([
+      tEn("media.usage.used", { tokens: "160.0k" }),
+      tEn("media.usage.compactionWindow", { tokens: "200.0k" }),
+      tEn("media.usage.modelLimit", { tokens: "1M" }),
+    ].join(" · "));
+    await expect(page.locator("#ctx-autocompact-value")).toHaveText(tEn('claude.autoCompact.auto'));
     await expect(page.locator("[data-autocompact-note]")).toHaveCount(0);
 
     // A draft below the tokens in use: label and notes move, nothing is sent.
     await slider.fill("1");
     await expect(page.locator("#ctx-autocompact-value")).toHaveText("100k");
-    await expect(page.locator('[data-autocompact-note="compact-next"]')).toHaveText("The conversation will be compacted on the next message.");
-    await expect(page.locator('[data-autocompact-note="pending"]')).toHaveText("Applies on the next message (the session restarts once).");
+    await expect(page.locator('[data-autocompact-note="compact-next"]')).toHaveText(tEn("media.autocompact.compactNext"));
+    await expect(page.locator('[data-autocompact-note="pending"]')).toHaveText(tEn("media.autocompact.nextMessage"));
     // Set back to the stored value: no notes, and closing sends nothing.
     await slider.fill("0");
     await expect(page.locator("[data-autocompact-note]")).toHaveCount(0);

@@ -4,6 +4,7 @@ import { devices, expect, test } from "@playwright/test";
 
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 /**
  * The owner's controls on a project's page, on a relay of its own:
@@ -114,15 +115,15 @@ test.describe.serial("the owner's controls on a project's page", () => {
 
       const trees = milestone(root, "Trees");
       await trees.locator('[data-page-action="milestone-menu"]').click();
-      expect(await entries(page)).toEqual(["Rename…", "Close", "2 slices are not verified or dropped: pear, plum.", "Park", "Add slice…"]);
-      await expect(menu(page).locator("button", { hasText: /^Close$/ })).toBeDisabled();
+      expect(await entries(page)).toEqual([tEn("project.milestoneMenu.rename"), tEn("project.milestoneMenu.close"), tEn("project.milestone.closeOpen", { count: 2, keys: "pear, plum" }), tEn("project.milestoneMenu.park"), tEn("project.milestoneMenu.addSlice")]);
+      await expect(menu(page).locator("button", { hasText: new RegExp("^" + escapeRe(tEn("project.milestoneMenu.close")) + "$") })).toBeDisabled();
       expect(await noOverflow(page)).toEqual([]);
       await page.screenshot({ path: shot("milestone-menu") });
       await page.keyboard.press("Escape");
       await expect(menu(page)).toHaveCount(0);
       await expect(trees.locator('[data-page-action="milestone-menu"]')).toBeFocused();
 
-      for (const [label, name] of [["Rename…", "rename"], ["Add slice…", "add-slice"]]) {
+      for (const [label, name] of [[tEn("project.milestoneMenu.rename"), "rename"], [tEn("project.milestoneMenu.addSlice"), "add-slice"]]) {
         await trees.locator('[data-page-action="milestone-menu"]').click();
         await menu(page).locator("button", { hasText: label }).click();
         await expect(dialog(page)).toBeVisible();
@@ -135,7 +136,7 @@ test.describe.serial("the owner's controls on a project's page", () => {
 
       // Add milestone: a + in the pinned bar, a finger's size, named for a screen reader.
       const add = root.locator('.project-page-toolbar [data-page-action="add-milestone"]');
-      await expect(add).toHaveAccessibleName("Add milestone");
+      await expect(add).toHaveAccessibleName(tEn("project.milestoneDialog.addTitle"));
       await expect(add.locator(".project-page-add-text")).toBeHidden();
       const box = await add.boundingBox();
       expect(box.width).toBeGreaterThanOrEqual(44);
@@ -161,10 +162,10 @@ test.describe.serial("the owner's controls on a project's page", () => {
 
       const pear = slice(root, "pear");
       await pear.locator('[data-page-action="slice-menu"]').click();
-      expect(await entries(page)).toEqual(["Edit…", "Move to milestone…", "Drop…"]);
+      expect(await entries(page)).toEqual([tEn("project.sliceMenu.edit"), tEn("project.sliceMenu.verify"), tEn("project.sliceMenu.move"), tEn("project.sliceMenu.drop")]);
       expect(await noOverflow(page)).toEqual([]);
       await page.screenshot({ path: shot("slice-menu") });
-      for (const [label, name] of [["Edit…", "edit"], ["Drop…", "drop"]]) {
+      for (const [label, name] of [[tEn("project.sliceMenu.edit"), "edit"], [tEn("project.sliceMenu.drop"), "drop"]]) {
         if (!(await menu(page).count())) await pear.locator('[data-page-action="slice-menu"]').click();
         await menu(page).locator("button", { hasText: label }).click();
         await expect(dialog(page)).toBeVisible();
@@ -197,7 +198,7 @@ test.describe.serial("the owner's controls on a project's page", () => {
       const menuOf = (title) => milestone(root, title).locator('[data-page-action="milestone-menu"]');
       await menuOf("Trees").click();
       await page.screenshot({ path: shot("milestone-menu") });
-      await menu(page).locator("button", { hasText: "Rename…" }).click();
+      await menu(page).locator("button", { hasText: tEn("project.milestoneMenu.rename") }).click();
       await dialog(page).locator('[name="title"]').fill("Fruit trees");
       await page.screenshot({ path: shot("rename-dialog") });
       await dialog(page).locator(".project-reopen-submit").click();
@@ -207,8 +208,8 @@ test.describe.serial("the owner's controls on a project's page", () => {
 
       // Hedges: every slice verified, so Close goes.
       await menuOf("Hedges").click();
-      expect(await entries(page)).toEqual(["Rename…", "Close", "Park", "Add slice…"]);
-      await menu(page).locator("button", { hasText: /^Close$/ }).click();
+      expect(await entries(page)).toEqual([tEn("project.milestoneMenu.rename"), tEn("project.milestoneMenu.close"), tEn("project.milestoneMenu.park"), tEn("project.milestoneMenu.addSlice")]);
+      await menu(page).locator("button", { hasText: new RegExp("^" + escapeRe(tEn("project.milestoneMenu.close")) + "$") }).click();
       await expect(milestone(root, "Hedges").locator(".project-milestone-closed")).toHaveText("closed");
 
       await root.locator(".project-page-toolbar").screenshot({ path: shot("header") });
@@ -223,40 +224,40 @@ test.describe.serial("the owner's controls on a project's page", () => {
       expect((await titles()).at(-1), "Bottom, the default: last").toBe("Greenhouse");
 
       await menuOf("Greenhouse").click();
-      await menu(page).locator("button", { hasText: "Add slice…" }).click();
+      await menu(page).locator("button", { hasText: tEn("project.milestoneMenu.addSlice") }).click();
       await dialog(page).locator('[name="key"]').fill("tomato");
       await dialog(page).locator('[name="title"]').fill("Sow the tomatoes");
       await dialog(page).locator('input[name="state"][value="ready"]').check();
       await page.screenshot({ path: shot("add-slice-dialog") });
       await dialog(page).locator(".project-reopen-submit").click();
-      await expect(slice(root, "tomato").locator(".project-slice-chip")).toHaveText("Ready");
+      await expect(slice(root, "tomato").locator(".project-slice-chip")).toHaveText(tEn("project.state.ready"));
       await expect(slice(root, "tomato").locator('[data-page-action="slice-menu"]')).toBeFocused();
 
       const pear = slice(root, "pear");
       await pear.locator('[data-page-action="slice-menu"]').click();
       await page.screenshot({ path: shot("slice-menu") });
-      await menu(page).locator("button", { hasText: "Edit…" }).click();
+      await menu(page).locator("button", { hasText: tEn("project.sliceMenu.edit") }).click();
       await dialog(page).locator('[name="title"]').fill("Plant the pears");
       await dialog(page).locator('input[name="state"][value="planned"]').check();
       await page.screenshot({ path: shot("edit-dialog") });
       await dialog(page).locator(".project-reopen-submit").click();
       await expect(pear.locator(".project-slice-title")).toHaveText("Plant the pears");
-      await expect(pear.locator(".project-slice-chip")).toHaveText("Planned");
+      await expect(pear.locator(".project-slice-chip")).toHaveText(tEn("project.state.planned"));
 
       const plum = slice(root, "plum");
       await plum.locator('[data-page-action="slice-menu"]').click();
-      await menu(page).locator("button", { hasText: "Drop…" }).click();
+      await menu(page).locator("button", { hasText: tEn("project.sliceMenu.drop") }).click();
       await dialog(page).locator('[name="note"]').fill("No room for a plum this year");
       await page.screenshot({ path: shot("drop-dialog") });
       await dialog(page).locator(".project-reopen-submit").click();
-      await expect(plum.locator(".project-slice-chip")).toHaveText("Dropped");
+      await expect(plum.locator(".project-slice-chip")).toHaveText(tEn("project.state.dropped"));
       await plum.locator('[data-page-action="slice-menu"]').click();
-      await menu(page).locator("button", { hasText: "Restore to planned" }).click();
-      await expect(plum.locator(".project-slice-chip")).toHaveText("Planned");
+      await menu(page).locator("button", { hasText: tEn("project.sliceMenu.restore") }).click();
+      await expect(plum.locator(".project-slice-chip")).toHaveText(tEn("project.state.planned"));
 
       // Every slice of the trees is planned or verified: Close stays off.
       await menuOf("Fruit trees").click();
-      await expect(menu(page).locator("button", { hasText: /^Close$/ })).toBeDisabled();
+      await expect(menu(page).locator("button", { hasText: new RegExp("^" + escapeRe(tEn("project.milestoneMenu.close")) + "$") })).toBeDisabled();
       await page.keyboard.press("Escape");
 
       if ((await pear.locator("button.project-slice-head").getAttribute("aria-expanded")) !== "true") await pear.locator("button.project-slice-head").click();
@@ -292,12 +293,12 @@ test.describe.serial("the owner's controls on a project's page", () => {
       const shot = (name) => test.info().outputPath(`owner-phone-${name}.png`);
       try {
         const hive = await hiveOf(await openPage(page));
-        await expect(hive.locator(".project-slice-chip")).toHaveText("In progress");
+        await expect(hive.locator(".project-slice-chip")).toHaveText(tEn("project.state.inProgress"));
         const holder = (await hive.locator(".project-slice-owner").textContent()).replace(/^Owner session: /, "");
         expect(holder).toBeTruthy();
         await hive.locator('[data-page-action="slice-menu"]').click();
-        expect(await entries(page)).toEqual(["Edit…", "Move to milestone…", "Release claim…", "Drop…"]);
-        await menu(page).locator("button", { hasText: "Release claim…" }).click();
+        expect(await entries(page)).toEqual([tEn("project.sliceMenu.edit"), tEn("project.sliceMenu.verify"), tEn("project.sliceMenu.move"), tEn("project.sliceMenu.release"), tEn("project.sliceMenu.drop")]);
+        await menu(page).locator("button", { hasText: tEn("project.sliceMenu.release") }).click();
         await expect(dialog(page).locator(".project-reopen-title")).toHaveText("Release the claim on hive");
         await expect(dialog(page).locator(".project-reopen-lead")).toHaveText(lead(holder));
         expect(await noOverflow(page)).toEqual([]);
@@ -305,7 +306,7 @@ test.describe.serial("the owner's controls on a project's page", () => {
         await dialog(page).locator(".project-reopen-cancel").click();
         await expect(dialog(page)).toHaveCount(0);
         await expect(hive.locator('[data-page-action="slice-menu"]')).toBeFocused();
-        await expect(hive.locator(".project-slice-chip")).toHaveText("In progress");
+        await expect(hive.locator(".project-slice-chip")).toHaveText(tEn("project.state.inProgress"));
       } finally {
         await context.close();
       }
@@ -319,12 +320,12 @@ test.describe.serial("the owner's controls on a project's page", () => {
         const root = await openPage(page);
         const hive = await hiveOf(root);
         await hive.locator('[data-page-action="slice-menu"]').click();
-        await menu(page).locator("button", { hasText: "Release claim…" }).click();
+        await menu(page).locator("button", { hasText: tEn("project.sliceMenu.release") }).click();
         await dialog(page).locator('[name="note"]').fill("  The picker moved on to the pears  ");
         await page.screenshot({ path: shot("release-dialog") });
         await dialog(page).locator(".project-reopen-submit").click();
         await expect(dialog(page)).toHaveCount(0);
-        await expect(hive.locator(".project-slice-chip")).toHaveText("Ready");
+        await expect(hive.locator(".project-slice-chip")).toHaveText(tEn("project.state.ready"));
         await expect(hive.locator(".project-slice-owner")).toHaveCount(0);
         await expect(hive.locator('[data-page-action="slice-menu"]')).toBeFocused();
         await expect(root.locator('[data-block="changes"] .project-page-change-text', { hasText: "hive: In progress → Ready" }))
@@ -333,7 +334,7 @@ test.describe.serial("the owner's controls on a project's page", () => {
 
         // Ready now: no claim to release.
         await hive.locator('[data-page-action="slice-menu"]').click();
-        expect(await entries(page)).toEqual(["Edit…", "Move to milestone…", "Drop…"]);
+        expect(await entries(page)).toEqual([tEn("project.sliceMenu.edit"), tEn("project.sliceMenu.verify"), tEn("project.sliceMenu.move"), tEn("project.sliceMenu.drop")]);
         await page.keyboard.press("Escape");
       } finally {
         await context.close();
@@ -359,7 +360,7 @@ test.describe.serial("the owner's controls on a project's page", () => {
       await projects.scrollIntoViewIfNeeded();
       await expect(page.locator("#project-new-milestones-select")).toBeEnabled();
       await page.locator("#project-new-milestones-select").selectOption("top");
-      await expect(page.locator("#project-placement-status")).toHaveText("New milestones go on top.");
+      await expect(page.locator("#project-placement-status")).toHaveText(tEn("projects.placement.milestonesTop"));
       await projects.screenshot({ path: shot("setting-projects") });
       await page.keyboard.press("Escape");
       await expect(page.locator("#settings-modal")).not.toHaveClass(/visible/);

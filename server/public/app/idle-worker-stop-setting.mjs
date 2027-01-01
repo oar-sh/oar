@@ -5,6 +5,11 @@
 //
 // The Settings slider runs 1 … 24 h in 1 h steps and one step past 24 h
 // (IDLE_WORKER_STOP_SLIDER_NEVER) is Never; the relay stores 0 for it.
+//
+// The relay imports this module too (its routes); the route errors here stay
+// English, the labels are the page's.
+
+import { t, tp } from './i18n-core.mjs';
 
 export const IDLE_WORKER_STOP_SETTING_KEY = 'idle_worker_stop_hours';
 export const IDLE_WORKER_STOP_HOURS_MIN = 1;
@@ -33,7 +38,7 @@ export function readIdleWorkerStopHoursSetting(storedValue) {
 
 export function parseIdleWorkerStopHoursUpdate(value) {
   const hours = normalizeIdleWorkerStopHours(value, null);
-  if (hours === null) return { ok: false, error: 'hours must be a number (0 for never)' };
+  if (hours === null) return { ok: false, error: 'hours must be a number (0 for never)' }; // i18n-ignore: route error
   return { ok: true, hours };
 }
 
@@ -56,8 +61,8 @@ export function idleWorkerStopHoursFromSlider(value) {
 
 export function formatIdleWorkerStopLabel(hours) {
   const normalized = normalizeIdleWorkerStopHours(hours);
-  if (normalized === IDLE_WORKER_STOP_NEVER) return 'Never';
-  return normalized === 1 ? '1 hour' : `${normalized} hours`;
+  if (normalized === IDLE_WORKER_STOP_NEVER) return t('bots.idleStop.never', 'Never');
+  return tp('bots.idleStop.hours', { one: '{count} hour', other: '{count} hours' }, { count: normalized });
 }
 
 // "Grace period when the relay stops a worker" (app_settings key
@@ -92,14 +97,14 @@ export function parseWorkerStopGraceUpdate(value) {
   const number = normalizeWorkerStopGraceMs(value, null);
   const raw = Number(value);
   if (number === null || raw < WORKER_STOP_GRACE_MS_MIN || raw > WORKER_STOP_GRACE_MS_MAX) {
-    return { ok: false, error: `ms must be a number from ${WORKER_STOP_GRACE_MS_MIN} to ${WORKER_STOP_GRACE_MS_MAX}` };
+    return { ok: false, error: `ms must be a number from ${WORKER_STOP_GRACE_MS_MIN} to ${WORKER_STOP_GRACE_MS_MAX}` }; // i18n-ignore: route error
   }
   return { ok: true, ms: number };
 }
 
 export function formatWorkerStopGraceLabel(ms) {
   const value = normalizeWorkerStopGraceMs(ms);
-  if (value === 0) return 'None';
+  if (value === 0) return t('bots.stopGrace.none', 'None');
   const seconds = value / 1000;
-  return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)} s`;
+  return t('bots.stopGrace.seconds', '{seconds} s', { seconds: Number.isInteger(seconds) ? seconds : seconds.toFixed(1) });
 }

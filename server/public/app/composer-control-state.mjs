@@ -1,3 +1,5 @@
+import { t } from './i18n-core.mjs';
+
 export function hasComposerDraft({ text = '', attachmentCount = 0 } = {}) {
   return String(text || '').trim().length > 0 || Math.max(0, Number(attachmentCount) || 0) > 0;
 }
@@ -20,21 +22,24 @@ export function hasUploadingAttachments(attachments = []) {
 }
 
 // A message whose mode is on the other side of plan mode from the live turn's.
-export const PLAN_BOUNDARY_QUEUE_TITLE = 'Queued behind the running turn: plan mode and the writing modes do not steer into each other';
+export const PLAN_BOUNDARY_QUEUE_TITLE = t('composer.planBoundaryQueue', 'Queued behind the running turn: plan mode and the writing modes do not steer into each other');
 
 // Why a message sent right now queues instead of steering — worker-reported
 // hold reasons mapped to a human title. Stopping a turn lives on the message
 // bubbles, never here, so every state below is a Send/Steer/Queue shape.
-export const SETUP_REQUIRED_TEXT = 'Set up a provider to start chatting';
-export const NEW_CHAT_FIRST_TEXT = 'Start a chat with + New Chat: it asks for the provider and the model.';
-export const COPILOT_SWITCHED_OFF_TEXT = 'Copilot is switched off on this relay. Switch it on in Settings → Providers → Copilot to continue this chat.';
+export const SETUP_REQUIRED_TEXT = t('composer.setupRequired', 'Set up a provider to start chatting');
+export const NEW_CHAT_FIRST_TEXT = t('composer.newChatFirst', 'Start a chat with + New Chat: it asks for the provider and the model.');
+export const COPILOT_SWITCHED_OFF_TEXT = t('composer.copilotOff', 'Copilot is switched off on this relay. Switch it on in Settings → Providers → Copilot to continue this chat.');
+
+const sendLabel = () => t('composer.send', 'Send');
+const sendTitle = () => t('composer.sendTitle', 'Send message');
 
 const STEERING_HOLD_TITLES = Object.freeze({
-  question: 'Will steer in after you answer the question',
-  compaction: 'Will steer in once the conversation finishes compacting',
-  adoption: 'Will steer in once the compaction recovery finishes',
-  delivery: 'Will steer in once the current delivery lands',
-  tool: 'Will steer in once the running tool call finishes',
+  question: t('composer.hold.question', 'Will steer in after you answer the question'),
+  compaction: t('composer.hold.compaction', 'Will steer in once the conversation finishes compacting'),
+  adoption: t('composer.hold.adoption', 'Will steer in once the compaction recovery finishes'),
+  delivery: t('composer.hold.delivery', 'Will steer in once the current delivery lands'),
+  tool: t('composer.hold.tool', 'Will steer in once the running tool call finishes'),
 });
 
 export function deriveComposerControlState({
@@ -73,7 +78,7 @@ export function deriveComposerControlState({
   if (setupRequired === 'new-chat') {
     return {
       action: 'open-new-chat',
-      label: 'New chat',
+      label: t('composer.newChat', 'New chat'),
       title: NEW_CHAT_FIRST_TEXT,
       disabled: false,
       composerDisabled: true,
@@ -83,7 +88,7 @@ export function deriveComposerControlState({
   if (setupRequired === 'copilot-off') {
     return {
       action: 'open-copilot-settings',
-      label: 'Copilot settings',
+      label: t('composer.copilotSettings', 'Copilot settings'),
       title: COPILOT_SWITCHED_OFF_TEXT,
       disabled: false,
       composerDisabled: true,
@@ -93,7 +98,7 @@ export function deriveComposerControlState({
   if (setupRequired) {
     return {
       action: 'send',
-      label: 'Send',
+      label: sendLabel(),
       title: SETUP_REQUIRED_TEXT,
       disabled: true,
       composerDisabled: true,
@@ -103,8 +108,8 @@ export function deriveComposerControlState({
   if (archived) {
     return {
       action: 'send',
-      label: 'Send',
-      title: 'This conversation is archived. Unarchive it to continue.',
+      label: sendLabel(),
+      title: t('composer.archived', 'This conversation is archived. Unarchive it to continue.'),
       disabled: true,
     };
   }
@@ -119,21 +124,21 @@ export function deriveComposerControlState({
   const crossing = active && !!crossesPlanMode;
   const steerNow = !!steeringSupported && !held && !crossing;
   const midTurnAction = steerNow ? 'steer' : 'queue';
-  const midTurnLabel = steerNow ? 'Steer' : 'Queue';
+  const midTurnLabel = steerNow ? t('composer.steer', 'Steer') : t('composer.queue', 'Queue');
   const midTurnTitle = crossing
     ? PLAN_BOUNDARY_QUEUE_TITLE
     : held
     ? (STEERING_HOLD_TITLES[String(steeringHoldReason || '').trim()]
-      || 'Will steer in once steering resumes')
+      || t('composer.hold.other', 'Will steer in once steering resumes'))
     : (steeringSupported
-      ? 'Steer message into the running turn'
-      : 'Queue message behind current turn');
+      ? t('composer.steerTitle', 'Steer message into the running turn')
+      : t('composer.queueTitle', 'Queue message behind current turn'));
 
   if (metadataBlocked && !active) {
     return {
       action: 'send',
-      label: 'Send',
-      title: 'Refresh model metadata to send',
+      label: sendLabel(),
+      title: t('composer.metadataBlocked', 'Refresh model metadata to send'),
       disabled: true,
     };
   }
@@ -144,8 +149,8 @@ export function deriveComposerControlState({
     const midTurn = active && draft;
     return {
       action: midTurn ? midTurnAction : 'send',
-      label: midTurn ? midTurnLabel : 'Send',
-      title: 'Waiting for attachments to finish uploading',
+      label: midTurn ? midTurnLabel : sendLabel(),
+      title: t('composer.uploading', 'Waiting for attachments to finish uploading'),
       disabled: true,
     };
   }
@@ -153,8 +158,8 @@ export function deriveComposerControlState({
   if (sendInFlight) {
     return {
       action: active && draft ? midTurnAction : 'send',
-      label: active && draft ? midTurnLabel : 'Send',
-      title: active && draft ? midTurnTitle : 'Send message',
+      label: active && draft ? midTurnLabel : sendLabel(),
+      title: active && draft ? midTurnTitle : sendTitle(),
       disabled: true,
     };
   }
@@ -174,16 +179,16 @@ export function deriveComposerControlState({
     // re-enables the moment the user types or the turn ends.
     return {
       action: 'send',
-      label: 'Send',
-      title: 'Type a message to send',
+      label: sendLabel(),
+      title: t('composer.typeToSend', 'Type a message to send'),
       disabled: true,
     };
   }
 
   return {
     action: 'send',
-    label: 'Send',
-    title: 'Send message',
+    label: sendLabel(),
+    title: sendTitle(),
     disabled: false,
   };
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Agents' tags and groups of pipelines in the Inbox against the real
 // index.html: Undo and OK post the owner's answer; an answered card goes.
@@ -20,11 +21,11 @@ globalThis.requestAnimationFrame ??= (fn) => setTimeout(fn, 0);
 window.openConversation = async () => {};
 window.renderConvList = () => {};
 
-const item = (id) => ({
-  id, kind: 'pipeline_org', status: 'pending', session: { id: 'conv-docs', title: 'Docs pass', startedBy: 'agent' },
+const item = (id, lastChangeId) => ({
+  id, lastChangeId, kind: 'pipeline_org', status: 'pending', session: { id: 'conv-docs', title: 'Docs pass', startedBy: 'agent' },
   question: 'Tagged 1 pipeline', lines: ['demo-sync: +nightly'], createdAt: new Date(Date.now() - 60_000).toISOString(),
 });
-let selfItems = [item('pc_1'), item('pc_9')];
+let selfItems = [item('pc_1', 'pc_4'), item('pc_9')];
 const posts = [];
 let refuse = false;
 globalThis.fetch = async (rawUrl, opts = {}) => {
@@ -49,16 +50,16 @@ const settle = async () => { for (let i = 0; i < 5; i += 1) await wait(); };
 const card = (id) => messages.querySelector(`.inbox-pipeline-org[data-item-id="${id}"]`);
 const press = (id, label) => [...card(id).querySelectorAll('button')].find((node) => node.textContent === label).click();
 
-test('Undo and OK post the answer for the notice; the answered card goes; a refusal keeps it with its buttons', async () => {
+test('Undo and OK post the answer for the notice up to the card\'s newest change; the answered card goes; a refusal keeps it with its buttons', async () => {
   ui.startInbox();
   await ui.toggleInboxView();
   assert.ok(card('pc_1') && card('pc_9'));
-  press('pc_1', 'Undo');
+  press('pc_1', tEn('common.action.undo'));
   await settle();
-  press('pc_9', 'OK');
+  press('pc_9', tEn('inbox.pipelineOrg.ok'));
   await settle();
   assert.deepEqual(posts, [
-    ['/api/pipeline-organizer/agent-changes/pc_1', { answer: 'undo' }],
+    ['/api/pipeline-organizer/agent-changes/pc_1', { answer: 'undo', lastChangeId: 'pc_4' }],
     ['/api/pipeline-organizer/agent-changes/pc_9', { answer: 'ok' }],
   ]);
   assert.deepEqual([card('pc_1'), card('pc_9')], [null, null]);
@@ -67,7 +68,7 @@ test('Undo and OK post the answer for the notice; the answered card goes; a refu
   await ui.toggleInboxView();
   await settle();
   refuse = true;
-  press('pc_5', 'OK');
+  press('pc_5', tEn('inbox.pipelineOrg.ok'));
   await settle();
   assert.ok(card('pc_5'));
   assert.ok([...card('pc_5').querySelectorAll('button')].every((node) => !node.disabled));

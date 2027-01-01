@@ -1,8 +1,8 @@
 // Which providers are known to be ready to run a chat, from what the client
 // already loads: the provider settings payloads and the model catalog. No DOM.
 //
-// OpenAI, native OpenAI, Claude, Claude API, Claude Cloud, Cursor, Grok and
-// DeepSeek say so
+// OpenAI, native OpenAI, Claude, Claude API, Claude Cloud, Cursor, Grok,
+// DeepSeek and Qwen Image say so
 // themselves: their settings carry `enabled`. Gemini on the Google AI plan is
 // ready when it is on, agy is verified and the last check found it signed in. Copilot's settings carry its
 // switch: off, it is not ready. On, the relay still never asks whether the
@@ -25,6 +25,7 @@
 // so the provider stays ready and only gets a note.
 
 import { codexPlanNotReadyText, codexPlanReady, openAICodexNotReadyText, openAICodexReady } from './openai-codex-picker.mjs';
+import { t } from './i18n-core.mjs';
 
 export const SEED_CATALOG_SOURCE = 'bootstrap-seed';
 
@@ -47,18 +48,21 @@ const PROVIDER_AGENT_SDKS = Object.freeze({
  */
 export function agentSdkReadinessReason(status) {
   if (!status || typeof status !== 'object') return null;
-  const label = String(status.label || '').trim() || 'The agent SDK';
+  // The SDK's label is the relay's (a product name); the fallback is ours.
+  const sdk = String(status.label || '').trim() || t('settingsPickers.sdk.fallbackLabel', 'The agent SDK');
   switch (status.state) {
     case 'missing':
-      return { blocking: false, text: `${label} not installed yet — it installs with the first chat or from Settings` };
+      return { blocking: false, text: t('settingsPickers.sdk.missing', '{sdk} not installed yet — it installs with the first chat or from Settings', { sdk }) };
     case 'installing':
-      return { blocking: false, text: `${label} is installing — the first chat waits for it` };
+      return { blocking: false, text: t('settingsPickers.sdk.installing', '{sdk} is installing — the first chat waits for it', { sdk }) };
     case 'error': {
       const error = String(status.error || '').trim();
-      return { blocking: true, text: error ? `${label} install failed: ${error}` : `${label} install failed` };
+      return { blocking: true, text: error
+        ? t('settingsPickers.sdk.installFailedWith', '{sdk} install failed: {error}', { sdk, error })
+        : t('settingsPickers.sdk.installFailed', '{sdk} install failed', { sdk }) };
     }
     case 'unsupported':
-      return { blocking: true, text: `${label} not available on this platform` };
+      return { blocking: true, text: t('settingsPickers.sdk.unsupported', '{sdk} not available on this platform', { sdk }) };
     default:
       return null;
   }
@@ -77,6 +81,7 @@ const SETTINGS_PROVIDERS = Object.freeze([
   ['geminiPlan', 'gemini-plan'],
   ['openaiCodex', 'openai-codex'],
   ['codexPlan', 'codex-plan'],
+  ['qwen', 'qwen'],
 ]);
 
 // Whether a provider's payload says it is on (and, for gemini-plan, usable).
@@ -108,6 +113,7 @@ const REQUIRED_INPUTS = Object.freeze(['copilot', 'openai', 'claude', 'cursor', 
  * @param {object|null} [input.geminiPlan] GET /api/settings/gemini-plan; null on a relay without it
  * @param {object|null} [input.openaiCodex] GET /api/settings/openai-codex; null on a relay without it
  * @param {object|null} [input.codexPlan] GET /api/settings/codex-plan; null on a relay without it
+ * @param {object|null} [input.qwen] GET /api/settings/qwen (Qwen Image, an image-only chat); null on a relay without it
  * @param {object|null} [input.catalog]
  * @param {object|null} [input.agentSdks] GET /api/agent-sdks/status; absent or null changes nothing
  * @returns {{ known: boolean, anyReady: boolean, ready: string[], copilot: 'ready' | 'unknown' | 'off', reasons?: Record<string, { blocking: boolean, text: string }> }}
@@ -195,6 +201,7 @@ const inputs = {
   geminiPlan: undefined,
   openaiCodex: undefined,
   codexPlan: undefined,
+  qwen: undefined,
   catalog: undefined,
   agentSdks: undefined,
 };

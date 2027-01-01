@@ -32,6 +32,7 @@ import { createHash } from 'node:crypto';
 import { CODEX_PLAN_CODES } from '../openai-codex/codex-account.mjs';
 import { codexPlanLabel } from '../public/app/openai-codex-picker.mjs';
 import { STATUS_OK, STATUS_UNAVAILABLE, SOURCE_LIVE, SOURCE_WORKER, buildMeter, buildProviderCard } from './plan-usage-contract.mjs';
+import { tServer, tpServer } from '../i18n.mjs';
 
 // The provider id of the plan (plan §2.1); S3 adds it to the provider registries.
 export const CODEX_PLAN_PROVIDER_ID = 'codex-plan';
@@ -54,7 +55,10 @@ const TEXT_MAX = 64;
 
 const DEFAULT_LIMIT_KEY = '_default';
 const PREFERRED_LIMIT_ID = 'codex';
-const WINDOW_LABELS = Object.freeze({ 300: '5-hour limit', 10080: 'Weekly limit' });
+const WINDOW_LABELS = Object.freeze({
+  300: (locale) => tServer(locale, 'planUsage.codexPlan.window.fiveHour', '5-hour limit'),
+  10080: (locale) => tServer(locale, 'planUsage.codexPlan.window.weekly', 'Weekly limit'),
+});
 
 // Worker bodies are typed, never coerced: an object (even one whose toString
 // is null) is no number and no text.
@@ -77,14 +81,15 @@ function resetOrNull(value) {
 }
 
 // The fixed text of a check's outcome: the usage surfaces never carry the
-// account host's own wording (paths, tokens).
-const CHECK_TEXTS = Object.freeze({
-  signed_out: CODEX_PLAN_NOT_SIGNED_IN,
-  unavailable: 'Codex sign-in is not set up on this relay.',
-  empty: 'Codex named no limits.',
-});
-function checkText(code) {
-  return CHECK_TEXTS[code] || CODEX_PLAN_CHECK_FAILED;
+// account host's own wording (paths, tokens). The stored outcome keeps the
+// English; the card says it in the reader's language by its code.
+function checkText(code, locale = 'en') {
+  switch (code) {
+    case 'signed_out': return tServer(locale, 'planUsage.codexPlan.notSignedIn', 'Not signed in. Sign in in Settings → Codex.');
+    case 'unavailable': return tServer(locale, 'planUsage.codexPlan.check.unavailable', 'Codex sign-in is not set up on this relay.');
+    case 'empty': return tServer(locale, 'planUsage.codexPlan.check.empty', 'Codex named no limits.');
+    default: return tServer(locale, 'planUsage.codexPlan.check.failed', 'Codex could not read the limits.');
+  }
 }
 
 // The sign-in a reading belongs to, as a short hash (the row keeps no address).
@@ -97,14 +102,17 @@ function isObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** "5-hour limit", "Weekly limit", else the window's length ("90-minute limit", "2-day limit"). */
-export function codexWindowLabel(windowDurationMins) {
+/**
+ * "5-hour limit", "Weekly limit", else the window's length ("90-minute limit",
+ * "2-day limit"). One text for every count, so plurals with only `other`.
+ */
+export function codexWindowLabel(windowDurationMins, locale = 'en') {
   const mins = finiteOrNull(windowDurationMins);
-  if (mins === null || mins <= 0) return 'Limit';
-  if (WINDOW_LABELS[mins]) return WINDOW_LABELS[mins];
-  if (mins % 1440 === 0) return `${mins / 1440}-day limit`;
-  if (mins % 60 === 0) return `${mins / 60}-hour limit`;
-  return `${mins}-minute limit`;
+  if (mins === null || mins <= 0) return tServer(locale, 'planUsage.codexPlan.window.limit', 'Limit');
+  if (Object.hasOwn(WINDOW_LABELS, mins)) return WINDOW_LABELS[mins](locale);
+  if (mins % 1440 === 0) return tpServer(locale, 'planUsage.codexPlan.window.days', { other: '{count}-day limit' }, { count: mins / 1440 });
+  if (mins % 60 === 0) return tpServer(locale, 'planUsage.codexPlan.window.hours', { other: '{count}-hour limit' }, { count: mins / 60 });
+  return tpServer(locale, 'planUsage.codexPlan.window.minutes', { other: '{count}-minute limit' }, { count: mins });
 }
 
 function normalizeWindow(raw) {
@@ -131,11 +139,11 @@ function normalizeCredits(raw) {
 }
 
 // null when the limits name no balance: no credits row then.
-function creditsValue(credits) {
-  if (credits?.unlimited) return 'Unlimited';
+function creditsValue(credits, locale = 'en') {
+  if (credits?.unlimited) return tServer(locale, 'planUsage.codexPlan.credits.unlimited', 'Unlimited');
   if (credits?.balance === null || credits?.balance === undefined) return null;
   const shown = Math.round(Number(credits.balance) * 100) / 100;
-  return `${shown} ${shown === 1 ? 'credit' : 'credits'}`;
+  return tpServer(locale, 'planUsage.codexPlan.credits.balance', { one: '{count} credit', other: '{count} credits' }, { count: shown });
 }
 
 function windowKey(window) {
@@ -234,7 +242,7 @@ export function codexPlanLimitReset(payload, nowMs = Date.now()) {
 }
 
 // A window past its reset starts empty: 0 % used until Codex names the next reset.
-function windowMeters(limit, nowMs) {
+function windowMeters(limit, nowMs, locale = 'en') {
   const windows = Object.values(limit?.windows || {})
     .filter((window) => window && window.usedPercent !== null)
     .sort((a, b) => (a.windowDurationMins ?? Infinity) - (b.windowDurationMins ?? Infinity));
@@ -244,7 +252,7 @@ function windowMeters(limit, nowMs) {
     const used = lapsed ? 0 : Math.max(0, Math.min(100, window.usedPercent));
     return buildMeter({
       id: `codex-plan-window-${window.windowDurationMins ?? 'unknown'}`,
-      label: codexWindowLabel(window.windowDurationMins),
+      label: codexWindowLabel(window.windowDurationMins, locale),
       unit: 'percent',
       used,
       allowance: 100,
@@ -274,10 +282,11 @@ export function isCodexSignedOutError(error) {
  * @param {boolean} [opts.canCheck] the account host can be asked
  * @param {boolean|null} [opts.signedIn] the account host's sign-in (null: unknown)
  * @param {number} [opts.nowMs]
+ * @param {string} [opts.locale] the reader's UI locale
  * @returns {object|null} the card, or null while the provider is off with
  *   nothing to show, and while nobody is signed in
  */
-export function buildCodexPlanCard({ enabled = false, hasTurns = false, snapshot = null, checking = false, canCheck = true, signedIn = null, nowMs = Date.now() } = {}) {
+export function buildCodexPlanCard({ enabled = false, hasTurns = false, snapshot = null, checking = false, canCheck = true, signedIn = null, nowMs = Date.now(), locale = 'en' } = {}) {
   const payload = snapshot?.payload || null;
   const limit = codexPreferredLimit(payload);
   const lastCheck = payload?.lastCheck || null;
@@ -285,29 +294,44 @@ export function buildCodexPlanCard({ enabled = false, hasTurns = false, snapshot
   // Hidden while signed out; a sign-in since the last check shows it again.
   const signedOut = lastCheck?.ok === false && lastCheck.code === 'signed_out' && signedIn !== true;
   if (signedIn === false || signedOut) return null;
-  const meters = signedOut ? [] : windowMeters(limit, nowMs);
+  const meters = signedOut ? [] : windowMeters(limit, nowMs, locale);
   const readAtMs = Date.parse(String(payload?.readAt || snapshot?.capturedAt || ''));
   const stale = meters.length > 0 && Number.isFinite(readAtMs) && nowMs - readAtMs > CODEX_PLAN_STALE_MS;
   const plan = codexPlanLabel(payload?.accountPlanType) || codexPlanLabel(limit?.planType);
   const notes = [];
-  if (plan && !signedOut) notes.push({ id: 'codex-plan-source', text: `Usage source: Your ${plan} plan` });
-  const value = !signedOut && meters.length ? creditsValue(limit?.credits) : null;
+  if (plan && !signedOut) notes.push({ id: 'codex-plan-source', text: tServer(locale, 'planUsage.codexPlan.usageSource', 'Usage source: Your {plan} plan', { plan }) });
+  const value = !signedOut && meters.length ? creditsValue(limit?.credits, locale) : null;
   if (value) {
-    notes.push({ id: 'codex-plan-credits', label: 'Credits', value, text: `Credits: ${value}` });
+    notes.push({
+      id: 'codex-plan-credits',
+      label: tServer(locale, 'planUsage.codexPlan.credits.label', 'Credits'),
+      value,
+      text: tServer(locale, 'planUsage.codexPlan.credits.text', 'Credits: {value}', { value }),
+    });
   }
   if (!signedOut && meters.length && limit?.rateLimitReachedType && !stale) {
-    notes.push({ id: 'codex-plan-limit-reached', label: 'Limit reached', value: String(limit.rateLimitReachedType), text: `Limit reached (${limit.rateLimitReachedType}); Codex chats wait for the reset.` });
+    notes.push({
+      id: 'codex-plan-limit-reached',
+      label: tServer(locale, 'planUsage.codexPlan.limitReached.label', 'Limit reached'),
+      value: String(limit.rateLimitReachedType),
+      text: tServer(locale, 'planUsage.codexPlan.limitReached.text', 'Limit reached ({type}); Codex chats wait for the reset.', { type: limit.rateLimitReachedType }),
+    });
   }
   if (lastCheck?.ok === false && !signedOut) {
-    const why = checkText(lastCheck.code);
-    notes.push({ id: 'codex-plan-check-error', label: 'Last check', value: 'failed', text: `The last limits check failed: ${why}` });
+    const why = checkText(lastCheck.code, locale);
+    notes.push({
+      id: 'codex-plan-check-error',
+      label: tServer(locale, 'planUsage.codexPlan.lastCheck.label', 'Last check'),
+      value: tServer(locale, 'planUsage.codexPlan.lastCheck.failed', 'failed'),
+      text: tServer(locale, 'planUsage.codexPlan.lastCheck.text', 'The last limits check failed: {reason}', { reason: why }),
+    });
   }
-  if (stale) notes.push({ id: 'codex-plan-stale', text: 'These limits are from the last reading; Check now reads them again.' });
-  notes.push({ id: 'codex-plan-shared', text: CODEX_PLAN_SHARED_NOTE });
+  if (stale) notes.push({ id: 'codex-plan-stale', text: tServer(locale, 'planUsage.codexPlan.staleNote', 'These limits are from the last reading; Check now reads them again.') });
+  notes.push({ id: 'codex-plan-shared', text: tServer(locale, 'planUsage.codexPlan.sharedNote', 'Shared across all of ChatGPT and Codex.') });
   let message = null;
-  if (signedOut) message = CODEX_PLAN_NOT_SIGNED_IN;
-  else if (!meters.length) message = CODEX_PLAN_NOT_READ;
-  else if (enabled !== true) message = `${CODEX_PLAN_LABEL} is switched off; the limits shown are from the last reading.`;
+  if (signedOut) message = tServer(locale, 'planUsage.codexPlan.notSignedIn', 'Not signed in. Sign in in Settings → Codex.');
+  else if (!meters.length) message = tServer(locale, 'planUsage.codexPlan.notRead', 'Limits not read yet.');
+  else if (enabled !== true) message = tServer(locale, 'planUsage.codexPlan.switchedOff', '{provider} is switched off; the limits shown are from the last reading.', { provider: CODEX_PLAN_LABEL });
   const card = buildProviderCard({
     provider: CODEX_PLAN_PROVIDER_ID,
     label: plan ? `${CODEX_PLAN_LABEL} · ${plan}` : CODEX_PLAN_LABEL,
@@ -319,13 +343,18 @@ export function buildCodexPlanCard({ enabled = false, hasTurns = false, snapshot
     stale,
     meters,
     notes,
-    links: [{ label: 'Manage usage', url: CODEX_PLAN_USAGE_URL }],
+    links: [{ label: tServer(locale, 'planUsage.codexPlan.manageUsageLink', 'Manage usage'), url: CODEX_PLAN_USAGE_URL }],
   });
   if (!card) return null;
   return {
     ...card,
     actions: canCheck && !signedOut
-      ? [{ id: CODEX_PLAN_LIMITS_CHECK_ACTION, label: checking ? 'Checking…' : 'Check now', title: 'Reads the plan limits once through Codex on the relay host.', busy: checking === true }]
+      ? [{
+        id: CODEX_PLAN_LIMITS_CHECK_ACTION,
+        label: checking ? tServer(locale, 'planUsage.codexPlan.check.checking', 'Checking…') : tServer(locale, 'planUsage.codexPlan.check.now', 'Check now'),
+        title: tServer(locale, 'planUsage.codexPlan.check.title', 'Reads the plan limits once through Codex on the relay host.'),
+        busy: checking === true,
+      }]
       : [],
   };
 }
@@ -499,8 +528,8 @@ export function createCodexPlanUsage({
     ]).finally(() => clearTimeoutImpl(timer));
   }
 
-  function buildCard({ enabled = false, hasTurns = false } = {}) {
-    return buildCodexPlanCard({ enabled, hasTurns, snapshot: read(), checking: inFlight !== null, canCheck: canCheck(), signedIn: signedIn(), nowMs: now() });
+  function buildCard({ enabled = false, hasTurns = false, locale = 'en' } = {}) {
+    return buildCodexPlanCard({ enabled, hasTurns, snapshot: read(), checking: inFlight !== null, canCheck: canCheck(), signedIn: signedIn(), nowMs: now(), locale });
   }
 
   return { recordUpdate, check, refreshIfDue, buildCard, signedIn, forget, accountChanged, checking: () => inFlight !== null };
@@ -533,8 +562,8 @@ export function codexPlanAccountOf(getAccount) {
   };
   if (!host()) return null;
   return {
-    status: () => host()?.status() ?? { state: 'error', message: 'Codex sign-in is unavailable on this relay.' },
-    readRateLimits: () => host()?.readRateLimits() ?? { ok: false, code: CODEX_PLAN_CODES.hostFailed, message: 'Codex sign-in is unavailable on this relay.' },
+    status: () => host()?.status() ?? { state: 'error', message: 'Codex sign-in is unavailable on this relay.' }, // i18n-ignore: account-host answer the card never shows (it shows checkText() by code)
+    readRateLimits: () => host()?.readRateLimits() ?? { ok: false, code: CODEX_PLAN_CODES.hostFailed, message: 'Codex sign-in is unavailable on this relay.' }, // i18n-ignore: account-host answer the card never shows (it shows checkText() by code)
     signedInOnDisk: () => host()?.signedInOnDisk?.() === true,
   };
 }

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -59,10 +60,10 @@ window.addEventListener(HEADER_ACTIONS_CHANGE_EVENT, () => { fits += 1; });
 const shown = () => ({ hidden: button.hidden, label: button.getAttribute('aria-label'), title: button.title });
 
 test('the markup: ✕ in the header\'s actions, right before ︙, hidden until a view opens', () => {
-  assert.match(html, /<button id="view-close-btn" class="header-icon-btn" type="button" title="Close" aria-label="Close" hidden>✕<\/button>\n\s*<div id="chat-actions-menu-wrap">/);
+  assert.match(html, /<button id="view-close-btn" class="header-icon-btn" type="button" title="Close" aria-label="Close" data-i18n-attr="title:common\.action\.close;aria-label:common\.action\.close" hidden>✕<\/button>\n\s*<div id="chat-actions-menu-wrap">/);
   assert.equal(button.parentElement.id, 'chat-header-actions');
   assert.deepEqual(VIEW_CLOSE_VIEWS.map((entry) => [entry.view, entry.label]), [
-    ['projects', 'Close Projects'], ['pipelines', 'Close Pipelines'], ['inbox', 'Close Inbox'], ['status', 'Close Status'], ['media', 'Close Media'],
+    ['projects', tEn('tasks.close.projects')], ['pipelines', tEn('tasks.close.pipelines')], ['inbox', tEn('tasks.close.inbox')], ['status', tEn('tasks.close.status')], ['media', tEn('tasks.close.media')],
   ]);
   assert.equal(viewInTranscriptPlace(null), null);
 });
@@ -108,7 +109,7 @@ test('Projects opened from a conversation: ✕ is "Close Projects", and a tap re
   await window.toggleProjectsView();
   await wait();
   assert.ok(document.getElementById('messages').querySelector(':scope > .projects-view'), 'the list is up');
-  assert.deepEqual(shown(), { hidden: false, label: 'Close Projects', title: 'Close Projects' });
+  assert.deepEqual(shown(), { hidden: false, label: tEn('tasks.close.projects'), title: tEn('tasks.close.projects') });
   assert.equal(document.getElementById('projects-btn').getAttribute('aria-pressed'), 'true', '📁 pressed, still there');
   opened.length = 0;
   button.click();

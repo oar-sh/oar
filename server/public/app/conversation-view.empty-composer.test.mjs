@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The composer with no chat open, on the real index.html in JSDOM (harness
 // as in journal-view.claude-cloud.test.mjs): while Copilot is off it is not
@@ -52,7 +53,7 @@ const show = ({ copilot, claude }) => {
 
 test('Copilot off and Claude on: locked, a neutral note, and the button opens New Chat', () => {
   assert.deepEqual(show({ copilot: false, claude: true }), {
-    disabled: true, placeholder: NEW_CHAT_FIRST_TEXT, action: 'open-new-chat', label: 'New chat', buttonDisabled: false,
+    disabled: true, placeholder: NEW_CHAT_FIRST_TEXT, action: 'open-new-chat', label: tEn('composer.newChat'), buttonDisabled: false,
   });
 });
 
@@ -68,5 +69,5 @@ test('Copilot on: the composer is as before, unlocked', () => {
   const state = show({ copilot: true, claude: true });
   assert.equal(state.disabled, false);
   assert.equal(state.action, 'send');
-  assert.equal(state.label, 'Send');
+  assert.equal(state.label, tEn('composer.send'));
 });

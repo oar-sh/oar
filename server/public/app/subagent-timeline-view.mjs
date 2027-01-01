@@ -2,6 +2,7 @@
 // live entries into one ordered record, gap detection, and the markup of each
 // entry. subagent-viewer.mjs owns the modal and calls into this.
 
+import { t } from './i18n-core.mjs';
 import { prefixToolActivityEmoji } from './tool-activity-emoji.mjs';
 import { subagentRowHtml } from './subagent-row.mjs';
 import { isThoughtsExpanded, thoughtFoldOpen } from './thoughts-preference.mjs';
@@ -82,15 +83,19 @@ export function formatToolInput(text) {
 export function formatByteSize(length) {
   const n = Number(length);
   if (!Number.isFinite(n) || n < 0) return '';
-  if (n < 1024) return `${n} chars`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n < 1024) return t('tasks.size.chars', '{count} chars', { count: n });
+  if (n < 1024 * 1024) return t('tasks.size.kb', '{size} KB', { size: (n / 1024).toFixed(n < 10 * 1024 ? 1 : 0) });
+  return t('tasks.size.mb', '{size} MB', { size: (n / (1024 * 1024)).toFixed(1) });
 }
 
-/** "removed after 90 days": what the relay's retention sweep left a note of. */
+/** "Input removed after 90 days": what the relay's retention sweep left a note of (what: 'input' | 'output'). */
 function prunedLabel(entry, what) {
   const days = Number(entry?.metadata?.retentionDays);
-  return Number.isFinite(days) && days > 0 ? `${what} removed after ${days} days` : `${what} removed`;
+  const after = Number.isFinite(days) && days > 0;
+  if (what === 'input') {
+    return after ? t('tasks.timeline.inputRemovedAfter', 'Input removed after {days} days', { days }) : t('tasks.timeline.inputRemoved', 'Input removed');
+  }
+  return after ? t('tasks.timeline.outputRemovedAfter', 'output removed after {days} days', { days }) : t('tasks.timeline.outputRemoved', 'output removed');
 }
 
 function firstLine(text, max = 140) {
@@ -118,13 +123,13 @@ export function timelineEntryHtml(entry, { renderMarkdown = (text) => `<p>${escH
   const openAttr = choice === 'open' ? ' open' : '';
 
   if (kind === 'thought') {
-    const label = open && !text.trim() ? 'Thinking…' : (firstLine(text, 110) || 'Thought');
+    const label = open && !text.trim() ? t('tasks.timeline.thinking', 'Thinking…') : (firstLine(text, 110) || t('tasks.timeline.thought', 'Thought'));
     const thoughtOpen = thoughtFoldOpen({ choice: choice || null, expanded: thoughtsExpanded });
     return wrap(`<details class="sav-fold"${thoughtOpen ? ' open' : ''}><summary><span class="sav-kind">💭</span> <span class="sav-summary-text">${escHtml(label)}</span></summary><div class="sav-thought-body markdown-body">${renderMarkdown(text)}</div></details>`);
   }
 
   if (kind === 'text') {
-    return wrap(`<div class="sav-text markdown-body">${text.trim() ? renderMarkdown(text) : '<span class="sav-muted">Writing…</span>'}</div>`);
+    return wrap(`<div class="sav-text markdown-body">${text.trim() ? renderMarkdown(text) : `<span class="sav-muted">${escHtml(t('tasks.timeline.writing', 'Writing…'))}</span>`}</div>`);
   }
 
   if (kind === 'tool_call') {
@@ -135,7 +140,7 @@ export function timelineEntryHtml(entry, { renderMarkdown = (text) => `<p>${escH
     const hasMore = input.trim() && input.trim() !== summary;
     const legacy = entry?.metadata?.legacy === true;
     if (entry?.metadata?.pruned === true) {
-      return wrap(`<div class="sav-call-line"><span class="sav-kind">${escHtml(headline)}</span> <span class="sav-tool-name">${escHtml(toolName)}</span> <span class="sav-tool-summary">${escHtml(summary)}</span> <span class="sav-muted sav-pruned">· ${escHtml(prunedLabel(entry, 'Input'))}</span></div>`, ' is-pruned');
+      return wrap(`<div class="sav-call-line"><span class="sav-kind">${escHtml(headline)}</span> <span class="sav-tool-name">${escHtml(toolName)}</span> <span class="sav-tool-summary">${escHtml(summary)}</span> <span class="sav-muted sav-pruned">· ${escHtml(prunedLabel(entry, 'input'))}</span></div>`, ' is-pruned');
     }
     if (legacy || !hasMore) {
       return wrap(`<div class="sav-call-line"><span class="sav-kind">${escHtml(headline)}</span> <span class="sav-tool-name">${escHtml(toolName)}</span> <span class="sav-tool-summary">${escHtml(legacy ? text.replace(/^Tool \([^)]+\):?\s*/, '') : summary)}</span></div>`);
@@ -146,17 +151,18 @@ export function timelineEntryHtml(entry, { renderMarkdown = (text) => `<p>${escH
   if (kind === 'tool_result') {
     const isError = entry?.metadata?.isError === true;
     const cut = Number(entry?.metadata?.cut);
-    const parts = [isError ? 'Error' : 'Result'];
+    const resultLabel = isError ? t('common.status.error', 'Error') : t('tasks.timeline.result', 'Result');
+    const parts = [resultLabel];
     if (text) parts.push(formatByteSize(text.length));
-    if (Number.isFinite(cut) && cut > text.length) parts.push(`cut from ${formatByteSize(cut)}`);
+    if (Number.isFinite(cut) && cut > text.length) parts.push(t('tasks.timeline.cutFrom', 'cut from {size}', { size: formatByteSize(cut) }));
     const preview = firstLine(text, 120);
     if (entry?.metadata?.pruned === true) {
       const size = formatByteSize(entry.metadata.originalChars);
-      const label = [isError ? 'Error' : 'Result', size, prunedLabel(entry, 'output')].filter(Boolean).join(' · ');
+      const label = [resultLabel, size, prunedLabel(entry, 'output')].filter(Boolean).join(' · ');
       return wrap(`<div class="sav-result-line"><span class="sav-kind">↳</span> <span class="sav-muted sav-pruned">${escHtml(label)}</span></div>`, `${isError ? ' is-error' : ''} is-pruned`);
     }
     if (!text.trim()) {
-      return wrap(`<div class="sav-result-line"><span class="sav-kind">↳</span> <span class="sav-muted">${escHtml(parts.join(' · '))} · empty</span></div>`, isError ? ' is-error' : '');
+      return wrap(`<div class="sav-result-line"><span class="sav-kind">↳</span> <span class="sav-muted">${escHtml([...parts, t('tasks.timeline.empty', 'empty')].join(' · '))}</span></div>`, isError ? ' is-error' : '');
     }
     return wrap(`<details class="sav-fold"${openAttr}><summary><span class="sav-kind">↳</span> <span class="sav-result-label">${escHtml(parts.join(' · '))}</span>${preview ? ` <span class="sav-summary-text sav-muted">${escHtml(preview)}</span>` : ''}</summary><pre class="sav-pre">${escHtml(text)}</pre></details>`, isError ? ' is-error' : '');
   }
@@ -165,7 +171,7 @@ export function timelineEntryHtml(entry, { renderMarkdown = (text) => `<p>${escH
     const childId = String(entry?.toolUseId || '');
     const child = children.get(childId) || {
       subagentRunId: childId,
-      displayName: text || 'Subagent',
+      displayName: text || t('tasks.subagent.kind', 'Subagent'),
       subagentType: entry?.metadata?.subagentType || null,
       status: 'running',
     };
@@ -181,9 +187,9 @@ export function timelineEntryHtml(entry, { renderMarkdown = (text) => `<p>${escH
 export function headerMetaParts(run, { formatModel, formatTokens, formatDuration, statusLabel, now = Date.now() } = {}) {
   const parts = [];
   if (run?.model) parts.push(formatModel ? formatModel(run.model) : run.model);
-  parts.push(String(run?.subagentType || 'Subagent'));
+  parts.push(String(run?.subagentType || t('tasks.subagent.kind', 'Subagent')));
   parts.push(statusLabel ? statusLabel(run?.status) : String(run?.status || 'running'));
-  if (run?.background) parts.push('background');
+  if (run?.background) parts.push(t('tasks.subagent.backgroundShort', 'background'));
   const tokens = formatTokens ? formatTokens(run?.totalTokens) : '';
   if (tokens) parts.push(tokens);
   const running = ['running', 'pending', 'processing'].includes(String(run?.status || 'running'));

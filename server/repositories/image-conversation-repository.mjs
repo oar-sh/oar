@@ -264,13 +264,20 @@ export function createImageConversationRepository(db) {
     finishAttempt: db.prepare(`
       UPDATE image_operation_attempts
       SET status = @status,
-          provider_request_id = @providerRequestId,
+          provider_request_id = COALESCE(@providerRequestId, provider_request_id),
           provider_conversation_id = @providerConversationId,
           provider_response_id = @providerResponseId,
           http_status = @httpStatus,
           error_code = @errorCode,
           error_message = @errorMessage,
           completed_at = @completedAt
+      WHERE id = @id AND status = 'started'
+    `),
+    // The provider's handle of a started attempt's job (a Qwen task id),
+    // stored as soon as the job exists: a restart polls it again.
+    updateAttemptProviderRequest: db.prepare(`
+      UPDATE image_operation_attempts
+      SET provider_request_id = @providerRequestId
       WHERE id = @id AND status = 'started'
     `),
     listNodesForOperation: db.prepare(`

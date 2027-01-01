@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The opt-in update mechanism, end to end against a local stub manifest server
@@ -103,7 +104,7 @@ test.describe.serial("opt-in update checks", () => {
 
   test("a manual check finds the staged version; checkouts get the pull hint, not the button", async ({ page, request }) => {
     await loadApp(page);
-    await expect(page.locator("#update-last-checked")).toHaveText("Never checked.");
+    await expect(page.locator("#update-last-checked")).toHaveText(tEn("core.update.neverChecked"));
     await expect(page.locator("#update-available-card")).toBeHidden();
 
     await page.locator("#update-check-now-btn").click();
@@ -112,7 +113,7 @@ test.describe.serial("opt-in update checks", () => {
     await expect(page.locator("#update-notes-link")).toHaveAttribute("href", "https://github.com/oar-sh/oar/releases/tag/v9.9.9");
     await expect(page.locator("#update-git-hint")).toBeVisible();
     await expect(page.locator("#update-apply-btn")).toBeHidden();
-    await expect(page.locator("#update-last-checked")).toContainText("Last checked");
+    await expect(page.locator("#update-last-checked")).toContainText(tEn("core.update.lastChecked", { time: "" }).trim());
     expect(manifestRequests.length).toBe(1);
 
     // The server guard mirrors the hidden button.
@@ -121,7 +122,7 @@ test.describe.serial("opt-in update checks", () => {
       data: { version: "9.9.9" },
     });
     expect(apply.status()).toBe(400);
-    expect((await apply.json()).error).toContain("git checkout");
+    expect((await apply.json()).error).toContain("git checkout"); // i18n-ignore: git command in a server error, data
   });
 
   test("a second check rides the ETag and still reports availability", async ({ page }) => {

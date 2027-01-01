@@ -529,6 +529,33 @@ test('the sweep: first after two minutes, then every ten, on a timer it stops', 
   ctx.parts.stop();
 });
 
+test('the sweep on a relay with no id yet (a bare start) makes none and sweeps nothing; with the id it sweeps', async () => {
+  const { createProjectWarnings } = await import('./project-warnings.mjs');
+  const db = new Database(':memory:');
+  applySchema(db);
+  let stored = '';
+  const made = [];
+  const relays = {
+    list: () => [],
+    instanceId: ({ create = true } = {}) => {
+      if (!stored && create) { stored = SELF; made.push(SELF); }
+      return stored;
+    },
+  };
+  const parts = createProjectParts({ db, selfRelayId: () => relays.instanceId(), relays, now: () => T0, logger: quiet });
+  const asked = [];
+  const w = createProjectWarnings({ parts, gather: () => ({ gather: async (projectId) => { asked.push(projectId); return []; } }), logger: quiet });
+  await w.sweepOnce({ fromTimer: true });
+  assert.deepEqual(made, [], 'no relay id is made by the sweep');
+  assert.deepEqual(asked, []);
+  // The first project write makes the id; the next sweep sees that project.
+  parts.service().createProject(owner, { key: 'walnut', name: 'Walnut' });
+  assert.deepEqual(made, [SELF]);
+  await w.sweepOnce();
+  assert.equal(asked.length, 1);
+  parts.stop();
+});
+
 test('the sweep asks the paired relays once per project, before it evaluates: a slice a paired session works on is not told stale, one nobody works on is, with no second asking', async () => {
   const { createProjectWarnings } = await import('./project-warnings.mjs');
   const sweeper = (answer) => {

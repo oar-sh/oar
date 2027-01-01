@@ -9,6 +9,23 @@
 import { createGitHubCiActivityService } from './github-ci-activity-service.mjs';
 import { runHostSuspendToRam } from './host-suspend-command.mjs';
 import { createHostSuspendService } from './host-suspend-service.mjs';
+import { normalizeUiLocale, tServer } from '../i18n.mjs';
+
+// The relay's stop reason (shutdownRuntime: api-restart:…, SIGTERM, …) as a
+// word for the dropped push; English and an unknown reason keep it as it comes.
+const DROP_REASON_TEXT = [
+  [/^(?:api-restart(?::.*)?|restart|restarting)$/, (l) => tServer(l, 'push.hostSuspend.reason.restart', 'restarting')],
+  [/^api-shutdown(?::.*)?$/, (l) => tServer(l, 'push.hostSuspend.reason.shutdown', 'shutting down')],
+  [/^SIG(?:TERM|INT)$/, (l) => tServer(l, 'push.hostSuspend.reason.stopped', 'stopped')],
+  [/^host-reboot$/, (l) => tServer(l, 'push.hostSuspend.reason.hostReboot', 'rebooting the host')],
+];
+
+export function hostSuspendDropReasonText(reason, locale = 'en') {
+  const raw = String(reason || '') || 'restarting';
+  if ((normalizeUiLocale(locale) || 'en') === 'en') return raw;
+  const hit = DROP_REASON_TEXT.find(([pattern]) => pattern.test(raw));
+  return hit ? hit[1](locale) : raw;
+}
 
 const hostActivityWorkerStatuses = new Set(['starting', 'ready', 'processing']);
 export function hostActivityPidAlive(pidValue) {
@@ -58,6 +75,8 @@ export function createHostActivity(deps) {
         conversationId,
         title: hostActivityTitle(conversationId, row.title),
         count,
+        // For the browser, which words the line itself; detail stays English.
+        ...(pause ? { pauseLabel: pause.label, resumeAt: pause.resumeAt } : {}),
         detail: pause
           ? `turn paused at the Claude ${pause.label} until ${pause.resumeAt}`
           : (count > 1 ? `${count} turns running` : 'turn running'),
@@ -92,10 +111,10 @@ export function createHostActivity(deps) {
       try { deps.io.emit('host_suspend_state', state); } catch {}
     },
     onSuspended: () => {
-      void deps.pushDispatchService.notifyHostSuspend({ body: 'All agents finished; the host is suspending now.' });
+      void deps.pushDispatchService.notifyHostSuspend({ body: (l) => tServer(l, 'push.hostSuspend.now', 'All agents finished; the host is suspending now.') });
     },
     onDropped: (state, reason) => {
-      void deps.pushDispatchService.notifyHostSuspend({ body: `Queued host suspend dropped: relay ${reason || 'restarting'}.` });
+      void deps.pushDispatchService.notifyHostSuspend({ body: (l) => tServer(l, 'push.hostSuspend.dropped', 'Queued host suspend dropped: relay {reason}.', { reason: hostSuspendDropReasonText(reason, l) }) });
     },
   });
 

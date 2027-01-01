@@ -18,7 +18,11 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { RELAY_ASK_URGENCIES } from '../../shared/relay-asks.mjs';
 import { BROWSER_OP_NAMES } from '../../shared/browser-link-protocol.mjs';
-import { OPENAI_IMAGE_BACKGROUNDS, OPENAI_IMAGE_OUTPUT_FORMATS } from '../../shared/openai-image-options.mjs';
+import {
+  REMOTE_RELAY_IMAGE_BACKGROUNDS,
+  REMOTE_RELAY_IMAGE_OUTPUT_FORMATS,
+  REMOTE_RELAY_PROMPT_EXTEND_MODES,
+} from '../../shared/remote-relay-image-contract.mjs';
 import {
   REMOTE_RELAY_CALL_FAILED,
   REMOTE_RELAY_TOOL_INPUT_SCHEMA,
@@ -38,6 +42,7 @@ const MILESTONE_UPDATE_ITEM = FIELDS.milestones.properties.update.items.properti
 const SLICE_ITEM = FIELDS.slices.properties.add.items.properties;
 const MOVE_ITEM = FIELDS.slices.properties.move.items.properties;
 const RELEASES = FIELDS.releases.properties;
+const BACKFILL_ITEM = FIELDS.backfill.properties.slices.items.properties;
 
 // A release part's fields, named for the agent and left unchecked: the relay
 // checks their values (a null clears a field), as before they were listed.
@@ -112,14 +117,16 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
   // A list, or one path as text, which the contract takes as well.
   images: z.union([z.array(z.string()), z.string()]).optional().describe(FIELDS.images.description),
   // Loose like quiet_hours: the contract's validator checks the values per
-  // model family and names an unknown key; the two fixed lists are enums as
-  // in the JSON schema.
+  // provider and model family and names an unknown key; the fixed lists are
+  // enums as in the JSON schema (remote-relay-image-contract.mjs).
   image: z.looseObject({
     size: z.string().optional().describe(FIELDS.image.properties.size.description),
     quality: z.string().optional().describe(FIELDS.image.properties.quality.description),
     count: z.number().optional().describe(FIELDS.image.properties.count.description),
-    output_format: z.enum([...OPENAI_IMAGE_OUTPUT_FORMATS]).optional().describe(FIELDS.image.properties.output_format.description),
-    background: z.enum([...OPENAI_IMAGE_BACKGROUNDS]).optional().describe(FIELDS.image.properties.background.description),
+    output_format: z.enum([...REMOTE_RELAY_IMAGE_OUTPUT_FORMATS]).optional().describe(FIELDS.image.properties.output_format.description),
+    background: z.enum([...REMOTE_RELAY_IMAGE_BACKGROUNDS]).optional().describe(FIELDS.image.properties.background.description),
+    prompt_extend_mode: z.enum([...REMOTE_RELAY_PROMPT_EXTEND_MODES]).optional().describe(FIELDS.image.properties.prompt_extend_mode.description),
+    seed: z.number().optional().describe(FIELDS.image.properties.seed.description),
     // Free text: the target relay knows its presets and resolves the name.
     preset: z.string().optional().describe(FIELDS.image.properties.preset.description),
   }).optional().describe(FIELDS.image.description),
@@ -216,6 +223,18 @@ export const REMOTE_RELAY_TOOL_ZOD_SHAPE = {
     milestone: z.string().optional().describe(FIELDS.slices.properties.milestone.description),
     order: z.array(z.string()).optional().describe(FIELDS.slices.properties.order.description),
   }).optional().describe(FIELDS.slices.description),
+  backfill: z.looseObject({
+    slices: z.array(z.looseObject({
+      milestone: z.string().optional(),
+      key: z.string().optional(),
+      title: z.string().optional(),
+      state: z.enum([...BACKFILL_ITEM.state.enum]).optional(),
+      commit: z.string().optional().describe(BACKFILL_ITEM.commit.description),
+      branch: z.string().optional(),
+      note: z.string().optional(),
+      target_branch: z.string().optional(),
+    })).optional(),
+  }).optional().describe(FIELDS.backfill.description),
   close_milestone: text('close_milestone'),
   // Loose like the rest: the relay checks the parts (remote-relay-project-args.mjs).
   releases: z.looseObject({

@@ -12,6 +12,7 @@
 // coming and going, and one refresh per animation frame at most, throttled
 // while the growth goes on. Neither observer sees the rail, and a refresh
 // writes nothing but the rail, so a refresh cannot trigger another.
+import { t } from './i18n-core.mjs';
 import { currentConvId, onCurrentConvChange } from './store.js';
 
 export const RAIL_ID = 'transcript-separator-rail';
@@ -23,7 +24,6 @@ export const MINE_PREVIEW_MAX = 60;
 export const MINE_MERGE_MIN_PX = 4;
 export const MAX_MINE_DOTS = 150;
 export const RAIL_REFRESH_THROTTLE_MS = 250;
-const MINE_FALLBACK_TITLE = 'Your message';
 
 function elementChildren(node) {
   const list = node?.children || node?.childNodes || [];
@@ -80,7 +80,7 @@ export function ownMessagePreview(node) {
   const key = String(node?.dataset?.messageTextFingerprint || '');
   const cached = previewCache.get(node);
   if (cached && cached.key === key) return cached.text;
-  const text = clipPreview(readMessageText(node)) || MINE_FALLBACK_TITLE;
+  const text = clipPreview(readMessageText(node)) || t('tasks.rail.yourMessage', 'Your message');
   previewCache.set(node, { key, text });
   return text;
 }

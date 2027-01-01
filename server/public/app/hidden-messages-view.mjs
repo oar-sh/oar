@@ -20,6 +20,7 @@ import {
 import { unhideAllMessagesFromShares, updateMessageShareVisibility } from './api-client.js';
 import { jumpToPinnedMessage } from './pinned-messages-view.mjs';
 import { notifyHeaderActionsChanged } from './header-priority-actions.mjs';
+import { t, tp } from './i18n-core.mjs';
 
 export const HIDDEN_MESSAGES_MODAL_KIND = 'hidden-messages';
 
@@ -61,29 +62,29 @@ export function isMessageHiddenFromShares(conversationId, messageId) {
 
 export function hiddenCountLabel(count) {
   const total = Number(count) || 0;
-  return total ? `${total} hidden from shared viewers` : '';
+  return total ? tp('journal.hidden.count', { one: '{count} hidden from shared viewers', other: '{count} hidden from shared viewers' }, { count: total }) : '';
 }
 
 function roleLabel(role) {
-  return String(role || '').trim().toLowerCase() === 'user' ? 'You' : 'Agent';
+  return String(role || '').trim().toLowerCase() === 'user' ? t('journal.hidden.roleYou', 'You') : t('journal.hidden.roleAgent', 'Agent');
 }
 
 export function renderHiddenListHtml(list, { confirming = false, busy = false } = {}) {
   const items = normalizeHiddenMessages(list);
   if (!items.length) {
-    return '<div class="pinned-empty">No hidden messages. Shared viewers see the whole conversation.</div>';
+    return `<div class="pinned-empty">${t('journal.hidden.empty', 'No hidden messages. Shared viewers see the whole conversation.')}</div>`;
   }
   const count = items.length;
   const actionsHtml = confirming
     ? `<div class="hidden-unhide-all-confirm">
-        <p>Show ${count === 1 ? 'this message' : `all ${count} messages`} to shared viewers again?</p>
+        <p>${tp('journal.hidden.unhideAllConfirm', { one: 'Show this message to shared viewers again?', other: 'Show all {count} messages to shared viewers again?' }, { count })}</p>
         <div class="summary-modal-actions">
-          <button type="button" class="chat-title-action-btn" data-hidden-unhide-all-confirm="1"${busy ? ' disabled' : ''}>${busy ? 'Unhiding…' : 'Unhide all'}</button>
-          <button type="button" class="chat-title-action-btn" data-hidden-unhide-all-cancel="1"${busy ? ' disabled' : ''}>Cancel</button>
+          <button type="button" class="chat-title-action-btn" data-hidden-unhide-all-confirm="1"${busy ? ' disabled' : ''}>${busy ? t('journal.hidden.unhiding', 'Unhiding…') : t('journal.hidden.unhideAll', 'Unhide all')}</button>
+          <button type="button" class="chat-title-action-btn" data-hidden-unhide-all-cancel="1"${busy ? ' disabled' : ''}>${t('common.action.cancel', 'Cancel')}</button>
         </div>
       </div>`
     : `<div class="hidden-list-actions">
-        <button type="button" class="chat-title-action-btn" data-hidden-unhide-all="1">Unhide all</button>
+        <button type="button" class="chat-title-action-btn" data-hidden-unhide-all="1">${t('journal.hidden.unhideAll', 'Unhide all')}</button>
       </div>`;
   return `${actionsHtml}<div class="pinned-list">${items.map((item) => {
     const id = escHtml(item.messageId);
@@ -97,7 +98,7 @@ export function renderHiddenListHtml(list, { confirming = false, busy = false } 
     const preview = String(item.preview || '').trim();
     const previewHtml = preview
       ? escHtml(preview)
-      : '<span class="pinned-row-no-text">(no text)</span>';
+      : `<span class="pinned-row-no-text">${t('journal.hidden.noText', '(no text)')}</span>`;
     const unhiding = unhidesInFlight.has(`${currentConversationId}:${item.messageId}`);
     return `
       <div class="pinned-row">
@@ -105,7 +106,7 @@ export function renderHiddenListHtml(list, { confirming = false, busy = false } 
           <span class="pinned-row-meta">${meta}</span>
           <span class="pinned-row-preview">${previewHtml}</span>
         </button>
-        <button type="button" class="hidden-row-unhide" data-hidden-unhide="${id}" title="Show this message to shared viewers again"${unhiding ? ' disabled' : ''}>${unhiding ? 'Unhiding…' : 'Unhide'}</button>
+        <button type="button" class="hidden-row-unhide" data-hidden-unhide="${id}" title="${escHtml(t('journal.hidden.unhideTitle', 'Show this message to shared viewers again'))}"${unhiding ? ' disabled' : ''}>${unhiding ? t('journal.hidden.unhiding', 'Unhiding…') : t('journal.hidden.unhide', 'Unhide')}</button>
       </div>`;
   }).join('')}</div>`;
 }
@@ -119,7 +120,7 @@ function syncHiddenHeaderButton() {
   button.dataset.count = IS_SHARED_VIEW ? '0' : String(count);
   const countEl = button.querySelector('.header-icon-count');
   if (countEl) countEl.textContent = count ? String(count) : '';
-  const label = count ? `Hidden from shared viewers (${count})` : 'Hidden from shared viewers';
+  const label = count ? t('journal.hidden.buttonCount', 'Hidden from shared viewers ({count})', { count }) : t('common.label.hiddenFromShared', 'Hidden from shared viewers');
   button.setAttribute('title', label);
   button.setAttribute('aria-label', label);
   notifyHeaderActionsChanged();
@@ -128,7 +129,7 @@ function syncHiddenHeaderButton() {
 function hiddenModalContent() {
   const list = getConversationHiddenMessages(currentConversationId);
   return {
-    title: '🙈 Hidden messages',
+    title: `🙈 ${t('journal.hidden.title', 'Hidden messages')}`,
     subtitle: hiddenCountLabel(list.length),
     bodyHtml: renderHiddenListHtml(list, { confirming: confirmingUnhideAll, busy: unhideAllInFlight }),
     kind: HIDDEN_MESSAGES_MODAL_KIND,
@@ -207,10 +208,10 @@ export async function unhideHiddenMessage(conversationId, messageId) {
   unhidesInFlight.delete(flightKey);
   if (!result?.ok) {
     if (conversationKey === currentConversationId) rerenderOpenModal();
-    showTransientRelayNotice(refusalText(result, 'Could not unhide the message.'));
+    showTransientRelayNotice(refusalText(result, t('journal.hidden.unhideFailed', 'Could not unhide the message.')));
     return;
   }
-  showTransientRelayNotice('Message visible to shared viewers.');
+  showTransientRelayNotice(t('journal.hidden.unhidden', 'Message visible to shared viewers.'));
   if ('hiddenMessages' in result) {
     setConversationHiddenMessages(conversationKey, result.hiddenMessages, result.hiddenMessagesRevision);
   }
@@ -235,7 +236,7 @@ export async function unhideAllHiddenMessages(conversationId) {
   if (conversationKey === currentConversationId) confirmingUnhideAll = false;
   if (!result?.ok) {
     if (conversationKey === currentConversationId) rerenderOpenModal();
-    showTransientRelayNotice(refusalText(result, 'Could not unhide the messages.'));
+    showTransientRelayNotice(refusalText(result, t('journal.hidden.unhideAllFailed', 'Could not unhide the messages.')));
     return;
   }
   const unhidden = Array.isArray(result.unhidden) ? result.unhidden.length : 0;
@@ -244,16 +245,16 @@ export async function unhideAllHiddenMessages(conversationId) {
     // Named before the new list replaces the old one: the preview is in the old.
     const names = skipped
       .map((entry) => skippedPreview(conversationKey, String(entry?.messageId || '').trim()))
-      .map((preview) => (preview ? `“${preview}”` : 'one message'))
-      .join(', ');
+      .map((preview) => (preview ? `“${preview}”` : t('journal.hidden.oneMessage', 'one message')))
+      .reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b }));
     const lead = unhidden
-      ? `${unhidden} message${unhidden === 1 ? '' : 's'} unhidden. `
+      ? `${tp('journal.hidden.unhiddenCount', { one: '{count} message unhidden.', other: '{count} messages unhidden.' }, { count: unhidden })} `
       : '';
-    showTransientRelayNotice(`${lead}Still hidden until its turn finishes: ${names}.`, 8000);
+    showTransientRelayNotice(`${lead}${t('journal.hidden.stillHidden', 'Still hidden until its turn finishes: {names}.', { names })}`, 8000);
   } else {
     showTransientRelayNotice(unhidden
-      ? `${unhidden} message${unhidden === 1 ? '' : 's'} visible to shared viewers.`
-      : 'No hidden messages left.');
+      ? tp('journal.hidden.visibleCount', { one: '{count} message visible to shared viewers.', other: '{count} messages visible to shared viewers.' }, { count: unhidden })
+      : t('journal.hidden.noneLeft', 'No hidden messages left.'));
   }
   if ('hiddenMessages' in result) {
     setConversationHiddenMessages(conversationKey, result.hiddenMessages, result.hiddenMessagesRevision);

@@ -6,6 +6,8 @@ function normalizeSessionId(value) {
 }
 
 const ACTIVE_WORKER_STATUSES = new Set(['ready', 'processing', 'starting']);
+// Failed turns in a row that keep a session in the error state until one completes.
+export const TURN_FAILURE_STREAK_ERROR = 2;
 
 function hasWorkerIdentity(worker) {
   if (!worker || typeof worker !== 'object') return false;
@@ -175,6 +177,8 @@ export function createSessionWorkerSupervisor({
       degradedAtMs: null,
       lastHeartbeatAtMs: null,
       failureCount: 0,
+      // Turns failed in a row since the last one that completed (noteTurnFailed).
+      turnFailureStreak: 0,
       stalePidDetected: false,
       recoveryCandidateAtMs: null,
       questionPending: false,
@@ -447,6 +451,20 @@ export function createSessionWorkerSupervisor({
     return ACTIVE_WORKER_STATUSES.has(status);
   }
 
+  // Every turn fails while the worker itself looks fine (a model the
+  // transcript cannot go on with, say): the session stays in the error state
+  // until a turn completes, through restarts and health resets. It is a flag
+  // over the detection, never one of its reasons: a reason found now (the
+  // pid gone, no startup heartbeat, an error) stays, so ensureWorker still
+  // relaunches. A startup reason from an earlier look is no longer true and
+  // would block reuse for good: it gives way to 'turn-failures'.
+  function holdTurnFailures(sessionId, atMs, { relaunchReasonNow = false } = {}) {
+    const lifecycle = getOrCreateLifecycle(sessionId);
+    if (lifecycle.turnFailureStreak < TURN_FAILURE_STREAK_ERROR) return;
+    if (lifecycle.uiState === 'yellow' && (relaunchReasonNow || !hasStartupFailureReason(lifecycle))) return;
+    registerDegradedState(sessionId, 'turn-failures', { atMs });
+  }
+
   function assessSessionHealth(sessionId, worker, {
     nowAtMs = nowMs(),
     questionPending = false,
@@ -462,6 +480,7 @@ export function createSessionWorkerSupervisor({
     const startupHeartbeatOverdue = awaitingHeartbeat
       && lifecycle.launchAtMs
       && (nowAtMs - lifecycle.launchAtMs) >= heartbeatStaleAfterMs;
+    const stalePidNow = expectedAlive && pidProbe.checked && !pidProbe.alive && (expectingReply || awaitingHeartbeat);
     const healthyCandidate = workerPresent
       && ACTIVE_WORKER_STATUSES.has(workerStatus)
       && hasWorkerIdentity(worker)
@@ -480,7 +499,7 @@ export function createSessionWorkerSupervisor({
       registerDegradedState(sessionId, 'restart-exhausted', { atMs: nowAtMs });
     } else if (hasErrorStatus) {
       registerDegradedState(sessionId, String(worker?.lastError || lifecycle.lastError || 'worker-error'), { atMs: nowAtMs });
-    } else if (expectedAlive && pidProbe.checked && !pidProbe.alive && (expectingReply || awaitingHeartbeat)) {
+    } else if (stalePidNow) {
       registerDegradedState(sessionId, 'stale-pid', { atMs: nowAtMs, stalePidDetected: true });
       maybeLogStartupIssue(sessionId, 'stale-pid', worker, nowAtMs);
     } else if (startupHeartbeatOverdue) {
@@ -492,6 +511,7 @@ export function createSessionWorkerSupervisor({
     if (!expectingReply && afterDetection.uiState === 'yellow' && afterDetection.degradedReason === 'stale-pid') {
       clearDegradedState(sessionId);
     }
+    holdTurnFailures(sessionId, nowAtMs, { relaunchReasonNow: stalePidNow || Boolean(startupHeartbeatOverdue) });
     const afterRecovery = getOrCreateLifecycle(sessionId);
     let stickyYellow = afterRecovery.uiState === 'yellow';
     const effectiveHealthyCandidate = expectedAlive
@@ -505,7 +525,8 @@ export function createSessionWorkerSupervisor({
         const recoveryCandidateAtMs = afterRecovery.recoveryCandidateAtMs || nowAtMs;
         const graceSatisfied = (nowAtMs - recoveryCandidateAtMs) >= recoveryGraceMs;
         const noNewFailures = !afterRecovery.lastFailureAtMs || afterRecovery.lastFailureAtMs <= recoveryCandidateAtMs;
-        if (graceSatisfied && noNewFailures) {
+        const turnsFailing = afterRecovery.turnFailureStreak >= TURN_FAILURE_STREAK_ERROR;
+        if (graceSatisfied && noNewFailures && !turnsFailing) {
           clearDegradedState(sessionId);
           stickyYellow = false;
         } else {
@@ -972,6 +993,20 @@ export function createSessionWorkerSupervisor({
     return next;
   }
 
+  // A turn of the session failed (failQueueMessage) or completed (/api/response):
+  // TURN_FAILURE_STREAK_ERROR failures in a row hold the error state (assessSessionHealth).
+  function noteTurnFailed(sdkSessionId) {
+    const sessionId = normalizeSessionId(sdkSessionId);
+    if (!sessionId) return 0;
+    return setLifecycle(sessionId, { turnFailureStreak: getOrCreateLifecycle(sessionId).turnFailureStreak + 1 }).turnFailureStreak;
+  }
+
+  function noteTurnCompleted(sdkSessionId) {
+    const sessionId = normalizeSessionId(sdkSessionId);
+    if (!sessionId || !lifecycleBySession.get(sessionId)?.turnFailureStreak) return;
+    setLifecycle(sessionId, { turnFailureStreak: 0 });
+  }
+
   function noteSessionHeartbeat(sdkSessionId, atMs = nowMs()) {
     const sessionId = normalizeSessionId(sdkSessionId);
     if (!sessionId) return null;
@@ -993,7 +1028,7 @@ export function createSessionWorkerSupervisor({
       questionPending: false,
       lastFailureAtMs: null,
     };
-    if (clearFailureCount) patch.failureCount = 0;
+    if (clearFailureCount) Object.assign(patch, { failureCount: 0, turnFailureStreak: 0 });
     const lifecycle = setLifecycle(sessionId, patch);
     return toLifecycleSnapshot(sessionId, lifecycle);
   }
@@ -1177,6 +1212,8 @@ export function createSessionWorkerSupervisor({
     markProcessing,
     markIdle,
     markError,
+    noteTurnFailed,
+    noteTurnCompleted,
     noteSessionHeartbeat,
     resetHealth,
     scheduleRestart: (sdkSessionId, error, options) => {

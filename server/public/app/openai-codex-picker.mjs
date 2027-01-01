@@ -3,6 +3,8 @@
 // "OpenAI API" entry; new bridge (openai-api) chats only with the Features flag
 // openai_bridge_chats on. A Codex chat runs the openai-api catalog's models.
 
+import { t } from './i18n-core.mjs';
+
 export const OPENAI_CODEX_PROVIDER = 'openai-codex';
 export const OPENAI_CODEX_PICKER_LABEL = 'OpenAI API';
 // Mirrors shared/openai-codex.mjs OPENAI_CODEX_CODES (the browser cannot import it).
@@ -22,32 +24,39 @@ export function openAICodexReady(settings) {
 }
 
 /** Why Codex cannot start yet, as the picker and readiness say it; '' when ready. */
-const OPENAI_CODEX_INSTALL_TEXT = 'Install the Codex engine in Settings → Providers → OpenAI API';
+const OPENAI_CODEX_INSTALL_TEXT = t('newChat.codex.install', 'Install the Codex engine in Settings → Providers → OpenAI API');
 
 export function openAICodexNotReadyText(settings) {
   if (!isPayload(settings) || settings.ready === true) return '';
-  if (settings.code === KEY_MISSING || settings.keyConfigured !== true) return 'Set the API key in Settings → Providers → OpenAI API';
-  if (settings.code === DISABLED || settings.enabled !== true) return 'Switch on "OpenAI API chats in New Chat" in Settings → Providers → OpenAI API';
+  if (settings.code === KEY_MISSING || settings.keyConfigured !== true) return t('newChat.codex.setKey', 'Set the API key in Settings → Providers → OpenAI API');
+  if (settings.code === DISABLED || settings.enabled !== true) return t('newChat.codex.switchOn', 'Switch on "OpenAI API chats in New Chat" in Settings → Providers → OpenAI API');
   return OPENAI_CODEX_INSTALL_TEXT;
 }
 
-/** Settings' status line: ready, or what is missing. */
-export function openAICodexStatusText(settings) {
-  if (!isPayload(settings)) return { text: 'Unable to load the Codex engine state.', state: 'error' };
+/**
+ * Settings' status line: ready, or what is missing. `reasonText(install)`
+ * gives the install's reason as shown (Settings passes errorText on its
+ * reasonCode); the default is the relay's own message.
+ */
+export function openAICodexStatusText(settings, reasonText = (install) => install?.message) {
+  if (!isPayload(settings)) return { text: t('newChat.codex.loadFailed', 'Unable to load the Codex engine state.'), state: 'error' };
   // OpenAI sends reasoning summaries (a chat's thoughts) to verified organizations only.
-  if (settings.ready === true) return { text: 'Ready: the Codex engine is installed and verified, and the key is set. Thoughts in OpenAI API chats need a verified OpenAI organization; without one OAR stops asking for them after the first refusal. After verifying, create a new API key; the old key keeps the refusal.', state: 'configured' };
+  if (settings.ready === true) return { text: t('newChat.codex.ready', 'Ready: the Codex engine is installed and verified, and the key is set. Thoughts in OpenAI API chats need a verified OpenAI organization; without one OAR stops asking for them after the first refusal. After verifying, create a new API key; the old key keeps the refusal.'), state: 'configured' };
   const why = openAICodexNotReadyText(settings);
-  const detail = String(settings.install?.message || '').trim().replace(/\.+$/, '');
+  const detail = String((settings.install?.message && reasonText(settings.install)) || '').trim().replace(/\.+$/, '');
   // Key and switch first; past those, the install's own reason says what to do.
-  if (detail && why === OPENAI_CODEX_INSTALL_TEXT) return { text: `Not ready: ${detail}.`, state: 'unconfigured' };
-  return { text: `Not ready: ${why}.${detail ? ` ${detail}.` : ''}`, state: 'unconfigured' };
+  if (detail && why === OPENAI_CODEX_INSTALL_TEXT) return { text: t('newChat.codex.notReady', 'Not ready: {why}.', { why: detail }), state: 'unconfigured' };
+  return {
+    text: detail ? t('newChat.codex.notReadyDetail', 'Not ready: {why}. {detail}.', { why, detail }) : t('newChat.codex.notReady', 'Not ready: {why}.', { why }),
+    state: 'unconfigured',
+  };
 }
 
 /** New Chat's option for Codex, or null when the relay has none. */
 export function openAICodexPickerOption(settings) {
   if (!openAICodexListed(settings)) return null;
   const why = openAICodexNotReadyText(settings);
-  return { value: OPENAI_CODEX_PROVIDER, label: why ? `${OPENAI_CODEX_PICKER_LABEL} (${why})` : OPENAI_CODEX_PICKER_LABEL };
+  return { value: OPENAI_CODEX_PROVIDER, label: why ? t('newChat.picker.notReady', '{name} ({why})', { name: OPENAI_CODEX_PICKER_LABEL, why }) : OPENAI_CODEX_PICKER_LABEL };
 }
 
 // Codex on the ChatGPT plan (codex-plan), GET /api/settings/codex-plan.
@@ -69,16 +78,16 @@ export function codexPlanReady(settings) {
 /** Why Codex cannot start yet; '' when ready. */
 export function codexPlanNotReadyText(settings) {
   if (!isPayload(settings) || settings.ready === true) return '';
-  if (settings.code === PLAN_SIGNED_OUT || settings.signedIn !== true) return 'Sign in to Codex in Settings → Providers';
-  if (settings.code === PLAN_DISABLED || settings.enabled !== true) return 'Switch Codex on in Settings → Providers';
-  return 'Install Codex in Settings → Providers → Codex';
+  if (settings.code === PLAN_SIGNED_OUT || settings.signedIn !== true) return t('newChat.codexPlan.signIn', 'Sign in to Codex in Settings → Providers');
+  if (settings.code === PLAN_DISABLED || settings.enabled !== true) return t('newChat.codexPlan.switchOn', 'Switch Codex on in Settings → Providers');
+  return t('newChat.codexPlan.install', 'Install Codex in Settings → Providers → Codex');
 }
 
 /** New Chat's option for Codex, or null while it is not listed; `ready` steers the preselection. */
 export function codexPlanPickerOption(settings) {
   if (!codexPlanListed(settings)) return null;
   const why = codexPlanNotReadyText(settings);
-  return { value: CODEX_PLAN_PROVIDER, label: why ? `${CODEX_PLAN_PICKER_LABEL} (${why})` : CODEX_PLAN_PICKER_LABEL, ready: codexPlanReady(settings) };
+  return { value: CODEX_PLAN_PROVIDER, label: why ? t('newChat.picker.notReady', '{name} ({why})', { name: CODEX_PLAN_PICKER_LABEL, why }) : CODEX_PLAN_PICKER_LABEL, ready: codexPlanReady(settings) };
 }
 
 // Raw plan ids that name their plan by another word.

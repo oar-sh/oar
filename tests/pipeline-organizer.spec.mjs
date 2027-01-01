@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { apiOf } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The pipelines overview's organizer, on a relay of its own (desktop):
@@ -123,9 +124,9 @@ test.describe.serial("the pipelines organizer", () => {
     await openApp(page);
     let view = await openPipelines(page);
     await view.locator(`[data-pipeline-org-pin="${ids["deploy-check"]}"]`).click();
-    await expect(view.locator(".pipelines-group-heading")).toHaveText(["Pinned", "All pipelines"]);
+    await expect(view.locator(".pipelines-group-heading")).toHaveText([tEn("pipelines.view.pinned"), tEn("pipelines.view.allPipelines")]);
     await view.locator(`[data-pipeline-org-pin="${ids["nightly-report"]}"]`).click();
-    const pinned = view.locator(".pipelines-group-heading", { hasText: "Pinned" }).locator("xpath=following-sibling::ul[1]");
+    const pinned = view.locator(".pipelines-group-heading", { hasText: tEn("pipelines.view.pinned") }).locator("xpath=following-sibling::ul[1]");
     await expect.poll(() => rowKeys(pinned)).toEqual(["deploy-check", "nightly-report"]);
     expect(await rowKeys(view)).toEqual(["deploy-check", "nightly-report", "asset-sync"]);
 
@@ -258,7 +259,7 @@ test.describe.serial("the pipelines organizer", () => {
 
     const remove = section("Daily").locator("[data-pipeline-org-group-delete]");
     await remove.click();
-    await expect(remove).toHaveText("Delete group?");
+    await expect(remove).toHaveText(tEn("pipelines.org.deleteGroupArmed"));
     await remove.click();
     await expect.poll(heads).toEqual(["Weekly (1)", "Not in a group (2)"]);
     expect((await listed()).pipelines.map((entry) => entry.key).sort()).toEqual(["asset-sync", "deploy-check", "nightly-report"]);

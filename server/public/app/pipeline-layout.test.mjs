@@ -9,6 +9,7 @@ import { arrangeAgain, fitView, nodeSize, renderCanvas, routeCanvas } from './pi
 import { LAYOUT_GAPS, PADDING, labelBox, layeredLayout, lineHitsBox, orthogonalPath, placeLabels, routeEdges, routingStats, simplifyPoints, spreadShared } from './pipeline-layout.mjs';
 import { benchRouting, generatedPipelineText, scatteredPositions } from '../../../scripts/pipeline-routing-bench.mjs';
 import { INPUTS_NODE, arrangeModel, arrangedPositions, layoutOf, withAutoLayout } from './pipeline-model-edit.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The layout in columns and the routing: lines clear of the cards, gaps kept,
 // the same answer every time, and positions written by hand left as they are.
@@ -571,7 +572,7 @@ test('the canvas: orthogonal wire paths, routes with arrows and their labels, an
   assert.match(wire.getAttribute('d'), /^M [\d.]+ [\d.]+ L/);
   assert.equal(editor.querySelectorAll('.pipeline-route').length, 10);
   assert.equal(editor.querySelectorAll('.pipeline-route-label').length, 10);
-  assert.equal(editor.querySelector('[data-canvas-action="arrange-plus"]').textContent, 'Arrange+');
+  assert.equal(editor.querySelector('[data-canvas-action="arrange-plus"]').textContent, tEn('pipelineEditor.canvas.arrangePlus'));
   assert.match(editor.querySelector('[data-canvas-action="arrange"]').title, /in columns.*each press/);
   assert.match(editor.querySelector('[data-canvas-action="arrange-plus"]').title, /lines run clear.*each press/);
   for (const action of ['arrange', 'arrange-plus']) {

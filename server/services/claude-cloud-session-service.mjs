@@ -12,6 +12,7 @@
 // cloud client that archives is injected and reads the token itself.
 
 import { isValidBranchName, normalizeGitHubRepoUrl } from '../../shared/claude-cloud/repo-url.mjs';
+import { tServer } from '../i18n.mjs';
 
 export const CLAUDE_CLOUD_PROVIDER_TYPE = 'claude-cloud';
 export const CLAUDE_CLOUD_PROVIDER_LABEL = 'Claude Cloud';
@@ -99,7 +100,7 @@ export function validateCloudSourceRequest(cloudSource) {
     return {
       ok: false,
       code: 'claude_cloud_repo_invalid',
-      error: 'A Claude Cloud conversation needs a GitHub repository (for example https://github.com/owner/repo).',
+      error: tServer('en', 'errors.claudeCloudRepoInvalid', 'A Claude Cloud conversation needs a GitHub repository (for example https://github.com/owner/repo).'),
     };
   }
   const branch = typeof source.branch === 'string' ? source.branch.trim() : '';

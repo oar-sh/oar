@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // A Claude Cloud conversation on the real index.html in JSDOM: the cloud line
 // above the composer, the header line, the controls that are taken away, the
@@ -151,7 +152,7 @@ test('switching to a local conversation gives everything back', () => {
   assert.equal(el('cloud-session-line').innerHTML, '');
   assert.equal(cloudUi.currentCloudSessionUrl(), null);
   assert.equal(el('image-input').hasAttribute('accept'), false);
-  assert.equal(el('attach-btn').title, 'Attach file');
+  assert.equal(el('attach-btn').title, tEn('claude.cloud.attachFile'));
   // The whole path for a desktop, its last folder for the phone's meta row.
   assert.equal(el('chat-title-cwd').querySelector('.chat-meta-long').textContent, '/home/dev/sample-repo');
   assert.equal(el('chat-title-cwd').querySelector('.chat-meta-short').textContent, 'sample-repo');

@@ -109,6 +109,11 @@ export const AGENT_SDK_FAILURE_KINDS = Object.freeze({
   OTHER: 'other',
 });
 
+// A status's `errorCode`: which of OAR's own errors its English `error` is.
+export const AGENT_SDK_ERROR_CODES = Object.freeze({
+  CLI_SPAWNS_DISABLED: 'CLI_SPAWNS_DISABLED',
+});
+
 // npm's own error codes, and the HTTP status of a registry that failed.
 const NETWORK_ERROR = /\b(ENOTFOUND|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ERR_SOCKET_TIMEOUT|ESOCKETTIMEDOUT)\b|\bnpm (?:ERR!|error) (?:code )?E5\d\d\b|\b5\d\d (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b|timed out after \d+ms/;
 const PLATFORM_ERROR = /\bEBADPLATFORM\b/;
@@ -404,6 +409,8 @@ export function createAgentSdkStore({
       log: entry.log,
       logSeq: entry.logSeq,
       error: entry.error,
+      // A stable code next to OAR's own English error, for the UI to word.
+      errorCode: entry.error === CLI_SPAWN_DISABLED_ERROR ? AGENT_SDK_ERROR_CODES.CLI_SPAWNS_DISABLED : null,
       kind: entry.kind,
       reinstallFailure: entry.state === AGENT_SDK_STATES.READY && entry.reinstallFailure ? { ...entry.reinstallFailure } : null,
       retryAt: entry.retryAt ? new Date(entry.retryAt).toISOString() : null,
@@ -422,7 +429,7 @@ export function createAgentSdkStore({
     if (!descriptor || !ids.includes(descriptor.id)) return null;
     const value = publicStatus(settle(entryOf(descriptor.id)));
     if (!fromCheckout(descriptor.id) || value.active || value.state === AGENT_SDK_STATES.UNSUPPORTED) return value;
-    return { ...value, state: AGENT_SDK_STATES.READY, installed: value.pinned, dir: null, error: null, kind: null, retryAt: null, canInstall: false, source: 'checkout' };
+    return { ...value, state: AGENT_SDK_STATES.READY, installed: value.pinned, dir: null, error: null, errorCode: null, kind: null, retryAt: null, canInstall: false, source: 'checkout' };
   }
 
   function snapshot() {

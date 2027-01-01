@@ -1,5 +1,6 @@
 import { escHtml, currentConvId } from './store.js';
 import { loadGitStatus, loadGitDiff, requestGitPull } from './api-client.js';
+import { t, tHtml, tp } from './i18n-core.mjs';
 import {
   parseUnifiedDiff,
   collapseContextLines,
@@ -55,11 +56,11 @@ function renderGitChanges() {
   const status = gitState.status;
   if (branch) {
     if (gitState.loading && !status) {
-      branch.textContent = 'Loading…';
+      branch.textContent = t('common.status.loading', 'Loading…');
     } else if (status && status.isRepo === false) {
-      branch.textContent = 'Not a git repository';
+      branch.textContent = t('explorer.git.notRepo', 'Not a git repository');
     } else {
-      branch.textContent = summarizeGitStatusHeader(status) || '(no branch)';
+      branch.textContent = summarizeGitStatusHeader(status) || t('explorer.git.noBranch', '(no branch)');
     }
   }
   if (meta) {
@@ -68,7 +69,7 @@ function renderGitChanges() {
     if (upstream) bits.push(upstream);
     if (status?.isRepo !== false) {
       const count = Array.isArray(status?.files) ? status.files.length : 0;
-      bits.push(`${count} changed file${count === 1 ? '' : 's'}`);
+      bits.push(tp('explorer.git.changedFiles', { one: '{count} changed file', other: '{count} changed files' }, { count }));
     }
     meta.textContent = bits.join(' · ');
   }
@@ -79,20 +80,20 @@ function renderGitChanges() {
   }
   if (pullBtn) {
     pullBtn.disabled = gitState.pulling || gitState.loading || !status || status.isRepo === false;
-    pullBtn.textContent = gitState.pulling ? 'Pulling…' : '⬇ Pull';
+    pullBtn.textContent = gitState.pulling ? t('explorer.git.pulling', 'Pulling…') : `⬇ ${t('explorer.git.pull', 'Pull')}`;
   }
 
   if (gitState.loading && !status) {
-    list.innerHTML = '<div class="git-changes-empty">Loading changes…</div>';
+    list.innerHTML = `<div class="git-changes-empty">${tHtml('explorer.git.loadingChanges', 'Loading changes…')}</div>`;
     return;
   }
   if (status && status.isRepo === false) {
-    list.innerHTML = '<div class="git-changes-empty">The current workspace root is not a git repository.</div>';
+    list.innerHTML = `<div class="git-changes-empty">${tHtml('explorer.git.rootNotRepo', 'The current workspace root is not a git repository.')}</div>`;
     return;
   }
   const files = Array.isArray(status?.files) ? status.files : [];
   if (!files.length) {
-    list.innerHTML = `<div class="git-changes-empty">${escHtml(gitState.error || 'Working tree clean — no changes.')}</div>`;
+    list.innerHTML = `<div class="git-changes-empty">${escHtml(gitState.error || t('explorer.git.clean', 'Working tree clean — no changes.'))}</div>`;
     return;
   }
   list.innerHTML = files.map((file) => {
@@ -129,7 +130,8 @@ async function refreshGitChanges() {
   if (reqId !== gitState.requestSeq) return;
   gitState.loading = false;
   if (!payload || payload.ok === false) {
-    gitState.error = payload?.error || 'Failed to load git status.';
+    // i18n-todo(S0-HOT): the relay's error by code, once api-client.js maps it.
+    gitState.error = payload?.error || t('explorer.git.statusFailed', 'Failed to load git status.');
   } else {
     gitState.status = payload;
     gitState.error = '';
@@ -147,10 +149,12 @@ async function runGitPull() {
   gitState.pulling = false;
   if (result?.ok) {
     const output = String(result.output || '').trim();
-    const lastLine = output.split('\n').filter(Boolean).pop() || 'Pull complete.';
-    gitState.notice = `Pull: ${lastLine}`;
+    // git's own last line stays as git wrote it.
+    const lastLine = output.split('\n').filter(Boolean).pop() || t('explorer.git.pullComplete', 'Pull complete.');
+    gitState.notice = t('explorer.git.pullNotice', 'Pull: {output}', { output: lastLine });
   } else {
-    gitState.error = `Pull failed: ${result?.error || 'unknown error'}`;
+    // i18n-todo(S0-HOT): the relay's error by code, once api-client.js maps it.
+    gitState.error = t('explorer.git.pullFailed', 'Pull failed: {error}', { error: result?.error || t('common.error.unknown', 'unknown error') });
   }
   renderGitChanges();
   await refreshGitChanges();
@@ -175,7 +179,7 @@ export function closeGitChangesModal() {
 
 function diffLineRowHtml(line) {
   if (line.type === 'gap') {
-    return `<div class="git-diff-line gap"><span class="git-diff-gutter"></span><span class="git-diff-gutter"></span><span class="git-diff-text">⋯ ${line.count} unchanged line${line.count === 1 ? '' : 's'}</span></div>`;
+    return `<div class="git-diff-line gap"><span class="git-diff-gutter"></span><span class="git-diff-gutter"></span><span class="git-diff-text">⋯ ${escHtml(tp('explorer.git.unchangedLines', { one: '{count} unchanged line', other: '{count} unchanged lines' }, { count: line.count }))}</span></div>`;
   }
   const oldNo = line.oldLine == null ? '' : String(line.oldLine);
   const newNo = line.newLine == null ? '' : String(line.newLine);
@@ -187,7 +191,7 @@ function renderGitDiff() {
   const { diffTitle, diffMeta, diffBody, diffModeFull, diffModeChanges } = getGitElements();
   if (!diffBody) return;
   const diff = gitState.diff;
-  if (diffTitle) diffTitle.textContent = diff.path || 'Diff';
+  if (diffTitle) diffTitle.textContent = diff.path || t('explorer.git.diff', 'Diff');
   if (diffModeFull) diffModeFull.classList.toggle('active', diff.mode === 'full');
   if (diffModeChanges) diffModeChanges.classList.toggle('active', diff.mode === 'changes');
 
@@ -200,7 +204,7 @@ function renderGitDiff() {
   }
 
   if (diff.loading) {
-    diffBody.innerHTML = '<div class="git-changes-empty">Loading diff…</div>';
+    diffBody.innerHTML = `<div class="git-changes-empty">${tHtml('explorer.git.loadingDiff', 'Loading diff…')}</div>`;
     return;
   }
   if (diff.error) {
@@ -213,11 +217,11 @@ function renderGitDiff() {
     return;
   }
   if (parsed.isBinary) {
-    diffBody.innerHTML = '<div class="git-changes-empty">Binary file — no text diff available.</div>';
+    diffBody.innerHTML = `<div class="git-changes-empty">${tHtml('explorer.git.binary', 'Binary file — no text diff available.')}</div>`;
     return;
   }
   if (parsed.isEmpty) {
-    diffBody.innerHTML = '<div class="git-changes-empty">No textual changes detected for this file.</div>';
+    diffBody.innerHTML = `<div class="git-changes-empty">${tHtml('explorer.git.noTextChanges', 'No textual changes detected for this file.')}</div>`;
     return;
   }
   const lines = diff.mode === 'changes'
@@ -245,7 +249,8 @@ export async function openGitDiffViewer(path, { status = '', untracked = false }
   if (reqId !== diff.requestSeq) return;
   diff.loading = false;
   if (!payload || payload.ok === false) {
-    diff.error = payload?.error || 'Failed to load diff.';
+    // i18n-todo(S0-HOT): the relay's error by code, once api-client.js maps it.
+    diff.error = payload?.error || t('explorer.git.diffFailed', 'Failed to load diff.');
   } else {
     diff.parsed = parseUnifiedDiff(payload.patch);
   }

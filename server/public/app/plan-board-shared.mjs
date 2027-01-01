@@ -3,15 +3,18 @@
 // these are hand-kept copies; plan-board-shared.test.mjs asserts they match.
 // Below them, the web UI's own plan-only wording.
 
+import { t } from './i18n-core.mjs';
+
 /** The actions that take the session out of plan mode for good. */
 export const PLAN_BOARD_LEAVES_PLAN = Object.freeze(['autopilot', 'autopilot_fleet', 'interactive']);
 
+// The relay's own labels (shared/plan-board-actions.mjs; a card carries them), kept as the relay has them.
 export const PLAN_BOARD_LABELS = Object.freeze({
-  approve_only: 'Approve plan',
-  autopilot: 'Implement in autopilot',
-  autopilot_fleet: 'Implement with autopilot fleet',
-  interactive: 'Stop here and prompt myself',
-  exit_only: 'Stop here',
+  approve_only: 'Approve plan', // i18n-ignore: mirror of the relay's card label
+  autopilot: 'Implement in autopilot', // i18n-ignore: mirror of the relay's card label
+  autopilot_fleet: 'Implement with autopilot fleet', // i18n-ignore: mirror of the relay's card label
+  interactive: 'Stop here and prompt myself', // i18n-ignore: mirror of the relay's card label
+  exit_only: 'Stop here', // i18n-ignore: mirror of the relay's card label
 });
 
 /** The button's label; an id the table does not know is spelled out. */
@@ -30,14 +33,14 @@ export function planBoardConfirmText({ planOnly = false, actionId = '', label = 
   const id = String(actionId || '').trim().toLowerCase();
   if (planOnly !== true || !PLAN_BOARD_LEAVES_PLAN.includes(id)) return '';
   const name = String(label || '').trim() || planBoardActionLabel(id);
-  return `This session is plan-only. ${name} leaves plan mode. Go on?`;
+  return t('pipelines.board.confirmLeavePlan', 'This session is plan-only. {action} leaves plan mode. Go on?', { action: name });
 }
 
 /** The mode select's hint on a plan-only session (title and the plan option's text). */
 export function planOnlyModeHint(planOnly) {
   return planOnly === true
-    ? { title: 'Mode · plan-only: agents can\'t take this session out of plan mode', planLabel: 'Plan 🔒' }
-    : { title: 'Mode', planLabel: 'Plan' };
+    ? { title: t('pipelines.board.modePlanOnly', 'Mode · plan-only: agents can\'t take this session out of plan mode'), planLabel: t('pipelines.board.planLocked', 'Plan 🔒') }
+    : { title: t('pipelines.board.mode', 'Mode'), planLabel: t('pipelines.board.plan', 'Plan') };
 }
 /**
  * The plan-only flag after a conversation_preferences_updated broadcast: the

@@ -20,6 +20,7 @@ const ENTRIES = [
   ['cursor', 'cursor-worker/cursor-session-worker.mjs'],
   ['grok', 'grok-worker/grok-session-worker.mjs'],
   ['claude-cloud', 'claude-cloud-worker/claude-cloud-session-worker.mjs'],
+  ['image', 'image-worker/image-session-worker.mjs'],
 ];
 
 function callBlock(source, opening) {

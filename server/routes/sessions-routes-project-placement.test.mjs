@@ -149,7 +149,7 @@ async function callRoute(handlers, req = {}) {
   return response;
 }
 
-const DEFAULT = { milestones: 'bottom', slices: 'bottom' };
+const DEFAULT = { milestones: 'bottom', slices: 'bottom', releaseOrder: 'manual' };
 
 test('the routes are authenticated and both kinds are bottom by default', async () => {
   const { app, auth } = registerPlacementRoutes(createSettingStore());
@@ -164,11 +164,16 @@ test('one kind or both are stored and echoed; anything else is refused and chang
   const store = createSettingStore();
   const { app } = registerPlacementRoutes(store);
   const post = app.routes.get('POST /api/settings/project-placement');
-  assert.deepEqual((await callRoute(post, { body: { milestones: 'top' } })).body, { milestones: 'top', slices: 'bottom', default: DEFAULT });
-  assert.deepEqual((await callRoute(post, { body: { slices: 'top' } })).body, { milestones: 'top', slices: 'top', default: DEFAULT });
-  for (const body of [{ milestones: 'first' }, {}, { slices: true }, null]) {
+  assert.deepEqual((await callRoute(post, { body: { milestones: 'top' } })).body, { milestones: 'top', slices: 'bottom', releaseOrder: 'manual', default: DEFAULT });
+  assert.deepEqual((await callRoute(post, { body: { slices: 'top' } })).body, { milestones: 'top', slices: 'top', releaseOrder: 'manual', default: DEFAULT });
+  assert.deepEqual((await callRoute(post, { body: { releaseOrder: 'newest' } })).body, { milestones: 'top', slices: 'top', releaseOrder: 'newest', default: DEFAULT });
+  for (const body of [{ milestones: 'first' }, {}, { slices: true }, { releaseOrder: 'by-date' }, null]) {
     assert.equal((await callRoute(post, { body })).statusCode, 400, JSON.stringify(body));
   }
-  assert.deepEqual((await callRoute(app.routes.get('GET /api/settings/project-placement'))).body, { milestones: 'top', slices: 'top', default: DEFAULT });
-  assert.deepEqual(store.writes, [{ milestones: 'top', slices: 'bottom' }, { milestones: 'top', slices: 'top' }]);
+  assert.deepEqual((await callRoute(app.routes.get('GET /api/settings/project-placement'))).body, { milestones: 'top', slices: 'top', releaseOrder: 'newest', default: DEFAULT });
+  assert.deepEqual(store.writes, [
+    { milestones: 'top', slices: 'bottom', releaseOrder: 'manual' },
+    { milestones: 'top', slices: 'top', releaseOrder: 'manual' },
+    { milestones: 'top', slices: 'top', releaseOrder: 'newest' },
+  ]);
 });

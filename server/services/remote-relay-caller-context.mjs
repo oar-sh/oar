@@ -337,7 +337,31 @@ function formatPausedProjectLine(pausedProject) {
   return `The project ${key ? `"${key}" ` : ''}is paused${until}. Allow starts this one session anyway; Deny refuses it.`;
 }
 
-export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null, pipelineGrant = null } = {}) {
+// An id looks like this; the card names a project by its key alone.
+const PROJECT_OR_SLICE_ID_RE = /^(prj|slc)_/i;
+
+/**
+ * The create_session card's line for the project a new session inherits
+ * (`{ project, slice? }`, keys read on this relay): "Project: … · Slice: …",
+ * or '' when there is no key to name. Never an id, and never a throw: a line
+ * that cannot be built leaves the card as it was.
+ */
+function formatProjectShownLine(projectShown) {
+  try {
+    const key = (value) => {
+      const out = excerpt(value);
+      return out && !PROJECT_OR_SLICE_ID_RE.test(out) ? out : '';
+    };
+    const project = key(projectShown?.project);
+    if (!project) return '';
+    const slice = key(projectShown?.slice);
+    return `Project: ${project}${slice ? ` · Slice: ${slice}` : ''}`;
+  } catch {
+    return '';
+  }
+}
+
+export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, caller = null, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null, pipelineGrant = null, projectShown = null } = {}) {
   if (watch && typeof watch === 'object') return formatWatchApprovalPrompt(watch);
   const local = relay?.local === true;
   const name = toText(relay?.name) || 'a remote relay';
@@ -373,6 +397,8 @@ export function formatRemoteRelayApprovalPrompt({ relay, action, args = {}, call
       : `Allow the agent to ${verb} on ${where}${target}?`);
   }
   if (action === 'create_session' && pausedProject && typeof pausedProject === 'object') lines.push(formatPausedProjectLine(pausedProject));
+  const projectLine = action === 'create_session' && !pausedProject ? formatProjectShownLine(projectShown) : '';
+  if (projectLine) lines.push(projectLine);
   if (action === 'send' || action === 'create_session') {
     const details = describeRemoteTurn(action, args, caller, group);
     if (details) lines.push(details);
@@ -670,7 +696,7 @@ export function createRemoteRelayCallerContext({
    * scope:'once' | 'session' }` or `{ approved:false }`; pipeline-grants.mjs
    * acts on the scope.
    */
-  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null, pipelineGrant = null } = {}) {
+  async function requestApproval({ conversationId, callerContext, relay, action, args = {}, signal, agentPrompts = 0, localSessions = false, watch = null, group = null, sessionSettings = null, agentRight = null, pausedProject = null, browser = null, pipelineGrant = null, projectShown = null } = {}) {
     const rowId = toText(callerContext?.processingRowId);
     const row = rowId ? getQueueRow.get(rowId) : null;
     if (!row || row.status !== 'processing') {
@@ -693,7 +719,7 @@ export function createRemoteRelayCallerContext({
     const choices = rights ? AGENT_RIGHT_CHOICES : granting ? PIPELINE_GRANT_CHOICES : browsing ? BROWSER_CHOICES
       : (loopGuard ? [APPROVAL_ALLOW, APPROVAL_ALLOW_SESSION, APPROVAL_DENY] : [APPROVAL_ALLOW, APPROVAL_DENY]);
     const prompt = formatRemoteRelayApprovalPrompt({
-      relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight, pausedProject,
+      relay, action, args, caller: callerContext, agentPrompts, localSessions, watch, group, sessionSettings, agentRight, pausedProject, projectShown,
       browser: browsing ? browser : null, pipelineGrant: granting ? pipelineGrant : null,
     });
     const local = relay?.local === true;

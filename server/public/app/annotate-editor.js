@@ -27,6 +27,11 @@ import {
 } from './annotate-core.mjs';
 import { browserDownscaleDeps } from './image-downscale.mjs';
 import { showTransientRelayNotice } from './store.js';
+import { t } from './i18n-core.mjs';
+
+function errorText(error) {
+  return String(error?.message || error || t('common.error.unknown', 'unknown error'));
+}
 
 const MAX_SCALE = 8;
 // The fitted size is baked into the surface's CSS size (see layoutSurface), so
@@ -436,7 +441,7 @@ async function acceptAnnotations() {
     // The session can be closed (Escape) while the export awaited; the discard
     // then already happened and this result is simply dropped.
     if (session !== current) return;
-    if (!file) throw new Error('the image could not be exported');
+    if (!file) throw new Error(t('composer.annotate.exportFailed', 'the image could not be exported'));
     const accepted = current.onAccept ? await current.onAccept(file) : false;
     if (session !== current) return;
     if (accepted) {
@@ -447,7 +452,7 @@ async function acceptAnnotations() {
     // its own notice (over-cap, upload refused, …), so nothing is added here.
   } catch (error) {
     if (session !== current) return;
-    showTransientRelayNotice(`Could not save annotations: ${String(error?.message || error || 'unknown error')}`);
+    showTransientRelayNotice(t('composer.annotate.saveFailed', 'Could not save annotations: {error}', { error: errorText(error) }));
   }
   if (session === current) {
     current.exporting = false;
@@ -541,15 +546,15 @@ export async function openAnnotateEditor({ name, getBlob, onAccept } = {}) {
   let objectUrl = '';
   try {
     const blob = await getBlob();
-    if (!blob) throw new Error('the image could not be loaded');
+    if (!blob) throw new Error(t('composer.annotate.loadFailed', 'the image could not be loaded'));
     bitmap = await decodeUpright(blob);
-    if (!bitmap?.width || !bitmap?.height) throw new Error('the image could not be decoded');
+    if (!bitmap?.width || !bitmap?.height) throw new Error(t('composer.annotate.decodeFailed', 'the image could not be decoded'));
     objectUrl = URL.createObjectURL(blob);
   } catch (error) {
     opening = false;
     try { bitmap?.close?.(); } catch {}
     if (objectUrl) URL.revokeObjectURL(objectUrl);
-    showTransientRelayNotice(`Could not open the annotation editor: ${String(error?.message || error || 'unknown error')}`);
+    showTransientRelayNotice(t('composer.annotate.openFailedWith', 'Could not open the annotation editor: {error}', { error: errorText(error) }));
     return false;
   }
 
@@ -559,7 +564,7 @@ export async function openAnnotateEditor({ name, getBlob, onAccept } = {}) {
     opening = false;
     try { bitmap.close?.(); } catch {}
     URL.revokeObjectURL(objectUrl);
-    showTransientRelayNotice('Could not open the annotation editor.');
+    showTransientRelayNotice(t('composer.annotate.openFailed', 'Could not open the annotation editor.'));
     return false;
   }
 
@@ -608,7 +613,7 @@ export async function openAnnotateEditor({ name, getBlob, onAccept } = {}) {
 /** Discards the session; confirms first when there is something to lose. */
 export function closeAnnotateEditor() {
   if (!session) return;
-  if (visibleStrokes(session.stack).length && !window.confirm('Discard annotations?')) return;
+  if (visibleStrokes(session.stack).length && !window.confirm(t('composer.annotate.discardConfirm', 'Discard annotations?'))) return;
   finishClose();
 }
 

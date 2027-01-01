@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 
 import { sortTabsByLabel } from './tab-strip-fade.mjs';
 import {
@@ -38,7 +39,7 @@ test('every provider that is on, A to Z by label; Copilot is not forced in', () 
   assert.ok(withPlans.some((option) => option.value === 'codex-plan'));
   // Codex is "OpenAI API"; the bridge is "OpenAI API (Claude Code engine)"; the Copilot-key provider keeps its BYOK name.
   assert.deepEqual(all.find((option) => option.value === 'openai-codex'), { value: 'openai-codex', label: 'OpenAI API' });
-  assert.deepEqual(all.find((option) => option.value === 'openai-api'), { value: 'openai-api', label: 'OpenAI API (Claude Code engine)' });
+  assert.deepEqual(all.find((option) => option.value === 'openai-api'), { value: 'openai-api', label: tEn('newChat.bridge.engineLabel', { provider: 'OpenAI API', engine: 'Claude Code' }) });
   assert.deepEqual(all.find((option) => option.value === 'openai'), { value: 'openai', label: 'OpenAI (BYOK)' });
   // The bridge only with the Features flag openai_bridge_chats on.
   assert.deepEqual(values(newChatProviderOptions({ copilot: off, openaiApi: on, openaiCodex: { ready: true, enabled: true } })), ['openai-codex']);
@@ -92,4 +93,13 @@ test('the last used provider is kept per browser', () => {
   const broken = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
   assert.equal(readLastNewChatProvider(broken), '');
   assert.doesNotThrow(() => rememberNewChatProvider('grok', broken));
+});
+
+test('Qwen Image is listed while its switch is on (GET /api/settings/qwen `enabled`), by its label', () => {
+  assert.deepEqual(newChatProviderOptions({ copilot: off, qwen: { enabled: true, configured: true } }), [{ value: 'qwen-image', label: 'Qwen Image' }]);
+  assert.deepEqual(values(newChatProviderOptions({ copilot: off, qwen: { enabled: false, configured: true } })), []);
+  assert.deepEqual(values(newChatProviderOptions({ copilot: off, qwen: null })), []);
+  const listed = newChatProviderOptions({ copilot: on, openai: on, qwen: on });
+  assert.deepEqual(values(listed), ['github', 'openai', 'openai-image', 'qwen-image']);
+  assert.deepEqual(listed, sortTabsByLabel(listed));
 });

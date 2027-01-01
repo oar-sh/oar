@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+import { tEn, escapeRe } from './i18n-test-helper.mjs';
 import { JSDOM } from 'jsdom';
 
 import {
@@ -36,7 +38,7 @@ function parse(html) {
 }
 
 test('the badge reads "↗ from relay · “title” · model" and links to the source session', () => {
-  assert.equal(remoteOriginBadgeText(ORIGIN), '↗ from win-test · “report builder” · claude-sonnet-5');
+  assert.equal(remoteOriginBadgeText(ORIGIN), `${tEn('relays.origin.from', { relay: 'win-test' })} · “report builder” · claude-sonnet-5`);
   assert.equal(remoteOriginLink(ORIGIN), 'https://relay-a.example.test/?conv=conv-a');
   const body = parse(renderRemoteOriginBadgeHtml(ORIGIN));
   const link = body.querySelector('.msg-origin a.msg-origin-badge');
@@ -44,17 +46,17 @@ test('the badge reads "↗ from relay · “title” · model" and links to the 
   assert.equal(link.getAttribute('href'), 'https://relay-a.example.test/?conv=conv-a');
   assert.equal(link.getAttribute('target'), '_blank');
   assert.match(link.getAttribute('rel'), /noopener/);
-  assert.equal(link.textContent, '↗ from win-test · “report builder” · claude-sonnet-5');
+  assert.equal(link.textContent, `${tEn('relays.origin.from', { relay: 'win-test' })} · “report builder” · claude-sonnet-5`);
 });
 
 test('missing parts are left out', () => {
-  assert.equal(remoteOriginBadgeText({ relayName: 'linux-test' }), '↗ from linux-test');
-  assert.equal(remoteOriginBadgeText({ relayName: 'linux-test', model: 'gpt-5.6-luna' }), '↗ from linux-test · gpt-5.6-luna');
-  assert.equal(remoteOriginBadgeText({ relayId: 'relay-b', conversationTitle: 'sidebar polish' }), '↗ from relay-b · “sidebar polish”');
+  assert.equal(remoteOriginBadgeText({ relayName: 'linux-test' }), tEn('relays.origin.from', { relay: 'linux-test' }));
+  assert.equal(remoteOriginBadgeText({ relayName: 'linux-test', model: 'gpt-5.6-luna' }), `${tEn('relays.origin.from', { relay: 'linux-test' })} · gpt-5.6-luna`);
+  assert.equal(remoteOriginBadgeText({ relayId: 'relay-b', conversationTitle: 'sidebar polish' }), `${tEn('relays.origin.from', { relay: 'relay-b' })} · “sidebar polish”`);
   // No relay URL: a plain badge, no link.
   const body = parse(renderRemoteOriginBadgeHtml({ relayName: 'linux-test', verified: true }));
   assert.equal(body.querySelector('a'), null);
-  assert.equal(body.querySelector('span.msg-origin-badge').textContent, '↗ from linux-test');
+  assert.equal(body.querySelector('span.msg-origin-badge').textContent, tEn('relays.origin.from', { relay: 'linux-test' }));
   // A relay URL without a conversation opens the relay itself.
   assert.equal(remoteOriginLink({ relayName: 'x', relayUrl: 'https://relay-b.example.test/', verified: true }), 'https://relay-b.example.test/');
 });
@@ -65,11 +67,11 @@ test('an unverified origin is tagged "claimed" and its address is never a link',
     assert.equal(body.querySelector('a'), null);
     const badge = body.querySelector('.msg-origin-badge.msg-origin-claimed');
     assert.ok(badge);
-    assert.equal(badge.querySelector('.msg-origin-claimed-tag').textContent, 'claimed');
-    assert.match(badge.getAttribute('title'), /Claimed, not verified/);
+    assert.equal(badge.querySelector('.msg-origin-claimed-tag').textContent, tEn('relays.origin.claimed'));
+    assert.match(badge.getAttribute('title'), new RegExp(escapeRe(tEn('relays.origin.claimedTooltip'))));
     assert.equal(remoteOriginLink(origin), '');
   }
-  assert.equal(conversationOriginInfo({ id: 'c1', origin: { ...ORIGIN, verified: false } }).label, 'Started by an agent claiming to be relay “win-test” (unverified)');
+  assert.equal(conversationOriginInfo({ id: 'c1', origin: { ...ORIGIN, verified: false } }).label, tEn('relays.origin.menuStartedClaimed', { relay: 'win-test' }));
 });
 
 test('no badge without an origin that names a relay', () => {
@@ -108,7 +110,7 @@ test('only http(s) relay URLs become links, and every field renders inertly', ()
 test('the sidebar ⓘ line names the relay that started the conversation and links to its session', () => {
   assert.deepEqual(conversationOriginInfo({ id: 'c1', title: 'report builder', origin: ORIGIN }), {
     kind: 'remote',
-    label: 'Started by an agent on relay “win-test”',
+    label: tEn('relays.origin.menuStartedOnRelay', { relay: 'win-test' }),
     href: 'https://relay-a.example.test/?conv=conv-a',
   });
   // No relay URL, or the shared view: the line without a link.
@@ -184,7 +186,7 @@ test('the local model links only while the orchestrating conversation is in the 
     fullTitle: 'release checklist',
     title: 'release checklist',
     model: 'claude-sonnet-5',
-    text: 'via agent · “release checklist”',
+    text: tEn('relays.origin.viaAgentTitle', { title: 'release checklist' }),
     linkable: true,
   });
   // Gone from the list, no list at all, or told not to link: plain text.
@@ -200,20 +202,20 @@ test('the local model links only while the orchestrating conversation is in the 
 test('the marker shows the orchestrating conversation\'s current title', () => {
   // Renamed since the session was created: the list knows better.
   const renamed = { ...LIST, 'conv-lead': { id: 'conv-lead', title: 'release 2 checklist' } };
-  assert.equal(localAgentOriginModel(LOCAL_ORIGIN, { conversations: renamed }).text, 'via agent · “release 2 checklist”');
+  assert.equal(localAgentOriginModel(LOCAL_ORIGIN, { conversations: renamed }).text, tEn('relays.origin.viaAgentTitle', { title: 'release 2 checklist' }));
   // Deleted: the title it had when the session was created.
-  assert.equal(localAgentOriginModel(LOCAL_ORIGIN, { conversations: {} }).text, 'via agent · “release checklist”');
+  assert.equal(localAgentOriginModel(LOCAL_ORIGIN, { conversations: {} }).text, tEn('relays.origin.viaAgentTitle', { title: 'release checklist' }));
   // No title anywhere.
-  assert.equal(localAgentOriginModel({ local: true, conversationId: 'conv-lead' }).text, 'via agent');
+  assert.equal(localAgentOriginModel({ local: true, conversationId: 'conv-lead' }).text, tEn('relays.origin.viaAgent'));
   const long = localAgentOriginModel({ ...LOCAL_ORIGIN, conversationTitle: 'y'.repeat(90) }, { maxTitleLength: 12 });
-  assert.equal(long.text, `via agent · “${'y'.repeat(11)}…”`);
+  assert.equal(long.text, tEn('relays.origin.viaAgentTitle', { title: `${'y'.repeat(11)}…` }));
   assert.equal(long.fullTitle, 'y'.repeat(90));
 });
 
 test('the sidebar ⓘ line of a local origin opens the orchestrating conversation', () => {
   assert.deepEqual(conversationOriginInfo(CREATED, { conversations: LIST }), {
     kind: 'local',
-    label: 'Started by an agent in “release checklist”',
+    label: tEn('relays.origin.menuStartedInTitle', { title: 'release checklist' }),
     conversationId: 'conv-lead',
     linkable: true,
   });
@@ -225,9 +227,9 @@ test('the sidebar ⓘ line is plain text once the orchestrating conversation is 
   for (const options of [{ conversations: { 'conv-made': CREATED } }, {}, { conversations: LIST, linkable: false }]) {
     const info = conversationOriginInfo(CREATED, options);
     assert.equal(info.linkable, false);
-    assert.equal(info.label, 'Started by an agent in “release checklist”');
+    assert.equal(info.label, tEn('relays.origin.menuStartedInTitle', { title: 'release checklist' }));
   }
-  assert.equal(conversationOriginInfo({ id: 'c9', origin: { local: true } }).label, 'Started by an agent in another conversation');
+  assert.equal(conversationOriginInfo({ id: 'c9', origin: { local: true } }).label, tEn('relays.origin.menuStartedInOther'));
   // Never a link to the conversation the line sits on.
   assert.equal(conversationOriginInfo({ id: 'conv-lead', origin: LOCAL_ORIGIN }, { conversations: LIST }).linkable, false);
 });
@@ -238,27 +240,27 @@ test('the ⓘ line carries the whole title; the header cuts it, its tooltip does
   const list = { ...LIST, 'conv-lead': { id: 'conv-lead', title } };
   const sidebar = conversationOriginInfo(CREATED, { conversations: list }).label;
   // The full title is reachable from the ⓘ menu: its line is not cut.
-  assert.equal(sidebar, `Started by an agent in “${title}”`);
+  assert.equal(sidebar, tEn('relays.origin.menuStartedInTitle', { title }));
   const marker = parse(renderConversationHeaderOriginHtml(CREATED, { conversations: list })).querySelector('button.conv-origin-agent');
-  assert.equal(marker.querySelector('.chat-meta-long').textContent, `via agent · “${truncateOriginTitle(title, ORIGIN_TITLE_MAX)}”`);
+  assert.equal(marker.querySelector('.chat-meta-long').textContent, tEn('relays.origin.viaAgentTitle', { title: truncateOriginTitle(title, ORIGIN_TITLE_MAX) }));
   // The tooltip carries the whole title.
-  assert.equal(marker.getAttribute('title'), `Started by an agent in “${title}”. Opens that conversation.`);
+  assert.equal(marker.getAttribute('title'), tEn('relays.origin.opensConversation', { tooltip: tEn('relays.origin.startedInTitle', { title }) }));
   assert.equal(marker.querySelector('.chat-meta-short').textContent, `↗ ${truncateOriginTitle(title, ORIGIN_TITLE_MAX_SIDEBAR)}`);
   // A title stored with the origin (its conversation gone) is whole too.
   const gone = conversationOriginInfo({ ...CREATED, origin: { ...LOCAL_ORIGIN, conversationTitle: title } }, {});
-  assert.equal(gone.label, `Started by an agent in “${title}”`);
+  assert.equal(gone.label, tEn('relays.origin.menuStartedInTitle', { title }));
 });
 
 test('the header marker exists for a local origin only', () => {
   const header = parse(renderConversationHeaderOriginHtml(CREATED, { conversations: LIST })).querySelector('button.conv-origin-agent');
   // A long label (desktop) and a short one (the phone's meta row); CSS picks.
-  assert.equal(header.querySelector('.chat-meta-long').textContent, 'via agent · “release checklist”');
+  assert.equal(header.querySelector('.chat-meta-long').textContent, tEn('relays.origin.viaAgentTitle', { title: 'release checklist' }));
   assert.equal(header.querySelector('.chat-meta-short').textContent, '↗ release checklist');
   assert.equal(header.dataset.originConversationId, 'conv-lead');
   assert.equal(header.classList.contains('conv-origin-marker'), false);
   const gone = parse(renderConversationHeaderOriginHtml(CREATED, { conversations: {} }));
   assert.equal(gone.querySelector('button'), null);
-  assert.equal(gone.querySelector('span.conv-origin-agent .chat-meta-long').textContent, 'via agent · “release checklist”');
+  assert.equal(gone.querySelector('span.conv-origin-agent .chat-meta-long').textContent, tEn('relays.origin.viaAgentTitle', { title: 'release checklist' }));
   assert.equal(gone.querySelector('span.conv-origin-agent .chat-meta-short').textContent, '↗ release checklist');
   for (const conversation of [null, {}, { id: 'c1' }, { id: 'c1', origin: null }, { id: 'c1', origin: ORIGIN }]) {
     assert.equal(renderConversationHeaderOriginHtml(conversation, { conversations: LIST }), '');
@@ -267,7 +269,7 @@ test('the header marker exists for a local origin only', () => {
 
 test('the short header label is "↗ title", or "↗ agent" without a title', () => {
   assert.equal(conversationHeaderOriginShortText(localAgentOriginModel(LOCAL_ORIGIN, { conversations: LIST })), '↗ release checklist');
-  assert.equal(conversationHeaderOriginShortText(localAgentOriginModel({ local: true })), '↗ agent');
+  assert.equal(conversationHeaderOriginShortText(localAgentOriginModel({ local: true })), tEn('relays.origin.shortAgent'));
   assert.equal(conversationHeaderOriginShortText(null), '');
   // Escaped like the long one.
   const html = renderConversationHeaderOriginHtml({ id: 'c2', origin: { local: true, conversationTitle: '<b>x</b>' } }, { conversations: {} });
@@ -276,21 +278,21 @@ test('the short header label is "↗ title", or "↗ agent" without a title', ()
 });
 
 test('a local agent\'s message badge reads "via agent" and opens the conversation', () => {
-  assert.equal(remoteOriginBadgeText(LOCAL_ORIGIN), 'via agent · “release checklist” · claude-sonnet-5');
-  assert.equal(remoteOriginBadgeText({ local: true }), 'via agent');
+  assert.equal(remoteOriginBadgeText(LOCAL_ORIGIN), `${tEn('relays.origin.viaAgentTitle', { title: 'release checklist' })} · claude-sonnet-5`);
+  assert.equal(remoteOriginBadgeText({ local: true }), tEn('relays.origin.viaAgent'));
   const body = parse(renderRemoteOriginBadgeHtml(LOCAL_ORIGIN, { conversations: LIST }));
   const badge = body.querySelector('.msg-origin button.msg-origin-badge.msg-origin-agent');
   assert.ok(badge);
   assert.equal(body.querySelector('a'), null, 'no link to another relay, even with a relay URL in the origin');
-  assert.equal(badge.textContent, 'via agent · “release checklist” · claude-sonnet-5');
+  assert.equal(badge.textContent, `${tEn('relays.origin.viaAgentTitle', { title: 'release checklist' })} · claude-sonnet-5`);
   assert.equal(badge.dataset.originConversationId, 'conv-lead');
-  assert.equal(badge.getAttribute('title'), 'Sent by an agent in “release checklist”. Opens that conversation.');
+  assert.equal(badge.getAttribute('title'), tEn('relays.origin.opensConversation', { tooltip: tEn('relays.origin.sentInTitle', { title: 'release checklist' }) }));
   // The shared view, or a conversation that is gone: the same text, inert.
   for (const options of [{ conversations: LIST, linkable: false }, { conversations: {} }, {}]) {
     const plain = parse(renderRemoteOriginBadgeHtml(LOCAL_ORIGIN, options));
     assert.equal(plain.querySelector('button'), null);
     assert.equal(plain.querySelector('a'), null);
-    assert.equal(plain.querySelector('span.msg-origin-badge').textContent, 'via agent · “release checklist” · claude-sonnet-5');
+    assert.equal(plain.querySelector('span.msg-origin-badge').textContent, `${tEn('relays.origin.viaAgentTitle', { title: 'release checklist' })} · claude-sonnet-5`);
   }
 });
 
@@ -329,7 +331,7 @@ test('a pipeline executor session shows its pipeline, run and step in the header
   // Its origin is the relay's own (local, conversation "pipelines"): the pipeline line stands in for "via agent".
   const conversation = { id: 'c1', origin: { local: true, conversationId: 'pipelines' }, pipelineRef };
   assert.deepEqual(conversationOriginInfo(conversation), {
-    kind: 'pipeline', label: 'Pipeline nightly, run 3, step review', pipelineId: 'ppl_1', runId: 'run_9', href: '/?pipeline=ppl_1&run=run_9',
+    kind: 'pipeline', label: 'Pipeline nightly, run 3, step review', pipelineId: 'ppl_1', runId: 'run_9', href: '/?pipeline=ppl_1&run=run_9', // i18n-ignore: protocol values, not shown
   });
   assert.equal(conversationOriginInfo(conversation, { linkable: false }).href, '');
   const header = parse(renderConversationHeaderOriginHtml(conversation)).querySelector('a.conv-origin-pipeline');
@@ -337,7 +339,7 @@ test('a pipeline executor session shows its pipeline, run and step in the header
   assert.equal(header.dataset.pipelineId, 'ppl_1');
   assert.equal(header.querySelector('.chat-meta-long').textContent, 'Pipeline nightly, run 3, step review');
   assert.equal(header.querySelector('.chat-meta-short').textContent, '⚙ nightly #3');
-  assert.match(header.title, /^Started by pipeline nightly for run 3, step review\. Opens the pipeline\.$/);
+  assert.match(header.title, new RegExp(`^${escapeRe(tEn('relays.origin.opensPipeline', { tooltip: tEn('relays.origin.pipelineStartedFor', { key: 'nightly', step: `${tEn('relays.origin.pipelineRun', { run: 3 })}, ${tEn('relays.origin.pipelineStep', { segment: 'review' })}` }) }))}$`));
   // The shared view: the same words, no link.
   const shared = parse(renderConversationHeaderOriginHtml(conversation, { linkable: false }));
   assert.equal(shared.querySelector('a'), null);

@@ -237,7 +237,7 @@ export function omittedActivityMarker(count, fromTurnSeq = null) {
   const n = Math.max(1, Math.trunc(Number(count)) || 1);
   const from = normalizeTurnSeq(fromTurnSeq);
   return {
-    text: `… ${n} earlier tool ${n === 1 ? 'line' : 'lines'} omitted`,
+    text: `… ${n} earlier tool ${n === 1 ? 'line' : 'lines'} omitted`, // i18n-ignore: stored with the activity (the relay makes it too), data; the transcript shows transcript.activity.omitted
     subagentRunId: null,
     metadata: { kind: ACTIVITY_OMITTED_KIND, count: n, ...(from !== null ? { fromTurnSeq: from } : {}) },
   };

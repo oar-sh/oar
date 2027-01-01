@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildKnownCwdOptions, normalizeKnownCwdPath } from './known-cwd-options.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // platform-agnostic: these helpers run in the browser, where the host OS is not
 // the server's. They do regex string work on whatever path the server reported,
@@ -31,11 +32,11 @@ test('buildKnownCwdOptions orders session, relay, browser, then recents', () => 
     'C:\\dev\\recent-two',
   ]);
   assert.deepEqual(options.map((option) => option.label), [
-    'Current session CWD',
-    'Relay workspace',
-    'Current browser folder',
-    'Recent CWD 1',
-    'Recent CWD 2',
+    tEn('newChat.knownCwd.session'),
+    tEn('newChat.knownCwd.relay'),
+    tEn('newChat.knownCwd.browser'),
+    tEn('newChat.knownCwd.recent', { number: 1 }),
+    tEn('newChat.knownCwd.recent', { number: 2 }),
   ]);
 });
 
@@ -47,8 +48,8 @@ test('buildKnownCwdOptions dedupes case-insensitively and keeps the first label'
     recentRoots: ['C:\\dev\\project', 'C:\\dev\\other'],
   });
   assert.deepEqual(options.map((option) => option.path), ['C:\\Dev\\Project', 'C:\\dev\\other']);
-  assert.equal(options[0].label, 'Current session CWD');
-  assert.equal(options[1].label, 'Recent CWD 2');
+  assert.equal(options[0].label, tEn('newChat.knownCwd.session'));
+  assert.equal(options[1].label, tEn('newChat.knownCwd.recent', { number: 2 }));
 });
 
 test('buildKnownCwdOptions skips empty inputs and tolerates missing arguments', () => {

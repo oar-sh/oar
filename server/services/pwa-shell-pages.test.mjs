@@ -11,6 +11,8 @@ import path from 'node:path';
 
 import { APP_CONFIG_PLACEHOLDER, createPwaShellPages } from './pwa-shell-pages.mjs';
 import { formatPwaVersionTimestamp } from './pwa-shell-version.mjs';
+import { tServer } from '../i18n.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // The runtime's own version placeholder (its PWA_VERSION_PLACEHOLDER).
 const PWA_VERSION_PLACEHOLDER = /const __PWA_VERSION = '[^']*';/;
@@ -123,4 +125,19 @@ test('the manifest falls back to the built-in template and its name when none is
   const app = pages.buildScopedPwaManifest();
   assert.equal(app.name, 'OAR');
   assert.equal(app.id, './__copilot_remote_pwa__');
+});
+
+test('the manifest description follows the lang of the request; English and unknown langs keep the template', (t) => {
+  const description = tEn('core.manifest.description');
+  const publicDir = makePublicDir(t, { manifest: { name: 'Template', short_name: 'T', description, display: 'standalone', icons: [] } });
+  const { pages } = pagesFor(publicDir);
+  assert.equal(pages.buildScopedPwaManifest().description, description);
+  assert.equal(pages.buildScopedPwaManifest({ lang: 'en' }).description, description);
+  assert.equal(pages.buildScopedPwaManifest({ lang: 'xx-YY' }).description, description);
+  assert.equal(pages.buildScopedPwaManifest({ lang: 'de' }).description, tServer('de', 'core.manifest.description', description));
+  assert.equal(pages.buildScopedPwaManifest({ shared: true, lang: 'ja' }).description, tServer('ja', 'core.manifest.description', description));
+  assert.equal(pages.buildScopedPwaManifest().name, 'Relay A', 'the name stays the relay name');
+
+  const shipped = JSON.parse(fs.readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
+  assert.equal(shipped.description, description, 'the shipped manifest carries the English of the catalog');
 });

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { devices, expect, test } from "@playwright/test";
 
+import { tEn } from "./i18n-en.mjs";
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { readRelaySecretsFile, relaySecretsPath } from "../server/services/owner-secret-store.mjs";
@@ -174,13 +175,13 @@ for (const theme of ["dark", "light"]) test.describe.serial(`a project's standin
 
     const card = (id) => inbox.locator(`.inbox-rule[data-item-id="${id}"]`);
     await expect(card(xss)).toBeVisible({ timeout: 20_000 });
-    await expect(card(xss).locator(".inbox-item-kind")).toHaveText("Rule · waits on you");
-    await expect(card(xss).locator(".inbox-item-header")).toHaveText("Project Orchard");
+    await expect(card(xss).locator(".inbox-item-kind")).toHaveText(tEn("inbox.rule.label"));
+    await expect(card(xss).locator(".inbox-item-header")).toHaveText(tEn("inbox.card.project", { name: "Orchard" }));
     await expect(card(xss).locator(".inbox-rule-text")).toHaveText(XSS_RULE);
     await expect(card(bidi).locator(".inbox-rule-text")).toHaveText("Check the logs daily.");
     expect(await inbox.locator(".inbox-rule img, .inbox-rule b").count()).toBe(0);
     expect(await page.evaluate(() => window.__rulesXss)).toBeUndefined();
-    for (const label of ["Add", "Edit and add", "Dismiss"]) {
+    for (const label of [tEn("common.action.add"), tEn("inbox.rule.editAndAdd"), tEn("common.action.dismiss")]) {
       await expect(card(plain).locator(".inbox-rule-actions").getByRole("button", { name: label, exact: true })).toBeVisible();
     }
     await page.screenshot({ path: testInfo.outputPath(`rule-cards-1920-${theme}.png`) });
@@ -193,14 +194,14 @@ for (const theme of ["dark", "light"]) test.describe.serial(`a project's standin
     const edit = card(bidi).locator(".inbox-rule-edit textarea");
     await expect(edit).toBeVisible();
     await expect(card(bidi).locator(".inbox-rule-actions")).toBeHidden();
-    await expect(card(bidi).getByRole("textbox", { name: "The rule as you add it", exact: true })).toBeVisible();
+    await expect(card(bidi).getByRole("textbox", { name: tEn("inbox.rule.editLabel"), exact: true })).toBeVisible();
     const editCount = card(bidi).locator(".inbox-rule-count");
-    await expect(editCount).toHaveText("21 / 1,000 characters");
+    await expect(editCount).toHaveText(tEn("inbox.rule.count", { count: "21", max: "1,000" }));
     await edit.fill("r".repeat(1000));
     await expect(editCount).toHaveAttribute("data-band", "at");
-    await expect(card(bidi).locator(".inbox-rule-live")).toHaveText("The limit is 1,000 characters.");
+    await expect(card(bidi).locator(".inbox-rule-live")).toHaveText(tEn("inbox.rule.countAt", { max: "1,000" }));
     await edit.fill("Check the logs every morning.");
-    await expect(editCount).toHaveText("29 / 1,000 characters");
+    await expect(editCount).toHaveText(tEn("inbox.rule.count", { count: "29", max: "1,000" }));
     await page.screenshot({ path: testInfo.outputPath(`rule-edit-1920-${theme}.png`) });
     await card(bidi).locator(".inbox-rule-edit-add").click();
     await expect(card(bidi)).toHaveCount(0);

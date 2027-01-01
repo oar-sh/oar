@@ -2,6 +2,7 @@
 // Pure and DOM-free: composer-settings-ui.js reads the selects' shown option
 // texts and the billing toggle and hands them in.
 
+import { t } from './i18n-core.mjs';
 import { TOOLS_TEXT } from './session-tools-view.mjs';
 
 export const COMPOSER_LABEL_SEPARATOR = ' · ';
@@ -14,19 +15,22 @@ const UNAVAILABLE_EFFORT = 'unavailable';
 // window, or "auto" when the select is the image-size picker.
 const DEFAULT_TIER_VALUES = new Set(['', 'default', 'auto']);
 
-// Mode names the label shortens; the panel's select keeps the full name.
-const SHORT_MODE_NAMES = new Map([['autopilot', 'Auto']]);
+// Mode names the label shortens, by the select's value; the panel's select
+// keeps the full name.
+const SHORT_MODE_NAMES = Object.freeze({ autopilot: () => t('composer.mode.autoShort', 'Auto') });
 
 function clean(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim();
 }
 
 // The billing word that ends the label, by the billing toggle's value.
+// Functions, so each reads the active language.
+const apiKeyWord = () => ({ text: t('composer.billing.api', 'API'), title: t('composer.billing.apiTitle', 'Billing: API key') });
 const BILLING_WORDS = Object.freeze({
-  claude: Object.freeze({ text: 'Code', title: 'Billing: Claude subscription' }),
-  'claude-api': Object.freeze({ text: 'API', title: 'Billing: API key' }),
-  'codex-plan': Object.freeze({ text: 'Plan', title: 'Billing: ChatGPT plan' }),
-  'openai-codex': Object.freeze({ text: 'API', title: 'Billing: API key' }),
+  claude: () => ({ text: t('composer.billing.code', 'Code'), title: t('composer.billing.codeTitle', 'Billing: Claude subscription') }),
+  'claude-api': apiKeyWord,
+  'codex-plan': () => ({ text: t('composer.billing.plan', 'Plan'), title: t('composer.billing.planTitle', 'Billing: ChatGPT plan') }),
+  'openai-codex': apiKeyWord,
 });
 
 /**
@@ -36,7 +40,7 @@ const BILLING_WORDS = Object.freeze({
  */
 export function composerBillingWord({ toggleVisible = false, billing = '' } = {}) {
   const value = clean(billing).toLowerCase();
-  const word = toggleVisible ? BILLING_WORDS[value] : null;
+  const word = toggleVisible && Object.hasOwn(BILLING_WORDS, value) ? BILLING_WORDS[value]() : null;
   if (!word) return { visible: false, billing: '', text: '', title: '' };
   return { visible: true, billing: value, text: word.text, title: word.title };
 }
@@ -62,6 +66,7 @@ export function composerSettingsLabelParts({
   effort = '',
   effortValue = undefined,
   mode = '',
+  modeValue = undefined,
   tier = '',
   tierValue = '',
   billing = '',
@@ -83,7 +88,10 @@ export function composerSettingsLabelParts({
   }
   if (!cloud && !hidden.mode) {
     const modeText = clean(mode);
-    if (modeText) parts.push({ field: 'mode', text: SHORT_MODE_NAMES.get(modeText.toLowerCase()) || modeText });
+    // The select's value names the mode; without one, the shown (English) name.
+    const modeKey = clean(modeValue === undefined ? modeText : modeValue).toLowerCase();
+    const short = Object.hasOwn(SHORT_MODE_NAMES, modeKey) ? SHORT_MODE_NAMES[modeKey]() : '';
+    if (modeText) parts.push({ field: 'mode', text: short || modeText });
   }
   if (!cloud && !hidden.tier) {
     const tierText = clean(tier);

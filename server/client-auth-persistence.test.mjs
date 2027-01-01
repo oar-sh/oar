@@ -33,10 +33,10 @@ test('sign-in goes through the session exchange; ?token= and ?signin= leave the 
   assert.match(apiClient, /await noteAuthRefusal\(response, url, sentProof\);/);
   assert.match(apiClient, /if \(response\.status === 401\) return true;/);
   assert.match(source, /onSignedOut\(handleSignedOut\);/);
-  assert.match(source, /const SIGNED_OUT_MESSAGE = 'This browser was signed out';/);
+  assert.match(source, /const signedOutMessage = \(\) => t\('app\.auth\.signedOut', /);
   // A notification answer that gets 401 says so.
   assert.match(serviceWorker, /if \(answered\.signedOut\) \{\s*await showSignedOutNotification\(data\.conversationId\);/);
-  assert.match(serviceWorker, /body: 'Signed out, open OAR'/);
+  assert.match(serviceWorker, /body: await swText\('signedOut'\)/);
 });
 
 test('the session key: kept per origin (localStorage and IndexedDB), sent by the page, the socket and the service worker, never the token', () => {

@@ -39,6 +39,7 @@ import {
   setConversationGroupFoldChoices,
   hasPendingUserMessageForConversation,
 } from './store.js';
+import { t, tp } from './i18n-core.mjs';
 import { archiveConfirmationFor } from './archive-confirm.mjs';
 import { ownSendMark, ownSendSinceOpen, relayRowsOf, withFloatingRowsOf, withOwnSends } from './own-sends-since-open.mjs';
 import { arrangeConversationList, conversationGroupPosition, parseConversationTimeMs } from './conversation-group-order.mjs';
@@ -47,6 +48,7 @@ import { bindConversationListDrag } from './conversation-list-drag.mjs';
 import { announceConversationList, flashConversationRow } from './conversation-list-feedback.mjs';
 import { botSessionMenuItems } from './bot-session-menu.mjs';
 import { applyFetchedTurnStateToConversation } from './conversation-turn-state.mjs';
+import { mergeConversationRecord } from './conversation-record-merge.mjs';
 import {
   groupActivityText,
   groupIsActive,
@@ -90,7 +92,7 @@ import { newChatClaudeApiRefusalActions, newChatOpenAIApiRefusalActions } from '
 import { newChatProviderHelpText } from './new-chat-provider-help.mjs';
 import { newChatImportProviderOptions, readProjectImportRequest, showNewConversationClaudeApiRefusal, showProjectImportRefusal, syncProjectImportModal } from './project-import-ui.js';
 import { captureReadingBlock, restoreReadingBlock } from './transcript-viewport-anchor.mjs';
-import { runRelayErrorCta, renderMessages, renderNoConversationState, restoreInFlightThinking, focusConversationMessageById, noteTranscriptJump, getTranscriptJumpEpoch, getTranscriptLiveRowEpoch, flushConversationDraft, hydrateConversationDraft, beginConversationDraftSwitch, openStopTurnConfirmationForConversation, conversationHasActiveTurn, captureConversationReadingAnchor, restoreConversationReadingAnchor, detachConversationWindowFromTail, mergeMessagesIntoTranscript, isConversationWindowAtTail } from './conversation-view.js';
+import { runRelayErrorCta, renderMessages, renderNoConversationState, restoreInFlightThinking, focusConversationMessageById, noteTranscriptJump, getTranscriptJumpEpoch, getTranscriptLiveRowEpoch, flushConversationDraft, hydrateConversationDraft, beginConversationDraftSwitch, isDraftSavePending, openStopTurnConfirmationForConversation, conversationHasActiveTurn, captureConversationReadingAnchor, restoreConversationReadingAnchor, detachConversationWindowFromTail, mergeMessagesIntoTranscript, isConversationWindowAtTail } from './conversation-view.js';
 import { mergeTailPage } from './transcript-reading-anchor.mjs';
 import { readWindowRetention } from './conversation-window-retention.mjs';
 import { MENU_SEPARATOR, bindLongPress, closeContextMenu, openContextMenu } from './context-menu.mjs';
@@ -134,6 +136,7 @@ import {
   pickerModelChoices,
 } from './provider-model-picker.mjs';
 import { rememberImageComposerValues } from './image-composer-ui.js';
+import { isNewChatImageProvider, newChatBootstrapProviderType, newChatImageSizes } from './image-provider-ui.mjs';
 import {
   conversationProviderIndicatorKey,
   conversationProviderIndicatorLabel,
@@ -292,28 +295,11 @@ let conversationListPaginationState = {
   hasLoadedOlderPages: false,
 };
 
-function mergeConversationRecord(current, next) {
-  const merged = {
-    ...(current && typeof current === 'object' ? current : {}),
-    ...(next && typeof next === 'object' ? next : {}),
-  };
-  // localTurnStatus is optimistic client state driven by one-shot message_status
-  // socket events. If the socket drops between a turn finishing and the event
-  // being delivered — a relay restart is the obvious case — the flag would stay
-  // 'processing' until it aged out, leaving the list row marked as working forever.
-  // The server's activeTurn flag is authoritative, so let it clear the flag.
-  if (next && typeof next === 'object' && next.activeTurn === false) {
-    delete merged.localTurnStatus;
-    delete merged.localTurnStatusUpdatedAt;
-  }
-  return merged;
-}
-
 function upsertConversationRecord(record) {
   const id = String(record?.id || '').trim();
   if (!id) return false;
   const hadExistingRecord = !!conversations[id];
-  conversations[id] = mergeConversationRecord(conversations[id], record);
+  conversations[id] = mergeConversationRecord(conversations[id], record, { draftSaving: isDraftSavePending(id) });
   // The relay's view of the session (state and live task set) is the truth
   // whenever a payload arrives; the events move it forward in between.
   applyFetchedTurnStateToConversation(conversations[id], record);
@@ -639,7 +625,7 @@ export function isConversationWorking(conversation) {
 function groupDisplayName(groupId) {
   const info = conversationGroups[groupId] || null;
   const head = info?.parentConversationId ? conversations[info.parentConversationId] : null;
-  return String(info?.name || head?.title || info?.displayName || 'Group').trim() || 'Group';
+  return String(info?.name || head?.title || info?.displayName || '').trim() || t('journal.group.fallbackName', 'Group');
 }
 
 /** A synthetic head's meta line: when its newest row was active, and how many rows it has. */
@@ -762,35 +748,35 @@ function paintConvList() {
       // "scroll for more" hint would point at a gesture that does nothing, and
       // "Searching…" must only show while something is actually loading.
       return (conversationFilterDrainActive || conversationListPaginationState.isLoading)
-        ? '<div class="conv-list-footer">Searching older conversations…</div>'
+        ? `<div class="conv-list-footer">${t('journal.list.searchingOlder', 'Searching older conversations…')}</div>`
         : '';
     }
     if (conversationListPaginationState.isLoading) {
-      return '<div class="conv-list-footer">Loading older conversations…</div>';
+      return `<div class="conv-list-footer">${t('journal.list.loadingOlder', 'Loading older conversations…')}</div>`;
     }
     if (conversationListPaginationState.hasMore || conversationListPaginationState.isPrefetching) {
-      return '<div class="conv-list-footer">Scroll for older conversations</div>';
+      return `<div class="conv-list-footer">${t('journal.list.scrollForOlder', 'Scroll for older conversations')}</div>`;
     }
     return '';
   })();
   if (items.length === 0) {
     if (activeOnly && !conversationListFirstPageLoaded) {
       // The list has not arrived yet: no "Nothing active" before it has.
-      list.innerHTML = '<div class="conv-active-empty conv-active-loading">Loading conversations…</div>';
+      list.innerHTML = `<div class="conv-active-empty conv-active-loading">${t('journal.list.loading', 'Loading conversations…')}</div>`;
       lastConvListHtml = '';
       return;
     }
     if (activeOnly) {
       // 🔥 on and nothing passes: say so, with the way back to the whole list.
-      const emptyText = activeFilter ? 'No active sessions match your filter' : 'Nothing active right now';
-      list.innerHTML = `<div class="conv-active-empty"><div>${emptyText}</div><button type="button" class="conv-active-empty-off" data-active-filter-off="1">Show all sessions</button></div>${footerHtml}`;
+      const emptyText = activeFilter ? t('journal.active.noneMatch', 'No active sessions match your filter') : t('journal.active.none', 'Nothing active right now');
+      list.innerHTML = `<div class="conv-active-empty"><div>${emptyText}</div><button type="button" class="conv-active-empty-off" data-active-filter-off="1">${t('journal.active.showAll', 'Show all sessions')}</button></div>${footerHtml}`;
       lastConvListHtml = '';
       scheduleConversationListBoundaryCheck();
       return;
     }
     const emptyText = activeFilter && inView.length > 0
-      ? 'No conversations match your filter'
-      : (conversationListArchivedView ? 'No archived conversations' : 'No conversations yet');
+      ? t('journal.list.noneMatch', 'No conversations match your filter')
+      : (conversationListArchivedView ? t('journal.list.noneArchived', 'No archived conversations') : t('journal.list.none', 'No conversations yet'));
     list.innerHTML = `<div style="padding:calc(6px * var(--ui-scale)) calc(7px * var(--ui-scale));color:var(--muted);font-size:0.85rem;text-align:center">${emptyText}</div>${footerHtml}`;
     lastConvListHtml = '';
     scheduleConversationListBoundaryCheck();
@@ -807,15 +793,15 @@ function paintConvList() {
     // Inline like the row's own buttons: the row's click handler must not
     // run (it would open the head and re-render the list first).
     // The full text is the title: a narrow sidebar shortens the pill with an ellipsis.
-    const title = waitingId ? `${text} · open the session that is waiting for you` : text;
+    const title = waitingId ? t('journal.group.pillWaitingTitle', '{summary} · open the session that is waiting for you', { summary: text }) : text;
     return `<span class="conv-group-summary conv-group-summary-${described.summary.strongest}" title="${escHtml(title)}"${waitingId ? ` data-open-waiting="${escHtml(waitingId)}" role="button" tabindex="0" onclick="event.stopPropagation();openConversation('${escHtml(waitingId)}',{fromList:true})"` : ''}>${escHtml(text)}</span>`;
   };
   const foldButtonHtml = (item) => {
     const forced = (groupDescriptions.get(item.group.id) || {}).forcedOpen === true || item.group.contextOnly === true || anyFilter;
     const label = forced
-      ? 'Open while the filter is on'
-      : (item.group.open ? 'Fold group' : 'Unfold group');
-    return `<button class="conv-group-fold" type="button" data-group-fold="${escHtml(item.group.id)}" aria-expanded="${item.group.open ? 'true' : 'false'}" aria-label="${label}" title="${label}"${forced ? ' disabled' : ''} onclick="toggleConversationGroupFold(event,'${escHtml(item.group.id)}')"><span class="conv-group-chevron${convListFoldTurning.has(item.group.id) ? ' conv-group-chevron-turn' : ''}" aria-hidden="true">›</span></button>`;
+      ? t('journal.group.openWhileFilter', 'Open while the filter is on')
+      : (item.group.open ? t('journal.group.fold', 'Fold group') : t('journal.group.unfold', 'Unfold group'));
+    return `<button class="conv-group-fold" type="button" data-group-fold="${escHtml(item.group.id)}" aria-expanded="${item.group.open ? 'true' : 'false'}" aria-label="${escHtml(label)}" title="${escHtml(label)}"${forced ? ' disabled' : ''} onclick="toggleConversationGroupFold(event,'${escHtml(item.group.id)}')"><span class="conv-group-chevron${convListFoldTurning.has(item.group.id) ? ' conv-group-chevron-turn' : ''}" aria-hidden="true">›</span></button>`;
   };
   const rowHtml = (c, item) => {
     const view = viewOf(c);
@@ -853,16 +839,16 @@ function paintConvList() {
     // which only the title gives way; the pill is never cut.
     const openCount = pendingByConversation[c.id];
     const titleRowHtml = openCount
-      ? `<div class="conv-title-row">${titleHtml}<span class="conv-open-questions">${openCount} open</span></div>`
+      ? `<div class="conv-title-row">${titleHtml}<span class="conv-open-questions">${tp('journal.list.openQuestions', { one: '{count} open', other: '{count} open' }, { count: openCount })}</span></div>`
       : titleHtml;
     return `
     <div class="conv-item worker-ui-${view.visualState}${view.working ? ' conv-working' : ''}${c.id === currentConvId ? ' active' : ''}${c.archived ? ' archived' : ''}${groupClass}" data-conversation-id="${c.id}"${groupAttr}${toneAttr} onclick="openConversation('${c.id}',{fromList:true})">
       ${titleRowHtml}
-      <div class="conv-meta"><span class="conv-meta-primary"><span class="conv-meta-date">${fmtDate(c.updatedAt)}</span><span class="conv-meta-count"> · ${c.messageCount} msg${c.messageCount !== 1 ? 's' : ''}</span></span>${pipelinePill}${item.kind === 'head' ? groupPillHtml(item) : ''}${infoButtonHtml}${providerIndicatorHtml}</div>
+      <div class="conv-meta"><span class="conv-meta-primary"><span class="conv-meta-date">${fmtDate(c.updatedAt)}</span><span class="conv-meta-count"> · ${tp('journal.list.messageCount', { one: '{count} msg', other: '{count} msgs' }, { count: c.messageCount })}</span></span>${pipelinePill}${item.kind === 'head' ? groupPillHtml(item) : ''}${infoButtonHtml}${providerIndicatorHtml}</div>
       ${c.archived
-        ? `<button class="conv-archive" onclick="unarchiveConv(event,'${c.id}')" title="Unarchive" aria-label="Unarchive">📂</button>`
-        : `<button class="conv-archive" onclick="archiveConv(event,'${c.id}')" title="Archive" aria-label="Archive">🗄️</button>`}
-      <button class="conv-delete" onclick="deleteConv(event,'${c.id}')" title="Delete">🗑</button>
+        ? `<button class="conv-archive" onclick="unarchiveConv(event,'${c.id}')" title="${escHtml(t('journal.row.unarchive', 'Unarchive'))}" aria-label="${escHtml(t('journal.row.unarchive', 'Unarchive'))}">📂</button>`
+        : `<button class="conv-archive" onclick="archiveConv(event,'${c.id}')" title="${escHtml(t('journal.row.archive', 'Archive'))}" aria-label="${escHtml(t('journal.row.archive', 'Archive'))}">🗄️</button>`}
+      <button class="conv-delete" onclick="deleteConv(event,'${c.id}')" title="${escHtml(t('common.action.delete', 'Delete'))}">🗑</button>
     </div>`;
   };
   // A group whose head is not in this view (made by hand, or its head is
@@ -873,7 +859,7 @@ function paintConvList() {
     // menu (right-click or long-press) renames or dissolves it.
     if (item.group.empty) {
       return `
-    <div class="conv-item conv-group-head conv-group-synthetic conv-group-empty worker-ui-offline" data-group-id="${escHtml(item.group.id)}" title="An agent moved the last session out of this group; rename or dissolve it from its menu.">
+    <div class="conv-item conv-group-head conv-group-synthetic conv-group-empty worker-ui-offline" data-group-id="${escHtml(item.group.id)}" title="${escHtml(t('journal.group.emptyTitle', 'An agent moved the last session out of this group; rename or dissolve it from its menu.'))}">
       <div class="conv-title">${escHtml(name)}</div>
       <div class="conv-meta"><span class="conv-meta-primary">${groupSessionCountText(0)}</span></div>
     </div>`;
@@ -930,15 +916,15 @@ const convListRowInfo = new Map();
  */
 function conversationRowInfoEntries({ origin = null, watched = '', scheduled = '' } = {}) {
   const entries = [];
-  if (origin?.label) entries.push({ id: 'origin', short: origin.kind === 'pipeline' ? 'pipeline step' : 'started by an agent', label: origin.label, origin });
-  if (watched) entries.push({ id: 'watched', short: 'watched', label: watched });
-  if (scheduled) entries.push({ id: 'scheduled', short: 'scheduled', label: scheduled });
+  if (origin?.label) entries.push({ id: 'origin', short: origin.kind === 'pipeline' ? t('journal.rowInfo.pipelineStep', 'pipeline step') : t('journal.rowInfo.startedByAgent', 'started by an agent'), label: origin.label, origin });
+  if (watched) entries.push({ id: 'watched', short: t('journal.rowInfo.watched', 'watched'), label: watched });
+  if (scheduled) entries.push({ id: 'scheduled', short: t('journal.rowInfo.scheduled', 'scheduled'), label: scheduled });
   return entries;
 }
 
 function conversationRowInfoButtonHtml(conversationId, entries) {
   if (!entries.length) return '';
-  const label = `Details: ${entries.map((entry) => entry.short).join(', ')}`;
+  const label = t('journal.rowInfo.details', 'Details: {items}', { items: entries.map((entry) => entry.short).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) });
   return `<button type="button" class="conv-info-btn" data-conv-info="${escHtml(conversationId)}" aria-haspopup="menu" aria-label="${escHtml(label)}" title="${escHtml(label)}">ⓘ</button>`;
 }
 
@@ -1046,8 +1032,8 @@ function syncConversationGroupsFoldAllButton(items, filterActive) {
   button.hidden = heads.length === 0;
   button.disabled = filterActive;
   const label = filterActive
-    ? 'Groups stay open while the filter is on'
-    : (anyOpen ? 'Fold all groups' : 'Unfold all groups');
+    ? t('journal.group.foldAllFiltered', 'Groups stay open while the filter is on')
+    : (anyOpen ? t('journal.group.foldAll', 'Fold all groups') : t('journal.group.unfoldAll', 'Unfold all groups'));
   const glyph = anyOpen ? '➖' : '➕';
   if (button.textContent !== glyph) button.textContent = glyph;
   if (button.title !== label) {
@@ -1308,7 +1294,7 @@ export function openOriginConversation(event, element, options = {}) {
   if (!id) return null;
   if (!conversations[id]) {
     // Deleted since the marker was drawn; the next render makes it plain text.
-    showTransientRelayNotice('That conversation is no longer in the list.');
+    showTransientRelayNotice(t('journal.open.goneFromList', 'That conversation is no longer in the list.'));
     renderConvList();
     return null;
   }
@@ -1418,14 +1404,14 @@ function showConversationUnknown(id, { lastOpenedBefore = '' } = {}) {
     if (lastOpenedBefore && lastOpenedBefore !== id) localStorage.setItem(LAST_OPENED_CONVERSATION_KEY, lastOpenedBefore);
     else localStorage.removeItem(LAST_OPENED_CONVERSATION_KEY);
   } catch {}
-  showTransientRelayNotice('That conversation is not on this relay. It may have been deleted.', 6000);
+  showTransientRelayNotice(t('journal.open.unknown', 'That conversation is not on this relay. It may have been deleted.'), 6000);
 }
 
 // The relay's words for a refused load, else its HTTP status.
 async function failedLoadReason(response) {
   let said = '';
   try { said = readableServerError((await response.clone().json())?.error); } catch {}
-  return said || `the relay answered HTTP ${response?.status}`;
+  return said || t('journal.open.httpStatus', 'the relay answered HTTP {status}', { status: response?.status });
 }
 
 export function openConversation(id, options = {}) {
@@ -1587,7 +1573,7 @@ async function openConversationNow(id, options = {}) {
     restoreInFlightThinking(null);
     renderMessages([]);
     // A new chat that did not load would look empty: say why; the composer keeps its text.
-    if (options.newChat) showTransientRelayNotice(`The new chat could not be loaded${loadRefusal ? `: ${loadRefusal}` : ''}. Open it again from the list.`, 8000);
+    if (options.newChat) showTransientRelayNotice(loadRefusal ? t('journal.open.newChatFailedReason', 'The new chat could not be loaded: {reason}. Open it again from the list.', { reason: loadRefusal }) : t('journal.open.newChatFailed', 'The new chat could not be loaded. Open it again from the list.'), 8000);
   }
   // A conversation the list does not hold (an archived one, a link) had only its id to show until now: the payload names it.
   if (r) syncOpenedConversationTitle(id);
@@ -1607,8 +1593,7 @@ async function openConversationNow(id, options = {}) {
 }
 
 function bootstrapProviderType(providerType = 'github') {
-  const normalized = normalizeNewConversationProviderType(providerType);
-  return normalized === 'openai-image' ? 'openai' : normalized;
+  return newChatBootstrapProviderType(normalizeNewConversationProviderType(providerType));
 }
 
 // What the shared picker (provider-model-picker.mjs) reads: the payloads this
@@ -1630,19 +1615,12 @@ function newConversationPickerSource(catalog = newConversationCatalogCache) {
   };
 }
 
-function openAIImageSizesForModel(modelId = '') {
-  const normalizedModel = String(modelId || '').trim().toLowerCase().replace(/^openai\//, '');
-  if (normalizedModel.startsWith('dall-e-2')) return ['256x256', '512x512', '1024x1024'];
-  if (normalizedModel.startsWith('dall-e-3')) return ['1024x1024', '1792x1024', '1024x1792'];
-  return ['auto', '1024x1024', '1536x1024', '1024x1536'];
-}
-
 function syncNewConversationReasoningLabel(providerType = 'github') {
   const label = document.querySelector('label[for="new-conversation-reasoning-select"]');
   if (!label) return;
   label.textContent = normalizeNewConversationProviderType(providerType) === 'openai-image'
-    ? 'Quality'
-    : 'Reasoning effort';
+    ? t('journal.newChat.quality', 'Quality')
+    : t('common.label.reasoningEffort', 'Reasoning effort');
 }
 
 function populateNewConversationSizeSelect(providerType = 'github', selectedModel = '') {
@@ -1651,13 +1629,13 @@ function populateNewConversationSizeSelect(providerType = 'github', selectedMode
   const status = document.getElementById('new-conversation-size-status');
   if (!select || !row) return;
   const normalizedProvider = normalizeNewConversationProviderType(providerType);
-  if (normalizedProvider !== 'openai-image') {
+  if (!isNewChatImageProvider(normalizedProvider)) {
     row.style.display = 'none';
     select.innerHTML = '';
     return;
   }
   row.style.display = 'block';
-  const sizes = openAIImageSizesForModel(selectedModel);
+  const sizes = newChatImageSizes(selectedModel);
   const preferred = String(localStorage.getItem(OPENAI_IMAGE_SIZE_STORAGE_KEY) || '').trim().toLowerCase();
   select.innerHTML = '';
   for (const size of sizes) {
@@ -1667,7 +1645,7 @@ function populateNewConversationSizeSelect(providerType = 'github', selectedMode
     select.appendChild(option);
   }
   select.value = sizes.includes(preferred) ? preferred : sizes[0];
-  if (status) status.textContent = 'Image size used for generated outputs in this chat.';
+  if (status) status.textContent = t('journal.newChat.imageSizeHelp', 'Image size used for generated outputs in this chat.');
 }
 
 // Read-only: the composer chip is the only place a tier is chosen (see
@@ -1704,7 +1682,7 @@ async function populateNewConversationReasoningSelect(selectedModel = '') {
   if (!modelId) {
     select.innerHTML = '';
     select.disabled = true;
-    if (status) status.textContent = 'No model selected.';
+    if (status) status.textContent = t('journal.newChat.noModel', 'No model selected.');
     return;
   }
   const provider = normalizeNewConversationProviderType(
@@ -1725,11 +1703,11 @@ async function populateNewConversationReasoningSelect(selectedModel = '') {
   if (!efforts.length) {
     const option = document.createElement('option');
     option.value = '';
-    option.textContent = 'Unavailable';
+    option.textContent = t('journal.newChat.effortUnavailable', 'Unavailable');
     select.appendChild(option);
     select.value = '';
     select.disabled = true;
-    if (status) status.textContent = 'Reasoning metadata unavailable for this model.';
+    if (status) status.textContent = t('journal.newChat.effortNoMetadata', 'Reasoning metadata unavailable for this model.');
     return;
   }
   for (const effort of efforts) {
@@ -1749,8 +1727,8 @@ async function populateNewConversationReasoningSelect(selectedModel = '') {
   select.disabled = false;
   if (status) {
     status.textContent = provider === 'openai-image'
-      ? 'Choose output quality for generated images.'
-      : 'Choose the effort used when this conversation starts.';
+      ? t('journal.newChat.qualityHelp', 'Choose output quality for generated images.')
+      : t('journal.newChat.effortHelp', 'Choose the effort used when this conversation starts.');
   }
 }
 
@@ -1947,7 +1925,7 @@ function newConversationCloudSuggestions(field) {
   const typed = branch?.value || '';
   const query = typed && typed === newConversationCloudBranchAutoFill ? '' : typed;
   return filterCloudBranchSuggestions(list.branches, query, { defaultBranch: list.defaultBranch })
-    .map((name) => ({ value: name, label: name, meta: name === list.defaultBranch ? 'default' : '' }));
+    .map((name) => ({ value: name, label: name, meta: name === list.defaultBranch ? t('journal.newChat.cloudDefaultBranch', 'default') : '' }));
 }
 
 function hideNewConversationCloudSuggestions(field) {
@@ -1977,7 +1955,7 @@ function renderNewConversationCloudSuggestions(field) {
   // The list could not be read from Claude Cloud: the recent repositories
   // are still offered, with the reason under them.
   const listError = field === 'repo' && newConversationCloudRepoList && newConversationCloudRepoList.ok === false
-    ? String(newConversationCloudRepoList.error?.message || 'The repositories could not be read from Claude Cloud.').trim()
+    ? String(newConversationCloudRepoList.error?.message || t('journal.newChat.cloudReposUnread', 'The repositories could not be read from Claude Cloud.')).trim()
     : '';
   if (!suggestions.length && !listError) {
     hideNewConversationCloudSuggestions(field);
@@ -2213,19 +2191,19 @@ function syncNewConversationCwdControls() {
   if (isCustom) {
     const manualPath = normalizeKnownCwdPath(manual?.value || '');
     status.textContent = manualPath
-      ? `This chat starts in ${manualPath}.`
-      : 'Enter the full path of the launch directory on the relay host.';
+      ? t('journal.newChat.cwdStartsIn', 'This chat starts in {path}.', { path: manualPath })
+      : t('journal.newChat.cwdEnterPath', 'Enter the full path of the launch directory on the relay host.');
     return;
   }
   const selectedPath = normalizeKnownCwdPath(select.value || '');
   if (selectedPath) {
-    status.textContent = `This chat starts in ${selectedPath}.`;
+    status.textContent = t('journal.newChat.cwdStartsIn', 'This chat starts in {path}.', { path: selectedPath });
     return;
   }
   const defaultPath = resolveNewConversationDefaultCwd();
   status.textContent = defaultPath
-    ? `This chat starts in ${defaultPath} (relay default).`
-    : 'This chat starts in the relay default directory.';
+    ? t('journal.newChat.cwdStartsInDefault', 'This chat starts in {path} (relay default).', { path: defaultPath })
+    : t('journal.newChat.cwdRelayDefault', 'This chat starts in the relay default directory.');
 }
 
 function populateNewConversationCwdSelect() {
@@ -2241,7 +2219,7 @@ function populateNewConversationCwdSelect() {
   const defaultPath = resolveNewConversationDefaultCwd();
   const defaultOption = document.createElement('option');
   defaultOption.value = '';
-  defaultOption.textContent = defaultPath ? `Default (${defaultPath})` : 'Default';
+  defaultOption.textContent = defaultPath ? t('journal.newChat.cwdDefaultPath', 'Default ({path})', { path: defaultPath }) : t('journal.newChat.cwdDefault', 'Default');
   select.appendChild(defaultOption);
   for (const option of options) {
     const entry = document.createElement('option');
@@ -2252,7 +2230,7 @@ function populateNewConversationCwdSelect() {
   }
   const customOption = document.createElement('option');
   customOption.value = NEW_CHAT_CUSTOM_CWD_VALUE;
-  customOption.textContent = 'Custom path…';
+  customOption.textContent = t('journal.newChat.cwdCustom', 'Custom path…');
   select.appendChild(customOption);
   const storedCwd = normalizeKnownCwdPath(localStorage.getItem(NEW_CHAT_CWD_STORAGE_KEY) || '');
   if (storedCwd) {
@@ -2318,7 +2296,7 @@ function applyNewConversationSetupState(setupRequired) {
       });
     }
   }
-  if (confirm) confirm.textContent = setupRequired ? 'Start chat anyway' : 'Start chat';
+  if (confirm) confirm.textContent = setupRequired ? t('journal.newChat.startAnyway', 'Start chat anyway') : t('journal.newChat.start', 'Start chat');
 }
 
 async function openNewConversationModelModal() {
@@ -2350,7 +2328,7 @@ async function openNewConversationModelModal() {
     deepseek: deepseekSettings || null,
     claudeApi: claudeApiSettings || null,
     openaiApi: openaiApiSettings || null,
-    geminiPlan: geminiPlanSettings || null, geminiApi: geminiApiSettings || null, openaiCodex: openaiCodexSettings || null, codexPlan: codexPlanSettings || null,
+    geminiPlan: geminiPlanSettings || null, geminiApi: geminiApiSettings || null, openaiCodex: openaiCodexSettings || null, codexPlan: codexPlanSettings || null, qwen: payloads.qwen || null,
     catalog: catalog || null,
   });
   applyNewConversationSetupState(isSetupRequired(readiness));
@@ -2363,7 +2341,7 @@ async function openNewConversationModelModal() {
   const options = newChatImportProviderOptions(newChatProviderOptions({
     copilot: copilotSettings, openai: settings, claude: claudeSettings, claudeApi: claudeApiSettings, openaiApi: openaiApiSettings,
     claudeCloud: claudeCloudSettings, cursor: cursorSettings, grok: grokSettings, deepseek: deepseekSettings,
-    geminiPlan: geminiPlanSettings, geminiApi: geminiApiSettings, openaiCodex: openaiCodexSettings, codexPlan: codexPlanSettings,
+    geminiPlan: geminiPlanSettings, geminiApi: geminiApiSettings, openaiCodex: openaiCodexSettings, codexPlan: codexPlanSettings, qwen: payloads.qwen,
   }));
   if (providerSelect) {
     providerSelect.replaceChildren(...options.map((option) => Object.assign(document.createElement('option'), { value: option.value, textContent: option.label })));
@@ -2384,7 +2362,7 @@ async function openNewConversationModelModal() {
   const confirm = document.getElementById('new-conversation-model-confirm');
   if (confirm) confirm.hidden = !options.length;
   if (options.length && !(await populateNewConversationModelSelect(providerSelect?.value || options[0].value))) {
-    showTransientRelayNotice(`${NO_MODELS_TEXT} in Settings → Providers.`, 5000);
+    showTransientRelayNotice(t('journal.newChat.noModelsNotice', '{noModels} in Settings → Providers.', { noModels: NO_MODELS_TEXT }), 5000);
     return;
   }
   const modelSelect = document.getElementById('new-conversation-model-select');
@@ -2455,7 +2433,7 @@ async function openBootstrappedConversation({
   const startedModel = String(payload?.selectedModel || payload?.preferredModel || '').trim();
   try { if (startedModel) localStorage.setItem(newChatModelStorageKey(selectedProvider), startedModel); } catch {}
   // The chosen size becomes the new chat's own, read when its composer is built.
-  if (selectedProvider === 'openai-image' && selectedSize) rememberImageComposerValues(conversationId, { size: selectedSize });
+  if (isNewChatImageProvider(selectedProvider) && selectedSize) rememberImageComposerValues(conversationId, { size: selectedSize });
   await refreshConversations();
   // No row (archived view open, the list did not answer): the answer fills one in.
   conversations[conversationId] = withBootstrappedRow(conversations[conversationId], bootstrappedConversationRow(conversationId, payload, { provider: bootstrapProviderType(selectedProvider), model: localStorage.getItem(newChatModelStorageKey(selectedProvider)) }));
@@ -2463,7 +2441,7 @@ async function openBootstrappedConversation({
   const opened = openConversation(conversationId, { newChat: true });
   hideNewConversationModelModal();
   await opened;
-  if (selectedProvider === 'openai-image') {
+  if (isNewChatImageProvider(selectedProvider)) {
     const contextTierSelect = document.getElementById('context-tier-select');
     if (contextTierSelect && selectedSize && Array.from(contextTierSelect.options).some((option) => option.value === selectedSize)) {
       contextTierSelect.value = selectedSize;
@@ -2496,7 +2474,7 @@ async function createNewConversation(selectedModel, selectedReasoningEffort = ''
   const confirmButton = document.getElementById('new-conversation-model-confirm');
   if (confirmButton) confirmButton.disabled = true;
   const selectedSize = String(document.getElementById('new-conversation-size-select')?.value || '').trim().toLowerCase();
-  if (selectedProvider === 'openai-image' && selectedSize) {
+  if (isNewChatImageProvider(selectedProvider) && selectedSize) {
     localStorage.setItem(OPENAI_IMAGE_SIZE_STORAGE_KEY, selectedSize);
   }
   try {
@@ -2524,11 +2502,11 @@ async function createNewConversation(selectedModel, selectedReasoningEffort = ''
       // Claude Cloud only: the repository (and branch) the session clones.
       cloudSource,
       projectImport,
-      title: 'New Conversation',
+      title: 'New Conversation', // i18n-ignore: the relay's placeholder title, compared as data
     });
     const nextConversationId = String(result?.conversationId || '').trim();
     if (!nextConversationId) {
-      showTransientRelayNotice('Could not start a new conversation session. Please try again.');
+      showTransientRelayNotice(t('journal.newChat.startFailedRetry', 'Could not start a new conversation session. Please try again.'));
       return;
     }
     await openBootstrappedConversation({
@@ -2586,15 +2564,15 @@ async function createNewConversation(selectedModel, selectedReasoningEffort = ''
       // A bridge provider's refusals (no key, switched off, a model it lacks): the settings.
       : (!recovered && (isModelBridgeKind(selectedProvider) || selectedProvider === 'openai-codex') ? newChatOpenAIApiRefusalActions(error?.payload?.code) : []);
     if (claudeApiActions.length) {
-      showNewConversationClaudeApiRefusal(error?.message || 'Claude API could not start this chat.', claudeApiActions, selectedModel, { startNewConversationOnSubscription, closeNewConversationModelModal, runRelayErrorCta });
+      showNewConversationClaudeApiRefusal(error?.message || t('journal.newChat.claudeApiFailed', 'Claude API could not start this chat.'), claudeApiActions, selectedModel, { startNewConversationOnSubscription, closeNewConversationModelModal, runRelayErrorCta });
       return;
     }
     if (!recovered && showProjectImportRefusal(error)) return;
     showTransientRelayNotice(recovered
       // The chat is usable, but its worker did not start, so say what broke.
-      ? `The chat was created, but its session could not start: ${error?.message || 'unknown error'}.`
+      ? t('journal.newChat.sessionStartFailed', 'The chat was created, but its session could not start: {reason}.', { reason: error?.message || t('common.error.unknown', 'unknown error') })
       // Otherwise the modal stays open so the user can fix the CWD/model and retry.
-      : (error?.message || 'Could not start a new conversation session.'));
+      : (error?.message || t('journal.newChat.startFailed', 'Could not start a new conversation session.')));
   } finally {
     setNewConversationInFlight(false);
     if (confirmButton) confirmButton.disabled = false;
@@ -2650,7 +2628,7 @@ export async function confirmNewConversationModel() {
 
 export async function newConversation() {
   if (IS_SHARED_VIEW) {
-    showTransientRelayNotice('Shared conversations are read-only.');
+    showTransientRelayNotice(t('journal.shared.readOnly', 'Shared conversations are read-only.'));
     return;
   }
   if (newConversationInFlight) return;
@@ -2881,8 +2859,8 @@ function announceConversationFilterResults() {
     const count = lastFilteredRowCount;
     if (conversationFilterDrainActive) {
       text = count
-        ? `${describeActiveMatchCount(count)} so far, searching older conversations`
-        : 'No active sessions yet, searching older conversations';
+        ? t('journal.filter.soFarSearching', '{matches} so far, searching older conversations', { matches: describeActiveMatchCount(count) })
+        : t('journal.filter.noActiveYet', 'No active sessions yet, searching older conversations');
     } else if (conversationListNeedsDrain()) {
       // The drain gave up with pages left, so the search is not complete.
       text = describeActiveMatchCount(count, { loadedOnly: true });
@@ -2894,7 +2872,7 @@ function announceConversationFilterResults() {
     if (!conversationListLoader.getState().hasMore) {
       text = describeFilterMatchCount(count);
     } else if (conversationFilterDrainActive) {
-      text = `${describeFilterMatchCount(count)} so far, searching older conversations`;
+      text = t('journal.filter.soFarSearching', '{matches} so far, searching older conversations', { matches: describeFilterMatchCount(count) });
     } else {
       // The drain gave up with pages left, so the search is not complete.
       text = describeFilterMatchCount(count, { loadedOnly: true });
@@ -2981,7 +2959,7 @@ export async function toggleArchivedConversations(next = !conversationListArchiv
   const toggle = document.getElementById('conv-archived-toggle');
   if (toggle) {
     toggle.setAttribute('aria-pressed', conversationListArchivedView ? 'true' : 'false');
-    toggle.title = conversationListArchivedView ? 'Back to the conversations' : 'Show archived conversations';
+    toggle.title = conversationListArchivedView ? t('journal.archived.back', 'Back to the conversations') : t('journal.archived.show', 'Show archived conversations');
     toggle.setAttribute('aria-label', toggle.title);
   }
   const banner = document.getElementById('conv-archived-banner');
@@ -2997,7 +2975,7 @@ async function setConversationArchived(id, archived, body = {}) {
   if (!result) return false;
   if (result.ok === false) {
     showTransientRelayNotice(
-      String(result.message || '').trim() || `This conversation could not be ${archived ? 'archived' : 'unarchived'}.`,
+      String(result.message || '').trim() || (archived ? t('journal.archive.failed', 'This conversation could not be archived.') : t('journal.archive.unarchiveFailed', 'This conversation could not be unarchived.')),
       6000,
     );
     return false;
@@ -3023,15 +3001,15 @@ function askBeforeArchive(id, confirmation) {
       resolve(value);
     };
     openSummaryModal({
-      title: 'Archive session',
+      title: t('journal.archive.confirmTitle', 'Archive session'),
       subtitle: title,
       kind: ARCHIVE_CONFIRM_KIND,
       bodyHtml: `
         <p>${escHtml(confirmation.message)}</p>
         <p>${escHtml(confirmation.detail)}</p>
         <div class="summary-modal-actions">
-          <button class="chat-title-action-btn" type="button" data-archive-confirm="1">🗄️ Archive</button>
-          <button class="chat-title-action-btn" type="button" data-archive-cancel="1">Cancel</button>
+          <button class="chat-title-action-btn" type="button" data-archive-confirm="1">🗄️ ${t('journal.row.archive', 'Archive')}</button>
+          <button class="chat-title-action-btn" type="button" data-archive-cancel="1">${t('common.action.cancel', 'Cancel')}</button>
         </div>
       `,
     });
@@ -3100,35 +3078,35 @@ function conversationMenuItems(id) {
         const step = groupMoveStep(memberIds, id, direction);
         return {
           id: `group-move-${direction}`,
-          label: direction === 'up' ? 'Move up' : 'Move down',
+          label: direction === 'up' ? t('journal.menu.moveUp', 'Move up') : t('journal.menu.moveDown', 'Move down'),
           disabled: !step,
           onSelect: () => { if (step) void placeConversationInGroupOrder(id, groupId, step.beforeConversationId); },
         };
       })
     : [];
   const groupEntries = !groupId
-    ? [{ id: 'group-add', label: 'Add to group…', onSelect: () => { openConversationGroupPicker(id); } }]
+    ? [{ id: 'group-add', label: t('journal.menu.addToGroup', 'Add to group…'), onSelect: () => { openConversationGroupPicker(id); } }]
     : [
         ...(isHead ? groupMenuItems(groupId) : []),
         ...(isHead ? [MENU_SEPARATOR] : []),
         ...stepEntries,
-        { id: 'group-move', label: 'Move to another group…', onSelect: () => { openConversationGroupPicker(id); } },
-        { id: 'group-remove', label: 'Remove from group', onSelect: () => { void removeConversationFromGroup(id); } },
+        { id: 'group-move', label: t('journal.menu.moveToGroup', 'Move to another group…'), onSelect: () => { openConversationGroupPicker(id); } },
+        { id: 'group-remove', label: t('journal.menu.removeFromGroup', 'Remove from group'), onSelect: () => { void removeConversationFromGroup(id); } },
       ];
   return [
-    { id: 'open', label: 'Open', onSelect: () => { void openConversation(id, { fromList: true }); } },
-    { id: 'edit-title', label: 'Edit title', onSelect: () => { void openFirst(() => window.openChatTitleEditor?.()); } },
+    { id: 'open', label: t('journal.menu.open', 'Open'), onSelect: () => { void openConversation(id, { fromList: true }); } },
+    { id: 'edit-title', label: t('journal.menu.editTitle', 'Edit title'), onSelect: () => { void openFirst(() => window.openChatTitleEditor?.()); } },
     MENU_SEPARATOR,
-    { id: 'stop-turn', label: 'Stop turn', disabled: !running, onSelect: () => { void openFirst(() => openStopTurnConfirmationForConversation(id)); } },
-    { id: 'kill-session', label: 'Kill session', disabled: !workerState && !sdkSessionId, onSelect: () => { void openFirst(() => window.openKillSessionConfirmation?.()); } },
+    { id: 'stop-turn', label: t('journal.menu.stopTurn', 'Stop turn'), disabled: !running, onSelect: () => { void openFirst(() => openStopTurnConfirmationForConversation(id)); } },
+    { id: 'kill-session', label: t('journal.menu.killSession', 'Kill session'), disabled: !workerState && !sdkSessionId, onSelect: () => { void openFirst(() => window.openKillSessionConfirmation?.()); } },
     MENU_SEPARATOR,
     ...groupEntries,
     MENU_SEPARATOR,
     ...botSessionMenuItems(id, conversation),
     conversation.archived === true
-      ? { id: 'unarchive', label: 'Unarchive', onSelect: () => { void unarchiveConv(null, id); } }
-      : { id: 'archive', label: 'Archive', onSelect: () => { void archiveConv(null, id); } },
-    { id: 'delete', label: 'Delete', danger: true, onSelect: () => { void deleteConv({ stopPropagation() {} }, id); } },
+      ? { id: 'unarchive', label: t('journal.row.unarchive', 'Unarchive'), onSelect: () => { void unarchiveConv(null, id); } }
+      : { id: 'archive', label: t('journal.row.archive', 'Archive'), onSelect: () => { void archiveConv(null, id); } },
+    { id: 'delete', label: t('common.action.delete', 'Delete'), danger: true, onSelect: () => { void deleteConv({ stopPropagation() {} }, id); } },
   ];
 }
 
@@ -3143,11 +3121,11 @@ function groupMenuItems(groupId) {
   // in a member that waits on a card as much as in one that works.
   const running = liveRows.filter((row) => conversationRowState(row, pendingByConversation).live).length;
   return [
-    { id: 'group-archive', label: `Archive group (${liveRows.length})`, disabled: !liveRows.length, onSelect: () => { void archiveConversationGroup(id); } },
-    { id: 'group-stop', label: `Stop all running (${running})`, disabled: !running, onSelect: () => { void stopConversationGroup(id); } },
-    { id: 'group-rename', label: 'Rename group', onSelect: () => { openConversationGroupRename(id); } },
+    { id: 'group-archive', label: t('journal.menu.archiveGroupCount', 'Archive group ({count})', { count: liveRows.length }), disabled: !liveRows.length, onSelect: () => { void archiveConversationGroup(id); } },
+    { id: 'group-stop', label: t('journal.menu.stopAllCount', 'Stop all running ({count})', { count: running }), disabled: !running, onSelect: () => { void stopConversationGroup(id); } },
+    { id: 'group-rename', label: t('journal.group.rename', 'Rename group'), onSelect: () => { openConversationGroupRename(id); } },
     ...projectGroupMenuItems(id),
-    { id: 'group-dissolve', label: 'Dissolve group', onSelect: () => { void dissolveConversationGroup(id); } },
+    { id: 'group-dissolve', label: t('journal.group.dissolve', 'Dissolve group'), onSelect: () => { void dissolveConversationGroup(id); } },
   ];
 }
 
@@ -3169,7 +3147,7 @@ function askConfirmation({ title, subtitle = '', message, detail = '', confirmLa
         ${detail ? `<p>${escHtml(detail)}</p>` : ''}
         <div class="summary-modal-actions">
           <button class="chat-title-action-btn" type="button" data-confirm="1">${escHtml(confirmLabel)}</button>
-          <button class="chat-title-action-btn" type="button" data-cancel="1">Cancel</button>
+          <button class="chat-title-action-btn" type="button" data-cancel="1">${t('common.action.cancel', 'Cancel')}</button>
         </div>
       `,
     });
@@ -3201,22 +3179,19 @@ async function archiveConversationGroup(groupId) {
   const pendingByConversation = getPendingQuestionCountsByConversation();
   const busy = liveRows.filter((row) => conversationRowState(row, pendingByConversation).live).length;
   const confirmed = await askConfirmation({
-    title: 'Archive group',
+    title: t('journal.group.archive', 'Archive group'),
     subtitle: name,
     kind: 'group-archive-confirm',
-    message: `Archive the ${liveRows.length} session${liveRows.length === 1 ? '' : 's'} of this group?`,
+    message: tp('journal.group.archiveConfirm', { one: 'Archive the {count} session of this group?', other: 'Archive the {count} sessions of this group?' }, { count: liveRows.length }),
     detail: busy
-      ? `${busy} of them ${busy === 1 ? 'is' : 'are'} still working and will stay; stop them first to archive everything.`
-      : 'Archiving stops their idle processes. The chats stay in the Archived view.',
-    confirmLabel: '🗄️ Archive group',
+      ? tp('journal.group.archiveBusy', { one: '{count} of them is still working and will stay; stop them first to archive everything.', other: '{count} of them are still working and will stay; stop them first to archive everything.' }, { count: busy })
+      : t('journal.group.archiveIdle', 'Archiving stops their idle processes. The chats stay in the Archived view.'),
+    confirmLabel: `🗄️ ${t('journal.group.archive', 'Archive group')}`,
   });
   if (!confirmed) return;
   const result = await archiveConversationGroupApi(groupId);
   if (!result) return;
-  if (result.ok === false) {
-    groupActionFailed(result, 'The group could not be archived.');
-    return;
-  }
+  if (result.ok === false) return groupActionFailed(result, t('journal.group.archiveFailed', 'The group could not be archived.'));
   const skipped = Array.isArray(result.skipped) ? result.skipped : [];
   for (const id of result.archived || []) {
     if (conversations[id]) conversations[id].archived = true;
@@ -3224,10 +3199,10 @@ async function archiveConversationGroup(groupId) {
   }
   renderConvList();
   if (skipped.length) {
-    const names = skipped.map((entry) => `“${String(entry.title || entry.id).trim()}”`).join(', ');
-    showTransientRelayNotice(`${result.archived?.length || 0} archived; still working and kept: ${names}.`, 8000);
+    const names = skipped.map((entry) => `“${String(entry.title || entry.id).trim()}”`).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b }));
+    showTransientRelayNotice(t('journal.group.archivedSkipped', '{count} archived; still working and kept: {names}.', { count: result.archived?.length || 0, names }), 8000);
   } else {
-    showTransientRelayNotice(`${result.archived?.length || 0} session${result.archived?.length === 1 ? '' : 's'} archived.`, 4000);
+    showTransientRelayNotice(tp('journal.group.archivedCount', { one: '{count} session archived.', other: '{count} sessions archived.' }, { count: result.archived?.length || 0 }), 4000);
   }
   // The relay's conversation_group_changed event applies the change in place.
 }
@@ -3237,28 +3212,30 @@ async function stopConversationGroup(groupId) {
   closeContextMenu();
   const name = groupDisplayName(groupId);
   const confirmed = await askConfirmation({
-    title: 'Stop all running',
+    title: t('journal.group.stopAll', 'Stop all running'),
     subtitle: name,
     kind: 'group-stop-confirm',
-    message: 'Stop every running turn and background task in this group?',
-    detail: 'Each session stops at its next safe point; the chats stay where they are.',
-    confirmLabel: '⏹ Stop all',
+    message: t('journal.group.stopConfirm', 'Stop every running turn and background task in this group?'),
+    detail: t('journal.group.stopDetail', 'Each session stops at its next safe point; the chats stay where they are.'),
+    confirmLabel: `⏹ ${t('journal.group.stopAllButton', 'Stop all')}`,
   });
   if (!confirmed) return;
   const result = await stopConversationGroupApi(groupId);
   if (!result) return;
   if (result.ok === false) {
-    groupActionFailed(result, 'The group could not be stopped.');
+    groupActionFailed(result, t('journal.group.stopFailed', 'The group could not be stopped.'));
     return;
   }
   const turns = result.turns?.length || 0;
   const tasks = result.tasks?.length || 0;
   const unstoppable = result.unstoppable?.length || 0;
   const parts = [];
-  if (turns) parts.push(`${turns} turn${turns === 1 ? '' : 's'}`);
-  if (tasks) parts.push(`${tasks} background task${tasks === 1 ? '' : 's'}`);
-  let text = parts.length ? `Stop requested for ${parts.join(' and ')}.` : 'Nothing was running in this group.';
-  if (unstoppable) text += ` ${unstoppable} task${unstoppable === 1 ? ' has' : 's have'} no Stop button; use Kill session there.`;
+  if (turns) parts.push(tp('journal.group.stopTurns', { one: '{count} turn', other: '{count} turns' }, { count: turns }));
+  if (tasks) parts.push(tp('journal.group.stopTasks', { one: '{count} background task', other: '{count} background tasks' }, { count: tasks }));
+  let text = !parts.length ? t('journal.group.stopNothing', 'Nothing was running in this group.')
+    : parts.length === 2 ? t('journal.group.stopRequestedBoth', 'Stop requested for {turns} and {tasks}.', { turns: parts[0], tasks: parts[1] })
+      : t('journal.group.stopRequested', 'Stop requested for {what}.', { what: parts[0] });
+  if (unstoppable) text += ` ${tp('journal.group.stopUnstoppable', { one: '{count} task has no Stop button; use Kill session there.', other: '{count} tasks have no Stop button; use Kill session there.' }, { count: unstoppable })}`;
   showTransientRelayNotice(text, 6000);
 }
 
@@ -3266,17 +3243,17 @@ async function stopConversationGroup(groupId) {
 async function dissolveConversationGroup(groupId) {
   closeContextMenu();
   const confirmed = await askConfirmation({
-    title: 'Dissolve group',
+    title: t('journal.group.dissolve', 'Dissolve group'),
     subtitle: groupDisplayName(groupId),
     kind: 'group-dissolve-confirm',
-    message: 'Dissolve this group? Its sessions stay, as single rows.',
-    confirmLabel: 'Dissolve',
+    message: t('journal.group.dissolveConfirm', 'Dissolve this group? Its sessions stay, as single rows.'),
+    confirmLabel: t('journal.group.dissolveButton', 'Dissolve'),
   });
   if (!confirmed) return;
   const result = await dissolveConversationGroupApi(groupId);
   if (!result) return;
   if (result.ok === false) {
-    groupActionFailed(result, 'The group could not be dissolved.');
+    groupActionFailed(result, t('journal.group.dissolveFailed', 'The group could not be dissolved.'));
     return;
   }
   // The relay's conversation_group_changed event applies the change in place.
@@ -3287,7 +3264,7 @@ async function removeConversationFromGroup(conversationId) {
   const result = await removeConversationFromGroupApi(conversationId);
   if (!result) return;
   if (result.ok === false) {
-    groupActionFailed(result, 'The conversation could not leave its group.');
+    groupActionFailed(result, t('journal.group.leaveFailed', 'The conversation could not leave its group.'));
     return;
   }
   // The relay's conversation_group_changed event applies the change in place.
@@ -3304,15 +3281,15 @@ export function openConversationGroupRename(groupId) {
   const info = conversationGroups[id];
   if (!info) return;
   openSummaryModal({
-    title: 'Rename group',
+    title: t('journal.group.rename', 'Rename group'),
     subtitle: groupDisplayName(id),
     kind: GROUP_RENAME_KIND,
     bodyHtml: `
       <form id="conv-group-rename-form" class="conv-group-form">
-        <input id="conv-group-rename-input" class="conv-group-input" type="text" maxlength="${GROUP_NAME_MAX_LENGTH}" value="${escHtml(info.name || '')}" placeholder="${escHtml(info.parentConversationId ? 'Leave empty to use the head session’s title' : 'Group name')}" autocomplete="off" spellcheck="false" aria-label="Group name">
+        <input id="conv-group-rename-input" class="conv-group-input" type="text" maxlength="${GROUP_NAME_MAX_LENGTH}" value="${escHtml(info.name || '')}" placeholder="${escHtml(info.parentConversationId ? t('journal.group.renameHeadHint', 'Leave empty to use the head session’s title') : t('journal.group.name', 'Group name'))}" autocomplete="off" spellcheck="false" aria-label="${escHtml(t('journal.group.name', 'Group name'))}">
         <div class="summary-modal-actions">
-          <button class="chat-title-action-btn" type="submit" data-rename-save="1">Save</button>
-          <button class="chat-title-action-btn" type="button" data-cancel="1">Cancel</button>
+          <button class="chat-title-action-btn" type="submit" data-rename-save="1">${t('common.action.save', 'Save')}</button>
+          <button class="chat-title-action-btn" type="button" data-cancel="1">${t('common.action.cancel', 'Cancel')}</button>
         </div>
       </form>
     `,
@@ -3327,7 +3304,7 @@ export function openConversationGroupRename(groupId) {
     const result = await renameConversationGroupApi(id, name);
     if (!result) return;
     if (result.ok === false) {
-      groupActionFailed(result, 'The group could not be renamed.');
+      groupActionFailed(result, t('journal.group.renameFailed', 'The group could not be renamed.'));
       return;
     }
     // The relay's conversation_group_changed event applies the change in place.
@@ -3365,21 +3342,21 @@ export function openConversationGroupPicker(conversationId) {
     ? choices.map((choice) => `
         <button class="conv-group-choice" type="button" data-group-choice="${escHtml(choice.id)}"${choice.current ? ' disabled aria-current="true"' : ''}>
           <span class="conv-group-choice-name">${escHtml(choice.name)}</span>
-          <span class="conv-group-choice-count">${choice.count} session${choice.count === 1 ? '' : 's'}${choice.current ? ' · current' : ''}</span>
+          <span class="conv-group-choice-count">${tp('journal.group.sessionCount', { one: '{count} session', other: '{count} sessions' }, { count: choice.count })}${choice.current ? ` · ${t('journal.group.current', 'current')}` : ''}</span>
         </button>`).join('')
-    : '<p class="conv-group-picker-empty">No groups yet. Make one below.</p>';
+    : `<p class="conv-group-picker-empty">${t('journal.group.pickerEmpty', 'No groups yet. Make one below.')}</p>`;
   openSummaryModal({
-    title: currentGroupId ? 'Move to another group' : 'Add to group',
+    title: currentGroupId ? t('journal.group.pickerMove', 'Move to another group') : t('journal.group.pickerAdd', 'Add to group'),
     subtitle: String(conversation.title || '').trim(),
     kind: GROUP_PICKER_KIND,
     bodyHtml: `
       <div id="conv-group-picker" class="conv-group-picker">
         <div class="conv-group-choices">${listHtml}</div>
         <form id="conv-group-create-form" class="conv-group-form">
-          <label class="conv-group-form-label" for="conv-group-create-input">New group</label>
+          <label class="conv-group-form-label" for="conv-group-create-input">${t('journal.group.new', 'New group')}</label>
           <div class="conv-group-form-row">
-            <input id="conv-group-create-input" class="conv-group-input" type="text" maxlength="${GROUP_NAME_MAX_LENGTH}" placeholder="Group name" autocomplete="off" spellcheck="false" aria-label="New group name">
-            <button class="chat-title-action-btn" type="submit" data-group-create="1">Create</button>
+            <input id="conv-group-create-input" class="conv-group-input" type="text" maxlength="${GROUP_NAME_MAX_LENGTH}" placeholder="${escHtml(t('journal.group.name', 'Group name'))}" autocomplete="off" spellcheck="false" aria-label="${escHtml(t('journal.group.newName', 'New group name'))}">
+            <button class="chat-title-action-btn" type="submit" data-group-create="1">${t('journal.group.create', 'Create')}</button>
           </div>
         </form>
       </div>
@@ -3394,7 +3371,7 @@ export function openConversationGroupPicker(conversationId) {
     const result = await moveConversationToGroupApi(id, button.dataset.groupChoice);
     if (!result) return;
     if (result.ok === false) {
-      groupActionFailed(result, 'The conversation could not join that group.');
+      groupActionFailed(result, t('journal.group.joinFailed', 'The conversation could not join that group.'));
       return;
     }
     // The relay's conversation_group_changed event applies the change in place.
@@ -3408,7 +3385,7 @@ export function openConversationGroupPicker(conversationId) {
     const result = await createConversationGroupApi({ name: name || null, conversationIds: [id] });
     if (!result) return;
     if (result.ok === false) {
-      groupActionFailed(result, 'The group could not be made.');
+      groupActionFailed(result, t('journal.group.createFailed', 'The group could not be made.'));
       return;
     }
     // The relay's conversation_group_changed event applies the change in place.
@@ -3446,16 +3423,16 @@ async function applyConversationListDrop(result, conversationId) {
   if (result.action === 'new-group') {
     const otherId = String(result.targetConversationId || '').trim();
     response = await createConversationGroupApi({ name: null, conversationIds: [otherId, id] });
-    fallback = 'The group could not be made.';
+    fallback = t('journal.group.createFailed', 'The group could not be made.');
     // Shown open, though nothing in it runs (which would fold it).
     if (response && response.ok !== false && response.group?.id) convListTransientOpenGroups.add(String(response.group.id));
     announcement = dropAnnouncement('new-group', { title, otherTitle: conversations[otherId]?.title });
   } else if (result.action === 'leave') {
     response = await removeConversationFromGroupApi(id);
-    fallback = 'The conversation could not leave its group.';
+    fallback = t('journal.group.leaveFailed', 'The conversation could not leave its group.');
   } else if (result.action === 'reorder' || result.action === 'join') {
     response = await placeConversationInGroupApi(id, { groupId: result.groupId, beforeConversationId: result.beforeConversationId ?? null });
-    fallback = result.action === 'join' ? 'The conversation could not join that group.' : 'The conversation could not be moved.';
+    fallback = result.action === 'join' ? t('journal.group.joinFailed', 'The conversation could not join that group.') : t('journal.group.moveFailed', 'The conversation could not be moved.');
     if (response && response.ok !== false) convListTransientOpenGroups.add(result.groupId);
   } else {
     return;
@@ -3521,11 +3498,11 @@ function bindConversationContextMenu(list) {
 
 export async function deleteConv(e, id) {
   e.stopPropagation();
-  if (!confirm('Delete this conversation?')) return;
+  if (!confirm(t('journal.delete.confirm', 'Delete this conversation?'))) return;
   const result = await deleteConversationApi(id);
   if (!result) return;
   if (result.ok === false) {
-    showTransientRelayNotice(String(result.message || '').trim() || 'This conversation could not be deleted.', 6000);
+    showTransientRelayNotice(String(result.message || '').trim() || t('journal.delete.failed', 'This conversation could not be deleted.'), 6000);
     return;
   }
   delete conversations[id];
@@ -3549,7 +3526,7 @@ export function clearOpenConversation({ history = true } = {}) {
   restoreInFlightThinking(null);
   renderMessages([]);
   const title = document.getElementById('chat-title');
-  if (title) title.textContent = 'Select or start a conversation';
+  if (title) title.textContent = t('journal.header.none', 'Select or start a conversation');
   window.syncChatTitleControls?.();
   updateSessionPill(null, null);
   updateCompactButton();

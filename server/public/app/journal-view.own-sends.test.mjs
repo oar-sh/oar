@@ -561,7 +561,7 @@ test('a 502 where nothing was stored, after the open put the row back: the row g
 
 test('a Resend refused with a 502 where nothing was stored, during a reopen: the open does not bring its row back', async () => {
   const kiln = history.get('conv-kiln');
-  kiln[59] = { ...kiln[59], kind: 'stopped', sourceMessageId: 'conv-kiln-059', text: '_(Stopped with the turn — not answered.)_' };
+  kiln[59] = { ...kiln[59], kind: 'stopped', sourceMessageId: 'conv-kiln-059', text: '_(Stopped with the turn — not answered.)_' }; // i18n-ignore: the marker kind
   const text = kiln[58].text;
   // The page binds its bubble buttons at start; this harness does it here.
   conversationView.initBubbleActionHandlers();

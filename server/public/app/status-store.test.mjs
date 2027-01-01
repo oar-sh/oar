@@ -6,7 +6,9 @@ import {
   loadStatusEventPage,
   mergeStatusEvents,
   recordStatusEvent,
+  STATUS_EVENT_TIME,
 } from './status-store.mjs';
+import { createTranslator } from './i18n-core.mjs';
 
 test('loadStatusEventPage returns newest events first and paginates older events', async () => {
   const prefix = `status-store-test-${Date.now()}`;
@@ -48,4 +50,11 @@ test('clearing client status storage does not alter server timeline events', asy
   const cleared = await loadStatusEventPage();
   const merged = mergeStatusEvents(cleared.items, [serverEvent]);
   assert.deepEqual(merged, [serverEvent]);
+});
+
+test('an event time prints what RC3\'s toLocaleString() printed, in en-US and de-DE', () => {
+  const at = new Date(2026, 11, 31, 14, 5, 3);
+  // An English UI formats in the browser's locale, as RC3 did.
+  assert.equal(createTranslator('en', {}, { browserLocale: 'en-US' }).fmtDate(at, STATUS_EVENT_TIME), '12/31/2026, 2:05:03 PM');
+  assert.equal(createTranslator('en', {}, { browserLocale: 'de-DE' }).fmtDate(at, STATUS_EVENT_TIME), '31.12.2026, 14:05:03');
 });

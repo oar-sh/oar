@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The owner dismisses a commit-check warning on the project page:
@@ -74,7 +75,7 @@ test.describe.serial("dismissing a commit-check warning", () => {
     const dialog = page.locator("dialog.project-warning-dismiss-dialog");
     await expect(dialog).toBeVisible();
     await dialog.locator(".project-reopen-submit").click();
-    await expect(dialog.locator(".project-reopen-error")).toHaveText("Say why you dismiss it.");
+    await expect(dialog.locator(".project-reopen-error")).toHaveText(tEn("project.notice.dismissWhy"));
     await dialog.locator('textarea[name="note"]').fill("its commit is in another repository");
     await dialog.locator(".project-reopen-submit").click();
     await expect(dialog).toHaveCount(0);

@@ -35,6 +35,8 @@ import { createAgentHandlers } from './pipeline-segments.mjs';
 import { PROJECTS_WITH_STEP_LINKS } from './pipeline-step-link.mjs';
 import { createProjectService } from './project-service.mjs';
 import { readProjectRef } from './session-project-ref.mjs';
+import { createTokenUsageService } from './token-usage-service.mjs';
+import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 
 const OWNER = { kind: 'person' };
 const QUIET = { warn() {}, log() {} };
@@ -153,7 +155,7 @@ function realPorts(db, { sessionsOff, usage, created, loopback, clock, groups })
   return dispatcher.pipelineCalls;
 }
 
-function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0, sessionsOff = false, excludeOthers = false, real = false, usage = null, defaultProvider = 'claude', peerPermission = 'full', peerStores = (asked) => asked || null, workspaceRoot = '', groups = null, images = null, agents = false, mcpServers = () => null, mcpHealthOf = () => null, stepLink = null, inboundEnabled = () => true, peerLevel = 0, peerHold = false } = {}) {
+function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0, sessionsOff = false, excludeOthers = false, real = false, usage = null, defaultProvider = 'claude', peerPermission = 'full', peerStores = (asked) => asked || null, workspaceRoot = '', groups = null, images = null, agents = false, mcpServers = () => null, mcpHealthOf = () => null, stepLink = null, inboundEnabled = () => true, peerLevel = 0, peerHold = false, stopping = 'stops', stopGraceMs } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   let clock = Date.parse('2026-12-18T08:00:00.000Z');
@@ -165,7 +167,7 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
   const due = [];
   const timers = {
     setTimeout: (fn, ms) => {
-      const entry = { fn, at: clock + ms, done: false };
+      const entry = { fn, at: clock + ms, ms, done: false };
       due.push(entry);
       return entry;
     },
@@ -174,6 +176,7 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
     clearInterval: () => {},
   };
   const raised = [];
+  const logged = [];
   const bus = createPipelineEventBus({ now: () => clock, logger: QUIET });
   const engine = createPipelineEngine({
     db,
@@ -188,7 +191,7 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
     now: () => clock,
     randomId,
     timers,
-    logger: QUIET,
+    logger: { log: (line) => logged.push(['log', line]), warn: (line) => logged.push(['warn', line]) },
   });
 
   // The dispatcher's pipelineCalls, faked: create_session makes the row a bootstrap would.
@@ -201,10 +204,16 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
   const tokens = new Map();
   // The origin a bootstrap through the internal create writes: the relay's pipelines made it.
   const insertConv = db.prepare(`INSERT INTO conversations (id, title, auto_compact_window, created_at, updated_at, origin_json) VALUES (?, ?, ?, ?, ?, '{"local":true,"conversationId":"pipelines"}')`);
+  // Held calls: while `gates.context` (a promise) is set the context read waits on it; while
+  // `gates.send` is set a send to the paired relay is queued there under the id the step chose
+  // (as the real dispatcher posts it) and answers once it settles; with `gates.unseen` the paired
+  // relay knows that id only once the send has landed.
+  const gates = { context: null, send: null, unseen: false };
   // This relay's context and archive routes, as the loopback reaches them.
   async function loopback(method, path) {
     const id = decodeURIComponent(path.split('/')[3] || '');
     if (method === 'GET' && path.startsWith('/api/context/')) {
+      if (gates.context) await gates.context;
       const row = db.prepare('SELECT auto_compact_window FROM conversations WHERE id = ?').get(id);
       if (tokens.get(id) instanceof Error) throw tokens.get(id);
       return { autoCompactWindow: storedWindow(row?.auto_compact_window ?? null, id), ...(tokens.has(id) ? { snapshot: { used_total_tokens: tokens.get(id) } } : {}) };
@@ -222,8 +231,46 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
   }
   // A paired relay (relay-b, "peer-b"): its sessions, the sends and waits that reach it, its archive.
   const peer = { id: 'rr_b', name: 'peer-b', relayId: 'relay-b', permission: peerPermission, projectsLevel: peerLevel, ...(peerHold ? { identityHold: true } : {}) };
-  const far = { sessions: new Map(), sent: [], waits: [], archived: [], reads: [], turn: new Map() };
+  const far = { sessions: new Map(), sent: [], waits: [], archived: [], reads: [], turn: new Map(), stops: [] };
   const farMissing = () => new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.notFound, 'not found', { status: 404 });
+  // The stop routes as messages-routes.mjs answers them, keyed by messageId. A session's live
+  // turn is its processing row not steered into another; `steered` holds the rows pushed into
+  // a live turn. cancel-turn stops the live turn only when the id is its; cancel-queued-turn
+  // withdraws a pending or parked row and pulls a steered one back out. A peer denies the
+  // withdraw (its route policy). stopping: 'stops' ends the turn, 'ignores' leaves it, 'throws'.
+  const steered = new Set();
+  function turnRoute(ctx, action, session, messageId) {
+    far.stops.push({ ctx, action, session, body: { messageId } });
+    if (stopping === 'throws') throw new Error('the relay did not answer');
+    if (!ctx.relay.local) {
+      if (action === 'cancel-queued-turn') throw new RemoteRelayError(REMOTE_RELAY_ERROR_CODES.forbidden, 'not allowed for a peer', { status: 403 });
+      const live = [...far.turn].find(([, status]) => status === 'running')?.[0];
+      if (!live) return { queued: false, acknowledgement: 'no-active-turn' };
+      if (messageId && messageId !== live) return { queued: false, acknowledgement: 'already-finished', activeMessageId: live };
+      if (stopping === 'stops') far.turn.set(live, 'stopped');
+      return { queued: true, acknowledgement: 'stop-queued', activeMessageId: live };
+    }
+    const rowOf = (id) => db.prepare('SELECT id, conversation_id, status FROM queue WHERE id = ?').get(id);
+    if (action === 'cancel-turn') {
+      const live = db.prepare("SELECT id FROM queue WHERE conversation_id = ? AND status = 'processing'").all(session).find((row) => !steered.has(row.id))?.id;
+      if (!live) return { queued: false, acknowledgement: 'no-active-turn' };
+      if (messageId && messageId !== live) return { queued: false, acknowledgement: rowOf(messageId)?.status === 'processing' ? 'message-mismatch' : 'already-finished', activeMessageId: live };
+      if (stopping === 'stops') db.prepare("UPDATE queue SET status = 'cancelled' WHERE id = ?").run(live);
+      return { queued: true, acknowledgement: 'stop-queued', activeMessageId: live };
+    }
+    const row = rowOf(messageId);
+    if (!row) return { cancelled: false, acknowledgement: 'not-found' };
+    if (row.conversation_id !== session) return { cancelled: false, acknowledgement: 'conversation-mismatch' };
+    if (row.status === 'processing') {
+      if (!steered.has(row.id)) return { cancelled: false, acknowledgement: 'already-processing' };
+      steered.delete(row.id); // the worker confirms the un-steer
+      db.prepare("UPDATE queue SET status = 'cancelled' WHERE id = ?").run(row.id);
+      return { cancelled: false, acknowledgement: 'cancel-requested' };
+    }
+    if (!['pending', 'parked'].includes(row.status)) return { cancelled: false, acknowledgement: 'already-finished' };
+    db.prepare("UPDATE queue SET status = 'cancelled' WHERE id = ?").run(row.id);
+    return { cancelled: true, acknowledgement: 'cancelled' };
+  }
   const fakePorts = {
     actions: {
       async create_session(ctx, args) {
@@ -241,8 +288,10 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
       },
       async send(ctx, args) {
         far.sent.push({ ctx, args });
-        const id = `msg-${far.sent.length}`;
-        far.turn.set(id, 'running');
+        const id = gates.send && ctx.presetMessageId ? ctx.presetMessageId : `msg-${far.sent.length}`;
+        if (!gates.unseen) far.turn.set(id, 'running');
+        if (gates.send) await gates.send;
+        if (gates.unseen) far.turn.set(id, 'running');
         return { status: 'queued', session: args.session, message_id: id };
       },
       async wait(ctx, args) {
@@ -268,8 +317,10 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
         : null;
     },
     adjustLocalCreates(conversationId, delta) { localCreates += delta; },
-    async call(ctx, method, path) {
+    async call(ctx, method, path, options = {}) {
       calls.push({ ctx, method, path });
+      const turnAction = method === 'POST' && /^\/api\/conversation\/[^/]+\/cancel-(queued-)?turn$/.test(path) ? path.split('/').pop() : '';
+      if (turnAction) return turnRoute(ctx, turnAction, decodeURIComponent(path.split('/')[3]), String(options.body?.messageId ?? '').trim());
       if (!ctx.relay.local) {
         far.reads.push({ method, path });
         const id = decodeURIComponent(path.split('/')[3] || '');
@@ -319,6 +370,7 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
     mcpHealthOf,
     ...(stepLink ? { stepLink } : {}),
     ...(inboundEnabled ? { inboundEnabled } : {}),
+    ...(stopGraceMs === undefined ? {} : { stopGraceMs }),
   });
   executors.register();
   // agents: the real agent handler (pipeline-segments.mjs), its events still recorded.
@@ -341,7 +393,7 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
   });
   const events = [];
 
-  const h = { db, engine, pipelines, executors, ports, created, calls, archived, messages, queued, kinds, woken, raised, far, events, tokens };
+  const h = { db, engine, pipelines, executors, ports, created, calls, archived, messages, queued, kinds, woken, raised, far, events, tokens, logged, steered, gates, due };
   h.run = (id) => {
     const { run, steps } = engine.readRun(id);
     return { ...run, steps };
@@ -365,7 +417,8 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
     engine.submitStepResult({ run: runId, step: step.id, outputs, status, ...(status === 'failed' ? { note: 'no' } : {}), caller: { relayId: 'relay-a', conversationId: step.conversationId } });
     await h.settle();
   };
-  h.tick = async (ms) => {
+  // `fire`: the timers due after `ms`, without waiting for the engine (a held call keeps it busy).
+  h.fire = (ms) => {
     clock += ms;
     for (const entry of due) {
       if (!entry.done && entry.at <= clock) {
@@ -373,6 +426,9 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
         entry.fn();
       }
     }
+  };
+  h.tick = async (ms) => {
+    h.fire(ms);
     await h.settle();
   };
   // A session's turn ends without the step ending: it is idle (no turn queued or running).
@@ -1205,6 +1261,19 @@ test('an image step without images or options sends the prompt alone; an agent s
   assert.match(g.messages[0].body, /step_result/);
 });
 
+test('a pipeline step cannot run on provider qwen: image steps stay OpenAI\'s, nothing is created', async () => {
+  for (const executor of ['{ provider: qwen, model: qwen-image-3.5 }', '{ provider: Qwen }']) {
+    const h = setup(IMAGE(executor));
+    imageStep(h);
+    const step = h.step(await h.trigger('pic'), 'a');
+    assert.equal(step.state, 'failed', executor);
+    assert.equal(step.error?.code, 'executor_refused');
+    assert.match(step.error?.message, /qwen \(Qwen Image\) is not a pipeline executor; an image step runs on provider openai/);
+    assert.equal(h.created.length, 0);
+    assert.equal(h.far.sent.length, 0);
+  }
+});
+
 test('an image step on a paired relay is not built yet: nothing is created or sent there', async () => {
   const h = setup(IMAGE('{ relay: peer-b, provider: openai, model: gpt-image-2 }'));
   imageStep(h);
@@ -1989,7 +2058,7 @@ test('reminder: after a restart a paired step polls its newest prompt, the remin
   assert.equal(h.far.waits.at(-1).args.message_id, 'msg-2');
 });
 
-test('reminder: a paired step that ended during the send, or whose state write is refused, keeps no id and gets no poll for the reminder', async () => {
+test('reminder: a paired step that ended during the send keeps the reminder\'s id for its stop and gets no poll for it; one whose state write is refused sends nothing', async () => {
   for (const how of ['ended', 'refused']) {
     const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
     const runId = await h.trigger('one');
@@ -2013,11 +2082,19 @@ test('reminder: a paired step that ended during the send, or whose state write i
       touch: () => true,
     };
     assert.equal(await h.executors.remind(ctx, 'Hand it in.'), false, how);
-    assert.equal(h.far.sent.length, 2, `${how}: the reminder went out`);
-    assert.deepEqual(ownIds(h, a), ['msg-1'], `${how}: no id kept`);
+    if (how === 'ended') {
+      assert.equal(h.far.sent.length, 2, 'ended: the reminder went out');
+      assert.ok(ownIds(h, a).includes('msg-2'), 'ended: the id it took is kept, so a stop acts on it');
+    } else {
+      assert.equal(h.far.sent.length, 1, 'refused: nothing is sent');
+      assert.deepEqual(ownIds(h, a), ['msg-1'], 'refused: no id kept');
+    }
     await h.settle();
+    const asked = () => h.far.waits.filter((wait) => wait.args.message_id === 'msg-2').length;
+    const before = asked();
     await h.tick(10_000);
-    assert.ok(!h.far.waits.some((wait) => wait.args.message_id === 'msg-2'), `${how}: no poll for the reminder`);
+    await h.tick(10_000);
+    assert.equal(asked(), before, `${how}: no poll for the reminder`);
   }
 });
 
@@ -2294,7 +2371,7 @@ test('a paired relay that shares no projects, or is too old for a step link, is 
   }
 });
 
-test('a session a later step runs in again follows to that step\'s slice; a permanent executor\'s session is never linked', async () => {
+test('a session a later step runs in again follows to that step\'s slice', async () => {
   const h = setup(CHAIN('{ provider: claude, model: opus, scope: run }'), { stepLink: (step) => ({ homeRelayId: 'relay-a', projectId: h.ids.project, sliceId: h.ids[step.segment] }) });
   const projects = createProjectService({ db: h.db, selfRelayId: 'relay-a', logger: QUIET });
   projects.createProject(OWNER, { key: 'alpha', name: 'Alpha' });
@@ -2309,9 +2386,420 @@ test('a session a later step runs in again follows to that step\'s slice; a perm
   await h.result(runId, 'a', { x: '1' });
   assert.equal(h.step(runId, 'b').conversationId, conv, 'b runs in a\'s session');
   assert.deepEqual([linkOf(conv).homeRelayId, linkOf(conv).projectId, linkOf(conv).sliceId], ['relay-a', h.ids.project, h.ids.b]);
+});
 
-  const perm = setup(ONE('{ kind: permanent, session: conv-perm }'), { stepLink: LINKED });
-  perm.db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv-perm', 'Mine', 'x', 'x')`).run();
-  assert.equal(perm.step(await perm.trigger('one'), 'a').state, 'running');
-  assert.equal(perm.convRow('conv-perm').project_ref_json, null);
+test('a permanent executor here serves two slices one after the other: each slice gets exactly its own turns, a late report of the first too', async () => {
+  const sliceOfRun = new Map();
+  const h = setup(ONE('{ kind: permanent, session: conv-perm }'), {
+    stepLink: (step, run) => {
+      if (!sliceOfRun.has(run.id)) sliceOfRun.set(run.id, sliceOfRun.size ? h.ids.b : h.ids.a);
+      return { homeRelayId: 'relay-a', projectId: h.ids.project, sliceId: sliceOfRun.get(run.id) };
+    },
+  });
+  const projects = createProjectService({ db: h.db, selfRelayId: 'relay-a', logger: QUIET });
+  projects.createProject(OWNER, { key: 'alpha', name: 'Alpha' });
+  projects.addMilestone(OWNER, 'alpha', { key: 'm1', title: 'First' });
+  for (const key of ['a', 'b']) projects.addSlice(OWNER, 'alpha', { milestone: 'm1', key, title: key });
+  const view = projects.readProject('alpha', { historyLimit: 0 });
+  h.ids = { project: view.project.id, ...Object.fromEntries(view.milestones[0].slices.map((slice) => [slice.key, slice.id])) };
+  h.db.prepare(`INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('conv-perm', 'Mine', 'x', 'x')`).run();
+  const tokens = createTokenUsageService({ db: h.db, now: () => Date.parse('2026-12-18T08:00:00.000Z'), timeZone: 'UTC', logger: QUIET });
+  const report = (turnId, inputTokens) => {
+    const parsed = normalizeTurnTokenUsageReport({ conversationId: 'conv-perm', turnId, runId: 'worker-run', models: [{ model: 'opus', inputTokens }] });
+    assert.equal(parsed.ok, true, parsed.error);
+    tokens.recordTurn({ conversationId: 'conv-perm', provider: 'claude', billing: '', report: parsed.report });
+  };
+  const filed = () => h.db.prepare('SELECT turn_id, slice_id, input_tokens FROM project_usage_turns ORDER BY input_tokens').all().map((row) => [row.turn_id, row.slice_id, row.input_tokens]);
+
+  const first = await h.trigger('one');
+  const a1 = h.step(first, 'a');
+  assert.equal(a1.conversationId, 'conv-perm');
+  assert.equal(readProjectRef(h.convRow('conv-perm').project_ref_json).sliceId, h.ids.a, 'the first step\'s slice');
+  const [prompt1] = ownIds(h, a1);
+  report(prompt1, 10); // a report while the turn runs
+  // step_result comes in before the turn has ended: its last report comes after the next step's dispatch.
+  await h.result(first, 'a', {});
+  const second = await h.trigger('one');
+  const a2 = h.step(second, 'a');
+  assert.equal(a2.state, 'running');
+  assert.equal(readProjectRef(h.convRow('conv-perm').project_ref_json).sliceId, h.ids.b, 'the link followed to the second step');
+  const [prompt2] = ownIds(h, a2);
+  report(prompt1, 20);
+  report('turn-owner', 30); // a turn no step queued (the owner's): under the session's link of the moment
+  report(prompt2, 40);
+  assert.deepEqual(filed(), [[prompt1, h.ids.a, 20], ['turn-owner', h.ids.b, 30], [prompt2, h.ids.b, 40]]);
+});
+
+// -- a cancel, stop or cancel_step stops the step session's own turn -----------
+// The fake routes answer as messages-routes.mjs does; another turn in the step's
+// session (the owner's, another run's) must stay running, a queued prompt be withdrawn.
+
+const queueStatus = (h, id) => h.db.prepare('SELECT status FROM queue WHERE id = ?').get(id)?.status;
+const setQueue = (h, id, status) => h.db.prepare('UPDATE queue SET status = ? WHERE id = ?').run(status, id);
+// Someone else's turn in the step's session: the owner typed while the step ran.
+const othersTurn = (h, conversationId, id = 'q-owner') => h.db.prepare(`INSERT INTO queue (id, conversation_id, text, status, timestamp) VALUES (?, ?, 'mine', 'processing', 'x')`).run(id, conversationId);
+const stopsOf = (h) => h.far.stops.map((stop) => [stop.action, stop.body.messageId]);
+
+for (const action of ['cancel', 'stop']) {
+  test(`${action} during an agent step: its running turn is stopped by its message id, with the step scope`, async () => {
+    const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+    const runId = await h.trigger('one');
+    const a = h.step(runId, 'a');
+    const [prompt] = ownIds(h, a);
+    setQueue(h, prompt, 'processing');
+    h.engine.controlRun(runId, { action, actor: OWNER });
+    await h.settle();
+    assert.deepEqual(stopsOf(h), [['cancel-turn', prompt]]);
+    assert.equal(h.far.stops[0].session, a.conversationId);
+    assert.deepEqual(h.far.stops[0].ctx.callerAuth, { internal: true, pipelineStep: { conversationId: a.conversationId } });
+    assert.equal(h.far.stops[0].ctx.relay.local, true);
+    assert.equal(queueStatus(h, prompt), 'cancelled', 'no turn of it runs after');
+    const step = h.step(runId, 'a');
+    assert.equal(step.state, 'cancelled');
+    assert.equal(step.turnStop.outcome, 'stopped');
+    assert.equal(step.turnStop.acknowledgement, 'stop-queued');
+    assert.ok(h.logged.some(([level, line]) => level === 'log' && line.includes(`(${a.id}): its session stopped its turn (session ${a.conversationId}, stop-queued)`)), JSON.stringify(h.logged));
+  });
+}
+
+test('cancel while the owner\'s turn runs in the step\'s session: that turn keeps running, the step\'s queued prompt is withdrawn', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  const [prompt] = ownIds(h, a);
+  othersTurn(h, a.conversationId);
+  assert.equal(queueStatus(h, prompt), 'pending');
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-queued-turn', prompt]], 'no cancel-turn: the live turn is not the step\'s');
+  assert.equal(queueStatus(h, 'q-owner'), 'processing', 'the owner\'s turn is not stopped');
+  assert.equal(queueStatus(h, prompt), 'cancelled', 'the step\'s prompt never runs');
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'stopped');
+  assert.equal(h.step(runId, 'a').turnStop.acknowledgement, 'cancelled');
+});
+
+test('stop with the step\'s prompt still queued and no turn running: the prompt is withdrawn, nothing is left pending', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  const [prompt] = ownIds(h, a);
+  h.engine.controlRun(runId, { action: 'stop', actor: OWNER });
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-queued-turn', prompt]]);
+  assert.equal(queueStatus(h, prompt), 'cancelled');
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM queue WHERE conversation_id = ? AND status IN ('pending', 'parked', 'processing')").get(a.conversationId).n, 0);
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'stopped');
+  assert.equal(h.run(runId).error?.code, 'stopped');
+});
+
+test('cancel_step of a step whose prompt was steered into another turn: it is pulled back out, that turn keeps running', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  const [prompt] = ownIds(h, a);
+  othersTurn(h, a.conversationId, 'q-other-run');
+  setQueue(h, prompt, 'processing');
+  h.steered.add(prompt);
+  h.engine.controlRun(runId, { action: 'cancel_step', step: a.id, actor: OWNER });
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-turn', prompt], ['cancel-queued-turn', prompt]]);
+  assert.equal(queueStatus(h, 'q-other-run'), 'processing', 'the turn it was steered into is not stopped');
+  assert.equal(queueStatus(h, prompt), 'cancelled');
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'stopped');
+  assert.equal(h.step(runId, 'a').turnStop.acknowledgement, 'cancel-requested');
+});
+
+test('a session that ignores the stop: the step notes it, the relay log warns, the run still ends', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true, stopping: 'ignores', stopGraceMs: 0 });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  setQueue(h, ownIds(h, a)[0], 'processing');
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  await h.settle();
+  const step = h.step(runId, 'a');
+  assert.equal(step.turnStop.outcome, 'ignored');
+  assert.match(step.turnStop.message, /still ran 0 s after the stop/);
+  assert.ok(h.logged.some(([level, line]) => level === 'warn' && line.includes(`(${a.id}): its session did not stop its turn`)), JSON.stringify(h.logged));
+  assert.equal(h.run(runId).state, 'cancelled');
+});
+
+test('a step whose turn already ended: nothing is sent, the step says idle, the owner\'s turn is untouched', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  h.idle(a.conversationId);
+  othersTurn(h, a.conversationId);
+  h.engine.controlRun(runId, { action: 'stop', actor: OWNER });
+  await h.settle();
+  assert.equal(h.far.stops.length, 0);
+  assert.equal(queueStatus(h, 'q-owner'), 'processing');
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'idle');
+});
+
+test('cancel_step of a step on a paired relay: its turn there is stopped by its message id through the pairing', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  assert.equal(a.state, 'running');
+  const [prompt] = ownIds(h, a);
+  assert.equal(h.far.turn.get(prompt), 'running');
+  h.engine.controlRun(runId, { action: 'cancel_step', step: a.id, actor: OWNER });
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-turn', prompt]]);
+  assert.notEqual(h.far.stops[0].ctx.relay.local, true);
+  assert.equal(h.far.stops[0].ctx.relay.relayId, 'relay-b');
+  assert.equal(h.far.stops[0].ctx.callerAuth?.pipelineStep, undefined, 'the step scope is for this relay\'s loopback only');
+  assert.equal(h.far.stops[0].session, a.conversationId);
+  assert.equal(h.far.turn.get(prompt), 'stopped');
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'stopped');
+});
+
+test('cancel with the step\'s prompt still queued on a paired relay: another turn there runs on, the step says "queued prompt not withdrawn (paired relay)"', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true, stopGraceMs: 0 });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  const [prompt] = ownIds(h, a);
+  h.far.turn.set(prompt, 'queued');
+  h.far.turn.set('msg-other', 'running'); // another run's turn in that session
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-turn', prompt]], 'the stop by its own id only, no withdraw the peer would refuse');
+  assert.equal(h.step(runId, 'a').turnStop.acknowledgement, 'already-finished');
+  assert.equal(h.far.turn.get('msg-other'), 'running');
+  const step = h.step(runId, 'a');
+  assert.equal(step.turnStop.outcome, 'not_withdrawn');
+  assert.match(step.turnStop.message, /^queued prompt not withdrawn \(paired relay\)/);
+  assert.ok(h.logged.some(([level, line]) => level === 'warn' && line.includes(`(${a.id}): its queued prompt was not withdrawn`) && line.includes('queued prompt not withdrawn (paired relay)')), JSON.stringify(h.logged));
+  assert.equal(h.run(runId).state, 'cancelled');
+});
+
+test('a stop the relay does not answer: the step says failed, the run still ends', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true, stopping: 'throws' });
+  const runId = await h.trigger('one');
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  await h.settle();
+  const step = h.step(runId, 'a');
+  assert.equal(step.turnStop.outcome, 'failed');
+  assert.equal(step.turnStop.message, 'the relay did not answer');
+  assert.equal(h.run(runId).state, 'cancelled');
+});
+
+// -- a stop while a send into the step's session is still out -------------------
+// The id is the step's before the send goes out, so the stop always has it.
+
+/** A gate: `open()` lets the held calls answer. */
+function gate() {
+  let open;
+  const held = new Promise((resolve) => { open = resolve; });
+  return { held, open };
+}
+/** Lets the engine's queued work run while a held call keeps it from going idle. */
+async function spin(until, what) {
+  for (let round = 0; round < 50; round += 1) {
+    if (until()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.fail(`never: ${what}`);
+}
+
+test('cancel while a paired step\'s prompt send is still out: its turn there is stopped by the id it was sent under', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+  const sending = gate();
+  h.gates.send = sending.held;
+  const { runId } = h.engine.trigger({ pipeline: 'one', source: MANUAL, inputs: {} });
+  await spin(() => h.far.sent.length === 1, 'the prompt is sent');
+  const a = h.step(runId, 'a');
+  const chosen = h.far.sent[0].ctx.presetMessageId;
+  assert.ok(chosen, 'the send carries the id chosen before it');
+  assert.deepEqual(ownIds(h, a), [chosen], 'the id is the step\'s before the send answers');
+  assert.equal(h.far.turn.get(chosen), 'running');
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  sending.open();
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-turn', chosen]]);
+  assert.equal(h.far.turn.get(chosen), 'stopped', 'no turn of it runs there after');
+  const step = h.step(runId, 'a');
+  assert.equal(step.state, 'cancelled');
+  assert.equal(step.turnStop.outcome, 'stopped');
+});
+
+test('cancel while a paired step\'s reminder send is still out: the reminder\'s turn there is stopped too', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  const sending = gate();
+  h.gates.send = sending.held;
+  h.far.turn.set('msg-1', 'done');
+  h.fire(10_000); // the poll sees the prompt's turn end: the reminder goes out
+  await spin(() => h.far.sent.length === 2, 'the reminder is sent');
+  const reminder = h.far.sent[1].ctx.presetMessageId;
+  assert.match(h.far.sent[1].args.text, REMINDER);
+  assert.ok(reminder);
+  assert.deepEqual(ownIds(h, a), ['msg-1', reminder]);
+  h.engine.controlRun(runId, { action: 'cancel_step', step: a.id, actor: OWNER });
+  sending.open();
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-turn', reminder]]);
+  assert.equal(h.far.turn.get(reminder), 'stopped');
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'stopped');
+});
+
+test('cancel while a local step waits on its auto-compact window check: its prompt is never queued', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const checking = gate();
+  h.gates.context = checking.held;
+  const { runId } = h.engine.trigger({ pipeline: 'one', source: MANUAL, inputs: {} });
+  await spin(() => h.calls.some((call) => call.method === 'GET' && call.path.startsWith('/api/context/')), 'the window is checked');
+  const a = h.step(runId, 'a');
+  assert.ok(a.conversationId);
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  checking.open();
+  await h.settle();
+  assert.equal(h.messages.length, 0, 'nothing is queued after the cancel');
+  assert.equal(h.db.prepare("SELECT COUNT(*) AS n FROM queue WHERE conversation_id = ? AND status IN ('pending', 'parked', 'processing')").get(a.conversationId).n, 0);
+  assert.equal(h.step(runId, 'a').state, 'cancelled');
+  assert.equal(h.run(runId).state, 'cancelled');
+});
+
+test('cancel after a maintainer\'s nudge: the nudge\'s turn in the step\'s session is stopped by its id', async () => {
+  const h = setup(ONE('{ provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  h.idle(a.conversationId); // the step's own prompt has ended
+  const nudge = await h.executors.maintainerMessage({ conversationId: a.conversationId, body: 'Still there?', pipeline: { key: 'one' }, stepId: a.id });
+  assert.equal(h.kinds.get(nudge), 'pipeline-maintainer');
+  assert.deepEqual(handlerOf(h, a.id).__executor.stopMessageIds, [nudge]);
+  assert.equal(ownIds(h, a).includes(nudge), false, 'not the step\'s own prompt: its turn end is not the step\'s');
+  setQueue(h, nudge, 'processing');
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-turn', nudge]]);
+  assert.equal(queueStatus(h, nudge), 'cancelled');
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'stopped');
+});
+
+test('cancel after a maintainer\'s nudge into a paired step\'s session: the nudge\'s turn there is stopped by its id', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  h.far.turn.set('msg-1', 'done');
+  const nudge = await h.executors.maintainerMessage({ conversationId: a.conversationId, relay: 'relay-b', body: 'Still there?', pipeline: { key: 'one' }, stepId: a.id });
+  assert.equal(nudge, 'msg-2');
+  assert.ok(handlerOf(h, a.id).__executor.stopMessageIds.includes(nudge));
+  h.engine.controlRun(runId, { action: 'stop', actor: OWNER });
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-turn', nudge]]);
+  assert.equal(h.far.turn.get(nudge), 'stopped');
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'stopped');
+});
+
+// -- a stop and the sends that outlast its grace, a nudge after a cancel ---------
+
+test('cancel while a paired step\'s prompt send outlasts the grace: it is not taken for ended, its turn is stopped once it lands', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true, stopGraceMs: 1000 });
+  const sending = gate();
+  h.gates.send = sending.held;
+  h.gates.unseen = true; // the peer knows the chosen id only once the send lands
+  const { runId } = h.engine.trigger({ pipeline: 'one', source: MANUAL, inputs: {} });
+  await spin(() => h.far.sent.length === 1, 'the prompt is sent');
+  const chosen = h.far.sent[0].ctx.presetMessageId;
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  await spin(() => { h.fire(1000); return h.step(runId, 'a').turnStop; }, 'the stop answers after the grace');
+  const waiting = h.step(runId, 'a').turnStop;
+  assert.equal(waiting.outcome, 'failed', 'never a silent idle while the send is out');
+  assert.match(waiting.message, /^a send into its session was still out 1 s after the stop: its turn is stopped once the send lands$/);
+  assert.equal(h.far.stops.length, 0, 'nothing is stopped before the peer knows the id');
+  sending.open();
+  await h.settle();
+  assert.deepEqual(stopsOf(h), [['cancel-turn', chosen]]);
+  assert.equal(h.far.turn.get(chosen), 'stopped', 'no turn of it runs there after');
+  const step = h.step(runId, 'a');
+  assert.equal(step.turnStop.outcome, 'stopped');
+  assert.equal(step.turnStop.acknowledgement, 'stop-queued');
+  assert.equal(h.run(runId).state, 'cancelled');
+});
+
+test('a late send whose turn ignores the stop: the step records that its turn still ran, with a warning', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true, stopGraceMs: 1000, stopping: 'ignores' });
+  const sending = gate();
+  h.gates.send = sending.held;
+  h.gates.unseen = true;
+  const { runId } = h.engine.trigger({ pipeline: 'one', source: MANUAL, inputs: {} });
+  await spin(() => h.far.sent.length === 1, 'the prompt is sent');
+  const a = h.step(runId, 'a');
+  h.engine.controlRun(runId, { action: 'cancel_step', step: a.id, actor: OWNER });
+  await spin(() => { h.fire(1000); return h.step(runId, 'a').turnStop; }, 'the stop answers after the grace');
+  sending.open();
+  await spin(() => h.far.stops.length === 1, 'the landed send\'s turn is asked to stop');
+  await h.tick(1000);
+  const step = h.step(runId, 'a');
+  assert.equal(step.turnStop.outcome, 'ignored');
+  assert.match(step.turnStop.message, /still ran 1 s after the stop/);
+  assert.ok(h.logged.some(([level, line]) => level === 'warn' && line.includes(`(${a.id}): its session did not stop its turn`)), JSON.stringify(h.logged));
+});
+
+test('the stop waits one grace in all: a send that lands late in it leaves only the rest of the grace for the turn to end', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true, stopGraceMs: 1000, stopping: 'ignores' });
+  const sending = gate();
+  h.gates.send = sending.held;
+  const { runId } = h.engine.trigger({ pipeline: 'one', source: MANUAL, inputs: {} });
+  await spin(() => h.far.sent.length === 1, 'the prompt is sent');
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  for (let round = 0; round < 3; round += 1) await new Promise((resolve) => setImmediate(resolve));
+  h.fire(999); // the send is still out, the grace not over
+  sending.open();
+  await spin(() => h.far.stops.length === 1, 'the turn is asked to stop');
+  await h.tick(500); // one check later the grace is over: no second grace
+  const step = h.step(runId, 'a');
+  assert.equal(step.turnStop?.outcome, 'ignored');
+  assert.match(step.turnStop.message, /still ran 1 s after the stop/);
+});
+
+test('a stop whose sends land first clears its grace timer', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true, stopGraceMs: 7777 });
+  const sending = gate();
+  h.gates.send = sending.held;
+  const { runId } = h.engine.trigger({ pipeline: 'one', source: MANUAL, inputs: {} });
+  await spin(() => h.far.sent.length === 1, 'the prompt is sent');
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  for (let round = 0; round < 3; round += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(h.due.some((entry) => entry.ms === 7777 && !entry.done), 'the stop waits on the send');
+  sending.open();
+  await h.settle();
+  assert.equal(h.step(runId, 'a').turnStop.outcome, 'stopped');
+  assert.equal(h.due.some((entry) => entry.ms === 7777 && !entry.done), false, 'no grace timer is left');
+});
+
+for (const paired of [false, true]) {
+  test(`a maintainer's nudge whose send starts after the cancel${paired ? ' (paired step)' : ''}: it is refused, nothing reaches the step's session`, async () => {
+    const h = setup(ONE(paired ? '{ relay: peer-b, provider: claude, model: opus }' : '{ provider: claude, model: opus }'), { agents: true });
+    const runId = await h.trigger('one');
+    const a = h.step(runId, 'a');
+    h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+    await h.settle();
+    assert.equal(h.step(runId, 'a').state, 'cancelled');
+    const sent = h.far.sent.length;
+    const messages = h.messages.length;
+    await assert.rejects(
+      h.executors.maintainerMessage({ conversationId: a.conversationId, ...(paired ? { relay: 'relay-b' } : {}), body: 'Still there?', pipeline: { key: 'one' }, stepId: a.id }),
+      (error) => error.code === 'PIPELINE_RUN_STATE' && /no longer runs: the nudge was not sent/.test(error.message),
+    );
+    assert.equal(h.far.sent.length, sent, 'no send to the paired relay');
+    assert.equal(h.messages.length, messages, 'nothing queued here');
+    assert.equal(handlerOf(h, a.id).__executor.stopMessageIds, undefined);
+  });
+}
+
+test('a maintainer\'s nudge into a paired step cancelled while the relay is looked up: it is refused before the send', async () => {
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { agents: true });
+  const runId = await h.trigger('one');
+  const a = h.step(runId, 'a');
+  const sent = h.far.sent.length;
+  const nudge = h.executors.maintainerMessage({ conversationId: a.conversationId, relay: 'relay-b', body: 'Still there?', pipeline: { key: 'one' }, stepId: a.id });
+  await Promise.resolve(); // the nudge's send has begun: its step still runs
+  h.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+  await assert.rejects(nudge, (error) => error.code === 'PIPELINE_RUN_STATE');
+  await h.settle();
+  assert.equal(h.far.sent.length, sent, 'no send to the paired relay');
+  assert.equal(h.run(runId).state, 'cancelled');
 });

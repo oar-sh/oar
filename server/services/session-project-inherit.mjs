@@ -44,9 +44,22 @@ function notPassedOn(why) {
   return `The new session has no project: the calling session's project was not passed on (${why}).`;
 }
 
+// The keys the card names for a link to a project of this relay (`shown`), or
+// nothing: a key that cannot be read leaves the card as it was, never an id.
+function shownKeys(projectRefs, own) {
+  try {
+    const keys = projectRefs?.keysOf?.(own.projectId, own.sliceId || null);
+    if (!keys?.project) return {};
+    return { shown: { project: keys.project, ...(own.sliceId && keys.slice ? { slice: keys.slice } : {}) } };
+  } catch {
+    return {};
+  }
+}
+
 /**
- * { args, ref, note } or { failure }: `args` as the action goes on with them
- * (an inherited link adds project and slice, by id), `ref` the settled ref
+ * { args, ref, note, shown? } or { failure }: `args` as the action goes on with them
+ * (an inherited link adds project and slice, by id; `shown` their keys for the
+ * card, for a project of this relay only), `ref` the settled ref
  * to send along or null, `note` what the agent is told when a link was not
  * inherited. `later`, when there is one, is called with the new session's
  * id once it exists: it resolves when the settle ended, never rejects, and
@@ -73,7 +86,7 @@ export async function settleSessionProject({ action, args, local, relay, convers
   if (own.homeRelayId === projectRefs.selfRelayId()) {
     const out = await settle(local ? linked : { ...linked, project_relay: REMOTE_RELAY_LOCAL_ALIAS });
     if (out.failure) return { args, ref: null, note: notPassedOn(out.failure.body?.code || 'refused') };
-    return { args: linked, ref: out.ref, note: '' };
+    return { args: linked, ref: out.ref, note: '', ...shownKeys(projectRefs, own) };
   }
   if (local) {
     // The project and the slice only: a session a milestone's lead creates does not inherit the milestone.

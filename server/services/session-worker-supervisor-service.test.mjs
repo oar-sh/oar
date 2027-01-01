@@ -942,3 +942,157 @@ test('a relay that launches no worker reads no identity', async () => {
   assert.deepEqual(reads, []);
   assert.deepEqual(spawns, []);
 });
+
+test('a session whose turns keep failing stays in the error state until one completes', () => {
+  const registry = createSessionWorkerRegistry();
+  registry.upsertWorker({ sdkSessionId: 'failing-turns', workerId: 'worker-failing', pid: 4343, status: 'ready' });
+  let nowMs = 50_000;
+  const supervisor = createSessionWorkerSupervisor({
+    registry,
+    now: () => nowMs,
+    isPidAlive: () => true,
+    degradedRecoveryGraceMs: 1_000,
+  });
+  // One failed turn, as failQueueMessage reports it, then the worker is ready again.
+  const failTurn = () => {
+    supervisor.noteTurnFailed('failing-turns');
+    supervisor.markError('failing-turns', 'queue-failed:claude.error_during_execution');
+    supervisor.markIdle('failing-turns', 0);
+  };
+  const stateAfterGrace = () => {
+    supervisor.getLifecycleState('failing-turns');
+    nowMs += 1_500;
+    return supervisor.getLifecycleState('failing-turns');
+  };
+
+  // A single failure recovers as before.
+  failTurn();
+  assert.equal(supervisor.getLifecycleState('failing-turns').uiState, 'yellow');
+  assert.equal(stateAfterGrace().uiState, 'green');
+
+  // The second in a row holds the error state past the grace, and through a health reset.
+  failTurn();
+  const held = stateAfterGrace();
+  assert.equal(held.uiState, 'yellow');
+  assert.equal(held.degradedReason, 'queue-failed:claude.error_during_execution');
+  nowMs += 60_000;
+  assert.equal(supervisor.getLifecycleState('failing-turns').uiState, 'yellow');
+  supervisor.resetHealth('failing-turns');
+  const afterReset = supervisor.getLifecycleState('failing-turns');
+  assert.equal(afterReset.uiState, 'yellow');
+  assert.equal(afterReset.degradedReason, 'turn-failures');
+
+  // A turn that completes ends it.
+  supervisor.noteTurnCompleted('failing-turns');
+  supervisor.markIdle('failing-turns', 0);
+  assert.equal(stateAfterGrace().uiState, 'green');
+
+  // So does a reset that clears the failure count (a worker the user restarted).
+  failTurn();
+  failTurn();
+  assert.equal(stateAfterGrace().uiState, 'yellow');
+  supervisor.resetHealth('failing-turns', { clearFailureCount: true });
+  assert.equal(stateAfterGrace().uiState, 'green');
+});
+
+// A worker launched and heard from, then two failed turns in a row; each
+// launch's pid comes from `launchPids` in turn (null: not known yet).
+async function supervisorAfterTwoFailedTurns(launchPids) {
+  const registry = createSessionWorkerRegistry();
+  const clock = { nowMs: 100_000, alive: true };
+  const spawnOptions = [];
+  const supervisor = createSessionWorkerSupervisor({
+    registry,
+    now: () => clock.nowMs,
+    heartbeatTimeoutMs: 1_000,
+    degradedRecoveryGraceMs: 1_000,
+    isPidAlive: () => clock.alive,
+    spawnWorker: async (_sessionId, options = {}) => {
+      spawnOptions.push(options);
+      return { workerId: `worker-streak-${spawnOptions.length}`, pid: launchPids[spawnOptions.length - 1] ?? null };
+    },
+  });
+  await supervisor.ensureWorker('streak-1');
+  supervisor.noteSessionHeartbeat('streak-1', clock.nowMs);
+  for (let turn = 0; turn < 2; turn += 1) {
+    supervisor.noteTurnFailed('streak-1');
+    supervisor.markError('streak-1', 'queue-failed:claude.error_during_execution');
+    supervisor.markIdle('streak-1', 0);
+  }
+  // Past the restart backoff the failures set.
+  clock.nowMs += 60_000;
+  assert.equal(supervisor.getLifecycleState('streak-1').uiState, 'yellow');
+  return { registry, clock, spawnOptions, supervisor };
+}
+
+test('two failed turns in a row do not hide a worker whose process is gone: it is launched again, not reused', async () => {
+  const { clock, spawnOptions, supervisor } = await supervisorAfterTwoFailedTurns([4501, 4502]);
+  supervisor.markProcessing('streak-1', 1);
+  clock.alive = false;
+  const lifecycle = supervisor.getLifecycleState('streak-1');
+  assert.equal(lifecycle.degradedReason, 'stale-pid');
+  assert.equal(lifecycle.uiState, 'yellow');
+
+  clock.alive = true;
+  const again = await supervisor.ensureWorker('streak-1');
+  assert.equal(again.ok, true);
+  assert.equal(again.reused, false);
+  assert.equal(spawnOptions.length, 2);
+  assert.equal(spawnOptions[1].allowProcessReuse, false, 'the launch does not take the old process over');
+});
+
+test('two failed turns in a row do not hide a launch that never sent its heartbeat: it is launched again, not reused', async () => {
+  const { clock, spawnOptions, supervisor } = await supervisorAfterTwoFailedTurns([4601, null, null]);
+  // A relaunch (a model switch, say) whose process is alive but never heartbeats.
+  const relaunch = await supervisor.ensureWorker('streak-1', { allowProcessReuse: false });
+  assert.equal(relaunch.reused, false);
+  clock.nowMs += 1_500;
+  const lifecycle = supervisor.getLifecycleState('streak-1');
+  assert.equal(lifecycle.degradedReason, 'startup-heartbeat-timeout');
+  assert.equal(lifecycle.uiState, 'yellow');
+
+  const again = await supervisor.ensureWorker('streak-1');
+  assert.equal(again.ok, true);
+  assert.equal(again.reused, false);
+  assert.equal(spawnOptions.length, 3);
+  assert.equal(spawnOptions[2].allowProcessReuse, false);
+});
+
+test('a heartbeat that comes late ends the startup reason while turns keep failing: the worker is reused', async () => {
+  const { clock, spawnOptions, supervisor } = await supervisorAfterTwoFailedTurns([4701, null]);
+  await supervisor.ensureWorker('streak-1', { allowProcessReuse: false });
+  clock.nowMs += 1_500;
+  assert.equal(supervisor.getLifecycleState('streak-1').degradedReason, 'startup-heartbeat-timeout');
+
+  supervisor.noteSessionHeartbeat('streak-1', clock.nowMs);
+  const held = supervisor.getLifecycleState('streak-1');
+  assert.equal(held.uiState, 'yellow');
+  assert.equal(held.degradedReason, 'turn-failures');
+  const again = await supervisor.ensureWorker('streak-1');
+  assert.equal(again.reused, true);
+  assert.equal(spawnOptions.length, 2);
+});
+
+test('the failed-turn streak survives a relaunch and ends with the next turn that completes', async () => {
+  const { clock, supervisor } = await supervisorAfterTwoFailedTurns([4801, 4802]);
+  supervisor.markProcessing('streak-1', 1);
+  clock.alive = false;
+  assert.equal(supervisor.getLifecycleState('streak-1').degradedReason, 'stale-pid');
+  clock.alive = true;
+  assert.equal((await supervisor.ensureWorker('streak-1')).reused, false);
+  supervisor.noteSessionHeartbeat('streak-1', clock.nowMs);
+
+  // The new worker is fine, the turns still fail as far as anyone knows.
+  supervisor.getLifecycleState('streak-1');
+  clock.nowMs += 1_500;
+  const afterRelaunch = supervisor.getLifecycleState('streak-1');
+  assert.equal(afterRelaunch.uiState, 'yellow');
+  assert.equal(afterRelaunch.degradedReason, 'turn-failures');
+
+  supervisor.markProcessing('streak-1', 1);
+  supervisor.noteTurnCompleted('streak-1');
+  supervisor.markIdle('streak-1', 0);
+  supervisor.getLifecycleState('streak-1');
+  clock.nowMs += 1_500;
+  assert.equal(supervisor.getLifecycleState('streak-1').uiState, 'green');
+});

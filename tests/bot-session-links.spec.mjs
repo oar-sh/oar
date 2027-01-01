@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { apiOf } from "./helpers/browser-signin.mjs";
@@ -88,14 +89,14 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
   const phone = await addBot("Phone", FAKE_TELEGRAM_TOKEN);
   await expect(async () => {
     await openRowMenu(first);
-    await expect(menu.locator(`[data-menu-item="bot-link-${phone}"]`)).toHaveText("Link to bot “Phone”", { timeout: 1_000 });
+    await expect(menu.locator(`[data-menu-item="bot-link-${phone}"]`)).toHaveText(tEn('bots.menu.linkNamed', { bot: 'Phone' }), { timeout: 1_000 });
   }).toPass({ timeout: 20_000 });
   await menu.locator(`[data-menu-item="bot-link-${phone}"]`).click();
   await expect.poll(() => sessionsOf(phone)).toEqual([{ conversationId: first, isDefault: true, archived: false, mode: 'all' }]);
 
   await openRowMenu(first);
-  await expect(menu.locator(`[data-menu-item="bot-default-${phone}"]`)).toHaveText("Default session of bot “Phone”");
-  await expect(menu.locator(`[data-menu-item="bot-unlink-${phone}"]`)).toHaveText("Unlink from bot “Phone”");
+  await expect(menu.locator(`[data-menu-item="bot-default-${phone}"]`)).toHaveText(tEn('bots.menu.isDefaultNamed', { bot: 'Phone' }));
+  await expect(menu.locator(`[data-menu-item="bot-unlink-${phone}"]`)).toHaveText(tEn('bots.menu.unlinkNamed', { bot: 'Phone' }));
 
   // A second link is not the default until it is made one.
   await openRowMenu(second);
@@ -105,7 +106,7 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
     { conversationId: second, isDefault: false, archived: false, mode: 'all' },
   ]);
   await openRowMenu(second);
-  await expect(menu.locator(`[data-menu-item="bot-default-${phone}"]`)).toHaveText("Make default for bot “Phone”");
+  await expect(menu.locator(`[data-menu-item="bot-default-${phone}"]`)).toHaveText(tEn('bots.menu.makeDefaultNamed', { bot: 'Phone' }));
   await menu.locator(`[data-menu-item="bot-default-${phone}"]`).click();
   await expect.poll(async () => (await sessionsOf(phone)).filter((s) => s.isDefault).map((s) => s.conversationId)).toEqual([second]);
 
@@ -118,14 +119,14 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
   const tablet = await addBot("Tablet", SECOND_TOKEN);
   await expect(async () => {
     await openRowMenu(first);
-    await expect(menu.locator('[data-menu-item="bot-sessions"]')).toHaveText("Telegram bots…", { timeout: 1_000 });
+    await expect(menu.locator('[data-menu-item="bot-sessions"]')).toHaveText(tEn('bots.menu.entry'), { timeout: 1_000 });
   }).toPass({ timeout: 20_000 });
   await expect(menu.locator(`[data-menu-item^="bot-link-"]`)).toHaveCount(0);
   await menu.locator('[data-menu-item="bot-sessions"]').click();
-  const list = page.locator('.context-menu[aria-label="Telegram bots"]');
+  const list = page.locator(`.context-menu[aria-label="${tEn('bots.menu.title')}"]`);
   await expect(list).toBeVisible();
-  await expect(list.locator(`[data-menu-item="bot-state-${phone}"]`)).toHaveText("Phone: linked, default session");
-  await expect(list.locator(`[data-menu-item="bot-state-${tablet}"]`)).toHaveText("Tablet: not linked");
+  await expect(list.locator(`[data-menu-item="bot-state-${phone}"]`)).toHaveText(tEn('bots.menu.botState', { bot: 'Phone', state: `${tEn('bots.menu.linked')}, ${tEn('bots.menu.defaultSession')}` }));
+  await expect(list.locator(`[data-menu-item="bot-state-${tablet}"]`)).toHaveText(tEn('bots.menu.botState', { bot: 'Tablet', state: tEn('bots.menu.notLinked') }));
   await list.locator(`[data-menu-item="bot-link-${tablet}"]`).click();
   await expect.poll(() => sessionsOf(tablet)).toEqual([{ conversationId: first, isDefault: true, archived: false, mode: 'all' }]);
   expect(await sessionsOf(phone)).toEqual([{ conversationId: first, isDefault: true, archived: false, mode: 'all' }]);
@@ -141,11 +142,11 @@ test("row menu: link, default, unlink; several bots behind Telegram bots…; the
   await page.locator("#chat-actions-menu-btn").click();
   const botsEntry = page.locator("#chat-menu-bots");
   await expect(botsEntry).toBeVisible();
-  await expect(botsEntry).toHaveText("🤖 Telegram bots…");
+  await expect(botsEntry).toHaveText(`🤖 ${tEn('bots.menu.entry')}`);
   await botsEntry.click();
   await expect(page.locator("#chat-actions-menu")).toBeHidden();
   await expect(list).toBeVisible();
-  await expect(list.locator(`[data-menu-item="bot-state-${tablet}"]`)).toHaveText("Tablet: not linked");
+  await expect(list.locator(`[data-menu-item="bot-state-${tablet}"]`)).toHaveText(tEn('bots.menu.botState', { bot: 'Tablet', state: tEn('bots.menu.notLinked') }));
   await list.locator(`[data-menu-item="bot-link-${tablet}"]`).click();
   await expect.poll(() => sessionsOf(tablet)).toEqual([
     { conversationId: first, isDefault: true, archived: false, mode: 'all' },

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import {
   deriveComposerControlState,
   hasComposerDraft,
@@ -25,16 +26,16 @@ test('idle composer offers an enabled Send', () => {
 test('an active turn with a draft offers Queue on a serial provider', () => {
   const state = deriveComposerControlState({ hasActiveTurn: true, hasDraft: true });
   assert.equal(state.action, 'queue');
-  assert.equal(state.label, 'Queue');
-  assert.match(state.title, /queue/i);
+  assert.equal(state.label, tEn('composer.queue'));
+  assert.equal(state.title, tEn('composer.queueTitle'));
   assert.equal(state.disabled, false);
 });
 
 test('an active turn with a draft offers Steer where the provider steers', () => {
   const state = deriveComposerControlState({ hasActiveTurn: true, hasDraft: true, steeringSupported: true });
   assert.equal(state.action, 'steer');
-  assert.equal(state.label, 'Steer');
-  assert.match(state.title, /steer message into the running turn/i);
+  assert.equal(state.label, tEn('composer.steer'));
+  assert.equal(state.title, tEn('composer.steerTitle'));
   assert.equal(state.disabled, false);
 });
 
@@ -64,22 +65,22 @@ test('no state ever produces a stop action', () => {
   for (const combo of combos) {
     const state = deriveComposerControlState(combo);
     assert.notEqual(state.action, 'stop', JSON.stringify(combo));
-    assert.notEqual(state.label, 'Stop', JSON.stringify(combo));
+    assert.notEqual(state.label, tEn('common.action.stop'), JSON.stringify(combo));
   }
 });
 
 test('an active turn with an empty composer is a disabled Send, not Stop', () => {
   const state = deriveComposerControlState({ hasActiveTurn: true, steeringSupported: true });
   assert.equal(state.action, 'send');
-  assert.equal(state.label, 'Send');
+  assert.equal(state.label, tEn('composer.send'));
   assert.equal(state.disabled, true);
 });
 
 test('the label reverts to Send when the turn ends with text still drafted', () => {
   const during = deriveComposerControlState({ hasActiveTurn: true, hasDraft: true, steeringSupported: true });
-  assert.equal(during.label, 'Steer');
+  assert.equal(during.label, tEn('composer.steer'));
   const after = deriveComposerControlState({ hasActiveTurn: false, hasDraft: true, steeringSupported: true });
-  assert.equal(after.label, 'Send');
+  assert.equal(after.label, tEn('composer.send'));
   assert.equal(after.disabled, false);
 });
 
@@ -89,33 +90,33 @@ test('a steering hold keeps the button enabled as Queue and explains why', () =>
     steeringHeld: true, steeringHoldReason: 'question',
   });
   assert.equal(question.action, 'queue');
-  assert.equal(question.label, 'Queue');
+  assert.equal(question.label, tEn('composer.queue'));
   assert.equal(question.disabled, false);
-  assert.match(question.title, /after you answer the question/i);
+  assert.equal(question.title, tEn('composer.hold.question'));
 
   const compaction = deriveComposerControlState({
     hasActiveTurn: true, hasDraft: true, steeringSupported: true,
     steeringHeld: true, steeringHoldReason: 'compaction',
   });
-  assert.equal(compaction.label, 'Queue');
+  assert.equal(compaction.label, tEn('composer.queue'));
   assert.equal(compaction.disabled, false);
-  assert.match(compaction.title, /compact/i);
+  assert.equal(compaction.title, tEn('composer.hold.compaction'));
 
   const tool = deriveComposerControlState({
     hasActiveTurn: true, hasDraft: true, steeringSupported: true,
     steeringHeld: true, steeringHoldReason: 'tool',
   });
-  assert.equal(tool.label, 'Queue');
+  assert.equal(tool.label, tEn('composer.queue'));
   assert.equal(tool.disabled, false);
-  assert.match(tool.title, /running tool call finishes/i);
+  assert.equal(tool.title, tEn('composer.hold.tool'));
 
   const unknown = deriveComposerControlState({
     hasActiveTurn: true, hasDraft: true, steeringSupported: true,
     steeringHeld: true, steeringHoldReason: 'something-new',
   });
-  assert.equal(unknown.label, 'Queue');
+  assert.equal(unknown.label, tEn('composer.queue'));
   assert.equal(unknown.disabled, false);
-  assert.match(unknown.title, /steering resumes/i);
+  assert.equal(unknown.title, tEn('composer.hold.other'));
 });
 
 test('the held Queue wording carries through the send-in-flight and uploading windows', () => {
@@ -124,10 +125,10 @@ test('the held Queue wording carries through the send-in-flight and uploading wi
     steeringHeld: true, steeringHoldReason: 'question',
   };
   const inFlight = deriveComposerControlState({ ...base, sendInFlight: true });
-  assert.equal(inFlight.label, 'Queue');
+  assert.equal(inFlight.label, tEn('composer.queue'));
   assert.equal(inFlight.disabled, true);
   const uploading = deriveComposerControlState({ ...base, attachmentsUploading: true });
-  assert.equal(uploading.label, 'Queue');
+  assert.equal(uploading.label, tEn('composer.queue'));
   assert.equal(uploading.disabled, true);
 });
 
@@ -140,12 +141,12 @@ test('steering hold matrix', () => {
         const state = deriveComposerControlState({ hasActiveTurn: true, hasDraft, steeringSupported, steeringHeld });
         const combo = JSON.stringify({ hasDraft, steeringSupported, steeringHeld });
         if (!hasDraft) {
-          assert.equal(state.label, 'Send', combo);
+          assert.equal(state.label, tEn('composer.send'), combo);
           assert.equal(state.disabled, true, combo);
           continue;
         }
         assert.equal(state.disabled, false, combo);
-        assert.equal(state.label, steeringSupported && !steeringHeld ? 'Steer' : 'Queue', combo);
+        assert.equal(state.label, steeringSupported && !steeringHeld ? tEn('composer.steer') : tEn('composer.queue'), combo);
       }
     }
   }
@@ -171,17 +172,17 @@ test('the steer wording carries through the send-in-flight and uploading windows
   const inFlight = deriveComposerControlState({
     hasActiveTurn: true, hasDraft: true, steeringSupported: true, sendInFlight: true,
   });
-  assert.equal(inFlight.label, 'Steer');
+  assert.equal(inFlight.label, tEn('composer.steer'));
   assert.equal(inFlight.disabled, true);
   const uploading = deriveComposerControlState({
     hasActiveTurn: true, hasDraft: true, steeringSupported: true, attachmentsUploading: true,
   });
-  assert.equal(uploading.label, 'Steer');
+  assert.equal(uploading.label, tEn('composer.steer'));
   assert.equal(uploading.disabled, true);
 });
 
 test('steeringSupported is inert without an active turn or draft', () => {
-  assert.equal(deriveComposerControlState({ steeringSupported: true }).label, 'Send');
+  assert.equal(deriveComposerControlState({ steeringSupported: true }).label, tEn('composer.send'));
   const activeEmpty = deriveComposerControlState({ hasActiveTurn: true, steeringSupported: true });
   assert.equal(activeEmpty.action, 'send');
   assert.equal(activeEmpty.disabled, true);
@@ -191,7 +192,7 @@ test('send is disabled while attachments are uploading', () => {
   const state = deriveComposerControlState({ hasDraft: true, attachmentsUploading: true });
   assert.equal(state.disabled, true);
   assert.equal(state.action, 'send');
-  assert.match(state.title, /uploading/i);
+  assert.equal(state.title, tEn('composer.uploading'));
 });
 
 test('uploading keeps the Queue label when a turn is running', () => {
@@ -211,7 +212,7 @@ test('send is re-enabled once uploads finish', () => {
 
 test('blocked model metadata still takes priority over uploading', () => {
   const state = deriveComposerControlState({ modelMetadataBlocked: true, attachmentsUploading: true });
-  assert.match(state.title, /model metadata/i);
+  assert.equal(state.title, tEn('composer.metadataBlocked'));
   assert.equal(state.disabled, true);
 });
 
@@ -249,12 +250,12 @@ test('a send already in flight disables the button', () => {
 test('the setup state locks the composer and carries its placeholder', () => {
   const state = deriveComposerControlState({ setupRequired: true, hasDraft: true });
   assert.equal(state.action, 'send');
-  assert.equal(state.label, 'Send');
+  assert.equal(state.label, tEn('composer.send'));
   assert.equal(state.disabled, true);
   assert.equal(state.composerDisabled, true);
   assert.equal(state.placeholder, SETUP_REQUIRED_TEXT);
   assert.equal(state.title, SETUP_REQUIRED_TEXT);
-  assert.match(state.placeholder, /set up a provider/i);
+  assert.equal(state.placeholder, tEn('composer.setupRequired'));
   // It outranks every other input: nothing else applies with nothing open.
   assert.equal(deriveComposerControlState({ setupRequired: true, archived: true }).composerDisabled, true);
   // Every other state leaves the textarea alone.
@@ -268,7 +269,7 @@ test('the setup state locks the composer and carries its placeholder', () => {
 test('a draft across plan mode from the live turn reads Queue, not Steer', () => {
   const state = deriveComposerControlState({ hasActiveTurn: true, hasDraft: true, steeringSupported: true, crossesPlanMode: true });
   assert.equal(state.action, 'queue');
-  assert.equal(state.label, 'Queue');
+  assert.equal(state.label, tEn('composer.queue'));
   assert.equal(state.title, PLAN_BOUNDARY_QUEUE_TITLE);
   assert.equal(state.disabled, false);
   // Without a live turn the flag means nothing.
@@ -281,14 +282,14 @@ test('a Copilot chat while Copilot is off: the composer is locked and the button
   for (const extra of [{}, { hasDraft: true }, { hasActiveTurn: true }, { archived: true }]) {
     assert.deepEqual(deriveComposerControlState({ setupRequired: 'copilot-off', ...extra }), {
       action: 'open-copilot-settings',
-      label: 'Copilot settings',
+      label: tEn('composer.copilotSettings'),
       title: COPILOT_SWITCHED_OFF_TEXT,
       disabled: false,
       composerDisabled: true,
       placeholder: COPILOT_SWITCHED_OFF_TEXT,
     });
   }
-  assert.match(COPILOT_SWITCHED_OFF_TEXT, /^Copilot is switched off on this relay\./);
+  assert.equal(COPILOT_SWITCHED_OFF_TEXT, tEn('composer.copilotOff'));
   // 'setup' is the fresh-install lock, as `true` was.
   assert.equal(deriveComposerControlState({ setupRequired: 'setup' }).composerDisabled, true);
   assert.equal(deriveComposerControlState({ setupRequired: 'setup' }).action, 'send');
@@ -297,7 +298,7 @@ test('a Copilot chat while Copilot is off: the composer is locked and the button
 test('the send button opens Copilot settings when that is its action, and sends otherwise', async () => {
   const fs = await import('node:fs');
   const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.match(html, /<button id="send-btn" onclick="this\.dataset\.action === 'open-copilot-settings' \? openSettingsModal\('providers', 'copilot'\) : \(this\.dataset\.action === 'open-new-chat' \? newConversation\(\) : sendMessage\(\)\)">Send<\/button>/);
+  assert.match(html, /<button id="send-btn" onclick="this\.dataset\.action === 'open-copilot-settings' \? openSettingsModal\('providers', 'copilot'\) : \(this\.dataset\.action === 'open-new-chat' \? newConversation\(\) : sendMessage\(\)\)" data-i18n="shell\.composer\.send">Send<\/button>/);
   const view = fs.readFileSync(new URL('./conversation-view.js', import.meta.url), 'utf8');
   assert.match(view, /setupRequired: composerLockReason\(\{ conversationId: currentConvId, providerType: conversations\[String\(currentConvId \|\| ''\)\.trim\(\)\]\?\.runtimeProviderType \}\)/);
 });
@@ -307,7 +308,7 @@ test('no chat open while Copilot is off: the composer is locked and its button o
   for (const extra of [{}, { hasDraft: true }]) {
     assert.deepEqual(deriveComposerControlState({ setupRequired: 'new-chat', ...extra }), {
       action: 'open-new-chat',
-      label: 'New chat',
+      label: tEn('composer.newChat'),
       title: NEW_CHAT_FIRST_TEXT,
       disabled: false,
       composerDisabled: true,

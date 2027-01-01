@@ -31,7 +31,9 @@ import { GEMINI_PLAN_PROVIDER_ID } from '../../shared/gemini-plan.mjs';
 import { applyCodexPlanLaunch, applyCodexPlanProviderEnvironment, applyOpenAICodexLaunch, applyOpenAICodexProviderEnvironment } from '../openai-codex/codex-worker-launch.mjs';
 import { CODEX_PLAN_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID } from '../../shared/openai-codex.mjs';
 import { codexBillingResumeThread } from './codex-billing-switch-service.mjs';
-import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyOpenAIProviderEnvironment } from './session-worker-launch-service.mjs';
+import { createQwenSettingsService } from './qwen-provider-settings.mjs';
+import { QWEN_PROVIDER_TYPE } from '../../shared/qwen-image.mjs';
+import { applyClaudeApiProviderEnvironment, applyClaudeCloudProviderEnvironment, applyClaudeProviderEnvironment, applyCopilotSdkProviderEnvironment, applyCursorProviderEnvironment, applyDeepSeekProviderEnvironment, applyGrokProviderEnvironment, applyImageWorkerEnvironment, applyOpenAIProviderEnvironment } from './session-worker-launch-service.mjs';
 
 /**
  * @param {object} paths
@@ -104,7 +106,7 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
   const providerType = String(runtimeSession?.provider_type || 'github').trim().toLowerCase();
   // Clear every provider's variables first (the appliers' kind-guarded deletes
   // keep the chained clears order-independent), then apply only the bound one.
-  const cleared = applyCodexPlanProviderEnvironment(applyOpenAICodexProviderEnvironment(applyGeminiPlanProviderEnvironment(applyModelBridgeProviderEnvironment(applyClaudeApiProviderEnvironment(applyDeepSeekProviderEnvironment(applyClaudeCloudProviderEnvironment(applyCopilotSdkProviderEnvironment(applyGrokProviderEnvironment(applyCursorProviderEnvironment(applyClaudeProviderEnvironment(applyOpenAIProviderEnvironment(sessionWorkerLaunchEnv))))))))))));
+  const cleared = applyImageWorkerEnvironment(applyCodexPlanProviderEnvironment(applyOpenAICodexProviderEnvironment(applyGeminiPlanProviderEnvironment(applyModelBridgeProviderEnvironment(applyClaudeApiProviderEnvironment(applyDeepSeekProviderEnvironment(applyClaudeCloudProviderEnvironment(applyCopilotSdkProviderEnvironment(applyGrokProviderEnvironment(applyCursorProviderEnvironment(applyClaudeProviderEnvironment(applyOpenAIProviderEnvironment(sessionWorkerLaunchEnv)))))))))))));
   // A Claude Cloud conversation gets its own worker and nothing else: it must
   // never reach the Copilot fall-through at the end of this function. The
   // environment names the worker and the model, no credential. Every
@@ -226,6 +228,15 @@ function buildSessionWorkerLaunchEnvForSession(deps, targetSessionId) {
       command: String(process.env.GROK_CLI_COMMAND || process.env.GROK_COMMAND || '').trim(),
       apiKey: readGrokApiKey(),
     });
+  }
+  // A Qwen Image conversation: the image-only worker (server/image-worker/),
+  // never the Copilot fall-through below. It names no key: the relay holds
+  // the key and makes the call itself. Qwen switched off or not set up: no
+  // worker starts, and the conversation gets the launch note.
+  if (providerType === QWEN_PROVIDER_TYPE) {
+    const qwen = createQwenSettingsService({ readSetting: deps.readAppSettingValue || (() => '') }).resolveImageSettings();
+    if (!qwen.ok) throw new Error(qwen.error);
+    return applyImageWorkerEnvironment(cleared, { enabled: true });
   }
   // Only the two providers the Copilot SDK worker serves get this far: github
   // (and any unknown provider, which binds to github) and openai. The SDK is

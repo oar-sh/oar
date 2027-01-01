@@ -1,6 +1,8 @@
 // Pure helpers for turning clipboard/drag payloads into composer attachments.
 // Kept free of DOM globals so the logic is unit-testable in Node.
 
+import { activeLocale, fmtNumber, tp } from './i18n-core.mjs';
+
 const MIME_EXTENSIONS = new Map([
   ['image/png', 'png'],
   ['image/jpeg', 'jpg'],
@@ -127,6 +129,8 @@ export function planAttachmentMerge(existing = [], incoming = [], max = 6) {
 export function overCapNoticeText(droppedCount, max = 6) {
   const dropped = Math.max(0, Number(droppedCount) || 0);
   if (!dropped) return '';
-  const noun = dropped === 1 ? 'file was' : 'files were';
-  return `Only ${max} attachments allowed — ${dropped} ${noun} dropped.`;
+  return tp('composer.overCap', {
+    one: 'Only {max} attachments allowed — {count} file was dropped.',
+    other: 'Only {max} attachments allowed — {count} files were dropped.',
+  }, { count: dropped, max: activeLocale() === 'en' ? String(max) : fmtNumber(max) }); // English: RC3's ungrouped "1200"
 }

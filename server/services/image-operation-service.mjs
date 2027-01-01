@@ -30,6 +30,9 @@ export function createImageOperationService({
     prompt,
     selectedImageModel,
     orchestrationModel = null,
+    // The image provider that runs it; the execute route copies it onto
+    // the attempt's `provider` column.
+    provider = 'openai',
     executionMode = 'direct_images',
     parameters = {},
     attachments = [],
@@ -38,6 +41,7 @@ export function createImageOperationService({
     createdAt = new Date().toISOString(),
   } = {}) {
     const operationId = `img_op_${uuidv4()}`;
+    const imageProvider = String(provider || '').trim() || 'openai';
     // The prompt OpenAI gets: an agent's prompt from another relay without
     // the "[Remote prompt from …]" header the relay put above it.
     const imagePrompt = stripRemotePromptHeader(String(prompt || '')).trim();
@@ -85,7 +89,7 @@ export function createImageOperationService({
       prompt: imagePrompt,
       selectedImageModel,
       orchestrationModel,
-      provider: 'openai',
+      provider: imageProvider,
       executionMode,
       parameters,
       assets: assets.map(({ contentSha256, mediaType }) => ({ contentSha256, mediaType })),
@@ -101,7 +105,7 @@ export function createImageOperationService({
       prompt: imagePrompt,
       selectedImageModel,
       orchestrationModel,
-      provider: 'openai',
+      provider: imageProvider,
       executionMode,
       parametersJson: canonicalJson(parameters),
       requestFingerprint: sha256(canonicalJson(immutableIntent)),

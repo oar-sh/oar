@@ -756,6 +756,19 @@ test('stall: another actor ending the step makes the stall case the owner\'s; th
   assert.deepEqual([own.state, own.note], ['fixed', 'the step ended (failed)']);
 });
 
+test('a nudge is queued for its step: its id joins what a cancel of that step stops', async () => {
+  const h = setup();
+  const runId = await stalledRun(h);
+  const stepId = h.ctxOf('a').step.id;
+  h.ctxOf('a').setSession({ conversationId: 'conv-other' });
+  const nudged = await h.cases.nudge({ runId, stepId, text: 'still there?', pipeline: { id: h.pipelineId, key: 'demo' } });
+  assert.equal(nudged.ok, true);
+  const message = h.queued.at(-1);
+  assert.equal(message.conversationId, 'conv-other');
+  assert.equal(message.stepId, stepId, 'the step the nudge is about rides with it');
+  assert.equal(nudged.messageId, `msg_${h.queued.length}`);
+});
+
 test('stall: a nudge is activity; a stall case closed as fixed starts a new quiet period, so the next stall is a new case', async () => {
   const h = setup();
   const runId = await stalledRun(h);

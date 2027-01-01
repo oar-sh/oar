@@ -24,7 +24,11 @@ import { createPipelineParts } from './pipeline-parts.mjs';
 import { createPipelineTool } from './pipeline-tool.mjs';
 import { createPipelineExecutors } from './pipeline-executors.mjs';
 import { createAgentHandlers } from './pipeline-segments.mjs';
-import { PROJECTS_WITH_STEP_LINKS, STEP_LINK_REFUSED } from './pipeline-step-link.mjs';
+import { PROJECTS_WITH_STEP_LINKS, STEP_LINK_REFUSED, applySentStepLink, stepLinkAtSend } from './pipeline-step-link.mjs';
+import { settledRefTrust } from './project-pause-hold.mjs';
+import { principalOf } from './relay-principal.mjs';
+import { createTokenUsageService } from './token-usage-service.mjs';
+import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { SETTLED_PROJECT_REF_FIELD, readProjectRef } from './session-project-ref.mjs';
 import { buildRelayStopFailure } from '../../shared/relay-stop-failure.mjs';
 import { buildTerminalFailureTextForChat } from '../routes/messages-helpers.mjs';
@@ -121,13 +125,36 @@ async function startPeer(home, { allowList = [] } = {}) {
   };
   for (const [path, body] of Object.entries(catalog)) app.get(path, (_req, res) => res.json(body));
   app.get('/api/relay-questions', (_req, res) => res.json({ questions: [] }));
-  app.post('/api/message', (req, res) => {
+  // `hold.send` (a promise): the intake has queued the prompt and answers once it settles.
+  const hold = { send: null };
+  // A step's link the prompt carries is checked and set as the real intake does (messages-intake-routes.mjs).
+  app.post('/api/message', async (req, res) => {
     const { conversationId, text, messageId } = req.body || {};
+    const conversation = db.prepare('SELECT * FROM conversations WHERE id = ?').get(conversationId) || null;
+    const stepLink = stepLinkAtSend({ body: req.body, peer: principalOf(req)?.kind === 'peer', callerRelayId: settledRefTrust(req), entry: home.entryOnPeer, conversation });
+    if (stepLink.refusal) return res.status(stepLink.refusal.status).json(stepLink.refusal.body);
     const at = tick();
-    db.prepare(`INSERT INTO messages (id, conversation_id, role, text, timestamp) VALUES (?, ?, 'user', ?, ?)`).run(messageId, conversationId, text, at);
-    db.prepare(`INSERT INTO queue (id, conversation_id, text, status, timestamp) VALUES (?, ?, ?, 'processing', ?)`).run(messageId, conversationId, text, at);
-    sent.push({ conversationId, text, messageId, origin: req.body?.origin });
+    db.transaction(() => {
+      db.prepare(`INSERT INTO messages (id, conversation_id, role, text, timestamp) VALUES (?, ?, 'user', ?, ?)`).run(messageId, conversationId, text, at);
+      db.prepare(`INSERT INTO queue (id, conversation_id, text, status, timestamp) VALUES (?, ?, ?, 'processing', ?)`).run(messageId, conversationId, text, at);
+      if (stepLink.link) applySentStepLink({ db }, conversationId, messageId, stepLink.link);
+    })();
+    sent.push({ conversationId, text, messageId, origin: req.body?.origin, stepLink: req.body?.stepLink });
+    if (hold.send) await hold.send;
     res.json({ ok: true, messageId });
+  });
+  // relay_tool stop through the pairing: the running turn ends with the relay's stop note, as a worker's stop records it.
+  const stops = [];
+  app.post('/api/conversation/:conversationId/cancel-turn', (req, res) => {
+    const { conversationId } = req.params;
+    const active = db.prepare(`SELECT id FROM queue WHERE conversation_id = ? AND status = 'processing'`).get(conversationId);
+    const messageId = String(req.body?.messageId || '').trim();
+    stops.push([conversationId, messageId]);
+    if (!active) return res.json({ ok: true, queued: false, acknowledgement: 'no-active-turn' });
+    // As the real route: a messageId that is not the live turn's stops nothing.
+    if (messageId && messageId !== active.id) return res.json({ ok: true, queued: false, acknowledgement: 'already-finished', activeMessageId: active.id });
+    failTurn(conversationId, active.id, buildRelayStopFailure());
+    return res.json({ ok: true, queued: true, acknowledgement: 'stop-queued', activeMessageId: active.id });
   });
   const remoteRelayInbound = {
     repository,
@@ -274,8 +301,13 @@ async function startPeer(home, { allowList = [] } = {}) {
     const response = await fetch(`${baseUrl}/api/conversation/bootstrap`, { method: 'POST', headers: { Authorization: `Bearer ${KEY_A_TO_B}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
   };
+  // A prompt as the home's key signs it, with a body of the test's own.
+  const sendAsHome = async (body) => {
+    const response = await fetch(`${baseUrl}/api/message`, { method: 'POST', headers: { Authorization: `Bearer ${KEY_A_TO_B}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  };
   const linkOf = (conversationId) => readProjectRef(db.prepare('SELECT project_ref_json FROM conversations WHERE id = ?').get(conversationId)?.project_ref_json);
-  return { db, repository, conversationGroups, group, requests, bootstraps, sent, roots, baseUrl, stepResult, finishTurn, failTurn, listOwn, bootstrapAsHome, linkOf, done };
+  return { db, repository, conversationGroups, group, requests, bootstraps, sent, stops, roots, hold, baseUrl, stepResult, finishTurn, failTurn, listOwn, bootstrapAsHome, sendAsHome, linkOf, done };
 }
 
 /** Relay A: the pipelines, its executors on the real dispatcher, its peer route for step results. */
@@ -315,6 +347,8 @@ async function startHome({ permission = 'full', pipeline = PIPELINE, allowList =
     calls: () => dispatcher.pipelineCalls,
     logger: QUIET,
     pollMs: 20,
+    stopGraceMs: 2000,
+    stopCheckMs: 20,
     ...(stepLink ? { stepLink } : {}),
     ...(inboundEnabled ? { inboundEnabled } : {}),
   });
@@ -328,6 +362,7 @@ async function startHome({ permission = 'full', pipeline = PIPELINE, allowList =
       events.push({ kind: event.kind, stepId: ctx.step.id, own: executors.ownTurnEnd(ctx, event), data: event.data });
       return real ? real.onEvent(ctx, event) : executors.onEvent(ctx, event);
     },
+    stopTurn: (ctx) => executors.stopTurn(ctx),
   });
   parts.service().create(OWNER, { text: pipeline, state: 'active' });
 
@@ -466,6 +501,62 @@ test('paired over HTTP: a turn the person stops on the peer gets no step_result 
     } finally {
       await a.done();
     }
+  }
+});
+
+test('paired over HTTP: cancel, stop and cancel_step stop the step\'s turn on the peer; no turn of it runs there after', async () => {
+  for (const action of ['cancel', 'stop', 'cancel_step']) {
+    const a = await startHome({ realAgent: true });
+    const b = a.peer;
+    try {
+      const runId = await a.trigger();
+      const started = await until(() => {
+        const row = a.step(runId);
+        return row?.state === 'running' && row.conversationId && b.sent.length === 1 ? row : null;
+      }, `${action}: the step to run on the peer`);
+      const far = started.conversationId;
+      const [prompt] = b.sent;
+      assert.equal(b.db.prepare('SELECT status FROM queue WHERE id = ?').get(prompt.messageId).status, 'processing');
+      a.engine.controlRun(runId, { action, actor: OWNER, ...(action === 'cancel_step' ? { step: started.id } : {}) });
+      const stopped = await until(() => a.step(runId)?.turnStop, `${action}: the stop's outcome on the step`);
+      await a.engine.idle();
+      assert.equal(stopped.outcome, 'stopped', `${action}: ${JSON.stringify(stopped)}`);
+      assert.equal(stopped.acknowledgement, 'stop-queued', action);
+      assert.deepEqual(b.stops, [[far, prompt.messageId]], `${action}: the stop reached the peer for the step's own turn alone`);
+      assert.ok(b.requests.includes(`POST /api/conversation/${far}/cancel-turn`), `${action}: through the pairing's key`);
+      assert.equal(b.db.prepare(`SELECT COUNT(*) AS n FROM queue WHERE conversation_id = ? AND status IN ('pending', 'processing')`).get(far).n, 0, `${action}: no running turn left there`);
+      assert.notEqual(a.step(runId).state, 'running', action);
+    } finally {
+      await a.done();
+    }
+  }
+});
+
+test('paired over HTTP: a cancel while the prompt\'s send has not answered yet stops the step\'s turn on the peer by the id it was sent under', async () => {
+  const a = await startHome({ realAgent: true });
+  const b = a.peer;
+  let open;
+  b.hold.send = new Promise((resolve) => { open = resolve; });
+  try {
+    const { runId } = a.engine.trigger({ pipeline: 'one', source: MANUAL, inputs: {} });
+    const started = await until(() => {
+      const row = a.step(runId);
+      return row?.state === 'running' && row.conversationId && b.sent.length === 1 ? row : null;
+    }, 'the prompt to reach the peer');
+    const far = started.conversationId;
+    const [prompt] = b.sent;
+    assert.equal(b.db.prepare('SELECT status FROM queue WHERE id = ?').get(prompt.messageId).status, 'processing');
+    a.engine.controlRun(runId, { action: 'cancel', actor: OWNER });
+    open();
+    const stopped = await until(() => a.step(runId)?.turnStop, 'the stop\'s outcome on the step');
+    await a.engine.idle();
+    assert.equal(stopped.outcome, 'stopped', JSON.stringify(stopped));
+    assert.deepEqual(b.stops, [[far, prompt.messageId]], 'the stop reached the peer for the step\'s own turn');
+    assert.equal(b.db.prepare(`SELECT COUNT(*) AS n FROM queue WHERE conversation_id = ? AND status IN ('pending', 'processing')`).get(far).n, 0, 'no running turn left there');
+    assert.equal(a.run(runId).state, 'cancelled');
+  } finally {
+    open?.();
+    await a.done();
   }
 });
 
@@ -614,5 +705,117 @@ test('paired over HTTP: a peer whose pairing does not let it write to the home\'
     } finally {
       await a.done();
     }
+  }
+});
+
+// A spawned executor on the peer: one session the home's pipeline made there, kept across runs.
+const SPAWNED = PIPELINE.replace('executor: { relay: peer-b', 'executor: { kind: spawned, relay: peer-b');
+// A permanent executor on the peer: a session of the peer's own, which no pipeline of the home made.
+const PERMANENT = PIPELINE.replace('executor: { relay: peer-b, provider: github, model: gpt-5.4-mini, group: Builds }', 'executor: { kind: permanent, relay: peer-b, session: conv-lead }');
+
+// Each run's step names the next slice: the first run slc_build, the second slc_test.
+function sliceByRun() {
+  const sliceOfRun = new Map();
+  return (step, run) => {
+    if (!sliceOfRun.has(run.id)) sliceOfRun.set(run.id, sliceOfRun.size ? 'slc_test' : 'slc_build');
+    return { ...LINK, sliceId: sliceOfRun.get(run.id) };
+  };
+}
+
+function usageOn(b, conversationId) {
+  const tokens = createTokenUsageService({ db: b.db, now: () => Date.now(), timeZone: 'UTC', logger: QUIET });
+  const report = (turnId, inputTokens) => {
+    const parsed = normalizeTurnTokenUsageReport({ conversationId, turnId, runId: 'worker-run', models: [{ model: 'gpt-5.4-mini', inputTokens }] });
+    assert.equal(parsed.ok, true, parsed.error);
+    tokens.recordTurn({ conversationId, provider: 'github', billing: '', report: parsed.report });
+  };
+  const filed = () => b.db.prepare('SELECT turn_id, home_relay_id, project_id, slice_id, input_tokens FROM project_usage_turns ORDER BY input_tokens').all()
+    .map((row) => [row.turn_id, row.home_relay_id, row.project_id, row.slice_id, row.input_tokens]);
+  return { report, filed };
+}
+
+test('paired over HTTP: a spawned executor serves two slices one after the other; each slice gets exactly its own turns there, a late report of the first too', async () => {
+  const a = await startHome({ pipeline: SPAWNED, stepLink: sliceByRun(), peerLevel: PROJECTS_WITH_STEP_LINKS });
+  const b = a.peer;
+  try {
+    const first = await a.trigger();
+    const one = await runningOnPeer(a, first);
+    const far = one.conversationId;
+    assert.equal(b.bootstraps.length, 1);
+    const { report, filed } = usageOn(b, far);
+    const prompt1 = b.sent[0].messageId;
+    assert.deepEqual(b.sent[0].stepLink, { ref: LINK, step: { pipelineId: a.run(first).pipelineId, runId: first, stepId: one.id, projectId: 'prj_alpha', sliceId: 'slc_build' } });
+    assert.equal(b.linkOf(far).sliceId, 'slc_build', 'the first step\'s slice');
+    report(prompt1, 10);
+    // step_result before the turn ended: its last report comes after the next step's prompt.
+    const result = await b.stepResult(far, { run: first, step: one.id, status: 'ok', outputs: {} });
+    assert.equal(result.status, 200, JSON.stringify(result.body));
+    await until(() => a.run(first).state === 'succeeded', 'the first run to succeed');
+    const second = await a.trigger();
+    await until(() => b.sent.length === 2, 'the second step\'s prompt');
+    assert.equal(a.step(second).conversationId, far, 'the same session');
+    assert.equal(b.bootstraps.length, 1, 'nothing new is created');
+    const prompt2 = b.sent[1].messageId;
+    assert.equal(b.linkOf(far).sliceId, 'slc_test', 'the link followed to the second step');
+    report(prompt1, 20);
+    report(prompt2, 30);
+    assert.deepEqual(filed(), [[prompt1, 'relay-a', 'prj_alpha', 'slc_build', 20], [prompt2, 'relay-a', 'prj_alpha', 'slc_test', 30]]);
+  } finally {
+    await a.done();
+  }
+});
+
+test('paired over HTTP: a permanent executor\'s session of the peer\'s own keeps its link; the home\'s steps never set one there', async () => {
+  const a = await startHome({ pipeline: PERMANENT, stepLink: sliceByRun(), peerLevel: PROJECTS_WITH_STEP_LINKS });
+  const b = a.peer;
+  const own = { homeRelayId: 'relay-b', projectId: 'prj_peer', sliceId: 'slc_peer' };
+  b.db.prepare('UPDATE conversations SET project_ref_json = ? WHERE id = ?').run(JSON.stringify(own), 'conv-lead');
+  const queued = () => b.db.prepare('SELECT COUNT(*) AS n FROM queue WHERE conversation_id = ?').get('conv-lead').n;
+  const before = queued();
+  try {
+    const first = await a.trigger();
+    const one = await runningOnPeer(a, first);
+    assert.equal(one.conversationId, 'conv-lead');
+    assert.equal(b.bootstraps.length, 0, 'the peer\'s own session: nothing is created');
+    assert.equal(b.sent[0].stepLink?.ref?.sliceId, 'slc_build', 'the home sent it');
+    assert.equal(b.linkOf('conv-lead')?.sliceId, 'slc_peer', 'the peer did not take it: the session keeps its own link');
+    assert.equal(b.linkOf('conv-lead')?.projectId, 'prj_peer');
+    assert.equal(queued(), before + 1, 'the prompt went in');
+  } finally {
+    await a.done();
+  }
+});
+
+test('paired over HTTP: a prompt whose step link names another project, slice or relay is refused, nothing is queued, and the session keeps its link', async () => {
+  const a = await startHome({ stepLink: () => LINK, peerLevel: PROJECTS_WITH_STEP_LINKS });
+  const b = a.peer;
+  try {
+    const started = await runningOnPeer(a, await a.trigger());
+    const far = started.conversationId;
+    const sent = b.sent[0].stepLink;
+    const queued = () => b.db.prepare('SELECT COUNT(*) AS n FROM queue WHERE conversation_id = ?').get(far).n;
+    const before = queued();
+    const forged = [
+      ['another project', { ref: { ...sent.ref, projectId: 'prj_other' }, step: sent.step }, /another project than its run/],
+      ['another slice', { ref: { ...sent.ref, sliceId: 'slc_other' }, step: sent.step }, /another slice than its run/],
+      ['a home that is not the caller', { ref: { ...sent.ref, homeRelayId: 'relay-c' }, step: sent.step }, /names another relay/],
+      ['a project of the peer itself', { ref: { ...sent.ref, homeRelayId: 'relay-b' }, step: sent.step }, /names another relay/],
+      ['no link', { step: sent.step }, /is not a link/],
+    ];
+    for (const [what, stepLink, message] of forged) {
+      const answer = await b.sendAsHome({ conversationId: far, text: 'go', messageId: `msg-${what.replace(/\W+/g, '-')}`, stepLink });
+      assert.equal(answer.status, 403, `${what}: ${JSON.stringify(answer.body)}`);
+      assert.equal(answer.body.code, STEP_LINK_REFUSED, what);
+      assert.match(answer.body.error, message, what);
+      assert.match(answer.body.error, /Nothing was sent\./, what);
+    }
+    assert.equal(queued(), before, 'nothing was queued');
+    assert.equal(b.linkOf(far).sliceId, 'slc_build', 'the session keeps its link');
+    // From the peer's owner (no paired relay), a step link is no link: the prompt goes in, the link stays.
+    const own = await fetch(`${b.baseUrl}/api/message`, { method: 'POST', headers: { Authorization: `Bearer ${OWNER_B}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ conversationId: far, text: 'mine', messageId: 'msg-owner', stepLink: { ref: { ...sent.ref, sliceId: 'slc_other' }, step: { ...sent.step, sliceId: 'slc_other' } } }) });
+    assert.equal(own.status, 200);
+    assert.equal(b.linkOf(far).sliceId, 'slc_build');
+  } finally {
+    await a.done();
   }
 });

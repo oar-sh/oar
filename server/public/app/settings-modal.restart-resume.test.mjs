@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // "After a relay restart, tell interrupted sessions to carry on" in
 // Settings › Relays: off in the markup and until the relay says otherwise;
@@ -28,7 +29,7 @@ function jsonResponse(body, status = 200) {
 test('the toggle sits in Settings › Relays, off by default', () => {
   assert.ok(toggle().closest('#settings-panel-relays'), 'in the Relays tab');
   assert.equal(toggle().checked, false);
-  assert.match(document.querySelector('label[for="restart-resume-toggle"]').textContent, /After a relay restart, tell interrupted sessions to carry on/);
+  assert.match(document.querySelector('label[for="restart-resume-toggle"]').textContent, new RegExp(escapeRe(tEn('shell.settings.relays.afterRelayRestartTell'))));
 });
 
 test('it stays off when the setting does not load', async (t) => {

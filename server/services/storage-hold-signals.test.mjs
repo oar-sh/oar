@@ -5,6 +5,7 @@
 // side of a paired relay's hold, and what of the hold another relay sees.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 
@@ -19,9 +20,13 @@ import {
   STORAGE_HOLD_SOCKET_EVENT,
   createStorageHoldSignals,
   publicStorageHold,
+  storageHoldCausePushText,
   storageHoldPullEvent,
+  storageHoldPushText,
 } from './storage-hold-signals.mjs';
-import { createPushDispatchService, renderPushNotification } from './push-dispatch-service.mjs';
+import { storageHoldCauseText } from '../../shared/relay-events.mjs';
+import { fmtNumberServer, tServer } from '../i18n.mjs';
+import { createPushDispatchService, renderPushNotification, pushText } from './push-dispatch-service.mjs';
 import { PUSH_SUBSCRIPTIONS_SCHEMA } from '../migrations/0003-push-subscriptions.mjs';
 
 const HOLD = Object.freeze({ held: true, since: '2026-03-02T10:00:00.000Z', cause: 'low-space', where: null, freeBytes: 12 * 1024 * 1024, volume: '/home/dev/.oar/data' });
@@ -62,15 +67,15 @@ test('entering and leaving the hold: the socket event, one push each, the relay 
   assert.deepEqual(t.recorded, [{ state: 'entered', cause: 'low-space', freeBytes: 12 * 1024 * 1024, since: HOLD.since }]);
   assert.equal(t.pushes.length, 1);
   assert.equal(t.pushes[0].state, 'entered');
-  assert.equal(t.pushes[0].title, 'Relay on hold');
-  assert.match(t.pushes[0].body, /^Relay on hold: the disk with the database has 12 MB free\. Nothing new is accepted; reading works\.$/);
+  assert.equal(pushText(t.pushes[0].title), tEn('push.storageHold.title'));
+  assert.equal(pushText(t.pushes[0].body), tEn('push.storageHold.body', { cause: 'the disk with the database has 12 MB free' }));
 
   t.advance(STORAGE_HOLD_PUSH_GAP_MS);
   t.signals.resumed({ since: HOLD.since, cause: 'low-space', heldMs: 1000, errors: 0, how: 'check' });
   assert.equal(t.emitted.length, 2);
   assert.deepEqual(t.emitted[1].payload, { held: false, hold: null, resumed: { since: HOLD.since, cause: 'low-space', how: 'check', freeBytes: 3 * 1024 ** 3 } });
   assert.deepEqual(t.recorded[1], { state: 'resumed', cause: 'low-space', freeBytes: 3 * 1024 ** 3, since: HOLD.since });
-  assert.deepEqual(t.pushes.map((push) => [push.state, push.title]), [['entered', 'Relay on hold'], ['resumed', 'Relay resumed']]);
+  assert.deepEqual(t.pushes.map((push) => [push.state, pushText(push.title)]), [['entered', tEn('push.storageHold.title')], ['resumed', tEn('push.storageHold.resumedTitle')]]);
 });
 
 const states = (t) => t.pushes.map((push) => push.state);
@@ -129,7 +134,7 @@ test('with a device active on entering and on resume, both pushes still go out (
   signals.resumed({ since: HOLD.since, cause: 'low-space', how: 'check' });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(sent.map((payload) => payload.data?.state), ['entered', 'resumed']);
-  assert.deepEqual(sent.map((payload) => payload.title), ['Relay on hold', 'Relay resumed']);
+  assert.deepEqual(sent.map((payload) => payload.title), [tEn('push.storageHold.title'), tEn('push.storageHold.resumedTitle')]);
   db.close();
 });
 
@@ -260,10 +265,29 @@ test('a paired relay\'s hold, from the fetch: a change is one event for the mirr
 
 test('the push renders its own title and one tag, so "resumed" replaces "on hold"', () => {
   const prefs = { enabled: true, events: {}, content: {} };
-  const entered = renderPushNotification({ type: 'storageHold', title: 'Relay on hold', body: 'Relay on hold: x.', data: { state: 'entered' } }, prefs);
-  const resumed = renderPushNotification({ type: 'storageHold', title: 'Relay resumed', body: 'The relay takes new work again.', data: { state: 'resumed' } }, prefs);
-  assert.equal(entered.title, 'Relay on hold');
-  assert.equal(resumed.title, 'Relay resumed');
-  assert.equal(resumed.body, 'The relay takes new work again.', 'a system body, whatever the preview preference');
+  const entered = renderPushNotification({ type: 'storageHold', title: tEn('push.storageHold.title'), body: 'Relay on hold: x.', data: { state: 'entered' } }, prefs);
+  const resumed = renderPushNotification({ type: 'storageHold', title: tEn('push.storageHold.resumedTitle'), body: tEn('push.storageHold.resumedBody'), data: { state: 'resumed' } }, prefs);
+  assert.equal(entered.title, tEn('push.storageHold.title'));
+  assert.equal(resumed.title, tEn('push.storageHold.resumedTitle'));
+  assert.equal(resumed.body, tEn('push.storageHold.resumedBody'), 'a system body, whatever the preview preference');
   assert.equal(entered.tag, resumed.tag);
+});
+
+test('the storage-hold push says its cause in the person\'s language (usage.hold.cause.*); English as the relay events say it', () => {
+  const MB = 1024 * 1024;
+  // English: the relay events' own words, the number as it is.
+  for (const [cause, freeBytes] of [['low-space', 12345 * MB], ['low-space', null], ['sqlite-full', null], ['odd-cause', null], ['', null]]) {
+    assert.equal(storageHoldCausePushText(cause, freeBytes, 'en'), storageHoldCauseText(cause, freeBytes));
+  }
+  assert.equal(storageHoldPushText({ state: 'entered', cause: 'low-space', freeBytes: 12345 * MB }).body, tEn('push.storageHold.body', { cause: 'the disk with the database has 12345 MB free' }));
+  // ja: the cause words of the locale inside its body.
+  const ja = storageHoldPushText({ state: 'entered', cause: 'sqlite-full' }, 'ja');
+  const jaCause = tServer('ja', 'usage.hold.cause.sqliteFull', tEn('usage.hold.cause.sqliteFull'));
+  assert.notEqual(jaCause, tEn('usage.hold.cause.sqliteFull'));
+  assert.equal(ja.body, tServer('ja', 'push.storageHold.body', tEn('push.storageHold.body'), { cause: jaCause }));
+  // es: the free megabytes in the locale's number format.
+  const es = storageHoldCausePushText('low-space', 12345 * MB, 'es');
+  assert.equal(es, tServer('es', 'usage.hold.cause.freeMb', tEn('usage.hold.cause.freeMb'), { free: fmtNumberServer('es', 12345) }));
+  assert.ok(es.includes('12.345'), es);
+  assert.equal(storageHoldCausePushText('odd-cause', null, 'es'), tServer('es', 'usage.hold.cause.other', tEn('usage.hold.cause.other'), { cause: 'odd-cause' }));
 });

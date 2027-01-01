@@ -18,6 +18,7 @@ import { turnCeilingMinutesToMs } from '../../shared/turn-ceiling.mjs';
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
 import { parseThinkingDisplay, parseThinkingEnabled } from '../../shared/claude-thinking.mjs';
 import { backgroundTaskTimeoutMinutesToMs } from '../../shared/background-task-timeout.mjs';
+import { DEFAULT_SAFETY_CHECK_TIMEOUT_MINUTES, safetyCheckTimeoutMinutesToMs } from '../../shared/question-timeout.mjs';
 import { readSessionTools } from '../../shared/session-tools.mjs';
 import { buildDequeuedRelayMessage, dequeuePendingMessageForWorkerLoop, modelRequiredFailure } from '../routes/messages-worker-claim-routes.mjs';
 import { parseAttachments } from './message-attachments.mjs';
@@ -46,6 +47,8 @@ export function createWorkerSocketDelivery(deps) {
     // The safe folders (Settings → Security) and the folders they may not
     // touch; absent in a test that does not need them.
     getClaudeSafeFolders = () => null,
+    // How long a person-only Safety check card waits (Settings → Security).
+    getClaudeSafetyCheckTimeoutMinutes = () => DEFAULT_SAFETY_CHECK_TIMEOUT_MINUTES,
     // The session's MCP gateway entries ({ url, token, servers } or null;
     // mcp-gateway/session-delivery.mjs); absent in a test that does not need them.
     mcpDeliveryFor = () => null,
@@ -226,6 +229,9 @@ export function createWorkerSocketDelivery(deps) {
       settings: {
         ...(billingSwap ? { billingSwap } : {}),
         backgroundTaskTimeoutMs: backgroundTaskTimeoutMinutesToMs(getBackgroundTaskTimeoutMinutes()),
+        // The Safety check timeout, in ms (0 minutes = the 8 h of any
+        // question); only the Claude worker raises such cards.
+        claudeSafetyCheckTimeoutMs: safetyCheckTimeoutMinutesToMs(getClaudeSafetyCheckTimeoutMinutes()),
         // The user's max-turn-duration ceiling (0 = no limit): worker-local
         // watchdogs (Grok's prompt ceiling) must honor it rather than imposing
         // their own cap on a turn the user asked to leave unbounded.

@@ -16,6 +16,7 @@ import { createAgentRightsService } from './agent-rights-service.mjs';
 import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { PROJECT_OUTBOX_LIMITS, createProjectOutbox, outboxFailure, outboxReason } from './project-outbox.mjs';
 import { createProjectParts } from './project-tool.mjs';
+import { PROJECTS_WITH_EXTERNAL_EVIDENCE, PROJECTS_WITH_NOTE_REPLAY } from './project-remote.mjs';
 import { createRelayEventService } from './relay-event-service.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
 import { peerPrincipal } from './relay-principal-test-harness.mjs';
@@ -353,6 +354,153 @@ test('append_note made while the home is off is queued without its text in the a
   assert.deepEqual(w.oak.rows().map((row) => row.state), ['applied']);
 });
 
+// ─── A queued note with a state change, to a home on an older OAR ───────────
+
+// tin announces tracker level `level`; `dropsNotes`: it runs an OAR that
+// knows no append_note and drops it unseen (an update with nothing else then
+// has nothing to do there).
+function homeAt(w, level, { dropsNotes = false } = {}) {
+  const identity = w.tin.registry.selfIdentity();
+  w.tin.registry.selfIdentity = () => ({ ...identity, remoteRelays: { ...identity.remoteRelays, projects: level } });
+  if (dropsNotes) {
+    w.before.push((record) => {
+      if (record.to === 'tin' && record.path === PEER_PATHS.update_slice && record.body?.args) delete record.body.args.append_note;
+    });
+  }
+}
+
+const noteWrites = (w) => w.sent({ to: 'tin', path: PEER_PATHS.update_slice }).map((row) => row.body);
+const noteCount = (w, words) => w.tin.slice(w.quince.id, 's1').notes_md.split(words).length - 1;
+
+test('a queued state change with a note, to a home that drops notes: the state lands, the note is told once by code as not applied, nothing goes twice', async () => {
+  const w = world();
+  homeAt(w, 2, { dropsNotes: true });
+  w.ownQuince();
+  w.offline.add('tin');
+  const writeId = assertQueued(await w.oak.run('update_slice', slice(w, w.s1.id, 'in_progress', { append_note: 'Dug the first row.' })),
+    { projectId: w.quince.id, sliceId: w.s1.id, state: 'in_progress', appendNote: true });
+  w.offline.delete('tin');
+  await w.oak.outbox.pass();
+  await w.oak.outbox.pass();
+  // The state alone under the row's id, then the note alone by slice id.
+  assert.deepEqual(noteWrites(w).map((body) => [body.writeId, Object.keys(body.args).sort().join(',')]),
+    [[writeId, 'project,slice,state'], [`${writeId}:note`, 'project,slice']]);
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'in_progress');
+  const [row] = w.oak.rows();
+  assert.equal(row.state, 'refused');
+  assert.equal(row.outcome.code, OUTBOX_CODES.noteNotApplied);
+  assert.deepEqual(row.outcome.done.map((step) => step.step), ['state']);
+  const told = w.oak.told('c-b');
+  assert.equal(told.length, 1);
+  assert.deepEqual(told[0].detail.rows.map((entry) => [entry.writeId, entry.sliceId, entry.state, entry.outcome, entry.code]),
+    [[writeId, w.s1.id, 'in_progress', 'refused', OUTBOX_CODES.noteNotApplied]]);
+  assert.match(told[0].detail.rows[0].reason, /older OAR that takes no appended note: the note was not added \(any state change in the same update was\)/);
+  assert.ok(!JSON.stringify(told).includes('first row'), 'the note stays out of what is told');
+  await w.oak.outbox.pass();
+  assert.equal(noteWrites(w).length, 2, 'a later pass sends nothing again');
+  assert.equal(w.oak.told('c-b').length, 1);
+});
+
+test('a queued note alone, to a home that drops notes, is refused and told once by code as not applied', async () => {
+  const w = world();
+  homeAt(w, 2, { dropsNotes: true });
+  w.ownQuince();
+  const writeId = legacy(w, { project: w.quince.id, slice: w.s1.id, append_note: 'Checked the drainage.' });
+  await w.oak.outbox.pass();
+  assert.deepEqual(noteWrites(w).map((body) => body.writeId), [writeId], 'one write, under its own id');
+  assert.deepEqual(w.oak.rows().map((row) => [row.state, row.outcome.code]), [['refused', OUTBOX_CODES.noteNotApplied]]);
+  const told = w.oak.told('c-b');
+  assert.equal(told.length, 1);
+  assert.deepEqual(told[0].detail.rows.map((entry) => [entry.writeId, entry.outcome, entry.code]), [[writeId, 'refused', OUTBOX_CODES.noteNotApplied]]);
+  await w.oak.outbox.pass();
+  assert.equal(noteWrites(w).length, 1);
+});
+
+test('a queued state change with a note, to a home that knows notes but does not announce the whole replay: the note goes on its own after the state, on that slice, without the version, once', async () => {
+  const w = world();
+  homeAt(w, PROJECTS_WITH_NOTE_REPLAY - 1);
+  w.ownQuince();
+  const version = w.tin.slice(w.quince.id, 's1').version;
+  const writeId = legacy(w, slice(w, w.s1.id, 'in_progress', { version, append_note: 'Dug the second row.' }));
+  // The home takes the note, and its answer is lost on both tries of the first pass.
+  let lost = 0;
+  w.after.push((record) => {
+    if (record.body?.writeId === `${writeId}:note` && lost++ < 2) throw new RemoteRelayError(CODES.offline, 'timed out after 15 s', { detail: 'timed out after 15 s' });
+  });
+  await w.oak.outbox.pass();
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'in_progress');
+  assert.deepEqual(w.oak.rows().map((row) => [row.state, row.outcome.replay.mode, row.outcome.replay.stateDone.map((step) => step.step)]), [['queued', 'split', ['state']]]);
+  await w.oak.outbox.pass();
+  await w.oak.outbox.pass();
+  const writes = noteWrites(w);
+  assert.deepEqual(writes.map((body) => body.writeId), [writeId, `${writeId}:note`, `${writeId}:note`, `${writeId}:note`], 'the state once, then only the note again');
+  assert.deepEqual(writes[0].args, { project: w.quince.id, slice: w.s1.id, state: 'in_progress', version });
+  assert.deepEqual(writes[2].args, { project: w.quince.id, slice: w.s1.id, append_note: 'Dug the second row.' });
+  assert.equal(writes[2].commitCheck, undefined);
+  assert.deepEqual(writes[2].projectRightsAllowed, []);
+  assert.equal(noteCount(w, 'Dug the second row.'), 1, 'the note landed once');
+  assert.equal(w.tin.slice(w.quince.id, 's2').notes_md.includes('second row'), false, 'never on another slice');
+  const [row] = w.oak.rows();
+  assert.equal(row.state, 'applied');
+  assert.deepEqual(row.outcome.done.map((step) => step.step), ['state', 'append_note']);
+  assert.deepEqual(w.oak.told('c-b'), []);
+});
+
+test('a state change with a note whose whole write may have reached a home below the announcement goes whole again under its id: no note of its own, applied once', async () => {
+  const w = world();
+  homeAt(w, PROJECTS_WITH_NOTE_REPLAY - 1);
+  w.ownQuince();
+  w.lose();
+  const writeId = assertQueued(await w.oak.run('update_slice', slice(w, w.s1.id, 'in_progress', { append_note: 'Dug the third row.' })),
+    { projectId: w.quince.id, sliceId: w.s1.id, sliceKey: 's1', state: 'in_progress', appendNote: true }, { unsure: true });
+  assert.equal(noteCount(w, 'Dug the third row.'), 1);
+  w.after.length = 0;
+  await w.oak.outbox.pass();
+  assert.ok(noteWrites(w).every((body) => body.writeId === writeId && body.args.append_note === 'Dug the third row.'), 'whole, under its own id');
+  assert.equal(noteCount(w, 'Dug the third row.'), 1, 'applied once');
+  assert.deepEqual(w.oak.rows().map((row) => [row.state, row.outcome.duplicate]), [['applied', true]]);
+  assert.deepEqual(w.oak.told('c-b'), []);
+});
+
+test('a queued state change with a note an earlier build already sent whole goes whole again under its id after the upgrade: the note lands once', async () => {
+  const w = world();
+  homeAt(w, PROJECTS_WITH_NOTE_REPLAY - 1);
+  w.ownQuince();
+  const writeId = legacy(w, slice(w, w.s1.id, 'in_progress', { append_note: 'Dug the fifth row.' }));
+  // An earlier build sent it whole; the home applied it and both answers were lost.
+  w.lose();
+  const step = w.oak.db.prepare('SELECT outcome_json FROM project_outbox').get().outcome_json;
+  homeAt(w, PROJECTS_WITH_NOTE_REPLAY);
+  await w.oak.outbox.pass();
+  homeAt(w, PROJECTS_WITH_NOTE_REPLAY - 1);
+  w.oak.db.prepare('UPDATE project_outbox SET outcome_json = ?').run(step);
+  assert.equal(w.oak.rows()[0].attempts, 1);
+  assert.equal(noteCount(w, 'Dug the fifth row.'), 1);
+  w.after.length = 0;
+  await w.oak.outbox.pass();
+  assert.ok(noteWrites(w).every((body) => body.writeId === writeId && body.args.append_note === 'Dug the fifth row.'), 'whole, under its own id');
+  assert.equal(noteCount(w, 'Dug the fifth row.'), 1, 'applied once');
+  assert.deepEqual(w.oak.rows().map((row) => [row.state, row.outcome.duplicate]), [['applied', true]]);
+  assert.deepEqual(w.oak.told('c-b'), []);
+});
+
+test('a queued state change with a note, to a home that announces the whole replay, goes as one write and lands once', async () => {
+  const w = world();
+  homeAt(w, PROJECTS_WITH_NOTE_REPLAY);
+  w.ownQuince();
+  w.offline.add('tin');
+  const writeId = assertQueued(await w.oak.run('update_slice', slice(w, w.s1.id, 'in_progress', { append_note: 'Dug the fourth row.' })),
+    { projectId: w.quince.id, sliceId: w.s1.id, state: 'in_progress', appendNote: true });
+  w.offline.delete('tin');
+  await w.oak.outbox.pass();
+  await w.oak.outbox.pass();
+  assert.deepEqual(noteWrites(w).map((body) => [body.writeId, body.args.state, body.args.append_note]), [[writeId, 'in_progress', 'Dug the fourth row.']]);
+  assert.deepEqual(w.tin.writeIds(), [oakWrite(writeId), `${IDS.oak}:${writeId}.2`]);
+  assert.equal(noteCount(w, 'Dug the fourth row.'), 1);
+  assert.deepEqual(w.oak.rows().map((row) => [row.state, row.outcome.done.map((step) => step.step)]), [['applied', ['state', 'append_note']]]);
+  assert.deepEqual(w.oak.told('c-b'), []);
+});
+
 test('a queued update the home refuses is settled and told once, in ids, keys, states and codes; the queue goes on', async () => {
   const w = world();
   w.ownQuince();
@@ -630,6 +778,74 @@ test('a reopen of a verified slice no read here showed waits by its ids, carries
   w.offline.delete('tin');
   await w.oak.outbox.pass();
   assert.deepEqual(w.oak.rows().map((row) => [row.state, row.outcome?.code]), [['refused', 'PROJECT_OWNER_ONLY']]);
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'verified');
+});
+
+const refusalOf = ({ status, body }) => ({ status, code: body.code, error: body.error, relay: body.relay, details: body.details });
+
+test('a reopen of a verified slice whose write got no answer is refused as the live path refuses it, with the same details (the version too), and nothing waits', async () => {
+  const w = world();
+  homeAt(w, PROJECTS_WITH_NOTE_REPLAY);
+  w.ownQuince();
+  verifiedByOwner(w);
+  const reopen = slice(w, w.s1.id, 'in_progress', { note: 'one more pass' });
+  const live = await w.oak.run('update_slice', reopen);
+  assert.equal(live.body.code, 'PROJECT_OWNER_ONLY', JSON.stringify(live.body));
+  assert.equal(live.body.details.version, w.tin.slice(w.quince.id, 's1').version);
+  // tin answers reads; the write is not taken (unsent), or its answer is lost (unsure).
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_slice) throw new RemoteRelayError(CODES.offline, 'refused', { detail: 'ECONNREFUSED' });
+  });
+  assert.deepEqual(refusalOf(await w.oak.run('update_slice', reopen)), refusalOf(live));
+  w.before.length = 0;
+  w.lose();
+  assert.deepEqual(refusalOf(await w.oak.run('update_slice', { ...reopen, version: w.tin.slice(w.quince.id, 's1').version })), refusalOf(live));
+  assert.deepEqual(w.oak.rows(), [], 'nothing waits');
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'verified');
+});
+
+test('a reopen of a verified slice the last read shows is refused with the live path\'s details, the version too, while the home is off', async () => {
+  const w = world();
+  w.ownQuince();
+  verifiedByOwner(w);
+  const reopen = slice(w, w.s1.id, 'implemented', { note: 'one more pass' });
+  const live = await w.oak.run('update_slice', reopen);
+  assert.equal(live.body.code, 'PROJECT_OWNER_ONLY', JSON.stringify(live.body));
+  w.offline.add('tin');
+  const queued = await w.oak.run('update_slice', reopen);
+  assert.equal(queued.body.details.version, w.tin.slice(w.quince.id, 's1').version);
+  assert.deepEqual(refusalOf(queued), refusalOf(live));
+  assert.deepEqual(w.oak.rows(), []);
+});
+
+test('a reopen with a bad commit or a stale version answers as the live path does, while the home is off and behind a waiting queue; nothing waits', async () => {
+  const w = world();
+  homeAt(w, PROJECTS_WITH_NOTE_REPLAY);
+  w.ownQuince();
+  verifiedByOwner(w);
+  const badCommit = slice(w, w.s1.id, 'implemented', { note: 'one more pass', commit: 'not-a-commit' });
+  const live = await w.oak.run('update_slice', badCommit);
+  assert.equal(live.status, 400, JSON.stringify(live.body));
+  assert.equal(live.body.details?.field, 'commit');
+  const stale = slice(w, w.s1.id, 'in_progress', { note: 'one more pass', version: w.tin.slice(w.quince.id, 's1').version - 1 });
+  const liveStale = await w.oak.run('update_slice', stale);
+  assert.equal(liveStale.body.code, E.conflict, JSON.stringify(liveStale.body));
+  w.offline.add('tin');
+  assert.deepEqual(refusalOf(await w.oak.run('update_slice', badCommit)), refusalOf(live));
+  // The home answers a stale version a conflict first: not judged here, and it does not wait.
+  assertHomeOffline(await w.oak.run('update_slice', stale));
+  assert.deepEqual(w.oak.rows(), [], 'nothing waits');
+  // Behind a waiting queue: the same.
+  w.offline.delete('tin');
+  const note = legacy(w, { project: w.quince.id, slice: w.s2.id, append_note: 'Later.' });
+  w.before.push((record) => {
+    if (record.path === PEER_PATHS.update_slice) throw new RemoteRelayError(CODES.offline, 'refused', { detail: 'ECONNREFUSED' });
+  });
+  assert.deepEqual(refusalOf(await w.oak.run('update_slice', badCommit)), refusalOf(live));
+  const behind = await w.oak.run('update_slice', stale);
+  assert.equal(behind.status, 503, JSON.stringify(behind.body));
+  assert.equal(behind.body.status, undefined, 'never queued');
+  assert.deepEqual(w.oak.rows().map((row) => row.write_id), [note]);
   assert.equal(w.tin.slice(w.quince.id, 's1').state, 'verified');
 });
 
@@ -1570,4 +1786,179 @@ test('a new project with a proposal whose answer is lost is not queued either', 
   const answer = await w.oak.run('update_project', { relay: 'tin-test', project: 'walnut', create: true, name: 'Walnut', repo: 'https://example.com/walnut.git', branch: 'main' });
   assertHomeOffline(answer, { unknown: w.sent({ path: PEER_PATHS.update_project })[0].body.writeId });
   assert.deepEqual(w.oak.rows(), []);
+});
+
+// ─── External evidence on a paired home (update_slice repo) ─────────────────
+//
+// The caller's checker answers ok for any repository: a check of another
+// repository that leaked into commitCheck would pass as the project's own.
+
+const OWN_REPO = { url: 'https://example.test/quince.git', branch: 'main' };
+const EXT = { repo: 'https://example.com/acme/tool.git', branch: 'main' };
+
+// tin at tracker `level`, quince with its own repository, s1 implemented by c-other.
+async function externalWorld(level = PROJECTS_WITH_EXTERNAL_EVIDENCE) {
+  const w = world();
+  const identity = w.tin.registry.selfIdentity();
+  w.tin.registry.selfIdentity = () => ({ ...identity, remoteRelays: { ...identity.remoteRelays, projects: level } });
+  w.ownQuince();
+  w.ownQuince('c-other');
+  w.tin.db.prepare('UPDATE projects SET repo_json = ? WHERE id = ?').run(JSON.stringify(OWN_REPO), w.quince.id);
+  for (const state of ['in_progress', 'implemented']) {
+    const extra = state === 'implemented' ? { commit: COMMIT, branch: 'main' } : {};
+    // eslint-disable-next-line no-await-in-loop -- in order
+    const answer = await w.oak.run('update_slice', slice(w, w.s1.id, state, extra), { conversationId: 'c-other' });
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  }
+  return w;
+}
+
+const externalVerified = (w, extra = {}) => slice(w, w.s1.id, 'verified', { commit: COMMIT, check_note: 'ran its tests', ...EXT, ...extra });
+const sentWrites = (w) => w.sent({ to: 'tin', method: 'POST', path: PEER_PATHS.update_slice });
+
+// s1 as the home keeps it: never verified with a check of the project's own repository.
+function assertNoOwnCheck(w) {
+  const row = w.tin.slice(w.quince.id, 's1');
+  assert.equal(row.commit_check, 'none', 'the project\'s commit check is untouched');
+  assert.equal(row.commit_checked_at, null);
+  if (row.verified_json) assert.equal(JSON.parse(row.verified_json).check, undefined, 'no own-repo check is stored');
+  return row;
+}
+
+test('a paired verified with repo sends the other repository\'s check as externalCheck, never commitCheck; the home books it as evidence only', async () => {
+  const w = await externalWorld();
+  const answer = await w.oak.run('update_slice', externalVerified(w));
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.done[0].external, 'ok', JSON.stringify(answer.body));
+  assert.equal(answer.body.commitCheck, undefined, 'not answered as the project\'s check');
+  const [sent] = sentWrites(w).slice(-1);
+  assert.equal(sent.body.externalCheck?.result, 'ok');
+  assert.equal('commitCheck' in sent.body, false, JSON.stringify(sent.body));
+  const row = assertNoOwnCheck(w);
+  assert.equal(row.state, 'verified');
+  const { check, ...external } = JSON.parse(row.verified_json).external;
+  assert.deepEqual(external, { repo: EXT.repo, branch: 'main', note: 'ran its tests', checked: 'ok' });
+  assert.deepEqual([check.result, check.relayId], ['ok', IDS.oak], 'the other repository\'s check is kept with the evidence');
+  // No drift watch of the project's repository follows it.
+  assert.deepEqual(w.oak.rows().filter((item) => item.kind === 'recheck'), []);
+});
+
+test('a home that drops repo and externalCheck (an older OAR past the level check) gets no pass: its own-repo verify has no commit check and is refused', async () => {
+  const w = await externalWorld();
+  w.before.push((record) => {
+    if (record.path !== PEER_PATHS.update_slice || !record.body?.args) return;
+    delete record.body.args.repo;
+    delete record.body.args.branch;
+    delete record.body.externalCheck;
+  });
+  const before = w.tin.history();
+  const answer = await w.oak.run('update_slice', externalVerified(w));
+  assert.notEqual(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, E.evidenceRequired, JSON.stringify(answer.body));
+  assert.equal(w.tin.history(), before);
+  assert.equal(assertNoOwnCheck(w).state, 'implemented');
+});
+
+test('a home never takes a commitCheck that comes with repo as the project\'s: booked unchecked, the own check untouched', async () => {
+  const w = await externalWorld();
+  w.before.push((record) => {
+    if (record.path !== PEER_PATHS.update_slice || !record.body?.externalCheck) return;
+    record.body.commitCheck = record.body.externalCheck;
+    delete record.body.externalCheck;
+  });
+  const answer = await w.oak.run('update_slice', externalVerified(w));
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.equal(answer.body.done[0].external, 'unchecked', JSON.stringify(answer.body));
+  const row = assertNoOwnCheck(w);
+  assert.equal(JSON.parse(row.verified_json).external.checked, 'unchecked');
+});
+
+test('external evidence to a home on an older tracker is refused before it is sent; an offline home does not queue it', async () => {
+  const w = await externalWorld(PROJECTS_WITH_EXTERNAL_EVIDENCE - 1);
+  const before = w.tin.history();
+  const posts = sentWrites(w).length;
+  for (const args of [externalVerified(w), { project: w.quince.id, slice: w.s1.id, merged: { commit: COMMIT }, ...EXT }]) {
+    // eslint-disable-next-line no-await-in-loop -- one after the other
+    const answer = await w.oak.run('update_slice', args);
+    assert.equal(answer.status, 409, JSON.stringify(answer.body));
+    assert.equal(answer.body.code, CODES.projectHomeOutdated);
+    assert.match(answer.body.error, /older OAR that does not know evidence from another repository .*nothing was sent or changed/);
+  }
+  assert.equal(sentWrites(w).length, posts, 'nothing was sent');
+  assert.equal(w.tin.history(), before);
+  assert.equal(assertNoOwnCheck(w).state, 'implemented');
+
+  const z = await externalWorld();
+  z.offline.add('tin');
+  assertHomeOffline(await z.oak.run('update_slice', externalVerified(z)));
+  assert.deepEqual(z.oak.rows().filter((row) => row.kind === 'write'), [], 'never queued unsent');
+});
+
+test('a paired external write whose answer is lost is never queued: outcome unknown; the same-id retry carries externalCheck only', async () => {
+  // implemented asks no right; repo is no field that may wait (mayQueueSlice), so nothing goes into the outbox.
+  const w = world();
+  const identity = w.tin.registry.selfIdentity();
+  w.tin.registry.selfIdentity = () => ({ ...identity, remoteRelays: { ...identity.remoteRelays, projects: PROJECTS_WITH_EXTERNAL_EVIDENCE } });
+  w.ownQuince();
+  w.tin.db.prepare('UPDATE projects SET repo_json = ? WHERE id = ?').run(JSON.stringify(OWN_REPO), w.quince.id);
+  assert.equal((await w.oak.run('update_slice', slice(w, w.s1.id, 'in_progress'))).status, 200);
+  w.lose();
+  const answer = await w.oak.run('update_slice', slice(w, w.s1.id, 'implemented', { commit: COMMIT, ...EXT }));
+  const sent = sentWrites(w).slice(1);
+  assertHomeOffline(answer, { unknown: sent[0].body.writeId });
+  assert.deepEqual(w.oak.rows().filter((item) => item.kind === 'write'), [], 'never queued');
+  assert.equal(sent.length, 2, 'sent and retried under one id');
+  for (const item of sent) {
+    assert.equal(item.body.writeId, sent[0].body.writeId);
+    assert.equal(item.body.externalCheck?.result, 'ok');
+    assert.equal('commitCheck' in item.body, false, JSON.stringify(item.body));
+  }
+  const s1 = assertNoOwnCheck(w);
+  assert.equal(s1.state, 'implemented');
+  assert.equal(JSON.parse(s1.implemented_json).external.checked, 'ok');
+  assert.deepEqual(w.oak.rows().filter((item) => item.kind === 'recheck'), []);
+});
+
+test('a queued row with repo is replayed with its externalCheck and without a commitCheck, and refused unsent to a home on an older tracker', async () => {
+  const w = await externalWorld();
+  const check = await w.oak.parts.verifier().checkForVerify({ conversationId: 'c-b', repo: OWN_REPO, commit: COMMIT });
+  assert.equal(check.result, 'ok');
+  const id = legacy(w, externalVerified(w), { extra: { commitCheck: check, repo: OWN_REPO } });
+  await w.oak.outbox.pass();
+  const [sent] = sentWrites(w).filter((item) => item.body.writeId === id);
+  assert.equal('commitCheck' in sent.body, false, JSON.stringify(sent.body));
+  assert.equal(JSON.parse(assertNoOwnCheck(w).verified_json).external.checked, 'unchecked');
+  assert.deepEqual(w.oak.rows().filter((item) => item.kind === 'recheck'), []);
+
+  // A stored row's externalCheck goes out under its own key and is evidence only.
+  const y = await externalWorld();
+  const extCheck = await y.oak.parts.verifier().checkForVerify({ conversationId: 'c-b', repo: { url: EXT.repo, branch: EXT.branch }, commit: COMMIT });
+  const kept = legacy(y, externalVerified(y), { extra: { externalCheck: extCheck } });
+  await y.oak.outbox.pass();
+  const [replayed] = sentWrites(y).filter((item) => item.body.writeId === kept);
+  assert.equal(replayed.body.externalCheck?.result, 'ok');
+  assert.equal('commitCheck' in replayed.body, false);
+  assert.equal(JSON.parse(assertNoOwnCheck(y).verified_json).external.checked, 'ok');
+  assert.deepEqual(y.oak.rows().filter((item) => item.kind === 'recheck'), []);
+
+  const z = await externalWorld(PROJECTS_WITH_EXTERNAL_EVIDENCE - 1);
+  const older = legacy(z, externalVerified(z), { extra: { commitCheck: check, repo: OWN_REPO } });
+  await z.oak.outbox.pass();
+  const [refused] = z.oak.rows().filter((item) => item.write_id === older);
+  assert.deepEqual([refused.state, refused.outcome.code], ['refused', CODES.projectHomeOutdated]);
+  assert.equal(sentWrites(z).filter((item) => item.body.writeId === older).length, 0, 'never sent');
+  assert.equal(assertNoOwnCheck(z).state, 'implemented');
+});
+
+test('on a paired home repo naming the project\'s own repository, with or without a scheme, is refused before anything is checked or sent', async () => {
+  const w = await externalWorld();
+  const posts = sentWrites(w).length;
+  for (const repo of ['example.test/quince.git', 'https://EXAMPLE.test/quince/', 'git@example.test:quince.git', 'quince']) {
+    // eslint-disable-next-line no-await-in-loop -- one after the other
+    const answer = await w.oak.run('update_slice', externalVerified(w, { repo }));
+    assert.equal(answer.body.ok, false, repo);
+    assert.match(JSON.stringify(answer.body), /own repository/, repo);
+  }
+  assert.equal(sentWrites(w).length, posts);
+  assert.equal(assertNoOwnCheck(w).state, 'implemented');
 });

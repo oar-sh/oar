@@ -175,3 +175,7 @@ test('defaultEffort only applies when the provider has that level', () => {
   assert.equal(resolveProviderReasoningEffort({ supportedEfforts: ['low', 'medium'], defaultEffort: 'high' }).effort, 'low');
   assert.equal(resolveProviderReasoningEffort({ supportedEfforts: ['none', 'high'] }).effort, 'none');
 });
+
+test('a Qwen Image session takes no effort: none is its only tier', () => {
+  assert.deepEqual(supportedReasoningEffortsForProviderModel({ providerType: 'qwen', model: 'qwen-image-3.5' }), ['none']);
+});

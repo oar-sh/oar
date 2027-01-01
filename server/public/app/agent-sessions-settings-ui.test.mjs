@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // Settings → Relays → Agent sessions renders into markup that lives in
 // index.html, so this runs against the real file: a renamed or dropped id
@@ -89,12 +90,12 @@ test('the markup ships hidden, switched off, at the default wait', () => {
 });
 
 test('the text says whose accounts are used and that the first session asks', () => {
-  assert.equal(section().querySelector('label:not([for])').textContent.trim(), 'Agent sessions');
+  assert.equal(section().querySelector('label:not([for])').textContent.trim(), tEn('shell.settings.relays.agentSessions'));
   assert.equal(
     document.querySelector('label[for="agent-sessions-enabled-toggle"]').textContent.trim(),
     'Agents may start and use sessions on this relay',
   );
-  assert.match(document.querySelector('label[for="agent-sessions-max-wait-slider"]').textContent, /^Longest wait per tool call/);
+  assert.match(document.querySelector('label[for="agent-sessions-max-wait-slider"]').textContent, new RegExp('^' + escapeRe(tEn('shell.settings.relays.longestWaitPerTool'))));
   const help = el('agent-sessions-cap').parentElement.textContent;
   assert.match(help, /use this relay's accounts/);
   assert.match(help, /first one in a conversation asks for your approval/);
@@ -167,7 +168,7 @@ test('the loaded settings fill the switch and the slider', async () => {
   assert.equal(sliderLabel().textContent, '30 min');
   assert.equal(slider().getAttribute('aria-valuetext'), '30 min');
   assert.equal(el('agent-sessions-cap').hidden, false);
-  assert.equal(el('agent-sessions-cap').textContent, 'At most 4 of them work at the same time per conversation.');
+  assert.equal(el('agent-sessions-cap').textContent, tEn('claude.sessions.cap', { count: 4 }));
   assert.equal(status().hidden, true);
 });
 
@@ -197,18 +198,18 @@ test('switching on saves, enables the slider and reports it in the status line',
   };
   await ui.toggleAgentSessions(true);
   assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/agent-sessions', body: { enabled: true } }]);
-  assert.deepEqual(during, { checked: true, toggleDisabled: true, sliderDisabled: true, status: 'Saving…' });
+  assert.deepEqual(during, { checked: true, toggleDisabled: true, sliderDisabled: true, status: tEn('claude.sessions.saving') });
   assert.equal(toggle().checked, true);
   assert.equal(toggle().disabled, false);
   assert.equal(slider().disabled, false);
   assert.equal(status().hidden, false);
   assert.equal(status().dataset.state, 'active');
-  assert.equal(status().textContent, 'Agents may start and use sessions on this relay now.');
+  assert.equal(status().textContent, tEn('claude.sessions.enabled'));
 
   await ui.toggleAgentSessions(false);
   assert.equal(toggle().checked, false);
   assert.equal(slider().disabled, false);
-  assert.equal(status().textContent, 'Agents can no longer start or use sessions on this relay.');
+  assert.equal(status().textContent, tEn('claude.sessions.disabled'));
 });
 
 test('a refused switch goes back and the status line says why', async () => {
@@ -245,7 +246,7 @@ test('dragging previews the minutes; releasing saves the seconds', async () => {
   assert.equal(slider().disabled, false);
   assert.equal(sliderLabel().textContent, '25 min');
   assert.equal(status().dataset.state, 'active');
-  assert.equal(status().textContent, 'Agents may wait up to 25 min per tool call.');
+  assert.equal(status().textContent, tEn('claude.wait.saved', { wait: tEn('claude.wait.minutes', { minutes: 25 }) }));
 
   // Released where it started: nothing to save.
   requests.length = 0;
@@ -267,7 +268,7 @@ test('what is sent is inside the limits; what the relay answers is what shows', 
   await ui.saveAgentSessionsMaxWait('1800');
   assert.equal(slider().value, '900');
   assert.equal(sliderLabel().textContent, '15 min');
-  assert.equal(status().textContent, 'Agents may wait up to 15 min per tool call.');
+  assert.equal(status().textContent, tEn('claude.wait.saved', { wait: tEn('claude.wait.minutes', { minutes: 15 }) }));
 });
 
 test('a refused wait puts the slider back and the status line says why', async () => {
@@ -361,15 +362,15 @@ test('the loop guard number shows the stored limit, saves a change, and says "Ne
   assert.equal(loopInput().min, '0');
   assert.equal(loopInput().step, '10');
   assert.equal(loopInput().disabled, false);
-  assert.equal(loopLabel().textContent, 'Ask after 30 prompts');
+  assert.equal(loopLabel().textContent, tEn('claude.loopGuard.askAfter', { count: 30 }));
   assert.equal(offList().hidden, true);
 
   loopInput().value = '0';
   loopInput().dispatchEvent(new window.Event('change'));
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/agent-sessions', body: { agentPromptsBeforeAsking: 0 } }]);
-  assert.equal(loopLabel().textContent, 'Never ask');
-  assert.equal(status().textContent, 'The loop guard never asks now.');
+  assert.equal(loopLabel().textContent, tEn('claude.loopGuard.never'));
+  assert.equal(status().textContent, tEn('claude.loopGuard.savedNever'));
 
   // Off the step: what is sent is a value the relay takes.
   requests.length = 0;
@@ -391,7 +392,7 @@ test('the off-list renders escaped titles with Revoke, and Revoke asks the relay
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/agent-sessions', body: { loopGuardOff: { revoke: ['c-lead'] } } }]);
   assert.equal(offList().hidden, true);
-  assert.equal(status().textContent, 'The loop guard asks in that session again.');
+  assert.equal(status().textContent, tEn('claude.loopGuard.revoked'));
 
   // A socket event lists a new one.
   ui.applyAgentSessionsSettingsState({ ...relayState, loopGuard: { off: [{ conversationId: 'c-2', title: 'Second' }] } });
@@ -467,8 +468,8 @@ test('a relay without rights shows no rights part', async () => {
 test('each right the relay lists gets its label and Ask / Always allow; the grants list newest first, escaped', async () => {
   await freshSection({ enabled: true, rights: { levels: { groups: 'ask' }, grants: GRANTS } });
   assert.equal(rightsPart().hidden, false);
-  assert.equal(rightsPart().querySelector('label').textContent.trim(), 'Agent rights');
-  assert.equal(el('agent-right-label-groups').textContent, 'Create session groups');
+  assert.equal(rightsPart().querySelector('label').textContent.trim(), tEn('shell.settings.relays.agentRights'));
+  assert.equal(el('agent-right-label-groups').textContent, tEn('claude.right.groups'));
   assert.equal(radio('ask').checked, true);
   assert.equal(radio('always').checked, false);
   assert.equal(radio('ask').disabled, false);
@@ -477,8 +478,8 @@ test('each right the relay lists gets its label and Ask / Always allow; the gran
   assert.equal(grantsList().hidden, false);
   const rows = [...grantsList().querySelectorAll('.agent-sessions-right-grant')];
   assert.deepEqual(rows.map((row) => row.querySelector('span').textContent), [
-    'Create session groups allowed for: <b>New lead</b>',
-    'Create session groups allowed for: Older lead',
+    tEn('claude.right.allowedFor', { right: tEn('claude.right.groups'), title: '<b>New lead</b>' }),
+    tEn('claude.right.allowedFor', { right: tEn('claude.right.groups'), title: 'Older lead' }),
   ]);
   assert.equal(grantsList().querySelector('b'), null, 'the title is text, not markup');
 
@@ -501,18 +502,18 @@ test('picking Always allow posts the level; the control stays put and is off whi
   radio('always').click();
   await settle();
   assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/agent-sessions', body: { rights: { levels: { groups: 'always' } } } }]);
-  assert.deepEqual(during, { always: true, ask: false, disabled: true, status: 'Saving…' });
+  assert.deepEqual(during, { always: true, ask: false, disabled: true, status: tEn('claude.sessions.saving') });
   assert.equal(radio('always').checked, true);
   assert.equal(radio('always').disabled, false);
   assert.equal(status().dataset.state, 'active');
-  assert.equal(status().textContent, 'Create session groups: always allowed. Every agent on this relay may do it without asking.');
+  assert.equal(status().textContent, tEn('claude.right.savedAlways', { right: tEn('claude.right.groups') }));
 
   requests.length = 0;
   radio('ask').click();
   await settle();
   assert.deepEqual(requests.map((request) => request.body), [{ rights: { levels: { groups: 'ask' } } }]);
   assert.equal(radio('ask').checked, true);
-  assert.equal(status().textContent, 'Create session groups: agents ask first.');
+  assert.equal(status().textContent, tEn('claude.right.savedAsk', { right: tEn('claude.right.groups') }));
 
   // The level it already has: nothing to save.
   requests.length = 0;
@@ -666,7 +667,7 @@ test('Revoke posts the session and right; the list redraws from the relay\'s ans
   assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/agent-sessions', body: { rights: { revoke: [{ conversationId: 'c-new', right: 'groups' }] } } }]);
   assert.equal(disabledDuring, true);
   assert.deepEqual([...grantsList().querySelectorAll('[data-agent-right-revoke]')].map((button) => button.dataset.agentRightRevoke), ['c-old']);
-  assert.equal(status().textContent, 'Create session groups: that session asks again.');
+  assert.equal(status().textContent, tEn('claude.right.revoked', { right: tEn('claude.right.groups') }));
   assert.equal(radio('always').checked, true, 'a revoke leaves the level');
 
   // The relay answers with its own list, not a local delete: one it still holds stays.

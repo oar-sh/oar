@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 
@@ -63,4 +64,18 @@ test('getUiScale reads the inline --font-scale and falls back to 1', async () =>
   } finally {
     delete globalThis.document;
   }
+});
+
+test('an English UI keeps the RC3 font-scale labels in any browser locale; German formats as German', async (t) => {
+  const { fontScaleLabel } = await import('./font-scaling.js');
+  t.after(() => setActiveLocale('en'));
+  for (const browser of ['en-US', 'de-DE', 'tr-TR']) {
+    setActiveLocale('en', {}, browser);
+    assert.equal(fontScaleLabel(110), '110%', browser);
+    assert.equal(fontScaleLabel(85), '85%', browser);
+  }
+  setActiveLocale('de', {}, 'de-DE');
+  const german = new Intl.NumberFormat('de-DE', { style: 'percent', maximumFractionDigits: 0 }).format(1.1);
+  assert.equal(fontScaleLabel(110), german);
+  assert.match(fontScaleLabel(110), /^110\s%$/);
 });

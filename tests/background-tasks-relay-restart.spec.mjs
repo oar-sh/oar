@@ -139,7 +139,7 @@ test.describe.serial("background tasks across a relay restart", () => {
     await restartRelay();
     const justStarted = await blockers();
     expect(justStarted.map((blocker) => blocker.kind)).toEqual(["boot"]);
-    expect(justStarted[0].detail).toBe("the relay just started, sessions are still reporting");
+    expect(justStarted[0].detail).toBe("the relay just started, sessions are still reporting"); // i18n-ignore: relay data, the API's English detail
     const forgotten = await detail(conversationId);
     expect(forgotten.backgroundTasks, "the new runtime starts without the set").toEqual([]);
     expect(forgotten.sessionState).toBe("idle");

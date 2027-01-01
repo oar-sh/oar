@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 // The sidebar's head takes its form from the docked list's own width: W (all
 // words) where W's row fits, else S (+ New) where S's row fits, else I (the
 // icons); a phone is I. The list goes down to I's row; a drag catches near
@@ -51,7 +53,8 @@ function fakeWidth(node) {
 }
 const box = (width) => ({ x: 0, y: 0, left: 0, top: 0, right: width, bottom: 28, width, height: 28 });
 window.Element.prototype.getBoundingClientRect = function () { return box(fakeWidth(this)); };
-const NEW_LABEL = { W: '+ New Chat', S: '+ New', I: 'New' };
+const NEW_SHORT = tEn('shell.sidebar.newChatShort');
+const NEW_LABEL = { W: `${NEW_SHORT} ${tEn('shell.sidebar.newChatWide')}`, S: NEW_SHORT, I: tEn('shell.sidebar.newChatPhone') };
 window.Range.prototype.getBoundingClientRect = function () {
   const label = this.startContainer?.id === 'new-conv-btn' ? NEW_LABEL[form()] : '';
   return box(label.length * LETTER * scale);

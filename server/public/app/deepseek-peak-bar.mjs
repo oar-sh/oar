@@ -13,6 +13,7 @@
  * DOM-free up to updateDeepSeekPeakBars and the tick.
  */
 import { escapeHtml } from './context-usage-view.mjs';
+import { t } from './i18n-core.mjs';
 
 const MINUTE_MS = 60_000;
 
@@ -108,8 +109,12 @@ export function cutPeakSchedule(schedule, from, to) {
 export function formatPeakWait(ms) {
   const total = Math.max(1, Math.ceil(Number(ms) / MINUTE_MS));
   if (!Number.isFinite(total)) return '';
-  const parts = [[Math.floor(total / 1440), 'd'], [Math.floor((total % 1440) / 60), 'h'], [total % 60, 'm']];
-  return parts.filter(([count]) => count > 0).map(([count, unit]) => `${count}${unit}`).join(' ');
+  const parts = [
+    [Math.floor(total / 1440), (count) => t('providers.deepseek.waitDays', '{count}d', { count })],
+    [Math.floor((total % 1440) / 60), (count) => t('providers.deepseek.waitHours', '{count}h', { count })],
+    [total % 60, (count) => t('providers.deepseek.waitMinutes', '{count}m', { count })],
+  ];
+  return parts.filter(([count]) => count > 0).map(([count, text]) => text(count)).join(' ');
 }
 
 const percent = (value) => Number((value * 100).toFixed(3));
@@ -140,9 +145,12 @@ export function deepseekPeakBarModel(peak, { now = new Date(), timeZone = undefi
   const clock = (ms) => (ms === day.end ? '24:00' : clockFormatter.format(new Date(ms)));
   const windows = cut.filter((segment) => segment.peak).map((segment) => `${clock(segment.from)}–${clock(segment.to)}`);
   const windowsText = windows.length > 1
-    ? `${windows.slice(0, -1).join(', ')} and ${windows[windows.length - 1]}`
+    ? t('providers.deepseek.listAnd', '{list} and {last}', { list: windows.slice(0, -1).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })), last: windows[windows.length - 1] })
     : (windows[0] || '');
-  const subtitle = `${formatPeakWait(nextSwitchAt - nowMs)} until ${isPeak ? 'off-peak' : 'peak'}`;
+  const wait = formatPeakWait(nextSwitchAt - nowMs);
+  const subtitle = isPeak
+    ? t('providers.deepseek.untilOffPeak', '{wait} until off-peak', { wait })
+    : t('providers.deepseek.untilPeak', '{wait} until peak', { wait });
   return {
     dayStart: day.start,
     dayEnd: day.end,
@@ -153,8 +161,12 @@ export function deepseekPeakBarModel(peak, { now = new Date(), timeZone = undefi
     subtitle,
     windowsText,
     // What a reader who cannot see the bar gets instead.
-    altText: `${isPeak ? 'Peak' : 'Off-peak'} prices now, ${subtitle}. `
-      + (windowsText ? `Peak hours today in your time zone: ${windowsText}.` : 'No peak hours today in your time zone.'),
+    altText: `${isPeak
+      ? t('providers.deepseek.peakNowAlt', 'Peak prices now, {subtitle}.', { subtitle })
+      : t('providers.deepseek.offPeakNowAlt', 'Off-peak prices now, {subtitle}.', { subtitle })} `
+      + (windowsText
+        ? t('providers.deepseek.peakHoursToday', 'Peak hours today in your time zone: {windows}.', { windows: windowsText })
+        : t('providers.deepseek.noPeakHoursToday', 'No peak hours today in your time zone.')),
     ticks: [
       { label: '00', left: 0 },
       ...day.hours.map((mark) => ({ label: String(mark.hour).padStart(2, '0'), left: percent((mark.at - day.start) / span) })),
@@ -175,19 +187,19 @@ export function renderDeepSeekPeakBarHtml(peak, { now = new Date(), timeZone = u
     `<span class="plan-usage-peak-seg${segment.peak ? ' plan-usage-peak-seg-peak' : ''}" data-peak="${segment.peak ? 'peak' : 'off-peak'}" style="left:${segment.left}%;width:${segment.width}%"></span>`
   )).join('');
   const ticks = model.ticks.map((tick) => (
-    `<span class="plan-usage-peak-tick" style="left:${tick.left}%">${escapeHtml(tick.label)}</span>`
+    `<span class="plan-usage-peak-tick" style="left:${tick.left}%">${escapeHtml(tick.label)}</span>` // i18n-ignore: markup and CSS
   )).join('');
   const zone = timeZone ? ` data-peak-time-zone="${escapeHtml(timeZone)}"` : '';
   return `<div class="plan-usage-peak" data-deepseek-peak-bar data-peak-period="${model.period}" data-peak-schedule="${escapeHtml(JSON.stringify(peak.schedule))}"${zone}>`
-    + `<div class="plan-usage-peak-head"><span class="plan-usage-peak-title">${model.period === 'peak' ? 'Peak prices now' : 'Off-peak prices now'}</span>`
+    + `<div class="plan-usage-peak-head"><span class="plan-usage-peak-title">${escapeHtml(model.period === 'peak' ? t('providers.deepseek.peakNow', 'Peak prices now') : t('providers.deepseek.offPeakNow', 'Off-peak prices now'))}</span>`
     + `<span class="plan-usage-peak-subtitle" data-peak-subtitle>${escapeHtml(model.subtitle)}</span></div>`
     + `<div class="plan-usage-peak-track" role="img" aria-label="${escapeHtml(model.altText)}">${segments}`
-    + `<span class="plan-usage-peak-now" data-peak-marker style="left:${model.marker}%"></span></div>`
+    + `<span class="plan-usage-peak-now" data-peak-marker style="left:${model.marker}%"></span></div>` // i18n-ignore: markup and CSS
     + `<div class="plan-usage-peak-scale" aria-hidden="true">${ticks}</div>`
     + '<div class="plan-usage-peak-legend" aria-hidden="true">'
-    + '<span><span class="plan-usage-peak-swatch plan-usage-peak-swatch-peak"></span>Peak</span>'
-    + '<span><span class="plan-usage-peak-swatch"></span>Off-peak</span>'
-    + '<span>Your local day</span></div></div>';
+    + `<span><span class="plan-usage-peak-swatch plan-usage-peak-swatch-peak"></span>${escapeHtml(t('providers.deepseek.legendPeak', 'Peak'))}</span>`
+    + `<span><span class="plan-usage-peak-swatch"></span>${escapeHtml(t('providers.deepseek.legendOffPeak', 'Off-peak'))}</span>`
+    + `<span>${escapeHtml(t('providers.deepseek.legendLocalDay', 'Your local day'))}</span></div></div>`;
 }
 
 /**

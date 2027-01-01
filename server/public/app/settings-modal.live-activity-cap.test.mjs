@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // "Tool lines shown while an agent works" in Settings › Appearance.
 // Rendered against the real index.html.
@@ -24,10 +25,10 @@ test('the slider sits in Settings › Appearance at 50 lines, 10…500 plus no l
   assert.equal(slider().max, '510');
   assert.equal(slider().step, '10');
   assert.equal(slider().value, '50');
-  assert.equal(value().textContent, '50 lines');
+  assert.equal(value().textContent, tEn('transcript.liveCap.lines', { count: 50 }));
   assert.equal(slider().getAttribute('oninput'), 'previewLiveActivityCap(this.value)');
   assert.equal(slider().getAttribute('onchange'), 'updateLiveActivityCap(this.value)');
-  assert.match(document.querySelector('label[for="live-activity-cap-slider"]').textContent, /^Tool lines shown while an agent works/);
+  assert.match(document.querySelector('label[for="live-activity-cap-slider"]').textContent, new RegExp('^' + escapeRe(tEn('shell.settings.appearance.toolLinesShownWhile'))));
   const help = slider().closest('.settings-row').nextElementSibling;
   assert.ok(help.classList.contains('settings-help'));
   assert.match(help.textContent, /^Per agent: the main agent and each sub-agent keep this many of their newest tool lines/);
@@ -44,9 +45,9 @@ test('a stored value shows on open; a change is stored', () => {
   store.setItem(LIVE_ACTIVITY_CAP_STORAGE_KEY, '0');
   syncLiveActivityCapSlider(document, store);
   assert.equal(slider().value, '510');
-  assert.equal(value().textContent, 'No limit');
+  assert.equal(value().textContent, tEn('transcript.liveCap.noLimit'));
   updateLiveActivityCap('120', { doc: document, store });
   assert.equal(store.getItem(LIVE_ACTIVITY_CAP_STORAGE_KEY), '120');
-  assert.equal(value().textContent, '120 lines');
+  assert.equal(value().textContent, tEn('transcript.liveCap.lines', { count: 120 }));
   store.clear();
 });

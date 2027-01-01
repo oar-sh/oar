@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 import { FAKE_ANTHROPIC_KEY, FAKE_ANTHROPIC_SECOND_KEY, startFakeAnthropicApi } from "./fake-anthropic-api.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 
 /**
@@ -85,7 +86,7 @@ test.describe("Claude API settings", () => {
     await expect(page.locator("#claude-api-remove-btn")).toBeDisabled();
     await expect(page.locator("#claude-api-refresh-btn")).toBeDisabled();
     await expect(page.locator("#claude-api-key-input")).toHaveAttribute("type", "password");
-    await expect(page.locator("#claude-api-key-input")).toHaveAttribute("placeholder", "Claude Console API key…");
+    await expect(page.locator("#claude-api-key-input")).toHaveAttribute("placeholder", tEn('claude.api.keyPlaceholder'));
     expect(fake.seen).toHaveLength(0);
   });
 
@@ -142,7 +143,7 @@ test.describe("Claude API settings", () => {
     await expect.poll(async () => (await readSettings()).monthlyCapUsd).toBeNull();
     expect(await readSettings()).not.toHaveProperty("model");
     await expect(page.locator("#claude-api-monthly-cap-input")).toHaveValue("");
-    await expect(page.locator("#claude-api-monthly-cap-input")).toHaveAttribute("placeholder", "No cap");
+    await expect(page.locator("#claude-api-monthly-cap-input")).toHaveAttribute("placeholder", tEn("common.choice.noCap"));
   });
 
   test("Select Models has a Claude API tab whose choice narrows the key's list", async ({ page }) => {

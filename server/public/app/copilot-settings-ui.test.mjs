@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Settings → Providers → Copilot: the "Enable GitHub Copilot" switch above the
 // CLI row, against the real index.html (a renamed or dropped id fails here).
@@ -49,7 +50,7 @@ test('the switch sits above the CLI row in the Copilot panel', () => {
   assert.ok(panel.contains(toggle));
   assert.ok(panel.contains(el('copilot-settings-status')));
   assert.ok(toggle.compareDocumentPosition(el('cli-copilot-section')) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
-  assert.equal(document.querySelector('label[for="copilot-enabled-toggle"]').textContent, 'Enable GitHub Copilot');
+  assert.equal(document.querySelector('label[for="copilot-enabled-toggle"]').textContent, tEn('shell.settings.copilot.enableGithubCopilot'));
 });
 
 test('a load shows the stored switch; an answer without `enabled` (older relay) reads as on', async () => {
@@ -57,7 +58,7 @@ test('a load shows the stored switch; an answer without `enabled` (older relay) 
   await ui.refreshCopilotSettingsState();
   assert.equal(el('copilot-enabled-toggle').checked, false);
   assert.equal(ui.isCopilotEnabled(), false);
-  assert.match(el('copilot-settings-status').textContent, /^Copilot is off/);
+  assert.equal(el('copilot-settings-status').textContent, tEn('providers.copilot.statusOff'));
   assert.equal(el('copilot-settings-status').dataset.state, 'unconfigured');
 
   getResponder = async () => ({ engine: 'sdk', engines: ['sdk'] });
@@ -102,7 +103,7 @@ test('a refused save puts the switch back and says why', async () => {
 test('a failed load says so', async () => {
   getResponder = async () => ({ status: 500, body: { error: 'boom' } });
   await ui.refreshCopilotSettingsState();
-  assert.equal(el('copilot-settings-status').textContent, 'Unable to load Copilot settings.');
+  assert.equal(el('copilot-settings-status').textContent, tEn('providers.copilot.loadFailed'));
   assert.equal(el('copilot-settings-status').dataset.state, 'error');
 });
 
@@ -117,7 +118,7 @@ test('a socket event applies like a load', () => {
 
 test('the CLI row of an installed Copilot that is switched off says to switch it on', () => {
   const row = { installed: true, checkedAt: '2026-11-16T22:00:00.000Z', hint: 'Log in once with copilot in a terminal.' };
-  assert.equal(cliRowNote(row, { switchedOff: true }), 'Switch Copilot on above to use it. Log in once with copilot in a terminal.');
+  assert.equal(cliRowNote(row, { switchedOff: true }), `${tEn('providers.cliInstall.copilotSwitchedOff')} Log in once with copilot in a terminal.`);
   assert.equal(cliRowNote(row), 'Log in once with copilot in a terminal.');
   assert.equal(cliRowNote({ installed: false, checkedAt: 'x' }, { switchedOff: true }), '');
 });

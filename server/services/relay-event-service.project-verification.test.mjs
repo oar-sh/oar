@@ -101,3 +101,11 @@ test('the line: verified without a note; the owner\'s note is one line, clipped;
   assert.ok(long.includes('n'.repeat(PROJECT_VERIFICATION_NOTE_CHARS - 20)));
   assert.ok(long.includes('verification vrf_x '));
 });
+
+test('the owner\'s verify by hand: the line says what the session did, the check the owner went past, and the note', () => {
+  const { db, service, flush } = setup();
+  tell(service, ASKER, 'owner:slc_a:5:fixture', { decision: 'verify', byHand: true, state: 'verified', version: 5, roles: ['implemented', 'claimed', 'toString'], overridden: 'missing', ownerNote: 'looked at it' });
+  flush();
+  const message = db.prepare(`SELECT m.text FROM messages m WHERE m.conversation_id = ? AND m.kind = ?`).get(ASKER, RELAY_EVENT_MESSAGE_KIND);
+  assert.match(message.text, /project_verification: the owner marked slice "parser" \(slc_a\) of project "quince" \(prj_fixture\) verified by hand \(this session implemented it and held its claim\); the slice is now verified \(version 5\)\. The commit check answered missing; the owner verified it anyway\. The owner's note: "looked at it"/);
+});

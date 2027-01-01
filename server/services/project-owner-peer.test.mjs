@@ -14,7 +14,7 @@ import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { PROJECTS_WITH_GROUP_LINKS } from './project-group-links.mjs';
 import { PROJECTS_WITH_STEP_LINKS } from './pipeline-step-link.mjs';
 import { PEER_HANDLER_PERMISSION } from './project-peer.mjs';
-import { PROJECTS_WITH_OWNER_PAGE, PROJECTS_WITH_SLICE_TARGET } from './project-remote.mjs';
+import { PROJECTS_WITH_EXTERNAL_EVIDENCE, PROJECTS_WITH_NOTE_REPLAY, PROJECTS_WITH_OWNER_PAGE, PROJECTS_WITH_SLICE_TARGET } from './project-remote.mjs';
 import { AUTH_PERSON_REQUIRED, OWNER_PAGE_ACTION, OWNER_WRITE_ACTION, ownerOpsFor } from './project-owner-peer.mjs';
 import { createProjectParts, createProjectTool } from './project-tool.mjs';
 import { tagPrincipal } from './relay-principal.mjs';
@@ -43,7 +43,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 // `activity(entry)`: a paired relay's project_activity answer (a promise
 // that never settles: it hangs). `spy`: the ops are a recorder that answers 200.
-function setup({ b = {}, activity = () => ({ sessions: [], cards: [] }), spy = false } = {}) {
+function setup({ b = {}, activity = () => ({ sessions: [], cards: [] }), spy = false, newItemsAt = undefined } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const clock = { now: Date.parse(AT) };
@@ -53,7 +53,7 @@ function setup({ b = {}, activity = () => ({ sessions: [], cards: [] }), spy = f
     recordProjectReopened: (entry) => entry.sessions.map((session) => ({ to: session.conversationId })),
     recordProjectVerification: () => 'conv-told',
   };
-  const parts = createProjectParts({ db, selfRelayId: SELF, relayEvents, now: () => clock.now, logger: quiet });
+  const parts = createProjectParts({ db, selfRelayId: SELF, relayEvents, now: () => clock.now, logger: quiet, newItemsAt });
   const service = parts.service();
   service.createProject(owner, { key: 'alpha', name: 'Alpha', rules: 'Run the tests first.' });
   service.updateProject(owner, 'alpha', { state: 'active' });
@@ -139,10 +139,12 @@ test('owner_write is a tracker write; this relay announces the owner page\'s tra
     logger: quiet,
     randomUUID: () => SELF,
   });
-  // The newest level it takes: a pipeline step's link (7), past a slice's own target branch.
+  // The newest level it takes: a queued note replayed whole (9), past external evidence under its own key (8).
   assert.ok(registry.selfIdentity().remoteRelays.projects > PROJECTS_WITH_GROUP_LINKS);
   assert.ok(registry.selfIdentity().remoteRelays.projects > PROJECTS_WITH_SLICE_TARGET);
-  assert.equal(registry.selfIdentity().remoteRelays.projects, PROJECTS_WITH_STEP_LINKS);
+  assert.ok(registry.selfIdentity().remoteRelays.projects > PROJECTS_WITH_STEP_LINKS);
+  assert.ok(registry.selfIdentity().remoteRelays.projects > PROJECTS_WITH_EXTERNAL_EVIDENCE);
+  assert.equal(registry.selfIdentity().remoteRelays.projects, PROJECTS_WITH_NOTE_REPLAY);
 });
 
 test('admission: no key, a stale key and the inbound switch refuse before any handler runs', async () => {
@@ -398,6 +400,11 @@ test('owner_page: the home\'s page for relay B, by the home\'s clock; older hist
     assert.deepEqual(Object.keys(self).sort(), ['cards', 'home', 'name', 'reachable', 'relayId', 'self', 'sessions', 'usage']);
     assert.equal(self.home, true);
     assert.equal(self.self, false);
+    assert.equal(page.usage, null, 'the whole usage block only when asked');
+    assert.deepEqual(Object.keys(page.usageSums).sort(), ['measure', 'milestones', 'releaseGroups', 'slices']);
+    const counted = (await fx.page({ usage: true })).body.page;
+    assert.equal(typeof counted.usage?.totals?.turns, 'number', 'usage: true sends the block');
+    assert.equal((await fx.page({ usage: 'yes' })).body.page.usage, null, 'only a true asks for it');
 
     const before = page.history.entries.at(-1).seq;
     const older = await fx.page({ historyBefore: before });
@@ -407,6 +414,27 @@ test('owner_page: the home\'s page for relay B, by the home\'s clock; older hist
     refused(await fx.page({ historyBefore: 0 }), 400, E.invalid);
     refused(await fx.page({ projectId: '' }), 400, E.invalid);
     refused(await fx.page({ projectId: 'nothing' }), 404, E.notFound);
+  } finally {
+    fx.stop();
+  }
+});
+
+test('owner_page: release groups come in the home\'s Release groups order; the stored order and Manual stay as stored', async () => {
+  const setting = { value: '' };
+  const fx = setup({ newItemsAt: () => setting.value });
+  try {
+    for (const key of ['0.9.45', '0.9.52', 'backlog', '0.9.51', '0.9.53']) fx.service.addReleaseGroup(owner, 'alpha', { key, title: `Group ${key}` });
+    const keysOf = (page) => page.releaseGroups.map((group) => group.key);
+    const manual = (await fx.page()).body.page;
+    assert.equal(manual.releaseOrder, 'manual', 'a relay that never chose is on Manual');
+    assert.deepEqual(keysOf(manual), ['0.9.45', '0.9.52', 'backlog', '0.9.51', '0.9.53']);
+    setting.value = JSON.stringify({ milestones: 'bottom', slices: 'bottom', releaseOrder: 'newest' });
+    const newest = (await fx.page()).body.page;
+    assert.equal(newest.releaseOrder, 'newest');
+    assert.deepEqual(keysOf(newest), ['0.9.53', '0.9.52', '0.9.51', '0.9.45', 'backlog']);
+    setting.value = JSON.stringify({ releaseOrder: 'oldest' });
+    assert.deepEqual(keysOf((await fx.page()).body.page), ['0.9.45', '0.9.51', '0.9.52', '0.9.53', 'backlog']);
+    assert.deepEqual(fx.read().releaseGroups.map((group) => group.key), ['0.9.45', '0.9.52', 'backlog', '0.9.51', '0.9.53'], 'the stored order stays');
   } finally {
     fx.stop();
   }
@@ -445,6 +473,27 @@ test('owner_page never waits on a paired relay that hangs; the kept answer shows
     } finally {
       answering.stop();
     }
+  } finally {
+    fx.stop();
+  }
+});
+
+test('owner_page with usage: a relay whose last asking failed shows as unreachable; the page without usage leaves that out', async () => {
+  const fx = setup({
+    activity: (entry) => (entry.relayId === THIRD
+      ? Promise.reject(new RemoteRelayError(CODES.offline, 'The relay did not answer in 5 s.'))
+      : { sessions: [], cards: [] }),
+  });
+  try {
+    await fx.page();
+    await tick();
+    await tick();
+    assert.ok(fx.sent.some((row) => row.path === PATHS.project_activity && row.relayId === THIRD), 'relay C was asked');
+    const third = (page) => page.activity.find((entry) => entry.relayId === THIRD);
+    const plain = (await fx.page()).body.page;
+    assert.equal(third(plain).reachable, true, 'the page alone shows what is kept');
+    const counted = (await fx.page({ usage: true })).body.page;
+    assert.deepEqual(third(counted), { relayId: THIRD, name: 'relay C', reachable: false, seenAt: null, counts: { sessionsRunning: 0, sessionsTotal: 0, cardsOpen: 0 } }, 'the usage read says relay C is asleep, with its count line only');
   } finally {
     fx.stop();
   }

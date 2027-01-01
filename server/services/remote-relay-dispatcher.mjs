@@ -31,7 +31,6 @@ import {
   encodeCursor,
   failure,
   firstLine,
-  imageCapRefusalText,
   imageInputRefusalText,
   invalidInput,
   isBusyState,
@@ -42,7 +41,7 @@ import {
   isTransientRemoteError,
   mapPendingQuestion,
   normalizeProvider,
-  openAIImageSpendEntry,
+  openAIImageSpendEntry, qwenImageSpendEntry,
   progressSnapshot,
   relayTarget,
   remoteFollowUpState,
@@ -65,6 +64,7 @@ import {
   REMOTE_RELAY_CLOUD_PROVIDER,
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_GROUP_LIMITS,
+  REMOTE_RELAY_IMAGE_PROVIDERS,
   REMOTE_RELAY_LIMITS,
   REMOTE_RELAY_LOCAL_ALIAS,
   REMOTE_RELAY_LOCAL_ID,
@@ -87,15 +87,15 @@ import {
 import {
   IMAGE_INPUT_REFUSED_CODE,
   OPENAI_IMAGE_MODEL_NEEDS_OPENAI_CODE,
+  isImageModelForProvider,
+  isImageSession,
   isOpenAIImageModelId,
   openAIImageModelNeedsOpenAIText,
 } from '../../shared/openai-image-options.mjs';
 import { stripModelTierSuffix } from '../../shared/claude-cloud/repo-url.mjs';
-import {
-  OPENAI_IMAGE_DAILY_CAP_REACHED_CODE,
-  OPENAI_IMAGE_USAGE_PATH,
-  formatOpenAIImageUsd,
-} from '../../shared/openai-image-spend.mjs';
+import { OPENAI_IMAGE_USAGE_PATH } from '../../shared/openai-image-spend.mjs';
+import { imageCapCreateRefusal, imageSendCapRefusal } from './remote-relay-image-cap.mjs';
+import { createSessionImageRefusal, remoteRelayCallNeedsQwenImages, remoteRelayImageGateRefusal } from '../../shared/remote-relay-image-contract.mjs';
 import { principalOf } from './relay-principal.mjs';
 import { SETTLED_PROJECT_REF_FIELD, createSessionProjectRefs, creatorLineageField, isProjectErrorCode, projectBootstrapFields, projectHereFailure, sentProjectArgs, projectCreateOutcome, projectRefField, projectSettingField } from './session-project-ref.mjs';
 import { settleSessionProject } from './session-project-inherit.mjs';
@@ -120,7 +120,7 @@ import { createBrowserLinkTool } from './browser-link-tool.mjs';
 import { createPipelineTool } from './pipeline-tool.mjs';
 import { BROWSER_ERROR_CODES } from '../../shared/browser-link-protocol.mjs';
 import { importRelayRefusal } from './project-import.mjs';
-import { EFFORT_SOURCES, bootstrapExecutorFields, bootstrapOnlyAnswer, createEffortChoice, planOnlyWarningOf } from './remote-relay-session-create.mjs';
+import { EFFORT_SOURCES, bootstrapExecutorFields, bootstrapOnlyAnswer, createEffortChoice, nestedCreateRefusal, planOnlyWarningOf } from './remote-relay-session-create.mjs';
 import { changedText, createToolsFields, requestedSettings, sessionToolsField, settleTargetTools, toolsRefusalFailure, updateToolsFields } from './remote-relay-session-settings.mjs';
 
 // The one place a `relay_tool` tool call is decided and carried out (plan
@@ -850,10 +850,10 @@ export function createRemoteRelayDispatcher({
       // OpenAI images against the relay's daily cap; an OAR from before the
       // cap has no route for it, and then no entry.
       call(ctx, 'GET', OPENAI_IMAGE_USAGE_PATH)
-        .then((state) => ({ entry: openAIImageSpendEntry(state) }))
+        .then((state) => ({ entry: openAIImageSpendEntry(state), qwen: qwenImageSpendEntry(state) }))
         .catch((error) => ({ entry: null, failed: !isMissingRemoteRoute(error) })),
     ]);
-    const openaiImages = imageSpend.entry;
+    const openaiImages = imageSpend.entry, qwenImages = imageSpend.qwen || null;
     // The entry says it all: the report's own OpenAI images card would be a second copy.
     const providers = cards.slice(0, 12).map(usageCard).filter(Boolean)
       .filter((card) => !(openaiImages && card.provider === 'openai'));
@@ -864,9 +864,9 @@ export function createRemoteRelayDispatcher({
       imageSpend.failed ? 'The OpenAI image spend was not available there.' : '',
     ].filter(Boolean);
     return {
-      summary: `usage → ${ctx.relay.name}: ${set.join(', ') || 'no provider'} reported${usageLimit?.pauses?.length ? `, ${usageLimit.pauses.length} paused at a usage limit` : ''}${openaiImages ? `; OpenAI images ${openaiImages.text}` : ''}${providers.map((card) => (card.peak?.text ? `; ${card.peak.text}` : '')).join('')}`,
+      summary: `usage → ${ctx.relay.name}: ${set.join(', ') || 'no provider'} reported${usageLimit?.pauses?.length ? `, ${usageLimit.pauses.length} paused at a usage limit` : ''}${openaiImages ? `; OpenAI images ${openaiImages.text}` : ''}${qwenImages ? `; Qwen images ${qwenImages.text}` : ''}${providers.map((card) => (card.peak?.text ? `; ${card.peak.text}` : '')).join('')}`,
       providers,
-      ...(openaiImages ? { openaiImages } : {}),
+      ...(openaiImages ? { openaiImages } : {}), ...(qwenImages ? { qwenImages } : {}),
       usageLimit,
       ...(notes.length ? { note: notes.join(' ') } : {}),
     };
@@ -1243,7 +1243,7 @@ export function createRemoteRelayDispatcher({
    * and message id so the agent checks with wait instead of sending again.
    */
   async function postPrompt(ctx, { session, text, origin, model, mode, effort, billing = '', imagePaths = null, image = null }) {
-    const messageId = String(randomUUID());
+    const messageId = toText(ctx.presetMessageId) || String(randomUUID()); // preset: a pipeline step's own id, chosen before the send (never from args)
     const body = {
       conversationId: session,
       text: withRemotePromptHeader(text, origin),
@@ -1252,9 +1252,9 @@ export function createRemoteRelayDispatcher({
       ...(model ? { model } : {}),
       ...(mode ? { relayMode: mode } : {}),
       ...(effort ? { reasoningEffort: effort } : {}),
-      // Read on the target: the paths are its own files.
-      ...(Array.isArray(imagePaths) && imagePaths.length ? { imagePaths } : {}),
+      ...(Array.isArray(imagePaths) && imagePaths.length ? { imagePaths } : {}), // read on the target: its own files
       ...(isPlainObject(image) && Object.keys(image).length ? { image } : {}),
+      ...(isPlainObject(ctx.stepLink) ? { stepLink: ctx.stepLink } : {}), // a pipeline step's link (pipeline-step-link.mjs)
     };
     // A Claude session moved to another billing with this message: one call,
     // which switches and enqueues together on the target, or does neither.
@@ -1306,22 +1306,10 @@ export function createRemoteRelayDispatcher({
     return refusal;
   }
 
-  /**
-   * The target's OpenAI image cap refused the send (409): its words, which
-   * name the spend and the cap, and that nothing was sent; or null for any
-   * other error.
-   */
+  /** The target's OpenAI or Qwen image cap refused the send (409), as remote-relay-image-cap.mjs words it; or null for any other error. */
   function imageCapFailure(ctx, error, session) {
-    const words = imageCapRefusalText(error);
-    if (words === null) return null;
-    const where = ctx.relay.local ? 'This relay' : `Relay "${ctx.relay.name}"`;
-    return new DispatchFailure(409, REMOTE_RELAY_ERROR_CODES.providerUnavailable,
-      `${where} refused the image turn: ${words.replace(/[.\s]+$/, '')}.${/nothing was sent/i.test(words) ? '' : ' Nothing was sent.'}`,
-      {
-        session,
-        remoteCode: OPENAI_IMAGE_DAILY_CAP_REACHED_CODE,
-        note: 'Ask the user to allow more for today (Settings → Providers → OpenAI on that relay) or wait until tomorrow (relay time); do not send it again before.',
-      });
+    const refused = imageSendCapRefusal(error, { where: ctx.relay.local ? 'This relay' : `Relay "${ctx.relay.name}"` });
+    return refused ? new DispatchFailure(409, REMOTE_RELAY_ERROR_CODES.providerUnavailable, refused.error, { session, ...refused.extra }) : null;
   }
 
   /**
@@ -1331,7 +1319,7 @@ export function createRemoteRelayDispatcher({
    * from before the cap) has no cap; any other failure to read it is no
    * reason to stop, since the target checks the cap again at the send.
    */
-  async function refuseAtImageCap(ctx) {
+  async function refuseAtImageCap(ctx, provider = 'openai') {
     let state = null;
     try {
       // A target that hangs delays the session by 5 s at most; a timeout
@@ -1340,15 +1328,9 @@ export function createRemoteRelayDispatcher({
     } catch {
       return;
     }
-    const entry = openAIImageSpendEntry(state);
-    if (!entry?.reached || entry.allowedToday) return;
-    const where = ctx.relay.local ? 'This relay' : `Relay "${ctx.relay.name}"`;
-    throw new DispatchFailure(409, REMOTE_RELAY_ERROR_CODES.providerUnavailable,
-      `${where} has reached its daily cap of OpenAI image spend: ${formatOpenAIImageUsd(entry.usedUsd)} today of ${formatOpenAIImageUsd(entry.capUsd)}. No session was created.`,
-      {
-        remoteCode: OPENAI_IMAGE_DAILY_CAP_REACHED_CODE,
-        note: 'Ask the user to allow more for today (Settings → Providers → OpenAI on that relay) or wait until tomorrow (relay time).',
-      });
+    // OpenAI's cap for an OpenAI image session, Qwen's own for a Qwen one (remote-relay-image-cap.mjs).
+    const refused = imageCapCreateRefusal(state, { provider, where: ctx.relay.local ? 'This relay' : `Relay "${ctx.relay.name}"` });
+    if (refused) throw new DispatchFailure(409, REMOTE_RELAY_ERROR_CODES.providerUnavailable, refused.error, refused.extra);
   }
 
   /**
@@ -1371,24 +1353,23 @@ export function createRemoteRelayDispatcher({
 
   /**
    * images and image need a target that takes them: an older OAR passes the
-   * body fields over and runs (and bills) the turn without them. Its identity
+   * body fields over and runs (and bills) the turn without them; Qwen Image's
+   * parts need one that knows them (remoteRelayImageGateRefusal). Its identity
    * is read fresh: the stored copy keeps only the fields this relay knew of
    * when it last probed. A relay without the identity route is older still.
    */
-  async function refuseWithoutImageInputs(ctx, action) {
+  async function refuseWithoutImageInputs(ctx, action, args) {
     let identity = null;
     try {
       identity = await call(ctx, 'GET', '/api/relay/identity');
     } catch (error) {
       if (!(Number(error?.status) === 404 || toText(error?.code) === REMOTE_RELAY_ERROR_CODES.notFound)) throw error;
     }
-    if (isPlainObject(identity?.remoteRelays) && identity.remoteRelays.imageInputs === true) return;
     const nothing = action === 'update_session'
       ? 'nothing was changed'
       : (action === 'create_session' ? 'nothing was created or sent' : 'nothing was sent');
-    throw new DispatchFailure(409, REMOTE_RELAY_ERROR_CODES.unsupported,
-      `Relay "${ctx.relay.name}" runs an older OAR that cannot take images or image options: ${nothing}.`,
-      { note: 'Leave images and image out to work there without them, or ask the user to update that relay.' });
+    const refused = remoteRelayImageGateRefusal(identity, { relayName: ctx.relay.name, args, nothing });
+    if (refused) throw new DispatchFailure(409, REMOTE_RELAY_ERROR_CODES.unsupported, refused.error, refused.extra);
   }
 
   /**
@@ -1722,15 +1703,15 @@ export function createRemoteRelayDispatcher({
       note = settled.note;
       variantEffort = normalizeEffort(settled.effort);
     }
-    // An OpenAI session started with images or image options is an image
-    // session: it mirrors this session's model only when that makes images.
+    // An OpenAI or Qwen session started with images or image options is an
+    // image session: it mirrors this session's model only when that makes images.
     const wantsImages = (Array.isArray(args.images) && args.images.length > 0) || isPlainObject(args.image);
-    const imageSession = provider === 'openai' && wantsImages;
+    const imageSession = REMOTE_RELAY_IMAGE_PROVIDERS.includes(provider) && wantsImages;
     // Without a model, this session's model when the target offers it (Claude
     // Cloud and image sessions too), else refused with the models on offer:
     // no default model stands in.
     if (!model) {
-      const offered = imageSession ? entry.models.filter(isOpenAIImageModelId) : entry.models;
+      const offered = imageSession ? entry.models.filter((id) => isImageModelForProvider(provider, id)) : entry.models;
       model = matchOfferedModel(cloud ? stripModelTierSuffix(ctx.caller.model) : ctx.caller.model, offered);
       modelSource = 'same as this session';
       if (!model) {
@@ -1743,12 +1724,9 @@ export function createRemoteRelayDispatcher({
     // provider (this session's when none is named) and the model are known:
     // refused before the bootstrap, so no session is left behind. Only what
     // needs the new session's folder (the paths) is the target's to refuse.
-    if (wantsImages && (provider !== 'openai' || !isOpenAIImageModelId(model))) {
-      throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput,
-        `images and image go to an OpenAI image session (provider "openai" with a gpt-image or dall-e model); this one would run ${provider}${model ? ` ${model}` : ''}. `
-        + 'Pass provider "openai" and name an image model relay_info with provider "openai" lists. No session was created.',
-        { remoteCode: IMAGE_INPUT_REFUSED_CODE });
-    }
+    // The per-provider checks (images and options) are remote-relay-image-contract.mjs's.
+    const imageRefusal = wantsImages ? createSessionImageRefusal({ provider, model, images: args.images, image: args.image }) : null;
+    if (imageRefusal) throw new DispatchFailure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, `${imageRefusal} No session was created.`, { remoteCode: IMAGE_INPUT_REFUSED_CODE });
     // planOnly starts the session locked in plan mode: with no mode named it
     // starts in plan; another mode named is refused before anything is made.
     const planOnly = args.planOnly === true || toText(args.planOnly).toLowerCase() === 'true';
@@ -1760,7 +1738,7 @@ export function createRemoteRelayDispatcher({
     const title = args.title || firstLine(args.text, TITLE_MAX) || 'Remote session';
     // An image session would make its first images at once: a target whose
     // daily cap of image spend is reached refuses before it is created.
-    if (provider === 'openai' && isOpenAIImageModelId(model)) await refuseAtImageCap(ctx);
+    if (isImageSession(provider, model)) await refuseAtImageCap(ctx, provider);
     await projectTool.ensureLine(ctx.caller.conversationId || ctx.conversationId); // The caller's line goes along (asked of its creating relay when missing; never throws), so the new session's project checks know its creator.
     const origin = { ...await buildOrigin(ctx), ...creatorLineageField(projectRefs, ctx.caller.conversationId || ctx.conversationId) };
 
@@ -3035,7 +3013,7 @@ export function createRemoteRelayDispatcher({
    * arrive while the card is open share it and its answer. Resolves
    * `{ approved:true, asked }` or `{ approved:false, code?, error? }`.
    */
-  async function ensureLocalSessionApproval({ conversationId, caller, relay, action, args, signal, group = null }) {
+  async function ensureLocalSessionApproval({ conversationId, caller, relay, action, args, signal, group = null, projectShown = null }) {
     const remembered = () => {
       try {
         return repository.hasLocalSessionApproval(conversationId) === true;
@@ -3059,7 +3037,7 @@ export function createRemoteRelayDispatcher({
         summary: summarizeRemoteRelayCall({ action, ...args, relay: relay.name }),
         signal,
         localSessions: true,
-        ...(group ? { group } : {}),
+        ...(group ? { group } : {}), ...(projectShown ? { projectShown } : {}),
       });
       if (decision !== true && decision?.approved !== true) {
         return {
@@ -3106,17 +3084,9 @@ export function createRemoteRelayDispatcher({
         'Sessions on this relay are not available to agents right now: its storage for them could not be read (see the server log).',
         { relay: relay.name });
     }
-    // One level, unless the owner allowed this session's agents to start
-    // sessions themselves; the cap and the Allow below still apply.
-    let ownerAllowed = false;
-    try {
-      ownerAllowed = repository.mayCreateSessions?.(conversationId) === true;
-    } catch {}
-    if (origin && !ownerAllowed) {
-      return failure(403, REMOTE_RELAY_ERROR_CODES.nestedSession,
-        'A session that an agent created cannot create sessions (unless the relay\'s owner allows it for this session). Do the work in this session, or say in your reply what the agent that prompted you should start.',
-        { relay: relay.name });
-    }
+    // One level (runRelayAction checks it first); the cap and the Allow below still apply.
+    const nested = origin && nestedCreateRefusal(repository, conversationId, relay);
+    if (nested) return nested;
     const limit = REMOTE_RELAY_LIMITS.localActiveSessions;
     const starting = localCreatesByConversation.get(conversationId) || 0;
     if (active.length + starting >= limit) {
@@ -3233,6 +3203,9 @@ export function createRemoteRelayDispatcher({
         { relay: relay.name, session: args.session }));
     }
 
+    // One level, before the caller's context, any read of the target, card, wait or queue: a nested create answers at once.
+    const nested = local && action === 'create_session' ? nestedCreateRefusal(repository, conversationId, relay) : null;
+    if (nested) return finish(nested);
     const caller = { conversationId, ...((await getCallerContext(conversationId, req)) || {}) };
     caller.mode = toText(caller.mode).toLowerCase();
     const toStarter = action === 'send' && sendsToStarter(conversationId, relay, args.session);
@@ -3287,9 +3260,9 @@ export function createRemoteRelayDispatcher({
     // Images toward a paired relay that cannot take them: refused before
     // anyone is asked and before anything is created or sent. This relay
     // itself always takes them.
-    if (!local && IMAGE_INPUT_ACTIONS.has(action) && (args.images || args.image)) {
+    if (!local && IMAGE_INPUT_ACTIONS.has(action) && (args.images || args.image || remoteRelayCallNeedsQwenImages(args))) {
       try {
-        await refuseWithoutImageInputs({ relay, caller, hops, conversationId, signal, callerAuth }, action);
+        await refuseWithoutImageInputs({ relay, caller, hops, conversationId, signal, callerAuth }, action, args);
       } catch (error) {
         if (error instanceof DispatchFailure) {
           return finish(failure(error.status, error.code, error.message, { relay: relay.name, ...error.extra }));
@@ -3388,7 +3361,7 @@ export function createRemoteRelayDispatcher({
       const prompting = !reportsToStarter && (isRemoteRelayPromptAction(action) || (action === 'schedule' && !ownSchedule));
       let asked = false;
       if (localCreate) {
-        const decision = await ensureLocalSessionApproval({ conversationId, caller, relay, action, args, signal, group });
+        const decision = await ensureLocalSessionApproval({ conversationId, caller, relay, action, args, signal, group, projectShown: linked.shown || null });
         if (!decision.approved) {
           return finish(failure(403, decision.code || REMOTE_RELAY_ERROR_CODES.approvalDenied, decision.error, { relay: relay.name }));
         }
@@ -3421,7 +3394,7 @@ export function createRemoteRelayDispatcher({
           summary: summarizeRemoteRelayCall({ action, ...args, relay: relay.name }),
           signal,
           agentPrompts: agentPrompts(conversationId).count,
-          ...(group ? { group } : {}),
+          ...(group ? { group } : {}), ...(linked.shown ? { projectShown: linked.shown } : {}),
         });
         const approved = decision === true || decision?.approved === true;
         if (!approved) {
@@ -3451,7 +3424,7 @@ export function createRemoteRelayDispatcher({
           args: cardArgs,
           summary: summarizeRemoteRelayCall({ action, ...args, relay: relay.name }),
           signal,
-          ...(group ? { group } : {}),
+          ...(group ? { group } : {}), ...(linked.shown ? { projectShown: linked.shown } : {}),
         });
         const approved = decision === true || decision?.approved === true;
         if (!approved) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Settings → Providers → Claude Cloud renders into markup that lives in
 // index.html, so this runs against the real file: a renamed or dropped id
@@ -63,7 +64,7 @@ test('the Claude Cloud sub-tab sits after Claude and Claude API (A to Z by label
   selectSettingsTab('providers');
   const order = Array.from(document.querySelectorAll('#settings-modal [data-settings-provider-tab]'))
     .map((button) => button.dataset.settingsProviderTab);
-  assert.deepEqual(order, ['claude', 'claude-api', 'claude-cloud', 'codex', 'copilot', 'cursor', 'deepseek', 'gemini', 'grok', 'openai']);
+  assert.deepEqual(order, ['claude', 'claude-api', 'claude-cloud', 'codex', 'copilot', 'cursor', 'deepseek', 'gemini', 'grok', 'openai', 'qwen']);
   assert.equal(el('settings-provider-tab-claude-cloud').textContent.trim(), 'Claude Cloud');
   assert.equal(el('settings-provider-panel-claude-cloud').hasAttribute('hidden'), true);
 
@@ -79,7 +80,7 @@ test('a relay without the routes shows a plain note, not an error', async () => 
   const state = await ui.openClaudeCloudSettingsSection();
   assert.equal(state, null);
   assert.equal(ui.isClaudeCloudEnabled(), false);
-  assert.equal(el('claude-cloud-settings-status').textContent, 'Claude Cloud is not available on this relay.');
+  assert.equal(el('claude-cloud-settings-status').textContent, tEn('claude.cloud.unavailable'));
   assert.notEqual(el('claude-cloud-settings-status').dataset.state, 'error');
   for (const id of ['claude-cloud-enabled-toggle', 'claude-cloud-environment-select', 'claude-cloud-save-btn']) {
     assert.equal(el(id).disabled, true, id);
@@ -95,7 +96,7 @@ test('the loaded settings fill the toggle, the account, the token line and the e
   assert.equal(el('claude-cloud-enabled-toggle').checked, true);
   assert.equal(el('claude-cloud-enabled-toggle').disabled, false);
   assert.equal(el('claude-cloud-account-row').hidden, false);
-  assert.equal(el('claude-cloud-account').textContent, 'Billed to dev@example.com · Example Org · Max');
+  assert.equal(el('claude-cloud-account').textContent, tEn('claude.cloud.billedTo', { account: 'dev@example.com · Example Org · Max' }));
   assert.equal(el('claude-cloud-account').dataset.state, 'active');
   assert.match(el('claude-cloud-token').textContent, /^Login: read from the Claude CLI on the relay host, valid until /);
   assert.equal(el('claude-cloud-token').dataset.state, 'active');
@@ -111,7 +112,7 @@ test('the loaded settings fill the toggle, the account, the token line and the e
   assert.equal(el('claude-cloud-environment-note').hidden, true);
   // No default model: the tab has no model select, and New Chat picks the model.
   assert.equal(el('claude-cloud-model-select'), null);
-  assert.equal(el('claude-cloud-settings-status').textContent, 'Claude Cloud is enabled. Select Claude Cloud in New Chat.');
+  assert.equal(el('claude-cloud-settings-status').textContent, tEn('claude.cloud.enabledStatus'));
   assert.equal(el('claude-cloud-settings-status').dataset.state, 'active');
   assert.equal(el('claude-cloud-save-btn').disabled, false);
 });
@@ -156,6 +157,21 @@ test('a refused enable is shown in the tab and the toggle goes back', async () =
   assert.equal(el('claude-cloud-settings-status').dataset.state, 'error');
   assert.equal(ui.isClaudeCloudEnabled(), false);
 
+  // The same refusal in another language, chosen by its code.
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  setActiveLocale('de', { 'errors.claudeCloudLoginMissing': 'fixture-de' });
+  try {
+    await ui.toggleClaudeCloudProvider(true);
+    assert.equal(el('claude-cloud-settings-status').textContent, 'fixture-de');
+  } finally {
+    setActiveLocale('en');
+  }
+  // No text from the relay: the fallback and the HTTP status.
+  postResponder = async () => ({ status: 500, body: {} });
+  await ui.toggleClaudeCloudProvider(true);
+  assert.equal(el('claude-cloud-settings-status').textContent, tEn('api.fail.withStatus', { error: tEn('api.fail.claudeCloud'), status: 500 }));
+  assert.equal(el('claude-cloud-settings-status').textContent, 'Failed to update Claude Cloud settings (500)');
+
   postResponder = async (body) => ({ ...SETTINGS, ...body });
   await ui.toggleClaudeCloudProvider(true);
   assert.equal(el('claude-cloud-enabled-toggle').checked, true);
@@ -191,26 +207,26 @@ test('a stored environment the account no longer lists stays selectable', () => 
   assert.deepEqual(ui.claudeCloudEnvironmentOptions(failed), [
     { value: 'env_01EXAMPLEaaaaaaaaaaaaaaaa', label: 'env_01EXAMPLEaaaaaaaaaaaaaaaa (saved)' },
   ]);
-  assert.equal(ui.claudeCloudEnvironmentNoteText(failed), 'Could not list the cloud environments: GitHub is not connected');
+  assert.equal(ui.claudeCloudEnvironmentNoteText(failed), tEn('claude.cloud.envListFailed', { error: 'GitHub is not connected' }));
   assert.match(ui.claudeCloudEnvironmentNoteText({ environments: [] }), /^No cloud environment found\. Open claude\.ai\/code once/);
   assert.equal(ui.claudeCloudEnvironmentNoteText({ environmentId: 'env_01EXAMPLEaaaaaaaaaaaaaaaa', environments: [] }), '');
   // The relay lists environments only while the provider is on and signed in:
   // "not asked" must not read as "the account has none".
   assert.equal(
     ui.claudeCloudEnvironmentNoteText({ enabled: false, environments: null, token: { hasToken: true } }),
-    'The environments of the account are listed once Claude Cloud is enabled.',
+    tEn('claude.cloud.envNeedsEnable'),
   );
   assert.equal(
     ui.claudeCloudEnvironmentNoteText({ enabled: false, environments: null, token: { hasToken: false } }),
-    'The environments are listed once the relay host is signed in to Claude.',
+    tEn('claude.cloud.envNeedsLogin'),
   );
   assert.equal(
     ui.claudeCloudEnvironmentNoteText({ enabled: true, environments: null, token: { hasToken: true } }),
-    'The cloud environments have not been listed yet.',
+    tEn('claude.cloud.envNotListed'),
   );
 
   ui.applyClaudeCloudSettingsState({ ...SETTINGS, environments: [], environmentId: '' }, { resetInputs: true });
-  assert.deepEqual(optionLabels('claude-cloud-environment-select'), ['No environment found']);
+  assert.deepEqual(optionLabels('claude-cloud-environment-select'), [tEn('claude.cloud.envEmpty')]);
   assert.equal(el('claude-cloud-environment-select').disabled, true);
   assert.equal(el('claude-cloud-environment-note').hidden, false);
   // Switched off: what GET answers then (nothing was asked of the account).
@@ -218,23 +234,23 @@ test('a stored environment the account no longer lists stays selectable', () => 
     { ...SETTINGS, enabled: false, environments: null, environmentId: null },
     { resetInputs: true },
   );
-  assert.deepEqual(optionLabels('claude-cloud-environment-select'), ['Not listed yet']);
+  assert.deepEqual(optionLabels('claude-cloud-environment-select'), [tEn('claude.cloud.envNotYet')]);
   assert.equal(
     el('claude-cloud-environment-note').textContent,
-    'The environments of the account are listed once Claude Cloud is enabled.',
+    tEn('claude.cloud.envNeedsEnable'),
   );
   ui.applyClaudeCloudSettingsState({ ...SETTINGS }, { resetInputs: true });
 });
 
 test('the account line degrades one field at a time', () => {
-  assert.equal(ui.claudeCloudAccountLineText(null), 'Claude account status unavailable.');
+  assert.equal(ui.claudeCloudAccountLineText(null), tEn('claude.cloud.accountUnavailable'));
   assert.equal(ui.claudeCloudAccountLineState(null), 'pending');
-  assert.equal(ui.claudeCloudAccountLineText({ loggedIn: false }), 'Not signed in to Claude on the relay host.');
+  assert.equal(ui.claudeCloudAccountLineText({ loggedIn: false }), tEn('claude.cloud.notSignedIn'));
   assert.equal(ui.claudeCloudAccountLineState({ loggedIn: false }), 'unconfigured');
-  assert.equal(ui.claudeCloudAccountLineText({ loggedIn: true }), 'Signed in to Claude.');
+  assert.equal(ui.claudeCloudAccountLineText({ loggedIn: true }), tEn('claude.cloud.signedIn'));
   assert.equal(
     ui.claudeCloudAccountLineText({ loggedIn: true, email: 'dev@example.com', orgName: 'dev@example.com', subscriptionType: null }),
-    'Billed to dev@example.com',
+    tEn('claude.cloud.billedTo', { account: 'dev@example.com' }),
   );
 });
 
@@ -243,37 +259,37 @@ test('the token line says where the login comes from and never shows it', () => 
   const formatTime = (date) => date.toISOString();
   assert.equal(
     ui.claudeCloudTokenLineText({ source: 'file', hasToken: true, expiresAt: '2026-10-02T18:00:00.000Z' }, { now, formatTime }),
-    'Login: read from the Claude CLI on the relay host, valid until 2026-10-02T18:00:00.000Z.',
+    tEn('claude.cloud.loginValid', { time: '2026-10-02T18:00:00.000Z' }),
   );
   const expired = { source: 'file', hasToken: true, expiresAt: '2026-10-02T08:00:00.000Z' };
   assert.match(ui.claudeCloudTokenLineText(expired, { now, formatTime }), /It has expired; the relay picks up the new one/);
   assert.equal(ui.claudeCloudTokenLineState(expired, { now }), 'pending');
   assert.equal(
     ui.claudeCloudTokenLineText({ source: 'env', hasToken: true, expiresAt: null }, { now, formatTime }),
-    'Login: CLAUDE_CODE_OAUTH_TOKEN from the relay environment.',
+    tEn('claude.cloud.loginEnv', { variable: 'CLAUDE_CODE_OAUTH_TOKEN' }),
   );
   assert.equal(
     ui.claudeCloudTokenLineText({ source: 'file', hasToken: true, expiresAt: null }, { now, formatTime }),
-    'Login: read from the Claude CLI on the relay host.',
+    tEn('claude.cloud.loginCli'),
   );
   for (const token of [null, { source: 'none', hasToken: false }, { source: 'file', hasToken: false }]) {
     assert.equal(
       ui.claudeCloudTokenLineText(token, { now, formatTime }),
-      'No Claude login found on the relay host. Sign in on the Claude tab first.',
+      tEn('claude.cloud.noLogin'),
     );
     assert.equal(ui.claudeCloudTokenLineState(token, { now }), 'error');
   }
 });
 
 test('the status line tells loading, unavailable, disabled and enabled apart', () => {
-  assert.deepEqual(ui.claudeCloudStatusLine(null), { text: 'Loading Claude Cloud settings…', state: 'pending' });
+  assert.deepEqual(ui.claudeCloudStatusLine(null), { text: tEn('claude.cloud.loading'), state: 'pending' });
   assert.deepEqual(
     ui.claudeCloudStatusLine(null, { loadFailed: true }),
-    { text: 'Claude Cloud is not available on this relay.', state: 'unconfigured' },
+    { text: tEn('claude.cloud.unavailable'), state: 'unconfigured' },
   );
   assert.equal(ui.claudeCloudStatusLine({ enabled: false }).state, 'unconfigured');
   // A relay of before may still name a default model: it is not shown.
-  assert.equal(ui.claudeCloudStatusLine({ enabled: true, defaultModel: 'claude-sonnet-5-5' }).text, 'Claude Cloud is enabled. Select Claude Cloud in New Chat.');
+  assert.equal(ui.claudeCloudStatusLine({ enabled: true, defaultModel: 'claude-sonnet-5-5' }).text, tEn('claude.cloud.enabledStatus'));
   assert.deepEqual(ui.claudeCloudStatusLine({ enabled: true }, { error: 'No.' }), { text: 'No.', state: 'error' });
 });
 
@@ -282,4 +298,19 @@ test('Claude login jumps to the Claude tab, where the account is managed', () =>
   ui.openClaudeCloudLoginTab();
   assert.equal(el('settings-provider-panel-claude').hidden, false);
   assert.equal(el('settings-provider-panel-claude-cloud').hidden, true);
+});
+
+test('the token expiry reads as RC3 did: medium date, short time, in en-US and de-DE', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const expiresAt = '2026-10-02T18:00:00.000Z';
+  const now = Date.parse('2026-10-01T12:00:00.000Z');
+  try {
+    for (const [app, intl] of [['en', 'en-US'], ['de', 'de-DE']]) {
+      setActiveLocale(app);
+      const time = new Date(expiresAt).toLocaleString(intl, { dateStyle: 'medium', timeStyle: 'short' });
+      assert.equal(ui.claudeCloudTokenLineText({ source: 'file', hasToken: true, expiresAt }, { now }), tEn('claude.cloud.loginValid', { time }), intl);
+    }
+  } finally {
+    setActiveLocale('en');
+  }
 });

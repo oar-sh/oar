@@ -84,7 +84,7 @@ test('a Claude API conversation launches the Claude API worker with the saved ke
   const launchSource = launchEnvSource.slice(from, to);
   // Every launch clears the Claude API variables first, so no other kind
   // inherits the key.
-  assert.match(launchSource, /const cleared = applyCodexPlanProviderEnvironment\(applyOpenAICodexProviderEnvironment\(applyGeminiPlanProviderEnvironment\(applyModelBridgeProviderEnvironment\(applyClaudeApiProviderEnvironment\(/);
+  assert.match(launchSource, /const cleared = applyImageWorkerEnvironment\(applyCodexPlanProviderEnvironment\(applyOpenAICodexProviderEnvironment\(applyGeminiPlanProviderEnvironment\(applyModelBridgeProviderEnvironment\(applyClaudeApiProviderEnvironment\(/);
   const branch = launchSource.indexOf("if (providerType === 'claude-api') {");
   const copilotFallThrough = launchSource.indexOf('const sdkPath = resolveCopilotSdkLaunchPath({ config, env: sessionWorkerLaunchEnv });');
   assert.notEqual(branch, -1);

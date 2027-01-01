@@ -63,6 +63,7 @@
 import { hasProjectUsage, PROJECT_USAGE_PEERS_TABLE, PROJECT_USAGE_TURNS_TABLE } from '../migrations/0050-project-usage.mjs';
 import { hasProjectRefColumn } from '../migrations/0045-session-project-ref.mjs';
 import { readProjectRef } from './session-project-ref.mjs';
+import { stepTurnLinks } from './step-turn-links.mjs';
 import { cleanSessions, createProjectContributors, heldFilingSql } from './project-contributors.mjs';
 import { addNullable, normalizeTurnTokenBilling, tokenCount } from '../../shared/turn-token-usage.mjs';
 
@@ -205,8 +206,9 @@ export function createProjectUsageBooking({ db, now = () => Date.now(), logger =
       return true;
     }
     // Not filed yet (its first report, or an earlier filing failed or found
-    // no project): filed now, under the session's link of this moment.
-    const ref = readProjectRef(s.ref.get(text(turn.conversationId))?.project_ref_json);
+    // no project): filed now, under the link its prompt was queued with (a
+    // pipeline step's, step-turn-links.mjs), else the session's of this moment.
+    const ref = stepTurnLinks(db).of(turn.conversationId, key.turnId) || readProjectRef(s.ref.get(text(turn.conversationId))?.project_ref_json);
     if (!ref) return false;
     // Under an inherited link its home has not answered for, the row is
     // held (heldFilingSql) and the home is asked again (onPendingLinkTurn).
@@ -323,7 +325,8 @@ export function fileEarlierTurns({ db, conversationId, now = () => Date.now(), l
       const turns = new Set();
       let filed = 0;
       for (const row of rows) {
-        const done = insert.run({ ...row, homeRelayId: ref.homeRelayId, projectId: ref.projectId, sliceId: ref.sliceId, filedAt });
+        const own = stepTurnLinks(db).of(id, row.turn_id) || ref; // a step's turn: its prompt's link
+        const done = insert.run({ ...row, homeRelayId: own.homeRelayId, projectId: own.projectId, sliceId: own.sliceId, filedAt });
         if (!done.changes) continue;
         filed += 1;
         turns.add(row.turn_id);

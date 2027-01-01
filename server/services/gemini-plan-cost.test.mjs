@@ -7,6 +7,7 @@ import { createTokenUsageService } from './token-usage-service.mjs';
 import { modelBridgeCapState } from './plan-usage-model-bridge.mjs';
 import { normalizeTurnTokenUsageReport, TURN_TOKEN_COST_SOURCES } from '../../shared/turn-token-usage.mjs';
 import { GEMINI_FLASH_PRICE_CHANGE_FROM, estimateModelBridgeCost } from '../../shared/model-bridge-pricing.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 import {
   GEMINI_PLAN_COST_SOURCE,
   GEMINI_PLAN_ESTIMATE_LABEL,
@@ -83,7 +84,7 @@ test('a model without a price row is cost unknown, not a guess; the figure has i
   const unknown = geminiPlanTurnEstimate({ model: 'gemini-9-ultra-high', at: BEFORE_CHANGE, inputTokens: 500 });
   assert.deepEqual(unknown, { costUsd: null, costSource: GEMINI_PLAN_COST_SOURCE, costUnknown: true });
   assert.ok(TURN_TOKEN_COST_SOURCES.includes(GEMINI_PLAN_COST_SOURCE));
-  assert.equal(GEMINI_PLAN_ESTIMATE_LABEL, 'estimate, unconfirmed');
+  assert.equal(GEMINI_PLAN_ESTIMATE_LABEL, tEn('planUsage.tokenCharts.geminiEstimate'));
   assert.equal(needsGeminiPlanEstimate('gemini-plan', { costUsd: null }), true);
   assert.equal(needsGeminiPlanEstimate('gemini-plan', { costUsd: 0.2, costSource: 'provider' }), false);
   assert.equal(needsGeminiPlanEstimate('gemini', { costUsd: null }), false);

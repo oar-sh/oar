@@ -31,9 +31,10 @@ import {
 import {
   IMAGE_INPUT_REFUSED_CODE,
   OPENAI_IMAGE_MODEL_NEEDS_OPENAI_CODE,
+  imageOptionsForProvider,
+  isImageSession,
   isOpenAIImageModelId,
   openAIImageModelNeedsOpenAIText,
-  validateOpenAIImageOptions,
 } from '../../shared/openai-image-options.mjs';
 import {
   REMOTE_RELAY_ERROR_CODES,
@@ -62,6 +63,7 @@ import {
   resolveConversationTitle,
   stopIdleWorkspaceRootSession,
 } from './sessions-helpers.mjs';
+import { tServer } from '../i18n.mjs';
 
 // The web client caps what it saves at the same length (MAX_DRAFT_TEXT_LENGTH
 // in public/app/conversation-draft-sync.mjs); a test pins them together.
@@ -584,12 +586,14 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     if (unknown.length) {
       return fail(400, `Not a setting an agent may change: ${unknown.slice(0, 10).join(', ')}. Settings: ${REMOTE_RELAY_SESSION_SETTINGS.join(', ')}.`, { code: SESSION_SETTINGS_INVALID });
     }
-    const checked = validateRemoteRelaySessionSettings(settingsInput);
-    if (!checked.ok) return fail(400, checked.error, { code: SESSION_SETTINGS_INVALID });
-    const wanted = checked.values;
-    const current = currentSessionSettings(conversationId, { withTools: wanted.tools !== undefined });
     const runtime = stmts.getRuntimeSessionByConversation?.get?.(conversationId) || null;
     const provider = String(runtime?.provider_type || 'github').trim().toLowerCase() || 'github';
+    // Image defaults: a qwen session's take either provider's shape here and
+    // Qwen's rules below (IMAGE_INPUT_REFUSED); any other is held to OpenAI's.
+    const checked = validateRemoteRelaySessionSettings(settingsInput, { provider: provider === 'qwen' ? '' : 'openai' });
+    if (!checked.ok) return fail(400, checked.error, { code: provider === 'qwen' && checked.field === 'image' ? IMAGE_INPUT_REFUSED_CODE : SESSION_SETTINGS_INVALID });
+    const wanted = checked.values;
+    const current = currentSessionSettings(conversationId, { withTools: wanted.tools !== undefined });
     const plan = { conversationId, provider, current, wanted, changed: [], preferences: {}, notes: [] };
     const change = (key) => { if (!plan.changed.includes(key)) plan.changed.push(key); };
     // An import session runs in agent mode, held to reading by its guard,
@@ -759,11 +763,15 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       if (provider === 'github' && isOpenAIImageModelId(imageModel)) {
         return fail(400, `${openAIImageModelNeedsOpenAIText(imageModel)} Nothing was changed.`, { code: OPENAI_IMAGE_MODEL_NEEDS_OPENAI_CODE });
       }
-      if (provider !== 'openai' || !isOpenAIImageModelId(imageModel)) {
-        return fail(400, `Image defaults go to an OpenAI image session; this session runs ${imageModel || provider}. Nothing was changed.`, { code: IMAGE_INPUT_REFUSED_CODE });
+      // An OpenAI session on an image model, or a Qwen Image session: each
+      // checked against its own provider's rules.
+      const imageRules = isImageSession(provider, imageModel) ? imageOptionsForProvider(provider) : null;
+      if (!imageRules || !imageRules.isModel(imageModel)) {
+        const where = provider === 'qwen' ? 'a Qwen Image session on a Qwen image model' : 'an OpenAI image session';
+        return fail(400, `Image defaults go to ${where}; this session runs ${imageModel || provider}. Nothing was changed.`, { code: IMAGE_INPUT_REFUSED_CODE });
       }
       const stored = readImageDefaults(conversationId);
-      const checkedImage = validateOpenAIImageOptions({ ...stored, ...wanted.image }, { model: imageModel });
+      const checkedImage = imageRules.validate({ ...stored, ...wanted.image }, { model: imageModel });
       if (!checkedImage.ok) return fail(400, `${checkedImage.error}. Nothing was changed.`, { code: IMAGE_INPUT_REFUSED_CODE });
       const sameAsStored = Object.keys(checkedImage.values).length === Object.keys(stored).length
         && Object.entries(checkedImage.values).every(([key, value]) => stored[key] === value);
@@ -985,6 +993,8 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       ok: false,
       error: `${payload.error}${written.length ? ` These settings were changed before: ${written.join(', ')}.` : ' Nothing was changed.'}`,
       changed: [...written],
+      // Turns filed under the project before the failing step stay filed: the answer says so.
+      ...(filedEarlier ? { filedTurns: filedEarlier.turns } : {}),
     });
     // The folder first: it is the one change that can fail after the checks
     // (a CLI that does not stop or start), and then nothing else is written.
@@ -1134,7 +1144,7 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
     })) {
       return res.status(409).json({
         ok: false,
-        error: 'Draft version conflict',
+        error: tServer('en', 'errors.draftVersionConflict', 'Draft version conflict'),
         code: 'draft-version-conflict',
         conflict: true,
         conversationId,

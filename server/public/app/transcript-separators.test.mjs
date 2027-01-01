@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 
 // transcript-separators.mjs reuses store.js's tolerant parseTimestampMs (SQLite
 // "YYYY-MM-DD HH:MM:SS" rows have no timezone and must be read as UTC), and
@@ -33,9 +34,9 @@ function localIso(year, month, day, hour = 12, minute = 0) {
 const NOW = new Date(2026, 7, 20, 15, 0, 0, 0).getTime(); // Thu 20 Aug 2026, local
 
 test('labels the two most recent days by name and older days by date', () => {
-  assert.equal(formatDayLabel(localIso(2026, 8, 20, 9), NOW), 'Today');
-  assert.equal(formatDayLabel(localIso(2026, 8, 20, 23, 59), NOW), 'Today');
-  assert.equal(formatDayLabel(localIso(2026, 8, 19, 23, 59), NOW), 'Yesterday');
+  assert.equal(formatDayLabel(localIso(2026, 8, 20, 9), NOW), tEn('tasks.day.today'));
+  assert.equal(formatDayLabel(localIso(2026, 8, 20, 23, 59), NOW), tEn('tasks.day.today'));
+  assert.equal(formatDayLabel(localIso(2026, 8, 19, 23, 59), NOW), tEn('tasks.day.yesterday'));
 
   const thisYear = formatDayLabel(localIso(2026, 8, 18, 10), NOW);
   assert.match(thisYear, /18/);
@@ -44,6 +45,28 @@ test('labels the two most recent days by name and older days by date', () => {
   const older = formatDayLabel(localIso(2025, 8, 18, 10), NOW);
   assert.match(older, /18/);
   assert.match(older, /2025/);
+});
+
+test('an older day follows the browser\'s order, as RC3: en-GB, en-US and de-DE', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const zone = process.env.TZ;
+  process.env.TZ = 'UTC';
+  try {
+    const now = Date.UTC(2026, 10, 20, 12);
+    const day = Date.UTC(2026, 10, 5, 12);
+    for (const [ui, browser, expected] of [
+      ['en', 'en-GB', 'Thu 5 Nov'],
+      ['en', 'en-US', 'Thu, Nov 5'],
+      ['de', 'de-DE', 'Do., 5. Nov.'],
+    ]) {
+      setActiveLocale(ui, {}, browser);
+      assert.equal(formatDayLabel(day, now), expected, browser);
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+    setActiveLocale('en', {});
+  }
 });
 
 test('reads SQLite-style timestamps without a timezone as UTC', () => {
@@ -64,7 +87,7 @@ test('opens the transcript with one day separator and repeats it only on rollove
 
   assert.deepEqual(
     plan.map((entry) => [entry.kind, entry.beforeIndex, entry.label]),
-    [['day', 0, 'Yesterday'], ['day', 2, 'Today']],
+    [['day', 0, tEn('tasks.day.yesterday')], ['day', 2, tEn('tasks.day.today')]],
   );
 });
 
@@ -92,7 +115,7 @@ test('a compaction between two same-day messages breaks the run without a new da
   // the break renders immediately above that bubble.
   assert.equal(plan[1].beforeIndex, 1);
   assert.equal(plan[1].messageId, 'm2');
-  assert.equal(plan[1].label, 'Context compacted · 120k → 40k tokens');
+  assert.equal(plan[1].label, tEn('tasks.compact.both', { pre: '120k', post: '40k' }));
 });
 
 test('a compaction on the first message of a new day renders under that day row', () => {
@@ -135,8 +158,8 @@ test('a prepended older page re-plans: the day row moves to the new first messag
     { messageId: 'm4', timestamp: localIso(2026, 8, 20, 9) },
   ], NOW);
   assert.deepEqual(rolloverPrepend.map((entry) => [entry.label, entry.beforeIndex]), [
-    ['Yesterday', 0],
-    ['Today', 1],
+    [tEn('tasks.day.yesterday'), 0],
+    [tEn('tasks.day.today'), 1],
   ]);
 });
 
@@ -153,11 +176,11 @@ test('compaction labels degrade to prose when the SDK omitted the token counts',
   assert.equal(parseCompactBoundaryValue(''), null);
   assert.deepEqual(parseCompactBoundaryValue('120000|40000'), { preTokens: 120000, postTokens: 40000 });
   assert.deepEqual(parseCompactBoundaryValue('|'), { preTokens: null, postTokens: null });
-  assert.equal(formatCompactBoundaryLabel({ preTokens: null, postTokens: null }), 'Context compacted');
-  assert.equal(formatCompactBoundaryLabel({ preTokens: 900, postTokens: 400 }), 'Context compacted · 900 → 400 tokens');
+  assert.equal(formatCompactBoundaryLabel({ preTokens: null, postTokens: null }), tEn('tasks.compact.done'));
+  assert.equal(formatCompactBoundaryLabel({ preTokens: 900, postTokens: 400 }), tEn('tasks.compact.both', { pre: '900', post: '400' }));
   // Every auto-compact payload seen live omits post_tokens; the break must
   // still report what it knows rather than collapsing to bare prose.
-  assert.equal(formatCompactBoundaryLabel({ preTokens: 614117, postTokens: null }), 'Context compacted · was 614.1k tokens');
+  assert.equal(formatCompactBoundaryLabel({ preTokens: 614117, postTokens: null }), tEn('tasks.compact.pre', { pre: '614.1k' }));
   assert.deepEqual(parseCompactBoundaryValue('614117|'), { preTokens: 614117, postTokens: null });
 });
 
@@ -167,7 +190,7 @@ test('a boundary with only preTokens still plans a break row', () => {
   ], NOW);
   assert.deepEqual(
     plan.map((entry) => [entry.kind, entry.label]),
-    [['day', 'Today'], ['compact', 'Context compacted · was 614.1k tokens']],
+    [['day', tEn('tasks.day.today')], ['compact', tEn('tasks.compact.pre', { pre: '614.1k' })]],
   );
 });
 
@@ -317,7 +340,7 @@ test('the sync pass inserts break rows in place and is idempotent', async () => 
     'msg:m1',
     'sep:Today',
     'msg:m2',
-    'sep:Context compacted · 120k → 40k tokens',
+    `sep:${tEn('tasks.compact.both', { pre: '120k', post: '40k' })}`,
     'msg:m3',
   ]);
 
@@ -328,7 +351,7 @@ test('the sync pass inserts break rows in place and is idempotent', async () => 
     'msg:m1',
     'sep:Today',
     'msg:m2',
-    'sep:Context compacted · 120k → 40k tokens',
+    `sep:${tEn('tasks.compact.both', { pre: '120k', post: '40k' })}`,
     'msg:m3',
   ]);
 });
@@ -405,7 +428,7 @@ test('the rail places one dot per separator at its share of the scroll height', 
   assert.equal(dots.length, 3, 'one day dot, one later day dot, one compaction dot');
   assert.deepEqual(dots.map((dot) => dot.top), ['0%', '50%', '75%']);
   assert.deepEqual(dots.map((dot) => dot.compact), [false, false, true]);
-  assert.equal(dots[0].title, 'Yesterday');
+  assert.equal(dots[0].title, tEn('tasks.day.yesterday'));
 });
 
 test('the rail spans the scroll viewport, not the whole positioned parent', async () => {
@@ -454,14 +477,14 @@ test('the rail is skipped when the container is not laid out or has no parent', 
 
 test('a running compaction plans a pending line keyed by the turn', () => {
   assert.deepEqual(parseCompactBoundaryValue('pending'), { pending: true, preTokens: null, postTokens: null });
-  assert.equal(formatCompactBoundaryLabel({ pending: true }), 'Compacting context…');
+  assert.equal(formatCompactBoundaryLabel({ pending: true }), tEn('tasks.compact.pending'));
   const live = buildSeparatorPlan([
     { messageId: 'u1', timestamp: localIso(2026, 8, 20, 9) },
     { messageId: 'u1', timestamp: '', compactBoundary: 'pending' },
   ], NOW);
   assert.deepEqual(live.map((entry) => [entry.kind, entry.key, entry.label, entry.pending ?? null]), [
-    ['day', 'day:2026-08-20', 'Today', null],
-    ['compact', 'compact:u1', 'Compacting context…', true],
+    ['day', 'day:2026-08-20', tEn('tasks.day.today'), null],
+    ['compact', 'compact:u1', tEn('tasks.compact.pending'), true],
   ]);
   // The reply names its turn through sourceMessageId: same key, final label.
   const landed = buildSeparatorPlan([
@@ -470,7 +493,7 @@ test('a running compaction plans a pending line keyed by the turn', () => {
   ], NOW);
   assert.deepEqual(landed[1].key, 'compact:u1');
   assert.equal(landed[1].pending, false);
-  assert.equal(landed[1].label, 'Context compacted · 120k → 40k tokens');
+  assert.equal(landed[1].label, tEn('tasks.compact.both', { pre: '120k', post: '40k' }));
 });
 
 test('the pending line is relabelled in place when the boundary lands', async () => {
@@ -498,10 +521,10 @@ test('the pending line is relabelled in place when the boundary lands', async ()
   reply.dataset.sourceMessageId = 'u1';
   syncTranscriptSeparators(container, NOW);
   assert.equal(container.childNodes[2], line, 'the same node, not a second row');
-  assert.deepEqual(rowSummary(container), ['sep:Today', 'msg:u1', 'sep:Context compacted · 120k → 40k tokens', 'msg:a1']);
+  assert.deepEqual(rowSummary(container), ['sep:Today', 'msg:u1', `sep:${tEn('tasks.compact.both', { pre: '120k', post: '40k' })}`, 'msg:a1']);
   assert.equal(line._classes.has('is-pending'), false);
   assert.equal(label.childNodes.length, 0, 'the dots went with the pending label');
-  assert.equal(line.attributes['aria-label'], 'Context compacted · 120k → 40k tokens');
+  assert.equal(line.attributes['aria-label'], tEn('tasks.compact.both', { pre: '120k', post: '40k' }));
 });
 
 test('a pending line without a reply is retired with its bubble', async () => {

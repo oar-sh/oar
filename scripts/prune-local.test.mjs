@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -84,6 +85,45 @@ test('--apply deletes the candidates and keeps every listed stash, the older one
     box.cleanup();
   }
 });
+
+// A German locale when this host has one, else a reason to skip.
+function germanLocale() {
+  if (!hasGit()) return { skip: 'no git' };
+  try {
+    const listed = execFileSync('locale', ['-a'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return /^de_DE\.utf-?8$/im.test(listed) ? { skip: false } : { skip: 'the de_DE.UTF-8 locale is not installed' };
+  } catch {
+    return { skip: 'no `locale -a` to find a de_DE.UTF-8 locale' };
+  }
+}
+
+function withLocale(name, run) {
+  const saved = Object.fromEntries(['LANG', 'LC_ALL', 'LC_MESSAGES', 'LANGUAGE'].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, { LANG: name, LC_ALL: name, LC_MESSAGES: name, LANGUAGE: name.split(/[_.]/)[0] });
+  try {
+    return run();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+for (const name of ['de_DE.UTF-8', 'C.UTF-8']) {
+  test(`the candidates are found whatever the caller's locale: ${name}`, name === 'C.UTF-8' ? { skip: !hasGit() } : germanLocale(), () => {
+    const { box, rewritten, abandoned } = messyRepository();
+    try {
+      const result = withLocale(name, () => pruneLocal({ cwd: box.repo, log: quiet }));
+      const hashes = result.candidates.map((c) => c.hash);
+      assert.ok(hashes.includes(rewritten), 'the amended-away commit is a candidate');
+      assert.ok(hashes.includes(abandoned), 'the deleted branch is a candidate');
+      assert.equal(result.stashes, 2);
+    } finally {
+      box.cleanup();
+    }
+  });
+}
 
 test('a detached worktree keeps its commit, and its reflog is expired too', { skip: !hasGit() }, () => {
   const { box, rewritten } = messyRepository();

@@ -55,7 +55,8 @@ test('the launch carries no credential: args name the server, the gateway and th
 
 test('a new delivery\'s codes leave the launches as they were; the worker writes them to the handoff files', (t) => {
   const dataDir = tempDir(t);
-  const env = { COPILOT_WEB_RELAY_DATA_DIR: dataDir };
+  // USERNAME as a worker's env has it: on Windows the handoff folder's ACL names that user.
+  const env = { COPILOT_WEB_RELAY_DATA_DIR: dataDir, USERNAME: os.userInfo().username };
   const handoff = createBridgeHandoff();
   const delivery = () => ({ url: 'http://127.0.0.1:4567', servers: [{ name: 'docs', handoff: handoff.issue('conv-sample', 'docs') }, { name: 'wiki', handoff: handoff.issue('conv-sample', 'wiki') }, { name: 'oar', handoff: 'x' }] });
   const tools = { 'mcp.docs': true, 'mcp.wiki': false, 'mcp.oar': true };

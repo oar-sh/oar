@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import { relayToken, relayDbPath } from "./e2e-env.mjs";
 import { clickHeaderAction } from "./header-actions-helpers.mjs";
 import { completeTurn, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -109,7 +110,7 @@ for (const profile of [
         // Pin is revealed like Hide: on hover, or on a phone by a tap on the bubble.
         const reply = bubble(page, replyId);
         const replyPin = reply.locator(".msg-pin-btn");
-        await expect(replyPin).toHaveText("Pin");
+        await expect(replyPin).toHaveText(tEn("transcript.pin.pin"));
         await expect(replyPin).toHaveCSS("opacity", "0");
         if (profile.touch) {
           await reply.locator(".msg-bubble").tap();
@@ -122,8 +123,8 @@ for (const profile of [
         expect((await pinning).status()).toBe(200);
 
         // A pinned message keeps its label and Unpin in view; the count appears.
-        await expect(reply.locator(".msg-pinned-label")).toHaveText("📍 Pinned");
-        await expect(replyPin).toHaveText("Unpin");
+        await expect(reply.locator(".msg-pinned-label")).toHaveText(`📍 ${tEn("transcript.pin.label")}`);
+        await expect(replyPin).toHaveText(tEn("transcript.pin.unpin"));
         await page.mouse.move(2, 2);
         await expect(replyPin).toHaveCSS("opacity", "1");
         await expect(pinButton(page)).toBeVisible();
@@ -131,7 +132,7 @@ for (const profile of [
 
         // The other device learns of it by socket, without a reload.
         await expect(pinButton(secondPage).locator(".header-icon-count")).toHaveText("1");
-        await expect(bubble(secondPage, replyId).locator(".msg-pinned-label")).toHaveText("📍 Pinned");
+        await expect(bubble(secondPage, replyId).locator(".msg-pinned-label")).toHaveText(`📍 ${tEn("transcript.pin.label")}`);
 
         // A pin set elsewhere (here: through the API) arrives the same way.
         await setPin(request, headers, conversationId, oldestId, true);
@@ -140,13 +141,13 @@ for (const profile of [
         // The list: conversation order, role and preview, a trash per row.
         await clickHeaderAction(page, "pins");
         await expect(pinModal(page)).toHaveClass(/visible/);
-        await expect(page.locator("#summary-modal-title")).toHaveText("📍 Pinned messages");
+        await expect(page.locator("#summary-modal-title")).toHaveText(`📍 ${tEn("common.label.pinnedMessages")}`);
         await expect(page.locator("#summary-modal-subtitle")).toHaveText("2 pinned");
         const rows = pinModal(page).locator(".pinned-row");
         await expect(rows).toHaveCount(2);
-        await expect(rows.nth(0).locator(".pinned-row-meta")).toContainText("You");
+        await expect(rows.nth(0).locator(".pinned-row-meta")).toContainText(tEn("commands.pins.you"));
         await expect(rows.nth(0).locator(".pinned-row-preview")).toHaveText("Old question 01 of the long history");
-        await expect(rows.nth(1).locator(".pinned-row-meta")).toContainText("Agent");
+        await expect(rows.nth(1).locator(".pinned-row-meta")).toContainText(tEn("commands.pins.agent"));
         await expect(rows.nth(1).locator(".pinned-row-preview")).toContainText(`Pin the build notes ${stamp} reply`);
         const unpinBox = await rows.nth(0).locator(".pinned-row-unpin").boundingBox();
         // The app-wide tap floor is 28 px (it scales with the zoom).
@@ -166,7 +167,7 @@ for (const profile of [
         await expect(pinModal(page)).not.toHaveClass(/visible/);
         await expect(bubble(page, oldestId)).toHaveClass(/msg-search-target/);
         await expect(bubble(page, oldestId)).toBeInViewport();
-        await expect(bubble(page, oldestId).locator(".msg-pinned-label")).toHaveText("📍 Pinned");
+        await expect(bubble(page, oldestId).locator(".msg-pinned-label")).toHaveText(`📍 ${tEn("transcript.pin.label")}`);
 
         // Escape closes the list like every other use of this modal.
         await clickHeaderAction(page, "pins");
@@ -183,7 +184,7 @@ for (const profile of [
         await expect(pinModal(page)).toHaveClass(/visible/);
         await expect(page.locator("#summary-modal-subtitle")).toHaveText("1 pinned");
         await expect(pinButton(page).locator(".header-icon-count")).toHaveText("1");
-        await expect(bubble(page, oldestId).locator(".msg-pin-btn")).toHaveText("Pin");
+        await expect(bubble(page, oldestId).locator(".msg-pin-btn")).toHaveText(tEn("transcript.pin.pin"));
         await expect(bubble(page, oldestId).locator(".msg-pinned-label")).toHaveCount(0);
         await expect(pinButton(secondPage).locator(".header-icon-count")).toHaveText("1");
         await page.locator("#summary-modal .summary-close").click();
@@ -193,7 +194,7 @@ for (const profile of [
 
         // A reload finds the pin where it was.
         await page.reload();
-        await expect(bubble(page, replyId).locator(".msg-pinned-label")).toHaveText("📍 Pinned");
+        await expect(bubble(page, replyId).locator(".msg-pinned-label")).toHaveText(`📍 ${tEn("transcript.pin.label")}`);
         await expect(pinButton(page).locator(".header-icon-count")).toHaveText("1");
 
         // The shared view: neither the API nor the page says anything of pins.

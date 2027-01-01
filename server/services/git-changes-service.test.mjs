@@ -2,6 +2,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile, execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import {
   createGitChangesService,
@@ -69,6 +73,49 @@ function fakeExec(handler) {
     handler(command, args, options, callback);
   };
 }
+
+test('git runs in the C locale whatever the relay\'s, and the rest of the environment stays', async () => {
+  let seen = null;
+  const service = createGitChangesService({
+    env: { PATH: '/usr/bin', LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8', LANGUAGE: 'de' },
+    execFileImpl: fakeExec((command, args, options, callback) => {
+      seen = options.env;
+      callback(null, '## main\0', '');
+    }),
+  });
+  await service.getStatus('/home/dev/repo');
+  assert.equal(seen.LC_ALL, 'C');
+  assert.equal('LANGUAGE' in seen, false);
+  assert.equal(seen.LANG, 'de_DE.UTF-8');
+  assert.equal(seen.PATH, '/usr/bin');
+});
+
+function germanLocaleSkip() {
+  try {
+    execFileSync('git', ['--version'], { stdio: 'ignore' });
+    const listed = execFileSync('locale', ['-a'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return /^de_DE\.utf-?8$/im.test(listed) ? false : 'the de_DE.UTF-8 locale is not installed';
+  } catch {
+    return 'no git, or no `locale -a` to find a de_DE.UTF-8 locale';
+  }
+}
+
+test('a folder outside any repository is told apart under a German locale too', { skip: germanLocaleSkip() }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-git-changes-'));
+  const folder = path.join(root, 'plain');
+  fs.mkdirSync(folder);
+  try {
+    const service = createGitChangesService({
+      execFileImpl: execFile,
+      env: { ...process.env, LANG: 'de_DE.UTF-8', LC_ALL: 'de_DE.UTF-8', LANGUAGE: 'de', GIT_CEILING_DIRECTORIES: root },
+    });
+    const status = await service.getStatus(folder);
+    assert.equal(status.ok, true);
+    assert.equal(status.isRepo, false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('getStatus runs git status in the workspace root and returns parsed files', async () => {
   const calls = [];

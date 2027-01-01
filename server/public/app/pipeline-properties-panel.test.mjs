@@ -5,6 +5,7 @@ import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { PIPELINE_WINDOW_PROVIDERS as SERVER_WINDOW_PROVIDERS } from '../../services/pipeline-executors.mjs';
 import { checkPipelineProperties } from '../../../shared/pipeline-properties.mjs';
 import { PIPELINE_PROPERTIES_CSS, PIPELINE_WINDOW_PROVIDERS, renderPropertiesPanel } from './pipeline-properties-panel.mjs';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 const { window } = new JSDOM('<!doctype html><body></body>');
 const doc = window.document;
@@ -108,7 +109,7 @@ test('pipeline selection: executor, run and limits fieldsets; no layout, no segm
   assert.equal(kind.dataset.labelKey, 'pipelines.property.executor.kind');
   assert.equal(kind.querySelector('select').value, 'temporary');
   const timeout = field(panel, ['executor', 'auto_compact_window']);
-  assert.equal(timeout.querySelector('label').textContent, 'Auto compact window');
+  assert.equal(timeout.querySelector('label').textContent, tEn('pipelineEditor.fieldLabel.autoCompactWindow'));
   const pipeline = field(panel, ['pipeline']);
   assert.equal(pipeline.dataset.labelKey, 'pipelines.property.pipeline.pipeline');
   assert.match(pipeline.querySelector('.pipeline-props-hint').textContent, /required/);
@@ -131,7 +132,7 @@ test('auto_compact_window: off with a note under a provider that does not apply 
     const read = (node) => ({ off: node.querySelector('input').disabled, note: node.querySelector('.pipeline-props-note')?.textContent || '' });
     return { top: read(top), segment: read(segment) };
   };
-  const off = { off: true, note: 'not supported by this provider' };
+  const off = { off: true, note: tEn('pipelineEditor.note.windowUnsupported') };
   const on = { off: false, note: '' };
   // A Codex chat compacts at its own cap (codex-config.mjs).
   for (const provider of ['github', 'cursor', 'openai-codex']) assert.deepEqual(windowOf(provider), { top: off, segment: off }, provider);
@@ -145,7 +146,7 @@ test('run.parallel: a note when an executor is one permanent session', () => {
   const noteOf = (model) => field(renderPropertiesPanel(doc, { model, schema: SCHEMA, onChange() {} }), ['run', 'parallel'])
     .querySelector('.pipeline-props-note')?.textContent;
   assert.equal(noteOf(sampleModel()), undefined);
-  const serial = 'Runs one at a time: an executor here is one permanent session.';
+  const serial = tEn('pipelineEditor.note.oneAtATime');
   const top = sampleModel();
   top.executor = { kind: 'permanent', session: 'conv-1' };
   assert.equal(noteOf(top), serial);
@@ -163,7 +164,7 @@ test('executor.tools: a select of true, false and decision; a boolean is shown a
   const select = node.querySelector('select');
   assert.ok(select, 'a select, not the JSON box');
   assert.equal(node.querySelector('textarea'), null);
-  assert.deepEqual([...select.options].map((option) => option.textContent), ['(not set)', 'true', 'false', 'decision']);
+  assert.deepEqual([...select.options].map((option) => option.textContent), [tEn('pipelineEditor.value.notSet'), 'true', 'false', 'decision']);
   assert.equal(select.options[select.selectedIndex].textContent, 'true');
   choose(select, 'decision');
   choose(select, 'false');
@@ -178,7 +179,7 @@ test('segment selection of a script: command and timeout, not the owner gate\'s 
   assert.equal(command.querySelector('textarea').value, 'python\nmesh.py');
   assert.match(command.querySelector('.pipeline-props-hint').textContent, /placeholders allowed/);
   const timeout = field(panel, ['segments', 'mesh', 'timeout_minutes']);
-  assert.equal(timeout.querySelector('label').textContent, 'Timeout minutes');
+  assert.equal(timeout.querySelector('label').textContent, tEn('pipelineEditor.fieldLabel.timeoutMinutes'));
   assert.equal(timeout.querySelector('input').value, '40');
   assert.equal(field(panel, ['segments', 'mesh', 'options']), null);
   assert.equal(field(panel, ['segments', 'mesh', 'type']), null);
@@ -209,7 +210,7 @@ test('a text checks its pattern and required before committing', () => {
   change(input, 'Bad Name');
   change(input, '');
   assert.equal(calls.length, 0);
-  assert.match(messageOf(node), /Required/);
+  assert.match(messageOf(node), new RegExp(escapeRe(tEn('pipelineEditor.ports.required'))));
   change(input, 'good-name');
   assert.deepEqual(calls, [{ path: ['pipeline'], value: 'good-name' }]);
 });
@@ -220,7 +221,7 @@ test('a boolean select gives true, false and undefined', () => {
   assert.equal(select.value, '');
   choose(select, 'yes');
   choose(select, 'no');
-  choose(select, '(not set)');
+  choose(select, tEn('pipelineEditor.value.notSet'));
   assert.deepEqual(calls.map((call) => call.value), [true, false, undefined]);
   assert.deepEqual(calls[0].path, ['run', 'autostart']);
 });
@@ -233,7 +234,7 @@ test('owner gate: the on: rows follow its options', () => {
   assert.deepEqual(rows.map((row) => JSON.parse(row.dataset.path).at(-1)), ['approve', 'redo']);
   assert.equal(rows[1].querySelector('select').value, 'design');
   assert.equal(rows[0].querySelector('select').value, '');
-  assert.equal(buttons(on, 'Add').length, 0);
+  assert.equal(buttons(on, tEn('common.action.add')).length, 0);
   change(rows[0].querySelector('select'), 'mesh');
   assert.deepEqual(calls, [{ path: ['segments', 'gate', 'on', 'approve'], value: 'mesh' }]);
 
@@ -248,7 +249,7 @@ test('owner gate: the on: rows follow its options', () => {
 test('problems: under the field with the longest matching path, else at the top', () => {
   const problems = [
     { line: 12, code: 'property_value', message: 'timeout_minutes must be a whole number, 1 or more', path: ['segments', 'mesh', 'timeout_minutes'] },
-    { line: 3, code: 'x', message: 'somewhere else', path: ['nothing', 'here'] },
+    { line: 3, code: 'x', message: 'somewhere else', path: ['nothing', 'here'] }, // i18n-ignore: a path in the model
     { code: 'y', message: 'no path' },
   ];
   const { panel } = render({ selection: { segment: 'mesh' }, problems });
@@ -273,7 +274,7 @@ test('failure.skip with failure.then: the conflict stands under both fields; ski
   assert.match(under(['segments', 'mesh', 'failure', 'skip']).join(), /failure\.skip cannot be set together with failure\.then/);
   assert.match(under(['segments', 'mesh', 'failure', 'then']).join(), /failure\.then cannot be set together with failure\.skip/);
   assert.equal(panel.querySelector('.pipeline-props-top').children.length, 0);
-  choose(field(panel, ['segments', 'mesh', 'failure', 'skip']).querySelector('select'), '(not set)');
+  choose(field(panel, ['segments', 'mesh', 'failure', 'skip']).querySelector('select'), tEn('pipelineEditor.value.notSet'));
   assert.deepEqual(calls.at(-1), { path: ['segments', 'mesh', 'failure', 'skip'], value: undefined });
 });
 
@@ -292,14 +293,14 @@ test('rename: refused for a taken key, committed for a free one', () => {
 
 test('delete calls onDelete', () => {
   const run = render({ selection: { segment: 'mesh' } });
-  buttons(run.panel, 'Delete')[0].click();
+  buttons(run.panel, tEn('common.action.delete'))[0].click();
   assert.equal(run.deletes(), 1);
 });
 
 test('ports: Add port commits a new list; a field change keeps the fields not shown', () => {
   const { panel, calls } = render();
   const inputs = field(panel, ['inputs']);
-  buttons(inputs, 'Add port')[0].click();
+  buttons(inputs, tEn('pipelineEditor.ports.add'))[0].click();
   assert.deepEqual(calls[0], {
     path: ['inputs'],
     value: [{ name: 'id', type: 'text', required: true }, { name: 'refs', type: 'folder' }, { name: 'port', type: 'text' }],
@@ -310,7 +311,7 @@ test('ports: Add port commits a new list; a field change keeps the fields not sh
   change(row.querySelector('.pipeline-props-port-name'), 'id');
   assert.equal(calls.length, 2);
   assert.match(messageOf(row), /already/);
-  buttons(row, 'Remove')[0].click();
+  buttons(row, tEn('common.action.remove'))[0].click();
   assert.deepEqual(calls[2], { path: ['inputs'], value: [{ name: 'id', type: 'text', required: true }] });
 
   const segment = render({ selection: { segment: 'design' } });
@@ -354,7 +355,7 @@ test('wiring: a short form stays short, a long form keeps its facts', () => {
   });
 
   // value…: a JSON literal; a reference-shaped text is wrapped.
-  choose(sheetSource, 'value…');
+  choose(sheetSource, tEn('pipelineEditor.wiring.value'));
   assert.equal(calls.length, 2);
   const literal = sheet.querySelector('.pipeline-props-wire-value');
   change(literal, '"a.b"');
@@ -367,7 +368,7 @@ test('wiring: a short form stays short, a long form keeps its facts', () => {
   // A type turns the short form long.
   change(sheet.querySelector('.pipeline-props-wire-type'), 'text');
   assert.deepEqual(calls[4].value, { from: 'inputs.id', type: 'text' });
-  buttons(sheet, 'Remove')[0].click();
+  buttons(sheet, tEn('common.action.remove'))[0].click();
   assert.deepEqual(calls[5], { path: ['segments', 'mesh', 'inputs', 'sheet'], value: undefined });
 
   // The gate's long form back to untyped: only `from` left, so short again.
@@ -448,7 +449,7 @@ test('executor without the picker source: provider, model and effort stay text b
     assert.equal(node.querySelector('select'), null, key);
   }
   const mode = field(panel, ['executor', 'mode']).querySelector('select');
-  assert.deepEqual(optionTexts(mode), ['(not set)', ...SCHEMA.executorModes]);
+  assert.deepEqual(optionTexts(mode), [tEn('settingsPickers.pipeline.notSet'), ...SCHEMA.executorModes]);
 });
 
 test('executor with the picker: linked lists, (not set) first, picks committed as create_session\'s words', () => {
@@ -457,7 +458,7 @@ test('executor with the picker: linked lists, (not set) first, picks committed a
   const { panel, calls } = render({ model, picker: PICKER });
   const select = (key) => field(panel, ['executor', key]).querySelector('select');
   // Copilot, OpenAI and Claude are on, A to Z by name; no image provider and no Claude Cloud for a step.
-  assert.deepEqual(optionTexts(select('provider')), ['(not set)', 'Claude SDK', 'Copilot', 'OpenAI (BYOK)']);
+  assert.deepEqual(optionTexts(select('provider')), [tEn('settingsPickers.pipeline.notSet'), 'Claude SDK', 'Copilot', 'OpenAI (BYOK)']);
   assert.equal(select('provider').value, 'claude');
   assert.deepEqual([...select('model').options].map((option) => option.value), ['', 'opus-x', 'sonnet-x']);
   assert.equal(select('model').value, 'opus-x');
@@ -471,7 +472,7 @@ test('executor with the picker: linked lists, (not set) first, picks committed a
   choose(select('provider'), 'Copilot');
   choose(select('model'), select('model').options[2].textContent);
   choose(select('effort'), 'low');
-  choose(select('effort'), '(not set)');
+  choose(select('effort'), tEn('settingsPickers.pipeline.notSet'));
   assert.deepEqual(calls, [
     // The provider takes model and effort along: Copilot lists neither, one edit of the map.
     { path: ['executor'], value: { provider: 'github' } },
@@ -486,12 +487,12 @@ test('executor with the picker: a value the lists lack stays selected, marked, a
   model.executor = { provider: 'copilot', model: 'retired-9', effort: 'turbo', mode: 'Agent' };
   const { panel, calls } = render({ model, picker: PICKER });
   const select = (key) => field(panel, ['executor', key]).querySelector('select');
-  assert.equal(selectedText(select('provider')), 'copilot (not available)');
+  assert.equal(selectedText(select('provider')), tEn('settingsPickers.pipeline.unavailable', { value: 'copilot' }));
   assert.equal(select('provider').value, 'copilot');
-  assert.equal(selectedText(select('model')), 'retired-9 (not available)');
-  assert.equal(selectedText(select('effort')), 'turbo (not available)');
-  assert.equal(selectedText(select('mode')), 'Agent (not available)');
-  assert.match(field(panel, ['executor', 'model']).querySelector('.pipeline-props-picker-note').textContent, /copilot is not a provider on this relay's list/);
+  assert.equal(selectedText(select('model')), tEn('settingsPickers.pipeline.unavailable', { value: 'retired-9' }));
+  assert.equal(selectedText(select('effort')), tEn('settingsPickers.pipeline.unavailable', { value: 'turbo' }));
+  assert.equal(selectedText(select('mode')), tEn('settingsPickers.pipeline.unavailable', { value: 'Agent' }));
+  assert.ok(field(panel, ['executor', 'model']).querySelector('.pipeline-props-picker-note').textContent.includes(tEn('settingsPickers.pipeline.unknownProvider', { provider: 'copilot' })));
   assert.equal(calls.length, 0);
 });
 
@@ -502,8 +503,8 @@ test('executor with the picker: nothing set lists the default provider\'s models
   const node = field(panel, ['executor', 'model']);
   assert.deepEqual([...node.querySelector('select').options].map((option) => option.value), ['', 'auto', 'gpt-9-mini']);
   assert.equal(node.querySelector('select').value, '');
-  assert.match(node.querySelector('.pipeline-props-picker-note').textContent, /No provider set: the models of Copilot, the default\./);
-  assert.match(field(panel, ['executor', 'effort']).textContent, /Pick a model to see its efforts\./);
+  assert.ok(node.querySelector('.pipeline-props-picker-note').textContent.includes(tEn('settingsPickers.pipeline.defaultProviderModels', { provider: 'Copilot' })));
+  assert.ok(field(panel, ['executor', 'effort']).textContent.includes(tEn('settingsPickers.pipeline.pickModel')));
 });
 
 test('a segment\'s executor inherits the pipeline\'s provider and model; its (not set) names them', () => {
@@ -512,8 +513,8 @@ test('a segment\'s executor inherits the pipeline\'s provider and model; its (no
   model.segments.design.executor = { effort: 'xhigh' };
   const { panel, calls } = render({ model, picker: PICKER, selection: { segment: 'design' } });
   const select = (key) => field(panel, ['segments', 'design', 'executor', key]).querySelector('select');
-  assert.equal(selectedText(select('provider')), '(not set): Claude SDK');
-  assert.equal(selectedText(select('model')), '(not set): opus-x');
+  assert.equal(selectedText(select('provider')), tEn('settingsPickers.pipeline.notSetInherited', { inherited: 'Claude SDK' }));
+  assert.equal(selectedText(select('model')), tEn('settingsPickers.pipeline.notSetInherited', { inherited: 'opus-x' }));
   assert.deepEqual([...select('model').options].map((option) => option.value), ['', 'opus-x', 'sonnet-x']);
   assert.equal(select('effort').value, 'xhigh');
   choose(select('model'), select('model').options[2].textContent);
@@ -598,20 +599,20 @@ test('controls: one row per switch (key, type, title, default, Remove); Add swit
   change(key, 'maintenance');
   assert.deepEqual(controlRenames, [['window', 'maintenance']]);
 
-  buttons(section, 'Remove')[0].click();
+  buttons(section, tEn('common.action.remove'))[0].click();
   assert.deepEqual(calls.at(-1), { path: ['controls', 'window'], value: undefined }, 'without onRemoveControl: the entry alone');
   const removed = [];
   const withHook = render({ model, onRemoveControl: (name) => removed.push(name) });
-  buttons(field(withHook.panel, ['controls']), 'Remove')[0].click();
+  buttons(field(withHook.panel, ['controls']), tEn('common.action.remove'))[0].click();
   assert.deepEqual(removed, ['window']);
   assert.equal(withHook.calls.length, 0);
 
   section.querySelector('.pipeline-props-add-key').value = 'window';
-  buttons(section, 'Add switch')[0].click();
+  buttons(section, tEn('pipelineEditor.controls.add'))[0].click();
   assert.match(messageOf(section), /already/);
   section.querySelector('.pipeline-props-add-key').value = 'reviewer';
   section.querySelector('.pipeline-props-add-title').value = 'Reviewer present';
-  buttons(section, 'Add switch')[0].click();
+  buttons(section, tEn('pipelineEditor.controls.add'))[0].click();
   assert.deepEqual(calls.at(-1), { path: ['controls', 'reviewer'], value: { type: 'switch', title: 'Reviewer present', default: 'off' } });
 });
 
@@ -625,25 +626,25 @@ test('a wait_control gate\'s control is a select of the declared switches, not J
   const box = field(panel, ['segments', 'hold', 'control']);
   assert.equal(box.querySelector('.pipeline-props-json'), null, 'no JSON');
   const select = box.querySelector('select');
-  assert.deepEqual([...select.options].map((option) => option.textContent), ['(not set)', 'window', 'reviewer']);
+  assert.deepEqual([...select.options].map((option) => option.textContent), [tEn('pipelineEditor.value.notSet'), 'window', 'reviewer']);
   assert.equal(select.value, 'window');
   choose(select, 'reviewer');
   assert.deepEqual(calls.at(-1), { path: ['segments', 'hold', 'control'], value: 'reviewer' });
   const gone = render({ model: { ...model, segments: { ...model.segments, hold: { type: 'wait_control', control: 'slot' } } }, selection: { segment: 'hold' } });
   const options = [...field(gone.panel, ['segments', 'hold', 'control']).querySelector('select').options].map((option) => option.textContent);
-  assert.deepEqual(options, ['(not set)', 'window', 'reviewer', 'slot (unknown)']);
+  assert.deepEqual(options, [tEn('pipelineEditor.value.notSet'), 'window', 'reviewer', tEn('pipelineEditor.value.unknown', { value: 'slot' })]);
 });
 
 test('controls: none yet shows only the add row; read only shows the rows without buttons', () => {
   const empty = render();
   const section = field(empty.panel, ['controls']);
   assert.equal(section.querySelectorAll('.pipeline-props-control').length, 0);
-  assert.equal(buttons(section, 'Add switch').length, 1);
+  assert.equal(buttons(section, tEn('pipelineEditor.controls.add')).length, 1);
   const model = { ...sampleModel(), controls: { window: { type: 'switch', default: 'on' } } };
   const locked = render({ model, readOnly: true });
   const rows = field(locked.panel, ['controls']).querySelectorAll('.pipeline-props-control');
   assert.equal(rows.length, 1);
-  assert.equal(buttons(locked.panel, 'Add switch').length, 0);
-  assert.equal(buttons(locked.panel, 'Remove').length, 0);
+  assert.equal(buttons(locked.panel, tEn('pipelineEditor.controls.add')).length, 0);
+  assert.equal(buttons(locked.panel, tEn('common.action.remove')).length, 0);
   for (const node of rows[0].querySelectorAll('input, select, textarea')) assert.equal(node.disabled, true, node.className);
 });

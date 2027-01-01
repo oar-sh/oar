@@ -11,6 +11,7 @@ import {
   searchScopePlaceholder,
   storeSearchScope,
 } from './message-search-scope.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 function memoryStorage(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -25,7 +26,7 @@ test('the whole relay until a tab is picked; the tab picked last is kept', () =>
   const storage = memoryStorage();
   assert.equal(readSearchScope(storage), SEARCH_SCOPE_RELAY);
   storeSearchScope(storage, SEARCH_SCOPE_CONVERSATION);
-  assert.equal(storage.values.get(MESSAGE_SEARCH_SCOPE_STORAGE_KEY), 'conversation');
+  assert.equal(storage.values.get(MESSAGE_SEARCH_SCOPE_STORAGE_KEY), 'conversation'); // i18n-ignore: the stored scope value, not a text
   assert.equal(readSearchScope(storage), SEARCH_SCOPE_CONVERSATION);
   storeSearchScope(storage, SEARCH_SCOPE_RELAY);
   assert.equal(readSearchScope(storage), SEARCH_SCOPE_RELAY);
@@ -44,13 +45,13 @@ test('an unknown stored value, no storage or a failing one mean the whole relay'
 });
 
 test('"This conversation" covers the open chat; with none open the search covers the whole relay', () => {
-  assert.deepEqual(effectiveSearchScope(SEARCH_SCOPE_CONVERSATION, 'conv-1'), { scope: 'conversation', conversationId: 'conv-1' });
+  assert.deepEqual(effectiveSearchScope(SEARCH_SCOPE_CONVERSATION, 'conv-1'), { scope: 'conversation', conversationId: 'conv-1' }); // i18n-ignore: the scope value, not a text
   assert.deepEqual(effectiveSearchScope(SEARCH_SCOPE_CONVERSATION, ' '), { scope: 'relay', conversationId: '' });
   assert.deepEqual(effectiveSearchScope(SEARCH_SCOPE_CONVERSATION, null), { scope: 'relay', conversationId: '' });
   assert.deepEqual(effectiveSearchScope(SEARCH_SCOPE_RELAY, 'conv-1'), { scope: 'relay', conversationId: '' });
 });
 
 test('the field says what it searches', () => {
-  assert.equal(searchScopePlaceholder(SEARCH_SCOPE_CONVERSATION), 'Search this conversation…');
-  assert.equal(searchScopePlaceholder(SEARCH_SCOPE_RELAY), 'Search all conversation messages…');
+  assert.equal(searchScopePlaceholder(SEARCH_SCOPE_CONVERSATION), tEn('inbox.search.placeholderConversation'));
+  assert.equal(searchScopePlaceholder(SEARCH_SCOPE_RELAY), tEn('inbox.search.placeholderRelay'));
 });

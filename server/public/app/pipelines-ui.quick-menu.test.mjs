@@ -22,7 +22,7 @@ globalThis.removeEventListener = window.removeEventListener.bind(window);
 Object.defineProperty(globalThis, 'navigator', { value: window.navigator, configurable: true, writable: true });
 
 const pipeline = (over = {}) => ({
-  id: 'ppl_1', key: 'demo-sync', title: 'Demo sync', version: 1, state: 'active', agentsMayRun: false, paused: false, pausedBy: [],
+  id: 'ppl_1', key: 'demo-sync', title: 'Demo sync', version: 1, state: 'active', agentsMayRun: false, paused: false, pausedBy: [], // i18n-ignore: pipeline state value as data
   controls: [{ key: 'window', type: 'switch', title: 'Window', value: 'off' }], org: { tags: [], pin: null }, ...over,
 });
 const QUICK = [

@@ -14,6 +14,7 @@
 import { loadOpenAIApiSettings, testOpenAIApiKey, updateOpenAIApiSettings } from './api-client.js';
 import { updateProviderReadinessInputs } from './provider-readiness.mjs';
 import { showTransientRelayNotice } from './store.js';
+import { t, tp } from './i18n-core.mjs';
 
 export const OPENAI_API_PROVIDER_TYPE = 'openai-api';
 // Mirrors shared/model-bridge-providers.mjs (the browser cannot import it).
@@ -120,7 +121,7 @@ export function parseOpenAIApiCap(text) {
   if (!value) return { ok: true, monthlyCapUsd: null };
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0 || number > MAX_MONTHLY_CAP_USD) {
-    return { ok: false, error: `The monthly spend cap must be an amount in USD from 0 to ${MAX_MONTHLY_CAP_USD}, or empty for no cap.` };
+    return { ok: false, error: t('images.api.capInvalid', 'The monthly spend cap must be an amount in USD from 0 to {max}, or empty for no cap.', { max: MAX_MONTHLY_CAP_USD }) };
   }
   const cents = Math.round(number * 100) / 100;
   return { ok: true, monthlyCapUsd: cents > 0 ? cents : null };
@@ -128,21 +129,21 @@ export function parseOpenAIApiCap(text) {
 
 /** "Uses the OpenAI key above", or what to do without one. */
 export function openAIApiKeyNoteText(settings = state) {
-  if (!settings?.configured) return 'No OpenAI key is saved yet: enter one here or in the OpenAI API key field above (it is the same key).';
-  return 'Uses the OpenAI key above.';
+  if (!settings?.configured) return t('images.api.noKey', 'No OpenAI key is saved yet: enter one here or in the OpenAI API key field above (it is the same key).');
+  return t('images.api.usesKey', 'Uses the OpenAI key above.');
 }
 
 /** The section's status line: `{ text, state }`. */
 export function openAIApiSettingsStatus(settings = state) {
   if (settings?.monthlyCapBroken) {
-    return { text: 'The stored monthly spend cap does not read as an amount, so OAR refuses these chats\' calls to OpenAI. Enter a cap and save, or 0 for no cap.', state: 'error' };
+    return { text: t('images.api.capBroken', 'The stored monthly spend cap does not read as an amount, so OAR refuses these chats\' calls to OpenAI. Enter a cap and save, or 0 for no cap.'), state: 'error' };
   }
-  if (settings?.enabled) return { text: 'Claude Code engine chats are on: pick "OpenAI API (Claude Code engine)" in New Chat.', state: 'active' };
-  if (settings?.configured) return { text: 'Off. Switch it on to offer it in New Chat.', state: 'saved' };
-  return { text: 'Not configured: it needs an OpenAI key.', state: 'unconfigured' };
+  if (settings?.enabled) return { text: t('images.api.statusOn', 'Claude Code engine chats are on: pick "OpenAI API (Claude Code engine)" in New Chat.'), state: 'active' };
+  if (settings?.configured) return { text: t('images.api.statusOff', 'Off. Switch it on to offer it in New Chat.'), state: 'saved' };
+  return { text: t('images.api.statusUnconfigured', 'Not configured: it needs an OpenAI key.'), state: 'unconfigured' };
 }
 
-/** The offered models as the section lists them: [{ id, label, notes }]. */
+/** The offered models as the section lists them: [{ id, label, notes }]; notes are the words 'default' and 'sub-agents' (modelRowText shows them). */
 export function openAIApiModelRows(settings = state) {
   const table = new Map((settings?.modelTable || []).map((row) => [String(row.id).toLowerCase(), row]));
   const ids = settings?.offeredModels?.length ? settings.offeredModels : [...table.keys()];
@@ -168,7 +169,7 @@ export function parseOpenAIApiLevers({ subagentModel, compactText, flags = {} } 
   } else {
     const value = Number(text);
     if (!Number.isInteger(value) || value < MIN_COMPACT_WINDOW || value > MAX_COMPACT_WINDOW) {
-      return { ok: false, error: `Compact at must be a whole number of tokens from ${MIN_COMPACT_WINDOW} to ${MAX_COMPACT_WINDOW}, or empty.` };
+      return { ok: false, error: t('images.api.compactInvalid', 'Compact at must be a whole number of tokens from {min} to {max}, or empty.', { min: MIN_COMPACT_WINDOW, max: MAX_COMPACT_WINDOW }) };
     }
     levers.autoCompactWindow = value;
   }
@@ -208,12 +209,22 @@ function setControlsDisabled(disabled) {
   }
 }
 
+/** A model row as the list shows it: "gpt-x (default, sub-agents)". */
+export function modelRowText(row) {
+  const isDefault = row.notes.includes('default');
+  const helper = row.notes.includes('sub-agents');
+  if (isDefault && helper) return t('images.api.model.rowBoth', '{label} (default, sub-agents)', { label: row.label });
+  if (isDefault) return t('images.api.model.rowDefault', '{label} (default)', { label: row.label });
+  if (helper) return t('images.api.model.rowHelper', '{label} (sub-agents)', { label: row.label });
+  return row.label;
+}
+
 function renderModels() {
   const list = element('openai-native-models-list');
   if (!list) return;
   list.replaceChildren(...openAIApiModelRows(state).map((row) => {
     const item = document.createElement('li');
-    item.textContent = row.notes.length ? `${row.label} (${row.notes.join(', ')})` : row.label;
+    item.textContent = modelRowText(row);
     item.title = row.id;
     return item;
   }));
@@ -224,7 +235,9 @@ function renderLevers() {
   const subagent = element('openai-native-subagent-select');
   if (subagent) subagent.value = levers.subagentModel;
   const helperOption = subagent?.querySelector?.('option[value="helper"]');
-  if (helperOption) helperOption.textContent = state.helperModel ? `Cheapest model (${state.helperModel})` : 'Cheapest model';
+  if (helperOption) helperOption.textContent = state.helperModel
+    ? t('images.api.cheapestNamed', 'Cheapest model ({model})', { model: state.helperModel })
+    : t('common.label.cheapestModel', 'Cheapest model');
   const compact = element('openai-native-compact-input');
   if (compact) compact.value = levers.autoCompactWindow === null ? '' : String(levers.autoCompactWindow);
   for (const key of BOOLEAN_LEVERS) {
@@ -234,7 +247,7 @@ function renderLevers() {
   const cap = element('openai-native-cap-input');
   if (cap) {
     cap.value = state.monthlyCapUsd === null ? '' : String(state.monthlyCapUsd);
-    cap.placeholder = state.monthlyCapBroken ? 'Unreadable: enter a cap' : 'No cap';
+    cap.placeholder = state.monthlyCapBroken ? t('images.api.capUnreadable', 'Unreadable: enter a cap') : t('common.choice.noCap', 'No cap');
     capEdited = false;
   }
 }
@@ -294,7 +307,7 @@ export async function syncOpenAIApiSettingsInputs() {
   const settings = await refreshOpenAIApiSettingsState();
   const status = element('openai-native-settings-status');
   if (!settings && status) {
-    status.textContent = 'Unable to load the Claude Code engine settings.';
+    status.textContent = t('images.api.loadFailed', 'Unable to load the Claude Code engine settings.');
     status.dataset.state = 'error';
   }
 }
@@ -357,7 +370,7 @@ function readCapField() {
 export async function saveOpenAIApiSettings() {
   const apiKey = state.configured ? '' : String(element('openai-native-key-input')?.value || '').trim();
   if (!apiKey && !state.configured) {
-    alert('Enter an OpenAI API key.');
+    alert(t('images.api.enterKey', 'Enter an OpenAI API key.'));
     return null;
   }
   const parsed = readLeverFields();
@@ -376,8 +389,8 @@ export async function saveOpenAIApiSettings() {
     ...(keepBrokenCap ? {} : { monthlyCapUsd: cap.monthlyCapUsd }),
     enabled: state.configured ? state.enabled : true,
   }, {
-    successText: 'Claude Code engine settings saved.',
-    failureText: 'Failed to save the Claude Code engine settings.',
+    successText: t('images.api.saved', 'Claude Code engine settings saved.'),
+    failureText: t('images.api.saveFailed', 'Failed to save the Claude Code engine settings.'),
     resetInputs: true,
   });
 }
@@ -385,14 +398,16 @@ export async function saveOpenAIApiSettings() {
 /** The tab's "Save cap": only the monthly spend cap (the levers' edits stay). */
 export async function saveOpenAIApiCap() {
   if (!state.configured) {
-    alert('Save an OpenAI API key first.');
+    alert(t('images.api.saveKeyFirst', 'Save an OpenAI API key first.'));
     return null;
   }
   const cap = readCapField();
   if (!cap.ok) return null;
   const result = await runUpdate({ monthlyCapUsd: cap.monthlyCapUsd }, {
-    successText: (saved) => (saved.monthlyCapUsd ? `Monthly spend cap saved: $${saved.monthlyCapUsd}.` : 'Monthly spend cap removed.'),
-    failureText: 'Failed to save the monthly spend cap.',
+    successText: (saved) => (saved.monthlyCapUsd
+      ? t('images.api.capSaved', 'Monthly spend cap saved: ${amount}.', { amount: saved.monthlyCapUsd })
+      : t('images.api.capRemoved', 'Monthly spend cap removed.')),
+    failureText: t('images.api.capSaveFailed', 'Failed to save the monthly spend cap.'),
   });
   const field = element('openai-native-cap-input');
   if (result && field) field.value = state.monthlyCapUsd === null ? '' : String(state.monthlyCapUsd);
@@ -402,19 +417,21 @@ export async function saveOpenAIApiCap() {
 export async function toggleOpenAIApiProvider(enabled) {
   if (enabled && !state.configured) {
     applyOpenAIApiSettingsState(state);
-    alert('Save an OpenAI API key before switching Claude Code engine chats on.');
+    alert(t('images.api.keyBeforeOn', 'Save an OpenAI API key before switching Claude Code engine chats on.'));
     return null;
   }
   return runUpdate({ enabled: enabled === true }, {
-    successText: (result) => (result.enabled ? 'Claude Code engine chats switched on.' : 'Claude Code engine chats switched off.'),
-    failureText: 'Failed to update the Claude Code engine switch.',
+    successText: (result) => (result.enabled
+      ? t('images.api.switchedOn', 'Claude Code engine chats switched on.')
+      : t('images.api.switchedOff', 'Claude Code engine chats switched off.')),
+    failureText: t('images.api.switchFailed', 'Failed to update the Claude Code engine switch.'),
   });
 }
 
 export async function resetOpenAIApiLevers() {
   return runUpdate({ levers: null }, {
-    successText: 'Cost levers back to their defaults.',
-    failureText: 'Failed to reset the cost levers.',
+    successText: t('images.api.leversReset', 'Cost levers back to their defaults.'),
+    failureText: t('images.api.leversResetFailed', 'Failed to reset the cost levers.'),
     resetInputs: true,
   });
 }
@@ -423,8 +440,8 @@ export async function resetOpenAIApiLevers() {
 export async function refreshOpenAIApiModels() {
   if (!state.configured) return null;
   return runUpdate({ discover: true }, {
-    successText: 'OpenAI models refreshed.',
-    failureText: 'Failed to refresh the OpenAI models.',
+    successText: t('images.api.modelsRefreshed', 'OpenAI models refreshed.'),
+    failureText: t('images.api.modelsRefreshFailed', 'Failed to refresh the OpenAI models.'),
   });
 }
 
@@ -439,8 +456,8 @@ export async function testOpenAIApiSettings() {
   try {
     const result = await testOpenAIApiKey({});
     const text = result?.ok
-      ? `OpenAI accepted the key (${Number(result.modelCount) || 0} models).`
-      : `OpenAI refused the key: ${result?.error || 'no answer'}`;
+      ? tp('images.api.keyAccepted', { other: 'OpenAI accepted the key ({count} models).' }, { count: Number(result.modelCount) || 0 })
+      : t('images.api.keyRefused', 'OpenAI refused the key: {error}', { error: result?.error || t('images.api.noAnswer', 'no answer') });
     if (status) {
       status.textContent = text;
       status.dataset.state = result?.ok ? 'active' : 'error';
@@ -448,7 +465,7 @@ export async function testOpenAIApiSettings() {
     return result;
   } catch (error) {
     if (status) {
-      status.textContent = error?.message || 'The key test failed.';
+      status.textContent = error?.message || t('images.api.keyTestFailed', 'The key test failed.');
       status.dataset.state = 'error';
     }
     return null;

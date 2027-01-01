@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 
@@ -98,7 +99,7 @@ test('a green chat asks first; Cancel keeps it', async () => {
   assert.equal(modalOpen(), true);
   assert.equal(modal().dataset.kind, 'archive-confirm');
   assert.equal(document.getElementById('summary-modal-subtitle').textContent, 'Idle worker chat');
-  assert.match(document.getElementById('summary-modal-body').textContent, /Archive this session\? Its process is still active\./);
+  assert.ok(document.getElementById('summary-modal-body').textContent.includes(tEn('sidebar.archive.activeMessage')));
   assert.equal(document.activeElement, modalButton('cancel'));
   modalButton('cancel').click();
   await pending;
@@ -126,7 +127,7 @@ test('Escape and the backdrop keep it too', async () => {
 test('a chat working on a reply asks with its own reason', async () => {
   const pending = journal.archiveConv(null, 'conv_fixture_busy');
   await flush();
-  assert.match(document.getElementById('summary-modal-body').textContent, /still working on a reply/);
+  assert.ok(document.getElementById('summary-modal-body').textContent.includes(tEn('sidebar.archive.runningMessage')));
   modalButton('cancel').click();
   await pending;
   assert.deepEqual(archivePosts(), []);
@@ -136,7 +137,7 @@ test('a chat the relay lists with an active turn asks, even with no worker state
   const pending = journal.archiveConv(null, 'conv_fixture_turn');
   await flush();
   assert.equal(modalOpen(), true);
-  assert.match(document.getElementById('summary-modal-body').textContent, /still working on a reply/);
+  assert.ok(document.getElementById('summary-modal-body').textContent.includes(tEn('sidebar.archive.runningMessage')));
   modalButton('cancel').click();
   await pending;
   assert.deepEqual(archivePosts(), []);

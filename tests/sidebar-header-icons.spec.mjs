@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { devices, expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The sidebar's head, with three questions waiting in the Inbox:
@@ -55,9 +56,13 @@ const NARROWEST_WIDE = { width: 681, height: 800 };
 const CATCH_PX = 10;
 const LET_GO_PX = 14;
 const SHOT_WIDTHS = [681, 720, 790];
+// The New Chat button's three forms: wide, short, phone.
+const NEW_SHORT = tEn("shell.sidebar.newChatShort");
+const NEW_WIDE = `${NEW_SHORT} ${tEn("shell.sidebar.newChatWide")}`;
+const NEW_PHONE = tEn("shell.sidebar.newChatPhone");
 const BUTTONS = [
-  { id: "status-btn", name: "Status", icon: "📋" },
-  { id: "inbox-btn", name: "Inbox", icon: "📥" },
+  { id: "status-btn", name: tEn("shell.sidebar.status"), icon: "📋" },
+  { id: "inbox-btn", name: tEn("shell.sidebar.inbox"), icon: "📥" },
 ];
 
 test.describe.serial("the sidebar's head: icons on a phone; wider, the form by the list's width", () => {
@@ -183,7 +188,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
       await expect(button).toHaveAttribute("title", name);
       await expect(button.locator(".head-icon")).toHaveText(icon);
     }
-    await expect(page.getByRole("button", { name: "Status", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: tEn("shell.sidebar.status"), exact: true })).toBeVisible();
     await expect(page.locator("#inbox-btn")).toHaveAttribute("aria-label", "Inbox, 3 questions waiting");
     await expect(page.locator("#inbox-btn")).toHaveAttribute("aria-pressed", "false");
     // 📁 left the head for the chat header.
@@ -306,7 +311,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
       await head.screenshot({ path: testInfo.outputPath("sidebar-header-phone.png") });
       await expectNames(page);
       const facts = await measure(page);
-      expect(facts.newLabel).toBe("New");
+      expect(facts.newLabel).toBe(NEW_PHONE);
       for (const { id } of BUTTONS) {
         const button = facts.buttons[id];
         expect(button.icon, id).toBe(true);
@@ -335,7 +340,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
       await head.screenshot({ path: testInfo.outputPath("sidebar-header-wide.png") });
       await expectNames(page);
       const facts = await measure(page);
-      expect(facts.newLabel).toBe("+ New Chat");
+      expect(facts.newLabel).toBe(NEW_WIDE);
       for (const { id } of BUTTONS) {
         expect(facts.buttons[id].icon, id).toBe(true);
         expect(facts.buttons[id].word, id).toBe(true);
@@ -444,7 +449,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
         expect(grown.form, "W holds").toBe("W");
         expect(grown.list, "the list widens with the count").toBeGreaterThan(start.list);
         expect(grown.list, `W's row ${fit.row} px`).toBeGreaterThanOrEqual(fit.row);
-        expect(facts.newLabel).toBe("+ New Chat");
+        expect(facts.newLabel).toBe(NEW_WIDE);
         for (const { id } of BUTTONS) expect(facts.buttons[id].word, id).toBe(true);
         expect(facts.badge).toEqual({ text: "10", shown: true, inside: true });
         expect(facts.rows).toBe(1);
@@ -557,7 +562,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
         expect(again.form, "W holds").toBe("W");
         expect(again.list, "the list widens with the count").toBeGreaterThan(start.list);
         expect(again.list, `W's row ${fit.row} px`).toBeGreaterThanOrEqual(fit.row);
-        expect(facts.newLabel).toBe("+ New Chat");
+        expect(facts.newLabel).toBe(NEW_WIDE);
         expect(facts.badge).toEqual({ text: "10", shown: true, inside: true });
         expect(facts.rows).toBe(1);
       } finally {
@@ -612,7 +617,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
           expect(narrowest.list, `I's row ${fit.row} px`).toBeGreaterThanOrEqual(fit.row);
           expect(narrowest.list, `I's row ${fit.row} px`).toBeLessThanOrEqual(fit.row + 8);
           const atMin = await measure(page);
-          expect(atMin.newLabel).toBe("New");
+          expect(atMin.newLabel).toBe(NEW_PHONE);
           expect(fit.newButton.width, "New width").toBeGreaterThanOrEqual(44);
           for (const { id } of BUTTONS) {
             expect(atMin.buttons[id].word, `${id}: icon only`).toBe(false);
@@ -668,7 +673,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
             });
             await settled(page);
             const there = await measure(page);
-            expect(there.newLabel, "S at half").toBe("+ New");
+            expect(there.newLabel, "S at half").toBe(NEW_SHORT);
             for (const { id } of BUTTONS) expect(there.buttons[id].word, `S at half: ${id}`).toBe(true);
             expect(there.rows, "S at half: one row").toBe(1);
             expect(there.outside, "S at half").toEqual([]);
@@ -679,7 +684,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
 
           // Near each edge, from either side, the drag catches on it and
           // holds; past the let-go it lets go.
-          for (const [edge, above, below, name, label] of [[edgeW, "W", "S", "W", "+ New Chat"], [edgeS, "S", "I", "S", "+ New"]]) {
+          for (const [edge, above, below, name, label] of [[edgeW, "W", "S", "W", NEW_WIDE], [edgeS, "S", "I", "S", NEW_SHORT]]) {
             const seen = await dragList(page, [edge + far, edge + 6, edge - 6, edge - far, edge - 6, edge + 6, edge + far, edge]);
             const expected = [[edge + far, above], [edge, above], [edge, above], [edge - far, below], [edge, above], [edge, above], [edge + far, above], [edge, above]];
             seen.forEach((step, i) => {
@@ -720,7 +725,7 @@ test.describe.serial("the sidebar's head: icons on a phone; wider, the form by t
         testInfo.annotations.push({ type: "row / drawer", description: `${fit.row} / ${fit.drawer} px (⬇ ${fit.install ? "shown" : "hidden"})` });
         console.log(`sidebar head, ${name} at 1.5: row ${fit.row} px, drawer ${fit.drawer} px, ⬇ ${fit.install ? "shown" : "hidden"}`);
         const facts = await measure(page);
-        expect(facts.newLabel).toBe("New");
+        expect(facts.newLabel).toBe(NEW_PHONE);
         expect(fit.install, "⬇ shown").toBe(true);
         expect(fit.newButton.width, "New width").toBeGreaterThanOrEqual(44);
         expect(fit.newButton.height, "New height").toBeGreaterThanOrEqual(44);

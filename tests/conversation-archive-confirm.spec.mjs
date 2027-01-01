@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { completeTurn, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -99,7 +100,7 @@ for (const profile of [
         await row.locator(".conv-archive").click();
         await expect(modal).toHaveClass(/visible/);
         await expect(modal).toHaveAttribute("data-kind", "archive-confirm");
-        await expect(modal.locator("#summary-modal-body")).toContainText("Archive this session? Its process is still active.");
+        await expect(modal.locator("#summary-modal-body")).toContainText(tEn("sidebar.archive.activeMessage"));
         await expectInViewport(page, confirm);
         await expectInViewport(page, cancel);
         await expect(cancel).toBeFocused();
@@ -188,7 +189,7 @@ for (const profile of [
         await row.hover();
         await row.locator(".conv-archive").click();
         await expect(modal).toHaveClass(/visible/);
-        await expect(modal.locator("#summary-modal-body")).toContainText("Archive this session? It is still working on a reply.");
+        await expect(modal.locator("#summary-modal-body")).toContainText(tEn("sidebar.archive.runningMessage"));
         await modal.locator("[data-archive-cancel]").click();
         await expect(modal).not.toHaveClass(/visible/);
         await expect(row).toBeVisible();

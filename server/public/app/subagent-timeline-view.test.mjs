@@ -11,6 +11,7 @@ import {
   toolCallSummary,
 } from './subagent-timeline-view.mjs';
 import { SUBAGENT_TOOL_CALL_SUMMARY_FIELDS, subagentToolCallSummary } from '../../../shared/subagent-timeline.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 test('entries merge in seq order and an open entry grows in place', () => {
   const state = createTimelineState('toolu_fixture_alpha');
@@ -51,7 +52,7 @@ test('a tool call reads as its tool and its main argument, with the full input f
 test('a tool result says its size, its cut and whether it failed, folded', () => {
   const html = timelineEntryHtml({ seq: 5, kind: 'tool_result', text: 'line one\nline two', metadata: { isError: true, cut: 9000 } });
   assert.match(html, /is-error/);
-  assert.match(html, /Error · 17 chars · cut from 8\.8 KB/);
+  assert.ok(html.includes([tEn('common.status.error'), tEn('tasks.size.chars', { count: 17 }), tEn('tasks.timeline.cutFrom', { size: tEn('tasks.size.kb', { size: '8.8' }) })].join(' · ')));
   assert.match(html, /line one/);
   assert.doesNotMatch(html, /<details class="sav-fold" open>/);
 });
@@ -144,7 +145,7 @@ test('a stripped tool call keeps its line and says its input is gone', () => {
   assert.doesNotMatch(html, /<details/, 'nothing left to unfold');
   assert.match(html, /is-pruned/);
   assert.match(html, /grep -rn widget \/home\/dev\/widget\/src/);
-  assert.match(html, /Input removed after 90 days/);
+  assert.ok(html.includes(tEn('tasks.timeline.inputRemovedAfter', { days: 90 })));
 });
 
 test('a stripped tool result says how big it was and that it is gone', () => {
@@ -156,7 +157,7 @@ test('a stripped tool result says how big it was and that it is gone', () => {
   });
   assert.doesNotMatch(html, /<details/);
   assert.match(html, /is-error is-pruned/);
-  assert.match(html, /Error · 2\.9 KB · output removed after 30 days/);
+  assert.ok(html.includes([tEn('common.status.error'), tEn('tasks.size.kb', { size: '2.9' }), tEn('tasks.timeline.outputRemovedAfter', { days: 30 })].join(' · ')));
   const unknownAge = timelineEntryHtml({ seq: 9, kind: 'tool_result', text: '', metadata: { pruned: true } });
   assert.match(unknownAge, /Result · output removed</);
 });

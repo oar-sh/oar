@@ -52,6 +52,8 @@ import {
   transcriptViewHoldsPlace,
   TRANSCRIPT_VIEW_ROOTS,
 } from './store.js';
+import { t, tp, fmtNumber, fmtFixed, fmtPercentText, activeLocale, SOURCE_LOCALE, PSEUDO_LOCALE } from './i18n-core.mjs';
+import { stopButtonText, cancelButtonText, resendButtonText, pinButtonText, shareButtonText, loadOlderText, olderLoadError, newerLoadError, effortMissingText, subagentStatusText, omittedActivityText, thoughtSummaryText, pinButtonTitle, shareVisibilityButtonTitle } from './conversation-view-labels.mjs';
 import { getPendingQuestionCountsByConversation } from './ask-user-view.js';
 import { sendMessage as sendMessageApi, cancelConversationTurn, cancelQueuedConversationTurn, cancelSubagentRun, compactConversation as compactConversationApi, scheduleContextUsageRefresh, loadConversation as loadConversationApi, loadSharedConversation, updateConversationDraft as updateConversationDraftApi, updateMessageShareVisibility, launchSessionWorker } from './api-client.js';
 import { enqueueOutboxRequest, registerOutboxSync } from './sync-outbox.mjs';
@@ -63,8 +65,7 @@ import { mergeLiveSubagentRun, subagentRowsMarkup } from './subagent-row.mjs';
 import { rememberSubagentRuns, syncSubagentRowClock } from './subagent-viewer.mjs';
 import { isMessagePinned, toggleMessagePin } from './pinned-messages-view.mjs';
 import { clearImageTurnPlaceholder, noteInFlightImageTurn, renderImageTurnPlaceholder } from './image-turn-placeholder.mjs';
-import { isOpenAIImageModelId } from './conversation-provider-indicator.mjs';
-import { buildImageSendOptions, imageEffortForSend } from './openai-image-composer.mjs';
+import { buildImageSendOptions, imageEffortForSend, isComposerImageModelId, isQwenImageModelId } from './openai-image-composer.mjs';
 import { readImageComposerSendInput, flagImageComposerSizeError } from './image-composer-ui.js';
 import { focusOpenAIImageCapInput, refreshOpenAIImageSpendState } from './openai-image-cost-ui.js';
 import { OPENAI_IMAGE_DAILY_CAP_REACHED_CODE } from './openai-image-spend.mjs';
@@ -100,7 +101,7 @@ import {
   hydrateDraftAttachments,
   draftAttachmentsEqual,
 } from './composer-attachment-cache.mjs';
-import { renderRelayQuestions } from './ask-user-view.js';
+import { messageModeText, renderRelayQuestions } from './ask-user-view.js';
 import { renderRelayBoards } from './relay-board-view.js';
 import { renderQuestionStubs } from './questions-panel-ui.js';
 import { isThoughtsExpanded, rememberThoughtFoldChoice, thoughtFoldOpen } from './thoughts-preference.mjs';
@@ -227,6 +228,7 @@ const UNSTEER_ACK_FALLBACK_MS = 20_000;
 const unsteerFallbackTimers = new Map();
 const shareVisibilityInFlight = new Set();
 const SUBAGENT_TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'dropped', 'done']);
+
 let lastRenderedMessageSnapshotKey = '';
 let sendInFlight = false;
 const COMPOSER_DRAFT_DEBOUNCE_MS = 500;
@@ -277,7 +279,7 @@ function renderImageEditTarget() {
     chip.innerHTML = '';
     return;
   }
-  chip.innerHTML = `<span>Editing <strong>${escHtml(imageEditTarget.name)}</strong></span><button type="button" onclick="clearImageEditTarget()" aria-label="Cancel image edit target">✕</button>`;
+  chip.innerHTML = `<span>${escHtml(t('transcript.imageEdit.editing', 'Editing'))} <strong>${escHtml(imageEditTarget.name)}</strong></span><button type="button" onclick="clearImageEditTarget()" aria-label="${escHtml(t('transcript.imageEdit.cancel', 'Cancel image edit target'))}">✕</button>`;
   chip.classList.add('visible');
 }
 
@@ -287,7 +289,7 @@ export function setImageEditTarget(target) {
   renderImageEditTarget();
   const input = document.getElementById('msg-input');
   if (input) {
-    input.placeholder = 'Describe how to edit this image…';
+    input.placeholder = t('transcript.imageEdit.placeholder', 'Describe how to edit this image…');
     input.focus();
   }
 }
@@ -301,7 +303,7 @@ export function clearImageEditTarget() {
     window.syncComposerPlaceholder();
   } else {
     const input = document.getElementById('msg-input');
-    if (input) input.placeholder = 'Send a message…';
+    if (input) input.placeholder = t('common.placeholder.sendMessage', 'Send a message…');
   }
 }
 
@@ -310,7 +312,7 @@ export function jumpToImageParent(messageId) {
   if (!id) return;
   const node = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
   if (!node) {
-    showTransientRelayNotice('Load earlier messages to view the source image.');
+    showTransientRelayNotice(t('transcript.imageEdit.sourceNotLoaded', 'Load earlier messages to view the source image.'));
     return;
   }
   revealAgentExchangeMessage(id);
@@ -366,7 +368,7 @@ const conversationHistoryLoader = createInfiniteLoader({
       beforeTimestamp: String(cursor?.beforeTimestamp || '').trim(),
     });
     if (String(currentConvId || '').trim() !== conversationId) return null;
-    if (!response) throw new Error('Could not load older messages. Please try again.');
+    if (!response) throw new Error(olderLoadError());
     return {
       items: response.messages || [],
       hasMore: !!response.pageInfo?.hasMore,
@@ -425,7 +427,7 @@ const conversationHistoryLoader = createInfiniteLoader({
   },
   onError: (error, { mode }) => {
     if (mode === 'load') {
-      showTransientRelayNotice(error?.message || 'Could not load older messages. Please try again.');
+      showTransientRelayNotice(error?.message || olderLoadError());
     }
   },
   onStateChange: (state) => {
@@ -455,7 +457,7 @@ const conversationFutureLoader = createInfiniteLoader({
       afterTimestamp: String(cursor?.afterTimestamp || '').trim(),
     });
     if (String(currentConvId || '').trim() !== conversationId) return null;
-    if (!response) throw new Error('Could not load newer messages. Please try again.');
+    if (!response) throw new Error(newerLoadError());
     return {
       items: response.messages || [],
       hasMore: !!response.pageInfo?.hasMoreNewer,
@@ -507,7 +509,7 @@ const conversationFutureLoader = createInfiniteLoader({
   },
   onError: (error, { mode }) => {
     if (mode === 'load') {
-      showTransientRelayNotice(error?.message || 'Could not load newer messages. Please try again.');
+      showTransientRelayNotice(error?.message || newerLoadError());
     }
   },
   onStateChange: (state) => {
@@ -701,8 +703,10 @@ let draftLengthWarningShown = false;
 function warnOnceIfDraftTooLong(text) {
   const tooLong = String(text || '').length > MAX_DRAFT_TEXT_LENGTH;
   if (tooLong && !draftLengthWarningShown) {
+    // An English UI keeps RC3's en-US grouping whatever the browser's locale.
     showTransientRelayNotice(
-      `Drafts are saved up to ${MAX_DRAFT_TEXT_LENGTH.toLocaleString('en-US')} characters; the rest stays only in this tab until you send.`,
+      t('transcript.draft.tooLong', 'Drafts are saved up to {count} characters; the rest stays only in this tab until you send.',
+        { count: [SOURCE_LOCALE, PSEUDO_LOCALE].includes(activeLocale()) ? MAX_DRAFT_TEXT_LENGTH.toLocaleString('en-US') : fmtNumber(MAX_DRAFT_TEXT_LENGTH) }),
       7000,
     );
   }
@@ -726,7 +730,7 @@ function isDraftOwnedByPendingSend(conversationId) {
   return sendOwnedDraftConversations.has(String(conversationId || '').trim());
 }
 
-function isDraftSavePending(conversationId) {
+export function isDraftSavePending(conversationId) {
   const id = String(conversationId || '').trim();
   return draftSaveTimerByConversation.has(id) || draftSavePromiseByConversation.has(id);
 }
@@ -949,7 +953,7 @@ function offerRestorableDraft(conversationId, message, actionLabel) {
 function keepLosingDraft(conversationId, losingDraft) {
   if (!draftHasContent(losingDraft)) return;
   restorableDraftByConversation.set(String(conversationId || '').trim(), losingDraft);
-  offerRestorableDraft(conversationId, 'Your edit replaced a newer draft from another device.', 'Restore');
+  offerRestorableDraft(conversationId, t('transcript.draft.replaced', 'Your edit replaced a newer draft from another device.'), t('transcript.draft.restore', 'Restore'));
 }
 
 // Restore is a swap: the draft it replaces takes the slot, so the offer can
@@ -967,7 +971,7 @@ function swapRestorableDraft(conversationId) {
     draftAttachments: Array.isArray(restored.attachments) ? restored.attachments : undefined,
     immediate: true,
   });
-  offerRestorableDraft(id, 'Draft restored.', 'Undo');
+  offerRestorableDraft(id, t('transcript.draft.restored', 'Draft restored.'), t('common.action.undo', 'Undo'));
 }
 
 // A 409 means another client saved since this one's base version. The local
@@ -1273,10 +1277,6 @@ function setConversationHistoryState(next = {}) {
   syncHeldBackLiveRows();
 }
 
-function getConversationHistoryCursor() {
-  return String(conversationHistoryState.oldestMessageId || '').trim();
-}
-
 function getConversationFutureCursor() {
   return String(conversationHistoryState.newestMessageId || '').trim();
 }
@@ -1298,7 +1298,7 @@ export function initConversationHistoryLazyLoading() {
 }
 
 function buildHistoryLoadMoreMarkup(loading = false) {
-  const text = loading ? 'Loading older…' : 'Load older messages';
+  const text = loadOlderText(loading);
   return `
     <div id="${HISTORY_LOAD_MORE_ID}" class="history-load-more">
       <button type="button" class="history-load-more-btn" onclick="loadOlderConversationMessages()" ${loading ? 'disabled' : ''}>${text}</button>
@@ -1325,7 +1325,7 @@ function syncHistoryLoadMoreControl() {
   const btn = box.querySelector('button');
   if (!btn) return;
   btn.disabled = conversationHistoryState.loadingOlder;
-  btn.textContent = conversationHistoryState.loadingOlder ? 'Loading older…' : 'Load older messages';
+  btn.textContent = loadOlderText(conversationHistoryState.loadingOlder);
 }
 
 function splitVariantId(modelVariantId = '') {
@@ -1535,7 +1535,7 @@ function createMessageNode(msg, msgId = null, force = false) {
   markOwnSendRow(div, msg);
   setAgentExchangeRow(div, msg, msgId);
 
-  const label = msg.role === 'user' ? 'You' : '';
+  const label = msg.role === 'user' ? t('transcript.message.you', 'You') : '';
   const { baseModelId, reasoningEffort } = splitVariantId(msg.model);
   const explicitReasoningEffort = String(msg?.reasoningEffort || '').trim().toLowerCase() || null;
   const resolvedReasoningEffort = explicitReasoningEffort || reasoningEffort;
@@ -1545,13 +1545,13 @@ function createMessageNode(msg, msgId = null, force = false) {
   const reasoningTag = (msg.role === 'assistant' && resolvedReasoningEffort && resolvedReasoningEffort !== 'none')
     ? ` <span class="msg-reasoning">${escHtml(resolvedReasoningEffort)}</span>` : '';
   const modeTag = msg.mode
-    ? ` <span class="msg-mode">${escHtml(msg.mode)}</span>` : '';
+    ? ` <span class="msg-mode">${escHtml(messageModeText(msg.mode))}</span>` : '';
   const autoTag = (msg.role === 'assistant' && modelOrigin === 'auto')
-    ? ' <span class="msg-auto">auto</span>' : '';
+    ? ` <span class="msg-auto">${escHtml(t('transcript.message.auto', 'auto'))}</span>` : '';
   // A turn the agent started on its own after a background task settled — no
   // user prompt precedes it, so say where it came from.
   const continuationTag = (msg.role === 'assistant' && String(msg?.kind || '').trim() === 'continuation')
-    ? ' <span class="msg-continuation" title="The agent continued on its own after a background task finished.">background continuation</span>'
+    ? ` <span class="msg-continuation" title="${escHtml(t('transcript.message.continuationTitle', 'The agent continued on its own after a background task finished.'))}">${escHtml(t('transcript.message.continuation', 'background continuation'))}</span>`
     : '';
   // A steering absorption: this reply continues through the next (steered)
   // user message. The class feeds syncSteeredTurnMerge, which joins the trio
@@ -1576,7 +1576,7 @@ function createMessageNode(msg, msgId = null, force = false) {
   const isWorkerLaunchNote = msg.role === 'assistant' && messageKind.startsWith('worker-launch-');
   if (isWorkerLaunchNote) div.classList.add('msg-worker-launch', `msg-${messageKind}`);
   const workerLaunchActionsHtml = (!IS_SHARED_VIEW && msgId && messageKind === 'worker-launch-stopped')
-    ? `<div class="msg-bubble-actions"><button type="button" class="bubble-action-btn" data-action="retry-worker-launch" data-message-id="${escHtml(msgId)}" title="Start the worker for this conversation again now">Retry</button></div>`
+    ? `<div class="msg-bubble-actions"><button type="button" class="bubble-action-btn" data-action="retry-worker-launch" data-message-id="${escHtml(msgId)}" title="${escHtml(t('transcript.worker.retryTitle', 'Start the worker for this conversation again now'))}">${escHtml(t('common.action.retry', 'Retry'))}</button></div>`
     : '';
   // A turn answered by a different provider than the conversation is bound to
   // (e.g. the Copilot relay answering a Cursor conversation) must be visible,
@@ -1587,7 +1587,7 @@ function createMessageNode(msg, msgId = null, force = false) {
   // provider ran the turn — no chip for it. Nor without a bound provider to
   // compare with (a shared view of a conversation that has none).
   const crossProviderTag = (msg.role === 'assistant' && executedProvider && executedProvider !== 'unknown' && boundProvider && executedProvider !== boundProvider)
-    ? ` <span class="msg-provider-mismatch" title="This turn was executed by the ${escHtml(executedProvider)} provider, not the conversation's ${escHtml(boundProvider)} provider.">ran on ${escHtml(executedProvider)}</span>`
+    ? ` <span class="msg-provider-mismatch" title="${escHtml(t('transcript.message.providerMismatchTitle', "This turn was executed by the {executed} provider, not the conversation's {bound} provider.", { executed: executedProvider, bound: boundProvider }))}">${escHtml(t('transcript.message.ranOn', 'ran on {provider}', { provider: executedProvider }))}</span>`
     : '';
   const usage = (msg.role === 'assistant' && msg?.usage && typeof msg.usage === 'object') ? msg.usage : null;
   const deltaCredits = Number(usage?.premium?.deltaCredits ?? usage?.premium?.deltaUsed);
@@ -1598,20 +1598,20 @@ function createMessageNode(msg, msgId = null, force = false) {
     : Number(usage.plan.percentRemaining);
   const usageTurnParts = [];
   if (Number.isFinite(deltaCredits) && deltaCredits > 0) {
-    usageTurnParts.push(`+${escHtml(String(deltaCredits))}`);
+    usageTurnParts.push(`+${escHtml(activeLocale() === SOURCE_LOCALE ? String(deltaCredits) : fmtNumber(deltaCredits, { maximumFractionDigits: 20 }))}`);
   }
   if (Number.isFinite(deltaMonthlyPercent) && deltaMonthlyPercent > 0) {
-    usageTurnParts.push(`${escHtml(deltaMonthlyPercent.toFixed(3))}%`);
+    usageTurnParts.push(escHtml(fmtPercentText(deltaMonthlyPercent, { digits: 3 })));
   }
   const usageTurnTag = usageTurnParts.length
     ? ` <span class="msg-usage">${usageTurnParts.join(' (')}${usageTurnParts.length > 1 ? ')' : ''}</span>`
     : '';
   // Exactly 0% remaining is real data and must render; only absent/NaN hides.
   const usageRemainingTag = Number.isFinite(monthlyPercentRemaining)
-    ? ` <span class="msg-usage">month ${escHtml(monthlyPercentRemaining.toFixed(1))}% left</span>`
+    ? ` <span class="msg-usage">${escHtml(t('transcript.usage.monthLeft', 'month {percent}% left', { percent: fmtFixed(monthlyPercentRemaining, 1) }))}</span>`
     : '';
   const usageStaleTag = usage?.stale
-    ? ' <span class="msg-usage msg-usage-stale">stale</span>'
+    ? ` <span class="msg-usage msg-usage-stale">${escHtml(t('transcript.usage.stale', 'stale'))}</span>`
     : '';
   const content = renderMarkdownPreview(msg.text || '', false);
   const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
@@ -1709,8 +1709,8 @@ function createMessageNode(msg, msgId = null, force = false) {
   const shareVisibilityActionHtml = canToggleShareVisibility
     ? `<div class="msg-share-visibility">
         ${buildMessagePinControlsHtml(msgId, pinned)}
-        ${hiddenFromShares ? HIDDEN_LABEL_HTML : ''}
-        <button type="button" class="msg-share-visibility-btn" data-action="toggle-share-visibility" data-message-id="${escHtml(msgId)}" data-hidden-from-shares="${hiddenFromShares ? 'true' : 'false'}" title="${shareVisibilityButtonTitle(hiddenFromShares)}">${hiddenFromShares ? 'Unhide' : 'Hide'}</button>
+        ${hiddenFromShares ? hiddenLabelHtml() : ''}
+        <button type="button" class="msg-share-visibility-btn" data-action="toggle-share-visibility" data-message-id="${escHtml(msgId)}" data-hidden-from-shares="${hiddenFromShares ? 'true' : 'false'}" title="${shareVisibilityButtonTitle(hiddenFromShares)}">${shareButtonText(hiddenFromShares)}</button>
       </div>`
     : '';
   // A terminal failure whose fix lives in the relay UI gets the fix as a button
@@ -1731,9 +1731,9 @@ function createMessageNode(msg, msgId = null, force = false) {
   const resendState = isStoppedSteer && msgId
     ? (stoppedSteerResends.get(msgId) || (String(msg?.resentAs || '').trim() ? { status: 'sent' } : null))
     : null;
-  const resendLabel = resendState?.status === 'sent' ? 'Resent' : (resendState ? 'Resending…' : 'Resend');
+  const resendLabel = resendButtonText(resendState);
   const stoppedSteerActionsHtml = (!IS_SHARED_VIEW && isStoppedSteer && msgId)
-    ? `<div class="msg-bubble-actions"><button type="button" class="bubble-action-btn" data-action="resend-stopped-steer" data-message-id="${escHtml(msgId)}" title="Send this message again as a new turn"${resendState ? ' disabled' : ''}>${resendLabel}</button></div>`
+    ? `<div class="msg-bubble-actions"><button type="button" class="bubble-action-btn" data-action="resend-stopped-steer" data-message-id="${escHtml(msgId)}" title="${escHtml(t('transcript.resend.title', 'Send this message again as a new turn'))}"${resendState ? ' disabled' : ''}>${resendLabel}</button></div>`
     : '';
 
   // Shared viewers get the badge without the link to the other relay (or, for
@@ -1866,7 +1866,7 @@ export function renderThoughtsMarkup(thoughts) {
     .join('');
   return `
     <details class="msg-thoughts">
-      <summary>💭 Thoughts (${items.length})</summary>
+      <summary>💭 ${escHtml(tp('transcript.thoughts.summary', { other: 'Thoughts ({count})' }, { count: items.length }))}</summary>
       <div class="msg-thoughts-list">${blocks}</div>
     </details>`;
 }
@@ -1943,8 +1943,8 @@ export function renderActivityMarkup(activities, promotedBoundaryEntry = undefin
   const toolsHtml = tools.length
     ? `
       <details class="msg-activity">
-        <summary>🔧 Tool activity (${toolCount})</summary>
-        <div class="msg-activity-list">${tools.map((item) => `<div class="msg-activity-item">${escHtml(decorateActivityText(relayActivityEntryText(item)))}</div>`).join('')}</div>
+        <summary>🔧 ${escHtml(tp('transcript.activity.summary', { other: 'Tool activity ({count})' }, { count: toolCount }))}</summary>
+        <div class="msg-activity-list">${tools.map((item) => `<div class="msg-activity-item">${escHtml(decorateActivityText(isOmittedActivityMarker(item) ? omittedActivityText(item) : relayActivityEntryText(item)))}</div>`).join('')}</div>
       </details>`
     : '';
   return `${progressHtml}${toolsHtml}`;
@@ -2006,7 +2006,7 @@ export function showThinking(messageId = null, autoScroll = true) {
     if (stopBtn && nextMessageId) {
       const stopping = bubbleCancelInFlight.has(nextMessageId);
       stopBtn.disabled = stopping;
-      stopBtn.textContent = stopping ? 'Stopping…' : 'Stop';
+      stopBtn.textContent = stopButtonText(stopping);
       stopBtn.classList.toggle('stopping', stopping);
     }
     anchorThinkingBubble(existing, nextMessageId || existing.dataset.messageId);
@@ -2026,7 +2026,7 @@ export function showThinking(messageId = null, autoScroll = true) {
   if (nextMessageId) div.dataset.messageId = nextMessageId;
   const isCancelInFlight = nextMessageId && bubbleCancelInFlight.has(nextMessageId);
   const stopBtnHtml = (!IS_SHARED_VIEW && nextMessageId)
-    ? `<button type="button" class="bubble-action-btn${isCancelInFlight ? ' stopping' : ''}" data-action="stop-turn" data-message-id="${escHtml(nextMessageId)}"${isCancelInFlight ? ' disabled' : ''}>${isCancelInFlight ? 'Stopping…' : 'Stop'}</button>`
+    ? `<button type="button" class="bubble-action-btn${isCancelInFlight ? ' stopping' : ''}" data-action="stop-turn" data-message-id="${escHtml(nextMessageId)}"${isCancelInFlight ? ' disabled' : ''}>${stopButtonText(isCancelInFlight)}</button>`
     : '';
   // Stop stays left; the follow buttons (💭 thoughts, 📃 answer, 🛠️ tools)
   // sit on the right. See thinking-follow.js.
@@ -2035,12 +2035,12 @@ export function showThinking(messageId = null, autoScroll = true) {
     <div class="thinking-bubble">
       <div class="thinking-bubble-header">${stopBtnHtml}${followBtnsHtml}</div>
       <details id="thinking-thoughts" class="thinking-thoughts-panel" open>
-        <summary>💭 Thoughts</summary>
+        <summary>💭 ${escHtml(t('transcript.thinking.thoughts', 'Thoughts'))}</summary>
         <div class="thinking-thoughts-list"></div>
       </details>
       ${isStreamViewEnabled() ? '<div id="thinking-stream-list" class="thinking-stream-list"></div>' : ''}
       <div id="thinking-stream" class="thinking-stream" hidden></div>
-      <div class="thinking-compacting-note" hidden>Compacting the conversation…</div>
+      <div class="thinking-compacting-note" hidden>${escHtml(t('transcript.thinking.compacting', 'Compacting the conversation…'))}</div>
       <div class="dots"><span></span><span></span><span></span></div>
       <div id="thinking-activity" class="thinking-activity"></div>
       <div class="subagent-bubbles-container" data-subagent-bubbles-root="1"></div>
@@ -2149,14 +2149,14 @@ function openStopTurnConfirmation(conversationId, messageId) {
   if (!convId || !id) return;
   if (bubbleCancelInFlight.has(id)) return;
   openSummaryModal({
-    title: 'Stop this turn?',
-    subtitle: 'The agent stops after its current step',
+    title: t('transcript.stopTurn.title', 'Stop this turn?'),
+    subtitle: t('transcript.stopTurn.subtitle', 'The agent stops after its current step'),
     kind: 'stop-turn',
     bodyHtml: `
-      <p>Stop the running turn? Work already done stays; anything the agent was about to do is cut short.</p>
+      <p>${escHtml(t('transcript.stopTurn.body', 'Stop the running turn? Work already done stays; anything the agent was about to do is cut short.'))}</p>
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn danger-btn" type="button" data-stop-turn-confirm="1">⏹ Stop turn</button>
-        <button class="chat-title-action-btn" type="button" data-stop-turn-cancel="1">Keep running</button>
+        <button class="chat-title-action-btn danger-btn" type="button" data-stop-turn-confirm="1">⏹ ${escHtml(t('transcript.stopTurn.confirm', 'Stop turn'))}</button>
+        <button class="chat-title-action-btn" type="button" data-stop-turn-cancel="1">${escHtml(t('transcript.stopTurn.keepRunning', 'Keep running'))}</button>
       </div>
     `,
   });
@@ -2338,7 +2338,7 @@ function noteInFlightImageTurnFromSnapshot(inFlight, messageId) {
     || conversation?.preferredModel
     || '',
   ).trim();
-  if (!inFlight?.image && !isOpenAIImageModelId(model)) return;
+  if (!inFlight?.image && !isComposerImageModelId(model)) return;
   noteInFlightImageTurn({
     conversationId: currentConvId,
     messageId,
@@ -2596,9 +2596,9 @@ function getSubagentDisplayName(subagentRunId) {
   const entry = typeof getSubagentRun === 'function' ? getSubagentRun(subagentRunId) : null;
   if (entry?.displayName) return entry.displayName;
   const id = String(subagentRunId || '').trim();
-  if (!id) return 'Subagent';
+  if (!id) return t('transcript.subagent.name', 'Subagent');
   const short = id.length > 12 ? `${id.slice(0, 8)}…` : id;
-  return `Subagent ${short}`;
+  return t('transcript.subagent.nameShort', 'Subagent {id}', { id: short });
 }
 
 function getSubagentStatus(subagentRunId) {
@@ -2684,9 +2684,7 @@ function ensureSubagentBubble(subagentRunId, depth = 0) {
   statusSpan.className = 'subagent-bubble-status';
   const status = getSubagentStatus(id);
   statusSpan.dataset.status = normalizeSubagentBubbleStatus(status);
-  statusSpan.textContent = normalizeSubagentBubbleStatus(status) === 'running'
-    ? '● Running'
-    : normalizeSubagentBubbleStatus(status).charAt(0).toUpperCase() + normalizeSubagentBubbleStatus(status).slice(1);
+  statusSpan.textContent = subagentStatusText(normalizeSubagentBubbleStatus(status));
 
   // What the run is doing, in one line, for the header of a folded bubble.
   const summarySpan = document.createElement('span');
@@ -2775,7 +2773,7 @@ function updateSubagentBubbleStatus(bubble, status) {
   if (!statusSpan) return;
   const normalized = normalizeSubagentBubbleStatus(status);
   statusSpan.dataset.status = normalized;
-  statusSpan.textContent = normalized === 'running' ? '● Running' : normalized.charAt(0).toUpperCase() + normalized.slice(1);
+  statusSpan.textContent = subagentStatusText(normalized);
 }
 
 // What the user chose by hand for a live subagent bubble ('open' | 'folded'),
@@ -2795,7 +2793,7 @@ function applySubagentFold(subagentRunId) {
   const header = bubble.querySelector(':scope > .subagent-bubble-header');
   if (header) {
     header.setAttribute('aria-expanded', folded ? 'false' : 'true');
-    header.title = folded ? 'Show what this subagent did' : 'Fold this subagent';
+    header.title = folded ? t('transcript.subagent.unfold', 'Show what this subagent did') : t('transcript.subagent.fold', 'Fold this subagent');
   }
 }
 
@@ -2837,14 +2835,14 @@ function updateSubagentStopButton(subagentRunId, isStopping = false, statusOverr
   btn.hidden = terminal;
   if (subagentStopUnsupported.has(id)) {
     btn.disabled = true;
-    btn.textContent = 'Stop unavailable';
-    btn.title = 'Targeted subagent stop is not supported by this provider; use Stop on the whole turn.';
+    btn.textContent = t('transcript.subagent.stopUnavailable', 'Stop unavailable');
+    btn.title = t('transcript.subagent.stopUnsupported', 'Targeted subagent stop is not supported by this provider; use Stop on the whole turn.');
     btn.classList.remove('stopping');
     return;
   }
   const stopping = !!isStopping;
   btn.disabled = terminal || stopping;
-  btn.textContent = stopping ? 'Stopping…' : 'Stop';
+  btn.textContent = stopButtonText(stopping);
   btn.classList.toggle('stopping', stopping);
 }
 
@@ -2879,12 +2877,6 @@ export function renderRestoredSubagentBubbles(messageId) {
   for (const entry of rootRuns) {
     renderSubagentBubbleRecursive(entry);
   }
-}
-
-function thoughtSummaryText(text) {
-  const value = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!value) return 'Thinking…';
-  return value.length > 80 ? `${value.slice(0, 80)}…` : value;
 }
 
 /**
@@ -3186,7 +3178,7 @@ async function stopTurnByMessageId(conversationId, messageId) {
         cancelRequested: false,
       });
     }
-    showTransientRelayNotice('Could not stop the turn.');
+    showTransientRelayNotice(t('transcript.stop.failed', 'Could not stop the turn.'));
     return;
   }
 
@@ -3200,7 +3192,7 @@ async function stopTurnByMessageId(conversationId, messageId) {
     if (latestTurn?.messageId === targetMessageId) {
       setConversationTurnState(conversationKey, null);
     }
-    showTransientRelayNotice('That turn already finished.');
+    showTransientRelayNotice(t('transcript.stop.alreadyFinished', 'That turn already finished.'));
     return;
   }
 
@@ -3215,32 +3207,32 @@ async function stopTurnByMessageId(conversationId, messageId) {
         cancelRequested: false,
       });
     }
-    showTransientRelayNotice('The turn is not bound to a live SDK session.');
+    showTransientRelayNotice(t('transcript.stop.unbound', 'The turn is not bound to a live SDK session.'));
     return;
   }
 
-  showTransientRelayNotice('Stopping the turn…');
+  showTransientRelayNotice(t('transcript.stop.requested', 'Stopping the turn…'));
 }
 
 function updateBubbleStopButton(messageId, isStopping) {
   const btn = document.querySelector(`.bubble-action-btn[data-message-id="${messageId}"][data-action="stop-turn"]`);
   if (!btn) return;
   btn.disabled = isStopping;
-  btn.textContent = isStopping ? 'Stopping…' : 'Stop';
+  btn.textContent = stopButtonText(isStopping);
   btn.classList.toggle('stopping', isStopping);
 }
 
 // The Cancel control of a user bubble: a pending row's, or a pushed row's the
 // worker can still pull back (both post cancel-queued-turn).
 function buildUserBubbleCancelActionsMarkup(messageId, isCancelling) {
-  return `<div class="msg-bubble-actions"><button type="button" class="bubble-action-btn${isCancelling ? ' stopping' : ''}" data-action="cancel-queued" data-message-id="${escHtml(messageId)}"${isCancelling ? ' disabled' : ''}>${isCancelling ? 'Cancelling…' : 'Cancel'}</button></div>`;
+  return `<div class="msg-bubble-actions"><button type="button" class="bubble-action-btn${isCancelling ? ' stopping' : ''}" data-action="cancel-queued" data-message-id="${escHtml(messageId)}"${isCancelling ? ' disabled' : ''}>${cancelButtonText(isCancelling)}</button></div>`;
 }
 
 function updateUserBubbleCancelButton(messageId, isCancelling) {
   const btn = document.querySelector(`.bubble-action-btn[data-message-id="${messageId}"][data-action="cancel-queued"]`);
   if (!btn) return;
   btn.disabled = isCancelling;
-  btn.textContent = isCancelling ? 'Cancelling…' : 'Cancel';
+  btn.textContent = cancelButtonText(isCancelling);
   btn.classList.toggle('stopping', isCancelling);
 }
 
@@ -3359,7 +3351,7 @@ function syncStoppedSteerResendButton(markerId) {
   if (!btn) return;
   const state = stoppedSteerResends.get(markerId);
   btn.disabled = !!state;
-  btn.textContent = state?.status === 'sent' ? 'Resent' : (state ? 'Resending…' : 'Resend');
+  btn.textContent = resendButtonText(state);
 }
 
 // The Resend a marker's "Resent" rests on was cancelled or failed: the
@@ -3385,23 +3377,23 @@ async function retryWorkerLaunch(conversationId, noteId) {
   if (btn?.disabled) return;
   const sdkSessionId = String(conversations[conversationKey]?.sdkSessionId || '').trim();
   if (!sdkSessionId) {
-    showTransientRelayNotice('This conversation has no session to start a worker for.');
+    showTransientRelayNotice(t('transcript.worker.noSession', 'This conversation has no session to start a worker for.'));
     return;
   }
   if (btn) {
     btn.disabled = true;
-    btn.textContent = 'Retrying…';
+    btn.textContent = t('transcript.worker.retrying', 'Retrying…');
   }
   try {
     // apiFetch answers null for a refused request (the route says 409 with
     // the reason) as for a network failure: both re-arm the button.
     const result = await launchSessionWorker(sdkSessionId);
-    if (!result || result.ok === false) throw new Error(String(result?.error || 'the relay refused the launch'));
+    if (!result || result.ok === false) throw new Error(String(result?.error || t('transcript.worker.refused', 'the relay refused the launch')));
   } catch (error) {
-    showTransientRelayNotice(`The worker could not be started: ${error?.message || error}`);
+    showTransientRelayNotice(t('transcript.worker.startFailed', 'The worker could not be started: {reason}', { reason: error?.message || error }));
     if (btn) {
       btn.disabled = false;
-      btn.textContent = 'Retry';
+      btn.textContent = t('common.action.retry', 'Retry');
     }
   }
 }
@@ -3436,11 +3428,11 @@ async function resendStoppedSteer(conversationId, markerId) {
   const text = String(payload?.text || '').trim();
   const attachments = Array.isArray(payload?.attachments) ? payload.attachments : [];
   if (!payload) {
-    showTransientRelayNotice('The original message is not loaded — scroll up to it, then try Resend again.');
+    showTransientRelayNotice(t('transcript.resend.notLoaded', 'The original message is not loaded — scroll up to it, then try Resend again.'));
     return;
   }
   if (!text && !attachments.length) {
-    showTransientRelayNotice('Nothing left to resend: the original message\'s attachments are no longer available.');
+    showTransientRelayNotice(t('transcript.resend.nothingLeft', "Nothing left to resend: the original message's attachments are no longer available."));
     return;
   }
   // Claimed before the first await: this is what makes a double tap a no-op.
@@ -3464,13 +3456,13 @@ async function resendStoppedSteer(conversationId, markerId) {
     let selectedReasoningEffort = String(document.getElementById('reasoning-effort-select')?.value || '').trim().toLowerCase();
     let selectedContextTier = String(document.getElementById('context-tier-select')?.value || 'default').trim();
     const selectedMode = document.getElementById('mode-select')?.value || 'agent';
-    if (!selectedReasoningEffort) {
-      showTransientRelayNotice('Select a reasoning effort after refreshing model metadata.');
+    if (!selectedReasoningEffort && !isQwenImageModelId(selectedModel)) {
+      showTransientRelayNotice(effortMissingText());
       return;
     }
     // As a send from the composer: an image model's options go along.
     let selectedImageOptions;
-    if (isOpenAIImageModelId(selectedModel)) {
+    if (isComposerImageModelId(selectedModel)) {
       const built = buildImageSendOptions({ model: selectedModel, ...readImageComposerSendInput() });
       if (!built.ok) {
         if (built.field === 'size') flagImageComposerSizeError(built.error);
@@ -3521,7 +3513,7 @@ async function resendStoppedSteer(conversationId, markerId) {
       if (!hasSendEchoArrived(clientMessageId)) {
         dropOptimisticBubble();
         forgetOwnSend(clientMessageId);
-        showTransientRelayNotice(refusal || 'Could not resend the message. Please try again.', refusal ? 8000 : undefined);
+        showTransientRelayNotice(refusal || t('transcript.resend.failedRetry', 'Could not resend the message. Please try again.'), refusal ? 8000 : undefined);
         return;
       }
       sent = true;
@@ -3533,18 +3525,21 @@ async function resendStoppedSteer(conversationId, markerId) {
         // Resent before (another tab or device): nothing to retry.
         sent = true;
         resentId = String(r.duplicateOfMessageId || '').trim() || null;
-        showTransientRelayNotice('That message was already resent.');
+        showTransientRelayNotice(t('transcript.resend.already', 'That message was already resent.'));
         return;
       }
       // Another recent message has the same text — not a Resend of this one,
       // so the button stays available.
-      showTransientRelayNotice('A message with the same text was sent in the last few minutes, so this one was not resent. Try again later.');
+      showTransientRelayNotice(t('transcript.resend.duplicate', 'A message with the same text was sent in the last few minutes, so this one was not resent. Try again later.'));
       return;
     }
     sent = true;
     const dropped = Number(payload.unavailableAttachments || 0) + Math.max(0, Number(r.droppedAttachmentCount) || 0);
     if (dropped > 0) {
-      showTransientRelayNotice(`Resent without ${dropped} attachment${dropped === 1 ? '' : 's'} that ${dropped === 1 ? 'is' : 'are'} no longer available.`, 7000);
+      showTransientRelayNotice(tp('transcript.resend.droppedAttachments', {
+        one: 'Resent without {count} attachment that is no longer available.',
+        other: 'Resent without {count} attachments that are no longer available.',
+      }, { count: dropped }), 7000);
     }
     if (cliOnline && isCurrentConversation(conversationKey) && !getActiveTurnForConversation(conversationKey)?.messageId) {
       showThinking(r.messageId || null, ownSendFollows(send));
@@ -3552,7 +3547,7 @@ async function resendStoppedSteer(conversationId, markerId) {
   } catch (error) {
     if (!hasSendEchoArrived(clientMessageId)) {
       dropOptimisticBubble();
-      showTransientRelayNotice(error?.message || 'Could not resend the message.');
+      showTransientRelayNotice(error?.message || t('transcript.resend.failed', 'Could not resend the message.'));
     } else {
       sent = true;
     }
@@ -3580,14 +3575,14 @@ async function cancelQueuedTurnByMessageId(conversationId, messageId) {
   if (!result?.ok) {
     bubbleCancelInFlight.delete(targetMessageId);
     updateUserBubbleCancelButton(targetMessageId, false);
-    showTransientRelayNotice('Could not cancel the queued message.');
+    showTransientRelayNotice(t('transcript.queued.cancelFailed', 'Could not cancel the queued message.'));
     return;
   }
 
   if (result.acknowledgement === 'not-found' || result.acknowledgement === 'conversation-mismatch') {
     bubbleCancelInFlight.delete(targetMessageId);
     removeUserBubbleCancelButton(targetMessageId);
-    showTransientRelayNotice('Message not found in queue.');
+    showTransientRelayNotice(t('transcript.queued.notFound', 'Message not found in queue.'));
     return;
   }
 
@@ -3602,21 +3597,21 @@ async function cancelQueuedTurnByMessageId(conversationId, messageId) {
   if (result.acknowledgement === 'already-processing') {
     bubbleCancelInFlight.delete(targetMessageId);
     removeUserBubbleCancelButton(targetMessageId);
-    showTransientRelayNotice('Message is already being processed. Use Stop on the thinking bubble instead.');
+    showTransientRelayNotice(t('transcript.queued.processing', 'Message is already being processed. Use Stop on the thinking bubble instead.'));
     return;
   }
 
   if (result.acknowledgement === 'already-finished') {
     bubbleCancelInFlight.delete(targetMessageId);
     removeUserBubbleCancelButton(targetMessageId);
-    showTransientRelayNotice('Message already finished.');
+    showTransientRelayNotice(t('transcript.queued.finished', 'Message already finished.'));
     return;
   }
 
   if (result.acknowledgement === 'cancelled') {
     bubbleCancelInFlight.delete(targetMessageId);
     removeUserBubbleCancelButton(targetMessageId);
-    showTransientRelayNotice('Queued message cancelled.');
+    showTransientRelayNotice(t('transcript.queued.cancelled', 'Queued message cancelled.'));
     return;
   }
 
@@ -3643,40 +3638,40 @@ async function cancelSubagentByRunId(conversationId, subagentRunId) {
   if (!result?.ok) {
     clearSubagentCancelInFlight(targetSubagentRunId);
     updateSubagentStopButton(targetSubagentRunId, false);
-    showTransientRelayNotice('Could not stop that subagent.');
+    showTransientRelayNotice(t('transcript.subagent.stopFailed', 'Could not stop that subagent.'));
     return;
   }
 
   if (result.acknowledgement === 'already-finished') {
     clearSubagentCancelInFlight(targetSubagentRunId);
     updateSubagentStopButton(targetSubagentRunId, false);
-    showTransientRelayNotice('That subagent already finished.');
+    showTransientRelayNotice(t('transcript.subagent.alreadyFinished', 'That subagent already finished.'));
     return;
   }
 
   if (result.acknowledgement === 'already-cancelled') {
     clearSubagentCancelInFlight(targetSubagentRunId);
     updateSubagentBubbleFromStatus(targetSubagentRunId, 'cancelled');
-    showTransientRelayNotice('That subagent is already cancelled.');
+    showTransientRelayNotice(t('transcript.subagent.alreadyCancelled', 'That subagent is already cancelled.'));
     return;
   }
 
   if (result.acknowledgement === 'not-found') {
     clearSubagentCancelInFlight(targetSubagentRunId);
     updateSubagentStopButton(targetSubagentRunId, false);
-    showTransientRelayNotice('Subagent run not found.');
+    showTransientRelayNotice(t('transcript.subagent.notFound', 'Subagent run not found.'));
     return;
   }
 
   if (result.acknowledgement === 'message-mismatch') {
     clearSubagentCancelInFlight(targetSubagentRunId);
     updateSubagentStopButton(targetSubagentRunId, false);
-    showTransientRelayNotice('Could not stop subagent due to message mismatch.');
+    showTransientRelayNotice(t('transcript.subagent.mismatch', 'Could not stop subagent due to message mismatch.'));
     return;
   }
 
   if (result.acknowledgement === 'cancelled') {
-    showTransientRelayNotice('Stopping subagent…');
+    showTransientRelayNotice(t('transcript.subagent.stopping', 'Stopping subagent…'));
     return;
   }
 
@@ -3684,16 +3679,12 @@ async function cancelSubagentByRunId(conversationId, subagentRunId) {
   updateSubagentStopButton(targetSubagentRunId, false);
 }
 
-const PINNED_LABEL_HTML = '<span class="msg-pinned-label">📍 Pinned</span>';
-
-function pinButtonTitle(pinned) {
-  return pinned ? 'Removes this message from the pinned list' : 'Adds this message to the pinned list';
-}
+const pinnedLabelHtml = () => `<span class="msg-pinned-label">📍 ${escHtml(t('transcript.pin.label', 'Pinned'))}</span>`;
 
 // The pin half of a bubble's corner row. No whitespace between label and
 // button: syncRenderedPinState finds the label as the button's sibling.
 function buildMessagePinControlsHtml(msgId, pinned) {
-  return `${pinned ? PINNED_LABEL_HTML : ''}<button type="button" class="msg-pin-btn" data-action="toggle-pin" data-message-id="${escHtml(msgId)}" data-pinned="${pinned ? 'true' : 'false'}" title="${pinButtonTitle(pinned)}">${pinned ? 'Unpin' : 'Pin'}</button>`;
+  return `${pinned ? pinnedLabelHtml() : ''}<button type="button" class="msg-pin-btn" data-action="toggle-pin" data-message-id="${escHtml(msgId)}" data-pinned="${pinned ? 'true' : 'false'}" title="${escHtml(pinButtonTitle(pinned))}">${escHtml(pinButtonText(pinned))}</button>`;
 }
 
 // The pin list changed (this page, another device): bring the bubbles on the
@@ -3707,20 +3698,16 @@ export function syncRenderedPinState(pinnedIds) {
     if ((button.dataset.pinned === 'true') === pinned) continue;
     button.dataset.pinned = pinned ? 'true' : 'false';
     button.disabled = false;
-    button.textContent = pinned ? 'Unpin' : 'Pin';
+    button.textContent = pinButtonText(pinned);
     button.title = pinButtonTitle(pinned);
     const sibling = button.previousElementSibling;
     const label = sibling?.classList?.contains('msg-pinned-label') ? sibling : null;
-    if (pinned && !label) button.insertAdjacentHTML('beforebegin', PINNED_LABEL_HTML);
+    if (pinned && !label) button.insertAdjacentHTML('beforebegin', pinnedLabelHtml());
     if (!pinned && label) label.remove();
   }
 }
 
-const HIDDEN_LABEL_HTML = '<span class="msg-hidden-label">Hidden from shared viewers</span>';
-
-function shareVisibilityButtonTitle(hidden) {
-  return hidden ? 'Shows this message in shared conversations' : 'Hides this message from shared conversations';
-}
+const hiddenLabelHtml = () => `<span class="msg-hidden-label">${escHtml(t('transcript.share.hiddenLabel', 'Hidden from shared viewers'))}</span>`;
 
 // The hidden list changed (this page, another device): bring the bubbles on
 // the page in line without rebuilding them. A button whose own round trip is
@@ -3736,11 +3723,11 @@ export function syncRenderedShareVisibility(hiddenIds) {
     if ((button.dataset.hiddenFromShares === 'true') === hidden) continue;
     button.dataset.hiddenFromShares = hidden ? 'true' : 'false';
     button.disabled = false;
-    button.textContent = hidden ? 'Unhide' : 'Hide';
+    button.textContent = shareButtonText(hidden);
     button.title = shareVisibilityButtonTitle(hidden);
     const sibling = button.previousElementSibling;
     const label = sibling?.classList?.contains('msg-hidden-label') ? sibling : null;
-    if (hidden && !label) button.insertAdjacentHTML('beforebegin', HIDDEN_LABEL_HTML);
+    if (hidden && !label) button.insertAdjacentHTML('beforebegin', hiddenLabelHtml());
     if (!hidden && label) label.remove();
   }
 }
@@ -3754,22 +3741,22 @@ async function toggleMessageShareVisibility(conversationId, messageId, hiddenFro
   const button = document.querySelector(`.msg-share-visibility-btn[data-message-id="${CSS.escape(targetMessageId)}"]`);
   if (button) {
     button.disabled = true;
-    button.textContent = hiddenFromShares ? 'Unhiding…' : 'Hiding…';
+    button.textContent = hiddenFromShares ? t('transcript.share.unhiding', 'Unhiding…') : t('transcript.share.hiding', 'Hiding…');
   }
   const result = await updateMessageShareVisibility(conversationKey, targetMessageId, !hiddenFromShares);
   shareVisibilityInFlight.delete(targetMessageId);
   if (!result?.ok) {
     if (button) {
       button.disabled = false;
-      button.textContent = hiddenFromShares ? 'Unhide' : 'Hide';
+      button.textContent = shareButtonText(hiddenFromShares);
     }
-    showTransientRelayNotice(String(result?.error || '').trim() || 'Could not update shared-message visibility.');
+    showTransientRelayNotice(String(result?.error || '').trim() || t('transcript.share.updateFailed', 'Could not update shared-message visibility.'));
     return;
   }
 
   showTransientRelayNotice(result.hiddenFromShares
-    ? 'Message hidden from shared viewers.'
-    : 'Message visible to shared viewers.');
+    ? t('transcript.share.hidden', 'Message hidden from shared viewers.')
+    : t('transcript.share.visible', 'Message visible to shared viewers.'));
   // Stored under its own conversation: the 🙈 count, even after a switch.
   if ('hiddenMessages' in result) {
     setConversationHiddenMessages(conversationKey, result.hiddenMessages, result.hiddenMessagesRevision);
@@ -4312,8 +4299,8 @@ export function renderMessages(msgs, scroll = true, meta = {}) {
     } else {
       el.innerHTML = `<div class="empty-state">
         <div class="icon">${currentConvId ? '💬' : '🚀'}</div>
-        <h3>${currentConvId ? 'No messages yet' : 'New Conversation'}</h3>
-        <p>${currentConvId ? 'Start the conversation below' : 'Type your first message below'}</p>
+        <h3>${escHtml(currentConvId ? t('transcript.empty.title', 'No messages yet') : t('transcript.empty.newTitle', 'New Conversation'))}</h3>
+        <p>${escHtml(currentConvId ? t('transcript.empty.hint', 'Start the conversation below') : t('transcript.empty.newHint', 'Type your first message below'))}</p>
       </div>`;
     }
     resetConversationHistoryState();
@@ -4776,18 +4763,18 @@ export async function compactCurrentConversation({ onCompacted = null } = {}) {
   if (!currentConvId || compactInFlight) return;
   const id = currentConvId;
   if (!conversations[id] || conversations[id].archived) return;
-  if (!confirm('Compact this conversation into a new one with carry-over summary?')) return;
+  if (!confirm(t('transcript.compact.confirm', 'Compact this conversation into a new one with carry-over summary?'))) return;
 
   setCompactInFlight(true);
   try {
     const r = await compactConversationApi(id);
-    if (!r?.compactedConversationId) throw new Error('Compaction failed');
+    if (!r?.compactedConversationId) throw new Error(t('transcript.compact.noResult', 'Compaction failed'));
     if (currentConvId === id) onCompacted?.(); // before the refresh, while the relay's event may open the new chat
     await window.refreshConversations?.();
     if (currentConvId !== id) return;
     await window.openConversation?.(r.compactedConversationId);
   } catch (e) {
-    alert(e.message || 'Failed to compact conversation');
+    alert(e.message || t('transcript.compact.failed', 'Failed to compact conversation'));
   } finally {
     setCompactInFlight(false);
   }
@@ -4822,7 +4809,7 @@ export async function sendMessage() {
   // and it steers in once the hold clears (the button reads "Queue").
   const hasDraft = hasComposerDraft({ text, attachmentCount: selectedAttachments.length });
   if (sendInFlight) {
-    showTransientRelayNotice('Please wait for the current message to finish sending.');
+    showTransientRelayNotice(t('transcript.send.busy', 'Please wait for the current message to finish sending.'));
     return;
   }
   if (!hasDraft) return;
@@ -4830,7 +4817,9 @@ export async function sendMessage() {
   // start a chat on no provider or one nobody picked. The composer is locked
   // then; this guard covers a programmatic send, before any upload starts.
   if (!String(currentConvId || '').trim() && composerLockReason({ conversationId: '' })) {
-    showTransientRelayNotice(isProviderSetupRequired() ? 'Set up a provider in Settings → Providers before starting a chat.' : 'Start a chat with + New Chat: it asks for the provider.', 6000);
+    showTransientRelayNotice(isProviderSetupRequired()
+      ? t('transcript.send.setupProvider', 'Set up a provider in Settings → Providers before starting a chat.')
+      : t('transcript.send.useNewChat', 'Start a chat with + New Chat: it asks for the provider.'), 6000);
     return;
   }
   closeSlashAutocomplete();
@@ -4889,7 +4878,7 @@ export async function sendMessage() {
   // turn's `image` options, checked for the model before anything is sent:
   // a custom size still being typed (or one the model refuses) stops here.
   let selectedImageOptions;
-  if (isOpenAIImageModelId(selectedModel)) {
+  if (isComposerImageModelId(selectedModel)) {
     const built = buildImageSendOptions({ model: selectedModel, ...readImageComposerSendInput() });
     if (!built.ok) {
       if (built.field === 'size') flagImageComposerSizeError(built.error);
@@ -4906,11 +4895,11 @@ export async function sendMessage() {
     return;
   }
   if (window.isModelMetadataBlocked?.()) {
-    showTransientRelayNotice('Model metadata is unavailable. Refresh models to continue.');
+    showTransientRelayNotice(t('transcript.send.noMetadata', 'Model metadata is unavailable. Refresh models to continue.'));
     return;
   }
   if (hasPendingUserMessageDuplicate(targetConversationId, text)) {
-    showTransientRelayNotice('That message is already pending.');
+    showTransientRelayNotice(t('transcript.send.pending', 'That message is already pending.'));
     return;
   }
   if (targetConversationId) {
@@ -4932,11 +4921,11 @@ export async function sendMessage() {
 
     const isNew = !targetConversationId;
     const msgTimestamp = new Date().toISOString();
-    if (!selectedReasoningEffort) {
-      showTransientRelayNotice('Select a reasoning effort after refreshing model metadata.');
+    if (!selectedReasoningEffort && !isQwenImageModelId(selectedModel)) {
+      showTransientRelayNotice(effortMissingText());
       return;
     }
-    const titleSeed = text || (attachments[0]?.name || 'Attachment');
+    const titleSeed = text || (attachments[0]?.name || t('transcript.send.attachmentTitle', 'Attachment'));
     clientMessageId = generateId();
     trackPendingUserMessage(clientMessageId, targetConversationId, text, { attachments });
     pendingUserMessageIds.add(clientMessageId);
@@ -5013,7 +5002,7 @@ export async function sendMessage() {
         });
         if (queued) {
           void registerOutboxSync();
-          showTransientRelayNotice('You are offline. Message queued — it will send when the connection returns.', 7000);
+          showTransientRelayNotice(t('transcript.send.offlineQueued', 'You are offline. Message queued — it will send when the connection returns.'), 7000);
           if (viewingSendConversation()) removeComposerAttachments(draftAttachments);
           return;
         }
@@ -5033,7 +5022,7 @@ export async function sendMessage() {
         sendLanded,
       });
       if (!mobileSend && viewingSendConversation()) input.focus();
-      setModelBanner(refusal ? `⚠️ ${refusal}` : '⚠️ Message could not be sent. Please try again.');
+      setModelBanner(`⚠️ ${refusal || t('transcript.send.failed', 'Message could not be sent. Please try again.')}`);
       return;
     }
 
@@ -5044,7 +5033,7 @@ export async function sendMessage() {
       pendingUserMessageIds.delete(clientMessageId);
       seenMessageIds.delete(clientMessageId);
       if (!mobileSend && viewingSendConversation()) input.focus();
-      showTransientRelayNotice('That message was already sent recently.');
+      showTransientRelayNotice(t('transcript.send.duplicate', 'That message was already sent recently.'));
       return;
     }
 
@@ -5073,8 +5062,8 @@ export async function sendMessage() {
     if (r.workspaceRootWarning) setModelBanner(`⚠️ ${r.workspaceRootWarning}`);
     const skippedRefs = Array.isArray(r.skippedReferenceAttachments) ? r.skippedReferenceAttachments : [];
     if (skippedRefs.length) {
-      const firstReason = String(skippedRefs[0]?.reason || 'reference skipped');
-      setModelBanner(`⚠️ Some referenced images were not attached (${firstReason}).`);
+      const firstReason = String(skippedRefs[0]?.reason || t('transcript.send.refSkipped', 'reference skipped'));
+      setModelBanner(`⚠️ ${t('transcript.send.refsNotAttached', 'Some referenced images were not attached ({reason}).', { reason: firstReason })}`);
     }
     // Clear only while the user still views the send conversation: a mid-await
     // switch may have set a fresh image-edit target on the newly opened one.
@@ -5191,7 +5180,7 @@ export async function sendMessage() {
       composerCleared: composerClearedBySend,
       sendLanded,
     });
-    alert(e.message || 'Failed to send message');
+    alert(e.message || t('transcript.send.alertFailed', 'Failed to send message'));
   } finally {
     setSendInFlight(false);
     // Every exit path has settled the draft by now: cleared it (success),
@@ -5228,7 +5217,7 @@ async function validateSelectedConversationBeforeSend(conversationId = currentCo
   if (!convId) return true;
   const current = await loadConversationApi(convId, { limit: 1 });
   if (!current) {
-    setModelBanner('⚠️ Selected conversation is unavailable. Please choose another conversation.');
+    setModelBanner(`⚠️ ${t('transcript.banner.unavailable', 'Selected conversation is unavailable. Please choose another conversation.')}`);
     await window.refreshConversations?.();
     return false;
   }
@@ -5238,11 +5227,11 @@ async function validateSelectedConversationBeforeSend(conversationId = currentCo
   // An older relay's compacted chat has no ids at all; the relay binds it at its first send (messages-intake-routes.mjs).
   const unboundCompacted = !conversationSessionId && !runtimeSessionSessionId && !!String(current.compactedFrom || current.compacted_from || '').trim();
   if (!conversationSessionId && !unboundCompacted) {
-    setModelBanner('⚠️ This conversation is waiting to be claimed by the relay. Please wait, or open another conversation.');
+    setModelBanner(`⚠️ ${t('transcript.banner.unclaimed', 'This conversation is waiting to be claimed by the relay. Please wait, or open another conversation.')}`);
     return false;
   }
   if (!unboundCompacted && (!runtimeSessionSessionId || conversationSessionId !== runtimeSessionSessionId)) {
-    setModelBanner('⚠️ This conversation is bound to a different relay session. Wait for the matching session to claim it, or open another conversation.');
+    setModelBanner(`⚠️ ${t('transcript.banner.otherSession', 'This conversation is bound to a different relay session. Wait for the matching session to claim it, or open another conversation.')}`);
     return false;
   }
   conversations[convId] = {

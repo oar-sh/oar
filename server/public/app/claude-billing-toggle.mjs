@@ -6,15 +6,17 @@
 // A switch applies from the chat's next turn; the worker is swapped between
 // turns, and while it waits the relay's `billing.pending` says for what.
 
+import { t, tp } from './i18n-core.mjs';
+
 export const CLAUDE_BILLING_TOGGLE_OPTIONS = Object.freeze([
-  Object.freeze({ value: 'claude', label: 'Subscription' }),
-  Object.freeze({ value: 'claude-api', label: 'API key' }),
+  Object.freeze({ value: 'claude', label: t('claude.billing.subscription', 'Subscription') }),
+  Object.freeze({ value: 'claude-api', label: t('claude.billing.apiKey', 'API key') }),
 ]);
 
-export const CLAUDE_BILLING_CACHE_WARNING = 'The first turn on the API key has no prompt cache and costs more.';
+export const CLAUDE_BILLING_CACHE_WARNING = t('claude.billing.cacheWarning', 'The first turn on the API key has no prompt cache and costs more.');
 // A subscription chat while Claude API's monthly cap is reached: said on the
 // toggle itself, not only when the unavailable side is pressed.
-export const CLAUDE_BILLING_CAP_TEXT = "This month's Claude API cap is reached: the chat stays on the subscription.";
+export const CLAUDE_BILLING_CAP_TEXT = t('claude.billing.capReached', 'This month\'s Claude API cap is reached: the chat stays on the subscription.');
 
 function normalizeBilling(value) {
   const billing = String(value || '').trim().toLowerCase();
@@ -23,26 +25,26 @@ function normalizeBilling(value) {
 
 /** "the API key" / "the subscription", for running text. */
 export function claudeBillingPlace(billing) {
-  return normalizeBilling(billing) === 'claude-api' ? 'the API key' : 'the subscription';
+  return normalizeBilling(billing) === 'claude-api' ? t('claude.billing.theApiKey', 'the API key') : t('claude.billing.theSubscription', 'the subscription');
 }
 
 /** What the toggle says while the worker swap waits (`billing.pending`), or ''. */
 export function claudeBillingPendingText(pending) {
   if (!pending || typeof pending !== 'object') return '';
   const place = claudeBillingPlace(pending.to);
-  if (pending.swapping === true) return `Restarting on ${place}…`;
+  if (pending.swapping === true) return t('claude.billing.restarting', 'Restarting on {place}…', { place });
   const waitingFor = String(pending.waitingFor || '').trim();
-  if (waitingFor === 'turn') return `Moves to ${place} after the running turn.`;
-  if (waitingFor === 'question') return `Moves to ${place} once the open question is answered.`;
-  if (waitingFor === 'compaction') return `Moves to ${place} after the compaction.`;
+  if (waitingFor === 'turn') return t('claude.billing.afterTurn', 'Moves to {place} after the running turn.', { place });
+  if (waitingFor === 'question') return t('claude.billing.afterQuestion', 'Moves to {place} once the open question is answered.', { place });
+  if (waitingFor === 'compaction') return t('claude.billing.afterCompaction', 'Moves to {place} after the compaction.', { place });
   if (waitingFor === 'background') {
     const count = Number(pending.backgroundTaskCount) || 0;
     return count > 0
-      ? `Moves to ${place} once ${count} background task${count === 1 ? '' : 's'} finish${count === 1 ? 'es' : ''}.`
-      : `Moves to ${place} once the background tasks finish.`;
+      ? tp('claude.billing.afterTasks', { one: 'Moves to {place} once {count} background task finishes.', other: 'Moves to {place} once {count} background tasks finish.' }, { place, count })
+      : t('claude.billing.afterAllTasks', 'Moves to {place} once the background tasks finish.', { place });
   }
-  if (waitingFor === 'stop') return `Moving to ${place}: the old Claude process has not stopped yet, retrying.`;
-  return `Moving to ${place}…`;
+  if (waitingFor === 'stop') return t('claude.billing.stopRetry', 'Moving to {place}: the old Claude process has not stopped yet, retrying.', { place });
+  return t('claude.billing.moving', 'Moving to {place}…', { place });
 }
 
 /**
@@ -82,14 +84,14 @@ export function claudeBillingToggleModel({
     const available = pressed || (option.value === target && allowed && !inFlight);
     const reason = pressed || available
       ? ''
-      : (inFlight ? 'A switch is on its way.' : (String(switchable.reason || '').trim() || 'The relay does not allow this switch now.'));
+      : (inFlight ? t('claude.billing.inFlight', 'A switch is on its way.') : (String(switchable.reason || '').trim() || t('claude.billing.notAllowed', 'The relay does not allow this switch now.')));
     return { value: option.value, label: option.label, pressed, available, reason };
   });
   let status = '';
   let statusKind = '';
   const pendingText = claudeBillingPendingText(billing.pending);
   if (inFlight) {
-    status = 'Switching…';
+    status = t('claude.billing.switching', 'Switching…');
     statusKind = 'pending';
   } else if (pendingText) {
     status = pendingText;
@@ -107,6 +109,6 @@ export function claudeBillingToggleModel({
 /** The notice after a switch the relay accepted. */
 export function claudeBillingSwitchedText(to) {
   return normalizeBilling(to) === 'claude-api'
-    ? `This chat runs on the API key from the next turn. ${CLAUDE_BILLING_CACHE_WARNING}`
-    : 'This chat runs on the subscription from the next turn.';
+    ? `${t('claude.billing.switchedApi', 'This chat runs on the API key from the next turn.')} ${CLAUDE_BILLING_CACHE_WARNING}`
+    : t('claude.billing.switchedSubscription', 'This chat runs on the subscription from the next turn.');
 }

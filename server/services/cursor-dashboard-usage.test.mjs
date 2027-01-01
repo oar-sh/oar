@@ -11,6 +11,7 @@ import {
   sessionTokenFromAccessToken,
 } from './cursor-dashboard-usage.mjs';
 import { buildCursorPlanCard } from './plan-usage-cursor.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // Shape documented from the live dashboard endpoint (unix-ms string dates,
 // cents, percentages 0-100).
@@ -204,7 +205,7 @@ test('buildCursorPlanCard renders live percent bars with the reset date', () => 
   assert.equal(card.meters.find((m) => m.id === 'cursor-plan-auto').utilization, 1);
   assert.equal(card.meters.find((m) => m.id === 'cursor-plan-api').utilization, 35);
   const planSection = card.details.find((d) => d.id === 'cursor-plan');
-  assert.ok(planSection.rows.some((row) => row.label === 'Included spend' && row.value === '$232.22'));
+  assert.ok(planSection.rows.some((row) => row.label === tEn('planUsage.cursor.plan.included') && row.value === '$232.22'));
 });
 
 test('buildCursorPlanCard keeps the manual view when no dashboard data exists', () => {

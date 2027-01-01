@@ -88,14 +88,19 @@ import {
   renderPipelineList,
   renderTextView,
 } from './pipelines-view.mjs';
+import { fmtList, t, tp } from './i18n-core.mjs';
 
 const TEXT_CHECK_MS = 450;
 const CHANGE_DEBOUNCE_MS = 300;
-const LEAVE_EDITOR = 'Leave the editor? Your unsaved changes are lost.';
+const leaveEditorText = () => t('pipelines.editor.confirmLeave', 'Leave the editor? Your unsaved changes are lost.');
+// The refusals that say the pipeline is not there: their own line (codes stay as the relay sends them).
 const NOT_HERE = Object.freeze({
-  PIPELINE_NOT_FOUND: 'That pipeline is not on this relay.',
-  PIPELINE_DELETED: 'That pipeline was deleted.',
+  PIPELINE_NOT_FOUND: () => t('pipelines.editor.notOnRelay', 'That pipeline is not on this relay.'),
+  PIPELINE_DELETED: () => t('pipelines.editor.wasDeleted', 'That pipeline was deleted.'),
 });
+const notHereText = (code) => (Object.hasOwn(NOT_HERE, code) ? NOT_HERE[code]() : '');
+const noAnswerText = () => t('pipelines.common.noAnswer', 'no answer from this relay');
+const refusedText = () => t('pipelines.editor.refused', 'the relay refused it');
 
 let active = false;
 let started = false;
@@ -157,7 +162,7 @@ async function request(method, url, body = undefined) {
     },
   });
   if (answer) return { ok: true, body: answer };
-  return { ok: false, ...(refusal || { status: 0, code: '', error: 'no answer from this relay', details: null }) };
+  return { ok: false, ...(refusal || { status: 0, code: '', error: noAnswerText(), details: null }) };
 }
 
 const pipelineUrl = (id, rest = '') => `/api/pipelines/${encodeURIComponent(id)}${rest}`;
@@ -194,7 +199,7 @@ const runs = createRunViewer({
   pipelineUrl,
   repaint: () => renderNow(),
   // A parent or child run of another pipeline: its editor, asked as Back asks.
-  openPipelineRun: (id, run) => { if (!unsaved() || globalThis.confirm?.(LEAVE_EDITOR)) void openPipeline(id, { run }); },
+  openPipelineRun: (id, run) => { if (!unsaved() || globalThis.confirm?.(leaveEditorText())) void openPipeline(id, { run }); },
 });
 const scripts = createScriptEditor({
   request,
@@ -251,9 +256,9 @@ function editorBody() {
     problems: editor.problems,
     readOnly: readOnly || textBroken || unlinked || mainLocked,
     arrange: true,
-    readOnlyNote: textBroken ? 'The text has errors: fix them in the Text tab to edit the canvas.'
-      : (readOnly ? 'Read-only on a narrow screen.' : (unlinked ? 'The saved revision, read-only: open this pipeline in the main window to edit it here.'
-        : (mainLocked ? 'Read-only: the main window is too narrow to edit; widen it to edit here.' : ''))),
+    readOnlyNote: textBroken ? t('pipelines.editor.readOnlyTextErrors', 'The text has errors: fix them in the Text tab to edit the canvas.')
+      : (readOnly ? t('pipelines.editor.readOnlyNarrow', 'Read-only on a narrow screen.') : (unlinked ? t('pipelines.editor.readOnlyUnlinked', 'The saved revision, read-only: open this pipeline in the main window to edit it here.')
+        : (mainLocked ? t('pipelines.editor.readOnlyMainNarrow', 'Read-only: the main window is too narrow to edit; widen it to edit here.') : ''))),
     windowTool: popout ? '' : (isNarrow() ? (fullCanvas ? 'close' : 'full') : 'popout'),
   });
   const panel = schema && editor.model ? renderPropertiesPanel(document, {
@@ -361,8 +366,8 @@ function renderView() {
   if (!host) return;
   const top = host.scrollTop;
   const title = document.getElementById('chat-title');
-  if (title) title.textContent = 'Pipelines';
-  if (popout && editor?.pipeline) document.title = `${editor.pipeline.title || editor.pipeline.key || 'Pipeline'} · canvas`;
+  if (title) title.textContent = t('pipelines.page.title', 'Pipelines');
+  if (popout && editor?.pipeline) document.title = t('pipelines.page.popoutTitle', '{name} · canvas', { name: editor.pipeline.title || editor.pipeline.key || t('pipelines.page.untitled', 'Pipeline') });
   const flipped = focusedSwitch(host);
   if (!editor) {
     const keptOrg = organizer.focused(host);
@@ -568,7 +573,7 @@ function openCanvasWindow() {
   const base = String(globalThis.location?.href || '').split('#')[0];
   const opened = globalThis.open?.(pipelineCanvasLink(base, editor.id, run), canvasWindowName(editor.id, run), 'popup,width=1200,height=800');
   if (opened) opened.focus?.();
-  else showTransientRelayNotice('The browser did not open the window: allow pop-ups for this page.', 6000);
+  else showTransientRelayNotice(t('pipelines.editor.popupBlocked', 'The browser did not open the window: allow pop-ups for this page.'), 6000);
 }
 
 function leaveFullCanvas() {
@@ -603,7 +608,7 @@ async function loadList() {
     loaded = true;
     failed = '';
   } else if (!loaded) {
-    failed = answer.error || 'no answer from this relay';
+    failed = answer.error || noAnswerText();
   }
   // An open page repaints when the organizer's presence flips (its Paused switch).
   if (!editor || had !== (!loaded || !!organizerData)) renderNow();
@@ -640,7 +645,7 @@ export function toggleQuickSwitchesMenu({ anchor = 'quick-switches-btn' } = {}) 
   quickMenu = document.createElement('div');
   quickMenu.className = 'pipelines-quick-menu';
   quickMenu.setAttribute('role', 'dialog');
-  quickMenu.setAttribute('aria-label', 'Quick switches');
+  quickMenu.setAttribute('aria-label', t('common.label.quickSwitches', 'Quick switches'));
   const at = document.getElementById(anchor)?.getBoundingClientRect();
   if (at) Object.assign(quickMenu.style, { top: `${Math.round(at.bottom + 4)}px`, right: `${Math.max(8, Math.round(window.innerWidth - at.right))}px` });
   quickMenu.addEventListener('click', (event) => {
@@ -773,7 +778,7 @@ export async function openPipeline(id, { tab = 'canvas', run = '', rev = null, s
   if (!editor || editor.id !== String(id)) return answer;
   if (!answer.ok) {
     editor = null;
-    showTransientRelayNotice(NOT_HERE[answer.code] || `The pipeline could not be opened: ${answer.error}`, 6000);
+    showTransientRelayNotice(notHereText(answer.code) || t('pipelines.editor.openFailed', 'The pipeline could not be opened: {error}', { error: answer.error }), 6000);
     renderNow();
     return answer;
   }
@@ -861,7 +866,7 @@ function fitToCanvas() {
 }
 
 function backToList() {
-  if (unsaved() && !globalThis.confirm?.(LEAVE_EDITOR)) return;
+  if (unsaved() && !globalThis.confirm?.(leaveEditorText())) return;
   editor = null;
   clearTimeout(textTimer);
   renderNow();
@@ -900,7 +905,7 @@ async function checkDraft(payload) {
   if (!editor || editor.id !== id || seq !== editor.checkSeq) return false;
   editor.checking = false;
   if (!answer.ok) {
-    editor.notice = `The change could not be checked: ${answer.error}`;
+    editor.notice = t('pipelines.editor.checkFailed', 'The change could not be checked: {error}', { error: answer.error });
     renderNow();
     return false;
   }
@@ -938,7 +943,7 @@ async function save({ state = editor.state } = {}) {
   const checked = !editor.dirty || await checkDraft(editor.lastEdit === 'model' && editor.model ? { model: editor.model, base: editor.text } : { text: editor.text });
   if (!editor) return;
   if (!checked) {
-    editor.notice = `Not saved. ${editor.notice || 'A newer change is being checked; save again.'}`;
+    editor.notice = t('pipelines.editor.notSavedBecause', 'Not saved. {reason}', { reason: editor.notice || t('pipelines.editor.newerCheck', 'A newer change is being checked; save again.') });
     renderNow();
     return;
   }
@@ -951,7 +956,7 @@ async function save({ state = editor.state } = {}) {
   editor.saving = false;
   if (!answer.ok) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
-    else editor.notice = `Not saved: ${answer.error}`;
+    else editor.notice = t('pipelines.editor.notSaved', 'Not saved: {error}', { error: answer.error });
     renderNow();
     settleRefusal(editor, answer);
     return;
@@ -959,7 +964,7 @@ async function save({ state = editor.state } = {}) {
   // Our own revision: its socket event is no conflict.
   editor.pipeline = { ...editor.pipeline, version: answer.body.version, state: answer.body.state };
   editor.dirty = false;
-  editor.notice = answer.body.unchanged ? 'Nothing to save.' : `Saved as revision ${answer.body.version}.`;
+  editor.notice = answer.body.unchanged ? t('pipelines.editor.nothingToSave', 'Nothing to save.') : t('pipelines.editor.saved', 'Saved as revision {version}.', { version: answer.body.version });
   await reload({ keepNotice: true });
 }
 
@@ -1029,7 +1034,7 @@ async function reload({ keepNotice = false } = {}) {
   // A pop-out linked again meanwhile: that tab's draft is newer than the saved revision.
   if (linked()) return;
   if (!answer.ok) {
-    editor.notice = NOT_HERE[answer.code] || `Could not load it again: ${answer.error}`;
+    editor.notice = notHereText(answer.code) || t('pipelines.editor.reloadFailed', 'Could not load it again: {error}', { error: answer.error });
     renderNow();
     return;
   }
@@ -1063,7 +1068,7 @@ async function setAgentsMayRun(id) {
   if (!editor || editor.id !== id) return;
   editor.agentAccessBusy = false;
   if (answer.ok) takeAgentAccess(answer.body);
-  else editor.notice = `Agents may run and control stays ${on ? 'off' : 'on'}: ${answer.error || 'the relay refused it'}`;
+  else editor.notice = on ? t('pipelines.editor.agentsMayRunStaysOff', 'Agents may run and control stays off: {error}', { error: answer.error || refusedText() }) : t('pipelines.editor.agentsMayRunStaysOn', 'Agents may run and control stays on: {error}', { error: answer.error || refusedText() });
   renderNow();
 }
 
@@ -1077,7 +1082,7 @@ async function setAgentEditsKeep(id) {
   if (!editor || editor.id !== id) return;
   editor.agentAccessBusy = false;
   if (answer.ok) takeAgentAccess(answer.body);
-  else editor.notice = `Agent edits keep agents may run stays ${on ? 'off' : 'on'}: ${answer.error || 'the relay refused it'}`;
+  else editor.notice = on ? t('pipelines.editor.agentEditsKeepStaysOff', 'Agent edits keep agents may run stays off: {error}', { error: answer.error || refusedText() }) : t('pipelines.editor.agentEditsKeepStaysOn', 'Agent edits keep agents may run stays on: {error}', { error: answer.error || refusedText() });
   renderNow();
 }
 
@@ -1091,7 +1096,7 @@ async function setOwnerPause(id) {
   if (!editor || editor.id !== id) return;
   editor.agentAccessBusy = false;
   if (answer.ok) takePause(answer.body);
-  else editor.notice = `${on ? 'Not paused' : 'Still paused'}: ${answer.error || 'the relay refused it'}`;
+  else editor.notice = on ? t('pipelines.editor.notPaused', 'Not paused: {error}', { error: answer.error || refusedText() }) : t('pipelines.editor.stillPaused', 'Still paused: {error}', { error: answer.error || refusedText() });
   renderNow();
 }
 
@@ -1128,34 +1133,34 @@ function takeAgentAccess(detail) {
 async function deletePipeline() {
   if (!editor) return;
   const name = editor.pipeline?.key || editor.id;
-  if (!globalThis.confirm?.(`Delete pipeline ${name}? It is kept with its history, and its key is free again.`)) return;
+  if (!globalThis.confirm?.(t('pipelines.editor.confirmDelete', 'Delete pipeline {name}? It is kept with its history, and its key is free again.', { name }))) return;
   const answer = await ownWrite(() => request('DELETE', pipelineUrl(editor.id, `?version=${encodeURIComponent(editor.pipeline.version)}`)));
   if (!editor) return;
   if (!answer.ok) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
-    else editor.notice = `Not deleted: ${answer.error}`;
+    else editor.notice = t('pipelines.editor.notDeleted', 'Not deleted: {error}', { error: answer.error });
     renderNow();
     settleRefusal(editor, answer);
     return;
   }
   editor = null;
-  showTransientRelayNotice(`Pipeline ${name} was deleted.`, 5000);
+  showTransientRelayNotice(t('pipelines.editor.deleted', 'Pipeline {name} was deleted.', { name }), 5000);
   await loadList();
 }
 
 async function mirrorAction(kind) {
-  if (!editor || editor.dirty && !globalThis.confirm?.('Your unsaved changes are lost. Go on?')) return;
+  if (!editor || editor.dirty && !globalThis.confirm?.(t('pipelines.editor.confirmLoseChanges', 'Your unsaved changes are lost. Go on?'))) return;
   const answer = await ownWrite(() => request('POST', pipelineUrl(editor.id, `/mirror/${kind}`), { version: editor.pipeline.version }));
   if (!editor) return;
   if (!answer.ok) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: false };
-    else editor.notice = `The mirror file: ${answer.error}`;
+    else editor.notice = t('pipelines.editor.mirrorFailed', 'The mirror file: {error}', { error: answer.error });
     renderNow();
     settleRefusal(editor, answer);
     return;
   }
   if (Number(answer.body.version) > Number(editor.pipeline.version)) editor.pipeline = { ...editor.pipeline, version: answer.body.version };
-  editor.notice = kind === 'import' ? 'Imported from the mirror file.' : 'The mirror file was overwritten.';
+  editor.notice = kind === 'import' ? t('pipelines.editor.mirrorImported', 'Imported from the mirror file.') : t('pipelines.editor.mirrorWritten', 'The mirror file was overwritten.');
   await reload({ keepNotice: true });
 }
 
@@ -1169,21 +1174,28 @@ function renameSelected(key) {
   }
 }
 
+const wiresText = (count) => tp('pipelines.editor.wires', { one: '{count} wire', other: '{count} wires' }, { count });
+
 function deleteSelected() {
   const key = editor?.selection?.segment;
   if (!key) return;
   const { model, wires, routes } = removeSegment(editor.model, key);
-  const extra = [wires ? `${wires} wire${wires === 1 ? '' : 's'}` : '', routes ? `${routes} route${routes === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
-  if (!globalThis.confirm?.(`Delete segment ${key}${extra ? ` with ${extra} to it` : ''}?`)) return;
+  const extra = fmtList([wires ? wiresText(wires) : '', routes ? tp('pipelines.editor.routes', { one: '{count} route', other: '{count} routes' }, { count: routes }) : ''].filter(Boolean));
+  const ask = extra
+    ? t('pipelines.editor.confirmDeleteSegmentWith', 'Delete segment {key} with {extra} to it?', { key, extra })
+    : t('pipelines.editor.confirmDeleteSegment', 'Delete segment {key}?', { key });
+  if (!globalThis.confirm?.(ask)) return;
   changeModel(model, { selection: null });
 }
 
 // Remove on a control: when wires or gates go with it, asked first, as a segment's delete is.
 function removeControlAsked(key) {
   const { model, wires, gates } = removeControl(editor.model, key);
-  const extra = [wires ? `${wires} wire${wires === 1 ? '' : 's'}` : '', gates ? `${gates} wait_control gate${gates === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
-  const after = gates ? ' The gates are left without a control until you pick one.' : '';
-  if (extra && !globalThis.confirm?.(`Remove control ${key} with ${extra} on it?${after}`)) return;
+  const extra = fmtList([wires ? wiresText(wires) : '', gates ? tp('pipelines.editor.gates', { one: '{count} wait_control gate', other: '{count} wait_control gates' }, { count: gates }) : ''].filter(Boolean));
+  const ask = gates
+    ? t('pipelines.editor.confirmRemoveControlGates', 'Remove control {key} with {extra} on it? The gates are left without a control until you pick one.', { key, extra })
+    : t('pipelines.editor.confirmRemoveControl', 'Remove control {key} with {extra} on it?', { key, extra });
+  if (extra && !globalThis.confirm?.(ask)) return;
   changeModel(model);
 }
 
@@ -1224,19 +1236,19 @@ async function openRevision(rev) {
 }
 
 async function revertTo(rev) {
-  if (!editor || !globalThis.confirm?.(`Revert to revision ${rev}? This makes a new revision with its text.`)) return;
+  if (!editor || !globalThis.confirm?.(t('pipelines.editor.confirmRevert', 'Revert to revision {rev}? This makes a new revision with its text.', { rev }))) return;
   const answer = await ownWrite(() => request('POST', pipelineUrl(editor.id, '/revert'), { rev, version: editor.pipeline.version }));
   if (!editor) return;
   if (!answer.ok) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: false };
-    else editor.notice = `Not reverted: ${answer.error}`;
+    else editor.notice = t('pipelines.editor.notReverted', 'Not reverted: {error}', { error: answer.error });
     renderNow();
     settleRefusal(editor, answer);
     return;
   }
   // Our own revision: its socket event is no change from elsewhere.
   editor.pipeline = { ...editor.pipeline, version: answer.body.version };
-  editor.notice = `Reverted to revision ${rev} (now revision ${answer.body.version}).`;
+  editor.notice = t('pipelines.editor.reverted', 'Reverted to revision {rev} (now revision {version}).', { rev, version: answer.body.version });
   editor.history.open = null;
   await reload({ keepNotice: true });
 }
@@ -1249,7 +1261,7 @@ async function revertTo(rev) {
  */
 export function mayLeavePipelinesView() {
   if (!active || !unsaved()) return true;
-  if (!globalThis.confirm?.(LEAVE_EDITOR)) return false;
+  if (!globalThis.confirm?.(leaveEditorText())) return false;
   // Asked once: the leave that follows (the transcript opened on the way) does not ask again.
   editor.dirty = false;
   if (editor.scripts?.current) editor.scripts.current.dirty = false;
@@ -1460,7 +1472,7 @@ function onClick(event) {
       if (!editor || !answer.ok) return;
       editor.pipeline = { ...answer.body.pipeline };
       editor.conflict = null;
-      editor.notice = `Saving now replaces revision ${answer.body.pipeline.version}; it stays in the history.`;
+      editor.notice = t('pipelines.editor.keepMine', 'Saving now replaces revision {version}; it stays in the history.', { version: answer.body.pipeline.version });
       renderNow();
     });
   } else if ((node = hit('[data-pipeline-mirror]'))) {
@@ -1582,7 +1594,7 @@ function bindHost() {
       const again = arrangeAgain(editor.model, schema, editor.arrangeSeed || 0);
       editor.arrangeSeed = again.seed;
       if (again.found) changeModel(again.model);
-      else showTransientRelayNotice('Arrange found no other order of the columns; press it again to try more.', 6000);
+      else showTransientRelayNotice(t('pipelines.editor.arrangeNone', 'Arrange found no other order of the columns; press it again to try more.'), 6000);
       fitToCanvas();
     },
     // Arrange+: the placement whose lines run clear of the cards, another one at every press.
@@ -1591,7 +1603,7 @@ function bindHost() {
       const again = arrangeAgain(editor.model, schema, editor.clearSeed || 0, { clear: true });
       editor.clearSeed = again.seed;
       if (!again.found) {
-        showTransientRelayNotice('Arrange+ found no other placement with the lines as clear as now; press it again to try more.', 6000);
+        showTransientRelayNotice(t('pipelines.editor.arrangePlusNone', 'Arrange+ found no other placement with the lines as clear as now; press it again to try more.'), 6000);
         return;
       }
       changeModel(again.model);
@@ -1601,7 +1613,7 @@ function bindHost() {
       if (!editor?.model || canvasState().readOnly) return;
       const check = checkWire(editor.model, schema, from, to);
       if (!check.ok) {
-        showTransientRelayNotice(`Not wired: ${check.reason}`, 6000);
+        showTransientRelayNotice(t('pipelines.editor.notWired', 'Not wired: {reason}', { reason: check.reason }), 6000);
         return;
       }
       changeModel(connectWire(editor.model, schema, from, to), { selection: { wire: { node: to.node, port: check.name } } });

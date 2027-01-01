@@ -14,20 +14,22 @@
 
 import { IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
 import { apiFetch } from './api-client.js';
+import { t } from './i18n-core.mjs';
 
 export const STORAGE_HOLD_SOCKET_EVENT = 'relay_storage_hold';
 export const STORAGE_HOLD_CHECK_PATH = '/api/relay/storage-hold/check';
 const BANNER_ID = 'storage-hold-banner';
 const RESUMED_ID = 'storage-hold-resumed';
 const RESUMED_NOTE_MS = 6000;
-const BUTTON_LABEL = 'Check now and resume';
+const buttonLabel = () => t('usage.hold.checkResume', 'Check now and resume');
 
+// Read when shown, so in the page's locale.
 const CAUSES = Object.freeze({
-  'sqlite-full': 'database writes fail (SQLITE_FULL)',
-  'sqlite-cantopen': 'the database cannot open a file (SQLITE_CANTOPEN)',
-  'sqlite-ioerr': 'database writes fail with an I/O error (SQLITE_IOERR)',
-  'low-space': 'the disk with the database is nearly full',
-  preflight: 'the test write at the start failed',
+  'sqlite-full': () => t('usage.hold.cause.sqliteFull', 'database writes fail (SQLITE_FULL)'),
+  'sqlite-cantopen': () => t('usage.hold.cause.sqliteCantopen', 'the database cannot open a file (SQLITE_CANTOPEN)'),
+  'sqlite-ioerr': () => t('usage.hold.cause.sqliteIoerr', 'database writes fail with an I/O error (SQLITE_IOERR)'),
+  'low-space': () => t('usage.hold.cause.lowSpace', 'the disk with the database is nearly full'),
+  preflight: () => t('usage.hold.cause.preflight', 'the test write at the start failed'),
 });
 
 let hold = null;
@@ -38,13 +40,14 @@ let resumedTimer = null;
 export function storageHoldCauseText(cause, freeBytes = null) {
   const key = String(cause ?? '').trim();
   const free = Number.isFinite(Number(freeBytes)) && freeBytes !== null && freeBytes !== '' ? Math.max(0, Math.floor(Number(freeBytes) / (1024 * 1024))) : null;
-  if (key === 'low-space' && free !== null) return `the disk with the database has ${free} MB free`;
-  return CAUSES[key] || (key ? `storage error (${key.replace(/\s+/g, ' ').slice(0, 40)})` : 'storage error');
+  if (key === 'low-space' && free !== null) return t('usage.hold.cause.freeMb', 'the disk with the database has {free} MB free', { free });
+  if (Object.hasOwn(CAUSES, key)) return CAUSES[key]();
+  return key ? t('usage.hold.cause.other', 'storage error ({cause})', { cause: key.replace(/\s+/g, ' ').slice(0, 40) }) : t('usage.hold.cause.unknown', 'storage error');
 }
 
 export function storageHoldBannerText(state) {
   if (!state) return '';
-  return `Relay on hold: ${storageHoldCauseText(state.cause, state.freeBytes)}. Nothing new is accepted; reading works.`;
+  return t('usage.hold.banner', 'Relay on hold: {cause}. Nothing new is accepted; reading works.', { cause: storageHoldCauseText(state.cause, state.freeBytes) });
 }
 
 export function getStorageHold() {
@@ -101,7 +104,7 @@ function render() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'storage-hold-check';
-    button.textContent = checking ? 'Checking…' : BUTTON_LABEL;
+    button.textContent = checking ? t('common.status.checking', 'Checking…') : buttonLabel();
     button.disabled = checking;
     button.addEventListener('click', () => { void checkNow(); });
     children.push(button);
@@ -122,7 +125,7 @@ function showResumed() {
     note.setAttribute('aria-live', 'polite');
     document.body?.prepend(note);
   }
-  note.textContent = 'Relay resumed';
+  note.textContent = t('usage.hold.resumed', 'Relay resumed');
   note.hidden = false;
   note.classList.add('visible');
   if (resumedTimer) clearTimeout(resumedTimer);
@@ -174,8 +177,8 @@ export async function checkNow() {
       return answer;
     }
     if (answer?.hold) hold = { ...answer.hold };
-    const why = answer?.reason ? storageHoldCauseText(answer.reason, answer.freeBytes) : 'the check did not answer';
-    showTransientRelayNotice(`Still on hold: ${why}.`, 6000);
+    const why = answer?.reason ? storageHoldCauseText(answer.reason, answer.freeBytes) : t('usage.hold.noAnswer', 'the check did not answer');
+    showTransientRelayNotice(t('usage.hold.stillHeld', 'Still on hold: {why}.', { why }), 6000);
     return answer;
   } finally {
     checking = false;

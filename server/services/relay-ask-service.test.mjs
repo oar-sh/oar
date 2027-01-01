@@ -340,12 +340,17 @@ test('a pipeline run\'s card is the relay\'s own: answers go to onSystemAnswer, 
   service.answer(id, { choice: 'Retry step' });
   assert.deepEqual(seen.map((ask) => [ask.system, ask.choice]), [['pipeline_hold', 'Retry step']]);
   const next = service.createPipelineCard({ conversationId: LEAD, runId: 'run_1', question: 'Paused' });
+  assert.equal(service.canWithdrawPipelineCard(next), true);
+  assert.equal(service.get(next).status, 'pending', 'the check changes nothing');
   assert.equal(service.withdrawPipelineCard(next), true);
   assert.equal(service.get(next).status, 'withdrawn');
+  assert.equal(service.canWithdrawPipelineCard(next), false);
   assert.equal(service.withdrawPipelineCard(next), false);
   // A loop guard card is not the run's to withdraw.
   const guard = service.createLoopGuardCard({ conversationId: LEAD, scheduleId: 'sch_1', ...LOOP_CARD });
+  assert.equal(service.canWithdrawPipelineCard(guard.id), false);
   assert.equal(service.withdrawPipelineCard(guard.id), false);
+  assert.equal(service.canWithdrawPipelineCard('ask_nothere'), false);
   // The session goes: the card is cancelled and the run told, so it raises it elsewhere.
   const third = service.createPipelineCard({ conversationId: WORKER, runId: 'run_2', question: 'Approve?', options: ['approve'] });
   service.noteConversationGone(WORKER);

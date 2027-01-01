@@ -22,6 +22,7 @@ import { modelBridgeCapState } from './plan-usage-model-bridge.mjs';
 import { isPerson } from './relay-principal.mjs';
 import { killTmuxSession } from './session-worker-launch-service.mjs';
 import { createWorkerReplacement } from './worker-replacement.mjs';
+import { tServer } from '../i18n.mjs';
 
 /** Whether this request may switch a Codex chat's billing: a person's only. */
 export function codexBillingMaySwitch(req) {
@@ -120,7 +121,7 @@ export async function handleCodexBillingSwitch(req, res, { service, conversation
     });
   }
   if (!service) {
-    return res.status(501).json({ ok: false, code: 'CODEX_BILLING_UNAVAILABLE', error: 'The billing switch is unavailable', conversationId });
+    return res.status(501).json({ ok: false, code: 'CODEX_BILLING_UNAVAILABLE', error: tServer('en', 'errors.codexBillingUnavailable', 'The billing switch is unavailable'), conversationId });
   }
   if (req.body?.message) {
     return res.status(400).json({

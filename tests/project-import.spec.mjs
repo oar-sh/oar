@@ -9,6 +9,7 @@ import { apiOf } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { readRelaySecretsFile, relaySecretsPath } from "../server/services/owner-secret-store.mjs";
 import { mintAgentTokenWithKey } from "../shared/relay-credentials.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * Import a project, from the Projects view, with the composer in its default
@@ -107,7 +108,7 @@ test.describe.serial("import a project", () => {
     await view.locator("[data-project-import]").click();
     const modal = page.locator("#new-conversation-model-modal");
     await expect(modal).toHaveClass(/visible/);
-    await expect(page.locator("#new-conversation-model-title")).toHaveText("Import a project");
+    await expect(page.locator("#new-conversation-model-title")).toHaveText(tEn("projects.import.title"));
     await page.locator("#new-conversation-import-key").fill(KEY);
     await page.locator("#new-conversation-import-name").fill("Orchard rows");
     await page.locator("#new-conversation-cwd-select").selectOption("__custom__");

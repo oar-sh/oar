@@ -5,7 +5,7 @@ import { admitRemoteRelayRequest, readRemoteRelayRequest } from '../services/rem
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
 import { isRelayAskId, relayQuestionKind } from '../../shared/relay-asks.mjs';
 import { isRemoteRelayApprovalRow, isUserOnlyRow } from '../services/user-only-card.mjs';
-import { agentConversationOf, isAgent, isPerson, notPerson } from '../services/relay-principal.mjs';
+import { agentConversationOf, agentTargetGuard, isAgent, isPerson, notPerson } from '../services/relay-principal.mjs';
 import { AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { askForPairedRelay, sendRelayAskError } from './relay-ask-routes.mjs';
 import { closedQuestionAnswer, questionAcceptsFreeText } from '../../shared/question-answer-rule.mjs';
@@ -148,6 +148,7 @@ export function registerAskUserRoutes(app, deps) {
     sameConversation = (left, right) => !!left && left === right,
   } = deps;
 
+  const bind = agentTargetGuard(sameConversation, stmts);
   const askUserRoutingService = createAskUserRoutingService(db, {
     sessionWorkerRegistry,
   });
@@ -245,7 +246,7 @@ export function registerAskUserRoutes(app, deps) {
     answerAsk(req, res, true);
   });
 
-  app.post('/api/relay-question', auth, (req, res) => {
+  app.post('/api/relay-question', auth, bind, (req, res) => {
     const { queueId, messageId, conversationId, mode, prompt, choices, request, context, allowFreeform, requestedSchema } = req.body;
     console.log(`[${ts()}] relay-question POST: ${choices?.length ?? 0} possible answer(s)`);
     const q = stmts.findQById.get(queueId || messageId);
@@ -344,9 +345,11 @@ export function registerAskUserRoutes(app, deps) {
    * Answers a pending card (not an ask) once its caller is admitted: the
    * person's answer here, or the person's answer from a paired relay's Inbox
    * (relay-ask-routes.mjs), which checked who may first and answers for the
-   * card's own session (`ownSession`). Returns { status, body }.
+   * card's own session (`ownSession`), or the person's press in the bot's
+   * linked chat (telegram-bot-inbound.mjs, `via` 'telegram', for the card's
+   * own session too). Returns { status, body }.
    */
-  function answerQuestion(rawId, { answer, structuredAnswer, sdk_session_id, continuation_id, continuation_question_id } = {}, { ownSession = false } = {}) {
+  function answerQuestion(rawId, { answer, structuredAnswer, sdk_session_id, continuation_id, continuation_question_id } = {}, { ownSession = false, via = null } = {}) {
     const id = String(rawId || '').trim();
     const row = stmts.getQuestion.get(id);
     if (!row) return reply(404, { error: 'Not found' });
@@ -417,7 +420,7 @@ export function registerAskUserRoutes(app, deps) {
     }
 
     const question = formatQuestionRow(stmts.getQuestion.get(id));
-    console.log(`[${ts()}] QUESTION  ${id.slice(0,8)} answered ${structured ? `fields=${Object.keys(structured).length}` : `len=${flatText.length}`}`);
+    console.log(`[${ts()}] QUESTION  ${id.slice(0,8)} answered ${structured ? `fields=${Object.keys(structured).length}` : `len=${flatText.length}`}${via ? ` via=${String(via).slice(0, 16)}` : ''}`);
     io.emit('relay_question_updated', { question });
     return reply(200, { ok: true, question });
   }

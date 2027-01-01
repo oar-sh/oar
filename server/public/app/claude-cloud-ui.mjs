@@ -12,11 +12,13 @@
 // They exist to say what is wrong before a round trip; the server validates
 // again and its answer is the one that counts.
 
+import { activeLocale, fmtCurrency, t, tp } from './i18n-core.mjs';
+
 export const CLAUDE_CLOUD_PROVIDER = 'claude-cloud';
-export const CLAUDE_CLOUD_LABEL = 'Claude Cloud';
+export const CLAUDE_CLOUD_LABEL = 'Claude Cloud'; // i18n-ignore: product name
 export const CLAUDE_CLOUD_MARKER = '☁';
 export const CLAUDE_CODE_WEB_URL = 'https://claude.ai/code';
-export const CLAUDE_CLOUD_SETTINGS_PATH = 'Settings → Providers → Claude Cloud';
+export const CLAUDE_CLOUD_SETTINGS_PATH = t('claude.cloud.settingsPath', 'Settings → Providers → Claude Cloud');
 
 function oneLine(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -127,12 +129,12 @@ export function validateCloudSourceInputs({ repo = '', branch = '' } = {}) {
   const errors = {};
   const normalized = normalizeCloudRepoInput(repoText);
   if (!repoText) {
-    errors.repo = 'Enter a GitHub repository.';
+    errors.repo = t('claude.cloud.enterRepo', 'Enter a GitHub repository.');
   } else if (!normalized) {
-    errors.repo = 'Not a GitHub repository. Use owner/repo or a github.com URL.';
+    errors.repo = t('claude.cloud.notGithubRepo', 'Not a GitHub repository. Use owner/repo or a github.com URL.');
   }
   if (branchText && !isValidCloudBranchName(branchText)) {
-    errors.branch = 'Not a valid branch name.';
+    errors.branch = t('claude.cloud.badBranch', 'Not a valid branch name.');
   }
   if (errors.repo || errors.branch) {
     return { ok: false, cloudSource: null, slug: normalized?.slug || '', errors };
@@ -173,8 +175,8 @@ export function resolveCloudSourceAutoFill({ current = {}, lastAutoFill = null, 
 export function cloudFolderStatusText(folderPath = '') {
   const path = String(folderPath || '').trim();
   return path
-    ? `Repository and branch are read from ${path}. The chat itself runs in the cloud.`
-    : 'The chat runs in the cloud. Pick a folder to fill in its repository and branch, or type them below.';
+    ? t('claude.cloud.folderRead', 'Repository and branch are read from {path}. The chat itself runs in the cloud.', { path })
+    : t('claude.cloud.folderPick', 'The chat runs in the cloud. Pick a folder to fill in its repository and branch, or type them below.');
 }
 
 function commitCount(value) {
@@ -205,21 +207,21 @@ export function buildCloudSourceWarnings({
   if (lookupFailed || (remote && remote.ok === false)) {
     warnings.push({
       kind: 'lookup-failed',
-      text: 'Could not read git details for this folder — enter the repository by hand.',
+      text: t('claude.cloud.warn.lookupFailed', 'Could not read git details for this folder — enter the repository by hand.'),
     });
   } else if (remote) {
     const folderRepo = normalizeCloudRepoInput(remote.repoUrl || remote.slug || '');
     if (remote.hasGit === false) {
       warnings.push({
         kind: 'no-git',
-        text: 'This folder is not a git repository — enter the repository by hand.',
+        text: t('claude.cloud.warn.noGit', 'This folder is not a git repository — enter the repository by hand.'),
       });
     } else if (!folderRepo) {
       warnings.push({
         kind: 'no-remote',
         text: String(remote.remoteUrl || '').trim()
-          ? 'The remote of this folder is not on GitHub — cloud sessions need a GitHub repository.'
-          : 'No GitHub remote in this folder — enter the repository by hand.',
+          ? t('claude.cloud.warn.notGithub', 'The remote of this folder is not on GitHub — cloud sessions need a GitHub repository.')
+          : t('claude.cloud.warn.noRemote', 'No GitHub remote in this folder — enter the repository by hand.'),
       });
     } else {
       const typedRepo = normalizeCloudRepoInput(repo);
@@ -230,18 +232,19 @@ export function buildCloudSourceWarnings({
       if (sameBranch && !String(remote.upstream || '').trim()) {
         warnings.push({
           kind: 'no-upstream',
-          text: `Branch ${folderBranch} has no upstream — push it first, the cloud clone only sees GitHub.`,
+          text: t('claude.cloud.warn.noUpstream', 'Branch {branch} has no upstream — push it first, the cloud clone only sees GitHub.', { branch: folderBranch }),
         });
       } else if (sameBranch && ahead > 0) {
         warnings.push({
           kind: 'unpushed',
-          text: ahead === 1
-            ? '1 commit not pushed — the cloud clone will not have it.'
-            : `${ahead} commits not pushed — the cloud clone will not have them.`,
+          text: tp('claude.cloud.warn.unpushed', {
+            one: '{count} commit not pushed — the cloud clone will not have it.',
+            other: '{count} commits not pushed — the cloud clone will not have them.',
+          }, { count: ahead }),
         });
       }
       if (sameRepo && remote.dirty === true) {
-        warnings.push({ kind: 'dirty', text: 'Uncommitted changes stay local.' });
+        warnings.push({ kind: 'dirty', text: t('claude.cloud.warn.dirty', 'Uncommitted changes stay local.') });
       }
     }
   }
@@ -251,14 +254,15 @@ export function buildCloudSourceWarnings({
     const typedRepo = normalizeCloudRepoInput(repo);
     warnings.push({
       kind: 'not-accessible',
-      text: `The Claude GitHub app has no access to ${typedRepo?.slug || 'this repository'} — add it under `
-        + 'GitHub → Settings → Applications → Claude, or pick another repository.',
+      text: typedRepo?.slug
+        ? t('claude.cloud.warn.noAccess', 'The Claude GitHub app has no access to {repo} — add it under GitHub → Settings → Applications → Claude, or pick another repository.', { repo: typedRepo.slug })
+        : t('claude.cloud.warn.noAccessThis', 'The Claude GitHub app has no access to this repository — add it under GitHub → Settings → Applications → Claude, or pick another repository.'),
     });
   }
   if (checkEnvironment && !String(environmentId || '').trim()) {
     warnings.push({
       kind: 'no-environment',
-      text: `No cloud environment is set — choose one in ${CLAUDE_CLOUD_SETTINGS_PATH}.`,
+      text: t('claude.cloud.warn.noEnvironment', 'No cloud environment is set — choose one in {path}.', { path: CLAUDE_CLOUD_SETTINGS_PATH }),
     });
   }
   return warnings;
@@ -311,11 +315,11 @@ export function filterCloudRepoSuggestions(repos = [], query = '', { limit = MAX
 /** The second line of a repository suggestion: visibility, and that it was used here before. */
 export function cloudRepoSuggestionMeta(entry = null) {
   const parts = [];
-  if (entry?.recentAt) parts.push('used here');
-  if (entry?.accessible === false) parts.push('no access');
-  else if (entry?.private === true) parts.push('private');
-  else if (entry?.private === false) parts.push('public');
-  if (entry?.archived === true) parts.push('archived');
+  if (entry?.recentAt) parts.push(t('claude.cloud.meta.usedHere', 'used here'));
+  if (entry?.accessible === false) parts.push(t('claude.cloud.meta.noAccess', 'no access'));
+  else if (entry?.private === true) parts.push(t('claude.cloud.meta.private', 'private'));
+  else if (entry?.private === false) parts.push(t('claude.cloud.meta.public', 'public'));
+  if (entry?.archived === true) parts.push(t('claude.cloud.meta.archived', 'archived'));
   return parts.join(' · ');
 }
 
@@ -345,19 +349,19 @@ export function filterCloudBranchSuggestions(branches = [], query = '', { defaul
 const BOOTSTRAP_ERROR_FALLBACKS = Object.freeze({
   claude_cloud_disabled: {
     field: null,
-    text: `Claude Cloud is turned off. Enable it in ${CLAUDE_CLOUD_SETTINGS_PATH}.`,
+    text: t('claude.cloud.err.disabled', 'Claude Cloud is turned off. Enable it in {path}.', { path: CLAUDE_CLOUD_SETTINGS_PATH }),
   },
   claude_cloud_repo_invalid: {
     field: 'repo',
-    text: 'The relay did not accept this repository. Use a GitHub repository.',
+    text: t('claude.cloud.err.repoInvalid', 'The relay did not accept this repository. Use a GitHub repository.'),
   },
   claude_cloud_branch_invalid: {
     field: 'branch',
-    text: 'The relay did not accept this branch name.',
+    text: t('claude.cloud.err.branchInvalid', 'The relay did not accept this branch name.'),
   },
   claude_cloud_environment_missing: {
     field: null,
-    text: `No cloud environment is set. Choose one in ${CLAUDE_CLOUD_SETTINGS_PATH}.`,
+    text: t('claude.cloud.err.environmentMissing', 'No cloud environment is set. Choose one in {path}.', { path: CLAUDE_CLOUD_SETTINGS_PATH }),
   },
 });
 
@@ -370,7 +374,10 @@ export function cloudBootstrapErrorModel({ code = '', message = '' } = {}) {
   const normalizedCode = String(code || '').trim().toLowerCase();
   if (!normalizedCode.startsWith('claude_cloud_')) return null;
   const fallback = BOOTSTRAP_ERROR_FALLBACKS[normalizedCode] || { field: null, text: '' };
-  const text = oneLine(message) || fallback.text || 'The relay could not start this cloud chat.';
+  // The key api-client's errorCodeKey makes (claude_cloud_x → errors.claudeCloudX);
+  // api-client needs a page, so this module does the lookup itself.
+  const name = normalizedCode.replace(/_+([a-z0-9])/g, (_, ch) => ch.toUpperCase());
+  const text = oneLine(t(`errors.${name}`, message)) || fallback.text || t('claude.cloud.err.startFailed', 'The relay could not start this cloud chat.');
   return { code: normalizedCode, field: fallback.field, text };
 }
 
@@ -384,11 +391,13 @@ export function cloudBootstrapErrorModel({ code = '', message = '' } = {}) {
 export function newChatRowVisibility(providerType = '') {
   const provider = String(providerType || '').trim().toLowerCase();
   const cloud = provider === CLAUDE_CLOUD_PROVIDER;
+  // Qwen Image has no effort and no quality choice; its Size row shows.
+  const qwen = provider === 'qwen-image';
   return {
     cloudSource: cloud,
-    reasoning: !cloud,
+    reasoning: !cloud && !qwen,
     contextTier: !cloud,
-    imageSize: provider === 'openai-image',
+    imageSize: provider === 'openai-image' || qwen,
   };
 }
 
@@ -477,7 +486,10 @@ export function formatCloudCost(costUsd) {
   if (costUsd === null || costUsd === undefined || costUsd === '') return '';
   const cost = Number(costUsd);
   if (!Number.isFinite(cost) || cost <= 0) return '';
-  return cost < 0.01 ? '<$0.01' : `$${cost.toFixed(2)}`;
+  // An English UI keeps RC3's own "$1.00" and "<$0.01" (toFixed, no grouping),
+  // whatever the browser's locale; other UI languages format the amount.
+  if (activeLocale() === 'en') return cost < 0.01 ? '<$0.01' : `$${cost.toFixed(2)}`;
+  return cost < 0.01 ? `<${fmtCurrency(0.01, 'USD')}` : fmtCurrency(cost, 'USD', { useGrouping: false });
 }
 
 /**
@@ -528,22 +540,24 @@ export function renderCloudLineHtml(cloud = null) {
   const model = buildCloudLineModel(cloud);
   if (!model) return '';
   const parts = [
-    `<a class="cloud-line-item cloud-line-repo" href="${escapeHtml(model.repoUrl)}" target="_blank" rel="noopener" title="The GitHub repository this chat works on in the cloud">${CLAUDE_CLOUD_MARKER} ${escapeHtml(model.slug)}</a>`,
+    `<a class="cloud-line-item cloud-line-repo" href="${escapeHtml(model.repoUrl)}" target="_blank" rel="noopener" title="${escapeHtml(t('claude.cloud.line.repo', 'The GitHub repository this chat works on in the cloud'))}">${CLAUDE_CLOUD_MARKER} ${escapeHtml(model.slug)}</a>`,
   ];
   if (model.branch) {
-    parts.push(`<span class="cloud-line-item cloud-line-branch" title="Branch the cloud session cloned">${escapeHtml(model.branch)}</span>`);
+    parts.push(`<span class="cloud-line-item cloud-line-branch" title="${escapeHtml(t('claude.cloud.line.branch', 'Branch the cloud session cloned'))}">${escapeHtml(model.branch)}</span>`);
   }
   if (model.sessionUrl) {
-    parts.push(`<a class="cloud-line-item cloud-line-session" href="${escapeHtml(model.sessionUrl)}" target="_blank" rel="noopener" title="Open this session on claude.ai">claude.ai ↗</a>`);
+    parts.push(`<a class="cloud-line-item cloud-line-session" href="${escapeHtml(model.sessionUrl)}" target="_blank" rel="noopener" title="${escapeHtml(t('claude.cloud.line.session', 'Open this session on claude.ai'))}">claude.ai ↗</a>`);
   }
   for (const pushed of model.pushed) {
     const title = pushed.sameAsBase
-      ? `Pushed to ${pushed.branch}. Opens the branch on GitHub.`
-      : `Pushed branch. Opens the comparison with ${model.branch || 'the default branch'} on GitHub.`;
+      ? t('claude.cloud.line.pushedSame', 'Pushed to {branch}. Opens the branch on GitHub.', { branch: pushed.branch })
+      : model.branch
+        ? t('claude.cloud.line.pushed', 'Pushed branch. Opens the comparison with {base} on GitHub.', { base: model.branch })
+        : t('claude.cloud.line.pushedDefault', 'Pushed branch. Opens the comparison with the default branch on GitHub.');
     parts.push(`<a class="cloud-line-item cloud-line-push" href="${escapeHtml(pushed.url)}" target="_blank" rel="noopener" title="${escapeHtml(title)}">⇡ ${escapeHtml(pushed.branch)}</a>`);
   }
   if (model.cost) {
-    parts.push(`<span class="cloud-line-item cloud-line-cost" title="Cost of this cloud session so far, as reported by Anthropic">${escapeHtml(model.cost)}</span>`);
+    parts.push(`<span class="cloud-line-item cloud-line-cost" title="${escapeHtml(t('claude.cloud.line.cost', 'Cost of this cloud session so far, as reported by Anthropic'))}">${escapeHtml(model.cost)}</span>`);
   }
   return parts.join('');
 }
@@ -565,7 +579,7 @@ export function mergeCloudSessionUpdate(currentCloud = null, payloadCloud = unde
 export const CLAUDE_CLOUD_IMAGE_TYPES = Object.freeze(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 export const CLAUDE_CLOUD_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 export const CLAUDE_CLOUD_ATTACH_ACCEPT = CLAUDE_CLOUD_IMAGE_TYPES.join(',');
-export const CLAUDE_CLOUD_ATTACH_HINT = 'Attach image (Claude Cloud chats take images only: JPEG, PNG, GIF or WebP up to 5 MB)';
+export const CLAUDE_CLOUD_ATTACH_HINT = t('claude.cloud.attachHint', 'Attach image (Claude Cloud chats take images only: JPEG, PNG, GIF or WebP up to 5 MB)');
 
 /** '' when a cloud chat can carry the attachment, else 'type' or 'size'. */
 export function cloudAttachmentRejection(attachment = null) {
@@ -591,12 +605,15 @@ export function partitionCloudAttachments(attachments = []) {
 export function cloudAttachmentRejectionNotice(rejected = []) {
   const list = Array.isArray(rejected) ? rejected.filter(Boolean) : [];
   if (!list.length) return '';
-  const names = list.map((entry) => oneLine(entry?.attachment?.name) || 'file');
-  const shown = names.slice(0, 2).join(', ');
-  const more = names.length > 2 ? ` and ${names.length - 2} more` : '';
+  // A nameless attachment is only a fallback the pickers never produce; a
+  // one-word catalog value would also match test literals across areas.
+  const names = list.map((entry) => oneLine(entry?.attachment?.name) || 'file'); // i18n-ignore: fallback name, see above
+  const shown = names.slice(0, 2).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b }));
+  const files = names.length > 2
+    ? tp('claude.cloud.attach.more', { one: '{names} and {count} more', other: '{names} and {count} more' }, { names: shown, count: names.length - 2 })
+    : shown;
   const onlySize = list.every((entry) => entry?.reason === 'size');
-  const rule = onlySize
-    ? 'Claude Cloud chats take images up to 5 MB.'
-    : 'Claude Cloud chats take images only (JPEG, PNG, GIF or WebP up to 5 MB).';
-  return `${rule} Not attached: ${shown}${more}.`;
+  return onlySize
+    ? t('claude.cloud.attach.tooBig', 'Claude Cloud chats take images up to 5 MB. Not attached: {files}.', { files })
+    : t('claude.cloud.attach.imagesOnly', 'Claude Cloud chats take images only (JPEG, PNG, GIF or WebP up to 5 MB). Not attached: {files}.', { files });
 }

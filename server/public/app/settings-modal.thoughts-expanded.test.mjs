@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // "Expand thoughts while an agent works" in Settings › Appearance,
 // and its mirror in the 🧠 modal. Rendered against the real index.html.
@@ -29,7 +30,7 @@ test('the toggle sits in Settings › Appearance, on by default', () => {
   assert.equal(toggle().type, 'checkbox');
   assert.equal(toggle().checked, true);
   assert.equal(toggle().getAttribute('onchange'), 'updateThoughtsExpandedSetting(this.checked)');
-  assert.equal(document.querySelector('label[for="thoughts-expanded-toggle"]').textContent, 'Expand thoughts while an agent works');
+  assert.equal(document.querySelector('label[for="thoughts-expanded-toggle"]').textContent, tEn('shell.settings.appearance.expandThoughtsWhileAgent'));
   const help = toggle().closest('.settings-row').nextElementSibling;
   assert.ok(help.classList.contains('settings-help'));
   assert.match(help.textContent, /live turn, in sub-agent bubbles and in the sub-agent viewer\.$/);

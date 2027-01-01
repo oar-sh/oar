@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // The gallery renders into the real page (index.html carries its CSS), with
 // the API and the file viewer injected; jsdom runs no page scripts.
@@ -211,7 +212,7 @@ test('the global gallery has filters; each change asks again from the first page
   await gallery.state.loading;
   const listCalls = api.calls.filter((url) => url.startsWith('/api/media?'));
   assert.equal(listCalls.at(-1), '/api/media?category=media&source=generated&provider=claude&archived=hide&limit=60');
-  assert.match(host.querySelector('.media-gallery-status').textContent, /Nothing matches these filters\./);
+  assert.match(host.querySelector('.media-gallery-status').textContent, new RegExp(escapeRe(tEn('media.text.emptyFiltered'))));
 });
 
 test('the page CSS: square tiles, 3 columns on a phone, sticky month headers, the global view hides the composer', () => {

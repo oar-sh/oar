@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { tEn } from './i18n-test-helper.mjs';
 
 import {
+  formatMediaDate,
+  groupByMonth,
   mediaCaption,
   mediaCopyTarget,
   mediaHref,
@@ -70,8 +73,8 @@ test('mediaRemote: a link only for an http(s) address of another site, normalize
   assert.equal(mediaRemote(own), null);
   assert.equal(mediaHref(own), 'http://localhost/api/media/9/content?t=abc');
   assert.equal(mediaViewerItem(own).remote, null);
-  assert.equal(mediaRemoteCard(remote('https://x.example.test/a.png')).title, 'Hosted on x.example.test');
-  assert.equal(mediaRemoteCard(remote('javascript:alert(1)')).title, 'Not a web address');
+  assert.equal(mediaRemoteCard(remote('https://x.example.test/a.png')).title, tEn('media.remote.hostedOn', { host: 'x.example.test' }));
+  assert.equal(mediaRemoteCard(remote('javascript:alert(1)')).title, tEn('media.remote.notWebAddress'));
   assert.equal(mediaRemote(item(1)), null, 'a relay file is not remote');
   assert.equal(mediaHref(item(9, { contentUrl: null, remoteUrl: 'https://x.example.test/a.png' })), '');
 });
@@ -84,8 +87,8 @@ test('the caption names the session, the date, the sender and repeats', () => {
 });
 
 test('copy offers the path of a local file, the link of a remote one, nothing for uploads', () => {
-  assert.deepEqual(mediaCopyTarget(item(1)), { label: 'Copy path', text: '/srv/demo/p1.png' });
-  assert.deepEqual(mediaCopyTarget(item(1, { path: null, remoteUrl: 'https://x.example.test/a.png' })), { label: 'Copy link', text: 'https://x.example.test/a.png' });
+  assert.deepEqual(mediaCopyTarget(item(1)), { label: tEn('media.text.copyPath'), text: '/srv/demo/p1.png' });
+  assert.deepEqual(mediaCopyTarget(item(1, { path: null, remoteUrl: 'https://x.example.test/a.png' })), { label: tEn('common.action.copyLink'), text: 'https://x.example.test/a.png' });
   assert.equal(mediaCopyTarget(item(1, { path: null })), null);
 });
 
@@ -97,7 +100,7 @@ test('the viewer gallery describes each item with Open in session and Copy', asy
     copyText: (text) => copied.push(text),
   });
   const details = gallery.describe(gallery.items[1]);
-  assert.deepEqual(details.actions.map((action) => action.label), ['Open in session', 'Copy path']);
+  assert.deepEqual(details.actions.map((action) => action.label), [tEn('media.text.openInSession'), tEn('media.text.copyPath')]);
   await details.actions[0].run();
   await details.actions[1].run();
   assert.deepEqual(opened, [['c1', 'm2']]);
@@ -131,4 +134,23 @@ test('a page that adds nothing ends the paging', () => {
   const extended = extendGallery(gallery, { items: [mediaViewerItem(item(1))], hasMore: true });
   assert.equal(extended.hasMore, false);
   assert.equal(galleryCanStep(extended, 1), false);
+});
+
+// No locale named: the browser's format locale, as RC3's toLocale*(undefined);
+// an English UI on an en-GB or de-DE browser keeps that browser's order.
+test('media dates follow the browser locale in en-US, en-GB and de-DE', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const stamp = '2026-12-31T14:05:00.000Z';
+  const dateOptions = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+  try {
+    for (const browser of ['en-US', 'en-GB', 'de-DE']) {
+      setActiveLocale('en', {}, browser);
+      assert.equal(formatMediaDate(stamp), new Date(stamp).toLocaleString(browser, dateOptions), browser);
+      const [section] = groupByMonth([{ timestamp: stamp }], { timeZone: 'UTC' });
+      assert.equal(section.label, new Date(stamp).toLocaleDateString(browser, { year: 'numeric', month: 'long', timeZone: 'UTC' }), browser);
+    }
+    assert.equal(formatMediaDate(stamp, 'en-US'), new Date(stamp).toLocaleString('en-US', dateOptions));
+  } finally {
+    setActiveLocale('en', {});
+  }
 });

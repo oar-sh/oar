@@ -23,7 +23,7 @@ const { model } = parsePipelineText(text);
 const answers = {
   '/api/pipelines': { ok: true, pipelines: [] },
   '/api/pipelines/schema': schema,
-  '/api/pipelines/ppl_1': { ok: true, pipeline: { id: 'ppl_1', key: 'demo', title: 'Demo', version: 1, text, model, errors: [], problems: [], state: 'draft', scripts: [] } },
+  '/api/pipelines/ppl_1': { ok: true, pipeline: { id: 'ppl_1', key: 'demo', title: 'Demo', version: 1, text, model, errors: [], problems: [], state: 'draft', scripts: [] } }, // i18n-ignore: pipeline state value as data
   '/api/pipelines/check': { ok: true, errors: [], problems: [], model: null },
 };
 globalThis.fetch = async (target) => {

@@ -63,6 +63,27 @@ test('blockersFromActivity normalises and drops junk', () => {
   assert.equal(out[0].conversationId, 'c1');
 });
 
+test('a queued suspend keeps the fields the browser words the blocker lines from', () => {
+  const activity = [
+    { kind: 'turn', conversationId: 'c1', title: 'a', count: 1, pauseLabel: '5-hour limit', resumeAt: '2026-09-27T05:00:00.000Z', detail: 'turn paused at the Claude 5-hour limit until 2026-09-27T05:00:00.000Z' },
+    { kind: 'background', conversationId: 'c2', title: 'b', count: 1, what: 'x'.repeat(500), detail: `1 background agent: ${'x'.repeat(500)}` },
+    { kind: 'ci-unknown', title: 'example-org/demo', error: 'Command failed\n', detail: 'CI state of example-org/demo unknown (Command failed\n)' },
+    { kind: 'turn', conversationId: 'c3', title: 'c', count: 2, detail: '2 turns running', pauseLabel: 42 },
+  ];
+  const { service, states } = makeService({ activity });
+  const result = service.request({});
+  assert.equal(result.state.status, 'queued');
+  for (const blockers of [service.getState().blockers, states.at(-1).blockers]) {
+    const [paused, background, ci, plain] = blockers;
+    assert.equal(paused.pauseLabel, '5-hour limit');
+    assert.equal(paused.resumeAt, '2026-09-27T05:00:00.000Z');
+    assert.equal(background.what.length, 400, 'clipped like detail');
+    assert.equal(ci.error, 'Command failed\n', 'as sent, like detail');
+    assert.equal('pauseLabel' in plain, false, 'only text fields that were sent');
+    assert.equal('what' in paused, false);
+  }
+});
+
 test('idle at request time: 30 s countdown, then the suspend command runs once', () => {
   const { service, clock, states, suspended } = makeService({ activity: [] });
   const result = service.request({ reason: 'manual-suspend', requestedBy: 'phone' });

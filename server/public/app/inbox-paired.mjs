@@ -12,6 +12,8 @@
 //
 // Every text here may be another relay's: textContent only.
 
+import { t } from './i18n-core.mjs';
+
 // The kinds a paired relay's card is answered as (PAIRED_ANSWER_KINDS of
 // server/routes/relay-ask-routes.mjs; inbox-paired.test.mjs asserts they match).
 export const PAIRED_ANSWER_KINDS = Object.freeze(['ask', 'ask_user', 'approval', 'cloud_permission', 'plan', 'project_move']);
@@ -50,7 +52,7 @@ function button(doc, className, label, data = {}) {
 }
 
 function relayName(relay) {
-  return toText(relay?.name) || 'that relay';
+  return toText(relay?.name) || t('inbox.paired.thatRelay', 'that relay');
 }
 
 /** A link that opens one session in a relay's web UI (remoteConversationUrl's copy). */
@@ -74,16 +76,24 @@ export function pairedAnswerable(item, relay, pairedAnswers = false) {
   return !(item?.structured || item?.multiSelect);
 }
 
-/** "online" while the relay answered this Inbox's last read, else "offline". */
-export function relayOnlineText(relay) {
+/** "online" while the relay answered this Inbox's last read, else "offline" (the state, not its text). */
+function relayOnlineState(relay) {
   return relay?.reachable === false ? 'offline' : 'online';
+}
+
+/** "online" while the relay answered this Inbox's last read, else "offline", as shown. */
+export function relayOnlineText(relay) {
+  return relayOnlineState(relay) === 'offline' ? t('inbox.paired.offline', 'offline') : t('inbox.paired.online', 'online');
 }
 
 /** A paired relay's online state, for its section heading or a card's head. */
 export function buildRelayState(doc, relay, className = 'inbox-relay-state') {
-  const text = relayOnlineText(relay);
-  const node = el(doc, 'span', `${className} is-${text}`, text);
-  node.title = `${relayName(relay)} is ${text}`;
+  const state = relayOnlineState(relay);
+  const node = el(doc, 'span', `${className} is-${state}`, relayOnlineText(relay));
+  const params = { relay: relayName(relay) };
+  node.title = state === 'offline'
+    ? t('inbox.paired.relayOfflineTitle', '{relay} is offline', params)
+    : t('inbox.paired.relayOnlineTitle', '{relay} is online', params);
   return node;
 }
 
@@ -103,7 +113,7 @@ export function heldSinceText(createdAt, now = Date.now()) {
 
 /** What a held answer says: the choice or text, the plan's action, the move's decision; "Dismiss" for a dismissal. */
 export function heldAnswerText(held) {
-  if (toText(held?.action) === 'dismiss') return 'Dismiss';
+  if (toText(held?.action) === 'dismiss') return t('common.action.dismiss', 'Dismiss');
   const answer = held?.answer && typeof held.answer === 'object' ? held.answer : {};
   const first = (value) => toText(String(value ?? '').split(/\r?\n/).find((line) => line.trim()) || '');
   return first(answer.choice) || first(answer.answer) || toText(answer.actionId) || toText(answer.decision);
@@ -125,7 +135,7 @@ export function heldAnswerOf(relay, item) {
 
 /** Why a lost answer was lost, as that relay said it, or a plain line. */
 export function lostReasonText(held, relay) {
-  return toText(held?.lastError) || `${relayName(relay)} did not take it`;
+  return toText(held?.lastError) || t('inbox.paired.notTaken', '{relay} did not take it', { relay: relayName(relay) });
 }
 
 /**
@@ -140,20 +150,23 @@ export function buildHeldLine(doc, held, relay, { now = Date.now(), withCard = f
   const question = withCard ? toText(held?.card?.question) : '';
   if (question) line.append(el(doc, 'div', 'inbox-held-card', question));
   const answer = heldAnswerText(held);
-  if (answer) line.append(el(doc, 'span', 'inbox-held-answer', `Your answer: ${answer}`));
+  if (answer) line.append(el(doc, 'span', 'inbox-held-answer', t('inbox.paired.yourAnswer', 'Your answer: {answer}', { answer })));
   const name = relayName(relay);
   if (state === 'lost') {
-    line.append(el(doc, 'span', 'inbox-held-state', `Lost: ${lostReasonText(held, relay)}`));
+    line.append(el(doc, 'span', 'inbox-held-state', t('inbox.paired.lost', 'Lost: {reason}', { reason: lostReasonText(held, relay) })));
   } else if (state === 'withdrawn') {
-    line.append(el(doc, 'span', 'inbox-held-state', 'Withdrawn: it was not sent'));
+    line.append(el(doc, 'span', 'inbox-held-state', t('inbox.paired.withdrawn', 'Withdrawn: it was not sent')));
   } else if (held?.sending === true) {
     // On its way: no longer withdrawn.
-    line.append(el(doc, 'span', 'inbox-held-state', `Sending to ${name} now`));
+    line.append(el(doc, 'span', 'inbox-held-state', t('inbox.paired.sending', 'Sending to {relay} now', { relay: name })));
   } else {
     const since = heldSinceText(held?.createdAt, now);
-    line.append(el(doc, 'span', 'inbox-held-state', `Waiting for ${name}${since ? `, held since ${since}` : ''}`));
-    const withdraw = button(doc, 'inbox-dismiss inbox-held-withdraw', 'Withdraw', { inboxAction: 'held-withdraw', heldId: toText(held?.id), relayId: toText(relay?.id) });
-    withdraw.setAttribute('aria-label', `Withdraw your answer held for ${name}`);
+    const waiting = since
+      ? t('inbox.paired.waitingSince', 'Waiting for {relay}, held since {since}', { relay: name, since })
+      : t('inbox.paired.waiting', 'Waiting for {relay}', { relay: name });
+    line.append(el(doc, 'span', 'inbox-held-state', waiting));
+    const withdraw = button(doc, 'inbox-dismiss inbox-held-withdraw', t('inbox.paired.withdraw', 'Withdraw'), { inboxAction: 'held-withdraw', heldId: toText(held?.id), relayId: toText(relay?.id) });
+    withdraw.setAttribute('aria-label', t('inbox.paired.withdrawLabel', 'Withdraw your answer held for {relay}', { relay: name }));
     line.append(withdraw);
   }
   return line;
@@ -169,7 +182,7 @@ export function buildHeldList(doc, relay, drawnIds, { now = Date.now() } = {}) {
   const list = (Array.isArray(relay?.held) ? relay.held : []).filter((held) => !drawn.has(toText(held?.cardId)));
   if (!list.length) return null;
   const host = el(doc, 'div', 'inbox-held-list');
-  host.setAttribute('aria-label', `Your answers to ${relayName(relay)}`);
+  host.setAttribute('aria-label', t('inbox.paired.heldListLabel', 'Your answers to {relay}', { relay: relayName(relay) }));
   for (const held of list) host.append(buildHeldLine(doc, held, relay, { now, withCard: true }));
   return host;
 }
@@ -178,11 +191,11 @@ export function buildHeldList(doc, relay, drawnIds, { now = Date.now() } = {}) {
 export function buildOpenThereLink(doc, item, relay) {
   const url = inboxSessionUrl(relay?.url, item?.session?.id);
   if (!url) return null;
-  const link = el(doc, 'a', 'inbox-open-there inbox-open-there-link', 'Open there');
+  const link = el(doc, 'a', 'inbox-open-there inbox-open-there-link', t('common.action.openThere', 'Open there'));
   link.href = url;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
-  link.title = `Open it on ${relayName(relay)}`;
+  link.title = t('inbox.paired.openThereTitle', 'Open it on {relay}', { relay: relayName(relay) });
   return link;
 }
 
@@ -193,8 +206,11 @@ export function buildOpenThereLink(doc, item, relay) {
  */
 export function buildRefusalLine(doc, item, relay) {
   if (!relay || relay.self || toText(item?.status) !== 'pending' || toText(item?.answerRefusal) !== 'full_not_set') return null;
-  const what = toText(item?.answerKind) === 'cloud_permission' ? 'Claude Cloud permissions' : 'approvals';
-  return el(doc, 'div', 'inbox-item-note inbox-answer-refusal', `This relay may answer ${what} on ${relayName(relay)} only with full set by its owner there.`);
+  const params = { relay: relayName(relay) };
+  const text = toText(item?.answerKind) === 'cloud_permission'
+    ? t('inbox.paired.refusalCloud', 'This relay may answer Claude Cloud permissions on {relay} only with full set by its owner there.', params)
+    : t('inbox.paired.refusalApprovals', 'This relay may answer approvals on {relay} only with full set by its owner there.', params);
+  return el(doc, 'div', 'inbox-item-note inbox-answer-refusal', text);
 }
 
 /** A new answer id (letters, digits and _ only), from `random(bytes)`. */
@@ -231,8 +247,7 @@ export function pairedAnswerRequest({ relayId, item, fields = {}, dismiss = fals
 
 /** What the page says once an answer is held for a relay that does not answer now. */
 export function pairedHeldText(relay) {
-  const name = relayName(relay);
-  return `Held: ${name} does not answer now. Your answer goes when it does; until then you can withdraw it.`;
+  return t('inbox.paired.heldNotice', 'Held: {relay} does not answer now. Your answer goes when it does; until then you can withdraw it.', { relay: relayName(relay) });
 }
 
 function readLostMark(storage) {
@@ -310,6 +325,8 @@ export async function tellLostAnswersOnce({ relays, storage, claim, claiming = n
 /** The line that tells of a lost answer, once. */
 export function lostAnswerText(held, relay) {
   const question = toText(held?.card?.question);
-  const what = question ? `Your answer to "${question.slice(0, 120)}"` : 'Your answer';
-  return `${what} did not reach ${relayName(relay)}: ${lostReasonText(held, relay).replace(/[.!?]+$/, '')}.`;
+  const params = { relay: relayName(relay), reason: lostReasonText(held, relay).replace(/[.!?]+$/, '') };
+  return question
+    ? t('inbox.paired.lostToldQuestion', 'Your answer to "{question}" did not reach {relay}: {reason}.', { ...params, question: question.slice(0, 120) })
+    : t('inbox.paired.lostTold', 'Your answer did not reach {relay}: {reason}.', params);
 }

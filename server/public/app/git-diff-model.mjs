@@ -1,5 +1,7 @@
 'use strict';
 
+import { t } from './i18n-core.mjs';
+
 // Pure parsing/shaping helpers for the git diff viewer. The server returns a
 // unified diff generated with a huge context window (-U999999), so a single
 // patch carries the whole file: "full" mode renders every line, "changes"
@@ -81,25 +83,26 @@ export function collapseContextLines(lines, contextLines = 3) {
   return collapsed;
 }
 
-const STATUS_LABELS = {
-  M: 'Modified',
-  A: 'Added',
-  D: 'Deleted',
-  R: 'Renamed',
-  C: 'Copied',
-  U: 'Untracked',
-  T: 'Type changed',
-};
+// By git's status letter; functions, so each reads the active language.
+const STATUS_LABELS = Object.freeze({
+  M: () => t('explorer.git.status.modified', 'Modified'),
+  A: () => t('explorer.git.status.added', 'Added'),
+  D: () => t('explorer.git.status.deleted', 'Deleted'),
+  R: () => t('explorer.git.status.renamed', 'Renamed'),
+  C: () => t('explorer.git.status.copied', 'Copied'),
+  U: () => t('explorer.git.status.untracked', 'Untracked'),
+  T: () => t('explorer.git.status.typeChanged', 'Type changed'),
+});
 
 export function describeGitFileStatus(statusCode) {
   const code = String(statusCode || '').trim().toUpperCase();
-  return STATUS_LABELS[code] || 'Changed';
+  return Object.hasOwn(STATUS_LABELS, code) ? STATUS_LABELS[code]() : t('explorer.git.status.changed', 'Changed');
 }
 
 export function summarizeGitStatusHeader(status) {
   const parts = [];
   const branch = String(status?.branch || '').trim();
-  if (status?.detached) parts.push('detached HEAD');
+  if (status?.detached) parts.push(t('explorer.git.detached', 'detached HEAD'));
   else if (branch) parts.push(branch);
   const ahead = Number(status?.ahead || 0);
   const behind = Number(status?.behind || 0);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
-import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
+import { AGENT_RIGHT_ANSWERS, PIPELINE_GRANT_CHOICES, REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
 import { DEFAULT_QUESTION_TIMEOUT_MS } from '../../shared/question-timeout.mjs';
 import { applySchema } from '../db-schema.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
@@ -12,6 +12,7 @@ import {
   formatApprovalSummary,
   formatRemoteRelayApprovalPrompt,
 } from './remote-relay-caller-context.mjs';
+import { BOT_PRESS_FOREIGN_CHAT, BOT_PRESS_RELAY, createBotPressHarness } from './telegram-bot-press-test-harness.mjs';
 
 const T0 = '2026-09-20T10:00:00.000Z';
 const RELAY = Object.freeze({ id: 'rr_linux', name: 'linux-test', url: 'https://relay-b.example.test' });
@@ -437,6 +438,25 @@ test('the card text names the action, the relay and what would be sent', () => {
   );
   const long = formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'create_session', args: { text: 'w'.repeat(500) } });
   assert.ok(long.includes(`“${'w'.repeat(199)}…”`), 'the first 200 characters');
+});
+
+test('a create_session card names an inherited project by its key, never by its id, and is unchanged without a key', () => {
+  const args = { text: 'Build the export', project: 'prj_demo01', slice: 'slc_demo01' };
+  const plain = formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'create_session', args });
+  assert.doesNotMatch(plain, /Project:|prj_|slc_/);
+  const shown = formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'create_session', args, projectShown: { project: 'demo', slice: 'export' } });
+  // The line sits where a paused card has its project line: right under the question.
+  assert.equal(shown, plain.replace('?\n\n', '?\n\nProject: demo · Slice: export\n\n'));
+  assert.match(formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'create_session', args, projectShown: { project: 'demo' } }), /\n\nProject: demo\n\n/);
+  // The local sessions card names it too.
+  assert.match(formatRemoteRelayApprovalPrompt({ relay: { ...RELAY, local: true }, action: 'create_session', args, localSessions: true, projectShown: { project: 'demo', slice: 'export' } }), /Project: demo · Slice: export/);
+  // No key, an id in place of a key, or a value that throws: the card as it was.
+  for (const projectShown of [null, {}, { project: '' }, { project: 'prj_demo01', slice: 'export' }, { get project() { throw new Error('unreadable'); } }]) {
+    assert.equal(formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'create_session', args, projectShown }), plain);
+  }
+  // A paused card keeps its own line alone.
+  const paused = formatRemoteRelayApprovalPrompt({ relay: RELAY, action: 'create_session', args, pausedProject: { key: 'demo', pausedUntil: null }, projectShown: { project: 'demo' } });
+  assert.doesNotMatch(paused, /Project: demo/);
 });
 
 test('update_session cards: the write card lists the settings; the approval card names the first session it did not start and covers the rest', async () => {
@@ -1019,4 +1039,84 @@ test('turnRows name each processing row: the user\'s, an agent\'s, a relay event
   const idle = setup();
   seedConversation(idle.db);
   assert.deepEqual(idle.context.getCallerContext('c-1').turnRows, []);
+});
+
+// ─── Answered by a press in the bot's linked chat ────────────────────────────
+
+// Each card kind: its choices in order and what each one resolves to.
+const BOT_CARDS = [
+  { name: 'plain Allow / Deny', request: { action: 'send_message', args: { session: 's-2' } },
+    labels: ['Allow', 'Deny'],
+    resolves: [{ approved: true }, { approved: false }] },
+  { name: 'the loop guard', request: { action: 'send_message', args: { session: 's-2' }, agentPrompts: 3 },
+    labels: ['Allow', 'Allow for this session', 'Deny'],
+    resolves: [{ approved: true, scope: 'once' }, { approved: true, scope: 'session' }, { approved: false }] },
+  { name: 'an agent right', request: { action: 'agent_right', agentRight: { right: 'groups', detail: 'group "Docs"' } },
+    labels: Object.values(AGENT_RIGHT_ANSWERS),
+    resolves: [{ approved: true, scope: 'once' }, { approved: true, scope: 'session' }, { approved: true, scope: 'always' }, { approved: false }] },
+  { name: 'a pipeline grant', request: { action: 'run_pipeline', args: { pipeline: 'chain' }, pipelineGrant: { key: 'chain', level: 'run', scripts: [] } },
+    labels: [...PIPELINE_GRANT_CHOICES],
+    resolves: [{ approved: true, scope: 'once' }, { approved: true, scope: 'session' }, { approved: false }] },
+  { name: 'the browser', request: { action: 'browser', args: { op: 'screenshot', tab: 12 }, browser: { op: 'screenshot', tab: 12, title: 'Checkout', site: 'shop.example.com' } },
+    labels: ['Allow once', 'Allow for this session', 'No'],
+    resolves: [{ approved: true, scope: 'once' }, { approved: true, scope: 'session' }, { approved: false }] },
+];
+
+// `press(open, harness)`: the callback data for the open card (null: none).
+async function askThroughBot(card, press) {
+  const harness = createBotPressHarness({ press: press && ((open) => press(open, harness)) });
+  const result = await harness.requestApproval({ conversationId: 'conv-fixture-lead', callerContext: harness.callerContext(), relay: BOT_PRESS_RELAY, ...card.request });
+  return { result, harness, row: harness.cards()[0] };
+}
+
+test('the waiting approval resumes on a bot press exactly as on an Inbox answer, each choice with its own meaning', async () => {
+  for (const card of BOT_CARDS) {
+    for (const [index, expected] of card.resolves.entries()) {
+      const label = card.labels[index];
+      const bot = await askThroughBot(card, (open) => {
+        assert.deepEqual(open.choices, card.labels, `${card.name}: the card's choices`);
+        return `q:${open.id}:${index}`;
+      });
+      assert.deepEqual(bot.result, expected, `${card.name}, ${label}`);
+      assert.equal(bot.row.status, 'answered');
+      assert.equal(bot.row.answer, label, 'the stored answer is the choice itself');
+      assert.deepEqual(bot.harness.toasts, [`Answered: ${label}`]);
+
+      // The Inbox's answer of the same choice, through the same route function.
+      const inbox = await askThroughBot(card, (open, harness) => {
+        assert.equal(harness.answerQuestion(open.id, { answer: label }, { ownSession: true }).status, 200);
+        return null;
+      });
+      assert.deepEqual(bot.result, inbox.result, `${card.name}: the bot's "${label}" is the Inbox's`);
+      assert.deepEqual({ status: bot.row.status, answer: bot.row.answer }, { status: inbox.row.status, answer: inbox.row.answer });
+    }
+  }
+});
+
+test('a press out of range, malformed or from another chat is no answer: the card stays open until it times out', async () => {
+  const card = BOT_CARDS[1];
+  for (const data of [(open) => `q:${open.id}:7`, (open) => `q:${open.id}:x`, (open) => `z:${open.id}:0`]) {
+    const { result, row, harness } = await askThroughBot(card, data);
+    assert.equal(result.approved, false);
+    assert.equal(row.status, 'timed_out');
+    assert.equal(row.answer, null);
+    assert.ok(harness.toasts.every((text) => !/^Answered/.test(text)), harness.toasts.join(' | '));
+  }
+
+  let pressedId = null;
+  const foreign = createBotPressHarness({
+    press: async (open) => {
+      pressedId = open.id;
+      await foreign.pressData(`q:${open.id}:0`, { from: BOT_PRESS_FOREIGN_CHAT });
+      return null;
+    },
+  });
+  const refused = await foreign.requestApproval({ conversationId: 'conv-fixture-lead', callerContext: foreign.callerContext(), relay: BOT_PRESS_RELAY, ...card.request });
+  assert.ok(pressedId);
+  assert.equal(refused.approved, false);
+  assert.equal(foreign.card(pressedId).status, 'timed_out');
+  assert.equal(foreign.card(pressedId).answer, null);
+  assert.deepEqual(foreign.toasts, [], 'another chat gets no word back');
+  assert.ok(foreign.lines.some((line) => /from a chat other than the linked one was ignored/.test(line)));
+  assert.ok(foreign.lines.every((line) => !line.includes(String(BOT_PRESS_FOREIGN_CHAT))), 'its chat id is not logged');
 });

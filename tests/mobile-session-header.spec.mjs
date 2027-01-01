@@ -8,6 +8,11 @@ import { expect, test } from "@playwright/test";
 import { clickHeaderAction, openChatActionsMenu, waitForHeaderFit } from "./header-actions-helpers.mjs";
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { attemptOf, createFakeWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
+
+// The banner's "❓ N open question(s)" for any N, and its "· latest in <title>" tail.
+const OPEN_QUESTIONS_RE = [1, 2].map((count) => escapeRe(tEn("inbox.askUser.openQuestions", { count })).replace(String(count), "\\d+")).join("|");
+const latestInRe = (title) => escapeRe(tEn("inbox.askUser.latestIn", { title }));
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -114,10 +119,10 @@ test.describe.serial("the session header on a phone", () => {
     await page.goto(`${relay.baseUrl}/?token=${encodeURIComponent(relay.token)}`);
     await page.waitForFunction(() => typeof window.openConversation === "function");
     await expect(page.locator("#chat-title")).toHaveText(/Reviewer/);
-    await expect(page.locator("#chat-title-origin")).toContainText("via agent");
-    await expect(page.locator("#chat-title-relay-events .relay-watch-chip")).toContainText("watching 2 sessions");
+    await expect(page.locator("#chat-title-origin")).toContainText(tEn("relays.origin.viaAgent"));
+    await expect(page.locator("#chat-title-relay-events .relay-watch-chip")).toContainText(tEn("relays.watch.sessions", { count: 2 }));
     await expect(page.locator("#chat-title-relay-events .conv-watched-badge")).toBeVisible();
-    await expect(page.locator("#chat-title-relay-schedules .relay-schedule-chip")).toContainText("scheduled");
+    await expect(page.locator("#chat-title-relay-schedules .relay-schedule-chip")).toContainText(tEn("relays.schedule.chip", { count: 1 }));
     await expect(page.locator("#chat-title-cwd")).toBeVisible();
   }
 
@@ -205,7 +210,7 @@ test.describe.serial("the session header on a phone", () => {
     const shown = (selector) => page.locator(selector).evaluate((element) => element.innerText.trim());
     expect(await shown("#chat-title-origin")).toMatch(/^↗ Release lead/);
     expect(await shown("#chat-title-relay-events .relay-watch-chip")).toBe("👁 2");
-    expect(await shown("#chat-title-relay-events .conv-watched-badge")).toBe("watched");
+    expect(await shown("#chat-title-relay-events .conv-watched-badge")).toBe(tEn("relays.watched.badge"));
     expect(await shown("#chat-title-relay-schedules .relay-schedule-chip")).toMatch(/^⏰ \d{1,2}:\d{2}/);
     const cwdPath = await page.locator("#chat-title-cwd").getAttribute("title");
     expect(cwdPath).toBeTruthy();
@@ -380,8 +385,8 @@ test.describe.serial("the session header on a phone", () => {
     await openChild(page, DESKTOP);
     // The long labels on a desktop.
     const shown = (selector) => page.locator(selector).evaluate((element) => element.innerText.trim());
-    expect(await shown("#chat-title-origin")).toMatch(/^via agent · “Release lead/);
-    expect(await shown("#chat-title-relay-events .relay-watch-chip")).toBe("👁 watching 2 sessions");
+    expect(await shown("#chat-title-origin")).toMatch(new RegExp(`^${escapeRe(tEn("relays.origin.viaAgentTitle", { title: "\u0000" }).split("\u0000")[0])}Release lead`));
+    expect(await shown("#chat-title-relay-events .relay-watch-chip")).toBe(`👁 ${tEn("relays.watch.sessions", { count: 2 })}`);
     expect(await shown("#chat-title-cwd")).toBe(await page.locator("#chat-title-cwd").getAttribute("title"));
     const display = await page.locator("#chat-title-wrap, #chat-title-slot").evaluateAll((elements) => elements.map((element) => getComputedStyle(element).display));
     expect(display).not.toContain("contents");
@@ -635,7 +640,7 @@ test.describe.serial("the session header on a phone", () => {
     await page.keyboard.press("Escape");
     await expect(page.locator("#chat-actions-menu")).toBeHidden();
     // Its name is always the whole text.
-    await expect(page.locator("#pending-question-banner")).toHaveAttribute("aria-label", /open question.* · latest in Beetle trap tally/);
+    await expect(page.locator("#pending-question-banner")).toHaveAttribute("aria-label", new RegExp(`(?:${OPEN_QUESTIONS_RE}) ${latestInRe("Beetle trap tally")}`));
     return page.locator("#pending-question-banner").evaluate((element) => element.innerText.trim());
   }
 
@@ -644,7 +649,7 @@ test.describe.serial("the session header on a phone", () => {
     await openChild(page, DESKTOP);
     const shown = await checkBannerBetweenTitleAndActions(page, DESKTOP);
     // Room enough for the whole text (it may end in an ellipsis).
-    expect(shown).toMatch(/^❓ \d+ open questions? · latest in /);
+    expect(shown).toMatch(new RegExp(`^(?:${OPEN_QUESTIONS_RE}) ${latestInRe("")}`));
   });
 
   test("a narrow desktop at 150 % with a question: the same order, the banner shrinks to its chip", async ({ page }) => {
@@ -666,7 +671,7 @@ test.describe.serial("the session header on a phone", () => {
       await openChild(page, viewport);
       await expect(page.locator("#sidebar")).toBeInViewport();
       const shown = await checkBannerBetweenTitleAndActions(page, viewport, { ownRow: true });
-      expect(shown).toMatch(/^❓ \d+ open questions? · latest in /);
+      expect(shown).toMatch(new RegExp(`^(?:${OPEN_QUESTIONS_RE}) ${latestInRe("")}`));
     });
   }
 
@@ -711,8 +716,8 @@ test.describe.serial("the session header on a phone", () => {
       const { menu, main } = await openMenuBox(page);
       expectInside(menu, LANDSCAPE, main);
       await expect(page.locator("#chat-menu-watching")).toHaveText("👁 Watching 2 sessions…");
-      await expect(page.locator("#chat-menu-schedules")).toHaveText("⏰ Schedules…");
-      await expect(page.locator("#chat-menu-origin")).toHaveText(/^↗ Started by an agent in “Release lead/);
+      await expect(page.locator("#chat-menu-schedules")).toHaveText(`⏰ ${tEn("sidebar.menu.schedules")}`);
+      await expect(page.locator("#chat-menu-origin")).toHaveText(new RegExp(`^↗ ${escapeRe(tEn("relays.origin.menuStartedInTitle", { title: "\u0000" }).split("\u0000")[0])}Release lead`));
       const scrolls = await page.locator("#chat-actions-menu").evaluate((element) => element.scrollHeight > element.clientHeight);
       expect(scrolls).toBe(true);
       await page.locator("#chat-menu-kill-session").scrollIntoViewIfNeeded();

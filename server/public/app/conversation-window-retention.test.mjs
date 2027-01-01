@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 import {
   WINDOW_RETENTION_DEFAULT,
@@ -65,8 +67,24 @@ test('the far end of the slider is no limit', () => {
   assert.equal(windowRetentionFromSlider(WINDOW_RETENTION_UNLIMITED_POSITION), Infinity);
   assert.equal(sliderPositionForWindowRetention(Infinity), WINDOW_RETENTION_UNLIMITED_POSITION);
   assert.equal(sliderPositionForWindowRetention(400), 400);
-  assert.equal(formatWindowRetention(Infinity), 'No limit');
-  assert.equal(formatWindowRetention(1000), '1,000 messages');
+  assert.equal(formatWindowRetention(Infinity), tEn('transcript.retention.none'));
+  assert.equal(formatWindowRetention(1000), tEn('transcript.retention.messages', { count: 1000, n: '1,000' }));
+});
+
+test('the count keeps the en-US grouping in an English UI whatever the browser, and groups the de way in a de UI', () => {
+  try {
+    for (const browser of ['', 'en-US', 'de-DE', 'fr-FR']) {
+      setActiveLocale('en', {}, browser);
+      assert.equal(formatWindowRetention(1000), `${(1000).toLocaleString('en-US')} messages`, `English UI, browser ${browser || 'unknown'}`);
+    }
+    // Without its catalog the words stay English; the number is grouped the de way.
+    for (const browser of ['', 'de-DE']) {
+      setActiveLocale('de', {}, browser);
+      assert.equal(formatWindowRetention(1000), '1.000 messages', `de UI, browser ${browser || 'unknown'}`);
+    }
+  } finally {
+    setActiveLocale('en');
+  }
 });
 
 test('a browser that never saw the setting has the default and stores nothing by reading it', () => {
@@ -79,20 +97,20 @@ test('moving the slider shows the value; letting go saves it and hands on the ca
   const store = fakeStore();
   const doc = fakeDocument();
   previewWindowRetention('600', { doc });
-  assert.equal(doc.label.textContent, '600 messages');
-  assert.equal(doc.slider.attributes['aria-valuetext'], '600 messages');
+  assert.equal(doc.label.textContent, tEn('transcript.retention.messages', { count: 600, n: '600' }));
+  assert.equal(doc.slider.attributes['aria-valuetext'], tEn('transcript.retention.messages', { count: 600, n: '600' }));
   assert.equal(store.values.size, 0);
 
   const caps = [];
   assert.equal(updateWindowRetention(String(WINDOW_RETENTION_UNLIMITED_POSITION), { doc, store, onChange: (cap) => caps.push(cap) }), Infinity);
   assert.equal(store.values.get(WINDOW_RETENTION_STORAGE_KEY), 'none');
   assert.deepEqual(caps, [Infinity]);
-  assert.equal(doc.label.textContent, 'No limit');
+  assert.equal(doc.label.textContent, tEn('transcript.retention.none'));
 
   const reloaded = fakeDocument();
   syncWindowRetentionSlider(reloaded, store);
   assert.equal(reloaded.slider.value, String(WINDOW_RETENTION_UNLIMITED_POSITION));
-  assert.equal(reloaded.slider.attributes['aria-valuetext'], 'No limit');
+  assert.equal(reloaded.slider.attributes['aria-valuetext'], tEn('transcript.retention.none'));
 });
 
 test('storage that throws leaves the default', () => {

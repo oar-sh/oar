@@ -9,6 +9,7 @@
  */
 
 import { escapeHtml } from './context-usage-view.mjs';
+import { activeLocale, fmtDate, fmtFixed, t, tp } from './i18n-core.mjs';
 import { CHART_UNITS, CHART_WINDOWS, normalizeChartUnit, normalizeChartWindow, readChartUnit, readChartWindow } from './plan-usage-chart-window.mjs';
 import { cardHasTokenFigures, figureIsMoney, figureTokens, figureUnitHtml, meterIsMoney, moneyMarkHtml } from './plan-usage-figure-unit.mjs';
 import { sortTabsByLabel } from './tab-strip-fade.mjs';
@@ -18,36 +19,46 @@ import {
   imageUsageCardFacts,
   imageUsageCardMessage,
   normalizeImageSpendState,
+  qwenImageUsageCardFacts,
+  qwenImageUsageCardMessage,
   renderImageUsageMeterHtml,
+  renderQwenImageUsageMeterHtml,
+  QWEN_IMAGE_ROW_IDS,
 } from './openai-image-spend.mjs';
+
+// common.sep.*: a language sets its own list and label punctuation
+// ("a, b", "label: value"); English keeps RC3's.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
+const sepLabel = (label, value) => t('common.sep.label', '{label}: {value}', { label, value });
 
 // Null-prototype so an unrecognized `status`/`source` can only ever miss —
 // a plain literal would resolve keys like `constructor` off the prototype and
 // stringify a function into a badge.
-const STATUS_BADGES = Object.freeze(Object.assign(Object.create(null), {
-  ok: null,
-  partial: 'Partial',
-  unavailable: 'Unavailable',
-  'not-configured': 'Not configured',
-  error: 'Error',
+// Getters: each read gives the text in the page's locale.
+const STATUS_BADGES = Object.freeze(Object.defineProperties(Object.create(null), {
+  ok: { value: null, enumerable: true },
+  partial: { get: () => t('usage.badge.partial', 'Partial'), enumerable: true },
+  unavailable: { get: () => t('usage.badge.unavailable', 'Unavailable'), enumerable: true },
+  'not-configured': { get: () => t('usage.badge.notConfigured', 'Not configured'), enumerable: true },
+  error: { get: () => t('common.status.error', 'Error'), enumerable: true },
 }));
 
-const SOURCE_LABELS = Object.freeze(Object.assign(Object.create(null), {
-  live: 'Live',
-  cache: 'Cached',
-  worker: 'From last turn',
-  manual: 'Estimated',
+const SOURCE_LABELS = Object.freeze(Object.defineProperties(Object.create(null), {
+  live: { get: () => t('usage.source.live', 'Live'), enumerable: true },
+  cache: { get: () => t('usage.source.cache', 'Cached'), enumerable: true },
+  worker: { get: () => t('usage.source.worker', 'From last turn'), enumerable: true },
+  manual: { get: () => t('usage.source.manual', 'Estimated'), enumerable: true },
 }));
 
 /** Short tab captions; the card keeps the long label ("GitHub Copilot"). */
-const TAB_LABELS = Object.freeze(Object.assign(Object.create(null), {
-  github: 'Copilot',
-  claude: 'Claude',
-  'claude-cloud': 'Claude Cloud',
-  cursor: 'Cursor',
-  grok: 'Grok',
-  deepseek: 'DeepSeek',
-  'gemini-plan': 'Gemini plan',
+const TAB_LABELS = Object.freeze(Object.defineProperties(Object.create(null), {
+  github: { value: 'Copilot', enumerable: true },
+  claude: { value: 'Claude', enumerable: true },
+  'claude-cloud': { value: 'Claude Cloud', enumerable: true }, // i18n-ignore: a product name
+  cursor: { value: 'Cursor', enumerable: true },
+  grok: { value: 'Grok', enumerable: true },
+  deepseek: { value: 'DeepSeek', enumerable: true },
+  'gemini-plan': { get: () => t('usage.tab.geminiPlan', 'Gemini plan'), enumerable: true },
 }));
 
 // The composer speaks 'github'/'openai'/… while the usage report keys Copilot as
@@ -120,8 +131,8 @@ export function formatAmount(value, unit) {
   }
   if (unit === 'percent') return `${Math.round(n * 10) / 10}%`;
   const abs = Math.abs(n);
-  if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (abs >= 10_000) return `${(n / 1000).toFixed(1)}k`;
+  if (abs >= 1_000_000) return `${fmtFixed(n / 1_000_000, 1)}M`;
+  if (abs >= 10_000) return `${fmtFixed(n / 1000, 1)}k`;
   return String(Math.round(n * 100) / 100);
 }
 
@@ -131,26 +142,36 @@ export function formatAmount(value, unit) {
  *   good (a credit), so it reads "expires …" instead of "resets …"
  */
 export function formatResetCountdown(resetAt, now = new Date(), { expiry = false } = {}) {
+  const parts = resetCountdownParts(resetAt, now);
+  if (!parts) return null;
+  if (parts.kind === 'now') return expiry ? t('usage.reset.expired', 'expired') : t('usage.reset.now', 'resets now');
+  if (parts.kind === 'in') {
+    return expiry ? t('usage.reset.expiresIn', 'expires in {time}', { time: parts.time }) : t('usage.reset.in', 'resets in {time}', { time: parts.time });
+  }
+  return expiry ? t('usage.reset.expiresOn', 'expires {date}', { date: parts.date }) : t('usage.reset.on', 'resets {date}', { date: parts.date });
+}
+
+/** How far off a reset is: { kind: 'now' } | { kind: 'in', time: '3 h 5 min' } | { kind: 'on', date: '2026-01-31' }, or null. */
+function resetCountdownParts(resetAt, now = new Date()) {
   if (!resetAt) return null;
   const target = new Date(resetAt);
   if (Number.isNaN(target.getTime())) return null;
   const reference = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
-  const verb = expiry ? 'expires' : 'resets';
   const diffMs = target.getTime() - reference.getTime();
-  if (diffMs <= 0) return expiry ? 'expired' : 'resets now';
+  if (diffMs <= 0) return { kind: 'now' };
   const minutes = Math.floor(diffMs / 60000);
-  if (minutes < 60) return `${verb} in ${Math.max(1, minutes)} min`;
+  if (minutes < 60) return { kind: 'in', time: t('usage.duration.minutes', '{minutes} min', { minutes: Math.max(1, minutes) }) };
   const hours = Math.floor(minutes / 60);
   if (hours < 24) {
     const remainderMinutes = minutes % 60;
-    return remainderMinutes ? `${verb} in ${hours} h ${remainderMinutes} min` : `${verb} in ${hours} h`;
+    return { kind: 'in', time: remainderMinutes ? t('usage.duration.hoursMinutes', '{hours} h {minutes} min', { hours, minutes: remainderMinutes }) : t('usage.duration.hours', '{hours} h', { hours }) };
   }
   const days = Math.floor(hours / 24);
   if (days <= 14) {
     const remainderHours = hours % 24;
-    return remainderHours ? `${verb} in ${days} d ${remainderHours} h` : `${verb} in ${days} d`;
+    return { kind: 'in', time: remainderHours ? t('usage.duration.daysHours', '{days} d {hours} h', { days, hours: remainderHours }) : t('usage.duration.days', '{days} d', { days }) };
   }
-  return `${verb} ${target.toISOString().slice(0, 10)}`;
+  return { kind: 'on', date: target.toISOString().slice(0, 10) };
 }
 
 /**
@@ -159,7 +180,7 @@ export function formatResetCountdown(resetAt, now = new Date(), { expiry = false
  */
 export function meterSummaryText(meter) {
   if (!meter || typeof meter !== 'object') return '';
-  if (meter.unlimited) return 'Unlimited';
+  if (meter.unlimited) return t('usage.meter.unlimited', 'Unlimited');
   const unit = meter.unit || 'credits';
   const used = formatAmount(meter.used, unit);
   const allowance = formatAmount(meter.allowance, unit);
@@ -167,19 +188,19 @@ export function meterSummaryText(meter) {
   const utilization = toNullableNumber(meter.utilization);
 
   if (allowance !== null && used !== null) {
-    const parts = [`${used} of ${allowance} used`];
+    const parts = [t('usage.meter.usedOf', '{used} of {allowance} used', { used, allowance })];
     if (remaining !== null) {
       const remainingNumber = toNullableNumber(meter.remaining);
       // Overage reads as a magnitude ("9989 over"), not a signed value.
       parts.push(remainingNumber < 0
-        ? `${formatAmount(Math.abs(remainingNumber), unit)} over`
-        : `${remaining} left`);
+        ? t('usage.meter.over', '{amount} over', { amount: formatAmount(Math.abs(remainingNumber), unit) })
+        : t('usage.meter.left', '{amount} left', { amount: remaining }));
     }
     return parts.join(' · ');
   }
-  if (remaining !== null && allowance !== null) return `${remaining} of ${allowance} left`;
-  if (used !== null) return `${used} used`;
-  if (utilization !== null) return `${Math.round(utilization * 10) / 10}% used`;
+  if (remaining !== null && allowance !== null) return t('usage.meter.leftOf', '{remaining} of {allowance} left', { remaining, allowance });
+  if (used !== null) return t('usage.meter.used', '{amount} used', { amount: used });
+  if (utilization !== null) return t('usage.meter.percentUsed', '{percent}% used', { percent: Math.round(utilization * 10) / 10 });
   return '';
 }
 
@@ -195,7 +216,7 @@ function renderMeter(meter, now, unit) {
   // The provider's own severity word; "normal" is the absence of a warning.
   const severity = String(meter.severity ?? '').trim().toLowerCase();
   const flags = [
-    meter.estimated ? '<span class="plan-usage-flag">estimated</span>' : '',
+    meter.estimated ? `<span class="plan-usage-flag">${escapeHtml(t('usage.meter.estimated', 'estimated'))}</span>` : '',
     severity && severity !== 'normal'
       ? `<span class="plan-usage-flag plan-usage-flag-severity" data-severity="${escapeHtml(severity)}">${escapeHtml(severity.replace(/[_-]+/g, ' '))}</span>`
       : '',
@@ -209,7 +230,7 @@ function renderMeter(meter, now, unit) {
         <span class="plan-usage-meter-label">${escapeHtml(meter.label)}${flags}</span>
         <span class="plan-usage-meter-pct">${escapeHtml(percentLabel)}</span>
       </div>
-      <div class="plan-usage-bar" role="img" aria-label="${escapeHtml(`${meter.label}: ${percentLabel} used`)}">
+      <div class="plan-usage-bar" role="img" aria-label="${escapeHtml(t('usage.meter.barAria', '{label}: {percent} used', { label: meter.label, percent: percentLabel }))}">
         <span class="plan-usage-bar-fill${utilization === null && !meter.unlimited ? ' plan-usage-bar-unknown' : ''}" style="width:${width}%;background:${color}"></span>
       </div>
       ${meta ? `<div class="plan-usage-meter-meta">${escapeHtml(meta)}</div>` : ''}
@@ -242,7 +263,7 @@ function renderChart(chart, shown = {}) {
     if ((unit === 'usd' || unit === 'cny') && n !== 0 && Math.abs(n) < 0.01) {
       return `${n < 0 ? '-' : ''}${unit === 'cny' ? '¥' : '$'}${Math.abs(n).toFixed(4)}`;
     }
-    if (unit === 'tokens') return `${formatTokens(n)} tokens`;
+    if (unit === 'tokens') return t('usage.chart.tokens', '{amount} tokens', { amount: formatTokens(n) });
     return formatAmount(n, unit) ?? '0';
   };
   const valueOf = (item, key) => Math.max(0, toNullableNumber(item.values?.[key]) ?? 0);
@@ -254,17 +275,16 @@ function renderChart(chart, shown = {}) {
     : `var(--plan-usage-series-${index + 1})`);
   const partsText = (item) => {
     const total = totalOf(item);
-    return series
+    return sepList(series
       .map((entry) => ({ entry, value: valueOf(item, entry.key) }))
       .filter(({ value }) => value > 0)
-      .map(({ entry, value }) => `${entry.label} ${amount(value)}${series.length > 1 && total > 0 ? ` (${Math.round((value / total) * 100)}%)` : ''}`)
-      .join(', ');
+      .map(({ entry, value }) => `${entry.label} ${amount(value)}${series.length > 1 && total > 0 ? ` (${Math.round((value / total) * 100)}%)` : ''}`));
   };
   const itemText = (item) => {
     const total = totalOf(item);
-    if (total <= 0) return `${item.label}: nothing`;
+    if (total <= 0) return t('usage.chart.nothing', '{label}: nothing', { label: item.label });
     const parts = series.length > 1 ? partsText(item) : '';
-    return `${item.label}: ${amount(total)}${parts ? ` (${parts})` : ''}`;
+    return sepLabel(item.label, `${amount(total)}${parts ? ` (${parts})` : ''}`);
   };
   const max = Math.max(0, ...items.map(totalOf));
   // A column's tooltip opens towards the chart's middle in its first and
@@ -284,6 +304,7 @@ function renderChart(chart, shown = {}) {
 
   if (chart.kind === 'share') return renderShareChart(chart, { series, item: items[0], amount, valueOf, seriesColor, windowAttrs: chartShownAttrs(chart, shown) });
 
+  const columnsStyle = `--plan-usage-columns:${items.length}`;
   const plot = chart.kind === 'bars'
     ? `<div class="plan-usage-chart-bars">${items.map((item) => `
         <div class="plan-usage-chart-row" tabindex="0" aria-label="${escapeHtml(itemText(item))}">
@@ -292,7 +313,7 @@ function renderChart(chart, shown = {}) {
           <span class="plan-usage-chart-row-value">${escapeHtml(amount(totalOf(item)))}</span>
           <span class="plan-usage-chart-tip" role="tooltip">${escapeHtml(itemText(item))}</span>
         </div>`).join('')}</div>`
-    : `<div class="plan-usage-chart-columns" style="--plan-usage-columns:${items.length}">${items.map((item, index) => `
+    : `<div class="plan-usage-chart-columns" style="${columnsStyle}">${items.map((item, index) => `
         <div class="plan-usage-chart-col${totalOf(item) > 0 ? '' : ' plan-usage-chart-col-empty'}${columnEdge(index)}" tabindex="0" aria-label="${escapeHtml(itemText(item))}" data-item="${escapeHtml(item.key)}">
           <span class="plan-usage-chart-stack" aria-hidden="true">${segments(item, 'height')}</span>
           <span class="plan-usage-chart-tip" role="tooltip">${escapeHtml(itemText(item))}</span>
@@ -307,19 +328,19 @@ function renderChart(chart, shown = {}) {
   const seriesTotal = (entry) => items.reduce((sum, item) => sum + valueOf(item, entry.key), 0);
   const peakItem = columns ? items.reduce((best, item) => (totalOf(item) > totalOf(best) ? item : best), items[0]) : null;
   const scale = columns && max > 0
-    ? `<div class="plan-usage-chart-scale"><span>Peak ${escapeHtml(amount(max))} · ${escapeHtml(peakItem.label)}</span><span>Total ${escapeHtml(amount(items.reduce((sum, item) => sum + totalOf(item), 0)))}</span></div>`
+    ? `<div class="plan-usage-chart-scale"><span>${escapeHtml(t('usage.chart.peak', 'Peak {amount} · {label}', { amount: amount(max), label: peakItem.label }))}</span><span>${escapeHtml(t('usage.chart.total', 'Total {amount}', { amount: amount(items.reduce((sum, item) => sum + totalOf(item), 0)) }))}</span></div>`
     : '';
   const legendEntries = series
     .map((entry, index) => ({ entry, index, total: seriesTotal(entry) }))
     .filter((part) => !columns || part.total > 0);
   const legend = series.length > 1
-    ? `<ul class="plan-usage-chart-legend">${legendEntries.map(({ entry, index, total }) => `<li><span class="plan-usage-chart-swatch" style="background:${seriesColor(index)}" aria-hidden="true"></span>${escapeHtml(entry.label)}${columns ? `<span class="plan-usage-chart-legend-value">${escapeHtml(amount(total))}</span>` : ''}</li>`).join('')}</ul>`
+    ? `<ul class="plan-usage-chart-legend">${legendEntries.map(({ entry, index, total }) => `<li><span class="plan-usage-chart-swatch" style="background:${seriesColor(index)}" aria-hidden="true"></span>${escapeHtml(entry.label)}${columns ? `<span class="plan-usage-chart-legend-value">${escapeHtml(amount(total))}</span>` : ''}</li>`).join('')}</ul>` // i18n-ignore: markup, not text
     : '';
   const table = `
     <details class="plan-usage-chart-table">
-      <summary>As a table</summary>
+      <summary>${escapeHtml(t('usage.chart.asTable', 'As a table'))}</summary>
       <table class="plan-usage-detail-table">
-        <thead><tr><th scope="col"></th>${series.map((entry) => `<th scope="col">${escapeHtml(entry.label)}</th>`).join('')}${series.length > 1 ? '<th scope="col">Total</th>' : ''}</tr></thead>
+        <thead><tr><th scope="col"></th>${series.map((entry) => `<th scope="col">${escapeHtml(entry.label)}</th>`).join('')}${series.length > 1 ? `<th scope="col">${escapeHtml(t('usage.chart.totalHead', 'Total'))}</th>` : ''}</tr></thead>
         <tbody>${items.filter((item) => totalOf(item) > 0).map((item) => `<tr><th scope="row">${escapeHtml(item.label)}</th>${series.map((entry) => `<td class="plan-usage-detail-value">${escapeHtml(amount(valueOf(item, entry.key)))}</td>`).join('')}${series.length > 1 ? `<td class="plan-usage-detail-value">${escapeHtml(amount(totalOf(item)))}</td>` : ''}</tr>`).join('')}</tbody>
       </table>
     </details>`;
@@ -380,13 +401,13 @@ function renderShareChart(chart, { series, item, amount, valueOf, seriesColor, w
   const partText = (part) => `${part.entry.label} ${amount(part.value)} (${shareText(part.value, total)})`;
   const strip = `<div class="plan-usage-chart-strip" role="img" aria-label="${escapeHtml(`${item.label}: ${amount(total)}; ${parts.map(partText).join(', ')}`)}">${parts.map((part) => `<span class="plan-usage-chart-seg" data-series="${escapeHtml(part.entry.key)}" style="width:${((part.value / total) * 100).toFixed(2)}%;background:${seriesColor(part.index)}" title="${escapeHtml(partText(part))}"></span>`).join('')}</div>`;
   const list = `<ul class="plan-usage-chart-share-list">${parts.map((part) => `
-      <li data-series="${escapeHtml(part.entry.key)}"><span class="plan-usage-chart-swatch" style="background:${seriesColor(part.index)}" aria-hidden="true"></span><span class="plan-usage-chart-share-name">${escapeHtml(part.entry.label)}</span><span class="plan-usage-chart-share-value">${escapeHtml(amount(part.value))}</span><span class="plan-usage-chart-share-pct">${escapeHtml(shareText(part.value, total))}</span></li>`).join('')}</ul>`;
+      <li data-series="${escapeHtml(part.entry.key)}"><span class="plan-usage-chart-swatch" style="background:${seriesColor(part.index)}" aria-hidden="true"></span><span class="plan-usage-chart-share-name">${escapeHtml(part.entry.label)}</span><span class="plan-usage-chart-share-value">${escapeHtml(amount(part.value))}</span><span class="plan-usage-chart-share-pct">${escapeHtml(shareText(part.value, total))}</span></li>`).join('')}</ul>`; // i18n-ignore: markup, not text
   const table = `
     <details class="plan-usage-chart-table">
-      <summary>As a table</summary>
+      <summary>${escapeHtml(t('usage.chart.asTable', 'As a table'))}</summary>
       <table class="plan-usage-detail-table">
-        <thead><tr><th scope="col"></th><th scope="col">${escapeHtml(item.label)}</th><th scope="col">Share</th></tr></thead>
-        <tbody>${parts.map((part) => `<tr><th scope="row">${escapeHtml(part.entry.label)}</th><td class="plan-usage-detail-value">${escapeHtml(amount(part.value))}</td><td class="plan-usage-detail-value">${escapeHtml(shareText(part.value, total))}</td></tr>`).join('')}<tr><th scope="row">Total</th><td class="plan-usage-detail-value">${escapeHtml(amount(total))}</td><td class="plan-usage-detail-value">100%</td></tr></tbody>
+        <thead><tr><th scope="col"></th><th scope="col">${escapeHtml(item.label)}</th><th scope="col">${escapeHtml(t('usage.chart.share', 'Share'))}</th></tr></thead>
+        <tbody>${parts.map((part) => `<tr><th scope="row">${escapeHtml(part.entry.label)}</th><td class="plan-usage-detail-value">${escapeHtml(amount(part.value))}</td><td class="plan-usage-detail-value">${escapeHtml(shareText(part.value, total))}</td></tr>`).join('')}<tr><th scope="row">${escapeHtml(t('usage.chart.totalHead', 'Total'))}</th><td class="plan-usage-detail-value">${escapeHtml(amount(total))}</td><td class="plan-usage-detail-value">100%</td></tr></tbody>
       </table>
     </details>`;
   return `
@@ -428,19 +449,19 @@ function renderCharts(charts, { chartWindow, chartUnit, panelId, figures = false
   const unit = switched ? normalizeChartUnit(chartUnit) ?? readChartUnit() : null;
   const picker = windowed.size ? `
     <fieldset class="plan-usage-chart-window">
-      <legend class="plan-usage-chart-window-legend">Window</legend>
-      ${CHART_WINDOWS.map((days) => `<label><input type="radio" name="plan-usage-chart-window-${escapeHtml(panelId)}" value="${days}"${days === picked ? ' checked' : ''}><span>${days} days</span></label>`).join('')}
+      <legend class="plan-usage-chart-window-legend">${escapeHtml(t('usage.chart.window', 'Window'))}</legend>
+      ${CHART_WINDOWS.map((days) => `<label><input type="radio" name="plan-usage-chart-window-${escapeHtml(panelId)}" value="${days}"${days === picked ? ' checked' : ''}><span>${escapeHtml(tp('usage.chart.days', { other: '{count} days' }, { count: days }))}</span></label>`).join('')}
     </fieldset>` : '';
   const controls = switched ? `
     <div class="plan-usage-chart-controls">
       <fieldset class="plan-usage-chart-unit">
-        <legend class="plan-usage-chart-window-legend">Charts show</legend>
-        ${CHART_UNITS.map((value) => `<label><input type="radio" name="plan-usage-chart-unit-${escapeHtml(panelId)}" value="${value}"${value === unit ? ' checked' : ''}><span>${value === 'tokens' ? 'Tokens' : 'Cost'}</span></label>`).join('')}
+        <legend class="plan-usage-chart-window-legend">${escapeHtml(t('usage.chart.show', 'Charts show'))}</legend>
+        ${CHART_UNITS.map((value) => `<label><input type="radio" name="plan-usage-chart-unit-${escapeHtml(panelId)}" value="${value}"${value === unit ? ' checked' : ''}><span>${escapeHtml(value === 'tokens' ? t('usage.chart.unitTokens', 'Tokens') : t('usage.chart.unitCost', 'Cost'))}</span></label>`).join('')}
       </fieldset>${picker}
     </div>
     ${unitNote ? `<div class="plan-usage-chart-unit-note plan-usage-meter-note" data-unit="tokens"${unit === 'tokens' ? '' : ' hidden'}>${escapeHtml(unitNote)}</div>` : ''}` : picker;
   const empty = windowed.size ? CHART_WINDOWS.filter((days) => !windowed.has(days))
-    .map((days) => `<div class="plan-usage-chart-empty plan-usage-meter-note" data-window="${days}"${days === picked ? '' : ' hidden'}>Nothing to chart in the last ${days} days.</div>`)
+    .map((days) => `<div class="plan-usage-chart-empty plan-usage-meter-note" data-window="${days}"${days === picked ? '' : ' hidden'}>${escapeHtml(tp('usage.chart.empty', { other: 'Nothing to chart in the last {count} days.' }, { count: days }))}</div>`)
     .join('') : '';
   const drawn = charts.map((chart) => (chart?.tokens
     ? `${renderChart(chart, { chartWindow: picked, mode: 'cost', chartUnit: unit })}${renderChart(chart.tokens, { chartWindow: picked, mode: 'tokens', chartUnit: unit })}`
@@ -495,7 +516,13 @@ export function formatLocalHourRanges(utcRanges, { now = new Date(), timeZone = 
   if (!Array.isArray(utcRanges) || !utcRanges.length) return null;
   let formatter;
   try {
-    formatter = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
+    const options = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(timeZone ? { timeZone } : {}) };
+    // RC3 printed en-GB here; an English UI keeps it.
+    if (activeLocale() === 'en') formatter = new Intl.DateTimeFormat('en-GB', options);
+    else {
+      fmtDate(new Date(0), options);
+      formatter = { format: (date) => fmtDate(date, options) };
+    }
   } catch {
     return null;
   }
@@ -509,8 +536,8 @@ export function formatLocalHourRanges(utcRanges, { now = new Date(), timeZone = 
     if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 24 || start >= end) return null;
     parts.push(`${clock(start)}–${clock(end)}`);
   }
-  const joined = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
-  return `${joined} in your time zone`;
+  const joined = parts.length > 1 ? t('usage.hours.and', '{list} and {last}', { list: parts.slice(0, -1).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })), last: parts[parts.length - 1] }) : parts[0];
+  return t('usage.hours.local', '{hours} in your time zone', { hours: joined });
 }
 
 /** The note's text with its UTC hours replaced by the reader's local ones, when it names any. */
@@ -562,14 +589,14 @@ function renderNote(note, { now, timeZone } = {}) {
 function renderAccountLine(account) {
   if (!account || typeof account !== 'object') return '';
   if (account.loggedIn === false) {
-    return '<span class="plan-usage-account plan-usage-account-signed-out">Not logged in</span>';
+    return `<span class="plan-usage-account plan-usage-account-signed-out">${escapeHtml(t('usage.account.signedOut', 'Not logged in'))}</span>`;
   }
   const parts = [account.email, account.plan]
     .map((value) => String(value ?? '').trim())
     .filter(Boolean);
   if (!parts.length) {
     return account.loggedIn === true
-      ? '<span class="plan-usage-account">Logged in</span>'
+      ? `<span class="plan-usage-account">${escapeHtml(t('usage.account.signedIn', 'Logged in'))}</span>`
       : '';
   }
   return `<span class="plan-usage-account">${parts.map(escapeHtml).join(' · ')}</span>`;
@@ -578,6 +605,14 @@ function renderAccountLine(account) {
 // The figures of the OpenAI images card the spend state draws (the relay's
 // own ones of the same things give way).
 const IMAGE_SPEND_FACT_IDS = new Set(['openai-images-today', 'openai-images-month', 'openai-images-override']);
+
+function shownQwenSpend(card, imageSpend) {
+  const qwen = imageSpend?.qwen;
+  if (!qwen) return null;
+  const hasRow = [...(Array.isArray(card.meters) ? card.meters : []), ...(Array.isArray(card.notes) ? card.notes : [])]
+    .some((entry) => String(entry?.id || '').startsWith('qwen-images-'));
+  return hasRow || qwen.monthUsd > 0 || qwen.spentUsd > 0 || qwen.reservedUsd > 0 ? qwen : null;
+}
 
 // The figure a card's peak bar goes above: the DeepSeek card's spend.
 const PEAK_BAR_BEFORE_FACT_ID = 'deepseek-spend';
@@ -606,17 +641,23 @@ function renderCard(card, now, { active = true, timeZone = undefined, chartWindo
   const imageSpend = card.imageSpend ? normalizeImageSpendState(card.imageSpend) : null;
   // What the figures outside the charts show: the switch's unit.
   const unit = normalizeChartUnit(chartUnit) ?? readChartUnit();
+  // Qwen images, against their own cap, are a row of the same card: when the
+  // relay's card has one (Qwen set up or booked), or the live state has spend.
+  const qwenSpend = shownQwenSpend(card, imageSpend);
   const meters = (Array.isArray(card.meters) ? card.meters : [])
-    .filter((meter) => !imageSpend || meter?.id !== 'openai-images-daily-cap');
+    .filter((meter) => !imageSpend || meter?.id !== 'openai-images-daily-cap')
+    .filter((meter) => !qwenSpend || !QWEN_IMAGE_ROW_IDS.includes(meter?.id));
   const charts = Array.isArray(card.charts) ? card.charts.filter(Boolean) : [];
   const details = Array.isArray(card.details) ? card.details : [];
   const allNotes = (Array.isArray(card.notes) ? card.notes.filter(Boolean) : [])
-    .filter((note) => !imageSpend || !IMAGE_SPEND_FACT_IDS.has(note?.id));
+    .filter((note) => !imageSpend || !IMAGE_SPEND_FACT_IDS.has(note?.id))
+    .filter((note) => !qwenSpend || !QWEN_IMAGE_ROW_IDS.includes(note?.id));
   // Figures go in one list under the bars; sentences stay notes, and on a
   // card with figures they come last, after the tables, so the numbers read
   // first.
   const facts = [
     ...(imageSpend ? imageUsageCardFacts(imageSpend) : []),
+    ...qwenImageUsageCardFacts(qwenSpend),
     ...allNotes.filter(isFactNote),
   ];
   const notes = allNotes.filter((note) => !isFactNote(note));
@@ -643,17 +684,19 @@ function renderCard(card, now, { active = true, timeZone = undefined, chartWindo
   const primary = meters.filter((meter) => meter.emphasis !== 'secondary');
   const secondary = meters.filter((meter) => meter.emphasis === 'secondary');
 
-  const metersHtml = `${imageSpend ? renderImageUsageMeterHtml(imageSpend, { markHtml: moneyMarkHtml(unit) }) : ''}${meters.length
+  const metersHtml = `${imageSpend ? renderImageUsageMeterHtml(imageSpend, { markHtml: moneyMarkHtml(unit) }) : ''}${renderQwenImageUsageMeterHtml(qwenSpend, { markHtml: moneyMarkHtml(unit) })}${meters.length
     ? `${primary.map((meter) => renderMeter(meter, now, unit)).join('')}${
       secondary.length
         ? `<div class="plan-usage-secondary">${secondary.map((meter) => renderMeter(meter, now, unit)).join('')}</div>`
         : ''
     }`
     : ''}`;
-  const message = imageSpend ? imageUsageCardMessage(imageSpend) : card.message;
+  const message = imageSpend
+    ? [imageUsageCardMessage(imageSpend), qwenImageUsageCardMessage(qwenSpend)].filter(Boolean).join(' ')
+    : card.message;
 
   const capturedLabel = card.capturedAt
-    ? `Updated ${escapeHtml(String(card.capturedAt).replace('T', ' ').slice(0, 16))} UTC`
+    ? escapeHtml(t('usage.card.updated', 'Updated {time} UTC', { time: String(card.capturedAt).replace('T', ' ').slice(0, 16) }))
     : '';
 
   const panelId = normalizeUsageProvider(card.provider);
@@ -724,7 +767,7 @@ export function renderPlanUsageHtml(report, { now = new Date(), activeProvider =
   const cards = providers
     .map((card) => renderCard(card, now, { active: normalizeUsageProvider(card.provider) === active, timeZone, chartWindow: picked, chartUnit: unit }))
     .join('');
-  return `<div class="plan-usage"><div class="plan-usage-tab-strip" role="tablist" aria-label="Usage providers">${tabs}</div>${cards}</div>`;
+  return `<div class="plan-usage"><div class="plan-usage-tab-strip" role="tablist" aria-label="${escapeHtml(t('usage.tabs.aria', 'Usage providers'))}">${tabs}</div>${cards}</div>`;
 }
 
 /**
@@ -757,17 +800,20 @@ export function withClaudeAccount(report, account) {
 /** Subtitle for the modal header: the healthiest available "what matters now" line. */
 export function planUsageSubtitle(report) {
   const providers = Array.isArray(report?.providers) ? report.providers.filter(Boolean) : [];
-  if (!providers.length) return 'No usage data available';
+  if (!providers.length) return t('usage.subtitle.none', 'No usage data available');
   // A card without meters may still report a limit (Gemini plan's checked quota).
   const available = providers.filter((card) => (Array.isArray(card.meters) && card.meters.length) || card.limitsReported === true);
-  if (!available.length) return 'No plan limits reported yet';
+  if (!available.length) return t('usage.subtitle.noLimits', 'No plan limits reported yet');
   // A credit's expiry is not a reset: nothing refills on that date.
   const soonest = available
     .flatMap((card) => (Array.isArray(card.meters) ? card.meters : []).map((meter) => (meter?.resetKind === 'expiry' ? null : meter?.resetAt)))
     .filter(Boolean)
     .sort()[0];
-  const countdown = formatResetCountdown(soonest);
-  return countdown
-    ? `${available.length} provider${available.length === 1 ? '' : 's'} reporting · next reset ${countdown.replace(/^resets /, '')}`
-    : `${available.length} provider${available.length === 1 ? '' : 's'} reporting`;
+  const reporting = tp('usage.subtitle.reporting', { one: '{count} provider reporting', other: '{count} providers reporting' }, { count: available.length });
+  const next = resetCountdownParts(soonest);
+  if (!next) return reporting;
+  const reset = next.kind === 'now' ? t('usage.subtitle.nextResetNow', 'next reset now')
+    : next.kind === 'in' ? t('usage.subtitle.nextResetIn', 'next reset in {time}', { time: next.time })
+      : t('usage.subtitle.nextResetOn', 'next reset {date}', { date: next.date });
+  return `${reporting} · ${reset}`;
 }

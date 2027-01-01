@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The owner's release groups on a project's page, against the real
 // index.html, with the project routes faked: "+ add Release", a group's ⋮
@@ -37,6 +38,7 @@ const SHIPPED = () => ({
 let milestones = [];
 let releaseGroups = [];
 let readOnly = false;
+let releaseOrder = 'manual';
 function pageBody(id) {
   return {
     ok: true,
@@ -48,6 +50,7 @@ function pageBody(id) {
     currentMilestoneId: 'mil_b',
     milestones,
     releaseGroups,
+    releaseOrder,
     links: [],
     groups: [],
     verifications: [],
@@ -145,13 +148,13 @@ test('"+ add Release" with groups there: the one control, in the head above them
   assert.equal(addButtons().length, 1, 'the one control');
   const [add] = addButtons();
   assert.equal(add.textContent, '+ add Release');
-  assert.equal(add.previousElementSibling.textContent, 'Releases');
+  assert.equal(add.previousElementSibling.textContent, tEn('project.filter.releasesLegend'));
   assert.equal(add.parentNode.nextElementSibling, host.querySelector('ul.project-release-list'), 'the head, then the groups');
   assert.equal(host.querySelector('.project-releases').lastElementChild, host.querySelector('ul.project-release-list'), 'nothing below the groups');
   click(add);
   await wait(0);
   const dialog = formDialog('release-group');
-  assert.equal(dialog.querySelector('#project-release-group-title').textContent, 'Add release group');
+  assert.equal(dialog.querySelector('#project-release-group-title').textContent, tEn('project.releaseDialog.addTitle'));
   field(dialog, 'key').value = '1.5.0';
   field(dialog, 'title').value = 'Summer';
   answer = { body: { ok: true, releaseGroupId: 'rel_n', key: '1.5.0', state: 'open', version: 1 } };
@@ -169,17 +172,17 @@ test('"+ add Release" with groups there: the one control, in the head above them
 test('a group\'s ⋮: an open one Change, Milestones and slices, Close as release, Delete; a released one Change, Edit notes, Reopen, Delete; with another group to pass, Move up or Move down before Delete', async () => {
   await load([BEDS()], [OPEN()]);
   await openMenuOf(releaseMenu('rel_a'));
-  assert.deepEqual(entries(), ['Change…', 'Milestones and slices…', 'Close as release…', 'Delete…'], 'one group: nothing to pass');
+  assert.deepEqual(entries(), [tEn('project.releaseMenu.change'), tEn('project.releaseMenu.fill'), tEn('project.releaseMenu.close'), tEn('project.releaseMenu.delete')], 'one group: nothing to pass');
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await wait(0);
   await load([BEDS()], [SHIPPED(), OPEN()]);
   await openMenuOf(releaseMenu('rel_a'));
-  assert.deepEqual(entries(), ['Change…', 'Milestones and slices…', 'Close as release…', 'Move up', 'Delete…']);
+  assert.deepEqual(entries(), [tEn('project.releaseMenu.change'), tEn('project.releaseMenu.fill'), tEn('project.releaseMenu.close'), tEn('common.action.moveUp'), tEn('project.releaseMenu.delete')]);
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await wait(0);
   assert.equal(document.activeElement, releaseMenu('rel_a'));
   await openMenuOf(releaseMenu('rel_s'));
-  assert.deepEqual(entries(), ['Change…', 'Edit notes…', 'Reopen', 'Move down', 'Delete…']);
+  assert.deepEqual(entries(), [tEn('project.releaseMenu.change'), tEn('project.releaseMenu.notes'), tEn('common.action.reopen'), tEn('common.action.moveDown'), tEn('project.releaseMenu.delete')]);
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.deepEqual(requests, []);
 });
@@ -187,14 +190,14 @@ test('a group\'s ⋮: an open one Change, Milestones and slices, Close as releas
 test('Change: only what changed goes, with the group\'s version; nothing changed sends nothing', async () => {
   await load([BEDS()], [OPEN()]);
   await openMenuOf(releaseMenu('rel_a'));
-  await choose('Change…');
+  await choose(tEn('project.releaseMenu.change'));
   let dialog = formDialog('release-group');
   assert.deepEqual(['key', 'title', 'goal'].map((name) => field(dialog, name).value), ['1.4.0', 'Spring', '']);
   await done(dialog);
   assert.equal(formDialog('release-group'), null);
   assert.deepEqual(requests, []);
   await openMenuOf(releaseMenu('rel_a'));
-  await choose('Change…');
+  await choose(tEn('project.releaseMenu.change'));
   dialog = formDialog('release-group');
   field(dialog, 'title').value = 'Spring planting';
   await done(dialog);
@@ -204,7 +207,7 @@ test('Change: only what changed goes, with the group\'s version; nothing changed
 test('Milestones and slices: the keys typed against the members now; what is new is added, what is gone removed; an unknown key is said', async () => {
   await load([BEDS(), PATHS()], [OPEN()]);
   await openMenuOf(releaseMenu('rel_a'));
-  await choose('Milestones and slices…');
+  await choose(tEn('project.releaseMenu.fill'));
   const dialog = formDialog('release-members');
   assert.deepEqual([field(dialog, 'milestones').value, field(dialog, 'slices').value], ['beds', '']);
   field(dialog, 'milestones').value = 'paths';
@@ -220,7 +223,7 @@ test('Milestones and slices: the keys typed against the members now; what is new
 test('Close as release: version prefilled with the key, the notes with the draft; no commit is said; a close refused for open slices keeps the dialog with the relay\'s words', async () => {
   await load([BEDS()], [OPEN()]);
   await openMenuOf(releaseMenu('rel_a'));
-  await choose('Close as release…');
+  await choose(tEn('project.releaseMenu.close'));
   const dialog = formDialog('release-close');
   assert.equal(field(dialog, 'releaseVersion').value, '1.4.0');
   assert.equal(field(dialog, 'notes').value, OPEN().notesDraft.trim());
@@ -248,7 +251,7 @@ test('Close as release: version prefilled with the key, the notes with the draft
 test('Edit notes, Reopen and Delete of a released group: the group\'s version goes; a refused delete says the relay\'s words', async () => {
   await load([BEDS()], [SHIPPED()]);
   await openMenuOf(releaseMenu('rel_s'));
-  await choose('Edit notes…');
+  await choose(tEn('project.releaseMenu.notes'));
   const dialog = formDialog('release-notes');
   assert.equal(field(dialog, 'notes').value, 'Shed.');
   field(dialog, 'notes').value = 'Shed and fence.';
@@ -256,7 +259,7 @@ test('Edit notes, Reopen and Delete of a released group: the group\'s version go
   assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/releases/rel_s/notes', { notes: 'Shed and fence.', version: 7 }]]);
   clear();
   await openMenuOf(releaseMenu('rel_s'));
-  await choose('Reopen');
+  await choose(tEn('common.action.reopen'));
   assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/releases/rel_s/reopen', { version: 7 }]]);
   assert.match(toast(), /Release 1\.3\.0 reopened/);
   clear();
@@ -264,7 +267,7 @@ test('Edit notes, Reopen and Delete of a released group: the group\'s version go
   window.confirm = (text) => { asked.push(text); return true; };
   answer = { status: 409, body: { ok: false, error: 'the release group is released: reopen it before deleting it', code: 'PROJECT_RELEASE_CLOSED' } };
   await openMenuOf(releaseMenu('rel_s'));
-  await choose('Delete…');
+  await choose(tEn('project.releaseMenu.delete'));
   assert.match(asked[0], /Delete the release group 1\.3\.0\?/);
   assert.deepEqual(writes(), [['DELETE', '/api/projects/prj_walnut/releases/rel_s', { version: 7 }]]);
   assert.match(toast(), /reopen it before deleting it/);
@@ -272,7 +275,7 @@ test('Edit notes, Reopen and Delete of a released group: the group\'s version go
   clear();
   window.confirm = () => false;
   await openMenuOf(releaseMenu('rel_s'));
-  await choose('Delete…');
+  await choose(tEn('project.releaseMenu.delete'));
   assert.deepEqual(requests, [], 'not confirmed: nothing goes');
   answer = null;
 });
@@ -281,8 +284,8 @@ test('a slice\'s Release group…: moves it into the chosen open group with that
   await load([BEDS()], [OPEN(), NEXT()]);
   assert.equal(host.querySelector('.project-slice[data-slice-id="slc_t1"] .project-slice-release').textContent, '1.4.0');
   await openMenuOf(sliceMenu('slc_t1'));
-  assert.ok(entries().includes('Release group…'));
-  await choose('Release group…');
+  assert.ok(entries().includes(tEn('project.sliceMenu.releaseGroup')));
+  await choose(tEn('project.sliceMenu.releaseGroup'));
   let dialog = formDialog('slice-release');
   const checked = () => dialog.querySelector('input[type="radio"]:checked').value;
   assert.equal(checked(), 'rel_a');
@@ -291,7 +294,7 @@ test('a slice\'s Release group…: moves it into the chosen open group with that
   assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/releases/rel_n/members', { add: { slices: ['slc_t1'] }, version: 1 }]]);
   clear();
   await openMenuOf(sliceMenu('slc_t1'));
-  await choose('Release group…');
+  await choose(tEn('project.sliceMenu.releaseGroup'));
   dialog = formDialog('slice-release');
   dialog.querySelector('input[value=""]').checked = true;
   await done(dialog);
@@ -299,7 +302,7 @@ test('a slice\'s Release group…: moves it into the chosen open group with that
   clear();
   await load([BEDS()], []);
   await openMenuOf(sliceMenu('slc_t2'));
-  assert.equal(entries().includes('Release group…'), false);
+  assert.equal(entries().includes(tEn('project.sliceMenu.releaseGroup')), false);
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 });
 
@@ -533,18 +536,18 @@ test('order: Move up and Move down send the same change; the first has no Move u
     await load([BEDS(), PATHS_T3(), GATES()], [SHIPPED(), SPRING(), NEXT()]);
     foldByHand();
     await openMenuOf(releaseMenu('rel_s'));
-    assert.deepEqual(entries().filter((label) => label.startsWith('Move')), ['Move down'], 'the first one');
+    assert.deepEqual(entries().filter((label) => label.startsWith(tEn('project.move.submit'))), [tEn('common.action.moveDown')], 'the first one');
     document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await wait(0);
     await openMenuOf(releaseMenu('rel_n'));
-    assert.deepEqual(entries().filter((label) => label.startsWith('Move')), ['Move up'], 'the last one');
+    assert.deepEqual(entries().filter((label) => label.startsWith(tEn('project.move.submit'))), [tEn('common.action.moveUp')], 'the last one');
     document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     await wait(0);
     await openMenuOf(releaseMenu('rel_a'));
-    assert.deepEqual(entries().filter((label) => label.startsWith('Move')), ['Move up', 'Move down'], 'one between');
+    assert.deepEqual(entries().filter((label) => label.startsWith(tEn('project.move.submit'))), [tEn('common.action.moveUp'), tEn('common.action.moveDown')], 'one between');
     clear();
     releaseGroups = [SHIPPED(), NEXT(), SPRING()];
-    await choose('Move down');
+    await choose(tEn('common.action.moveDown'));
     assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/releases/rel_a', { after: 'rel_n', version: 3 }]]);
     assert.equal(reads(), 1, 'the page is read again');
     assert.deepEqual(shownGroups(), ['rel_s', 'rel_n', 'rel_a']);
@@ -556,7 +559,7 @@ test('order: Move up and Move down send the same change; the first has no Move u
     await openMenuOf(releaseMenu('rel_n'));
     clear();
     releaseGroups = [NEXT(), SHIPPED(), SPRING()];
-    await choose('Move up');
+    await choose(tEn('common.action.moveUp'));
     assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/releases/rel_n', { after: '', version: 1 }]]);
     assert.deepEqual(shownGroups(), ['rel_n', 'rel_s', 'rel_a']);
     assert.deepEqual(foldsOpen(...KEPT), [true, false, false, true]);
@@ -601,7 +604,7 @@ test('order: three moves made before the first answer queue: each goes with the 
     // Summer up twice, then Spring up, while the relay has answered nothing yet.
     for (const [id, shown] of [['rel_n', ['rel_s', 'rel_n', 'rel_a']], ['rel_n', ['rel_n', 'rel_s', 'rel_a']], ['rel_a', ['rel_n', 'rel_a', 'rel_s']]]) {
       await openMenuOf(releaseMenu(id));
-      await choose('Move up');
+      await choose(tEn('common.action.moveUp'));
       assert.deepEqual(shownGroups(), shown, 'shown at once');
     }
     assert.equal(writes().length, 1, 'one on its way, two wait');
@@ -636,7 +639,7 @@ test('order: a group changed elsewhere meanwhile: the page reads it again and se
     releaseGroups = [SHIPPED(), { ...SPRING(), version: 4 }, NEXT()];
     answer = relay.answer;
     clear();
-    await choose('Move up');
+    await choose(tEn('common.action.moveUp'));
     await wait(60);
     assert.deepEqual(writes(), [
       ['PATCH', '/api/projects/prj_walnut/releases/rel_a', { after: '', version: 3 }],
@@ -662,12 +665,12 @@ test('order: a group that still conflicts after the second try is said and the p
     // Meanwhile Summer went to the top on the relay.
     releaseGroups = [NEXT(), SHIPPED(), { ...SPRING(), version: 4 }];
     answer = { status: 409, body: { ok: false, error: 'the release group changed meanwhile', code: 'PROJECT_CONFLICT' } };
-    await choose('Move up');
+    await choose(tEn('common.action.moveUp'));
     assert.deepEqual(writes(), [
       ['PATCH', '/api/projects/prj_walnut/releases/rel_a', { after: '', version: 3 }],
       ['PATCH', '/api/projects/prj_walnut/releases/rel_a', { after: '', version: 4 }],
     ], 'sent once more with the version read');
-    assert.equal(toast(), 'The release group changed meanwhile.');
+    assert.equal(toast(), tEn('projects.releaseOrder.stale'));
     assert.equal(reads(), 2, 'read for the second try and after it');
     assert.deepEqual(shownGroups(), ['rel_n', 'rel_s', 'rel_a'], 'the relay\'s order');
     assert.deepEqual(foldsOpen(...KEPT), [true, false, false, true]);
@@ -777,7 +780,7 @@ test('nested: a single slice moved to a milestone of no group stays its group\'s
     foldOf('singles:rel_a').open = false;
     assert.equal(bodyShown('slc_t3'), false, 'its body hidden before');
     await openMenuOf(sliceMenu('slc_t3'));
-    await choose('Move to milestone…');
+    await choose(tEn('project.sliceMenu.move'));
     const dialog = document.querySelector('body > dialog.project-move-dialog');
     assert.ok(dialog);
     const target = dialog.querySelector('select[name="milestone"]');
@@ -798,5 +801,144 @@ test('nested: a single slice moved to a milestone of no group stays its group\'s
     ui.closeProjectPage();
   } finally {
     window.localStorage.clear();
+  }
+});
+
+// ─── The page funnel's Releases ─────────────────────────────────────────────
+
+const SHED = () => ({ id: 'mil_s', key: 'shed', title: 'Old shed', goal: '', state: 'closed', version: 2, progress, slices: [slice('slc_s1', 's1', 'merged')] });
+const SHIPPED_SHED = () => ({ ...SHIPPED(), milestones: ['mil_s'] });
+const releasesKey = 'oar.projectPage.hideFinished.instance-bench.prj_walnut';
+const pageFunnel = () => host.querySelector(':scope > .project-page .project-page-toolbar [data-page-action="page-filter"]');
+const filterPopover = () => host.querySelector(':scope > .project-filter-popover');
+const releaseSet = () => filterPopover()?.querySelector('fieldset[data-filter-name="project-page-release-mode"]') || null;
+const groupRows = () => [...host.querySelectorAll('.project-release-list > li.project-release')].map((row) => row.dataset.releaseId);
+function pickRelease(mode) {
+  const input = releaseSet().querySelector(`input[value="${mode}"]`);
+  input.checked = true;
+  input.dispatchEvent(new window.Event('change', { bubbles: true }));
+}
+
+test('page funnel: a Releases section below Milestones while the project has groups; Open and Released leave out the others, light the funnel with the count, are kept per relay and project through a fresh page; a slice asked for shows its group; All drops the entry', async () => {
+  window.localStorage.clear();
+  try {
+    await load([BEDS(), PATHS(), SHED()], [SHIPPED_SHED(), OPEN(), NEXT()]);
+    assert.deepEqual(groupRows(), ['rel_s', 'rel_a', 'rel_n'], 'All by default');
+    click(pageFunnel());
+    const legends = [...filterPopover().querySelectorAll('fieldset.project-filter-options > legend')].map((node) => node.textContent);
+    assert.deepEqual(legends, [tEn('project.filter.milestonesLegend'), tEn('project.filter.releasesLegend')]);
+    const rows = () => [...releaseSet().querySelectorAll('.project-filter-option')].map((row) => [row.querySelector('input').value, row.querySelector('input').checked, row.querySelector('.project-filter-option-count').textContent]);
+    assert.deepEqual(rows(), [['all', true, '3'], ['open', false, '2'], ['released', false, '1']]);
+
+    pickRelease('open');
+    assert.deepEqual(groupRows(), ['rel_a', 'rel_n']);
+    assert.equal(host.querySelector('.project-milestone-fold[data-milestone-id="mil_s"]'), null, 'its milestone goes with it');
+    assert.equal(pageFunnel().classList.contains('is-filtered'), true);
+    assert.equal(pageFunnel().querySelector('.project-funnel-count').textContent, '1');
+    assert.deepEqual(rows().map(([value, checked]) => [value, checked]), [['all', false], ['open', true], ['released', false]]);
+    assert.equal(filterPopover().querySelector('fieldset[data-filter-name="project-page-filter-mode"] input:checked').value, 'all', 'the milestones\' choice as it was');
+    const kept = JSON.parse(window.localStorage.getItem(releasesKey));
+    assert.deepEqual([kept.mode, kept.releases], ['all', 'open']);
+    assert.deepEqual(writes(), [], 'view only: nothing is sent');
+
+    pickRelease('released');
+    assert.deepEqual(groupRows(), ['rel_s']);
+    assert.equal(pageFunnel().querySelector('.project-funnel-count').textContent, '2');
+
+    ui.closeProjectPage();
+    host.replaceChildren();
+    await load([BEDS(), PATHS(), SHED()], [SHIPPED_SHED(), OPEN(), NEXT()]);
+    assert.deepEqual(groupRows(), ['rel_s'], 'a fresh page keeps it');
+    assert.equal(pageFunnel().classList.contains('is-filtered'), true);
+
+    assert.equal(ui.revealProjectPageSlice('t1'), true, 'a slice in a group left out: shown');
+    assert.deepEqual(groupRows(), ['rel_s', 'rel_a']);
+    assert.equal(ui.revealProjectPageSlice('slc_t1'), false, 'shown: nothing more to show');
+
+    click(pageFunnel());
+    pickRelease('all');
+    assert.deepEqual(groupRows(), ['rel_s', 'rel_a', 'rel_n']);
+    assert.equal(window.localStorage.getItem(releasesKey), null, 'All and All: no entry');
+    assert.equal(pageFunnel().classList.contains('is-filtered'), false);
+    ui.closeProjectPage();
+
+    // No group: no Releases section, and a kept choice lights nothing.
+    window.localStorage.setItem(releasesKey, JSON.stringify({ mode: 'all', releases: 'open', at: 1 }));
+    host.replaceChildren();
+    await load([BEDS(), PATHS()], []);
+    assert.equal(pageFunnel().classList.contains('is-filtered'), false);
+    click(pageFunnel());
+    assert.equal(releaseSet(), null);
+    assert.equal(filterPopover().querySelectorAll('fieldset').length, 1);
+    ui.closeProjectPage();
+  } finally {
+    window.localStorage.clear();
+  }
+});
+
+test('page funnel on Open: a group\'s Move up and Move down count only the shown groups; the hidden released one keeps its place', async () => {
+  window.localStorage.clear();
+  try {
+    await load([BEDS(), PATHS(), SHED()], [SHIPPED_SHED(), OPEN(), NEXT()]);
+    click(pageFunnel());
+    pickRelease('open');
+    assert.deepEqual(groupRows(), ['rel_a', 'rel_n']);
+    await openMenuOf(releaseMenu('rel_a'));
+    assert.deepEqual(entries().filter((label) => label.startsWith(tEn('project.move.submit'))), [tEn('common.action.moveDown')], 'first on screen: no Move up');
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await wait(0);
+    await openMenuOf(releaseMenu('rel_n'));
+    assert.deepEqual(entries().filter((label) => label.startsWith(tEn('project.move.submit'))), [tEn('common.action.moveUp')], 'last on screen: no Move down');
+    clear();
+    releaseGroups = [SHIPPED_SHED(), NEXT(), OPEN()];
+    await choose(tEn('common.action.moveUp'));
+    assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/releases/rel_n', { after: 'rel_s', version: 1 }]], 'before the shown one above, after the hidden one');
+    assert.deepEqual(groupRows(), ['rel_n', 'rel_a']);
+    ui.closeProjectPage();
+  } finally {
+    window.localStorage.clear();
+  }
+});
+
+test('Release groups on Newest first: the heads do not drag, the ⋮ has no Move up or Move down, a line says why; on Manual the drag is back', async () => {
+  const frames = [window.requestAnimationFrame, window.cancelAnimationFrame];
+  window.requestAnimationFrame = () => 1;
+  window.cancelAnimationFrame = () => {};
+  try {
+    releaseOrder = 'newest';
+    // The relay sends them sorted (project-release-display-order.mjs); the page shows them as sent.
+    await load([BEDS()], [NEXT(), OPEN(), SHIPPED()]);
+    assert.deepEqual(shownGroups(), ['rel_n', 'rel_a', 'rel_s']);
+    assert.equal(releaseHead('rel_a').dataset.releaseDrag, undefined, 'no drag handle');
+    assert.match(host.querySelector('.project-releases-order-hint')?.textContent || '', /newest first by version.*Manual in Settings → General → Projects/);
+    await openMenuOf(releaseMenu('rel_a'));
+    assert.deepEqual(entries().filter((label) => label.startsWith(tEn('project.move.submit'))), [], 'no Move up or Move down');
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await wait(0);
+    layOut();
+    pointer(releaseHead('rel_a'), 'pointerdown', 40, 170);
+    pointer(releaseHead('rel_a'), 'pointermove', 40, 180);
+    pointer(document, 'pointermove', 40, 105);
+    pointer(document, 'pointerup', 40, 105);
+    await wait(30);
+    assert.deepEqual(writes(), [], 'a drag sends nothing');
+    assert.deepEqual(shownGroups(), ['rel_n', 'rel_a', 'rel_s']);
+    ui.closeProjectPage();
+
+    releaseOrder = 'manual';
+    await load([BEDS()], [SHIPPED(), OPEN(), NEXT()]);
+    assert.equal(releaseHead('rel_a').dataset.releaseDrag, 'on', 'Manual keeps the drag');
+    assert.equal(host.querySelector('.project-releases-order-hint'), null);
+    layOut();
+    pointer(releaseHead('rel_a'), 'pointerdown', 40, 170);
+    pointer(releaseHead('rel_a'), 'pointermove', 40, 180);
+    pointer(document, 'pointermove', 40, 105);
+    pointer(document, 'pointerup', 40, 105);
+    await wait(30);
+    assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/releases/rel_a', { after: '', version: 3 }]], 'Manual: the drop goes');
+    ui.closeProjectPage();
+  } finally {
+    releaseOrder = 'manual';
+    [window.requestAnimationFrame, window.cancelAnimationFrame] = frames;
   }
 });

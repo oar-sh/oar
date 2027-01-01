@@ -14,6 +14,8 @@
 // The relay stores seconds; the slider works in seconds too and only its label
 // speaks minutes.
 
+import { t } from './i18n-core.mjs';
+
 export const AGENT_SESSIONS_SOCKET_EVENT = 'agent_sessions_settings_updated';
 
 // What the relay enforces when it says nothing else; the markup starts there.
@@ -67,7 +69,7 @@ export function clampAgentPrompts(value, limits = AGENT_SESSIONS_DEFAULT_LIMITS,
 
 /** 0 → "Never ask", 30 → "Ask after 30 prompts". */
 export function formatAgentPromptsLabel(value) {
-  return Number(value) === 0 ? 'Never ask' : `Ask after ${Number(value)} prompts`;
+  return Number(value) === 0 ? t('claude.loopGuard.never', 'Never ask') : t('claude.loopGuard.askAfter', 'Ask after {count} prompts', { count: Number(value) });
 }
 
 function nonNegativeInteger(value) {
@@ -90,16 +92,23 @@ function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 }
 
+// A translated line as HTML with its {name} in <strong>: text and value escaped.
+function withStrong(template, name, value) {
+  return escapeHtml(template).replace(`{${name}}`, () => `<strong>${escapeHtml(value)}</strong>`);
+}
+
+const revokeText = () => t('claude.right.revoke', 'Revoke');
+
 /**
  * The off-list's rows: "Loop guard off for: <title> · Revoke", escaped. The
  * Revoke button carries the conversation id (data-loop-guard-revoke).
  */
 export function loopGuardOffListHtml(entries = [], { disabled = false } = {}) {
   return (Array.isArray(entries) ? entries : []).map((entry) => {
-    const title = entry.title || `session ${entry.conversationId.slice(0, 8)}`;
-    return `<div class="agent-sessions-loop-guard-off-row"><span>Loop guard off for: <strong>${escapeHtml(title)}</strong></span>`
+    const title = entry.title || t('claude.loopGuard.sessionId', 'session {id}', { id: entry.conversationId.slice(0, 8) });
+    return `<div class="agent-sessions-loop-guard-off-row"><span>${withStrong(t('claude.loopGuard.offFor', 'Loop guard off for: {title}'), 'title', title)}</span>`
       + ` <button type="button" class="preview-close agent-sessions-loop-guard-revoke" data-loop-guard-revoke="${escapeHtml(entry.conversationId)}"`
-      + ` aria-label="Revoke: ask again for ${escapeHtml(title)}"${disabled ? ' disabled' : ''}>Revoke</button></div>`;
+      + ` aria-label="${escapeHtml(t('claude.loopGuard.revokeLabel', 'Revoke: ask again for {title}', { title }))}"${disabled ? ' disabled' : ''}>${escapeHtml(revokeText())}</button></div>`;
   }).join('');
 }
 
@@ -110,20 +119,20 @@ export function loopGuardOffListHtml(entries = [], { disabled = false } = {}) {
 // shared/remote-relay-contract.mjs, which the browser cannot import (a test
 // keeps them in step); a right missing here shows its id and a generic line.
 export const AGENT_RIGHT_LABELS = Object.freeze({
-  groups: 'Create session groups',
-  projects: 'Create projects',
-  slices: 'Plan milestones and slices',
-  milestones: 'Close, park and unpark milestones',
-  pipelines: 'Create pipelines',
+  groups: t('claude.right.groups', 'Create session groups'),
+  projects: t('claude.right.projects', 'Create projects'),
+  slices: t('claude.right.slices', 'Plan milestones and slices'),
+  milestones: t('claude.right.milestones', 'Close, park and unpark milestones'),
+  pipelines: t('claude.right.pipelines', 'Create pipelines'),
 });
 export const AGENT_RIGHT_HELP = Object.freeze({
-  groups: 'every agent on this relay may create session groups and place sessions in them without asking',
-  projects: 'every agent on this relay may create a project without asking',
-  slices: 'every agent on this relay may plan a project: add, change, reorder and drop its milestones and slices without asking',
-  milestones: 'every agent on this relay may close, park and unpark a milestone without asking',
-  pipelines: 'every agent on this relay may create a pipeline without asking',
+  groups: t('claude.right.groupsHelp', 'every agent on this relay may create session groups and place sessions in them without asking'),
+  projects: t('claude.right.projectsHelp', 'every agent on this relay may create a project without asking'),
+  slices: t('claude.right.slicesHelp', 'every agent on this relay may plan a project: add, change, reorder and drop its milestones and slices without asking'),
+  milestones: t('claude.right.milestonesHelp', 'every agent on this relay may close, park and unpark a milestone without asking'),
+  pipelines: t('claude.right.pipelinesHelp', 'every agent on this relay may create a pipeline without asking'),
 });
-const AGENT_RIGHT_HELP_FALLBACK = 'every agent on this relay may do this without asking';
+const AGENT_RIGHT_HELP_FALLBACK = t('claude.right.fallbackHelp', 'every agent on this relay may do this without asking');
 const AGENT_RIGHT_LEVEL_VALUES = ['ask', 'always'];
 // A right's id as the relay names them; anything else is not drawn.
 const AGENT_RIGHT_ID = /^[a-z][a-z0-9_-]{0,39}$/;
@@ -183,8 +192,8 @@ export function agentRightLevelsHtml(levels = {}, { disabled = false } = {}) {
     return `<div class="agent-sessions-right" data-agent-right-row="${id}">`
       + `<div class="settings-row agent-sessions-right-row settings-gap-xs" role="radiogroup" aria-labelledby="agent-right-label-${id}">`
       + `<span class="agent-sessions-right-label" id="agent-right-label-${id}">${label}</span>`
-      + `<span class="agent-sessions-right-choices">${radio('ask', 'Ask')}${radio('always', 'Always allow')}</span></div>`
-      + `<div class="settings-help settings-gap-xs">Always allow: ${escapeHtml(agentRightHelp(right))}.</div></div>`;
+      + `<span class="agent-sessions-right-choices">${radio('ask', escapeHtml(t('claude.right.ask', 'Ask')))}${radio('always', escapeHtml(t('claude.right.always', 'Always allow')))}</span></div>`
+      + `<div class="settings-help settings-gap-xs">${escapeHtml(t('claude.right.alwaysHelp', 'Always allow: {help}.', { help: agentRightHelp(right) }))}</div></div>`;
   }).join('');
 }
 
@@ -197,10 +206,10 @@ export function agentRightGrantsHtml(grants = [], { disabled = false } = {}) {
   return (Array.isArray(grants) ? grants : []).map((grant) => {
     const title = grant.title || grant.conversationId;
     const label = agentRightLabel(grant.right);
-    return `<div class="agent-sessions-loop-guard-off-row agent-sessions-right-grant"><span>${escapeHtml(label)} allowed for: <strong>${escapeHtml(title)}</strong></span>`
+    return `<div class="agent-sessions-loop-guard-off-row agent-sessions-right-grant"><span>${withStrong(t('claude.right.allowedFor', '{right} allowed for: {title}', { right: label }), 'title', title)}</span>`
       + ` <button type="button" class="preview-close agent-sessions-right-revoke" data-agent-right-revoke="${escapeHtml(grant.conversationId)}"`
       + ` data-agent-right-revoke-right="${escapeHtml(grant.right)}"`
-      + ` aria-label="Revoke: ${escapeHtml(label)} asks again for ${escapeHtml(title)}"${disabled ? ' disabled' : ''}>Revoke</button></div>`;
+      + ` aria-label="${escapeHtml(t('claude.right.revokeLabel', 'Revoke: {right} asks again for {title}', { right: label, title }))}"${disabled ? ' disabled' : ''}>${escapeHtml(revokeText())}</button></div>`;
   }).join('');
 }
 
@@ -208,13 +217,13 @@ export function agentRightGrantsHtml(grants = [], { disabled = false } = {}) {
 export function agentRightLevelSavedText(right, level) {
   const label = agentRightLabel(right);
   return level === 'always'
-    ? `${label}: always allowed. Every agent on this relay may do it without asking.`
-    : `${label}: agents ask first.`;
+    ? t('claude.right.savedAlways', '{right}: always allowed. Every agent on this relay may do it without asking.', { right: label })
+    : t('claude.right.savedAsk', '{right}: agents ask first.', { right: label });
 }
 
 /** The status line after a grant was revoked. */
 export function agentRightRevokedText(right) {
-  return `${agentRightLabel(right)}: that session asks again.`;
+  return t('claude.right.revoked', '{right}: that session asks again.', { right: agentRightLabel(right) });
 }
 
 /**
@@ -235,7 +244,7 @@ export function clampWaitSeconds(value, limits = AGENT_SESSIONS_DEFAULT_LIMITS, 
 export function formatWaitMinutesLabel(seconds) {
   const value = positiveNumber(seconds);
   if (value === null) return '';
-  return `${Math.round((value / 60) * 10) / 10} min`;
+  return t('claude.wait.minutes', '{minutes} min', { minutes: Math.round((value / 60) * 10) / 10 });
 }
 
 /**
@@ -304,7 +313,7 @@ export function agentSessionsViewModel({ settings = null, unsupported = false, l
       disabled: !known || saving,
     },
     capText: known && cap !== null
-      ? `At most ${Math.floor(cap)} of them work at the same time per conversation.`
+      ? t('claude.sessions.cap', 'At most {count} of them work at the same time per conversation.', { count: Math.floor(cap) })
       : '',
     // The loop guard: 0 or the range, so the input's own step runs from 0.
     agentPrompts: {
@@ -347,14 +356,14 @@ function agentRightsView(rights, saving) {
 export function agentSessionsSavedText(change, settings) {
   if (change === 'enabled') {
     return settings?.enabled === true
-      ? 'Agents may start and use sessions on this relay now.'
-      : 'Agents can no longer start or use sessions on this relay.';
+      ? t('claude.sessions.enabled', 'Agents may start and use sessions on this relay now.')
+      : t('claude.sessions.disabled', 'Agents can no longer start or use sessions on this relay.');
   }
   if (change === 'agentPromptsBeforeAsking') {
     return Number(settings?.agentPromptsBeforeAsking) === 0
-      ? 'The loop guard never asks now.'
-      : `The loop guard asks after ${Number(settings?.agentPromptsBeforeAsking)} prompts between agents.`;
+      ? t('claude.loopGuard.savedNever', 'The loop guard never asks now.')
+      : t('claude.loopGuard.saved', 'The loop guard asks after {count} prompts between agents.', { count: Number(settings?.agentPromptsBeforeAsking) });
   }
-  if (change === 'loopGuardOff') return 'The loop guard asks in that session again.';
-  return `Agents may wait up to ${formatWaitMinutesLabel(settings?.maxWaitSeconds)} per tool call.`;
+  if (change === 'loopGuardOff') return t('claude.loopGuard.revoked', 'The loop guard asks in that session again.');
+  return t('claude.wait.saved', 'Agents may wait up to {wait} per tool call.', { wait: formatWaitMinutesLabel(settings?.maxWaitSeconds) });
 }

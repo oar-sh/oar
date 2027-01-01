@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { relayDbPath, relayToken } from "./e2e-env.mjs";
 import { attemptOf, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -159,7 +160,7 @@ test.describe("path privacy in shared views", () => {
       await expect(section).toBeVisible();
       await expect(section).toContainText("best-effort");
       await expect(section.locator('input[value="filename"]')).toBeChecked();
-      await section.getByLabel("Hide paths and file names").check();
+      await section.getByLabel(tEn("shell.settings.shares.hidePathsFileNames")).check();
       await expect(page.locator("#settings-shares-path-privacy-status")).toContainText("Saved");
       const setting = await request.get("/api/settings/share-path-privacy", { headers });
       expect((await setting.json()).mode).toBe("hide");
@@ -174,7 +175,7 @@ test.describe("path privacy in shared views", () => {
         await sharedContext.close();
       }
 
-      await section.getByLabel("Show every path and file name").check();
+      await section.getByLabel(tEn("shell.settings.shares.showEveryPathFile")).check();
       await expect(page.locator("#settings-shares-path-privacy-status")).toContainText("Saved");
       const shown = await request.get(`/api/shared/${shareToken}`);
       expect(JSON.stringify(await shown.json())).toContain(HOST_FILE);

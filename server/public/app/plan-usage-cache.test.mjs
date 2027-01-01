@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+
+import { tEn } from './i18n-test-helper.mjs';
 import test from 'node:test';
 
 import {
@@ -69,6 +71,7 @@ test('the entry holds the cards and their read times, nothing else of the answer
   assert.deepEqual(stored, {
     v: 2,
     relayId: 'relay-a',
+    locale: 'en',
     savedAt: '2026-10-21T10:00:00.000Z',
     report: { version: 1, generatedAt: ago(0), providers: [card('github', 10)], fetchedAt: { github: ago(MIN) } },
   });
@@ -143,7 +146,7 @@ test('the merge takes the newer read time per card', () => {
   assert.equal(afterFailure.fetchedAt.github, ago(2 * MIN));
   assert.deepEqual(failedLiveCards(kept, failed), ['github']);
   // The same for a card that came back as an error.
-  const errored = report([card('github', null, { status: 'error', error: 'HTTP 500' })], { github: ago(0) }, { live: ['github'] });
+  const errored = report([card('github', null, { status: 'error', error: 'HTTP 500' })], { github: ago(0) }, { live: ['github'] }); // i18n-ignore: protocol values, not shown
   assert.equal(usedOf(mergeUsageReports(kept, errored, { now: NOW }), 'github'), 10);
   assert.deepEqual(failedLiveCards(kept, errored), ['github']);
 
@@ -178,7 +181,7 @@ test('age and staleness: five minutes, one rule for every card', () => {
   assert.equal(usageCardIsStale(null, 'github', NOW), true);
 
   assert.deepEqual([null, 0, 59_999, MIN, 3 * MIN + 5, 59 * MIN, 60 * MIN, 47 * 60 * MIN, 48 * 60 * MIN, 9 * 24 * 60 * MIN].map(usageAgeLabel), [
-    'not read yet', 'read just now', 'read just now', 'read 1 min ago', 'read 3 min ago', 'read 59 min ago',
+    tEn('usage.age.notRead'), 'read just now', 'read just now', 'read 1 min ago', 'read 3 min ago', 'read 59 min ago',
     'read 1 h ago', 'read 47 h ago', 'read 2 d ago', 'read 9 d ago',
   ]);
 });
@@ -204,20 +207,22 @@ test('what a card says about its reading: age, stale, updating and the failed-re
   // A card that was never read has no "from".
   state.failures.set('cursor', { at: NOW });
   assert.deepEqual(usageCardReadState(state, 'cursor', options), {
-    label: 'not read yet', stale: true, updating: false, note: 'live read failed 10:00 · Refresh to retry',
+    label: tEn('usage.age.notRead'), stale: true, updating: false, note: 'live read failed 10:00 · Refresh to retry',
   });
-  assert.deepEqual(usageCardReadState({}, 'github', options), { label: 'not read yet', stale: true, updating: false, note: '' });
+  assert.deepEqual(usageCardReadState({}, 'github', options), { label: tEn('usage.age.notRead'), stale: true, updating: false, note: '' });
 });
 
 /** A flow over a scripted relay: every call is recorded; `answers` are taken in order. */
-function flowHarness({ stored = null, relayId = 'relay-a', answers = [], open = true } = {}) {
+function flowHarness({ stored = null, relayId = 'relay-a', answers = [], open = true, storedLocale = 'en', locale = 'en' } = {}) {
   const storage = fakeStorage();
-  if (stored) writeUsageCache(storage, stored, { basePath: '/', relayId, now: NOW });
+  if (stored) writeUsageCache(storage, stored, { basePath: '/', relayId, now: NOW, locale: storedLocale });
   const calls = [];
   const renders = [];
   const paints = [];
   const harness = { storage, calls, renders, paints, clock: NOW, open, answers: [...answers] };
+  harness.locale = locale;
   harness.flow = createUsageFlow({
+    locale: () => harness.locale,
     storage: () => storage,
     basePath: '/',
     now: () => harness.clock,
@@ -444,6 +449,28 @@ test('another relay answering on the same address gets its own entry, not the ot
   assert.equal(readUsageCache(harness.storage, { basePath: '/' }).relayId, 'relay-b');
 });
 
+test('the relay writes the cards in the page\'s locale: kept cards of another locale are not shown or merged', async () => {
+  const storage = fakeStorage();
+  writeUsageCache(storage, report([card('github', 10)], { github: ago(MIN) }), { basePath: '/', relayId: 'relay-a', now: NOW, locale: 'de' });
+  assert.equal(readUsageCache(storage, { basePath: '/', locale: 'de' }).relayId, 'relay-a');
+  assert.equal(readUsageCache(storage, { basePath: '/', locale: 'en' }), null);
+  // An entry from before the locale was kept is English.
+  storage.items.set('oar.usage.report.v2:relay-a', JSON.stringify({ v: 2, relayId: 'relay-a', savedAt: ago(0), report: report([card('github', 10)], { github: ago(MIN) }) }));
+  assert.equal(readUsageCache(storage, { basePath: '/', locale: 'en' }).relayId, 'relay-a');
+  assert.equal(readUsageCache(storage, { basePath: '/', locale: 'fr' }), null);
+
+  // Kept in German, the page now in English: nothing is drawn before the relay answers, and its answer is taken alone.
+  const harness = flowHarness({ stored: report([card('github', 10), card('claude', 20)], { github: ago(MIN), claude: ago(MIN) }), storedLocale: 'de', answers: [cachedAnswer([card('github', 11)], { github: ago(0) })] });
+  assert.equal(harness.flow.restore(), null);
+  await harness.flow.open(() => 'github');
+  assert.deepEqual(harness.flow.report().providers.map((entry) => entry.provider), ['github']);
+  // The language changes while the page holds a report: the next answer replaces it.
+  harness.locale = 'ja';
+  harness.flow.take(cachedAnswer([card('claude', 3)], { claude: ago(0) }));
+  assert.deepEqual(harness.flow.report().providers.map((entry) => entry.provider), ['claude']);
+  assert.equal(JSON.parse(harness.storage.items.get('oar.usage.report.v2:relay-a')).locale, 'ja');
+});
+
 test('keep replaces the kept report (a card changed on the page)', () => {
   const harness = flowHarness({ stored: report([card('openai', 1)], { openai: ago(MIN) }) });
   const kept = harness.flow.restore();
@@ -467,7 +494,7 @@ test('a kept card keeps its token twins and money marks; one kept without them r
   assert.deepEqual(readUsageCache(storage, { relayId: 'relay-a' }).report.providers, now.providers);
 
   // An entry written before the figures had the fields: nothing is added on the way back.
-  const strip = (value) => JSON.parse(JSON.stringify(value, (key, entry) => (key === 'tokens' || key === 'money' ? undefined : entry)));
+  const strip = (value) => JSON.parse(JSON.stringify(value, (key, entry) => (key === 'tokens' || key === 'money' ? undefined : entry))); // i18n-ignore: protocol values, not shown
   const before = strip(now);
   writeUsageCache(storage, before, { basePath: '/', relayId: 'relay-b', now: NOW });
   const read = readUsageCache(storage, { relayId: 'relay-b' }).report.providers;

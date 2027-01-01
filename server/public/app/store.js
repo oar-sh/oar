@@ -13,6 +13,7 @@ import { isPhoneLandscapeLayout, shouldCollapseListAfterPick, syncPhoneLandscape
 import { FONT_SCALE_CHANGE_EVENT, getUiScale } from './font-scaling.js';
 import { providerSessionLabel, resolveConversationProviderType } from './conversation-provider-indicator.mjs';
 import { appBaseFromPathname } from './app-base.mjs';
+import { activeLocale, fmtDate as formatDate, fmtNumber, sourceFormats, t, tp } from './i18n-core.mjs';
 
 function resolveAppBase() {
   const configuredBase = typeof window.__COPILOT_APP_CONFIG?.basePath === 'string'
@@ -562,44 +563,27 @@ export function formatBytes(bytes) {
     idx += 1;
   }
   const rounded = idx === 0 ? Math.round(size) : Math.round(size * 10) / 10;
-  return `${rounded} ${units[idx]}`;
+  // RC3's digits ("1.5 KB") in English, the UI locale's in another language.
+  return `${sourceFormats().fmtNumber(rounded, { maximumFractionDigits: 1, useGrouping: false })} ${units[idx]}`;
 }
 
-// fmtDate's formatters, kept: toLocaleTimeString/toLocaleDateString build one
-// on every call, most of fmtDate's time on a long chat. Each is built as those
-// build theirs (the default locale and time zone, the same options), so the
-// text is the same. They are built again when the language (navigator.language)
-// or the time zone (its offset now) changes.
+// fmtDate: the time of a message, a row or a card, through the library's
+// formatters (kept per locale, browser language and time zone; in English
+// the text toLocaleTimeString/toLocaleDateString give). Today shows the time
+// only, another day its month and day before it.
 const DATE_FORMAT_OPTIONS = Object.freeze({
   time: Object.freeze({ hour: '2-digit', minute: '2-digit' }),
   day: Object.freeze({ month: 'short', day: 'numeric' }),
 });
-const dateFormatters = new Map();
-let dateFormattersFor = null;
-
-function dateFormatter(kind, now) {
-  const environment = `${globalThis.navigator?.language || ''}|${now.getTimezoneOffset()}`;
-  if (environment !== dateFormattersFor) {
-    dateFormatters.clear();
-    dateFormattersFor = environment;
-  }
-  let formatter = dateFormatters.get(kind);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat([], DATE_FORMAT_OPTIONS[kind]);
-    dateFormatters.set(kind, formatter);
-  }
-  return formatter;
-}
 
 export function fmtDate(iso) {
   if (!iso) return '';
   const timestampMs = parseTimestampMs(iso);
   if (!timestampMs) return '';
   const d = new Date(timestampMs);
-  const now = new Date();
-  const time = dateFormatter('time', now).format(d);
-  if (d.toDateString() === now.toDateString()) return time;
-  return `${dateFormatter('day', now).format(d)} ${time}`;
+  const time = formatDate(d, DATE_FORMAT_OPTIONS.time);
+  if (d.toDateString() === new Date().toDateString()) return time;
+  return `${formatDate(d, DATE_FORMAT_OPTIONS.day)} ${time}`;
 }
 
 export function parseTimestampMs(value) {
@@ -873,7 +857,7 @@ export function updateSessionPill(conversation, runtimeSession) {
     title.dataset.sdkSessionId = sdkSessionId;
     // The copy toast names the same provider.
     title.dataset.sdkSessionProvider = providerType;
-    title.title = `${providerSessionLabel(providerType)} ${sdkSessionId} (click to copy)`;
+    title.title = t('core.session.copyTitle', '{provider} {id} (click to copy)', { provider: providerSessionLabel(providerType), id: sdkSessionId });
   }
 
   const usageSummary = runtimeSession?.sessionUsageSummary
@@ -887,16 +871,19 @@ export function updateSessionPill(conversation, runtimeSession) {
   const planMonthlyPercentUsed = Number(usageSummary?.planMonthlyPercentUsed ?? usageSummary?.plan_monthly_percent_used);
   if (!usageLine) return;
   const parts = [];
+  // RC3's toFixed in English: it rounds the binary value (1.005 -> "1.00"),
+  // where Intl rounds the decimal half-up ("1.01"). Another language: its digits.
+  const fixed = (value, digits) => (activeLocale() === 'en' ? value.toFixed(digits) : fmtNumber(value, { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }));
   if (Number.isFinite(aicUsed) && aicUsed >= 0) {
-    parts.push(`Session: ${aicUsed.toFixed(2)} AIC used`);
+    parts.push(t('core.usage.aicUsed', 'Session: {amount} AIC used', { amount: fixed(aicUsed, 2) }));
   } else if (Number.isFinite(planCreditsUsed) && planCreditsUsed > 0) {
-    parts.push(`Session plan: ${planCreditsUsed.toFixed(3)} credits used`);
+    parts.push(t('core.usage.planCreditsUsed', 'Session plan: {amount} credits used', { amount: fixed(planCreditsUsed, 3) }));
   }
   if (Number.isFinite(planMonthlyPercentUsed) && planMonthlyPercentUsed > 0) {
-    parts.push(`${planMonthlyPercentUsed.toFixed(3)}% monthly plan`);
+    parts.push(t('core.usage.monthlyPlan', '{percent}% monthly plan', { percent: fixed(planMonthlyPercentUsed, 3) }));
   }
   if (Number.isFinite(premiumRequests) && premiumRequests >= 0) {
-    parts.push(`${Math.trunc(premiumRequests)} premium request${Math.trunc(premiumRequests) === 1 ? '' : 's'}`);
+    parts.push(tp('core.usage.premiumRequests', { one: '{count} premium request', other: '{count} premium requests' }, { count: Math.trunc(premiumRequests) }));
   }
   if (!parts.length) {
     usageLine.textContent = '';
@@ -920,8 +907,8 @@ export function updateCompactButton() {
   const canCompact = !!(currentConvId && conv && !conv.archived && !compactInFlight);
   btn.disabled = !canCompact;
   btn.title = canCompact
-    ? 'Compact conversation into a fresh session'
-    : (compactInFlight ? 'Compacting conversation…' : 'Open an active conversation to compact');
+    ? t('core.compact.title', 'Compact conversation into a fresh session')
+    : (compactInFlight ? t('core.compact.inFlight', 'Compacting conversation…') : t('core.compact.needsConversation', 'Open an active conversation to compact'));
 }
 
 export function updateCliStatus() {
@@ -949,10 +936,10 @@ export function updateCliStatus() {
   // The dot lives in the sidebar, which is an off-canvas drawer on mobile. The
   // burger toggle stays on screen, so it carries the same tone on its bars.
   if (burger) burger.dataset.relayTone = dotState.tone;
-  if (text) text.textContent = cliOnline ? 'CLI online' : 'CLI offline';
+  if (text) text.textContent = cliOnline ? t('core.cli.online', 'CLI online') : t('core.cli.offline', 'CLI offline');
   if (changeCwdBtn) {
     changeCwdBtn.disabled = false;
-    changeCwdBtn.title = 'Change the next launch CWD';
+    changeCwdBtn.title = t('core.cwd.changeTitle', 'Change the next launch CWD');
   }
   if (banner) {
     if (cliOnline) banner.classList.remove('visible');
@@ -1660,7 +1647,7 @@ export function setHistoryRefreshInFlight(value) {
       return;
     }
     refreshBtn.disabled = historyRefreshInFlight;
-    refreshBtn.textContent = historyRefreshInFlight ? '🔄️ Refreshing…' : '🔄️ Refresh history';
+    refreshBtn.textContent = `🔄️ ${historyRefreshInFlight ? t('core.history.refreshing', 'Refreshing…') : t('core.history.refresh', 'Refresh history')}`;
   }
 }
 
@@ -1802,7 +1789,7 @@ export function setSummaryModalLoading(loading) {
   if (refreshBtn) {
     refreshBtn.hidden = !summaryModalState.refresh;
     refreshBtn.disabled = summaryModalState.loading || !summaryModalState.refresh;
-    refreshBtn.textContent = summaryModalState.loading ? 'Loading…' : 'Refresh';
+    refreshBtn.textContent = summaryModalState.loading ? t('common.status.loading', 'Loading…') : t('common.action.refresh', 'Refresh');
   }
   // Freeze/unfreeze all action buttons inside the modal body while a request is in flight.
   // data-keep-disabled marks buttons that were rendered disabled for their own reason
@@ -1856,7 +1843,7 @@ export function renderSummaryModalContent({ title, subtitle = '', bodyHtml = '',
   const bodyEl = document.getElementById('summary-modal-body');
   const staleModelSaveBtn = document.getElementById('summary-modal-save-models');
   if (staleModelSaveBtn) staleModelSaveBtn.remove();
-  if (titleEl) titleEl.textContent = String(title || 'Details').trim() || 'Details';
+  if (titleEl) titleEl.textContent = String(title || '').trim() || t('common.action.details', 'Details');
   if (subtitleEl) subtitleEl.textContent = String(subtitle || '').trim();
   if (bodyEl) bodyEl.innerHTML = bodyHtml || '';
   setSummaryModalLoading(false);
@@ -1881,7 +1868,7 @@ export function closeSummaryModal() {
   const titleEl = document.getElementById('summary-modal-title');
   const subtitleEl = document.getElementById('summary-modal-subtitle');
   const bodyEl = document.getElementById('summary-modal-body');
-  if (titleEl) titleEl.textContent = 'Details';
+  if (titleEl) titleEl.textContent = t('common.action.details', 'Details');
   if (subtitleEl) subtitleEl.textContent = '';
   if (bodyEl) bodyEl.innerHTML = '';
   setSummaryModalLoading(false);

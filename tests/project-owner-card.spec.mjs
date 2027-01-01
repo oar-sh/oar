@@ -9,6 +9,7 @@ import { readRelaySecretsFile, relaySecretsPath } from "../server/services/owner
 import { createProjectService } from "../server/services/project-service.mjs";
 import { REMOTE_RELAY_SETTING_KEYS } from "../shared/remote-relay-contract.mjs";
 import { mintAgentTokenWithKey } from "../shared/relay-credentials.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The owner verifies: a slice flagged "owner verifies" that an agent marks
@@ -182,8 +183,8 @@ test.describe.serial("the owner verifies", () => {
     // The open Inbox learns of it through the socket.
     const card = page.locator(`.inbox-view .inbox-item[data-item-id="${item.id}"]`);
     await expect(card).toBeVisible();
-    await expect(card.locator(".inbox-item-kind")).toHaveText("Verify · waits on you");
-    await expect(card.locator(".inbox-item-header")).toHaveText("Project Harbour lights");
+    await expect(card.locator(".inbox-item-kind")).toHaveText(tEn("inbox.verify.label"));
+    await expect(card.locator(".inbox-item-header")).toHaveText(tEn("inbox.card.project", { name: "Harbour lights" }));
     await expect(card.locator(".inbox-item-question")).toHaveText("lamps · Fit the lamps");
     await expect(card.locator(".inbox-item-detail-text")).toHaveText(XSS_NOTE);
     expect(await card.locator("img, strong, b").count()).toBe(0);
@@ -232,7 +233,7 @@ test.describe.serial("the owner verifies", () => {
     await expect(card).toBeVisible({ timeout: 30_000 });
     await expect(card.locator(".inbox-item-question")).toHaveText("wiring · Lay the wiring");
     const open = card.locator(".inbox-open-there-button");
-    await expect(open).toHaveText("Open there");
+    await expect(open).toHaveText(tEn("common.action.openThere"));
     await expect(open).toHaveAttribute("href", `${relayA.baseUrl}/`);
     await expect(card.locator(".inbox-verify-accept, .inbox-verify-reject, .inbox-answer-text")).toHaveCount(0);
     await expect(card).not.toContainText("Wiring tested end to end.");
@@ -255,7 +256,7 @@ test.describe.serial("the owner verifies", () => {
     }
 
     await card.locator(".inbox-verify-reject").click();
-    await expect(page.locator("#relay-toast")).toContainText("Say in the note why you reject it.");
+    await expect(page.locator("#relay-toast")).toContainText(tEn("inbox.notice.rejectNeedsNote"));
     expect(sliceRow("wiring").state).toBe("implemented");
     await card.locator(".inbox-answer-text").fill("The junction box is open.");
     await card.locator(".inbox-verify-reject").click();

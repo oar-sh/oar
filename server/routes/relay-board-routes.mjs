@@ -3,7 +3,7 @@
 import { persistConversationPreferences, readPlanOnly } from '../services/conversation-preferences-service.mjs';
 import { fallbackReasoningEffort } from '../services/conversation-model-fallback.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
-import { notPerson } from '../services/relay-principal.mjs';
+import { agentTargetGuard, notPerson } from '../services/relay-principal.mjs';
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { AUTH_ERROR_CODES, AUTH_PERSON_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
 import {
@@ -134,6 +134,7 @@ export function registerRelayBoardRoutes(app, deps) {
     remoteRelayInbound = null,
     claudeCloudSessionService = null,
   } = deps;
+  const bind = agentTargetGuard(deps.sameConversation, stmts);
 
   /**
    * The effort the follow-up runs with when the model id carries none: the
@@ -206,7 +207,7 @@ export function registerRelayBoardRoutes(app, deps) {
     res.json({ board: formatRelayBoardRow(row) });
   });
 
-  app.post('/api/relay-board', auth, (req, res) => {
+  app.post('/api/relay-board', auth, bind, (req, res) => {
     const {
       queueId,
       messageId,

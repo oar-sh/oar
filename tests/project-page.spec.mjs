@@ -7,13 +7,14 @@ import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { PROJECT_REF_COLUMN } from "../server/migrations/0045-session-project-ref.mjs";
 import { createRelayAskService } from "../server/services/relay-ask-service.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * A project's page, opened from its name in the Projects view, on a relay of
  * its own:
  *
- * - its five blocks in order: the milestones (the current one open), what
- *   waits on the owner, what runs now, the usage, the changes;
+ * - its four blocks in order: the milestones (the current one open), what
+ *   waits on the owner, what runs now, the changes;
  * - every name and title is text: HTML in them shows as written;
  * - Verify on the page settles the card, and the slice shows Verified;
  * - Back shows the list at the project;
@@ -120,10 +121,10 @@ test.describe.serial("a project's page", () => {
     relay = null;
   });
 
-  test("desktop: five blocks in order, text stays text, Verify settles the card, Back shows the list at the project", async ({ page }) => {
+  test("desktop: four blocks in order, text stays text, Verify settles the card, Back shows the list at the project", async ({ page }) => {
     const projectPage = await openPage(page, DESKTOP);
     await expect(projectPage.locator(".project-page-name")).toHaveText(XSS_NAME);
-    expect(await projectPage.locator("[data-block]").evaluateAll((nodes) => nodes.map((node) => node.dataset.block))).toEqual(["milestones", "waiting", "running", "usage", "changes"]);
+    expect(await projectPage.locator("[data-block]").evaluateAll((nodes) => nodes.map((node) => node.dataset.block))).toEqual(["milestones", "waiting", "running", "changes"]);
     const folds = projectPage.locator(".project-milestone-fold");
     await expect(folds.nth(0)).toHaveJSProperty("open", true);
     await expect(folds.nth(1)).toHaveJSProperty("open", false);
@@ -138,8 +139,8 @@ test.describe.serial("a project's page", () => {
     await waiting.locator(".inbox-answer-text").fill("rows look even");
     await waiting.locator('[data-inbox-action="verify"]').click();
     await expect(waiting.locator(".inbox-verify")).toHaveCount(0);
-    await expect(projectPage.locator('[data-slice-id] .project-slice-chip', { hasText: "Verified" })).toHaveCount(1);
-    await expect(projectPage.locator('[data-block="changes"] .project-page-change').first()).toContainText("You");
+    await expect(projectPage.locator('[data-slice-id] .project-slice-chip', { hasText: tEn("project.state.verified") })).toHaveCount(1);
+    await expect(projectPage.locator('[data-block="changes"] .project-page-change').first()).toContainText(tEn("project.who.owner"));
 
     await projectPage.locator('[data-page-action="back"]').click();
     const view = page.locator(".projects-view");
@@ -169,7 +170,7 @@ test.describe.serial("a project's page", () => {
     // Move to milestone… is in the slice's "…" menu.
     const openMove = async () => {
       await gravel().locator('[data-page-action="slice-menu"]').click();
-      await page.locator(".context-menu button", { hasText: "Move to milestone…" }).click();
+      await page.locator(".context-menu button", { hasText: tEn("project.sliceMenu.move") }).click();
     };
     // A move reloads the page, and the relay's word of it (projects_changed)
     // reloads it once more a little later: both repaint the slice's row. The
@@ -220,7 +221,7 @@ test.describe.serial("a project's page", () => {
     // And back into the parked one, at the end; it counts nowhere.
     await openMove();
     await dialog.locator('select[name="milestone"]').selectOption({ label: "Paths (parked: counts nowhere)" });
-    await expect(dialog.locator('select[name="after"] option')).toHaveText(["At the end"]);
+    await expect(dialog.locator('select[name="after"] option')).toHaveText([tEn("project.move.atEnd")]);
     await moved(() => dialog.locator(".project-reopen-submit").click());
     await expect(paths).toHaveJSProperty("open", true);
     await expect(paths.locator(".project-slice-key", { hasText: /^gravel$/ })).toHaveCount(1);
@@ -235,7 +236,7 @@ test.describe.serial("a project's page", () => {
     await gear.click();
     const dialog = page.locator("dialog.project-settings-dialog");
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByRole("heading", { name: "Project settings" })).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: tEn("project.toolbar.settings") })).toBeVisible();
     const fold = dialog.locator(".project-settings");
     await expect(fold.locator('[name="name"]')).toHaveValue(XSS_NAME);
     expect(await fold.locator("img, b").count()).toBe(0);
@@ -381,10 +382,10 @@ test.describe.serial("a project's page", () => {
           const marks = (node) => node.locator(".project-activity-slot > *");
 
           // Soil's first turn still waits in the queue: its session works now.
-          await expect(slice("soil").locator('.project-activity-spinner[role="img"][aria-label="Active now"]')).toHaveCount(1);
+          await expect(slice("soil").locator(`.project-activity-spinner[role="img"][aria-label="${tEn("project.mark.active")}"]`)).toHaveCount(1);
           await expect(marks(slice("seeds"))).toHaveCount(0);
-          await expect(head("Raised beds").locator('.project-activity-spinner[aria-label="Work running"]')).toHaveCount(1);
-          await expect(head("Hedge row 24").locator('.project-activity-done[aria-label="Done"]')).toHaveText("✓");
+          await expect(head("Raised beds").locator(`.project-activity-spinner[aria-label="${tEn("project.mark.running")}"]`)).toHaveCount(1);
+          await expect(head("Hedge row 24").locator(`.project-activity-done[aria-label="${tEn("project.mark.done")}"]`)).toHaveText("✓");
           await expect(marks(head("Hedge row 1"))).toHaveCount(0);
           const bar = head("Raised beds").locator('[role="progressbar"]');
           await expect(bar).toBeVisible();
@@ -401,8 +402,8 @@ test.describe.serial("a project's page", () => {
             expect(queued.status, JSON.stringify(queued.payload)).toBe(200);
             started = true;
           }
-          await expect(slice("gravel").locator('[aria-label="Active now"]')).toHaveCount(1);
-          await expect(head("Paths").locator('[aria-label="Work running"]')).toHaveCount(1);
+          await expect(slice("gravel").locator(`[aria-label="${tEn("project.mark.active")}"]`)).toHaveCount(1);
+          await expect(head("Paths").locator(`[aria-label="${tEn("project.mark.running")}"]`)).toHaveCount(1);
 
           // Every slot one width, a mark in it or none. Not those inside a
           // folded milestone (gravel's, in Paths): what a closed fold holds
@@ -491,7 +492,7 @@ test.describe.serial("a project's page", () => {
             "no news · relay B · helping (model-x)",
           ]);
           const stale = slice("seeds").locator(".project-live-chip.is-stale");
-          await expect(stale).toHaveAttribute("title", "No news from this session for over 2 minutes.");
+          await expect(stale).toHaveAttribute("title", tEn("project.live.staleTitle"));
           expect(await stale.evaluate((node) => getComputedStyle(node).borderTopStyle)).toBe("dashed");
           await expect(beds.locator("summary .project-milestone-agents")).toHaveText("4 agents active");
           await expect(beds.locator(":scope > .project-live.is-milestone .project-live-chip")).toHaveText("working · relay B · orchestrating (model-x)");

@@ -9,6 +9,7 @@ import {
   questionsPanelTitle,
   questionsTwinLabel,
 } from './questions-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 const NOW = Date.parse('2026-05-14T09:00:00.000Z');
 const minutesAgo = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
@@ -68,10 +69,10 @@ test('the badge: nothing at zero, the open count, or the urgent count marked', (
 test('labels: tooltip, ︙ twin and panel head', () => {
   assert.equal(questionsAria({ pending: 5, urgent: 2 }), 'Questions (2 urgent of 5 open)');
   assert.equal(questionsAria({ pending: 3, urgent: 0 }), 'Questions (3 open)');
-  assert.equal(questionsAria({}), 'Questions');
+  assert.equal(questionsAria({}), tEn('commands.questions.title'));
   assert.equal(questionsTwinLabel({ pending: 3, urgent: 1 }), '📓 Questions (1 urgent)');
   assert.equal(questionsTwinLabel({ pending: 3, urgent: 0 }), '📓 Questions (3 open)');
-  assert.equal(questionsTwinLabel({}), '📓 Questions');
+  assert.equal(questionsTwinLabel({}), tEn('shell.menu.questions'));
   assert.equal(questionsPanelTitle({ pending: 5, urgent: 2 }), '📓 Questions · 2 urgent · 5 open');
   assert.equal(questionsPanelTitle({ pending: 3, urgent: 0 }), '📓 Questions · 3 open');
   assert.equal(questionsPanelTitle({}), '📓 Questions · none open');

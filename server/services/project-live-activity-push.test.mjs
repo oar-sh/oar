@@ -26,14 +26,14 @@ const MILESTONE = 'mst_beds';
  * the link service for (the pairing's id); `deliver()` plays one fetch: the
  * body the rider gives and the home's answer to it.
  */
-function setup({ home = HOME, pairings = [HOME_ENTRY] } = {}) {
+function setup({ home = HOME, pairings = [HOME_ENTRY], selfRelayId = () => SELF } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   let clock = T0;
   const world = { inbound: true, pairings: pairings.map((entry) => ({ ...entry })), states: new Map(), fetched: [], own: [] };
   const push = createProjectLivePush({
     db,
-    selfRelayId: () => SELF,
+    selfRelayId,
     relays: { list: () => world.pairings, getSelfSettings: () => ({ inboundEnabled: world.inbound }) },
     links: () => ({ fetchNow: async (entryId) => { world.fetched.push(entryId); } }),
     store: () => ({ takeOwn: (list) => { world.own.push(list); return { accepted: list.length, refused: [] }; } }),
@@ -294,4 +294,15 @@ test('the state comes from the session itself: a turn that runs is working', () 
   assert.equal(push.read().get('conv-1').entry.state, 'idle');
   described = { state: 'running', lastActivityAt: '2026-12-20T09:05:00.000Z' };
   assert.deepEqual([push.read().get('conv-1').entry.state, push.read().get('conv-1').entry.lastActivityAt], ['working', '2026-12-20T09:05:00.000Z']);
+});
+
+test('a relay with no linked session asks for no relay id; the first linked session does', () => {
+  let asked = 0;
+  const s = setup({ selfRelayId: () => { asked += 1; return SELF; } });
+  s.db.prepare('INSERT INTO conversations (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)').run('conv-plain', 'Plain', AT, AT);
+  assert.deepEqual(s.round(), null);
+  assert.equal(asked, 0, 'a tick over sessions without a project link never asks for the id (it would make one)');
+  s.session('conv-1');
+  assert.deepEqual(brief(s.round()), [['conv-1', 'working']]);
+  assert.ok(asked >= 1, 'a linked session asks for it (its first use makes it)');
 });

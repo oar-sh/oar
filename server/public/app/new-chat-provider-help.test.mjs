@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { newChatProviderOptions } from './new-chat-providers.mjs';
 import { newChatProviderHelpText } from './new-chat-provider-help.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 test('every provider New Chat lists has its help line', () => {
   const on = { enabled: true };
@@ -15,7 +16,7 @@ test('every provider New Chat lists has its help line', () => {
 
 test('native OpenAI says it runs Claude Code on OpenAI\'s API, apart from the BYOK provider', () => {
   assert.match(newChatProviderHelpText('openai-api'), /Claude Code .* OpenAI's own API/);
-  assert.equal(newChatProviderHelpText('openai'), 'OpenAI models use your saved BYOK API key.');
+  assert.equal(newChatProviderHelpText('openai'), tEn('newChat.help.openai'));
 });
 
 test('a Codex chat says it runs Codex on the OpenAI key, not Claude Code', () => {

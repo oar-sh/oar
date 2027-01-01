@@ -19,12 +19,15 @@ export function singlesFoldId(groupId) {
  * released group starts folded). A slice in another group than its
  * milestone's goes into that group's `singles` as it is; its milestone keeps
  * a greyed copy in its place (`elsewhere`: the group's key), so nothing is
- * shown twice as active. Call it once the slice models are complete.
+ * shown twice as active. `hidden`: the ids of the groups the page funnel
+ * leaves out (`hidden` true on theirs): their milestones and singles stay in
+ * them, out of view with them. Call it once the slice models are complete.
  */
-export function releaseNesting(milestones, releases) {
+export function releaseNesting(milestones, releases, hidden = null) {
   const groups = Array.isArray(releases?.groups) ? releases.groups.filter((group) => toText(group?.id)) : [];
   if (!groups.length) return null;
-  const nests = new Map(groups.map((group) => [group.id, { group, milestones: [], singles: [], open: !group.released }]));
+  const out = new Set(hidden || []);
+  const nests = new Map(groups.map((group) => [group.id, { group, milestones: [], singles: [], open: !group.released, hidden: out.has(group.id) }]));
   const homeOf = new Map();
   for (const group of groups) for (const id of group.milestones || []) if (!homeOf.has(id)) homeOf.set(id, group.id);
   const ungrouped = [];
@@ -71,6 +74,8 @@ export const RELEASES_CSS = `
   .project-releases { margin: 0 0 calc(10px * var(--ui-scale)); }
   .project-releases-title, .project-ungrouped-title { margin: 0 0 calc(4px * var(--ui-scale)); font-size: var(--fs-meta-sm); color: var(--muted); font-weight: 600; }
   .project-ungrouped-title { margin-top: calc(10px * var(--ui-scale)); }
+  /* Sorted by version (Settings → General → Projects): why the heads do not drag. */
+  .project-releases-order-hint { margin: 0 0 calc(4px * var(--ui-scale)); color: var(--muted); font-size: var(--fs-meta-xs); }
   .project-release-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: calc(6px * var(--ui-scale)); }
   .project-release { position: relative; border: 1px solid var(--border); border-radius: calc(8px * var(--ui-scale)); padding: calc(6px * var(--ui-scale)) calc(8px * var(--ui-scale)); }
   .project-release.is-released > .project-release-fold > .project-release-head { opacity: 0.85; }

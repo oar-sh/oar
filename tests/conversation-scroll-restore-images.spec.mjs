@@ -21,7 +21,7 @@ test.afterAll(() => settleFakeWorkers());
  *
  * The images are uploads in user messages, generated images in replies and
  * plain-path embeds in a reply's markdown; their bytes are held back by a
- * route for a while after the transcript is drawn.
+ * route until the test lets them in, after the transcript is drawn.
  *
  * The isolated server runs no CLI, so the turns are dequeued rows answered by
  * the spec in the worker's place.
@@ -64,10 +64,15 @@ function solidPng(width, height, [red, green, blue]) {
   ]);
 }
 
-// Every image another size and colour, so none shares another's bytes.
+// Every image another size and colour, so none shares another's bytes. All
+// stay under the floors of the transcript's caps on a picture (index.html:
+// --msg-attachment-max-height at least 140px, --msg-attachment-max-width at
+// least 180px): a capped picture follows the pane's height, so a line that
+// shows above the composer later (the CLI offline note) would shrink the rows
+// above the message read after the hold let go.
 function imageFor(index) {
-  const width = 220 + ((index * 37) % 140);
-  const height = 120 + ((index * 53) % 120);
+  const width = 100 + ((index * 37) % 80);
+  const height = 60 + ((index * 53) % 80);
   return solidPng(width, height, [(index * 61) % 256, (index * 113) % 256, (index * 29 + 90) % 256]);
 }
 
@@ -137,14 +142,30 @@ async function addImageTurn(request, headers, conversationId, index, stamp, imag
   }
 }
 
-// Holds the image bytes back by `delayMs` while it is set.
+// Holds the image bytes back while the gate is shut, until open() lets them
+// through: the test, not a timer, decides when they arrive, so a slow machine
+// cannot let them in before the step that needs them on their way.
 async function holdImages(page) {
-  const gate = { delayMs: 0, held: 0 };
+  let release = () => {};
+  const gate = {
+    shut: false,
+    held: 0,
+    opened: Promise.resolve(),
+    close() {
+      if (gate.shut) return;
+      gate.shut = true;
+      gate.opened = new Promise((resolve) => { release = resolve; });
+    },
+    open() {
+      gate.shut = false;
+      release();
+    },
+  };
   const isImage = (url) => /\/api\/(?:upload\/[0-9a-f]{64}\/content|generated-image\/|drives\/file\b)/.test(url.pathname);
   await page.route(isImage, async (route) => {
-    if (gate.delayMs > 0) {
+    if (gate.shut) {
       gate.held += 1;
-      await sleep(gate.delayMs);
+      await gate.opened;
     }
     await route.continue().catch(() => {});
   });
@@ -208,6 +229,7 @@ async function runScenario({ page, request }, {
   const long = await seedConversation(request, headers, "Plan the seed tray shelf", stamp);
   const short = await seedConversation(request, headers, "Count the plant labels", stamp);
   const report = (line) => console.log(`[scroll-restore-images:${name}] ${line}`);
+  let gate = null;
   try {
     for (let index = 1; index <= turns; index += 1) {
       await addImageTurn(request, headers, long.conversationId, index, stamp, imageTurns);
@@ -231,7 +253,7 @@ async function runScenario({ page, request }, {
         else document.addEventListener("DOMContentLoaded", add, { once: true });
       });
     }
-    const gate = await holdImages(page);
+    gate = await holdImages(page);
 
     const pick = async (id) => {
       if (touch) {
@@ -268,7 +290,8 @@ async function runScenario({ page, request }, {
     }, target);
     expect(imagesAbove, "images above the message read").toBeGreaterThan(2);
 
-    gate.delayMs = 1500;
+    // From here the images wait for the test to let them in.
+    gate.close();
     if (mode === "reload") {
       await page.reload();
       await page.waitForFunction(() => typeof window.openConversation === "function");
@@ -305,6 +328,7 @@ async function runScenario({ page, request }, {
       const scrolledTo = await scrollTopOf(page);
       const scrolledOffset = await offsetOf(page, target);
       expect(await pendingImages(page), "the images are still on their way after the scroll").toBeGreaterThan(0);
+      gate.open();
       await waitForImages(page);
       const after = await scrollTopOf(page);
       report(`reader scrolled to ${scrolledTo} (message read at ${scrolledOffset}px); after the images ${after}, message read at ${await offsetOf(page, target)}px`);
@@ -312,6 +336,7 @@ async function runScenario({ page, request }, {
       return;
     }
 
+    gate.open();
     await waitForImages(page);
     const settled = await offsetOf(page, target);
     report(`message read at ${settled}px after the images (${gate.held} held back)`);
@@ -321,10 +346,12 @@ async function runScenario({ page, request }, {
     if (mode === "reload") {
       // An older page above the message read, its images late too.
       const heldBefore = gate.held;
+      gate.close();
       await loadOlderOnce(page);
       await sleep(200);
       const afterPage = await offsetOf(page, target);
       const pendingOlder = await pendingImages(page);
+      gate.open();
       await waitForImages(page);
       const afterOlder = await offsetOf(page, target);
       report(`older page: message read at ${afterPage}px with ${pendingOlder} images on their way, ${afterOlder}px after them (${gate.held - heldBefore} held back)`);
@@ -332,6 +359,8 @@ async function runScenario({ page, request }, {
       expect(Math.abs(afterOlder - left), "an older page's late images leave the message read in place").toBeLessThanOrEqual(TOLERANCE_PX);
     }
   } finally {
+    // Nothing held back outlives the scenario.
+    gate?.open();
     for (const conversation of [long, short]) {
       await request.delete(`/api/conversation/${conversation.conversationId}`, { headers }).catch(() => {});
     }

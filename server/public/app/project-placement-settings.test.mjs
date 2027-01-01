@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Settings → General → Projects: New milestones and New slices, Bottom or
-// Top, against the real index.html and a relay double.
+// Top, and Release groups (Manual, Newest first, Oldest first), against the
+// real index.html and a relay double.
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
 const dom = new JSDOM(indexHtml, { url: 'http://localhost/' });
 globalThis.window = dom.window;
@@ -19,7 +21,7 @@ globalThis.localStorage = dom.window.localStorage;
 globalThis.sessionStorage = dom.window.sessionStorage;
 Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true });
 
-const relay = { milestones: 'bottom', slices: 'bottom' };
+const relay = { milestones: 'bottom', slices: 'bottom', releaseOrder: 'manual' };
 let refuse = false;
 let hold = null;
 const requests = [];
@@ -36,7 +38,7 @@ globalThis.fetch = async (rawUrl, opts = {}) => {
     if (refuse) return reply(500, { error: 'Project settings are unavailable' });
     Object.assign(relay, body);
   }
-  return reply(200, { ...relay, default: { milestones: 'bottom', slices: 'bottom' } });
+  return reply(200, { ...relay, default: { milestones: 'bottom', slices: 'bottom', releaseOrder: 'manual' } });
 };
 
 const settings = await import('./project-placement-settings.js');
@@ -46,7 +48,7 @@ const wait = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));
 test('the section is General\'s "Projects", with New milestones and New slices, each Bottom or Top', () => {
   const section = el('settings-section-projects');
   assert.ok(el('settings-panel-general').contains(section));
-  assert.equal(section.querySelector('h3').textContent, 'Projects');
+  assert.equal(section.querySelector('h3').textContent, tEn('projects.view.title'));
   for (const [id, label] of [['project-new-milestones-select', 'New milestones'], ['project-new-slices-select', 'New slices']]) {
     const select = el(id);
     assert.equal(document.querySelector(`label[for="${id}"]`).textContent, label);
@@ -56,9 +58,20 @@ test('the section is General\'s "Projects", with New milestones and New slices, 
   assert.match(section.textContent, /with Top a new milestone becomes the current one/);
 });
 
+test('Release groups sits under them: Manual (the default), Newest first, Oldest first', () => {
+  const select = el('project-release-order-select');
+  assert.ok(el('settings-section-projects').contains(select));
+  assert.equal(document.querySelector('label[for="project-release-order-select"]').textContent, tEn('shell.settings.general.releaseGroups'));
+  assert.deepEqual([...select.options].map((option) => [option.value, option.textContent]), [['manual', tEn('projects.order.manual')], ['newest', 'Newest first'], ['oldest', 'Oldest first']]);
+  assert.equal(select.value, 'manual');
+  const rows = [...el('settings-section-projects').querySelectorAll('select')].map((each) => each.id);
+  assert.deepEqual(rows, ['project-new-milestones-select', 'project-new-slices-select', 'project-release-order-select']);
+});
+
 test('placementOf: bottom unless a kind says top', () => {
-  assert.deepEqual(settings.placementOf(null), { milestones: 'bottom', slices: 'bottom' });
-  assert.deepEqual(settings.placementOf({ milestones: 'top', slices: 'up' }), { milestones: 'top', slices: 'bottom' });
+  assert.deepEqual(settings.placementOf(null), { milestones: 'bottom', slices: 'bottom', releaseOrder: 'manual' });
+  assert.deepEqual(settings.placementOf({ milestones: 'top', slices: 'up', releaseOrder: 'sideways' }), { milestones: 'top', slices: 'bottom', releaseOrder: 'manual' });
+  assert.equal(settings.placementOf({ releaseOrder: 'newest' }).releaseOrder, 'newest');
 });
 
 test('the section loads the relay\'s value; a change saves that kind alone and says so; a refusal shows the value kept', async () => {
@@ -74,7 +87,7 @@ test('the section loads the relay\'s value; a change saves that kind alone and s
   slices.dispatchEvent(new window.Event('change'));
   await wait(10);
   assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/project-placement', body: { slices: 'top' } }]);
-  assert.equal(el('project-placement-status').textContent, 'New slices go on top of their milestone.');
+  assert.equal(el('project-placement-status').textContent, tEn('projects.placement.slicesTop'));
   refuse = true;
   const milestones = el('project-new-milestones-select');
   milestones.value = 'bottom';
@@ -112,4 +125,21 @@ test('while a choice saves both selects are off and a second change sends nothin
   assert.equal(milestones.value, 'top');
   assert.equal(slices.value, 'bottom', 'the second change was not saved');
   assert.deepEqual(requests.filter((request) => request.method === 'POST').map((request) => request.body), [{ milestones: 'top' }]);
+});
+
+test('Release groups loads the relay\'s value, saves its choice alone and says so', async () => {
+  settings.resetProjectPlacementSettingsForTest();
+  relay.releaseOrder = 'manual';
+  await settings.refreshProjectPlacementSection();
+  const select = el('project-release-order-select');
+  assert.equal(select.value, 'manual');
+  assert.equal(select.disabled, false);
+  requests.length = 0;
+  select.value = 'newest';
+  select.dispatchEvent(new window.Event('change'));
+  await wait(10);
+  assert.deepEqual(requests, [{ method: 'POST', path: '/api/settings/project-placement', body: { releaseOrder: 'newest' } }]);
+  assert.equal(el('project-placement-status').textContent, tEn('projects.placement.releaseNewest'));
+  assert.equal(select.value, 'newest');
+  relay.releaseOrder = 'manual';
 });

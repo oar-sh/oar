@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // A proposed repository line's card in the Inbox against the real index.html:
 // Confirm, Edit's Confirm and Dismiss post the person's answer with the
@@ -77,7 +78,7 @@ test('the Inbox shows each proposed repository as text with Confirm, Edit, Dismi
   assert.ok(one, 'the card is drawn');
   assert.equal(one.querySelector('.inbox-repo-url').textContent, 'https://example.com/walnut.git');
   assert.equal(one.querySelector('a'), null);
-  assert.deepEqual([...one.querySelectorAll('.inbox-repo-actions button')].map((node) => node.textContent), ['Confirm', 'Edit', 'Dismiss']);
+  assert.deepEqual([...one.querySelectorAll('.inbox-repo-actions button')].map((node) => node.textContent), [tEn('common.action.confirm'), tEn('common.action.edit'), tEn('common.action.dismiss')]);
 });
 
 test('Confirm posts { decision: "confirm", current }: the line the card was drawn with; the card is gone and the page says so', async () => {
@@ -87,7 +88,7 @@ test('Confirm posts { decision: "confirm", current }: the line the card was draw
   await settle();
   assert.deepEqual(posts, [{ path: answerPath('rpo_confirm'), body: { decision: 'confirm', current: null } }]);
   assert.equal(card('rpo_confirm'), null);
-  assert.match(notice(), /Confirmed: commit checks use this repository now\./);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.repo.confirmed'))));
 });
 
 test('Edit opens the fields with the line as proposed; what is typed stays open over a re-render; Cancel puts the line back', async () => {
@@ -119,7 +120,7 @@ test('Edit then Confirm posts { decision: "edit", url, branch, current }; an emp
   card('rpo_edit').querySelector('.inbox-repo-edit-confirm').click();
   await settle();
   assert.equal(posts.length, 1);
-  assert.match(notice(), /Type the repository URL and its branch first/);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.repo.typeFirst'))));
   answers[answerPath('rpo_edit')] = decided('rpo_edit', 'edit');
   posts.length = 0;
   field('rpo_edit', 'url').value = ' https://example.com/walnut.git ';
@@ -144,5 +145,5 @@ test('a line changed meanwhile: the refusal shows and the Inbox reloads; then Di
   await settle();
   assert.deepEqual(posts.map((post) => post.body), [{ decision: 'dismiss', current: null }, { decision: 'dismiss', current: null }]);
   assert.equal(card('rpo_drop'), null);
-  assert.match(notice(), /Dismissed: the repository stays as it is\./);
+  assert.match(notice(), new RegExp(escapeRe(tEn('inbox.repo.dismissed'))));
 });

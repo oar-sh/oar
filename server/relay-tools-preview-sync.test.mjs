@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import { PREVIEW_INSTRUCTION_HEADING, applyPreviewInstructions } from '../shared/preview-instructions.mjs';
 import { PREVIEW_TOOL_DESCRIPTION, PREVIEW_TOOL_NAME, renderPreviewInstructionBlock } from '../shared/preview-tool-core.mjs';
-import { REMOTE_RELAY_ACTIONS, REMOTE_RELAY_TOOL_NAME } from '../shared/remote-relay-contract.mjs';
+import { REMOTE_RELAY_ACTIONS, REMOTE_RELAY_TOOL_INPUT_SCHEMA, REMOTE_RELAY_TOOL_NAME } from '../shared/remote-relay-contract.mjs';
+import { REMOTE_RELAY_IMAGES_MAX_BY_PROVIDER, REMOTE_RELAY_PROMPT_EXTEND_MODES, REMOTE_RELAY_QWEN_IMAGES_MIN_VERSION } from '../shared/remote-relay-image-contract.mjs';
 
 // relay-tools.md is the tool guidance the Copilot engines read (the extension
 // through its prompt builder, the SDK engine through copilot-prompt-context).
@@ -79,4 +80,17 @@ test('the runtime preview swap leaves the remote relays section alone', () => {
   const laneOff = applyPreviewInstructions(readRelayTools(), '');
   assert.ok(laneOff.includes(REMOTE_RELAYS_HEADING));
   assert.equal(laneOff.includes(PREVIEW_INSTRUCTION_HEADING), false);
+});
+
+test('the remote relays section names the image fields the schema has, per provider', () => {
+  const section = readSection(REMOTE_RELAYS_HEADING);
+  const fields = Object.keys(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.image.properties).filter((key) => key !== 'preset');
+  for (const field of fields) assert.ok(section.includes(`"${field}"`), `relay-tools.md does not name image.${field}`);
+  assert.ok(section.includes('"preset"'));
+  for (const [provider, max] of Object.entries(REMOTE_RELAY_IMAGES_MAX_BY_PROVIDER)) {
+    assert.ok(section.includes(`provider "${provider}"`), provider);
+    assert.ok(section.includes(`up to ${max} absolute paths`), `${provider}: up to ${max}`);
+  }
+  for (const mode of REMOTE_RELAY_PROMPT_EXTEND_MODES) assert.ok(section.includes(`"${mode}"`), mode);
+  assert.ok(section.includes(`OAR ${REMOTE_RELAY_QWEN_IMAGES_MIN_VERSION}`), 'the version gate');
 });

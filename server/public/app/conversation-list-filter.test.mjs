@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import {
   normalizeConversationFilter,
   conversationMatchesFilter,
@@ -96,13 +97,13 @@ test('filter matching normalizes Unicode composition on both sides', () => {
 });
 
 test('describeFilterMatchCount pluralizes the announced result count', () => {
-  assert.equal(describeFilterMatchCount(0), 'No conversations match');
-  assert.equal(describeFilterMatchCount(1), '1 conversation matches');
-  assert.equal(describeFilterMatchCount(7), '7 conversations match');
-  assert.equal(describeFilterMatchCount(undefined), 'No conversations match');
-  assert.equal(describeFilterMatchCount(0, { loadedOnly: true }), 'No loaded conversations match');
-  assert.equal(describeFilterMatchCount(1, { loadedOnly: true }), '1 loaded conversation matches');
-  assert.equal(describeFilterMatchCount(4, { loadedOnly: true }), '4 loaded conversations match');
+  assert.equal(describeFilterMatchCount(0), tEn('sidebar.filter.noMatch'));
+  assert.equal(describeFilterMatchCount(1), tEn('sidebar.filter.matches', { count: 1 }));
+  assert.equal(describeFilterMatchCount(7), tEn('sidebar.filter.matches', { count: 7 }));
+  assert.equal(describeFilterMatchCount(undefined), tEn('sidebar.filter.noMatch'));
+  assert.equal(describeFilterMatchCount(0, { loadedOnly: true }), tEn('sidebar.filter.noLoadedMatch'));
+  assert.equal(describeFilterMatchCount(1, { loadedOnly: true }), tEn('sidebar.filter.loadedMatches', { count: 1 }));
+  assert.equal(describeFilterMatchCount(4, { loadedOnly: true }), tEn('sidebar.filter.loadedMatches', { count: 4 }));
 });
 
 test('filterConversations tolerates a non-array input', () => {
@@ -438,19 +439,20 @@ test('the active filter setting survives a storage that throws', () => {
 });
 
 test('the 🔥 button texts: a fixed name, a tooltip and a count only while on', () => {
-  assert.equal(ACTIVE_FILTER_LABEL, 'Show active sessions only');
-  assert.equal(describeActiveFilterTitle(false), 'Show active sessions only: working, active in the last 5 min, or waiting for you');
-  assert.equal(describeActiveFilterTitle(true, 1), 'Showing 1 active session (last 5 min); click to show all');
-  assert.equal(describeActiveFilterTitle(true, 4), 'Showing 4 active sessions (last 5 min); click to show all');
+  const span = tEn('sidebar.active.minutes', { count: 5 });
+  assert.equal(ACTIVE_FILTER_LABEL, tEn('sidebar.active.filterLabel'));
+  assert.equal(describeActiveFilterTitle(false), tEn('sidebar.active.filterTitleOff', { label: ACTIVE_FILTER_LABEL, span }));
+  assert.equal(describeActiveFilterTitle(true, 1), tEn('sidebar.active.filterTitleOn', { count: 1, span }));
+  assert.equal(describeActiveFilterTitle(true, 4), tEn('sidebar.active.filterTitleOn', { count: 4, span }));
   assert.equal(activeFilterBadgeText(false, 7), '');
   assert.equal(activeFilterBadgeText(true, 0), '0');
   assert.equal(activeFilterBadgeText(true, 7), '7');
   assert.equal(activeFilterBadgeText(true, 120), '99+');
-  assert.equal(describeActiveMatchCount(0), 'Nothing active right now');
-  assert.equal(describeActiveMatchCount(1), '1 active session');
-  assert.equal(describeActiveMatchCount(3), '3 active sessions');
-  assert.equal(describeActiveMatchCount(2, { loadedOnly: true }), '2 loaded active sessions');
-  assert.equal(describeActiveMatchCount(0, { loadedOnly: true }), 'No loaded sessions are active');
+  assert.equal(describeActiveMatchCount(0), tEn('sidebar.active.none'));
+  assert.equal(describeActiveMatchCount(1), tEn('sidebar.active.count', { count: 1 }));
+  assert.equal(describeActiveMatchCount(3), tEn('sidebar.active.count', { count: 3 }));
+  assert.equal(describeActiveMatchCount(2, { loadedOnly: true }), tEn('sidebar.active.loadedCount', { count: 2 }));
+  assert.equal(describeActiveMatchCount(0, { loadedOnly: true }), tEn('sidebar.active.noLoaded'));
 });
 
 // ── The 🔥 window slider ──
@@ -532,7 +534,7 @@ test('describeActiveWindow names the window in minutes, then whole hours', () =>
   assert.equal(describeActiveWindow(30 * MINUTE), 'Active in the last 30 min');
   assert.equal(describeActiveWindow(MINUTE), 'Active in the last 1 min');
   assert.equal(describeActiveWindow(12 * HOUR), 'Active in the last 12 h');
-  assert.equal(describeActiveWindow(), 'Active in the last 5 min');
+  assert.equal(describeActiveWindow(), tEn('shell.sidebar.activeWindowDefault'));
 });
 
 test('the 🔥 tooltip names the chosen window, off and on', () => {

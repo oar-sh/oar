@@ -10,6 +10,7 @@ import {
   parseProjectPlacementUpdate,
   placeOnTop,
   readProjectPlacement,
+  releaseOrderSetting,
 } from './project-placement.mjs';
 import { createProjectService } from './project-service.mjs';
 
@@ -52,13 +53,22 @@ function setup(placement = { milestones: 'top', slices: 'top' }) {
 test('the stored setting: bottom unless a kind says top; a bad or missing value is bottom', () => {
   assert.deepEqual(readProjectPlacement(''), DEFAULT_PROJECT_PLACEMENT);
   assert.deepEqual(readProjectPlacement('not json'), DEFAULT_PROJECT_PLACEMENT);
-  assert.deepEqual(readProjectPlacement('{"milestones":"top","slices":"sideways"}'), { milestones: 'top', slices: 'bottom' });
-  assert.deepEqual(readProjectPlacement({ slices: 'top' }), { milestones: 'bottom', slices: 'top' });
+  assert.deepEqual(readProjectPlacement('{"milestones":"top","slices":"sideways"}'), { milestones: 'top', slices: 'bottom', releaseOrder: 'manual' });
+  assert.deepEqual(readProjectPlacement({ slices: 'top' }), { milestones: 'bottom', slices: 'top', releaseOrder: 'manual' });
+  // A relay that stored only the two kinds (before Release groups) starts on Manual.
+  assert.equal(readProjectPlacement('{"milestones":"top","slices":"top"}').releaseOrder, 'manual');
+  assert.equal(readProjectPlacement({ releaseOrder: 'newest' }).releaseOrder, 'newest');
+  assert.equal(readProjectPlacement({ releaseOrder: 'by-date' }).releaseOrder, 'manual');
+  assert.equal(releaseOrderSetting(() => '{"releaseOrder":"oldest"}'), 'oldest');
+  assert.equal(releaseOrderSetting(() => { throw new Error('no db'); }), 'manual');
+  assert.equal(releaseOrderSetting(null), 'manual');
 });
 
 test('a change names one kind or both, each bottom or top, over the current value', () => {
-  assert.deepEqual(parseProjectPlacementUpdate({ milestones: 'top' }), { ok: true, placement: { milestones: 'top', slices: 'bottom' } });
-  assert.deepEqual(parseProjectPlacementUpdate({ slices: 'bottom' }, { milestones: 'top', slices: 'top' }).placement, { milestones: 'top', slices: 'bottom' });
+  assert.deepEqual(parseProjectPlacementUpdate({ milestones: 'top' }), { ok: true, placement: { milestones: 'top', slices: 'bottom', releaseOrder: 'manual' } });
+  assert.deepEqual(parseProjectPlacementUpdate({ slices: 'bottom' }, { milestones: 'top', slices: 'top' }).placement, { milestones: 'top', slices: 'bottom', releaseOrder: 'manual' });
+  assert.deepEqual(parseProjectPlacementUpdate({ releaseOrder: 'oldest' }, { milestones: 'top', slices: 'top', releaseOrder: 'newest' }).placement, { milestones: 'top', slices: 'top', releaseOrder: 'oldest' });
+  assert.equal(parseProjectPlacementUpdate({ releaseOrder: 'top' }).ok, false);
   assert.equal(parseProjectPlacementUpdate({ milestones: 'first' }).ok, false);
   assert.equal(parseProjectPlacementUpdate({}).ok, false);
   assert.equal(parseProjectPlacementUpdate(null).ok, false);

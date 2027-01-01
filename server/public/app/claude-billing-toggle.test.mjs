@@ -9,6 +9,7 @@ import {
   claudeBillingSwitchedText,
   claudeBillingToggleModel,
 } from './claude-billing-toggle.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 const KEY_READY = { configured: true, enabled: true };
 
@@ -29,8 +30,8 @@ function pressed(model) {
 
 test('the two sides are the subscription and the API key, in that order', () => {
   assert.deepEqual(CLAUDE_BILLING_TOGGLE_OPTIONS.map((option) => [option.value, option.label]), [
-    ['claude', 'Subscription'],
-    ['claude-api', 'API key'],
+    ['claude', tEn('claude.billing.subscription')],
+    ['claude-api', tEn('claude.billing.apiKey')],
   ]);
 });
 
@@ -89,27 +90,27 @@ test('the relay\'s billing wins over a stale provider on the page', () => {
 
 test('a switch on its way blocks the other side and says so', () => {
   const model = claudeBillingToggleModel({ providerType: 'claude', billing: billing('claude'), claudeApi: KEY_READY, inFlight: true });
-  assert.equal(model.status, 'Switching…');
+  assert.equal(model.status, tEn('claude.billing.switching'));
   assert.equal(model.statusKind, 'pending');
   assert.equal(model.options[1].available, false);
 });
 
 test('the waiting state names what the worker swap waits for', () => {
-  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'turn' }), 'Moves to the API key after the running turn.');
-  assert.equal(claudeBillingPendingText({ to: 'claude', waitingFor: 'question' }), 'Moves to the subscription once the open question is answered.');
-  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'compaction' }), 'Moves to the API key after the compaction.');
-  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'background', backgroundTaskCount: 1 }), 'Moves to the API key once 1 background task finishes.');
-  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'background', backgroundTaskCount: 3 }), 'Moves to the API key once 3 background tasks finish.');
-  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'background' }), 'Moves to the API key once the background tasks finish.');
+  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'turn' }), tEn('claude.billing.afterTurn', { place: tEn('claude.billing.theApiKey') }));
+  assert.equal(claudeBillingPendingText({ to: 'claude', waitingFor: 'question' }), tEn('claude.billing.afterQuestion', { place: tEn('claude.billing.theSubscription') }));
+  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'compaction' }), tEn('claude.billing.afterCompaction', { place: tEn('claude.billing.theApiKey') }));
+  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'background', backgroundTaskCount: 1 }), tEn('claude.billing.afterTasks', { place: tEn('claude.billing.theApiKey'), count: 1 }));
+  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'background', backgroundTaskCount: 3 }), tEn('claude.billing.afterTasks', { place: tEn('claude.billing.theApiKey'), count: 3 }));
+  assert.equal(claudeBillingPendingText({ to: 'claude-api', waitingFor: 'background' }), tEn('claude.billing.afterAllTasks', { place: tEn('claude.billing.theApiKey') }));
   assert.match(claudeBillingPendingText({ to: 'claude', waitingFor: 'stop' }), /has not stopped yet, retrying/);
-  assert.equal(claudeBillingPendingText({ to: 'claude-api', swapping: true }), 'Restarting on the API key…');
+  assert.equal(claudeBillingPendingText({ to: 'claude-api', swapping: true }), tEn('claude.billing.restarting', { place: tEn('claude.billing.theApiKey') }));
   assert.equal(claudeBillingPendingText(null), '');
   const model = claudeBillingToggleModel({
     providerType: 'claude-api',
     billing: billing('claude-api', { pending: { to: 'claude-api', waitingFor: 'turn', backgroundTaskCount: 0, swapping: false } }),
     claudeApi: KEY_READY,
   });
-  assert.equal(model.status, 'Moves to the API key after the running turn.');
+  assert.equal(model.status, tEn('claude.billing.afterTurn', { place: tEn('claude.billing.theApiKey') }));
   assert.equal(model.statusKind, 'pending');
 });
 
@@ -132,7 +133,7 @@ test('a chat just moved to the key warns about the first turn\'s cache', () => {
 test('the notice after a switch says when it applies, and the cache cost on the key', () => {
   // The words of the transcript's note (buildClaudeBillingNoteText): "from the next turn".
   assert.equal(claudeBillingSwitchedText('claude-api'), `This chat runs on the API key from the next turn. ${CLAUDE_BILLING_CACHE_WARNING}`);
-  assert.equal(claudeBillingSwitchedText('claude'), 'This chat runs on the subscription from the next turn.');
+  assert.equal(claudeBillingSwitchedText('claude'), tEn('claude.billing.switchedSubscription'));
 });
 
 test('a refusal for Claude API being off is stale once the tab has switched it on', () => {

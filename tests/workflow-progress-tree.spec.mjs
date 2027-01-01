@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { completeTurn, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -229,7 +230,7 @@ test.describe("finished background task cards in the transcript", () => {
       await expect(completedTree.locator(".bg-task-agent-meta").first()).toHaveText(
         "Sonnet 5 · 62.2k tok · 27 tools · 4m20s",
       );
-      await expect(completedTree.locator(".bg-task-tree-omitted")).toHaveText("+3 more agents");
+      await expect(completedTree.locator(".bg-task-tree-omitted")).toHaveText(tEn('bots.workflow.moreAgents', { count: 3 }));
 
       // Folding back hides the tree again.
       await completedCard.locator("summary").click();
@@ -321,7 +322,7 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
       // status "running" makes the tree open by default.
       const row = page.locator(`.bg-task-row[data-task-id="${ids.workflowTaskId}"]`);
       await expect(row).toBeVisible();
-      await expect(row.locator(".bg-task-badge")).toHaveText("Workflow");
+      await expect(row.locator(".bg-task-badge")).toHaveText(tEn('bots.task.kindWorkflow'));
       const fold = row.locator(".bg-task-fold");
       await expect(fold).toHaveAttribute("aria-expanded", "true");
       await expect(fold).toHaveText("▾");
@@ -367,11 +368,11 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
       ).toHaveText("— using Grep");
 
       // The worker capped its digest at 4 agents and reported 2 omitted.
-      await expect(tree.locator(".bg-task-tree-omitted")).toHaveText("+2 more agents");
+      await expect(tree.locator(".bg-task-tree-omitted")).toHaveText(tEn('bots.workflow.moreAgents', { count: 2 }));
 
       // The flat row's token count is its own element beside the elapsed
       // clock; the detail line keeps only progress + model.
-      await expect(row.locator(".bg-task-tokens")).toHaveText("82.4k tok");
+      await expect(row.locator(".bg-task-tokens")).toHaveText(tEn("tasks.tokensK", { count: "82.4" }));
       await expect(row.locator(".bg-task-detail")).not.toContainText("tok");
     } finally {
       await cleanupConversation(request, conversationId);
@@ -391,7 +392,7 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
       const fold = row.locator(".bg-task-fold");
       const tree = page.locator(`.bg-task-tree[data-task-id="${ids.workflowTaskId}"]`);
       await expect(tree).toBeVisible();
-      await expect(row.locator(".bg-task-tokens")).toHaveText("82.4k tok");
+      await expect(row.locator(".bg-task-tokens")).toHaveText(tEn("tasks.tokensK", { count: "82.4" }));
 
       // Collapse: the chevron flips and the tree holder hides.
       await fold.click();
@@ -407,7 +408,7 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
         conversationId,
         buildTaskRows(ids, { totalTokens: 90_300, runningTokens: 18_400 }),
       );
-      await expect(row.locator(".bg-task-tokens")).toHaveText("90.3k tok");
+      await expect(row.locator(".bg-task-tokens")).toHaveText(tEn("tasks.tokensK", { count: "90.3" }));
       await expect(fold).toHaveAttribute("aria-expanded", "false");
       await expect(fold).toHaveText("▸");
       await expect(tree).toBeHidden();
@@ -424,7 +425,7 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
       conversationId = await seedConversation(request, seedText);
       await publishTasks(request, conversationId, buildTaskRows(ids));
       const panel = await openConversationTasksPanel(page, seedText);
-      await expect(panel.locator("#background-tasks-summary")).toContainText("2 background tasks running");
+      await expect(panel.locator("#background-tasks-summary")).toContainText(tEn('bots.panel.running', { count: 2 }));
 
       const bashRow = page.locator(`.bg-task-row[data-task-id="${ids.bashTaskId}"]`);
       await expect(bashRow).toBeVisible();
@@ -520,7 +521,7 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
       // The flat row's token count: present, on screen, and not crowded out
       // by the description/detail text at 390px.
       const rowTokens = page.locator(`.bg-task-row[data-task-id="${ids.workflowTaskId}"] .bg-task-tokens`);
-      await expect(rowTokens).toHaveText("82.4k tok");
+      await expect(rowTokens).toHaveText(tEn("tasks.tokensK", { count: "82.4" }));
       await expect(rowTokens).toBeVisible();
       const rowTokensBox = await rowTokens.boundingBox();
       expect(rowTokensBox?.width ?? 0).toBeGreaterThan(0);
@@ -531,7 +532,7 @@ test.describe("workflow progress tree in the background-tasks panel", () => {
       const tree = page.locator(`.bg-task-tree[data-task-id="${ids.workflowTaskId}"]`);
       await expect(tree).toBeVisible();
       const agentMeta = tree.locator(".bg-task-agent-meta").first();
-      await expect(agentMeta).toContainText("62.2k tok");
+      await expect(agentMeta).toContainText(tEn("tasks.tokensK", { count: "62.2" }));
       await expect(agentMeta).toBeVisible();
       const agentMetaBox = await agentMeta.boundingBox();
       expect(agentMetaBox?.width ?? 0).toBeGreaterThan(0);

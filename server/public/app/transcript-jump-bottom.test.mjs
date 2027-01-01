@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import test from 'node:test';
 
 import {
@@ -188,10 +189,10 @@ test('an update that was not followed marks the button until the bottom, without
   assert.equal(state.unseen, true);
   assert.deepEqual(jumpButtonPresentation(state), {
     state: 'new',
-    label: 'Jump to the latest message (new below)',
+    label: tEn('tasks.jump.labelNew'),
     badge: '',
     dot: true,
-    announcement: 'New messages below.',
+    announcement: tEn('tasks.jump.newBelow'),
   });
   state = nextJumpButtonState(state, at(0, ['msg:a', 'live:a']));
   assert.deepEqual(state, { visible: false, baseline: null, count: 0, unseen: false, question: false, waiting: 0 });
@@ -213,26 +214,26 @@ test('a waiting question shows the button and clears with the question, not with
 });
 
 test('how each state looks and reads', () => {
-  const plain = { state: 'plain', label: 'Jump to the latest message', badge: '', dot: false, announcement: '' };
+  const plain = { state: 'plain', label: tEn('tasks.jump.label'), badge: '', dot: false, announcement: '' };
   assert.deepEqual(jumpButtonPresentation(), plain);
   assert.deepEqual(jumpButtonPresentation({ visible: true }), plain);
   // Hidden: plain whatever it knew.
   assert.deepEqual(jumpButtonPresentation({ visible: false, count: 3, unseen: true, question: true }), plain);
   assert.deepEqual(jumpButtonPresentation({ visible: true, count: 3, unseen: true }), {
     state: 'new',
-    label: 'Jump to the latest message (3 new)',
+    label: tEn('tasks.jump.labelCount', { count: 3 }),
     badge: '3',
     dot: false,
-    announcement: 'New messages below.',
+    announcement: tEn('tasks.jump.newBelow'),
   });
   assert.equal(jumpButtonPresentation({ visible: true, count: 250 }).badge, '99+');
   // A question wins over news.
   assert.deepEqual(jumpButtonPresentation({ visible: true, count: 3, unseen: true, question: true }), {
     state: 'question',
-    label: 'A question is waiting for your answer. Jump to it',
+    label: tEn('tasks.jump.question'),
     badge: '?',
     dot: false,
-    announcement: 'A question is waiting for your answer below.',
+    announcement: tEn('tasks.jump.questionBelow'),
   });
 });
 
@@ -244,10 +245,10 @@ test('rows held back below a window above the end keep the button, counted, at t
   assert.equal(state.count, 0);
   assert.deepEqual(jumpButtonPresentation(state), {
     state: 'new',
-    label: 'Jump to the latest message (3 new)',
+    label: tEn('tasks.jump.labelCount', { count: 3 }),
     badge: '3',
     dot: false,
-    announcement: 'New messages below.',
+    announcement: tEn('tasks.jump.newBelow'),
   });
   // The newer pages put on the page are history: not counted, and no
   // baseline is taken from them.

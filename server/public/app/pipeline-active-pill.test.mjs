@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 import {
   activePipelineRuns,
   applyPipelineRunSessions,
@@ -19,12 +20,12 @@ test('the model: the first run\'s title, else its key; +N and a tooltip naming a
   assert.equal(pipelinePillModel({ pipelineActive: null }, { ended }), null);
   assert.equal(pipelinePillModel({}, { ended }), null);
   assert.deepEqual(pipelinePillModel({ pipelineActive: [RUN_A] }, { ended }), {
-    text: 'Render sheets', more: 0, tooltip: 'Pipeline Render sheets (render), run 3', pipelineId: 'ppl-1', runId: 'run-1',
+    text: 'Render sheets', more: 0, tooltip: tEn('pipelines.pill.lineKeyRun', { name: 'Render sheets', key: 'render', run: 3 }), pipelineId: 'ppl-1', runId: 'run-1',
   });
   const two = pipelinePillModel({ pipelineActive: [RUN_B, RUN_A] }, { ended });
   assert.equal(two.text, 'review');
   assert.equal(two.more, 1);
-  assert.equal(two.tooltip, 'Pipeline review, run 1\nPipeline Render sheets (render), run 3');
+  assert.equal(two.tooltip, `${tEn('pipelines.pill.lineRun', { name: 'review', run: 1 })}\n${tEn('pipelines.pill.lineKeyRun', { name: 'Render sheets', key: 'render', run: 3 })}`);
   assert.equal(two.runId, 'run-2');
 });
 
@@ -48,8 +49,8 @@ test('the markup: a button with the pipeline and run, escaped, ellipsised text a
   assert.equal(button.dataset.runId, 'run-1');
   assert.equal(button.querySelector('.conv-pipeline-pill-text').textContent, 'A <b>"x"</b>');
   assert.equal(button.querySelector('.conv-pipeline-pill-more').textContent, ' +1');
-  assert.equal(button.getAttribute('aria-label'), 'Pipeline A <b>"x"</b> +1');
-  assert.match(button.title, /Pipeline review, run 1/);
+  assert.equal(button.getAttribute('aria-label'), tEn('pipelines.pill.nameMore', { name: 'A <b>"x"</b>', more: 1 }));
+  assert.match(button.title, new RegExp(escapeRe(tEn('pipelines.pill.lineRun', { name: 'review', run: 1 }))));
   assert.equal(button.getAttribute('onclick'), 'openPipelineFromPill(event,this)');
   assert.equal(pipelinePillHtml(null), '');
   const header = pipelinePillHtml(pipelinePillModel({ pipelineActive: [RUN_A] }, { ended: createEndedRuns() }), { className: 'conv-pipeline-pill chat-title-pipeline-pill' });
@@ -82,7 +83,7 @@ test('a run edge moves the run between sessions; an ended run leaves all; other 
     'conv-b': { id: 'conv-b', pipelineActive: null },
     'conv-c': { id: 'conv-c' },
   };
-  const edge = (extra) => ({ action: 'run', pipelineId: 'ppl-1', key: 'render', title: 'Render sheets', runId: 'run-1', runSeq: 3, state: 'running', ...extra });
+  const edge = (extra) => ({ action: 'run', pipelineId: 'ppl-1', key: 'render', title: 'Render sheets', runId: 'run-1', runSeq: 3, state: 'running', ...extra }); // i18n-ignore: run state values are data
   // The step moved from conv-a to conv-b (a compaction, the next step's session).
   assert.deepEqual(applyPipelineRunSessions(conversations, edge({ sessions: ['conv-b'] }), { ended }), ['conv-a', 'conv-b']);
   assert.deepEqual(conversations['conv-a'].pipelineActive, [RUN_B]);
@@ -121,7 +122,7 @@ test('a list answer asked before a session\'s run edge does not take its pill aw
   const conversations = { 's-1': { id: 's-1', pipelineActive: null }, 's-2': { id: 's-2', pipelineActive: null } };
   // The list is asked, then the session is taken by a run, then the answer arrives (read before the take).
   const asked = edges.now();
-  const edge = { action: 'run', pipelineId: 'ppl-1', key: 'render', title: 'Render sheets', runId: 'run-1', runSeq: 3, state: 'running', sessions: ['s-1'] };
+  const edge = { action: 'run', pipelineId: 'ppl-1', key: 'render', title: 'Render sheets', runId: 'run-1', runSeq: 3, state: 'running', sessions: ['s-1'] }; // i18n-ignore: run state values are data
   assert.deepEqual(applyPipelineRunSessions(conversations, edge, { ended, edges }), ['s-1']);
   const answer = [{ id: 's-1', title: 'a', pipelineActive: null }, { id: 's-2', title: 'b', pipelineActive: null }];
   edges.dropStale(answer, asked);

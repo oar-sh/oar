@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { STEER_FOLDED_TEXT } from "../shared/steer-settle-markers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { createFakeWorker, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 
 // No turn a fake worker still holds outlives this file.
@@ -175,7 +176,7 @@ test.describe.serial("an agent's prompt folds into one row, the reply to it neve
     await expect(fold.locator(".agent-exchange-text")).toHaveText(text);
     await expect(fold.locator(".agent-exchange-status")).toHaveText(status);
     await expect(userRow(page, id).locator(".msg-bubble")).toBeHidden();
-    if (status === "working…") {
+    if (status === tEn("journal.agentExchange.working")) {
       await expect(replyRow(page, id)).toHaveCount(0);
       await expect(page.locator(`#thinking-indicator[data-message-id="${id}"]`)).toBeVisible();
       return;
@@ -194,7 +195,7 @@ test.describe.serial("an agent's prompt folds into one row, the reply to it neve
   async function expectWorkingOpen(page, id, promptText) {
     const fold = foldOf(page, id);
     await expect(fold).toHaveAttribute("open", "");
-    await expect(fold.locator(".agent-exchange-status")).toHaveText("working…");
+    await expect(fold.locator(".agent-exchange-status")).toHaveText(tEn("journal.agentExchange.working"));
     await expect(userRow(page, id).locator(".msg-bubble")).toContainText(promptText);
     await expect(page.locator("#thinking-indicator")).toBeVisible();
   }
@@ -214,15 +215,15 @@ test.describe.serial("an agent's prompt folds into one row, the reply to it neve
   }
 
   async function checkTranscript(page, viewport) {
-    await expectFolded(page, ids.remote, { text: "note from win-test · release checklist", status: "answered below", reply: REMOTE_REPLY });
-    await expectFolded(page, ids.local, { text: `note from linux-test · ${orchestratorTitle}`, status: "answered below", reply: "Totals: 42 rows, 3 sheets." });
+    await expectFolded(page, ids.remote, { text: `${tEn("journal.agentExchange.noteFrom", { from: "win-test" })} · release checklist`, status: tEn("journal.agentExchange.replied"), reply: REMOTE_REPLY });
+    await expectFolded(page, ids.local, { text: `${tEn("journal.agentExchange.noteFrom", { from: "linux-test" })} · ${orchestratorTitle}`, status: tEn("journal.agentExchange.replied"), reply: "Totals: 42 rows, 3 sheets." });
 
     // The user's own exchanges, as ever.
     await expectShownAsIs(page, ids.first, "report builder: collect the numbers", "The numbers are collected.");
     await expectShownAsIs(page, ids.user, "sidebar polish: what is left?", "Only the legend.");
     // A turn the user steered a message into: the agent's prompt folds like
     // any other, the reply that answers both and the user's message show.
-    await expectFolded(page, ids.steeredHost, { text: "note from win-test · release checklist", status: "answered below", reply: "Totals row added, with a column for May." });
+    await expectFolded(page, ids.steeredHost, { text: `${tEn("journal.agentExchange.noteFrom", { from: "win-test" })} · release checklist`, status: tEn("journal.agentExchange.replied"), reply: "Totals row added, with a column for May." });
     await expect(userRow(page, ids.steer)).toHaveClass(/\bmsg-steered\b/);
     await expect(userRow(page, ids.steer).locator(".msg-bubble")).toBeVisible();
     // An agent's prompt steered into the user's turn stays in that turn's
@@ -276,15 +277,15 @@ test.describe.serial("an agent's prompt folds into one row, the reply to it neve
 
     // Its reply lands: the row says so and folds by itself, over the reply.
     await answer(ids.running, "The legend is fine.");
-    await expect(foldOf(page, ids.running).locator(".agent-exchange-status")).toHaveText("answered below");
-    await expectFolded(page, ids.running, { text: "note from win-test · release checklist", status: "answered below", reply: "The legend is fine." });
+    await expect(foldOf(page, ids.running).locator(".agent-exchange-status")).toHaveText(tEn("journal.agentExchange.replied"));
+    await expectFolded(page, ids.running, { text: `${tEn("journal.agentExchange.noteFrom", { from: "win-test" })} · release checklist`, status: tEn("journal.agentExchange.replied"), reply: "The legend is fine." });
   });
 
   test("phone: the same on a narrow screen, and a working prompt the user folds stays folded over its live bubble", async ({ page }) => {
     ids.folding = (await queue("report builder: rename the sheet", { conversationId: session, origin: REMOTE_ORIGIN })).messageId;
     await take(ids.folding);
     await openSession(page, VIEWPORTS.phone);
-    await expectFolded(page, ids.running, { text: "note from win-test · release checklist", status: "answered below", reply: "The legend is fine." });
+    await expectFolded(page, ids.running, { text: `${tEn("journal.agentExchange.noteFrom", { from: "win-test" })} · release checklist`, status: tEn("journal.agentExchange.replied"), reply: "The legend is fine." });
 
     // Open while it works; folded by the user, it stays folded through a
     // re-render while it still works, and the live bubble shows all along.
@@ -292,13 +293,13 @@ test.describe.serial("an agent's prompt folds into one row, the reply to it neve
     const fold = foldOf(page, ids.folding);
     await expectFitsWidth(page, fold, VIEWPORTS.phone.width);
     await fold.locator("summary").click();
-    await expectFolded(page, ids.folding, { text: "note from win-test · release checklist", status: "working…" });
+    await expectFolded(page, ids.folding, { text: `${tEn("journal.agentExchange.noteFrom", { from: "win-test" })} · release checklist`, status: tEn("journal.agentExchange.working") });
     await page.evaluate((id) => window.openConversation(id), orchestrator);
     await expect(userRow(page, ids.first)).toHaveCount(0);
     await page.evaluate((id) => window.openConversation(id), session);
-    await expectFolded(page, ids.folding, { text: "note from win-test · release checklist", status: "working…" });
+    await expectFolded(page, ids.folding, { text: `${tEn("journal.agentExchange.noteFrom", { from: "win-test" })} · release checklist`, status: tEn("journal.agentExchange.working") });
     await answer(ids.folding, "The sheet is renamed.");
-    await expectFolded(page, ids.folding, { text: "note from win-test · release checklist", status: "answered below", reply: "The sheet is renamed." });
+    await expectFolded(page, ids.folding, { text: `${tEn("journal.agentExchange.noteFrom", { from: "win-test" })} · release checklist`, status: tEn("journal.agentExchange.replied"), reply: "The sheet is renamed." });
 
     await checkTranscript(page, VIEWPORTS.phone);
   });

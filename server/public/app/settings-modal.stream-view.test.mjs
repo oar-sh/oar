@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 // "Stream view" in Settings › Appearance, and its 🧠 mirror.
 // Rendered against the real index.html.
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
@@ -24,9 +26,9 @@ test('the toggle sits in Settings › Appearance, off by default, with its help 
   assert.equal(toggle().type, 'checkbox');
   assert.equal(toggle().checked, false);
   assert.equal(toggle().getAttribute('onchange'), 'updateStreamViewSetting(this.checked)');
-  assert.equal(document.querySelector('label[for="stream-view-toggle"]').textContent, 'Stream view: thoughts, tool calls and the reply in order');
+  assert.equal(document.querySelector('label[for="stream-view-toggle"]').textContent, tEn('shell.settings.appearance.streamViewThoughtsTool'));
   const help = toggle().closest('.settings-row').nextElementSibling;
-  assert.equal(help.textContent, 'Turns recorded before this version keep the grouped layout.');
+  assert.equal(help.textContent, tEn('shell.settings.appearance.turnsRecordedBeforeVersion'));
   const following = dom.window.Node.DOCUMENT_POSITION_FOLLOWING;
   assert.ok(document.getElementById('live-activity-cap-slider').compareDocumentPosition(toggle()) & following);
   assert.ok(toggle().compareDocumentPosition(document.getElementById('show-suspend-host-toggle')) & following);

@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom';
 import {
   ANSWER_THERE_CONFIRM_DELAY_MS,
   ANSWER_THERE_SIGNED_OUT,
+  buildAnswerThereCard,
   answerThereBody,
   answerThereChoices,
   answerThereRefusal,
@@ -16,6 +17,11 @@ import {
   readAnswerThereParams,
   startAnswerThere,
 } from './answer-there.js';
+import { tEn, escapeRe } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
+
+// The card time below is compared at a fixed instant in UTC.
+process.env.TZ = 'UTC';
 
 // `?answer=<id>&option=<n>` on the relay that holds the question (agent auth
 // §13.2, 1a): the link answers nothing; Confirm, after the guard, posts this
@@ -27,6 +33,25 @@ const CARD = {
   context: { header: 'Safety check' }, createdAt: '2026-11-11T11:00:00.000Z',
 };
 const ASK = { id: 'ask_abc123', kind: 'ask', status: 'pending', question: 'Ship on Friday?', options: ['Yes', 'No'], detail: 'Why: <b>x</b>' };
+
+test('the card time: an English UI writes it as RC3\'s toLocaleString() did in the browser\'s locale; a German UI in German', () => {
+  const instant = '2026-03-04T05:06:07.000Z';
+  const doc = new JSDOM('<!doctype html><body></body>').window.document;
+  const cardTime = () => buildAnswerThereCard(doc, { ...CARD, createdAt: instant }).querySelector('.relay-question-head').textContent.split(' · ')[1];
+  const cases = [['en', 'en-US', 'en-US'], ['en', 'de-DE', 'de-DE'], ['de', 'en-US', 'de']];
+  try {
+    for (const [ui, browser, rc3Locale] of cases) {
+      setActiveLocale(ui, {}, browser);
+      assert.equal(cardTime(), new Date(instant).toLocaleString(rc3Locale), `${ui} UI, ${browser} browser`);
+    }
+    setActiveLocale('en', {}, 'en-US');
+    assert.equal(cardTime().replace(/\u202f/g, ' '), '3/4/2026, 5:06:07 AM');
+    setActiveLocale('en', {}, 'de-DE');
+    assert.equal(cardTime(), '4.3.2026, 05:06:07');
+  } finally {
+    setActiveLocale('en');
+  }
+});
 
 test('the parameters: an id of a question\'s shape, an integer option or none', () => {
   assert.deepEqual(readAnswerThereParams('https://b.example.test/?answer=q-1&option=1'), { present: true, valid: true, qid: 'q-1', option: 1 });
@@ -44,8 +69,8 @@ test('the parameters: an id of a question\'s shape, an integer option or none', 
 });
 
 test('the sign-in box says what it is for while ?answer= waits', () => {
-  assert.equal(answerThereSignInHint('https://b.example.test/?answer=q-1&option=1', 'linux-test'), 'Sign in to linux-test to answer');
-  assert.equal(answerThereSignInHint('https://b.example.test/?answer=q-1', ''), 'Sign in to this relay to answer');
+  assert.equal(answerThereSignInHint('https://b.example.test/?answer=q-1&option=1', 'linux-test'), tEn('inbox.answerThere.signIn', { relay: 'linux-test' }));
+  assert.equal(answerThereSignInHint('https://b.example.test/?answer=q-1', ''), tEn('inbox.answerThere.signIn', { relay: tEn('inbox.answerThere.thisRelay') }));
   assert.equal(answerThereSignInHint('https://b.example.test/', 'linux-test'), '');
   assert.equal(answerThereSignInHint('https://b.example.test/?settings=relays', 'linux-test'), '');
 });
@@ -140,7 +165,7 @@ test('the view: the full card, radios with the option preselected, Confirm gated
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(posted, [{ id: 'q-card-0001', body: { answer: 'Deny', sdk_session_id: 'sdk-1' } }]);
   assert.equal(p.isClosed(), true, 'the window closes itself');
-  assert.match(root.textContent, /Answered: Deny\. You can close this window\./);
+  assert.match(root.textContent, new RegExp(escapeRe(tEn('inbox.answerThere.answered', { answer: 'Deny' }))));
   assert.equal(root.querySelector('.answer-there-back').getAttribute('href'), './', 'a relative link, no return address');
   assert.equal(p.window.location.search, '', 'the parameters left the address');
 });
@@ -170,7 +195,7 @@ test('already answered: says so on this relay, no options', async () => {
     location: p.window.location, history: p.history, doc: p.doc, win: p.win, hasFocus: () => true, trusted: () => true, relayName: 'lab-relay',
     fetchQuestion: async () => ({ ...CARD, status: 'answered' }), postAnswer: async () => assert.fail('nothing is posted'),
   });
-  assert.match(root.querySelector('.answer-there-status').textContent, /^Already answered on lab-relay\.$/);
+  assert.match(root.querySelector('.answer-there-status').textContent, new RegExp(`^${escapeRe(tEn('inbox.answerThere.alreadyAnswered', { relay: 'lab-relay' }))}$`));
   assert.equal(root.querySelectorAll('input[type="radio"]').length, 0);
   assert.equal(root.querySelector('.answer-there-confirm'), null);
   assert.equal(p.window.location.search, '');
@@ -184,7 +209,7 @@ test('a bad id asks nothing of the relay; no link, no view', async () => {
     fetchQuestion: async () => { asked += 1; return CARD; }, postAnswer: async () => ({ ok: true }),
   });
   assert.equal(asked, 0);
-  assert.match(root.textContent, /This link does not name a question\./);
+  assert.match(root.textContent, new RegExp(escapeRe(tEn('inbox.answerThere.badLink'))));
   const none = page('https://b.example.test/?conv=c-1');
   assert.equal(await startAnswerThere({ location: none.window.location, history: none.history, doc: none.doc, win: none.win, fetchQuestion: async () => CARD }), null);
 });
@@ -206,7 +231,7 @@ test('a refused answer says why and keeps the view; a 409 says it was answered m
   answer = { ok: false, status: 409 };
   root.querySelector('form').dispatchEvent(new p.window.Event('submit', { bubbles: true, cancelable: true }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(root.querySelector('.answer-there-status').textContent, 'Already answered on lab-relay.');
+  assert.equal(root.querySelector('.answer-there-status').textContent, tEn('inbox.answerThere.alreadyAnswered', { relay: 'lab-relay' }));
 });
 
 test('a page script\'s event does not open Confirm', async () => {
@@ -244,7 +269,7 @@ test('a cookie without its key: the view steps aside for the sign-in box, the pa
   assert.equal(toldSignedOut, 1);
   assert.equal(p.doc.getElementById('answer-there-view'), null, 'no view over the sign-in box');
   assert.deepEqual(p.replaced, [], 'the parameters wait in the address');
-  assert.equal(answerThereSignInHint(p.window.location.href, 'lab-relay'), 'Sign in to lab-relay to answer');
+  assert.equal(answerThereSignInHint(p.window.location.href, 'lab-relay'), tEn('inbox.answerThere.signIn', { relay: 'lab-relay' }));
 
   // Signed in (with a key): the page starts the view again from the address.
   signedIn = true;

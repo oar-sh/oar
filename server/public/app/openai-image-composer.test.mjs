@@ -4,6 +4,12 @@ import assert from 'node:assert/strict';
 import * as shared from '../../../shared/openai-image-options.mjs';
 import * as sharedPreviews from '../../../shared/openai-image-previews.mjs';
 import * as mirror from './openai-image-composer.mjs';
+import { OPENAI_IMAGE_BUILTIN_PRESETS } from './openai-image-spend.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
+import { tEn } from './i18n-test-helper.mjs';
+
+// The built-in preset names are identifiers here.
+const [, , , WALLPAPER, STICKER] = OPENAI_IMAGE_BUILTIN_PRESETS.map((preset) => preset.name);
 
 test('the browser copy of the image options matches shared/openai-image-options.mjs', () => {
   for (const name of [
@@ -196,7 +202,7 @@ test('buildImageSendOptions builds the image field checked for the model', () =>
   assert.equal(mirror.buildImageSendOptions({ model: 'gpt-5', size: 'auto' }).ok, false);
   // A picked preset goes along by name, the fields with it.
   assert.deepEqual(mirror.buildImageSendOptions({ model: 'gpt-image-2', size: 'auto', quality: 'high', preset: '  Wallpaper   4K ' }), {
-    ok: true, image: { size: 'auto', quality: 'high', count: 1, preset: 'Wallpaper 4K' }, contextTier: 'auto',
+    ok: true, image: { size: 'auto', quality: 'high', count: 1, preset: WALLPAPER }, contextTier: 'auto',
   });
   assert.equal(mirror.buildImageSendOptions({ model: 'gpt-image-2', size: 'auto', preset: '' }).image.preset, undefined);
 });
@@ -208,8 +214,8 @@ test('the per-conversation store merges, drops empties and keeps the newest entr
   assert.deepEqual(store, { 'conv-a': { size: '2048x1152', count: 2, at: 10 } });
   store = mirror.updateImageComposerStore(store, 'conv-a', { count: '', output_format: 'webp' }, 11);
   assert.deepEqual(store['conv-a'], { size: '2048x1152', output_format: 'webp', at: 11 });
-  store = mirror.updateImageComposerStore(store, 'conv-a', { preset: 'Sticker' }, 12);
-  assert.equal(store['conv-a'].preset, 'Sticker');
+  store = mirror.updateImageComposerStore(store, 'conv-a', { preset: STICKER }, 12);
+  assert.equal(store['conv-a'].preset, STICKER);
   store = mirror.updateImageComposerStore(store, 'conv-a', { preset: '' }, 13);
   assert.equal(store['conv-a'].preset, undefined);
   assert.deepEqual(mirror.updateImageComposerStore(store, '', { size: 'auto' }), store);
@@ -294,4 +300,130 @@ test('reduceImageTurnState follows started, preview and reset events', () => {
   const other = mirror.reduceImageTurnState(state, 'started', { conversationId: 'conv-a', messageId: 'msg-2', startedAt });
   assert.equal(other.messageId, 'msg-2');
   assert.deepEqual(other.partials, {});
+});
+
+test('the browser copy of the Qwen options matches shared/qwen-image-options.mjs', async () => {
+  const qwen = await import('../../../shared/qwen-image-options.mjs');
+  for (const name of [
+    'QWEN_IMAGE_FAMILY',
+    'QWEN_IMAGE_MODELS',
+    'QWEN_IMAGE_LIMITS',
+    'QWEN_IMAGE_BACKGROUNDS',
+    'QWEN_IMAGE_PROMPT_EXTEND_MODES',
+    'QWEN_IMAGE_DEFAULT_PROMPT_EXTEND_MODE',
+    'QWEN_IMAGE_SIZE_PRESETS',
+  ]) {
+    assert.deepEqual(mirror[name], qwen[name], name);
+  }
+  for (const model of ['qwen-image-3.5', 'qwen/QWEN-IMAGE-3.5', 'qwen-image-3.0', 'qwen3-coder', 'gpt-image-2', '']) {
+    assert.equal(mirror.isQwenImageModelId(model), qwen.isQwenImageModelId(model), model);
+  }
+  for (const size of ['auto', '512x512', '511x512', '2048x2048', '2048x2049', '4096x512', '4104x512', '1536 × 1024', '2048*1152', 'big', '', '0x16']) {
+    assert.deepEqual(mirror.parseQwenImageSize(size), qwen.parseQwenImageSize(size), size);
+    assert.deepEqual(mirror.checkQwenImageSize(size), qwen.checkQwenImageSize(size), size);
+  }
+});
+
+test('a Qwen composer: no quality, no format, the Qwen sizes, transparency, prompt rewriting, 10 references', () => {
+  const choices = mirror.imageComposerChoices('qwen-image-3.5');
+  assert.equal(choices.provider, 'qwen');
+  assert.equal(choices.family, 'qwen-image');
+  assert.deepEqual(choices.sizes, ['auto', '1024x1024', '1536x1024', '1024x1536', '2048x2048', '2688x1536', '1536x2688']);
+  assert.equal(choices.customSize, true);
+  assert.deepEqual(choices.qualities, []);
+  assert.equal(choices.showQuality, false);
+  assert.equal(choices.formats, null);
+  assert.deepEqual(choices.backgrounds, ['auto', 'transparent']);
+  assert.deepEqual(choices.promptExtendModes, ['direct', 'agent']);
+  assert.equal(choices.countMax, 4);
+  assert.equal(choices.inputImagesMax, 10);
+  assert.equal(mirror.imageComposerInputImagesMax('qwen-image-3.5'), 10);
+  assert.equal(mirror.imageComposerInputImagesMax('gpt-image-2'), 4);
+  assert.equal(mirror.imageComposerInputImagesMax('gpt-5'), 0);
+  assert.equal(mirror.isComposerImageModelId('qwen-image-3.5'), true);
+  assert.equal(mirror.isComposerImageModelId('gpt-image-2'), true);
+  assert.equal(mirror.isComposerImageModelId('qwen3-coder'), false);
+  assert.deepEqual(mirror.imageQualityOptions('qwen-image-3.5', ['low', 'high']), []);
+  assert.equal(mirror.imageEffortForSend('qwen-image-3.5', 'high'), '');
+  // OpenAI choices carry none of the Qwen keys.
+  assert.equal('promptExtendModes' in mirror.imageComposerChoices('gpt-image-2'), false);
+});
+
+test('a Qwen composer checks sizes, keeps its values and builds the image field', () => {
+  assert.deepEqual(mirror.checkCustomImageSize('2048x1152', 'qwen-image-3.5'), { size: '2048x1152' });
+  assert.match(mirror.checkCustomImageSize('4096x4096', 'qwen-image-3.5').error, /^Size 4096x4096: Qwen Image takes/);
+  assert.match(mirror.checkCustomImageSize('4104x512', 'qwen-image-3.5').error, /1:8 and 8:1/);
+  assert.equal(mirror.isListedImageSize('2688x1536', 'qwen-image-3.5'), true);
+  assert.deepEqual(mirror.clampImageComposerValues({
+    size: '2048x1152', count: 3, output_format: 'webp', background: 'transparent', prompt_extend_mode: 'agent', at: 1,
+  }, 'qwen-image-3.5'), { size: '2048x1152', count: 3, background: 'transparent', prompt_extend_mode: 'agent' });
+  assert.deepEqual(mirror.clampImageComposerValues({ size: '3840x2160', count: 5, background: 'opaque', prompt_extend_mode: 'web' }, 'qwen-image-3.5'), {});
+
+  assert.deepEqual(mirror.buildImageSendOptions({
+    model: 'qwen-image-3.5', size: '1536x1024', quality: 'high', count: 2, outputFormat: 'webp', background: 'transparent', promptExtendMode: 'agent',
+  }), {
+    ok: true,
+    image: { size: '1536x1024', count: 2, background: 'transparent', prompt_extend_mode: 'agent' },
+    contextTier: '1536x1024',
+  });
+  assert.deepEqual(mirror.buildImageSendOptions({ model: 'qwen-image-3.5', size: 'auto' }).image, { size: 'auto', count: 1, prompt_extend_mode: 'direct' });
+  assert.equal(mirror.buildImageSendOptions({ model: 'qwen-image-3.5', size: 'auto', preset: ` ${STICKER} ` }).image.preset, STICKER);
+  // Background Auto over a preset's transparent: sent, so the field wins at the intake.
+  assert.deepEqual(mirror.buildImageSendOptions({ model: 'qwen-image-3.5', size: '1024x1024', background: 'auto', preset: STICKER }).image, {
+    size: '1024x1024', count: 1, background: 'auto', prompt_extend_mode: 'direct', preset: STICKER,
+  });
+  const custom = mirror.buildImageSendOptions({ model: 'qwen-image-3.5', size: mirror.IMAGE_SIZE_CUSTOM_VALUE, customText: '511x512' });
+  assert.equal(custom.ok, false);
+  assert.equal(custom.field, 'size');
+  assert.equal(mirror.buildImageSendOptions({ model: 'qwen-image-3.5', size: 'auto', count: 5 }).ok, false);
+  assert.equal(mirror.buildImageSendOptions({ model: 'qwen-image-3.5', size: 'auto', promptExtendMode: 'web' }).ok, false);
+
+  const store = mirror.updateImageComposerStore({}, 'conv-q', { prompt_extend_mode: 'agent' }, 5);
+  assert.deepEqual(store, { 'conv-q': { prompt_extend_mode: 'agent', at: 5 } });
+});
+
+test('isImageModelForProvider: the browser copy answers as shared/openai-image-options.mjs', () => {
+  const models = ['gpt-image-2', 'openai/gpt-image-1-mini', 'dall-e-3', 'qwen-image-3.5', 'qwen/qwen-image-3.5', 'qwen-image-9', 'gpt-4o', ''];
+  for (const provider of ['openai', 'qwen', 'Qwen', 'github', '']) {
+    for (const model of models) {
+      assert.equal(mirror.isImageModelForProvider(provider, model), shared.isImageModelForProvider(provider, model), `${provider} ${model}`);
+    }
+  }
+  assert.equal(mirror.isImageModelForProvider('qwen', 'qwen-image-3.5'), true);
+  assert.equal(mirror.isImageModelForProvider('openai', 'qwen-image-3.5'), false);
+  assert.equal(mirror.isImageModelForProvider('qwen', 'gpt-image-2'), false);
+});
+
+test('the size and option refusals come from the catalog; the custom field starts them with a capital', () => {
+  const step = tEn('images.validate.sizeStep', { size: '1000x1000', step: 16 });
+  assert.equal(mirror.checkOpenAIImageSize('1000x1000', 'gpt-image').error, step);
+  assert.equal(mirror.checkCustomImageSize('1000x1000', 'gpt-image-2').error, step.charAt(0).toUpperCase() + step.slice(1));
+  assert.equal(mirror.checkQwenImageSize('4104x512').error, tEn('images.validate.qwenAspect', { size: '4104x512' }));
+  const qualities = mirror.openAIImageModelQualities('gpt-image-2').join(', ');
+  const [first, second] = mirror.OPENAI_IMAGE_EXTENDED_QUALITIES;
+  assert.equal(mirror.validateOpenAIImageOptions({ quality: second }, { model: 'gpt-image-2' }).error,
+    tEn('images.validate.qualityForModelExtended', { field: 'image', qualities, model: 'gpt-image-2', first, second }));
+  // A listed-size refusal names the size field, whatever its words.
+  const listed = mirror.buildImageSendOptions({ model: 'dall-e-3', size: '512x512' });
+  assert.deepEqual(listed, {
+    ok: false,
+    field: 'size',
+    error: `image.${tEn('images.validate.sizeListed', { sizes: mirror.OPENAI_IMAGE_FAMILIES['dall-e-3'].sizes.join(', '), family: 'dall-e-3' })}`,
+  });
+  const max = mirror.imageComposerChoices('qwen-image-3.5').countMax;
+  assert.deepEqual(mirror.buildImageSendOptions({ model: 'qwen-image-3.5', size: 'auto', count: max + 1 }),
+    { ok: false, field: 'image', error: tEn('images.validate.qwenCount', { max }) });
+});
+
+const SEP_JA = { 'common.sep.list': '{a}、{b}', 'common.sep.clauses': '{a}；{b}', 'common.sep.label': '{label}：{value}' };
+
+test('images.validate lists: RC3\'s ", " in English, the locale\'s list separator (common.sep.list) elsewhere', (t) => {
+  t.after(() => setActiveLocale('en', {}));
+  const bad = { background: 'glossy' };
+  const en = mirror.validateOpenAIImageOptions(bad, { model: 'gpt-image-2' });
+  assert.equal(en.ok, false);
+  assert.ok(en.error.includes(mirror.OPENAI_IMAGE_BACKGROUNDS.join(', ')), en.error);
+  setActiveLocale('ja', SEP_JA);
+  const ja = mirror.validateOpenAIImageOptions(bad, { model: 'gpt-image-2' });
+  assert.ok(ja.error.includes(mirror.OPENAI_IMAGE_BACKGROUNDS.join('、')), ja.error);
 });

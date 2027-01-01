@@ -26,6 +26,8 @@ import {
   writeListScroll,
   writePageScroll,
 } from './projects-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 const { document: doc } = new JSDOM('<!doctype html><body></body>').window;
 const SELF = 'instance-bench';
@@ -60,9 +62,9 @@ test('a row: its state, milestone, bar and label, and the pending commit checks'
     formatDate,
   });
   const [walnut, sketch] = sections[0].rows;
-  assert.equal(walnut.stateText, 'Active');
+  assert.equal(walnut.stateText, tEn('projects.state.active'));
   assert.equal(walnut.milestone, 'Raised beds');
-  assert.deepEqual(walnut.progress, { verified: 2, total: 4, percent: 50, label: '2 of 4 verified' });
+  assert.deepEqual(walnut.progress, { verified: 2, total: 4, percent: 50, label: tEn('projects.progress.verifiedOf', { verified: 2, total: 4 }) });
   assert.equal(walnut.pendingText, '2 commit checks pending');
   assert.equal(sketch.stateText, 'Paused until [2026-12-24T08:00:00.000Z]');
   assert.equal(sketch.progress, null);
@@ -73,7 +75,7 @@ test('a row: its state, milestone, bar and label, and the pending commit checks'
 
 test('a project\'s text is drawn as text: a huge name with markup stays words', () => {
   const root = renderProjects(doc, { relays: [{ id: 'self', name: HOSTILE, self: true, reachable: true, projects: [
-    project('walnut', { name: HOSTILE, currentMilestone: { key: 'k', title: HOSTILE }, progress: { verified: 1, total: 2, dropped: 0, pendingChecks: 1, label: HOSTILE } }),
+    project('walnut', { name: HOSTILE, currentMilestone: { key: 'k', title: HOSTILE }, progress: { verified: 1, dropped: 0, pendingChecks: 1, label: HOSTILE } }),
   ] }] });
   assert.equal(root.querySelector('img'), null);
   assert.equal(root.querySelector('.project-name').textContent, HOSTILE.trim());
@@ -89,16 +91,27 @@ test('a non-number progress draws no NaN: the counts fall to zero and the label 
     project('hedge', { progress: { verified: 1, total: 3 } }),
   ] }] });
   const [row, made] = sections[0].rows;
-  assert.deepEqual(row.progress, { verified: 0, total: 0, percent: 0, label: 'no slices' });
+  assert.deepEqual(row.progress, { verified: 0, total: 0, percent: 0, label: tEn('projects.progress.noSlices') });
   assert.equal(row.pendingText, '');
-  assert.equal(made.progress.label, '1 of 3 verified');
+  assert.equal(made.progress.label, tEn('projects.progress.verifiedOf', { verified: 1, total: 3 }));
+});
+
+test('the progress words are built from the counts in the UI language, not taken from the relay\'s English label', (t) => {
+  t.after(() => setActiveLocale('en'));
+  const rows = () => projectsModel({ relays: [{ self: true, projects: [
+    project('walnut', { progress: { verified: 1, total: 2, label: '1 of 2 verified' } }),
+    project('hedge', { progress: { verified: 0, total: 0, label: 'no slices' } }), // i18n-ignore: the relay's English label is data
+  ] }] }).sections[0].rows;
+  assert.deepEqual(rows().map((row) => row.progress.label), [tEn('projects.progress.verifiedOf', { verified: 1, total: 2 }), tEn('projects.progress.noSlices')]);
+  setActiveLocale('ja', { 'projects.progress.verifiedOf': '{total} 件中 {verified} 件検証済み', 'projects.progress.noSlices': 'スライスなし' });
+  assert.deepEqual(rows().map((row) => row.progress.label), ['2 件中 1 件検証済み', 'スライスなし']);
 });
 
 test('a paired relay\'s project without slices reads "no slices"', () => {
   const { sections } = projectsModel({ relays: [{ id: 'r-lab', name: 'lab-relay', reachable: true, projects: [
     project('hedge', { progress: { verified: 0, total: 0, dropped: 0, pendingChecks: 0 } }),
   ] }] });
-  assert.equal(sections[0].rows[0].progress.label, 'no slices');
+  assert.equal(sections[0].rows[0].progress.label, tEn('projects.progress.noSlices'));
 });
 
 test('each row has the empty slot for open cards and warnings; a paired relay\'s rows are read-only', () => {
@@ -136,12 +149,12 @@ test('a row with warnings shows their count as a badge in the slot, here and on 
 test('a paired relay\'s state: online, or its state and when it was seen last; an unknown one reads "Not checked yet"', () => {
   const formatSeen = (value) => `<${value}>`;
   const seen = '2026-12-01T07:00:00.000Z';
-  assert.deepEqual(relayStatusView({ status: 'online', lastSeenAt: seen }, { formatSeen }), { status: 'online', text: 'Online', seenText: '' });
+  assert.deepEqual(relayStatusView({ status: 'online', lastSeenAt: seen }, { formatSeen }), { status: 'online', text: tEn('common.status.online'), seenText: '' });
   assert.deepEqual(relayStatusView({ status: 'offline', lastSeenAt: seen }, { formatSeen }), { status: 'offline', text: `Offline · last seen <${seen}>`, seenText: `last seen <${seen}>` });
   assert.deepEqual(relayStatusView({ status: 'unauthorized', lastSeenAt: seen }, { formatSeen }).text, `Token not accepted · last seen <${seen}>`);
-  assert.deepEqual(relayStatusView({ status: 'error', lastSeenAt: null }, { formatSeen }), { status: 'error', text: 'Error', seenText: '' });
-  assert.deepEqual(relayStatusView({ status: '<b>odd</b>' }), { status: 'unknown', text: 'Not checked yet', seenText: '' });
-  assert.deepEqual(relayStatusView(null), { status: 'unknown', text: 'Not checked yet', seenText: '' });
+  assert.deepEqual(relayStatusView({ status: 'error', lastSeenAt: null }, { formatSeen }), { status: 'error', text: tEn('common.status.error'), seenText: '' });
+  assert.deepEqual(relayStatusView({ status: '<b>odd</b>' }), { status: 'unknown', text: tEn('projects.relay.unknown'), seenText: '' });
+  assert.deepEqual(relayStatusView(null), { status: 'unknown', text: tEn('projects.relay.unknown'), seenText: '' });
   // Without a formatter the time is the locale's date and time, never the raw string.
   assert.notEqual(relayStatusView({ status: 'offline', lastSeenAt: seen }).seenText, `last seen ${seen}`);
 });
@@ -159,7 +172,7 @@ test('a paired section\'s head: the dot and words of its relay\'s state; this re
     const node = section.querySelector('.projects-section-head .projects-section-status');
     return [node.dataset.status, node.querySelector('.remote-relay-dot').dataset.status, node.querySelector('.remote-relay-dot').getAttribute('aria-hidden'), node.textContent];
   };
-  assert.deepEqual(state(b), ['online', 'online', 'true', 'Online']);
+  assert.deepEqual(state(b), ['online', 'online', 'true', tEn('common.status.online')]);
   assert.deepEqual(state(c), ['offline', 'offline', 'true', 'Offline · last seen 5 min ago']);
   assert.equal(b.querySelector('.projects-section-name').textContent, 'relay B', 'the name stays the heading\'s only text');
   assert.equal(c.querySelector('.projects-problem').textContent, 'Not reachable: timed out · last seen 5 min ago');
@@ -192,7 +205,7 @@ test('"Open there" only for an http(s) address', () => {
 });
 
 test('loading, a failure, an unreachable or older relay, a one-way pairing and no projects say so', () => {
-  assert.equal(projectsModel({ loading: true }).message, 'Loading projects…');
+  assert.equal(projectsModel({ loading: true }).message, tEn('projects.list.loading'));
   assert.equal(projectsModel({ failed: 'HTTP 500' }).message, 'Projects could not be loaded: HTTP 500');
   const { sections } = projectsModel({ formatSeen: (value) => `[${value}]`, relays: [
     { id: 'self', self: true, reachable: true, projects: [] },
@@ -203,12 +216,12 @@ test('loading, a failure, an unreachable or older relay, a one-way pairing and n
     { id: 'r-d', name: 'relay D', reachable: true, projects: [] },
   ] });
   assert.deepEqual(sections.map((section) => section.problem || section.emptyText), [
-    'No projects on this relay yet.',
+    tEn('projects.list.emptyHere'),
     'Not reachable: timed out',
     'Not reachable: connect ECONNREFUSED · last seen [2026-12-01T07:00:00.000Z]',
     'unavailable (OAR too old)',
     'Added one way: …',
-    'No projects there.',
+    tEn('projects.list.emptyThere'),
   ]);
 });
 
@@ -227,7 +240,7 @@ test('the sidebar line: the first project attached to a group of this relay, "+n
   assert.deepEqual([...lines.keys()], ['g-beds'], 'a group on a draft only gets no line');
   const { projects, line } = lines.get('g-beds');
   assert.deepEqual(projects.map((entry) => entry.id), ['p-sketch', 'p-walnut']);
-  assert.deepEqual({ ...line, progress: line.progress && 'bar' }, { projectId: 'p-sketch', name: 'Sketch', text: 'Active', progress: null, more: 1 });
+  assert.deepEqual({ ...line, progress: line.progress && 'bar' }, { projectId: 'p-sketch', name: 'Sketch', text: tEn('projects.state.active'), progress: null, more: 1 });
   const node = renderGroupProjectLine(doc, 'g-beds', lines.get('g-beds').line);
   assert.equal(node.dataset.projectId, 'p-sketch');
   assert.equal(node.querySelector('.conv-project-more').textContent, '+1');
@@ -268,11 +281,11 @@ test('the sidebar line names a paired relay\'s project the group is attached to;
   assert.equal(lines.get('g-beds').line.projectId, 'p-walnut');
   assert.equal(lines.get('g-beds').line.remote, undefined);
   const shed = lines.get('g-shed');
-  assert.deepEqual(shed.line, { projectId: 'prj_fig', name: 'fig', text: 'its relay is not paired', progress: null, more: 0, homeRelayId: 'instance-old', homeName: '', remote: true, greyed: true });
+  assert.deepEqual(shed.line, { projectId: 'prj_fig', name: 'fig', text: tEn('projects.line.notPaired'), progress: null, more: 0, homeRelayId: 'instance-old', homeName: '', remote: true, greyed: true });
   const greyed = renderGroupProjectLine(doc, 'g-shed', shed.line);
   assert.equal(greyed.className, 'conv-project-line is-greyed');
   assert.equal(greyed.dataset.homeRelayId, 'instance-old');
-  assert.equal(greyed.querySelector('.conv-project-home').textContent, 'its relay is not paired');
+  assert.equal(greyed.querySelector('.conv-project-home').textContent, tEn('projects.line.notPaired'));
   const only = groupProjectLines({ ...selfRelay, projects: [] }).get('g-beds').line;
   assert.deepEqual([only.projectId, only.text, only.greyed], ['prj_pear', 'on lab-relay', undefined]);
   const plain = renderGroupProjectLine(doc, 'g-beds', lines.get('g-beds').line);
@@ -288,8 +301,8 @@ test('a group can be attached to a paired relay\'s project at level 5 that lets 
     projects: [{ id: 'prj_pear', key: 'pear', name: 'Pear', state: 'active' }, { id: 'prj_plum', key: 'plum', name: 'Plum', state: 'active' }], ...extra });
   const relays = [selfRelay, paired()];
   assert.deepEqual(attachChoices(selfRelay, 'g-beds', relays), [
-    { id: 'p-sketch', name: 'Sketch', stateText: 'Active' },
-    { id: 'prj_plum', name: 'Plum', stateText: 'Active', relayId: 'instance-lab', relayName: 'lab-relay' },
+    { id: 'p-sketch', name: 'Sketch', stateText: tEn('projects.state.active') },
+    { id: 'prj_plum', name: 'Plum', stateText: tEn('projects.state.active'), relayId: 'instance-lab', relayName: 'lab-relay' },
   ]);
   assert.deepEqual(attachChoices(selfRelay, 'g-shed', relays).map((choice) => choice.id), ['p-sketch', 'prj_pear', 'prj_plum']);
   for (const extra of [{ projectsLevel: 4 }, { remoteAllowed: { ops: ['group.detach'] } }, { remoteAllowed: null }, { reachable: false }, { relayId: '' }]) {

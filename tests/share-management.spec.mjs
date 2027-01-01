@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 import { completeTurn, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 
 // No turn a fake worker still holds outlives this file.
@@ -103,7 +104,7 @@ test.describe("share management", () => {
         await expect(page.locator("#settings-panel-shares")).toBeVisible();
         const row = shareRow(page, conversationId);
         await expect(row.locator(".share-row-title")).toHaveText("Report builder sharing");
-        await expect(row.locator(".share-row-detail")).toContainText("1 open · 1 viewer");
+        await expect(row.locator(".share-row-detail")).toContainText(tEn("security.share.opens", { count: 1 }) + " · " + tEn("security.share.viewers", { count: 1 }));
         await expect(page.locator("#settings-shares-empty")).toBeHidden();
 
         // The access log: one entry, with the reader's browser.
@@ -113,7 +114,7 @@ test.describe("share management", () => {
         // A second reader shows up live.
         const second = await openSharedPage(browser, firstPath, "Mozilla/5.0 FixtureReader/2.0");
         await second.context.close();
-        await expect(row.locator(".share-row-detail")).toContainText("2 opens · 2 viewers");
+        await expect(row.locator(".share-row-detail")).toContainText(tEn("security.share.opens", { count: 2 }) + " · " + tEn("security.share.viewers", { count: 2 }));
         await expect(row.locator(".share-open")).toHaveCount(2);
 
         // Renew: the open page stops at its next poll, the old link is a 404,
@@ -121,39 +122,39 @@ test.describe("share management", () => {
         await row.locator(".share-renew").click();
         await confirmSummary(page, "share-renew-confirm");
         await expect.poll(async () => (await shareOf(request, conversationId))?.token).not.toBe(firstToken);
-        await expect(reader.page.locator("#model-banner")).toHaveText("This shared conversation is not available.");
+        await expect(reader.page.locator("#model-banner")).toHaveText(tEn("app.shared.unavailable"));
         await expect(reader.page.locator("#messages .msg")).toHaveCount(0);
         expect((await request.get(firstPath)).status()).toBe(404);
         expect((await request.get(`/api/shared/${firstToken}`)).status()).toBe(404);
-        await expect(row.locator(".share-row-detail")).toContainText("new link");
-        await expect(row.locator(".share-row-detail")).toContainText("2 opens");
+        await expect(row.locator(".share-row-detail")).toContainText(tEn("security.share.renewed", { when: "@@" }).split("@@")[0].trim());
+        await expect(row.locator(".share-row-detail")).toContainText(tEn("security.share.opens", { count: 2 }));
 
         // IP storage off: the next entry keeps no address.
         const toggle = page.locator("#settings-shares-store-ip");
         await expect(toggle).toBeChecked();
         restoreIp = true;
         await toggle.uncheck();
-        await expect(page.locator("#settings-shares-status")).toHaveText("New log entries keep no IP address.");
+        await expect(page.locator("#settings-shares-status")).toHaveText(tEn("security.shares.storeIpOff"));
         expect((await listShares(request)).storeViewerIp).toBe(false);
         // The addresses stored before: asked about, and No keeps them.
         await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
-        await expect(page.locator("#summary-modal-body")).toContainText(/Also remove the \d+ IP address(es)? already stored\?/);
+        await expect(page.locator("#summary-modal-body")).toContainText(new RegExp([1, 2].map((count) => escapeRe(tEn("security.shares.forgetIpsQuestion", { count })).replace(String(count), "\\d+")).join("|")));
         await page.locator("#summary-modal-body [data-share-confirm-cancel]").click();
         await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
         expect((await storedIpCount(request))).toBeGreaterThan(0);
-        await expect(row.locator(".share-open-meta").first()).not.toContainText("IP not stored");
+        await expect(row.locator(".share-open-meta").first()).not.toContainText(tEn("security.share.noIp"));
         const renewedPath = (await shareOf(request, conversationId)).path;
         const third = await openSharedPage(browser, renewedPath, "Mozilla/5.0 FixtureReader/3.0");
         await third.context.close();
         await expect(row.locator(".share-open")).toHaveCount(3);
-        await expect(row.locator(".share-open-meta").first()).toContainText("IP not stored");
+        await expect(row.locator(".share-open-meta").first()).toContainText(tEn("security.share.noIp"));
         await toggle.check();
-        await expect(page.locator("#settings-shares-status")).toHaveText("New log entries keep the viewer's IP address.");
+        await expect(page.locator("#settings-shares-status")).toHaveText(tEn("security.shares.storeIpOn"));
         restoreIp = false;
 
         // Stop sharing: the row goes, the link is a 404, the log is gone.
         await row.locator(".share-stop").click();
-        await expect(page.locator("#summary-modal-body")).toContainText("its access log is deleted");
+        await expect(page.locator("#summary-modal-body")).toContainText(tEn("security.shares.stopDetail"));
         await confirmSummary(page, "share-stop-confirm");
         await expect(row).toHaveCount(0);
         expect(await shareOf(request, conversationId)).toBeNull();
@@ -179,29 +180,29 @@ test.describe("share management", () => {
       await openApp(page);
       await page.evaluate(() => window.openSettingsModal("shares"));
       const row = shareRow(page, conversationId);
-      await expect(row.locator(".share-row-detail")).toContainText("1 open · 1 viewer");
+      await expect(row.locator(".share-row-detail")).toContainText(tEn("security.share.opens", { count: 1 }) + " · " + tEn("security.share.viewers", { count: 1 }));
       await row.locator(".share-log-toggle").click();
       await expect(row.locator(".share-open")).toHaveCount(1);
-      await expect(row.locator(".share-open-meta").first()).not.toContainText("IP not stored");
+      await expect(row.locator(".share-open-meta").first()).not.toContainText(tEn("security.share.noIp"));
 
       const count = await storedIpCount(request);
       expect(count).toBeGreaterThan(0);
       await page.locator("#settings-shares-store-ip").uncheck();
-      await expect(page.locator("#summary-modal-body")).toContainText(`Also remove the ${count} IP address${count === 1 ? "" : "es"} already stored?`);
+      await expect(page.locator("#summary-modal-body")).toContainText(tEn("security.shares.forgetIpsQuestion", { count }));
       await confirmSummary(page, "share-forget-ips-confirm");
-      await expect(page.locator("#settings-shares-status")).toContainText("the stored ones are removed");
+      await expect(page.locator("#settings-shares-status")).toContainText(tEn("security.shares.ipsRemoved"));
       expect(await storedIpCount(request)).toBe(0);
-      await expect(row.locator(".share-open-meta").first()).toContainText("IP not stored");
-      await expect(row.locator(".share-row-detail")).toContainText("1 open · 1 viewer");
+      await expect(row.locator(".share-open-meta").first()).toContainText(tEn("security.share.noIp"));
+      await expect(row.locator(".share-row-detail")).toContainText(tEn("security.share.opens", { count: 1 }) + " · " + tEn("security.share.viewers", { count: 1 }));
       const events = await request.get("/api/status/events?limit=100", { headers: authHeaders() });
       const shared = (await events.json()).items.filter((item) => item.type === "shared-access-opened");
       expect(shared.every((item) => !item.details?.viewerIp)).toBe(true);
 
       // With nothing stored, switching off again asks nothing.
       await page.locator("#settings-shares-store-ip").check();
-      await expect(page.locator("#settings-shares-status")).toHaveText("New log entries keep the viewer's IP address.");
+      await expect(page.locator("#settings-shares-status")).toHaveText(tEn("security.shares.storeIpOn"));
       await page.locator("#settings-shares-store-ip").uncheck();
-      await expect(page.locator("#settings-shares-status")).toHaveText("New log entries keep no IP address.");
+      await expect(page.locator("#settings-shares-status")).toHaveText(tEn("security.shares.storeIpOff"));
       await page.waitForTimeout(500);
       await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
     } finally {
@@ -251,7 +252,7 @@ test.describe("share management", () => {
             await press(page.locator("#share-stop-confirm"));
             await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
             await expect.poll(() => shareOf(request, conversationId)).toBeNull();
-            await expect(reader.page.locator("#model-banner")).toHaveText("This shared conversation is not available.");
+            await expect(reader.page.locator("#model-banner")).toHaveText(tEn("app.shared.unavailable"));
             expect((await request.get(path)).status()).toBe(404);
             await openMenu();
             await expect(page.locator("#chat-menu-stop-sharing")).toBeHidden();

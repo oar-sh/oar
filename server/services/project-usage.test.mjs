@@ -21,6 +21,7 @@ import {
   usageMeasureFields,
   weekOf,
 } from './project-usage.mjs';
+import { stepTurnLinks } from './step-turn-links.mjs';
 
 // A project's usage: filed when a turn row is booked, read per slice,
 // milestone and week. Names invented.
@@ -822,4 +823,27 @@ test('read_project\'s usage: this relay\'s turns and the kept answers, at most t
   // Without 0050 there is no usage, and the read does not fail.
   s.db.exec(`DROP TABLE project_usage_peers`);
   assert.equal(createProjectUsage({ db: s.db, logger: quiet }).forRead({ view: VIEW, homeRelayId: SELF }), null);
+});
+
+test('a pipeline step\'s turn books under the link its prompt was queued with, also when the session moved since; a filed turn stays where it was filed', () => {
+  const s = setup();
+  s.session('conv-step', ref());
+  // The first step's prompt was queued under the parser slice; the next step moved the session to the lexer.
+  stepTurnLinks(s.db).note('conv-step', 'turn-1', ref());
+  s.move('conv-step', ref({ sliceId: 'slc_lexer' }));
+  stepTurnLinks(s.db).note('conv-step', 'turn-2', ref({ sliceId: 'slc_lexer' }));
+  s.turn('conv-step', 'turn-1', composer(100));
+  s.turn('conv-step', 'turn-2', composer(5));
+  assert.deepEqual(s.filed().map((row) => [row.turn_id, row.slice_id, row.input_tokens]), [['turn-1', 'slc_parser', 100], ['turn-2', 'slc_lexer', 5]]);
+  // A later report of turn 1, after the session and its kept link moved again: its row only grows.
+  s.move('conv-step', ref({ sliceId: 'slc_docs' }));
+  stepTurnLinks(s.db).note('conv-step', 'turn-1', ref({ sliceId: 'slc_docs' }));
+  s.turn('conv-step', 'turn-1', composer(120));
+  assert.deepEqual(s.filed().map((row) => [row.turn_id, row.slice_id, row.input_tokens]), [['turn-1', 'slc_parser', 120], ['turn-2', 'slc_lexer', 5]]);
+  // A link kept for another session's turn is not this one's; a turn with none books under the session's link.
+  s.session('conv-other', ref({ sliceId: 'slc_docs' }));
+  stepTurnLinks(s.db).note('conv-step', 'turn-9', ref({ sliceId: 'slc_lexer' }));
+  s.turn('conv-other', 'turn-9', composer(1));
+  s.turn('conv-other', 'turn-10', composer(2));
+  assert.deepEqual(s.filed().filter((row) => row.turn_id.startsWith('turn-9') || row.turn_id === 'turn-10').map((row) => [row.turn_id, row.slice_id]), [['turn-10', 'slc_docs'], ['turn-9', 'slc_docs']]);
 });

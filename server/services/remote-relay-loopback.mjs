@@ -195,8 +195,8 @@ export function createRemoteRelayLoopbackClient({
     // The relay's own call (the pipeline engine's executors): no token, the
     // request is tagged `internal` in-process (relay-principal.mjs).
     const internal = caller?.internal === true;
-    // A pipeline image step's call (pipeline-executors.mjs sendImage): the step's own session, in the tag
-    // alone, so relay-auth lets it read and prompt that session and no other (INTERNAL_STEP_ROUTES).
+    // A pipeline step's call (pipeline-executors.mjs sendImage, stopTurn): the step's own session, in the tag
+    // alone, so relay-auth lets it read, prompt and stop that session and no other (INTERNAL_STEP_ROUTES).
     const stepConversation = internal && isPlainObject(caller.pipelineStep) ? toText(caller.pipelineStep.conversationId) : '';
     const internalScope = stepConversation ? { origin: 'pipelines', conversationId: stepConversation } : null;
     let token = '';

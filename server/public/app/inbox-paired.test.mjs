@@ -19,6 +19,7 @@ import {
   tellLostAnswersOnce,
 } from './inbox-paired.mjs';
 import { inboxBadge, inboxPendingCount, renderInbox } from './inbox-view.mjs';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // A paired relay's cards answered in this Inbox: which are, what is sent,
 // the relay's online state, and the answers from here that wait for it.
@@ -93,7 +94,7 @@ test('held since: the time today, the date before', () => {
   assert.match(heldSinceText(before.toISOString(), NOW), /^\d{4}-\d{2}-\d{2} 09:05$/);
   assert.equal(heldSinceText('', NOW), '');
   assert.equal(heldAnswerText(held('h1')), 'Ship');
-  assert.equal(heldAnswerText(held('h1', { action: 'dismiss', answer: {} })), 'Dismiss');
+  assert.equal(heldAnswerText(held('h1', { action: 'dismiss', answer: {} })), tEn('common.action.dismiss'));
   assert.equal(heldAnswerText(held('h1', { answer: { answer: '\n  Second thought\nmore' } })), 'Second thought');
   assert.equal(heldAnswerText(held('h1', { answer: { actionId: 'autopilot' } })), 'autopilot');
   assert.equal(heldAnswerText(held('h1', { answer: { decision: 'refuse', note: '' } })), 'refuse');
@@ -103,25 +104,25 @@ test('a held line: waiting with Withdraw, sending without, lost with the reason,
   const relay = { ...LAB, name: 'lab <b>relay</b>' };
   const line = buildHeldLine(doc, held('h1'), relay, { now: NOW });
   assert.equal(line.className, 'inbox-held inbox-held-held');
-  assert.equal(line.querySelector('.inbox-held-answer').textContent, 'Your answer: Ship');
-  assert.match(line.querySelector('.inbox-held-state').textContent, /^Waiting for lab <b>relay<\/b>, held since \d{2}:\d{2}$/);
+  assert.equal(line.querySelector('.inbox-held-answer').textContent, tEn('inbox.paired.yourAnswer', { answer: 'Ship' }));
+  assert.match(line.querySelector('.inbox-held-state').textContent, new RegExp(`^${escapeRe(tEn('inbox.paired.waitingSince', { relay: 'lab <b>relay</b>', since: '@@' })).replace('@@', '\\d{2}:\\d{2}')}$`));
   assert.equal(line.querySelector('b'), null);
   const withdraw = line.querySelector('.inbox-held-withdraw');
   assert.deepEqual({ ...withdraw.dataset }, { inboxAction: 'held-withdraw', heldId: 'h1', relayId: 'r-lab' });
-  assert.equal(withdraw.getAttribute('aria-label'), 'Withdraw your answer held for lab <b>relay</b>');
+  assert.equal(withdraw.getAttribute('aria-label'), tEn('inbox.paired.withdrawLabel', { relay: 'lab <b>relay</b>' }));
   const lost = buildHeldLine(doc, held('h2', { state: 'lost', lastError: 'That card was answered there.' }), LAB, { now: NOW, withCard: true });
   assert.equal(lost.querySelector('.inbox-held-card').textContent, 'Question far?');
-  assert.equal(lost.querySelector('.inbox-held-state').textContent, 'Lost: That card was answered there.');
+  assert.equal(lost.querySelector('.inbox-held-state').textContent, tEn('inbox.paired.lost', { reason: 'That card was answered there.' }));
   assert.equal(lost.querySelector('button'), null);
   const gone = buildHeldLine(doc, held('h3', { state: 'withdrawn' }), LAB, { now: NOW });
-  assert.equal(gone.querySelector('.inbox-held-state').textContent, 'Withdrawn: it was not sent');
+  assert.equal(gone.querySelector('.inbox-held-state').textContent, tEn('inbox.paired.withdrawn'));
   assert.equal(gone.querySelector('button'), null);
   // On its way: no Withdraw.
   const sending = buildHeldLine(doc, held('h4', { sending: true }), LAB, { now: NOW });
   assert.equal(sending.className, 'inbox-held inbox-held-held');
-  assert.equal(sending.querySelector('.inbox-held-state').textContent, 'Sending to lab-relay now');
+  assert.equal(sending.querySelector('.inbox-held-state').textContent, tEn('inbox.paired.sending', { relay: 'lab-relay' }));
   assert.equal(sending.querySelector('button'), null);
-  assert.match(pairedHeldText(LAB), /^Held: lab-relay does not answer now\./);
+  assert.equal(pairedHeldText(LAB), tEn('inbox.paired.heldNotice', { relay: 'lab-relay' }));
 });
 
 test('a card with an answer held for it: the held line, no answer buttons, and it no longer counts as waiting', () => {
@@ -143,7 +144,7 @@ test('a lost answer shows on its card; one whose card is not drawn shows under t
   const lost = held('h2', { state: 'lost', lastError: 'Refused there.', settledAt: minutesAgo(1) });
   const root = renderInbox(doc, { relays: [SELF, { ...LAB, items: [ask('far')], held: [lost] }], now: NOW, pairedAnswers: true });
   const far = root.querySelector('[data-item-id="far"]');
-  assert.equal(far.querySelector('.inbox-held-lost .inbox-held-state').textContent, 'Lost: Refused there.');
+  assert.equal(far.querySelector('.inbox-held-lost .inbox-held-state').textContent, tEn('inbox.paired.lost', { reason: 'Refused there.' }));
   assert.ok(far.querySelector('.inbox-answer'), 'it can be answered again');
   assert.equal(heldAnswerOf({ held: [lost] }, { id: 'far' }), lost);
 
@@ -157,15 +158,15 @@ test('a lost answer shows on its card; one whose card is not drawn shows under t
 });
 
 test('a paired relay\'s online state on its heading and its cards', () => {
-  assert.equal(relayOnlineText(LAB), 'online');
-  assert.equal(relayOnlineText({ ...LAB, reachable: false }), 'offline');
+  assert.equal(relayOnlineText(LAB), tEn('inbox.paired.online'));
+  assert.equal(relayOnlineText({ ...LAB, reachable: false }), tEn('inbox.paired.offline'));
   const root = renderInbox(doc, { relays: [SELF, { ...LAB, items: [ask('far')] }], now: NOW, pairedAnswers: true });
   const states = [...root.querySelectorAll('.inbox-relay-state')];
-  assert.deepEqual(states.map((node) => node.textContent), ['online'], 'the paired relay\'s heading only');
-  assert.equal(states[0].title, 'lab-relay is online');
-  assert.equal(root.querySelector('[data-item-id="far"] .inbox-item-relay-state.is-online').textContent, 'online');
+  assert.deepEqual(states.map((node) => node.textContent), [tEn('inbox.paired.online')], 'the paired relay\'s heading only');
+  assert.equal(states[0].title, tEn('inbox.paired.relayOnlineTitle', { relay: 'lab-relay' }));
+  assert.equal(root.querySelector('[data-item-id="far"] .inbox-item-relay-state.is-online').textContent, tEn('inbox.paired.online'));
   const away = renderInbox(doc, { relays: [SELF, { ...LAB, reachable: false, items: [] }], now: NOW });
-  assert.equal(away.querySelector('.inbox-relay-state.is-offline').textContent, 'offline');
+  assert.equal(away.querySelector('.inbox-relay-state.is-offline').textContent, tEn('inbox.paired.offline'));
 });
 
 test('a paired approval, plan and project move answered here, with "Open there" beside', () => {
@@ -174,7 +175,7 @@ test('a paired approval, plan and project move answered here, with "Open there" 
     status: 'pending', createdAt: minutesAgo(3), ...TAKES('approval'),
   };
   const planItem = {
-    id: 'board-1', kind: 'plan', session: { id: 'conv-p', title: 'Planner', startedBy: 'agent' }, title: 'Plan ready for review',
+    id: 'board-1', kind: 'plan', session: { id: 'conv-p', title: 'Planner', startedBy: 'agent' }, title: 'Parser plan',
     body: '1. Split the parser', actions: [{ id: 'approve_only', label: 'Approve plan' }, { id: 'Autopilot', label: 'Implement in autopilot' }],
     recommendedAction: 'autopilot', planOnly: true, status: 'pending', createdAt: minutesAgo(4), ...TAKES('plan'),
   };
@@ -217,10 +218,10 @@ test('an approval or Cloud permission refused for a level its owner did not set 
   const items = [refused('card-a', 'approval'), refused('card-c', 'cloud_permission', { header: 'Claude Cloud' }), refused('card-done', 'approval', { status: 'answered' })];
   const root = renderInbox(doc, { relays: [SELF, { ...LAB, items }], now: NOW, pairedAnswers: true });
   const approval = root.querySelector('[data-item-id="card-a"]');
-  assert.equal(approval.querySelector('.inbox-answer-refusal').textContent, 'This relay may answer approvals on lab-relay only with full set by its owner there.');
+  assert.equal(approval.querySelector('.inbox-answer-refusal').textContent, tEn('inbox.paired.refusalApprovals', { relay: 'lab-relay' }));
   assert.equal(approval.querySelectorAll('button[data-inbox-action="card-choice"]').length, 0);
   assert.equal(approval.querySelector('.inbox-open-there').getAttribute('href'), 'https://relay-b.example.test/?conv=conv-card-a');
-  assert.equal(root.querySelector('[data-item-id="card-c"] .inbox-answer-refusal').textContent, 'This relay may answer Claude Cloud permissions on lab-relay only with full set by its owner there.');
+  assert.equal(root.querySelector('[data-item-id="card-c"] .inbox-answer-refusal').textContent, tEn('inbox.paired.refusalCloud', { relay: 'lab-relay' }));
   assert.equal(root.querySelector('[data-item-id="card-done"] .inbox-answer-refusal'), null, 'an answered card says nothing');
   // An Inbox that carries no answers says nothing either.
   const off = renderInbox(doc, { relays: [SELF, { ...LAB, items }], now: NOW, pairedAnswers: false });
@@ -274,7 +275,7 @@ test('a lost answer is told once for the person: the first claim tells it, the l
   // No longer listed: dropped from the mark, and the key goes when it is empty.
   await tellLostAnswersOnce({ relays: lostIn(), storage, claim: relay.claim });
   assert.equal(storage.mark(), null);
-  assert.equal(lostAnswerText(lostA, LAB), 'Your answer to "Question far?" did not reach lab-relay: Refused there.');
+  assert.equal(lostAnswerText(lostA, LAB), tEn('inbox.paired.lostToldQuestion', { question: 'Question far?', relay: 'lab-relay', reason: 'Refused there' }));
 });
 
 test('a browser that told a lost answer by its old mark claims it with nothing told, so no other browser tells it', async () => {

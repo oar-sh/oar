@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 
 // store.js touches window, document and the storages at import time and on
 // setCurrentConv; the same browser-global stub the other transcript suites
@@ -159,7 +160,7 @@ function addRow(container, {
   return row;
 }
 
-function addSeparator(container, { kind = 'day', label = 'Today', top = 0 } = {}) {
+function addSeparator(container, { kind = 'day', label = tEn('tasks.day.today'), top = 0 } = {}) {
   const node = new FakeNode(container.ownerDocument);
   node.className = `transcript-separator is-${kind}`;
   node.dataset.separatorKind = kind;
@@ -210,7 +211,7 @@ test('only the person\'s own messages are marked', () => {
 
 test('own messages draw dark-green dots at their share of the scroll height', () => {
   const { parent, container } = makeTranscript({ scrollHeight: 1000 });
-  addSeparator(container, { top: 0, label: 'Today' });
+  addSeparator(container, { top: 0, label: tEn('tasks.day.today') });
   addRow(container, { text: 'first question', top: 40 });
   addRow(container, { role: 'assistant', text: 'an answer', top: 120 });
   addRow(container, { text: 'second question', top: 500 });
@@ -219,7 +220,7 @@ test('own messages draw dark-green dots at their share of the scroll height', ()
 
   assert.equal(syncSeparatorRail(container), 3);
   assert.deepEqual(dotsOf(parent), [
-    { kind: 'day', top: '0%', title: 'Today' },
+    { kind: 'day', top: '0%', title: tEn('tasks.day.today') },
     { kind: 'mine', top: '4%', title: 'first question' },
     { kind: 'mine', top: '50%', title: 'second question' },
   ]);
@@ -229,7 +230,7 @@ test('own messages draw dark-green dots at their share of the scroll height', ()
 
 test('a day dot on the same spot as an own dot stays', () => {
   const plan = planRailDots({
-    separators: [{ top: 300, kind: 'day', label: 'Yesterday' }, { top: 300, kind: 'compact', label: 'Context compacted' }],
+    separators: [{ top: 300, kind: 'day', label: tEn('tasks.day.yesterday') }, { top: 300, kind: 'compact', label: tEn('tasks.compact.done') }],
     mine: [{ top: 300, title: 'same spot' }],
     scrollHeight: 1000,
     railHeight: 400,
@@ -256,14 +257,14 @@ test('the title is plain text on one line, clipped to 60 characters', () => {
   assert.ok(dot.title.startsWith('<b>bold</b> and word word'), dot.title);
   assert.ok(dot.title.endsWith('…'));
   assert.ok(!/[\n\r]/.test(dot.title));
-  assert.ok(!dot.title.includes('Hide') && !dot.title.includes('report.pdf'), 'the bubble\'s controls are not the message');
+  assert.ok(!dot.title.includes(tEn('common.action.hide')) && !dot.title.includes('report.pdf'), 'the bubble\'s controls are not the message');
   assert.deepEqual(doc.innerHtmlWrites, [], 'no markup is written anywhere');
   assert.equal(clipPreview('  short \n text  '), 'short text');
 });
 
 test('a row without text is titled as a message of yours', () => {
   const { container } = makeTranscript();
-  assert.equal(ownMessagePreview(addRow(container, { text: '' })), 'Your message');
+  assert.equal(ownMessagePreview(addRow(container, { text: '' })), tEn('tasks.rail.yourMessage'));
 });
 
 test('a cached preview is renewed when the row\'s text changes, even to one of the same length', () => {

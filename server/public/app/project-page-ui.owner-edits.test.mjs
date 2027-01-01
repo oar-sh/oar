@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The owner's controls on a project's page, against the real index.html,
 // with the project routes faked: a milestone's "…" menu (Rename, Close,
@@ -112,7 +113,7 @@ test('each milestone has a "…" menu outside its summary, and Add milestone is 
   assert.equal(menuButton('mil_b').getAttribute('aria-label'), 'Milestone Raised beds: actions');
   const add = host.querySelector('[data-page-action="add-milestone"]');
   assert.equal(add.closest('.project-page-toolbar-actions')?.firstElementChild, add, 'first of the bar\'s controls');
-  assert.equal(add.getAttribute('aria-label'), 'Add milestone');
+  assert.equal(add.getAttribute('aria-label'), tEn('project.milestoneDialog.addTitle'));
   assert.equal(host.querySelector('.project-page-milestones [data-page-action="add-milestone"]'), null, 'no longer under the list');
   // In tab order: ← Projects, then Add milestone, then the funnel.
   const bar = [...host.querySelector('.project-page-toolbar').querySelectorAll('button')].map((node) => node.dataset.pageAction);
@@ -131,25 +132,25 @@ test('the menu: Close off with the reason while slices are open, on once all are
   await load([BEDS(), DONE(), SHED(), SHUT()]);
   await openMenu('mil_b');
   assert.equal(menuButton('mil_b').getAttribute('aria-expanded'), 'true');
-  assert.deepEqual(entries(), ['Rename…', 'Close (off)', '– 1 slice is not verified or dropped: t1.', 'Park', 'Add slice…']);
+  assert.deepEqual(entries(), [tEn('project.milestoneMenu.rename'), 'Close (off)', '– 1 slice is not verified or dropped: t1.', tEn('project.milestoneMenu.park'), tEn('project.milestoneMenu.addSlice')]);
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await wait(0);
   assert.equal(menu(), null);
   assert.equal(document.activeElement, menuButton('mil_b'));
   assert.equal(menuButton('mil_b').getAttribute('aria-expanded'), 'false');
   await openMenu('mil_d');
-  assert.deepEqual(entries(), ['Rename…', 'Close', 'Park', 'Add slice…']);
+  assert.deepEqual(entries(), [tEn('project.milestoneMenu.rename'), tEn('project.milestoneMenu.close'), tEn('project.milestoneMenu.park'), tEn('project.milestoneMenu.addSlice')]);
   await openMenu('mil_p');
-  assert.deepEqual(entries(), ['Rename…', 'Close (off)', '– Parked: unpark it first.', 'Unpark', 'Add slice…']);
+  assert.deepEqual(entries(), [tEn('project.milestoneMenu.rename'), 'Close (off)', '– Parked: unpark it first.', tEn('project.milestoneMenu.unpark'), tEn('project.milestoneMenu.addSlice')]);
   await openMenu('mil_c');
-  assert.deepEqual(entries(), ['Rename…', 'Reopen']);
+  assert.deepEqual(entries(), [tEn('project.milestoneMenu.rename'), tEn('common.action.reopen')]);
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.deepEqual(requests, []);
 });
 
 test('Close, Reopen, Park and Unpark post the milestone\'s version as shown, say what happened, reload and focus its "…" again', async () => {
   await load([BEDS(), DONE(), SHED(), SHUT()]);
-  const cases = [['mil_d', 'Close', 'close', 2, /Milestone closed/], ['mil_c', 'Reopen', 'reopen', 9, /reopened/], ['mil_b', 'Park', 'park', 5, /parked/], ['mil_p', 'Unpark', 'unpark', 3, /unparked/]];
+  const cases = [['mil_d', tEn('project.milestoneMenu.close'), 'close', 2, /Milestone closed/], ['mil_c', tEn('common.action.reopen'), 'reopen', 9, /reopened/], ['mil_b', tEn('project.milestoneMenu.park'), 'park', 5, /parked/], ['mil_p', tEn('project.milestoneMenu.unpark'), 'unpark', 3, /unparked/]];
   for (const [id, label, step, version, said] of cases) {
     clear();
     await openMenu(id);
@@ -165,18 +166,18 @@ test('a close with pending commit checks says so; a refused close names the open
   await load([DONE()]);
   answer = { body: { ok: true, state: 'closed', pendingChecks: [{ id: 'slc_d1', key: 'd1' }] } };
   await openMenu('mil_d');
-  await choose('Close');
+  await choose(tEn('project.milestoneMenu.close'));
   assert.match(toast(), /One commit check is still pending/);
   clear();
   answer = { status: 409, body: { ok: false, error: 'open slices: d3 (ready)', code: 'PROJECT_MILESTONE_NOT_DONE', details: { open: [{ id: 'slc_d3', key: 'd3', title: 'D3', state: 'ready' }] } } };
   await openMenu('mil_d');
-  await choose('Close');
+  await choose(tEn('project.milestoneMenu.close'));
   assert.match(toast(), /Not closed: 1 slice is not verified or dropped: d3/);
   assert.equal(reads(), 1);
   clear();
   answer = { status: 403, body: { ok: false, error: 'only the owner may do that', code: 'PROJECT_OWNER_ONLY' } };
   await openMenu('mil_d');
-  await choose('Park');
+  await choose(tEn('project.milestoneMenu.park'));
   assert.match(toast(), /only the owner/);
   assert.equal(reads(), 0);
   answer = null;
@@ -185,7 +186,7 @@ test('a close with pending commit checks says so; a refused close names the open
 test('Rename: the dialog shows title, goal and key; only what changed goes, with the version; nothing changed sends nothing; focus back on its "…"', async () => {
   await load([BEDS(), SHUT()]);
   await openMenu('mil_b');
-  await choose('Rename…');
+  await choose(tEn('project.milestoneMenu.rename'));
   let dialog = formDialog();
   assert.ok(dialog);
   assert.equal(dialog.querySelector('#project-milestone-title').textContent, 'Rename beds');
@@ -196,7 +197,7 @@ test('Rename: the dialog shows title, goal and key; only what changed goes, with
   assert.deepEqual(requests, []);
   assert.equal(document.activeElement, menuButton('mil_b'));
   await openMenu('mil_b');
-  await choose('Rename…');
+  await choose(tEn('project.milestoneMenu.rename'));
   dialog = formDialog();
   field(dialog, 'title').value = '  Raised beds, north  ';
   field(dialog, 'key').value = 'beds-north';
@@ -210,7 +211,7 @@ test('Rename: the dialog shows title, goal and key; only what changed goes, with
 test('Rename of a closed milestone: the key is read-only and never sent', async () => {
   await load([SHUT()]);
   await openMenu('mil_c');
-  await choose('Rename…');
+  await choose(tEn('project.milestoneMenu.rename'));
   const dialog = formDialog();
   assert.equal(field(dialog, 'key').readOnly, true);
   assert.match(dialog.textContent, /A closed milestone keeps its key/);
@@ -223,7 +224,7 @@ test('Rename of a closed milestone: the key is read-only and never sent', async 
 test('Rename: no title or a bad key is said in the dialog without a request; a refusal stays in it; a stale version closes it, says so and reloads', async () => {
   await load([BEDS()]);
   await openMenu('mil_b');
-  await choose('Rename…');
+  await choose(tEn('project.milestoneMenu.rename'));
   const dialog = formDialog();
   field(dialog, 'title').value = ' ';
   submit(dialog);
@@ -257,7 +258,7 @@ test('Add milestone: key, title and goal go with the project\'s version; the new
   await load([BEDS()]);
   host.querySelector('[data-page-action="add-milestone"]').click();
   let dialog = formDialog();
-  assert.equal(dialog.querySelector('#project-milestone-title').textContent, 'Add milestone');
+  assert.equal(dialog.querySelector('#project-milestone-title').textContent, tEn('project.milestoneDialog.addTitle'));
   dialog.querySelector('.project-reopen-cancel').click();
   await wait(10);
   assert.equal(formDialog(), null);
@@ -333,7 +334,7 @@ test('Add milestone under the page funnel or a search that would leave it out: i
 test('Add slice (a milestone\'s menu): key, title, notes and planned or ready go with the milestone\'s version; the new slice\'s "…" has the focus; none for a closed milestone', async () => {
   await load([BEDS(), SHUT()]);
   await openMenu('mil_b');
-  await choose('Add slice…');
+  await choose(tEn('project.milestoneMenu.addSlice'));
   const dialog = formDialog('slice');
   assert.equal(dialog.querySelector('#project-slice-title').textContent, 'Add slice to Raised beds');
   assert.equal(dialog.querySelector('input[name="state"]:checked').value, 'planned');
@@ -354,8 +355,8 @@ test('Add slice (a milestone\'s menu): key, title, notes and planned or ready go
 test('Edit (a slice\'s menu): title, notes, spec and planned/ready; only what changed goes with the slice\'s version, in one request; focus back on its "…"', async () => {
   await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'ready', { notes: 'old', specRef: 'docs/a.md', version: 4 })] }]);
   await openSliceMenu('slc_t1');
-  assert.deepEqual(entries(), ['Edit…', 'Drop…']);
-  await choose('Edit…');
+  assert.deepEqual(entries(), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.verify'), tEn('project.sliceMenu.drop')]);
+  await choose(tEn('project.sliceMenu.edit'));
   const dialog = formDialog('slice');
   assert.equal(dialog.querySelector('#project-slice-title').textContent, 'Edit t1');
   assert.equal(field(dialog, 'key'), null, 'the key is not edited here');
@@ -373,7 +374,7 @@ test('Edit shows the slice\'s dependencies as keys; a change sends the whole lis
   const deps = slice('slc_t1', 't1', 'ready', { dependsOn: ['slc_d1', 'slc_t2'], version: 4 });
   await load([{ ...BEDS(), slices: [deps, slice('slc_t2', 't2', 'verified')] }, DONE()]);
   await openSliceMenu('slc_t1');
-  await choose('Edit…');
+  await choose(tEn('project.sliceMenu.edit'));
   let dialog = formDialog('slice');
   assert.equal(field(dialog, 'dependsOn').value, 'd1, t2');
   field(dialog, 'title').value = 'Renamed';
@@ -383,7 +384,7 @@ test('Edit shows the slice\'s dependencies as keys; a change sends the whole lis
 
   requests.length = 0;
   await openSliceMenu('slc_t1');
-  await choose('Edit…');
+  await choose(tEn('project.sliceMenu.edit'));
   dialog = formDialog('slice');
   field(dialog, 'dependsOn').value = ' t2,  d2 t2 ';
   submit(dialog);
@@ -392,7 +393,7 @@ test('Edit shows the slice\'s dependencies as keys; a change sends the whole lis
 
   requests.length = 0;
   await openSliceMenu('slc_t1');
-  await choose('Edit…');
+  await choose(tEn('project.sliceMenu.edit'));
   dialog = formDialog('slice');
   field(dialog, 'dependsOn').value = '  ';
   submit(dialog);
@@ -403,7 +404,7 @@ test('Edit shows the slice\'s dependencies as keys; a change sends the whole lis
 test('Edit of a slice in progress: no state to choose', async () => {
   await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'in_progress')] }]);
   await openSliceMenu('slc_t1');
-  await choose('Edit…');
+  await choose(tEn('project.sliceMenu.edit'));
   assert.equal(formDialog('slice').querySelector('input[name="state"]'), null);
   formDialog('slice').querySelector('.project-reopen-cancel').click();
   await wait(10);
@@ -413,7 +414,7 @@ test('Edit of a slice in progress: no state to choose', async () => {
 test('Drop asks why (no reason, no request), then sends dropped with the note and the version; a stale version closes it and reloads', async () => {
   await load([BEDS()]);
   await openSliceMenu('slc_t1');
-  await choose('Drop…');
+  await choose(tEn('project.sliceMenu.drop'));
   const dialog = formDialog('drop');
   assert.equal(dialog.querySelector('#project-drop-title').textContent, 'Drop t1');
   submit(dialog);
@@ -435,12 +436,12 @@ test('Drop asks why (no reason, no request), then sends dropped with the note an
 test('Restore of a dropped slice: planned again, with its version, no dialog; Reopen and Move are offered from the same menu', async () => {
   await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'dropped', { version: 6 }), slice('slc_t2', 't2', 'verified')] }, DONE()]);
   await openSliceMenu('slc_t2');
-  assert.deepEqual(entries(), ['Edit…', 'Reopen…', 'Move to milestone…']);
+  assert.deepEqual(entries(), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.reopen'), tEn('project.sliceMenu.move')]);
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(document.activeElement, sliceMenu('slc_t2'));
   await openSliceMenu('slc_t1');
-  assert.deepEqual(entries(), ['Edit…', 'Move to milestone…', 'Restore to planned']);
-  await choose('Restore to planned');
+  assert.deepEqual(entries(), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.move'), tEn('project.sliceMenu.restore')]);
+  await choose(tEn('project.sliceMenu.restore'));
   assert.deepEqual(writes(), [['PATCH', '/api/projects/prj_walnut/slices/slc_t1', { state: 'planned', version: 6 }]]);
   assert.match(toast(), /t1 is planned again/);
   assert.equal(reads(), 1);
@@ -453,14 +454,14 @@ const FAR = { relayId: 'instance-lab', conversationId: 'c-far-away-0001', at: '2
 test('Release claim… only on a slice in progress that a session holds; the dialog names the holder; Cancel sends nothing and focuses its "…" again', async () => {
   await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'in_progress', { claimed: HERE, version: 3 }), slice('slc_t3', 't3', 'in_progress'), slice('slc_t4', 't4', 'ready', { claimed: FAR })] }]);
   await openSliceMenu('slc_t3');
-  assert.deepEqual(entries(), ['Edit…', 'Drop…'], 'in progress with no holder');
+  assert.deepEqual(entries(), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.verify'), tEn('project.sliceMenu.drop')], 'in progress with no holder');
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await openSliceMenu('slc_t4');
-  assert.deepEqual(entries(), ['Edit…', 'Drop…'], 'not in progress');
+  assert.deepEqual(entries(), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.verify'), tEn('project.sliceMenu.drop')], 'not in progress');
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   await openSliceMenu('slc_t1');
-  assert.deepEqual(entries(), ['Edit…', 'Release claim…', 'Drop…']);
-  await choose('Release claim…');
+  assert.deepEqual(entries(), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.verify'), tEn('project.sliceMenu.release'), tEn('project.sliceMenu.drop')]);
+  await choose(tEn('project.sliceMenu.release'));
   const dialog = formDialog('release');
   assert.ok(dialog);
   assert.equal(dialog.querySelector('#project-release-title').textContent, 'Release the claim on t1');
@@ -475,7 +476,7 @@ test('Release claim… only on a slice in progress that a session holds; the dia
 test('Release claim sends ready with "claim released by the owner: <reason>" and the version shown, says so, reloads and focuses its "…"', async () => {
   await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'in_progress', { claimed: HERE, version: 3 })] }]);
   await openSliceMenu('slc_t1');
-  await choose('Release claim…');
+  await choose(tEn('project.sliceMenu.release'));
   const dialog = formDialog('release');
   field(dialog, 'note').value = '  the session went quiet  ';
   answer = { body: { ok: true, sliceId: 'slc_t1', state: 'ready', version: 4 } };
@@ -486,7 +487,7 @@ test('Release claim sends ready with "claim released by the owner: <reason>" and
   assert.equal(formDialog('release'), null);
   assert.equal(reads(), 1);
   assert.match(toast(), /t1 is ready again; its claim is released/);
-  assert.equal(host.querySelector('[data-slice-id="slc_t1"] .project-slice-chip').textContent, 'Ready');
+  assert.equal(host.querySelector('[data-slice-id="slc_t1"] .project-slice-chip').textContent, tEn('project.state.ready'));
   assert.equal(document.activeElement, sliceMenu('slc_t1'));
   answer = null;
 });
@@ -494,7 +495,7 @@ test('Release claim sends ready with "claim released by the owner: <reason>" and
 test('Release claim without a reason sends the bare note; a claim that changed since the page was drawn (409) closes the dialog, says so and reloads', async () => {
   await load([{ ...BEDS(), slices: [slice('slc_t4', 't4', 'in_progress', { claimed: FAR, version: 8 })] }]);
   await openSliceMenu('slc_t4');
-  await choose('Release claim…');
+  await choose(tEn('project.sliceMenu.release'));
   const dialog = formDialog('release');
   assert.match(dialog.querySelector('.project-reopen-lead').textContent, /^Held by lab-relay · c-far-aw\./);
   answer = { status: 409, body: { ok: false, error: 'the slice changed meanwhile', code: 'PROJECT_CONFLICT' } };
@@ -535,7 +536,7 @@ test('a click on a "…" while its menu is open closes it: a pointer\'s press an
   press(menuButton('mil_d'));
   click(menuButton('mil_d'));
   await wait(0);
-  assert.deepEqual(entries(), ['Rename…', 'Close', 'Park', 'Add slice…']);
+  assert.deepEqual(entries(), [tEn('project.milestoneMenu.rename'), tEn('project.milestoneMenu.close'), tEn('project.milestoneMenu.park'), tEn('project.milestoneMenu.addSlice')]);
   assert.equal(menuButton('mil_d').getAttribute('aria-expanded'), 'true');
   // A key's click (no press) closes it too, and the next opens it.
   click(menuButton('mil_d'));
@@ -569,7 +570,7 @@ test('the page routes no Reopen or Move button of its own: only the slice\'s "�
     stray.remove();
   }
   await openSliceMenu('slc_t2');
-  await choose('Reopen…');
+  await choose(tEn('project.sliceMenu.reopen'));
   const dialog = document.querySelector('body > dialog.project-reopen-dialog');
   assert.ok(dialog, 'the menu still opens Reopen');
   dialog.querySelector('.project-reopen-cancel').click();
@@ -688,4 +689,64 @@ test('Undo after the slice\'s commit changed: the conflict is said and the page 
   assert.equal(reads(), 1);
   assert.match(toast(), /commit changed/);
   answer = null;
+});
+
+test('Mark verified…: the note and the commit go with the version; a failed commit check asks once, and "Verify anyway" sends force for that commit only', async () => {
+  const commit = 'a'.repeat(40);
+  await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'implemented', { implemented: { commit }, version: 4 })] }]);
+  await openSliceMenu('slc_t1');
+  await choose(tEn('project.sliceMenu.verify'));
+  const dialog = formDialog('verify');
+  assert.equal(dialog.querySelector('#project-verify-title').textContent, 'Mark t1 verified');
+  assert.equal(field(dialog, 'commit').value, commit);
+  field(dialog, 'note').value = '<b>Looked</b> at it';
+  answer = { status: 409, body: { ok: false, error: 'the commit check failed', code: 'PROJECT_COMMIT_CHECK_FAILED', details: { check: { result: 'missing', evidence: 'the commit is not in the repository' } } } };
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/slices/slc_t1/verify', { note: '<b>Looked</b> at it', commit, version: 4 }]]);
+  assert.equal(formDialog('verify'), dialog, 'the dialog stays');
+  assert.equal(dialog.querySelector('.project-reopen-submit').textContent, tEn('project.verifyDialog.anyway'));
+  assert.equal(dialog.querySelector('.project-reopen-error').textContent, 'The commit check failed: the commit is not in the repository. Verify anyway, or Cancel.');
+  assert.equal(dialog.querySelector('b'), null, 'text only');
+  clear();
+  answer = { body: { ok: true, state: 'verified', version: 5, overridden: true } };
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/slices/slc_t1/verify', { note: '<b>Looked</b> at it', commit, force: true, version: 4 }]]);
+  assert.equal(formDialog('verify'), null);
+  answer = null;
+});
+
+test('Mark verified…: another commit typed after a failed check is checked again, without force; one in progress asks first', async () => {
+  const commit = 'a'.repeat(40);
+  await load([{ ...BEDS(), slices: [slice('slc_t1', 't1', 'implemented', { implemented: { commit }, version: 4 }), slice('slc_t3', 't3', 'in_progress', { version: 2 })] }]);
+  await openSliceMenu('slc_t1');
+  await choose(tEn('project.sliceMenu.verify'));
+  const dialog = formDialog('verify');
+  answer = { status: 409, body: { ok: false, error: 'failed', code: 'PROJECT_COMMIT_CHECK_FAILED', details: { check: { result: 'not_on_target', evidence: 'not on main' } } } };
+  submit(dialog);
+  await wait(30);
+  clear();
+  field(dialog, 'commit').value = 'b'.repeat(40);
+  field(dialog, 'commit').dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(dialog.querySelector('.project-reopen-submit').textContent, tEn('project.verifyDialog.submit'));
+  submit(dialog);
+  await wait(30);
+  assert.deepEqual(writes(), [['POST', '/api/projects/prj_walnut/slices/slc_t1/verify', { note: '', commit: 'b'.repeat(40), version: 4 }]]);
+  dialog.querySelector('.project-reopen-cancel').click();
+  await wait(10);
+  answer = null;
+  clear();
+  const asked = [];
+  const confirm = window.confirm;
+  window.confirm = (text) => { asked.push(text); return false; };
+  try {
+    await openSliceMenu('slc_t3');
+    await choose(tEn('project.sliceMenu.verify'));
+    assert.deepEqual(asked, ['No implementer handed in t3. Mark it verified by hand?']);
+    assert.equal(formDialog('verify'), null, 'Cancel opens nothing');
+  } finally {
+    window.confirm = confirm;
+  }
+  assert.deepEqual(writes(), []);
 });

@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * Settings → Security → Direct prompts from host scripts, on a relay of its
@@ -54,7 +55,7 @@ test.describe.serial("Settings → Security → Direct prompts from host scripts
         const section = page.locator("#cli-direct-send-section");
         await section.scrollIntoViewIfNeeded();
         await expect(section).toBeVisible();
-        await expect(section.locator("h3")).toHaveText("Direct prompts from host scripts");
+        await expect(section.locator("h3")).toHaveText(tEn("shell.settings.security.directPromptsHostScripts"));
         await expect(page.locator("#cli-direct-send-help")).toContainText("An agent with a shell on this machine can print a CLI token too.");
         const toggle = page.locator("#cli-direct-send-toggle");
         await expect(toggle).toBeEnabled();

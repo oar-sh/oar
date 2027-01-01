@@ -25,6 +25,9 @@ export default defineConfig({
   use: {
     baseURL,
     headless: true,
+    // The app follows the browser's language (app/i18n.mjs); specs pin
+    // English, whatever the host's locale is.
+    locale: "en-US",
     // Keep Chromium's own sandbox: without this Playwright adds --no-sandbox,
     // which hosts that forbid unsandboxed browsers refuse.
     launchOptions: { chromiumSandbox: true },

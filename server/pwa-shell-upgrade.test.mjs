@@ -39,5 +39,9 @@ test('the update and the take-over after it share one deadline', () => {
 
 test('serves application modules network-first to prevent mixed release graphs', () => {
   assert.match(workerSource, /function isApplicationModuleRequest\(url\)/);
-  assert.match(workerSource, /if \(isApplicationModuleRequest\(url\)\) \{\s*event\.respondWith\(networkFirst\(request, request\.url\)\);/);
+  assert.match(workerSource, /if \(isApplicationModuleRequest\(url\) \|\| isLocaleBundleRequest\(url\)\) \{\s*event\.respondWith\(networkFirst\(request, request\.url\)\);/);
+});
+
+test('serves the language bundles network-first, so a deploy that only changes texts is not stale', () => {
+  assert.match(workerSource, /function isLocaleBundleRequest\(url\) \{\s*if \(!url\.pathname\.startsWith\(`\$\{REGISTRATION_SCOPE_PATH\}app\/i18n\/dist\/`\)\) return false;\s*return \/\\\.json\$\/i\.test\(url\.pathname\);/);
 });

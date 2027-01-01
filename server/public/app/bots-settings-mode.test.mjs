@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -70,7 +71,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 test('describeInboundMode: polling by default, webhook says so; a bot without a token cannot switch', () => {
   assert.deepEqual(
     (({ mode, switchTo, switchLabel, canSwitch }) => ({ mode, switchTo, switchLabel, canSwitch }))(view.describeInboundMode(baseBot())),
-    { mode: 'polling', switchTo: 'webhook', switchLabel: 'Switch to webhook', canSwitch: true },
+    { mode: 'polling', switchTo: 'webhook', switchLabel: tEn('bots.mode.switchToWebhook'), canSwitch: true },
   );
   const hook = view.describeInboundMode({ ...baseBot(), mode: 'webhook' });
   assert.equal(hook.mode, 'webhook');
@@ -92,7 +93,7 @@ test('the switch posts the mode, and the card then shows webhook mode with a way
   bots = [baseBot()];
   await settings.refreshBotsSection();
   assert.equal(card().querySelector('.bots-mode').dataset.mode, 'polling');
-  assert.equal(action('mode').textContent, 'Switch to webhook');
+  assert.equal(action('mode').textContent, tEn('bots.mode.switchToWebhook'));
   action('mode').click();
   await settle();
   await settle();
@@ -100,7 +101,7 @@ test('the switch posts the mode, and the card then shows webhook mode with a way
   assert.equal(card().querySelector('.bots-poll').dataset.pollKind, 'webhook');
   assert.match(card().querySelector('.bots-poll-state').textContent, /Webhook/);
   assert.equal(action('restart'), null, 'no poll restart in webhook mode');
-  assert.equal(action('mode').textContent, 'Switch to polling');
+  assert.equal(action('mode').textContent, tEn('bots.mode.switchToPolling'));
   action('mode').click();
   await settle();
   await settle();

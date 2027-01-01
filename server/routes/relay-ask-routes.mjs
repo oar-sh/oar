@@ -354,6 +354,9 @@ export function registerRelayAskRoutes(app, deps) {
     // push-dispatch-service.mjs questionNotice: whether this relay's own push
     // of a card reached a device.
     questionNotice = null,
+    // telegram-bot-outbound.mjs forwardedHere: whether a bot of this relay
+    // sent a message about a card (`botSent` on the item for `?push=1`).
+    botForwarded = null,
     // Origin binding: `() => items`, this relay's own notices of refused
     // claims (one per paired relay); never shown to a paired relay.
     relayNotices = null,
@@ -385,6 +388,7 @@ export function registerRelayAskRoutes(app, deps) {
     relayName: () => remoteRelayRegistry?.selfName?.() || '',
   });
   const repoCard = projects?.repoCard?.({ sessionOf: (id) => sessionOf(id) }) || null;
+  const backfillCard = projects?.backfillCard?.({ sessionOf: (id) => sessionOf(id) }) || null;
   const pipelineCard = pipelines ? createPipelineOrgCard({ parts: pipelines, sessionOf: (id) => sessionOf(id) }) : null;
   // The notices of agent changes to MCP servers (migration 0086): this relay's Inbox only.
   const mcpChangeCard = db?.prepare ? createMcpAgentChangeCard({ db, sessionOf: (id) => sessionOf(id) }) : null;
@@ -586,6 +590,7 @@ export function registerRelayAskRoutes(app, deps) {
     if (importCard && !forRemote) items.push(...importCard.items());
     if (ruleCard && !forRemote) items.push(...ruleCard.items());
     if (repoCard && !forRemote) items.push(...repoCard.items());
+    if (backfillCard && !forRemote) items.push(...backfillCard.items());
     if (pipelineCard && !forRemote) items.push(...pipelineCard.items());
     if (mcpChangeCard) items.push(...mcpChangeCard.items({ forRemote }));
     if (projects && !forRemote) items.push(...moveOffers());
@@ -783,14 +788,27 @@ export function registerRelayAskRoutes(app, deps) {
       if (!relayUnreachable(relay)) void heldAnswers.deliver(relay.id);
       return;
     }
+    const sent = await sendPairedAnswer(relay, { id, kind, action, answer, answerId });
+    if (canHold && sent.transient) return hold();
+    res.status(sent.status).json(sent.body);
+  }
+
+  /**
+   * An answer (or dismissal) sent to the card's relay now, where its checks
+   * run (answerHere): `{ status, body }`, with `transient` when that relay
+   * did not answer. The one sender of this Inbox's answers and a bot's.
+   */
+  async function sendPairedAnswer(relay, { id, kind, action, answer, answerId }) {
+    const name = toText(relay.name) || relay.id;
+    const openThere = (error) => ({ status: 409, body: { error, code: PAIRED_ASK_ANSWER_THERE_CODE, openUrl: toText(relay.url) || null } });
     try {
       const response = await remoteRelayClient.request(relay, 'POST', RELAY_ASK_REMOTE_PATHS[action], {
         body: { ...answer, id, kind, answerId },
         timeoutMs: ANSWER_REMOTE_TIMEOUT_MS,
       });
-      res.json({ ...asObject(response), ok: true, answerId });
+      return { status: 200, body: { ...asObject(response), ok: true, answerId } };
     } catch (error) {
-      if (canHold && isTransientRemoteError(error)) return hold();
+      if (isTransientRemoteError(error)) return { ...pairedAnswerFailure(error, relay), transient: true };
       // An OAR there from before answers over the pairing: no route, or the
       // route refused for every paired relay.
       const code = toText(error?.remoteBody?.code);
@@ -799,10 +817,53 @@ export function registerRelayAskRoutes(app, deps) {
       }
       // A card only its own relay answers (a Safety check).
       if (code === PAIRED_ASK_ANSWER_THERE_CODE) return openThere(toText(error?.remoteBody?.error) || `Answer this on relay "${name}" itself.`);
-      const failed = pairedAnswerFailure(error, relay);
-      res.status(failed.status).json(failed.body);
+      return pairedAnswerFailure(error, relay);
     }
   }
+
+  /**
+   * A paired relay's approval card as a bot press reads and answers it
+   * (telegram-bot-inbound.mjs). `read` resolves `{ name, reachable, item }`:
+   * the card as this Inbox lists it (`?answer=1`), null when it is gone.
+   * `answer` sends one of its choices through sendPairedAnswer, so its relay
+   * runs the same checks as for an Inbox answer; it is never held: a relay
+   * that does not answer (or has held answers waiting) resolves
+   * `unreachable`, and the press is tried again; one answered there already
+   * resolves `settled`.
+   */
+  const pairedCards = {
+    async read(relayId, cardId) {
+      const relay = pairedRelayOf(relayId);
+      if (!relay || !remoteRelayClient || !PAIRED_ASKS_ANSWER_OVER_PAIRING) return { name: toText(relayId), reachable: true, item: null };
+      const entry = await remoteInbox(relay);
+      const item = entry.reachable === false ? null : (entry.items.find((one) => toText(one?.id) === toText(cardId)) || null);
+      return { name: entry.name, reachable: entry.reachable !== false, item };
+    },
+    async answer(relayId, cardId, { answer = '', answerId = '' } = {}) {
+      const relay = pairedRelayOf(relayId);
+      if (!relay || !remoteRelayClient || !PAIRED_ASKS_ANSWER_OVER_PAIRING) return { status: 404, body: { error: 'No paired relay with that id.', code: REMOTE_RELAY_ERROR_CODES.unknown } };
+      const unreachable = { status: 503, unreachable: true, body: { error: `Relay "${toText(relay.name) || relay.id}" is not reachable.`, code: REMOTE_RELAY_ERROR_CODES.offline } };
+      if (relayUnreachable(relay) || (heldAnswers?.isAvailable?.() === true && heldAnswers.heldCount(relay.id) > 0)) return unreachable;
+      // That relay answers a card by its own kind: read it again, and send
+      // only for an approval, with one of its own closed, single choices
+      // while it is pending (a settled one lists none).
+      const entry = await remoteInbox(relay);
+      if (entry.reachable === false) return unreachable;
+      const item = entry.items.find((one) => toText(one?.id) === toText(cardId)) || null;
+      if (!item) return { status: 404, body: { error: 'That card is no longer listed there.', code: REMOTE_RELAY_ERROR_CODES.notFound } };
+      // Settled there already: sent still, so a redelivered press (same
+      // answerId) is taken once there and any other one is refused as settled.
+      const pending = toText(item.status) === 'pending';
+      const options = Array.isArray(item.options) ? item.options.map(toText) : [];
+      const closed = toText(item.kind) === 'approval' && toText(item.answerKind) === 'approval' && (!pending || (item.answerable === true && item.allowFreeform === false))
+        && item.allowFreeform !== true && item.multiSelect !== true && item.structured !== true && !item.requestSchema;
+      if (!closed || (pending && !options.includes(toText(answer)))) return { status: 409, body: { error: 'Only one of an approval card\'s own choices is answered from a bot.', code: PAIRED_ASK_ANSWER_THERE_CODE } };
+      const sent = await sendPairedAnswer(relay, { id: toText(cardId), kind: 'approval', action: 'answer', answer: answerFieldsOf('approval', { answer }), answerId: toText(answerId) || newAnswerId() });
+      if (sent.transient) return { ...sent, unreachable: true };
+      // Answered there already (by its own relay or another Inbox).
+      return toText(sent.body?.code) === PAIRED_CARD_ANSWERED_CODE ? { ...sent, settled: true } : sent;
+    },
+  };
 
   // POST /api/inbox/held-answers/:id/withdraw — the person takes a held answer back.
   app.post('/api/inbox/held-answers/:id/withdraw', auth, (req, res) => {
@@ -885,6 +946,24 @@ export function registerRelayAskRoutes(app, deps) {
     } catch (error) {
       res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
       console.warn(`[projects] repository proposal answer failed: ${error?.code || error?.name || 'error'}`);
+    }
+  });
+
+  // POST /api/projects/:projectId/backfills/:backfillId/answer —
+  // `{ decision: 'confirm' | 'discard', version }`, by this relay's person
+  // only; `version` (required, a positive integer) is the backfill's as the
+  // card showed it. None or malformed: 400 PROJECT_INVALID; already
+  // answered: 409 PROJECT_ALREADY_DECIDED; grown since: 409 PROJECT_CONFLICT.
+  app.post('/api/projects/:projectId/backfills/:backfillId/answer', auth, async (req, res) => {
+    if (refuseRemote(req, res)) return;
+    if (!backfillCard) return res.status(503).json({ error: 'Projects are not available on this relay.', code: REMOTE_RELAY_ERROR_CODES.unsupported });
+    const body = asObject(req.body);
+    try {
+      const out = await backfillCard.answer({ projectId: req.params.projectId, backfillId: req.params.backfillId, decision: body.decision, version: body.version });
+      res.status(out.status).json(out.body);
+    } catch (error) {
+      res.status(500).json({ error: 'The answer failed on this relay; see its server log.', code: REMOTE_RELAY_ERROR_CODES.internal });
+      console.warn(`[projects] backfill answer failed: ${error?.code || error?.name || 'error'}`);
     }
   });
 
@@ -1217,15 +1296,21 @@ export function registerRelayAskRoutes(app, deps) {
       try {
         own = typeof questionNotice === 'function' ? questionNotice(item.id) : null;
       } catch {}
-      if (own === 'reached') return { ...item, notice: REMOTE_INBOX_NOTICES.here };
-      if (own === 'pending') return { ...item, notice: REMOTE_INBOX_NOTICES.wait };
+      // A bot here sent it: the caller's bots send it no more (only the card's relay does).
+      let botSent = false;
+      try {
+        botSent = typeof botForwarded === 'function' && botForwarded(item.id) === true;
+      } catch {}
+      const sent = botSent ? { ...item, botSent: true } : item;
+      if (own === 'reached') return { ...sent, notice: REMOTE_INBOX_NOTICES.here };
+      if (own === 'pending') return { ...sent, notice: REMOTE_INBOX_NOTICES.wait };
       const claim = claims.get(item.id);
       if (!claim) {
         claims.set(item.id, callerRelayId);
-        return { ...item, notice: REMOTE_INBOX_NOTICES.you, claimed: REMOTE_INBOX_CLAIMS.now };
+        return { ...sent, notice: REMOTE_INBOX_NOTICES.you, claimed: REMOTE_INBOX_CLAIMS.now };
       }
-      if (claim === callerRelayId) return { ...item, notice: REMOTE_INBOX_NOTICES.you, claimed: REMOTE_INBOX_CLAIMS.before };
-      return { ...item, notice: REMOTE_INBOX_NOTICES.other };
+      if (claim === callerRelayId) return { ...sent, notice: REMOTE_INBOX_NOTICES.you, claimed: REMOTE_INBOX_CLAIMS.before };
+      return { ...sent, notice: REMOTE_INBOX_NOTICES.other };
     });
     // A card no longer pending needs no claim.
     for (const id of claims.keys()) {
@@ -1256,5 +1341,5 @@ export function registerRelayAskRoutes(app, deps) {
     res.json({ ok: true, items, pending: pendingOf(items), ...(answering ? { answering: { permission: answering } } : {}) });
   });
 
-  return { localInboxItems, noteAsked: (relayId) => relayAskLinkService?.noteAsked?.(relayId) };
+  return { localInboxItems, noteAsked: (relayId) => relayAskLinkService?.noteAsked?.(relayId), pairedCards };
 }

@@ -11,6 +11,7 @@
 import { apiFetch } from './api-client.js';
 import { formatTaskModelLabel, formatTaskTokens } from './task-row-format.mjs';
 import { prefixToolActivityEmoji } from './tool-activity-emoji.mjs';
+import { t, tp } from './i18n-core.mjs';
 import {
   TASK_OUTPUT_NONE_MESSAGES,
   endedOutcome,
@@ -71,14 +72,40 @@ const TASK_TYPE_ICONS = {
   monitor: '👁️',
 };
 
-const TASK_TYPE_LABELS = {
-  local_bash: 'Bash',
-  local_agent: 'Subagent',
-  agent: 'Subagent',
-  subagent: 'Subagent',
-  local_workflow: 'Workflow',
-  monitor: 'Monitor',
+// The kinds a task badge names (`Bash` is the tool's own name).
+const TASK_KIND_SUBAGENT = 'subagent';
+const TASK_TYPE_KINDS = {
+  local_bash: 'bash',
+  local_agent: TASK_KIND_SUBAGENT,
+  agent: TASK_KIND_SUBAGENT,
+  subagent: TASK_KIND_SUBAGENT,
+  local_workflow: 'workflow',
+  monitor: 'monitor',
 };
+
+function taskKindName(kind) {
+  switch (kind) {
+    case 'bash': return 'Bash';
+    case TASK_KIND_SUBAGENT: return t('bots.task.kindSubagent', 'Subagent');
+    case 'workflow': return t('bots.task.kindWorkflow', 'Workflow');
+    case 'monitor': return t('bots.task.kindMonitor', 'Monitor');
+    default: return t('bots.task.kindTask', 'Task');
+  }
+}
+
+// Durations: "45s", "4m 20s", "1h 5m"; compact "4m20s" for workflow agents.
+function durationText(seconds, { compact = false } = {}) {
+  if (seconds < 60) return t('bots.duration.seconds', '{seconds}s', { seconds });
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) {
+    return compact
+      ? t('bots.duration.minSecCompact', '{minutes}m{seconds}s', { minutes, seconds: seconds % 60 })
+      : t('bots.duration.minSec', '{minutes}m {seconds}s', { minutes, seconds: seconds % 60 });
+  }
+  return compact
+    ? t('bots.duration.hourMinCompact', '{hours}h{minutes}m', { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
+    : t('bots.duration.hourMin', '{hours}h {minutes}m', { hours: Math.floor(minutes / 60), minutes: minutes % 60 });
+}
 
 // Workflow digest agent states → compact tree icons.
 const WORKFLOW_AGENT_STATE_ICONS = {
@@ -107,9 +134,9 @@ function taskIcon(taskType) {
 // Badge text: the specific agent type when the worker knows it ("Explore",
 // "code-reviewer"), the generic kind otherwise.
 function taskKindLabel(task) {
-  const label = TASK_TYPE_LABELS[String(task?.taskType || '').trim()] || 'Task';
+  const kind = TASK_TYPE_KINDS[String(task?.taskType || '').trim()] || '';
   const subagentType = String(task?.subagentType || '').trim();
-  return label === 'Subagent' && subagentType ? subagentType : label;
+  return kind === TASK_KIND_SUBAGENT && subagentType ? subagentType : taskKindName(kind);
 }
 
 // Detail line: the live tool call when the worker saw one ("🪓 Tool
@@ -121,7 +148,7 @@ export function taskActivityText(task) {
   const summary = String(task?.summary || '').trim();
   if (summary) return { text: summary, toolCall: false };
   const lastToolName = String(task?.lastToolName || '').trim();
-  return { text: lastToolName ? `using ${lastToolName}` : '', toolCall: false };
+  return { text: lastToolName ? t('bots.task.usingTool', 'using {tool}', { tool: lastToolName }) : '', toolCall: false };
 }
 
 function escHtml(value) {
@@ -133,11 +160,7 @@ function escHtml(value) {
 function formatElapsed(startedAt) {
   const started = Number(startedAt);
   if (!Number.isFinite(started) || started <= 0) return '';
-  const seconds = Math.max(0, Math.floor((Date.now() - started) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return durationText(Math.max(0, Math.floor((Date.now() - started) / 1000)));
 }
 
 // Compact "4m20s" duration for workflow agents (distinct from formatElapsed,
@@ -145,11 +168,7 @@ function formatElapsed(startedAt) {
 function formatWorkflowAgentDuration(durationMs) {
   const ms = Number(durationMs);
   if (!Number.isFinite(ms) || ms <= 0) return '';
-  const seconds = Math.max(1, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m${seconds % 60}s`;
-  return `${Math.floor(minutes / 60)}h${minutes % 60}m`;
+  return durationText(Math.max(1, Math.round(ms / 1000)), { compact: true });
 }
 
 function workflowTreeAgents(task) {
@@ -211,7 +230,7 @@ function buildWorkflowAgentRow(agent) {
   mainEl.appendChild(labelEl);
 
   const lastToolName = String(agent.lastToolName ?? '').trim();
-  const activityText = state === 'running' && lastToolName ? `— using ${lastToolName}` : '';
+  const activityText = state === 'running' && lastToolName ? `— ${t('bots.task.usingTool', 'using {tool}', { tool: lastToolName })}` : '';
 
   const meta = [];
   const model = formatTaskModelLabel(agent.model);
@@ -220,12 +239,12 @@ function buildWorkflowAgentRow(agent) {
   if (tokens) meta.push(tokens);
   const toolCalls = Number(agent.toolCalls);
   if (Number.isFinite(toolCalls) && toolCalls > 0) {
-    meta.push(`${toolCalls} tool${toolCalls === 1 ? '' : 's'}`);
+    meta.push(tp('bots.task.toolCalls', { one: '{count} tool', other: '{count} tools' }, { count: toolCalls }));
   }
   const duration = formatWorkflowAgentDuration(agent.durationMs);
   if (duration) meta.push(duration);
   const attempt = Number(agent.attempt);
-  if (Number.isFinite(attempt) && attempt > 1) meta.push(`attempt ${attempt}`);
+  if (Number.isFinite(attempt) && attempt > 1) meta.push(t('bots.task.attempt', 'attempt {attempt}', { attempt }));
   if (meta.length || activityText) {
     const metaEl = document.createElement('span');
     metaEl.className = 'bg-task-agent-meta';
@@ -284,7 +303,7 @@ export function renderWorkflowTreeInto(container, task) {
   if (Number.isFinite(omitted) && omitted > 0) {
     const omittedEl = document.createElement('div');
     omittedEl.className = 'bg-task-tree-omitted';
-    omittedEl.textContent = `+${omitted} more agent${omitted === 1 ? '' : 's'}`;
+    omittedEl.textContent = tp('bots.workflow.moreAgents', { one: '+{count} more agent', other: '+{count} more agents' }, { count: omitted });
     container.appendChild(omittedEl);
   }
 }
@@ -295,9 +314,9 @@ function formatWorkflowRunDuration(durationMs) {
   const ms = Number(durationMs);
   if (!Number.isFinite(ms) || ms <= 0) return '';
   const totalMinutes = Math.round(ms / 60_000);
-  if (totalMinutes < 1) return `${Math.max(1, Math.round(ms / 1000))}s`;
-  if (totalMinutes < 60) return `${totalMinutes}m`;
-  return `${Math.floor(totalMinutes / 60)}h ${totalMinutes % 60}m`;
+  if (totalMinutes < 1) return t('bots.duration.seconds', '{seconds}s', { seconds: Math.max(1, Math.round(ms / 1000)) });
+  if (totalMinutes < 60) return t('bots.duration.minutes', '{minutes}m', { minutes: totalMinutes });
+  return t('bots.duration.hourMin', '{hours}h {minutes}m', { hours: Math.floor(totalMinutes / 60), minutes: totalMinutes % 60 });
 }
 
 /**
@@ -310,20 +329,21 @@ function formatWorkflowRunDuration(durationMs) {
  */
 export function workflowRunCardTitle(run) {
   const rawStatus = String(run?.status || '').trim().toLowerCase();
-  const status = WORKFLOW_RUN_UNCONFIRMED_STATUSES.has(rawStatus) ? 'unconfirmed' : rawStatus;
-  const statusNote = status && status !== 'completed' ? ` (${status})` : '';
+  // The digest's own status words stay as the worker sent them.
+  const status = WORKFLOW_RUN_UNCONFIRMED_STATUSES.has(rawStatus) ? t('bots.workflow.unconfirmed', 'unconfirmed') : rawStatus;
+  const statusNote = status && rawStatus !== 'completed' ? ` (${status})` : '';
   const parts = [];
   const workflowName = String(run?.workflowName || '').trim();
   if (workflowName) parts.push(workflowName);
   const agentCount = Number(run?.agentCount);
   if (Number.isFinite(agentCount) && agentCount > 0) {
-    parts.push(`${agentCount} agent${agentCount === 1 ? '' : 's'}`);
+    parts.push(tp('bots.workflow.agents', { one: '{count} agent', other: '{count} agents' }, { count: agentCount }));
   }
   const tokens = formatTaskTokens(run?.totalTokens);
   if (tokens) parts.push(tokens);
   const duration = formatWorkflowRunDuration(run?.durationMs);
   if (duration) parts.push(duration);
-  return `🧩 Finished background task${statusNote}${parts.length ? ` — ${parts.join(' · ')}` : ''}`;
+  return `🧩 ${t('bots.workflow.finished', 'Finished background task')}${statusNote}${parts.length ? ` — ${parts.join(' · ')}` : ''}`;
 }
 
 /**
@@ -579,13 +599,13 @@ function taskTitleHtml(task) {
   const text = escHtml(task.description || task.taskId);
   const runId = subagentRunIdForTask(task);
   if (runId) {
-    return `<button type="button" class="subagent-open bg-task-desc" data-subagent-open="${escHtml(runId)}" title="Open this sub-agent's thoughts, tool calls and reply">${text}</button>`;
+    return `<button type="button" class="subagent-open bg-task-desc" data-subagent-open="${escHtml(runId)}" title="${escHtml(t('bots.task.openSubagent', 'Open this sub-agent\'s thoughts, tool calls and reply'))}">${text}</button>`;
   }
   if (taskOutputUnavailable(task)) {
     return `<span class="bg-task-desc bg-task-desc-no-output" title="${escHtml(TASK_OUTPUT_NONE_MESSAGES.provider)}">${text}</span>`;
   }
   if (taskHasConsole(task)) {
-    return `<button type="button" class="task-console-open bg-task-desc" data-task-console="${escHtml(task.taskId)}" title="Open this task's output">${text}</button>`;
+    return `<button type="button" class="task-console-open bg-task-desc" data-task-console="${escHtml(task.taskId)}" title="${escHtml(t('bots.task.openOutput', 'Open this task\'s output'))}">${text}</button>`;
   }
   return `<span class="bg-task-desc">${text}</span>`;
 }
@@ -625,7 +645,7 @@ export function renderTaskRow(conversationId, task) {
   // riding the detail line, so a long tool call can never crowd them out.
   const activity = taskActivityText(task);
   const modelLabel = formatTaskModelLabel(task.model);
-  const modelTitle = task.modelInherited === true ? `${task.model} (inherited from the session)` : task.model;
+  const modelTitle = task.modelInherited === true ? t('bots.task.modelInherited', '{model} (inherited from the session)', { model: task.model }) : task.model;
   const tokens = formatTaskTokens(task.totalTokens);
   const steps = taskSteps(task);
   const health = getBackgroundTaskHealth(conversationId, task.taskId);
@@ -639,7 +659,7 @@ export function renderTaskRow(conversationId, task) {
   const hasTree = workflowTreeAgents(task).length > 0;
   const treeExpanded = hasTree && isWorkflowTreeExpanded(task);
   const foldButton = hasTree
-    ? `<button type="button" class="bg-task-fold" data-task-id="${escHtml(task.taskId)}" aria-expanded="${treeExpanded ? 'true' : 'false'}" title="${treeExpanded ? 'Hide' : 'Show'} workflow progress">${treeExpanded ? '▾' : '▸'}</button>`
+    ? `<button type="button" class="bg-task-fold" data-task-id="${escHtml(task.taskId)}" aria-expanded="${treeExpanded ? 'true' : 'false'}" title="${escHtml(treeExpanded ? t('bots.workflow.hideProgress', 'Hide workflow progress') : t('bots.workflow.showProgress', 'Show workflow progress'))}">${treeExpanded ? '▾' : '▸'}</button>`
     : '';
   const treeHolder = hasTree
     ? `<div class="bg-task-tree" data-task-id="${escHtml(task.taskId)}"${treeExpanded ? '' : ' hidden'}></div>`
@@ -662,7 +682,7 @@ export function renderTaskRow(conversationId, task) {
           ${chipHtml(health)}
           ${taskHasConsole(task) ? stallHtml(stall, task) : ''}
           <span class="bg-task-elapsed">${escHtml(elapsed)}</span>
-          ${task.stoppable === false ? '' : `<button type="button" class="bg-task-stop" data-task-id="${escHtml(task.taskId)}" ${stopping ? 'disabled' : ''}>${stopping ? 'Stopping…' : 'Stop'}</button>`}
+          ${task.stoppable === false ? '' : `<button type="button" class="bg-task-stop" data-task-id="${escHtml(task.taskId)}" ${stopping ? 'disabled' : ''}>${escHtml(stopping ? t('bots.task.stopping', 'Stopping…') : t('common.action.stop', 'Stop'))}</button>`}
         </span>
       </span>
     </div>${treeHolder}`;
@@ -672,11 +692,7 @@ function endedDuration(task) {
   const started = Number(task.startedAt);
   const endedAt = Number.isFinite(Number(task.endedAt)) ? Number(task.endedAt) : Date.parse(String(task.endedAt || ''));
   if (!Number.isFinite(started) || started <= 0 || !Number.isFinite(endedAt) || endedAt < started) return '';
-  const seconds = Math.floor((endedAt - started) / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+  return durationText(Math.floor((endedAt - started) / 1000));
 }
 
 /** A task that ended within the hour: dimmed, ✓/✘, no Stop, a dismiss ×. */
@@ -698,7 +714,7 @@ export function renderEndedTaskRow(conversationId, task) {
           ${chipHtml(health)}
           <span class="bg-task-outcome${outcome.failed ? ' bg-task-outcome-fail' : outcome.ok ? ' bg-task-outcome-ok' : ''}" title="${escHtml(outcome.label)}">${outcome.icon}</span>
           ${duration ? `<span class="bg-task-elapsed">${escHtml(duration)}</span>` : ''}
-          <button type="button" class="bg-task-dismiss" data-task-id="${escHtml(task.taskId)}" aria-label="Dismiss" title="Hide this finished task">×</button>
+          <button type="button" class="bg-task-dismiss" data-task-id="${escHtml(task.taskId)}" aria-label="${escHtml(t('common.action.dismiss', 'Dismiss'))}" title="${escHtml(t('bots.task.dismissTitle', 'Hide this finished task'))}">×</button>
         </span>
       </span>
     </div>`;
@@ -709,9 +725,9 @@ export function renderEndedTaskRow(conversationId, task) {
 // Only live tasks count as running.
 export function panelSummaryText(taskCount, previewCount, endedCount = 0) {
   const parts = [];
-  if (taskCount) parts.push(`${taskCount} background task${taskCount === 1 ? '' : 's'} running`);
-  if (endedCount) parts.push(`${endedCount} finished`);
-  if (previewCount) parts.push(`${previewCount} preview${previewCount === 1 ? '' : 's'}`);
+  if (taskCount) parts.push(tp('bots.panel.running', { one: '{count} background task running', other: '{count} background tasks running' }, { count: taskCount }));
+  if (endedCount) parts.push(tp('bots.panel.finished', { one: '{count} finished', other: '{count} finished' }, { count: endedCount }));
+  if (previewCount) parts.push(tp('bots.panel.previews', { one: '{count} preview', other: '{count} previews' }, { count: previewCount }));
   return parts.join(' · ');
 }
 
@@ -719,8 +735,8 @@ export function panelSummaryText(taskCount, previewCount, endedCount = 0) {
 export function panelChipShortText(taskCount, previewCount, endedCount = 0) {
   const parts = [];
   if (taskCount) parts.push(`🤖 ${taskCount}`);
-  if (endedCount) parts.push(`${endedCount} done`);
-  if (previewCount) parts.push(`${previewCount} preview${previewCount === 1 ? '' : 's'}`);
+  if (endedCount) parts.push(tp('bots.panel.done', { one: '{count} done', other: '{count} done' }, { count: endedCount }));
+  if (previewCount) parts.push(tp('bots.panel.previews', { one: '{count} preview', other: '{count} previews' }, { count: previewCount }));
   return parts.join(' · ');
 }
 
@@ -756,7 +772,7 @@ function renderBackgroundTasksChip(taskCount, previewCount, endedCount) {
   const short = panelChipShortText(taskCount, previewCount, endedCount);
   const spinner = taskCount ? '<span class="bg-task-spinner" aria-hidden="true"></span> ' : '';
   chip.innerHTML = `${spinner}<span class="bg-chip-full">🤖 <span class="bg-chip-long">${escHtml(long)}</span></span><span class="bg-chip-short">${escHtml(short)}</span>`;
-  const label = `Background tasks: ${long}`;
+  const label = t('bots.panel.chipLabel', 'Background tasks: {summary}', { summary: long });
   if (chip.getAttribute('title') !== label) chip.setAttribute('title', label);
   if (chip.getAttribute('aria-label') !== label) chip.setAttribute('aria-label', label);
   if (!chipResizeObserver && typeof ResizeObserver === 'function') {

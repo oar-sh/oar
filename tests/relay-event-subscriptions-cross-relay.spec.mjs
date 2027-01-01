@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 
 import { reserveFreePort, sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { attemptOf, completeTurn, createFakeWorker, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -333,9 +334,9 @@ test.describe.serial("relay event subscriptions across relays", () => {
     await page.goto(`${relayA.baseUrl}/?token=${encodeURIComponent(relayA.token)}`);
     const shown = page.locator(`.msg.relay-event[data-message-id="${row.id}"]`);
     await expect(shown).toBeVisible({ timeout: 20_000 });
-    await expect(shown.locator(".relay-event-replayed")).toHaveText("replayed");
+    await expect(shown.locator(".relay-event-replayed")).toHaveText(tEn("relays.event.replayed"));
     await expect(shown.locator(".relay-event-line").first()).toContainText("linux-test · link_lost");
-    await expect(page.locator("#chat-title-relay-events .relay-watch-chip .chat-meta-long")).toHaveText("👁 watching 2 sessions");
+    await expect(page.locator("#chat-title-relay-events .relay-watch-chip .chat-meta-long")).toHaveText(`👁 ${tEn("relays.watch.sessions", { count: 2 })}`);
   });
 
   test("B restarts: its subscriptions stay, and an unsubscribe made while it was down reaches it", async () => {

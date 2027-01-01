@@ -14,8 +14,13 @@
 // Every accepted change writes one row of 0090 in the same transaction, with
 // what takes it back (`undo_json`). The owner's Inbox shows the open rows of
 // one session within NOTICE_MINUTES of its first as one notice; Undo takes
-// back all of that notice's changes, newest first, OK marks them seen. An
-// agent's tags and groups carry `byAgent` until OK or the owner's own edit.
+// back all of that notice's changes, newest first, OK marks them seen. The
+// card carries its newest change (`lastChangeId`) and the answer stops there:
+// changes made after the card was drawn stay open for a later card. Undo
+// leaves an item that is no longer as the agent left it (the owner's edit or
+// a later change) and counts it as `skipped`; an agent's group that still
+// holds a pipeline or a sub-group then stays. An agent's tags and groups
+// carry `byAgent` until OK or the owner's own edit.
 
 import { PIPELINE_ORG_AGENT_CHANGES_TABLE, hasPipelineOrgAgentChanges } from '../migrations/0090-pipeline-org-agent-changes.mjs';
 import { PIPELINE_ORG_TAGS_TABLE } from '../migrations/0088-pipeline-organizer.mjs';
@@ -170,48 +175,73 @@ export function createPipelineOrgAgents({ db, iso, randomId, fail, errors, group
     return out.reverse();
   }
 
-  function noticeOf(id) {
+  /** The open rows of the notice holding change `id`, up to and with `lastChangeId` (the card's newest) when given. */
+  function rowsOf(id, lastChangeId) {
     const notice = notices().find((entry) => entry.rows.some((row) => row.id === id));
     if (!notice) fail(errors.stale, 'this notice was answered already (Undo or OK); reload the Inbox', { field: 'id' });
-    return notice;
+    if (lastChangeId == null) return notice.rows;
+    const end = typeof lastChangeId === 'string' ? notice.rows.findIndex((row) => row.id === lastChangeId) : -1;
+    if (end < 0) fail(errors.stale, 'this card changed since it was drawn; reload the Inbox', { field: 'lastChangeId' });
+    return notice.rows.slice(0, end + 1);
   }
 
-  function undoOne(undo) {
+  const hasGroup = (id) => (groups.list() || []).find((entry) => entry.id === id) || null;
+
+  /** Whether the item is still as the agent left it: no owner's edit and no later change since. */
+  function asLeft(change) {
+    if (change.kind === 'tags') {
+      const now = new Map(sql.tagRows.all(change.pipelineId).map((entry) => [entry.tag, parse(entry.byJson).kind]));
+      return (change.added || []).every((tag) => now.get(tag) === 'agent') && !(change.removed || []).some((tag) => now.has(tag));
+    }
+    if (change.kind === 'move') return groups.groupOf(change.pipelineId) === (change.groupId ?? null);
+    const list = groups.list() || [];
+    const group = list.find((entry) => entry.id === change.groupId);
+    if (!group) return true;
+    if (group.byAgent !== true) return false;
+    if (change.kind === 'rename_group') return group.name === change.name;
+    // Undo runs newest first: the card's own moves into the group are back out by now.
+    return !group.members?.length && !list.some((entry) => entry.parentId === group.id);
+  }
+
+  /** Takes one change back; false when it was left because the item changed since. */
+  function undoOne(change, undo) {
+    if (!asLeft(change)) return false;
     if (undo.tags) {
       const { pipelineId, drop = [], add = [] } = undo.tags;
-      if (!sql.live.get(pipelineId)) return;
+      if (!sql.live.get(pipelineId)) return true;
       for (const tag of drop) sql.dropTag.run(pipelineId, tag);
       for (const entry of add) sql.addTag.run(pipelineId, entry.tag, iso(), entry.by || PERSON);
     } else if (undo.move) {
       const { pipelineId, groupId } = undo.move;
-      if (!sql.live.get(pipelineId)) return;
-      const back = groupId && (groups.list() || []).some((entry) => entry.id === groupId) ? groupId : null;
-      groups.setMember(pipelineId, back);
+      if (!sql.live.get(pipelineId)) return true;
+      groups.setMember(pipelineId, groupId && hasGroup(groupId) ? groupId : null);
     } else if (undo.deleteGroup) {
-      if ((groups.list() || []).some((entry) => entry.id === undo.deleteGroup)) groups.remove(undo.deleteGroup);
+      if (hasGroup(undo.deleteGroup)) groups.remove(undo.deleteGroup);
     } else if (undo.renameGroup) {
-      if ((groups.list() || []).some((entry) => entry.id === undo.renameGroup.id)) groups.rename(undo.renameGroup);
+      if (hasGroup(undo.renameGroup.id)) groups.rename(undo.renameGroup);
     }
+    return true;
   }
 
-  /** Undo of the notice holding change `id`: all its changes, newest first. Answers { undone }. */
-  function undo(id) {
+  /** Undo of the notice holding change `id` (up to `lastChangeId`), newest first. Answers { undone, skipped }: skipped ones changed since and stay as they are. */
+  function undo(id, lastChangeId) {
     need();
     return db.transaction(() => {
-      const { rows } = noticeOf(String(id ?? ''));
+      const rows = rowsOf(String(id ?? ''), lastChangeId);
+      let skipped = 0;
       for (const row of [...rows].reverse()) {
-        undoOne(parse(row.undoJson));
+        if (!undoOne(parse(row.changeJson), parse(row.undoJson))) skipped += 1;
         sql.close.run('undone', row.id);
       }
-      return { undone: rows.length };
+      return { undone: rows.length - skipped, skipped };
     }).immediate();
   }
 
-  /** OK on the notice holding change `id`: seen; its tags and groups lose the agent's mark. */
-  function seen(id) {
+  /** OK on the notice holding change `id` (up to `lastChangeId`): seen; its tags and groups lose the agent's mark. */
+  function seen(id, lastChangeId) {
     need();
     return db.transaction(() => {
-      const { rows } = noticeOf(String(id ?? ''));
+      const rows = rowsOf(String(id ?? ''), lastChangeId);
       for (const row of rows) {
         const change = parse(row.changeJson);
         if (change.kind === 'tags') for (const tag of change.added || []) sql.tagMine.run(PERSON, change.pipelineId, tag);
@@ -307,6 +337,7 @@ export function createPipelineOrgCard({ parts, sessionOf = (id) => ({ id: String
       status: 'pending',
       session: sessionOf(notice.conversationId),
       ...pipelineOrgNoticeText(notice.changes, (id) => names.get(id) || 'a group gone since'),
+      lastChangeId: notice.changes.at(-1)?.id || notice.id,
       createdAt: notice.at,
     }));
   }

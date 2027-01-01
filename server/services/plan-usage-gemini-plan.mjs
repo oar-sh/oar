@@ -24,13 +24,17 @@
 import { GEMINI_PLAN_LABEL, GEMINI_PLAN_PROVIDER_ID } from '../../shared/gemini-plan.mjs';
 import { STATUS_OK, SOURCE_WORKER, buildProviderCard } from './plan-usage-contract.mjs';
 import { formatTokenCount } from './plan-usage-tokens.mjs';
+import { fmtNumberServer, tServer } from '../i18n.mjs';
 
 export const GEMINI_PLAN_QUOTA_CHECK_ACTION = 'gemini-plan-quota-check';
 export const GEMINI_PLAN_QUOTA_CHECK_ROUTE = '/api/gemini-plan/usage/check';
-export const GEMINI_PLAN_QUOTA_NOTE = 'Quota left is not reported over ACP; Plus has a weekly limit.';
-export const GEMINI_PLAN_QUOTA_CHECK_TITLE = 'Runs agy usage --json once on the relay host. That call sends Google telemetry: agy has no switch to keep it off.';
+const quotaNote = (locale = 'en') => tServer(locale, 'planUsage.geminiPlan.quotaNote', 'Quota left is not reported over ACP; Plus has a weekly limit.');
+const quotaCheckTitle = (locale = 'en') => tServer(locale, 'planUsage.geminiPlan.quotaCheck.title', 'Runs agy usage --json once on the relay host. That call sends Google telemetry: agy has no switch to keep it off.');
 // Shown beside the button: the tooltip alone never shows on a phone.
-export const GEMINI_PLAN_QUOTA_CHECK_HINT = 'Runs agy usage once; that call sends Google telemetry.';
+const quotaCheckHint = (locale = 'en') => tServer(locale, 'planUsage.geminiPlan.quotaCheck.hint', 'Runs agy usage once; that call sends Google telemetry.');
+export const GEMINI_PLAN_QUOTA_NOTE = quotaNote('en');
+export const GEMINI_PLAN_QUOTA_CHECK_TITLE = quotaCheckTitle('en');
+export const GEMINI_PLAN_QUOTA_CHECK_HINT = quotaCheckHint('en');
 
 function utcMinute(iso) {
   const ms = Date.parse(String(iso || ''));
@@ -64,16 +68,16 @@ export function geminiPlanContextFillOf(runtimeSession) {
   return { used, size: Number.isFinite(size) && size > 0 ? size : null };
 }
 
-function contextNote(fill) {
+function contextNote(fill, locale = 'en') {
   if (!fill) return null;
   const value = fill.size
-    ? `${formatTokenCount(fill.used)} of ${formatTokenCount(fill.size)} (${percent(fill.used / fill.size)})`
-    : formatTokenCount(fill.used);
+    ? tServer(locale, 'planUsage.geminiPlan.context.value', '{used} of {size} ({percent})', { used: formatTokenCount(fill.used, locale), size: formatTokenCount(fill.size, locale), percent: percent(fill.used / fill.size) })
+    : formatTokenCount(fill.used, locale);
   return {
     id: 'gemini-plan-context',
-    label: 'Context of this chat',
+    label: tServer(locale, 'planUsage.geminiPlan.context.label', 'Context of this chat'),
     value,
-    text: `This chat's context holds ${value} tokens, as agy last reported it.`,
+    text: tServer(locale, 'planUsage.geminiPlan.context.text', 'This chat\'s context holds {value} tokens, as agy last reported it.', { value }),
   };
 }
 
@@ -86,48 +90,59 @@ function knownNumber(value) {
 
 // What a bucket has left: its share, else (a count-based bucket, agy 1.5.28+)
 // the count, else unknown.
-function bucketLeft(bucket) {
-  if (knownNumber(bucket?.remainingFraction)) return `${percent(bucket.remainingFraction)} left`;
-  if (knownNumber(bucket?.remainingAmount)) return `${Number(bucket.remainingAmount).toLocaleString('en-US')} left`;
-  return 'unknown';
+function bucketLeft(bucket, locale = 'en') {
+  if (knownNumber(bucket?.remainingFraction)) return tServer(locale, 'planUsage.geminiPlan.quota.left', '{amount} left', { amount: percent(bucket.remainingFraction) });
+  if (knownNumber(bucket?.remainingAmount)) return tServer(locale, 'planUsage.geminiPlan.quota.left', '{amount} left', { amount: fmtNumberServer(locale, Number(bucket.remainingAmount)) });
+  return tServer(locale, 'planUsage.geminiPlan.quota.unknown', 'unknown');
 }
 
-function quotaNotes(quota) {
+function quotaNotes(quota, locale = 'en') {
   if (!quota) return [];
   const when = utcMinute(quota.checkedAt);
   if (!quota.ok) {
-    const why = String(quota.message || 'agy usage gave no answer').trim().slice(0, 300);
+    const why = String(quota.message || tServer(locale, 'planUsage.geminiPlan.quota.noAnswer', 'agy usage gave no answer')).trim().slice(0, 300);
     // agy refused before it started (missing, hash, CPU, not signed in…):
     // that refusal's own code, named so the troubleshooting table finds it.
     const code = String(quota.code || '').trim();
     const named = /^gemini-plan\.[a-z_]+$/.test(code) && !QUOTA_CHECK_OWN_CODES.has(code) ? ` (${code})` : '';
     return [{
       id: 'gemini-plan-quota-error',
-      label: 'Quota check',
-      value: 'failed',
+      label: tServer(locale, 'planUsage.geminiPlan.quota.checkLabel', 'Quota check'),
+      value: tServer(locale, 'planUsage.geminiPlan.quota.failed', 'failed'),
       hint: when,
       // The reason is said once, in the note below (a remote reads both texts).
-      text: `The quota check${when ? ` at ${when}` : ''} failed.`,
+      text: when
+        ? tServer(locale, 'planUsage.geminiPlan.quota.failedAt', 'The quota check at {time} failed.', { time: when })
+        : tServer(locale, 'planUsage.geminiPlan.quota.failedText', 'The quota check failed.'),
     }, {
       // A fact shows label, value and time only: the reason is its own note.
       id: 'gemini-plan-quota-error-reason',
-      text: `Why: ${why}${named}`,
+      text: `${tServer(locale, 'planUsage.geminiPlan.quota.why', 'Why: {reason}', { reason: why })}${named}`,
     }];
   }
   const buckets = Array.isArray(quota.buckets) ? quota.buckets : [];
   const notes = buckets.map((bucket) => {
-    const left = bucketLeft(bucket);
+    const left = bucketLeft(bucket, locale);
     const resets = utcMinute(bucket.resetAt);
+    const resetsText = resets ? tServer(locale, 'planUsage.geminiPlan.quota.resets', 'resets {time}', { time: resets }) : '';
+    const leftText = resetsText ? tServer(locale, 'planUsage.geminiPlan.quota.leftResets', '{left}, {resets}', { left, resets: resetsText }) : left;
     return {
       id: `gemini-plan-quota-${bucket.id}`,
       label: bucket.name || bucket.id,
       value: left,
-      hint: [resets ? `resets ${resets}` : '', when ? `checked ${when}` : ''].filter(Boolean).join(' · '),
-      text: `${bucket.name || bucket.id}: ${left}${resets ? `, resets ${resets}` : ''} (agy usage${when ? ` at ${when}` : ''}).`,
+      hint: [resetsText, when ? tServer(locale, 'planUsage.geminiPlan.quota.checked', 'checked {time}', { time: when }) : ''].filter(Boolean).join(' · '),
+      text: when
+        ? tServer(locale, 'planUsage.geminiPlan.quota.bucketAt', '{name}: {left} (agy usage at {time}).', { name: bucket.name || bucket.id, left: leftText, time: when })
+        : tServer(locale, 'planUsage.geminiPlan.quota.bucket', '{name}: {left} (agy usage).', { name: bucket.name || bucket.id, left: leftText }),
     };
   });
   if (!buckets.length) {
-    notes.push({ id: 'gemini-plan-quota-empty', text: `agy usage${when ? ` at ${when}` : ''} named no quota.` });
+    notes.push({
+      id: 'gemini-plan-quota-empty',
+      text: when
+        ? tServer(locale, 'planUsage.geminiPlan.quota.emptyAt', 'agy usage at {time} named no quota.', { time: when })
+        : tServer(locale, 'planUsage.geminiPlan.quota.empty', 'agy usage named no quota.'),
+    });
   }
   if (quota.note) notes.push({ id: 'gemini-plan-quota-note', text: String(quota.note) });
   return notes;
@@ -165,7 +180,7 @@ function quotaNeedsCheck(quota, now) {
  * @param {number} [opts.now] the clock, for a stale check
  * @returns {object|null} the card, or null while the provider is off and unused
  */
-export function buildGeminiPlanCard({ enabled = false, hasTurns = false, quota = null, checking = false, contextFill = null, now = Date.now() } = {}) {
+export function buildGeminiPlanCard({ enabled = false, hasTurns = false, quota = null, checking = false, contextFill = null, now = Date.now(), locale = 'en' } = {}) {
   if (enabled !== true && hasTurns !== true) return null;
   const known = quotaKnown(quota);
   const card = buildProviderCard({
@@ -173,12 +188,12 @@ export function buildGeminiPlanCard({ enabled = false, hasTurns = false, quota =
     label: GEMINI_PLAN_LABEL,
     status: STATUS_OK,
     source: SOURCE_WORKER,
-    message: enabled === true ? null : `${GEMINI_PLAN_LABEL} is switched off; the turns it ran are still counted.`,
+    message: enabled === true ? null : tServer(locale, 'planUsage.geminiPlan.switchedOff', '{label} is switched off; the turns it ran are still counted.', { label: GEMINI_PLAN_LABEL }),
     capturedAt: quota?.checkedAt || null,
     notes: [
-      contextNote(contextFill),
-      ...quotaNotes(quota),
-      known ? null : { id: 'gemini-plan-quota-not-reported', text: GEMINI_PLAN_QUOTA_NOTE },
+      contextNote(contextFill, locale),
+      ...quotaNotes(quota, locale),
+      known ? null : { id: 'gemini-plan-quota-not-reported', text: quotaNote(locale) },
     ].filter(Boolean),
   });
   if (!card) return null;
@@ -190,9 +205,11 @@ export function buildGeminiPlanCard({ enabled = false, hasTurns = false, quota =
     actions: enabled === true
       ? [{
         id: GEMINI_PLAN_QUOTA_CHECK_ACTION,
-        label: checking ? 'Checking quota…' : 'Check quota now',
-        title: GEMINI_PLAN_QUOTA_CHECK_TITLE,
-        hint: GEMINI_PLAN_QUOTA_CHECK_HINT,
+        label: checking
+          ? tServer(locale, 'planUsage.geminiPlan.quotaCheck.checking', 'Checking quota…')
+          : tServer(locale, 'planUsage.geminiPlan.quotaCheck.label', 'Check quota now'),
+        title: quotaCheckTitle(locale),
+        hint: quotaCheckHint(locale),
         busy: checking === true,
         tone: quotaNeedsCheck(quota, now) ? 'warn' : 'neutral',
       }]

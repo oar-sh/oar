@@ -66,7 +66,7 @@ test('an exec error reads as code, signal, message and stderr on one line', () =
   assert.equal(describeExecError(error), 'code=1 Command failed: powershell.exe -NoProfile stderr=Get-CimInstance : Access denied at line 1');
   assert.equal(describeExecError(Object.assign(new Error('spawn x ENOENT'), { code: 'ENOENT' })), 'code=ENOENT spawn x ENOENT');
   assert.equal(describeExecError(Object.assign(new Error('timed out'), { signal: 'SIGTERM', killed: true })), 'signal=SIGTERM timed out');
-  assert.equal(describeExecError(null), 'unknown error');
+  assert.equal(describeExecError(null), 'unknown error'); // i18n-ignore: shared server output of describeExecError, not chrome; the web maps it via common.error.unknown
 });
 
 test('a quoted TEMP loses its quotes; one that is not there becomes the user temp folder', () => {

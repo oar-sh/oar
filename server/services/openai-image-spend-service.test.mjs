@@ -5,15 +5,26 @@ import Database from 'better-sqlite3';
 import { applySchema } from '../db-schema.mjs';
 import { createTokenUsageService } from './token-usage-service.mjs';
 import {
+  createImageSpendServices,
   createOpenAIAudioSpendService,
   createOpenAIImageSpendService,
+  createQwenImageSpendService,
   openAIImageCapRefusalText,
+  qwenImageCapRefusalText,
+  qwenImageTryCharge,
   openAIImageRecoveredRunId,
   openAIImageTryCharge,
   openAIImageTryRunId,
 } from './openai-image-spend-service.mjs';
 import { OPENAI_IMAGE_COST_SOURCES, OPENAI_IMAGE_USAGE_EVENT } from '../../shared/openai-image-spend.mjs';
 import { estimateOpenAIImageCost, openAIImageCostFloor } from '../../shared/openai-image-prices.mjs';
+import {
+  QWEN_IMAGE_COST_SOURCES,
+  QWEN_IMAGE_DAILY_CAP_REACHED_CODE,
+  QWEN_IMAGE_SPEND_SETTING_KEYS,
+  QWEN_IMAGE_USAGE_EVENT,
+} from '../../shared/qwen-image-spend.mjs';
+import { estimateQwenImageCost } from '../../shared/qwen-image-prices.mjs';
 
 const silent = { warn() {}, log() {} };
 const REQUEST = Object.freeze({ model: 'gpt-image-2', size: '1024x1024', quality: 'high', count: 1, inputImages: 0 });
@@ -317,4 +328,138 @@ test('a pipeline step\'s cap refusal speaks of the step, a chat\'s of the turn a
   assert.match(openAIImageCapRefusalText({ refusal }), /and this turn's estimate/);
   assert.match(openAIImageCapRefusalText({ refusal: { unreadable: true }, unit: 'step' }), /Retry the step\.$/);
   assert.match(openAIImageCapRefusalText({ refusal: { unreadable: true } }), /Retry the message\.$/);
+});
+
+// ---- Qwen images: provider 'qwen', billing 'image', their own cap ----------
+
+const QWEN_REQUEST = Object.freeze({ model: 'qwen-image-3.5', size: '1024x1024', count: 1, inputImages: 1 });
+const QWEN_USAGE = Object.freeze({ output_image_count: 1, output_image_type: 'qima_output_1k', input_image_count: 1, input_image_type: 'qima_input_1k' });
+
+function setupBoth({ at = '2026-11-08T10:00:00.000Z', settings = {} } = {}) {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const clock = { ms: Date.parse(at) };
+  const store = { ...settings };
+  const tokens = createTokenUsageService({ db, now: () => clock.ms, timeZone: 'UTC', logger: silent });
+  const events = [];
+  const { openai, qwen } = createImageSpendServices({
+    tokenUsageService: tokens,
+    readSetting: (key) => store[key] ?? '',
+    db,
+    emit: (event, payload) => events.push({ event, payload }),
+    now: () => clock.ms,
+    timeZone: 'UTC',
+    logger: silent,
+  });
+  return { db, clock, store, openai, qwen, events };
+}
+
+function bookQwenTry(qwen, { turnId = 'q-qwen', scope = 'claim-q', n = 1, tried, request = QWEN_REQUEST, priceScope = 'international' }) {
+  const reserved = qwen.reserveTry({ estimateUsd: estimateQwenImageCost({ ...request, scope: priceScope }).costUsd });
+  assert.equal(reserved.ok, true);
+  return qwen.settleTry(reserved.reservation, {
+    conversationId: 'conv-qwen',
+    turnId,
+    runId: openAIImageTryRunId(scope, n),
+    model: request.model,
+    charge: qwenImageTryCharge({ tried, request, scope: priceScope }),
+  });
+}
+
+test('a Qwen try books one row: provider qwen, billing image, priced from its usage, its own event', () => {
+  const { db, qwen, events } = setupBoth();
+  assert.equal(bookQwenTry(qwen, { tried: { ok: true, usage: QWEN_USAGE } }), true);
+  const [row] = turnRows(db);
+  assert.equal(row.provider, 'qwen');
+  assert.equal(row.billing, 'image');
+  assert.equal(row.model, 'qwen-image-3.5');
+  assert.equal(row.run_id, 'image:claim-q:try1');
+  assert.equal(row.cost_source, QWEN_IMAGE_COST_SOURCES.table);
+  assert.ok(Math.abs(row.cost_usd - 0.02) < 1e-9, `1K output + 1 input: ${row.cost_usd}`);
+  assert.equal(row.input_tokens, null);
+  assert.equal(events.at(-1).event, QWEN_IMAGE_USAGE_EVENT);
+  assert.ok(Math.abs(events.at(-1).payload.spentUsd - 0.02) < 1e-9);
+  assert.equal(qwen.buildState().capUsd, 5, 'the default cap');
+  assert.equal(dayRows(db).every((entry) => entry.provider === 'qwen'), true);
+});
+
+test('a failed Qwen request books nothing; a try whose answer was lost books the estimate', () => {
+  const estimate = estimateQwenImageCost({ ...QWEN_REQUEST, scope: 'international' }).costUsd;
+  for (const tried of [null, { kind: 'refused', status: 400 }, { kind: 'failed', code: 'DataInspectionFailed' }, { kind: 'server', status: 500 }, { kind: 'rate', status: 429 }, { kind: 'failed', usage: QWEN_USAGE }]) {
+    assert.equal(qwenImageTryCharge({ tried, request: QWEN_REQUEST }), null, JSON.stringify(tried));
+  }
+  for (const kind of ['timeout', 'broken', 'unprocessed', 'lost']) {
+    const charge = qwenImageTryCharge({ tried: { kind }, request: QWEN_REQUEST });
+    assert.equal(charge.basis, 'estimate', kind);
+    assert.equal(charge.costSource, QWEN_IMAGE_COST_SOURCES.estimate);
+    assert.ok(Math.abs(charge.costUsd - estimate) < 1e-9, kind);
+  }
+  // Images without a usage: the estimate. A usage read on a lost answer: the usage.
+  assert.equal(qwenImageTryCharge({ tried: { ok: true, generatedImages: [{}] }, request: QWEN_REQUEST }).basis, 'floor');
+  assert.equal(qwenImageTryCharge({ tried: { kind: 'timeout', usage: QWEN_USAGE }, request: QWEN_REQUEST }).basis, 'usage');
+  // The scope picks the row.
+  assert.ok(Math.abs(qwenImageTryCharge({ tried: { ok: true, usage: QWEN_USAGE }, request: QWEN_REQUEST, scope: 'global' }).costUsd - (0.011307 + 0.007067)) < 1e-9);
+
+  const { db, qwen } = setupBoth();
+  assert.equal(bookQwenTry(qwen, { tried: { kind: 'failed', code: 'DataInspectionFailed' } }), false);
+  assert.equal(turnRows(db).length, 0, 'a failed request: no row');
+  assert.equal(qwen.buildState().reservedUsd, 0, 'and its reservation dropped');
+  bookQwenTry(qwen, { tried: { kind: 'timeout' } });
+  const [row] = turnRows(db);
+  assert.equal(row.cost_source, QWEN_IMAGE_COST_SOURCES.estimate);
+  assert.ok(Math.abs(row.cost_usd - estimate) < 1e-9);
+  assert.equal(qwen.buildState().estimatedUsd, estimate);
+  // The recovery books the estimate at the scope the settings name.
+  assert.equal(qwen.bookRecovered({ conversationId: 'conv-qwen', turnId: 'q-r', attemptId: 'img_attempt_q', model: 'qwen-image-3.5', request: { size: 'auto', count: 1, inputImages: 0 } }), true);
+  const recovered = turnRows(db).find((entry) => entry.turn_id === 'q-r');
+  assert.equal(recovered.provider, 'qwen');
+  assert.equal(recovered.cost_source, QWEN_IMAGE_COST_SOURCES.estimate);
+  assert.ok(Math.abs(recovered.cost_usd - 0.024) < 1e-9, 'auto at 2K, International');
+  // A resumed task that could not be polled again: booked under its exact run
+  // id though an earlier try of the attempt has a row, and only once.
+  const resumed = { conversationId: 'conv-qwen', turnId: 'q-r', attemptId: 'img_attempt_q', model: 'qwen-image-3.5', request: { size: 'auto', count: 1, inputImages: 0 }, runId: 'image:img_attempt_q:resumed' };
+  assert.equal(qwen.bookRecovered(resumed), true);
+  assert.equal(qwen.bookRecovered(resumed), false);
+  assert.deepEqual(turnRows(db).filter((entry) => entry.turn_id === 'q-r').map((entry) => entry.run_id).sort(), ['image:img_attempt_q:recovered', 'image:img_attempt_q:resumed']);
+});
+
+test('the Qwen cap is apart from the OpenAI cap: either at its cap stops only its own turns', () => {
+  const { qwen, openai, store } = setupBoth();
+  store[QWEN_IMAGE_SPEND_SETTING_KEYS.dailyCapUsd] = '0.02';
+  bookQwenTry(qwen, { tried: { ok: true, usage: QWEN_USAGE } });
+  // Qwen is at its cap.
+  assert.equal(qwen.buildState().reached, true);
+  const refused = qwen.reserveTry({ estimateUsd: 0.012 });
+  assert.equal(refused.ok, false);
+  assert.equal(qwen.sendRefusal().code, QWEN_IMAGE_DAILY_CAP_REACHED_CODE);
+  assert.match(qwen.sendRefusal().error, /^Today's estimated Qwen image spend on this relay, USD 0\.02, has reached the daily cap of USD 0\.02 \(Settings → Providers → Qwen Image\)\./);
+  assert.match(qwenImageCapRefusalText({ tryNumber: 1, refusal: refused }), /so nothing was sent to Qwen\. Allow more for today in Settings → Providers → Qwen Image/);
+  // OpenAI does not see it.
+  assert.equal(openai.buildState().spentUsd, 0);
+  assert.equal(openai.sendRefusal(), null);
+  assert.equal(openai.reserveTry({ estimateUsd: 1 }).ok, true);
+
+  // And the other way round: OpenAI at its cap, Qwen under its own.
+  const both = setupBoth();
+  bookTry(both.openai, { tried: { ok: true, usage: USAGE } });
+  both.store.openai_image_daily_cap_usd = '0.2';
+  assert.equal(both.openai.sendRefusal().code, 'OPENAI_IMAGE_DAILY_CAP_REACHED');
+  assert.equal(both.qwen.sendRefusal(), null);
+  assert.equal(both.qwen.buildState().spentUsd, 0);
+  assert.equal(both.qwen.reserveTry({ estimateUsd: 0.5 }).ok, true);
+  // Each cap's override is its own.
+  both.store[QWEN_IMAGE_SPEND_SETTING_KEYS.overrideDay] = '2026-11-08';
+  assert.equal(both.qwen.buildState().allowedToday, true);
+  assert.equal(both.openai.buildState().allowedToday, false);
+  // The OpenAI booking keeps its rows and keys.
+  assert.deepEqual(turnRows(both.db).map((row) => row.provider), ['openai']);
+});
+
+test('createQwenImageSpendService alone takes a resolved scope for the recovery estimate', () => {
+  const db = new Database(':memory:');
+  applySchema(db);
+  const tokens = createTokenUsageService({ db, now: () => Date.parse('2026-11-08T10:00:00.000Z'), timeZone: 'UTC', logger: silent });
+  const qwen = createQwenImageSpendService({ tokenUsageService: tokens, readScope: () => 'global', now: () => Date.parse('2026-11-08T10:00:00.000Z'), timeZone: 'UTC', logger: silent });
+  qwen.bookRecovered({ conversationId: 'c', turnId: 't', attemptId: 'a', model: 'qwen-image-3.5', request: { size: '1024x1024', count: 1, inputImages: 0 } });
+  assert.ok(Math.abs(turnRows(db)[0].cost_usd - 0.011307) < 1e-9);
 });

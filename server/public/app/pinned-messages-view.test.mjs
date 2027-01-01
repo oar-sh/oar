@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // Minimal DOM stand-in (same pattern as background-tasks-view.test.mjs): the
 // header button, the summary modal's parts and the toast, by id; the pin
@@ -172,7 +173,7 @@ test('the list escapes what a message says and what its id is', () => {
 
 test('an attachment-only message and an empty list say so', () => {
   assert.match(renderPinnedListHtml([pin('msg-1', { preview: '' })]), /<span class="pinned-row-no-text">\(no text\)<\/span>/);
-  assert.match(renderPinnedListHtml([]), /No pinned messages\. Use Pin on a message to add one\./);
+  assert.match(renderPinnedListHtml([]), new RegExp(escapeRe(tEn('commands.pins.empty'))));
   assert.match(renderPinnedListHtml(null), /pinned-empty/);
   assert.equal(pinnedCountLabel(0), '');
   assert.equal(pinnedCountLabel(3), '3 pinned');
@@ -219,7 +220,7 @@ test('an unchanged list does not redraw the open modal (it arrives with every po
   setConversationPins('conv-a', [pin('msg-1')]);
   openPinnedMessagesModal();
   assert.equal(summaryModalState.kind, PINNED_MESSAGES_MODAL_KIND);
-  assert.equal(el('summary-modal-title').textContent, '📍 Pinned messages');
+  assert.equal(el('summary-modal-title').textContent, tEn('shell.menu.pins'));
   assert.equal(el('summary-modal-subtitle').textContent, '1 pinned');
   assert.match(el('summary-modal-body').innerHTML, /data-pin-jump="msg-1"/);
 
@@ -286,11 +287,11 @@ test('pinning sends the opposite of what the control showed and applies the answ
   assert.match(fetchCalls[0].url, /\/api\/conversation\/conv-a\/message\/msg-1\/pin$/);
   assert.equal(fetchCalls[0].method, 'PATCH');
   assert.deepEqual(fetchCalls[0].body, { pinned: true });
-  assert.deepEqual(seenWhileInFlight, { disabled: true, text: 'Pinning…' });
+  assert.deepEqual(seenWhileInFlight, { disabled: true, text: tEn('commands.pins.pinning') });
   assert.equal(button.disabled, false);
-  assert.equal(button.textContent, 'Unpin');
+  assert.equal(button.textContent, tEn('commands.pins.unpin'));
   assert.equal(countEl.textContent, '1');
-  assert.equal(el('relay-toast').textContent, 'Message pinned.');
+  assert.equal(el('relay-toast').textContent, tEn('commands.pins.pinned'));
 });
 
 test('a refusal restores the control and shows the relay\'s reason', async () => {
@@ -304,13 +305,13 @@ test('a refusal restores the control and shows the relay\'s reason', async () =>
   await toggleMessagePin('conv-a', 'msg-1', false);
 
   assert.equal(button.disabled, false);
-  assert.equal(button.textContent, 'Pin');
+  assert.equal(button.textContent, tEn('commands.pins.pin'));
   assert.equal(headerButton.hidden, true);
   assert.equal(el('relay-toast').textContent, 'This conversation already has 100 pinned messages. Unpin one first.');
 
   fetchHandler = async () => { throw new Error('offline'); };
   await toggleMessagePin('conv-a', 'msg-1', false);
-  assert.equal(el('relay-toast').textContent, 'Could not pin the message.');
+  assert.equal(el('relay-toast').textContent, tEn('commands.pins.pinFailed'));
 });
 
 test('a second press while the first is in flight sends nothing', async () => {
@@ -349,7 +350,7 @@ test('an answer that arrives after a conversation switch does not touch the new 
   await pending;
 
   assert.equal(countEl.textContent, '1', 'still the open conversation\'s count');
-  assert.equal(strangerButton.textContent, 'Pin');
+  assert.equal(strangerButton.textContent, tEn('commands.pins.pin'));
   assert.equal(syncedPinSets.length, 0);
   assert.deepEqual(getConversationPins('conv-a').map((item) => item.messageId), ['msg-1'], 'kept for when it is opened again');
 });
@@ -369,7 +370,7 @@ test('the trash in a row unpins that message', async () => {
   assert.doesNotMatch(el('summary-modal-body').innerHTML, /data-pin-jump="msg-1"/);
   assert.match(el('summary-modal-body').innerHTML, /data-pin-jump="msg-2"/);
   assert.equal(summaryModalState.kind, PINNED_MESSAGES_MODAL_KIND, 'the list stays open');
-  assert.equal(el('relay-toast').textContent, 'Message unpinned.');
+  assert.equal(el('relay-toast').textContent, tEn('commands.pins.unpinned'));
 });
 
 test('a click in another modal\'s body is none of this module\'s business', () => {
@@ -420,7 +421,7 @@ test('a message the relay no longer has: a notice, and the end of the conversati
 
   await jumpToPinnedMessage('msg-gone');
 
-  assert.equal(el('relay-toast').textContent, 'That message is no longer in this conversation.');
+  assert.equal(el('relay-toast').textContent, tEn('commands.pins.gone'));
   assert.equal(openCalls.length, 2);
   assert.deepEqual(openCalls[1], { id: 'conv-a', options: undefined });
 });
@@ -433,6 +434,6 @@ test('a window that loaded without the bubble (merged into a neighbour) is left 
 
   await jumpToPinnedMessage('msg-merged');
 
-  assert.equal(el('relay-toast').textContent, 'That message is no longer in this conversation.');
+  assert.equal(el('relay-toast').textContent, tEn('commands.pins.gone'));
   assert.equal(openCalls.length, 1);
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tEn } from './i18n-test-helper.mjs';
 
 // attachments-view.js and store.js touch window/document at module scope, so
 // they cannot be imported under plain node. The behaviour that matters here is
@@ -131,4 +132,26 @@ test('repoBrowserState seeds its filters from the stored preferences', () => {
   assert.doesNotMatch(source, /workspaceIncludeHidden:\s*false/);
   assert.doesNotMatch(source, /drivesIncludeHidden:\s*false/);
   assert.doesNotMatch(source, /workspaceIncludeHeavy:\s*false/);
+});
+
+test('the kind word of a file entry shows in the UI language; an unknown kind shows as it came', async () => {
+  const source = readSource('./attachments-view.js');
+  const start = source.indexOf('function fileKindLabel(');
+  assert.notEqual(start, -1);
+  const body = source.slice(start, source.indexOf('\n}\n', start) + 2);
+  const { t, setActiveLocale } = await import('./i18n-core.mjs');
+  const fileKindLabel = new Function('t', `${body}\nreturn fileKindLabel;`)(t);
+  try {
+    setActiveLocale('en', {});
+    for (const kind of ['markdown', 'image', 'video', 'audio', 'pdf', 'code', 'text', 'binary', 'file']) {
+      assert.equal(fileKindLabel(kind), tEn(`explorer.kind.${kind}`));
+    }
+    assert.equal(fileKindLabel('something-new'), 'something-new');
+    setActiveLocale('de', { 'explorer.kind.code': 'Code-Datei' });
+    assert.equal(fileKindLabel('code'), 'Code-Datei');
+  } finally {
+    setActiveLocale('en', {});
+  }
+  assert.equal((source.match(/\$\{fileKindLabel\(String\(child\.previewKind \|\| 'file'\)\)\} · /g) || []).length, 2);
+  assert.match(source, /fileKindLabel\(String\(payload\.kind \|\| 'text'\)\)\.toUpperCase\(\)/);
 });

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
 
@@ -97,7 +98,7 @@ test('the worker-launch note is rewritten in place and carries Retry only once t
   await flush();
   assert.deepEqual(launchCalls(), [['POST', '/api/session-worker/sess-note/launch']]);
   assert.equal(retry.disabled, true);
-  assert.equal(retry.textContent, 'Retrying…');
+  assert.equal(retry.textContent, tEn('transcript.worker.retrying'));
 
   // Started: the relay rewrites the note once more; the button is gone.
   view.replaceRenderedMessage({
@@ -128,5 +129,5 @@ test('a refused launch re-arms Retry and tells the user', async () => {
   await flush();
   assert.equal(launchCalls().length, 1);
   assert.equal(retry.disabled, false, 'the button is armed again');
-  assert.equal(retry.textContent, 'Retry');
+  assert.equal(retry.textContent, tEn('common.action.retry'));
 });

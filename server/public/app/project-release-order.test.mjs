@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
 import {
-  createReleaseOrder, markReleaseDrag, releaseDropAfter, releaseStepAfter, withReleaseMoves,
+  createReleaseOrder, markReleaseDrag, releaseDropAfter, releaseOrderHint, releaseOrderSorted, releaseStepAfter, withReleaseMoves,
   RELEASE_MOVE_DOWN, RELEASE_MOVE_UP, RELEASE_STALE_TEXT,
 } from './project-release-order.mjs';
 import { dragHandleOf } from './project-page-drag.mjs';
 import { renderProjectPage } from './project-page-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
+
+// The release menu's own Delete item, as project-page-view gives it.
+const DELETE = tEn('project.releaseMenu.delete');
 
 // The order of a project's release groups: where a drop and a Move up or
 // Move down put a group (`after`), who gets the handle, and what the page's
@@ -41,21 +45,39 @@ test('Move up and Move down: one place each way, nothing at the ends', () => {
   assert.equal(releaseStepAfter(['rel_a'], 'rel_a', RELEASE_MOVE_DOWN), null);
 });
 
+test('with groups the page filter leaves out, Move up and Move down count only the shown ones and pass the hidden in place', () => {
+  const hidden = new Set(['rel_a']);
+  assert.equal(releaseStepAfter(IDS, 'rel_b', RELEASE_MOVE_UP, hidden), null, 'the first shown one up');
+  assert.equal(releaseStepAfter(IDS, 'rel_c', RELEASE_MOVE_UP, hidden), 'rel_a', 'before the shown one above, after the hidden one');
+  assert.equal(releaseStepAfter(IDS, 'rel_b', RELEASE_MOVE_DOWN, hidden), 'rel_c');
+  assert.equal(releaseStepAfter(IDS, 'rel_a', RELEASE_MOVE_DOWN, hidden), null, 'a hidden group has no moves');
+  const middle = new Set(['rel_b']);
+  assert.equal(releaseStepAfter(IDS, 'rel_c', RELEASE_MOVE_UP, middle), '', 'past the hidden one to the top');
+  assert.equal(releaseStepAfter(IDS, 'rel_a', RELEASE_MOVE_DOWN, middle), 'rel_c', 'past the hidden one, after the shown one below');
+  const last = new Set(['rel_c']);
+  assert.equal(releaseStepAfter(IDS, 'rel_b', RELEASE_MOVE_DOWN, last), null, 'the last shown one down');
+  assert.equal(releaseStepAfter(IDS, 'rel_b', RELEASE_MOVE_UP, new Set()), '', 'an empty set hides nothing');
+  const items = [{ id: 'delete', label: DELETE }];
+  assert.deepEqual(withReleaseMoves(items, IDS, 'rel_b', hidden).map((item) => item.label), [tEn('common.action.moveDown'), DELETE]);
+  assert.deepEqual(withReleaseMoves(items, IDS, 'rel_c', hidden).map((item) => item.label), [tEn('common.action.moveUp'), DELETE]);
+  assert.deepEqual(withReleaseMoves(items, IDS, 'rel_b', new Set(['rel_a', 'rel_c'])).map((item) => item.label), [DELETE], 'the only shown one');
+});
+
 test('the menu gets Move up and Move down before Delete, each only where it moves the group', () => {
-  const items = [{ id: 'edit', label: 'Change…' }, { id: 'delete', label: 'Delete…' }];
+  const items = [{ id: 'edit', label: 'Change…' }, { id: 'delete', label: DELETE }];
   const labels = (id, ids = IDS, from = items) => withReleaseMoves(from, ids, id).map((item) => item.label);
-  assert.deepEqual(labels('rel_b'), ['Change…', 'Move up', 'Move down', 'Delete…']);
-  assert.deepEqual(labels('rel_a'), ['Change…', 'Move down', 'Delete…']);
-  assert.deepEqual(labels('rel_c'), ['Change…', 'Move up', 'Delete…']);
-  assert.deepEqual(labels('rel_a', ['rel_a']), ['Change…', 'Delete…']);
-  assert.deepEqual(labels('rel_b', IDS, [{ id: 'edit', label: 'Change…' }]), ['Change…', 'Move up', 'Move down'], 'at the end without a Delete');
+  assert.deepEqual(labels('rel_b'), ['Change…', tEn('common.action.moveUp'), tEn('common.action.moveDown'), DELETE]);
+  assert.deepEqual(labels('rel_a'), ['Change…', tEn('common.action.moveDown'), DELETE]);
+  assert.deepEqual(labels('rel_c'), ['Change…', tEn('common.action.moveUp'), DELETE]);
+  assert.deepEqual(labels('rel_a', ['rel_a']), ['Change…', DELETE]);
+  assert.deepEqual(labels('rel_b', IDS, [{ id: 'edit', label: 'Change…' }]), ['Change…', tEn('common.action.moveUp'), tEn('common.action.moveDown')], 'at the end without a Delete');
   assert.deepEqual(items.map((item) => item.id), ['edit', 'delete'], 'the list given is left as it is');
 });
 
 // ─── The page's side, with the page's parts faked ───
 
 const group = (id, version) => ({ id, key: id.replace('rel_', ''), version });
-function bench({ answer = { ok: true }, refusalText, mayMove } = {}) {
+function bench({ answer = { ok: true }, refusalText, mayMove, hiddenIds } = {}) {
   let page = { project: { id: 'prj_walnut' }, releaseGroups: [group('rel_a', 3), group('rel_b', 1), group('rel_c', 7)] };
   const log = [];
   const state = { open: 'prj_walnut', answer, relay: null };
@@ -76,6 +98,7 @@ function bench({ answer = { ok: true }, refusalText, mayMove } = {}) {
     notice: (text) => log.push(['notice', text]),
     ...(refusalText ? { refusalText } : {}),
     ...(mayMove ? { mayMove } : {}),
+    ...(hiddenIds ? { hiddenIds } : {}),
   });
   return { order, log, state, shown };
 }
@@ -110,11 +133,22 @@ test('Move down and Move up send the same call; a move that moves nothing sends 
   assert.deepEqual(log, [], 'nothing drawn, sent or read');
 });
 
+test('with a group the page filter hides, the first shown one does not move up and the next one goes before it, the hidden one staying first', async () => {
+  const { order, log, shown } = bench({ hiddenIds: () => new Set(['rel_a']) });
+  assert.equal(order.step('rel_b', RELEASE_MOVE_UP), null, 'first on screen');
+  assert.deepEqual(log, [], 'nothing drawn, sent or read');
+  await order.step('rel_c', RELEASE_MOVE_UP);
+  assert.deepEqual(shown(), ['rel_a', 'rel_c', 'rel_b']);
+  assert.deepEqual(log.filter(([what]) => what === 'call').map(([, , rest, options]) => [rest, options.body]), [
+    ['/releases/rel_c', { after: 'rel_a', version: 7 }],
+  ]);
+});
+
 test('where the groups are not the page\'s to move (a paired relay\'s page), Move up, Move down and a drop move nothing; on the own page the same ones go', async () => {
   let own = false;
   const { order, log, shown } = bench({ mayMove: () => own });
-  assert.equal(order.step('rel_b', RELEASE_MOVE_UP), null, 'Move up');
-  assert.equal(order.step('rel_b', RELEASE_MOVE_DOWN), null, 'Move down');
+  assert.equal(order.step('rel_b', RELEASE_MOVE_UP), null, tEn('common.action.moveUp'));
+  assert.equal(order.step('rel_b', RELEASE_MOVE_DOWN), null, tEn('common.action.moveDown'));
   assert.equal(order.drop({ id: 'rel_c', target: 'rel_a', edge: 'before' }), null, 'a drop');
   assert.deepEqual(log, [], 'nothing drawn, sent or read');
   assert.deepEqual(shown(), ['rel_a', 'rel_b', 'rel_c']);
@@ -250,7 +284,7 @@ test('another refusal is said in its own words, or plainly; the page is read aga
   assert.deepEqual(said.log.slice(2), [['notice', 'Not allowed here.'], ['reload']]);
   const plain = bench({ answer: { ok: false, status: 500 } });
   await plain.order.step('rel_a', RELEASE_MOVE_DOWN);
-  assert.deepEqual(plain.log.slice(2), [['notice', 'The new order did not go through. Try again.'], ['reload']]);
+  assert.deepEqual(plain.log.slice(2), [['notice', tEn('projects.releaseOrder.failed')], ['reload']]);
 });
 
 test('an answer for a page that was left in the meantime says and reads nothing', async () => {
@@ -317,4 +351,17 @@ test('markReleaseDrag goes by the group\'s menu (who may change it) and the numb
   assert.equal(marked({ menu: false }, two), undefined);
   assert.equal(marked({}, two), undefined);
   assert.equal(marked({ menu: true }, [two[0]]), undefined);
+  // Sorted by version (Newest or Oldest first): no drag; Manual keeps it.
+  const sortedMark = (sorted) => { const node = head(); markReleaseDrag(node, { menu: true }, two, sorted); return node.dataset.releaseDrag; };
+  assert.equal(sortedMark(true), undefined);
+  assert.equal(sortedMark(false), 'on');
+});
+
+test('releaseOrderSorted and releaseOrderHint: Newest and Oldest first are sorted and say so; Manual and anything else are not', () => {
+  assert.equal(releaseOrderSorted('newest'), true);
+  assert.equal(releaseOrderSorted('oldest'), true);
+  assert.equal(releaseOrderSorted('manual'), false);
+  assert.equal(releaseOrderSorted(undefined), false);
+  assert.match(releaseOrderHint('oldest'), /^Shown oldest first by version\./);
+  assert.equal(releaseOrderHint('manual'), '');
 });

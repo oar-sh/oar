@@ -17,10 +17,11 @@ import {
   loadModelCatalog,
   loadOpenAIApiSettings,
   loadOpenAISettings,
+  loadQwenImageSettings,
 } from './api-client.js';
 
 export async function loadNewChatPayloads() {
-  const [catalog, openai, claude, cursor, grok, claudeCloud, deepseek, claudeApi, copilot, openaiApi, geminiPlan, geminiApi, openaiCodex, codexPlan] = await Promise.all([
+  const [catalog, openai, claude, cursor, grok, claudeCloud, deepseek, claudeApi, copilot, openaiApi, geminiPlan, geminiApi, openaiCodex, codexPlan, qwen] = await Promise.all([
     loadModelCatalog(),
     loadOpenAISettings(),
     loadClaudeSettings(),
@@ -40,6 +41,8 @@ export async function loadNewChatPayloads() {
     loadOpenAICodexSettings().catch(() => null),
     // Codex on the ChatGPT plan (signed in, switch, install).
     loadCodexPlanSettings().catch(() => null),
+    // Qwen Image (its key, workspace and switch).
+    loadQwenImageSettings().catch(() => null),
   ]);
-  return { catalog, openai, claude, cursor, grok, claudeCloud, deepseek, claudeApi, copilot, openaiApi, geminiPlan, geminiApi, openaiCodex, codexPlan };
+  return { catalog, openai, claude, cursor, grok, claudeCloud, deepseek, claudeApi, copilot, openaiApi, geminiPlan, geminiApi, openaiCodex, codexPlan, qwen };
 }

@@ -10,17 +10,25 @@ import {
   ANSWER_IN_OAR_TEXT,
   ARCHIVED_DEFAULT_TEXT,
   ARCHIVED_SESSION_TEXT,
+  BOT_ANSWERABLE_SYSTEM_CARDS,
   CARD_CLOSED_TEXT,
   HELP_TEXT,
   NO_DEFAULT_TEXT,
   ONLY_TEXT_TEXT,
+  alreadySettledText,
   cardAnswerableFromTelegram,
   createBotInbound,
   parseCallbackData,
   parseCommand,
   promptMessageId,
+  relayNotReachableText,
+  settledStatusText,
 } from './telegram-bot-inbound.mjs';
+import { createBotMessageLedger, pairedCardKey } from './telegram-bot-outbound.mjs';
 import { wireTelegramBots } from './telegram-bot-wiring.mjs';
+import { BOT_PRESS_CHAT, BOT_PRESS_FOREIGN_CHAT, BOT_PRESS_RELAY, BOT_PRESS_T0, createBotPressHarness } from './telegram-bot-press-test-harness.mjs';
+import { escapeRe, tEn } from '../public/app/i18n-test-helper.mjs';
+import { tServer } from '../i18n.mjs';
 
 // Nothing here reaches a network: the Telegram client, the loopback and the
 // relay asks are fakes. The bot token never comes to the inbound module.
@@ -81,12 +89,18 @@ function fakeLoopback({ fail = null } = {}) {
   };
 }
 
+// The bot's toasts and lines, in English.
+const answeredToast = (choice) => tEn('telegram.inbound.answeredChoice', { choice });
+const settledToast = (outcome) => tEn('telegram.inbound.alreadySettled', { outcome });
+const SETTLED_ANSWERED = settledToast(tEn('telegram.inbound.settledAnswered'));
+const notReachable = (name) => tEn('telegram.inbound.relayNotReachable', { name });
+
 const PLAIN = { id: 'ask_fixture01', conversationId: NIGHT, prompt: 'Which database?', options: ['Postgres', 'SQLite'], choices: ['Postgres', 'SQLite'] };
-const LOOP_GUARD = { id: 'ask_fixture02', conversationId: NIGHT, prompt: 'Let it go on?', options: ['Allow once', 'Stop'], choices: ['Allow once', 'Stop'], system: 'loop_guard' };
+const LOOP_GUARD = { id: 'ask_fixture02', conversationId: NIGHT, prompt: 'Let it go on?', options: ['Allow once', 'Stop'], choices: ['Allow once', 'Stop'], system: 'loop_guard' }; // i18n-ignore: a card's choice value, data
 const MIRROR = { id: 'ask_fixture03', conversationId: NIGHT, prompt: 'Over there?', options: ['Yes'], choices: ['Yes'], relayId: 'relay-fixture-b' };
 const DONE = { id: 'ask_fixture04', conversationId: NIGHT, prompt: 'Old one?', options: ['Yes'], choices: ['Yes'], status: 'answered' };
 
-function setup({ asks = [PLAIN, LOOP_GUARD, MIRROR, DONE], loopback = fakeLoopback(), links = true, events = null } = {}) {
+function setup({ asks = [PLAIN, LOOP_GUARD, MIRROR, DONE], loopback = fakeLoopback(), links = true, events = null, pairedCards = null, ledger = null } = {}) {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   applySchema(db);
@@ -106,7 +120,7 @@ function setup({ asks = [PLAIN, LOOP_GUARD, MIRROR, DONE], loopback = fakeLoopba
   const relayAsks = fakeRelayAsks(asks);
   const lines = [];
   const logger = { log: (text) => lines.push(String(text)), warn: (text) => lines.push(String(text)) };
-  const inbound = createBotInbound({ db, messages, relayAsks, loopback, logger, events });
+  const inbound = createBotInbound({ db, messages, relayAsks, loopback, logger, events, pairedCards, ledger });
   const api = fakeApi();
   let updateId = 1000;
   const bot = () => repository.get('bot_a');
@@ -125,11 +139,13 @@ function setup({ asks = [PLAIN, LOOP_GUARD, MIRROR, DONE], loopback = fakeLoopba
 
 // ── Parsing ──────────────────────────────────────────────────────────────────
 
-test('callback data: a:<id>:<n> and m:<n>; anything else is not a button of ours', () => {
+test('callback data: a:<id>:<n>, q:<id>:<n> and m:<n>; anything else is not a button of ours', () => {
   assert.deepEqual(parseCallbackData('a:ask_fixture01:1'), { askId: 'ask_fixture01', byMessage: false, index: 1 });
   assert.deepEqual(parseCallbackData(`a:${QUESTION_ID}:0`), { askId: QUESTION_ID, byMessage: false, index: 0 });
+  assert.deepEqual(parseCallbackData(`q:${QUESTION_ID}:2`), { askId: QUESTION_ID, byMessage: false, index: 2 });
+  assert.deepEqual(parseCallbackData('q:ask_fixture02:0'), { askId: 'ask_fixture02', byMessage: false, index: 0 }, 'the id decides the kind, not the prefix');
   assert.deepEqual(parseCallbackData('m:3'), { askId: null, byMessage: true, index: 3 });
-  for (const data of ['', 'a:ask_fixture01', 'a::1', 'x:1', 'm:', 'm:a', 'a:ask_fixture01:-1', null]) {
+  for (const data of ['', 'a:ask_fixture01', 'a::1', 'x:1', 'm:', 'm:a', 'a:ask_fixture01:-1', `q:${QUESTION_ID}`, 'q::0', `q:${QUESTION_ID}:1000`, `Q:${QUESTION_ID}:0`, null]) {
     assert.equal(parseCallbackData(data), null, String(data));
   }
 });
@@ -150,16 +166,66 @@ test('a prompt\'s message id is a UUID made from the update, the same for the sa
 
 // ── The allowlist at press time ──────────────────────────────────────────────
 
-test('the one refusal point: only a pending plain relay_tool ask may be answered from Telegram', () => {
-  assert.equal(cardAnswerableFromTelegram(PLAIN.id, { ...PLAIN, status: 'pending' }).ok, true);
+test('the one refusal point for relay asks: a plain ask and the relay\'s own loop guard and pipeline cards', () => {
+  assert.deepEqual(cardAnswerableFromTelegram(PLAIN.id, { ...PLAIN, status: 'pending' }), { ok: true, ask: { ...PLAIN, status: 'pending' }, stored: false, choicesOnly: false });
   assert.equal(cardAnswerableFromTelegram(QUESTION_ID, { id: QUESTION_ID, context: { source: 'AskUserQuestion' } }).text, ANSWER_IN_OAR_TEXT, 'an agent\'s question');
-  assert.equal(cardAnswerableFromTelegram(LOOP_GUARD.id, { ...LOOP_GUARD, status: 'pending' }).text, ANSWER_IN_OAR_TEXT, 'the loop guard (shaped with system, no context)');
+  for (const system of ['loop_guard', 'pipeline_access', 'pipeline_gate', 'pipeline_hold', 'pipeline_stall']) {
+    const verdict = cardAnswerableFromTelegram(LOOP_GUARD.id, { ...LOOP_GUARD, system, status: 'pending' });
+    assert.deepEqual([verdict.ok, verdict.stored, verdict.choicesOnly], [true, false, true], system);
+  }
+  assert.deepEqual([...BOT_ANSWERABLE_SYSTEM_CARDS].sort(), ['loop_guard', 'pipeline_access', 'pipeline_gate', 'pipeline_hold', 'pipeline_stall']);
+  for (const system of ['pipeline_maintainer', 'something_new']) {
+    assert.equal(cardAnswerableFromTelegram(LOOP_GUARD.id, { ...LOOP_GUARD, system, status: 'pending' }).text, ANSWER_IN_OAR_TEXT, system);
+  }
   assert.equal(cardAnswerableFromTelegram(MIRROR.id, { ...MIRROR, status: 'pending' }).text, ANSWER_IN_OAR_TEXT, 'a mirror');
+  assert.equal(cardAnswerableFromTelegram(MIRROR.id, { ...MIRROR, system: 'loop_guard', status: 'pending' }).text, ANSWER_IN_OAR_TEXT, 'a mirrored loop guard');
   assert.equal(cardAnswerableFromTelegram(PLAIN.id, { ...PLAIN, status: 'pending', context: { variant: 'create_session' } }).text, ANSWER_IN_OAR_TEXT);
   assert.equal(cardAnswerableFromTelegram(PLAIN.id, { ...PLAIN, status: 'pending', context: { personOnly: true } }).text, ANSWER_IN_OAR_TEXT);
   assert.equal(cardAnswerableFromTelegram(PLAIN.id, { ...PLAIN, status: 'pending', context: { multiSelect: true } }).text, ANSWER_IN_OAR_TEXT, 'several choices: 0.9.43');
-  assert.equal(cardAnswerableFromTelegram(PLAIN.id, { ...PLAIN, status: 'answered' }).text, CARD_CLOSED_TEXT);
+  assert.equal(cardAnswerableFromTelegram(PLAIN.id, { ...PLAIN, status: 'answered', choice: 'SQLite' }).text, settledToast('SQLite'));
+  assert.equal(cardAnswerableFromTelegram(LOOP_GUARD.id, { ...LOOP_GUARD, status: 'dismissed' }).text, settledToast('dismissed'));
   assert.equal(cardAnswerableFromTelegram(PLAIN.id, null).text, CARD_CLOSED_TEXT);
+});
+
+// A stored card as remote-relay-caller-context.mjs writes an approval.
+function approvalRow({ id = QUESTION_ID, status = 'pending', answer = null, choices = ['Allow', 'Deny'], context = {}, allowFreeform = false, requestSchema = null, expiresAt = '2026-12-12T01:00:00.000Z' } = {}) { // i18n-ignore: a card's choice value, data
+  return {
+    id, status, answer, conversation_id: NIGHT, choices: JSON.stringify(choices), request_schema: requestSchema, expires_at: expiresAt,
+    request: JSON.stringify({ request: null, context: { source: 'remote_relay', relayMode: 'ask', ...context }, allowFreeform }),
+  };
+}
+
+test('the one refusal point for stored cards: a relay\'s approval only, pending, unexpired, with closed choices', () => {
+  const now = new Date(AT);
+  const verdict = cardAnswerableFromTelegram(QUESTION_ID, approvalRow(), { now });
+  assert.deepEqual([verdict.ok, verdict.stored, verdict.choicesOnly], [true, true, true]);
+  for (const choices of [['Allow', 'Deny'], ['Allow', 'Allow for this session', 'Deny'], ['Allow once', 'Allow for this session', 'Always allow', 'No'], ['Allow once', 'Allow for this session', 'No']]) { // i18n-ignore: a card's choice value, data
+    assert.equal(cardAnswerableFromTelegram(QUESTION_ID, approvalRow({ choices }), { now }).ok, true, choices.join(' / '));
+  }
+  const refused = {
+    'a Safety check': { request: JSON.stringify({ context: { source: 'ClaudeSafetyCheck' }, allowFreeform: false }) },
+    'a Cloud permission': { request: JSON.stringify({ context: { source: 'ClaudeCloudPermission' }, allowFreeform: false }) },
+    'a tool permission': { request: JSON.stringify({ context: { source: 'onPermissionRequest' }, allowFreeform: false }) },
+    'an agent\'s question': { request: JSON.stringify({ context: { source: 'AskUserQuestion' }, allowFreeform: true }) },
+    'a sensitive file': approvalRow({ context: { kind: 'sensitive-file' } }),
+    'a card marked person-only': approvalRow({ context: { personOnly: true } }),
+    'a several-choice card': approvalRow({ context: { multiSelect: true } }),
+    'a card that takes free text': approvalRow({ allowFreeform: true }),
+    'a form': approvalRow({ requestSchema: '{"type":"object"}' }),
+    'no choices': approvalRow({ choices: [] }),
+    'no request': { request: null },
+  };
+  for (const [name, row] of Object.entries(refused)) {
+    const card = { ...approvalRow(), ...row };
+    assert.equal(cardAnswerableFromTelegram(QUESTION_ID, card, { now }).text, ANSWER_IN_OAR_TEXT, name);
+    assert.equal(cardAnswerableFromTelegram(QUESTION_ID, { ...card, status: 'answered', answer: 'Allow' }, { now }).text, ANSWER_IN_OAR_TEXT, `${name}, settled: nothing told of it`); // i18n-ignore: a card's choice value, data
+  }
+  assert.equal(cardAnswerableFromTelegram(QUESTION_ID, approvalRow({ status: 'answered', answer: 'Allow for this session' }), { now }).text, settledToast('Allow for this session')); // i18n-ignore: a card's choice value, data
+  assert.equal(cardAnswerableFromTelegram(QUESTION_ID, approvalRow({ status: 'timed_out' }), { now }).text, settledToast(tEn('telegram.inbound.settled.timedOut')));
+  assert.equal(cardAnswerableFromTelegram(QUESTION_ID, approvalRow({ expiresAt: AT }), { now }).text, CARD_CLOSED_TEXT, 'expired');
+  assert.equal(cardAnswerableFromTelegram(QUESTION_ID, approvalRow({ expiresAt: null }), { now }).text, CARD_CLOSED_TEXT, 'no expiry read: closed');
+  assert.equal(cardAnswerableFromTelegram(QUESTION_ID, null, { now }).text, CARD_CLOSED_TEXT);
+  assert.equal(alreadySettledText(`a ${'very '.repeat(30)}long answer`).length <= settledToast('').length + 60, true);
 });
 
 // ── Button presses ───────────────────────────────────────────────────────────
@@ -168,26 +234,69 @@ test('a press on a plain ask answers it with that option, via telegram, and take
   const ctx = setup();
   await ctx.press('a:ask_fixture01:1', 101);
   assert.deepEqual(ctx.relayAsks.answered, [{ id: 'ask_fixture01', choice: 'SQLite', via: 'telegram' }]);
-  assert.deepEqual(ctx.api.toasts(), ['Answered: SQLite']);
+  assert.deepEqual(ctx.api.toasts(), [answeredToast('SQLite')]);
   const edit = ctx.api.calls.find((call) => call.method === 'editMessageReplyMarkup');
   assert.deepEqual({ chatId: edit.chatId, messageId: edit.messageId, replyMarkup: edit.replyMarkup }, { chatId: String(CHAT), messageId: 101, replyMarkup: null });
   assert.deepEqual(ctx.api.texts(), [], 'no echo in the chat');
 });
 
-test('a press on the loop guard is refused and the card stays open', async () => {
-  const ctx = setup();
-  await ctx.press('a:ask_fixture02:0');
+test('a press on the loop guard or a pipeline card answers it with that choice, via telegram', async () => {
+  const pipelines = ['pipeline_access', 'pipeline_gate', 'pipeline_hold', 'pipeline_stall'].map((system, n) => ({
+    ...LOOP_GUARD, id: `ask_fixturep${n}`, system, options: ['Allow once', 'Allow for this session', 'No'], choices: ['Allow once', 'Allow for this session', 'No'], // i18n-ignore: a card's choice value, data
+  }));
+  const ctx = setup({ asks: [LOOP_GUARD, ...pipelines] });
+  await ctx.press('q:ask_fixture02:1');
+  await ctx.press('a:ask_fixturep0:0');
+  await ctx.press('q:ask_fixturep1:1');
+  await ctx.press('q:ask_fixturep2:2');
+  await ctx.press('q:ask_fixturep3:0');
+  assert.deepEqual(ctx.relayAsks.answered, [
+    { id: 'ask_fixture02', choice: 'Stop', via: 'telegram' }, // i18n-ignore: fixture data
+    { id: 'ask_fixturep0', choice: 'Allow once', via: 'telegram' }, // i18n-ignore: a card's choice value, data
+    { id: 'ask_fixturep1', choice: 'Allow for this session', via: 'telegram' }, // i18n-ignore: a card's choice value, data
+    { id: 'ask_fixturep2', choice: 'No', via: 'telegram' },
+    { id: 'ask_fixturep3', choice: 'Allow once', via: 'telegram' }, // i18n-ignore: a card's choice value, data
+  ]);
+  assert.deepEqual(ctx.api.toasts(), ['Stop', 'Allow once', 'Allow for this session', 'No', 'Allow once'].map(answeredToast)); // i18n-ignore: a card's choice value, data
+  // Settled now: a second press changes nothing and says how it was settled.
+  await ctx.press('q:ask_fixture02:0');
+  assert.equal(ctx.relayAsks.answered.length, 5);
+  assert.equal(ctx.api.toasts().at(-1), SETTLED_ANSWERED);
+});
+
+test('a press on the maintainer\'s Allow, or out of a system card\'s choices, is refused and the card stays open', async () => {
+  const maintainer = { ...LOOP_GUARD, id: 'ask_fixture06', system: 'pipeline_maintainer', options: ['Allow', 'Deny'], choices: ['Allow', 'Deny'] }; // i18n-ignore: a card's choice value, data
+  const ctx = setup({ asks: [LOOP_GUARD, maintainer] });
+  await ctx.press('q:ask_fixture06:0');
+  await ctx.press('q:ask_fixture02:5');
   assert.deepEqual(ctx.relayAsks.answered, []);
+  assert.equal(ctx.relayAsks.get('ask_fixture06').status, 'pending');
   assert.equal(ctx.relayAsks.get('ask_fixture02').status, 'pending');
-  assert.deepEqual(ctx.api.toasts(), [ANSWER_IN_OAR_TEXT]);
+  assert.deepEqual(ctx.api.toasts(), [ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT]);
   assert.equal(ctx.api.calls.some((call) => call.method === 'editMessageReplyMarkup'), false);
 });
 
+// An agent's own question (AskUserQuestion), stored on its turn.
+function insertAgentQuestion(db) {
+  db.prepare(`
+    INSERT INTO queue (id, conversation_id, model, relay_mode, text, status, timestamp)
+    VALUES ('turn-fixture-night', ?, 'claude-sonnet-5', 'ask', 'go on', 'processing', ?)
+  `).run(NIGHT, AT);
+  db.prepare(`
+    INSERT INTO relay_questions (id, queue_id, conversation_id, message_id, relay_mode, prompt, choices, request, status, created_at, expires_at)
+    VALUES (?, 'turn-fixture-night', ?, 'msg-fixture', 'ask', 'Which one?', '["Yes","No"]', ?, 'pending', ?, '2099-01-01T00:00:00.000Z')
+  `).run(QUESTION_ID, NIGHT, JSON.stringify({ context: { source: 'AskUserQuestion' }, allowFreeform: true }), AT);
+}
+
 test('a forged callback id that points at an agent\'s question is refused at the one point', async () => {
-  const ctx = setup({ asks: [PLAIN, { id: QUESTION_ID, options: ['Yes', 'No'], context: { source: 'AskUserQuestion' } }] });
+  const ctx = setup({ asks: [PLAIN] });
+  insertAgentQuestion(ctx.db);
   await ctx.press(`a:${QUESTION_ID}:0`);
+  await ctx.press(`q:${QUESTION_ID}:0`);
+  await ctx.press('q:b3f1c2d4-0000-4000-8000-0000000000ff:0');
   assert.deepEqual(ctx.relayAsks.answered, [], 'never reaches relayAsks.answer');
-  assert.deepEqual(ctx.api.toasts(), [ANSWER_IN_OAR_TEXT]);
+  assert.deepEqual(ctx.api.toasts(), [ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT, CARD_CLOSED_TEXT]);
+  assert.equal(ctx.db.prepare('SELECT status FROM relay_questions WHERE id = ?').get(QUESTION_ID).status, 'pending');
 });
 
 test('stale presses: an answered ask, a gone one, a mirror, an option out of range, a foreign button', async () => {
@@ -197,7 +306,7 @@ test('stale presses: an answered ask, a gone one, a mirror, an option out of ran
   await ctx.press('a:ask_fixture03:0');
   await ctx.press('a:ask_fixture01:7');
   await ctx.press('z:something');
-  assert.deepEqual(ctx.api.toasts(), [CARD_CLOSED_TEXT, CARD_CLOSED_TEXT, ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT]);
+  assert.deepEqual(ctx.api.toasts(), [SETTLED_ANSWERED, CARD_CLOSED_TEXT, ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT]);
   assert.deepEqual(ctx.relayAsks.answered, []);
   assert.equal(ctx.relayAsks.get('ask_fixture01').status, 'pending');
 });
@@ -208,14 +317,18 @@ test('m:<n> finds its card by the message it is on (bot_messages)', async () => 
   await ctx.press('m:0', 140);
   assert.deepEqual(ctx.relayAsks.answered, [{ id: 'ask_fixture01', choice: 'Postgres', via: 'telegram' }]);
   await ctx.press('m:0', 141);
-  assert.deepEqual(ctx.api.toasts(), ['Answered: Postgres', ANSWER_IN_OAR_TEXT], 'an unknown message');
+  assert.deepEqual(ctx.api.toasts(), [answeredToast('Postgres'), ANSWER_IN_OAR_TEXT], 'an unknown message');
 });
 
-test('a press from another chat is dropped without a word', async () => {
+test('a press from another chat is dropped without a word, settles nothing and is logged without its chat id', async () => {
   const ctx = setup();
   await ctx.press('a:ask_fixture01:0', 101, FOREIGN_CHAT);
+  await ctx.press('q:ask_fixture02:0', 101, FOREIGN_CHAT);
   assert.equal(ctx.api.calls.length, 0);
   assert.deepEqual(ctx.relayAsks.answered, []);
+  assert.equal(ctx.relayAsks.get('ask_fixture02').status, 'pending');
+  assert.equal(ctx.lines.filter((line) => line.includes('a button press') && line.includes('other than the linked one was ignored')).length, 2);
+  assert.equal(ctx.lines.some((line) => line.includes(String(FOREIGN_CHAT))), false);
 });
 
 // ── Replies to bot messages ──────────────────────────────────────────────────
@@ -225,15 +338,16 @@ test('a typed reply to a plain ask\'s message answers it; to the loop guard it i
   ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 150, conversationId: NIGHT, askId: 'ask_fixture01', kind: 'ask' });
   ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 151, conversationId: NIGHT, askId: 'ask_fixture02', kind: 'card' });
   await ctx.send('Postgres, with a pool', { reply_to_message: { message_id: 150 } });
-  await ctx.send('Allow once', { reply_to_message: { message_id: 151 } });
+  await ctx.send('Allow once', { reply_to_message: { message_id: 151 } }); // i18n-ignore: a card's choice value, data
   assert.deepEqual(ctx.relayAsks.answered, [{ id: 'ask_fixture01', answer: 'Postgres, with a pool', via: 'telegram' }]);
   assert.equal(ctx.relayAsks.get('ask_fixture02').status, 'pending');
-  assert.deepEqual(ctx.api.texts(), ['Answered.', ANSWER_IN_OAR_TEXT]);
+  assert.deepEqual(ctx.api.texts(), [tEn('telegram.inbound.answered'), ANSWER_IN_OAR_TEXT]);
   assert.equal(ctx.loopback.requests.length, 0, 'an answer is no prompt');
 });
 
 test('a typed reply to an agent\'s question\'s message is refused; the question stays', async () => {
   const ctx = setup();
+  insertAgentQuestion(ctx.db);
   ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 152, conversationId: NIGHT, askId: QUESTION_ID, kind: 'ask' });
   await ctx.send('Yes', { reply_to_message: { message_id: 152 } });
   assert.deepEqual(ctx.api.texts(), [ANSWER_IN_OAR_TEXT]);
@@ -282,7 +396,7 @@ test('plain text while another linked session wrote last: it goes to the default
   assert.equal(ctx.loopback.requests.length, 1);
   assert.equal(ctx.loopback.requests[0].body.conversationId, NIGHT, 'the default still takes it: /use and replies pick another');
   assert.equal(ctx.api.texts().length, 1);
-  assert.match(ctx.api.texts()[0], /^Sent to Night build, the default session\. To write to Cache layer, reply to its message or pick it with \/use\.$/);
+  assert.match(ctx.api.texts()[0], new RegExp(`^${escapeRe(`${tEn('telegram.inbound.sentToDefault', { name: 'Night build' })} ${tEn('telegram.inbound.writeToOther', { name: 'Cache layer' })}`)}$`));
   assert.equal(typeof ctx.api.calls[0].replyToMessageId, 'number', 'a reply to the person\'s text');
 
   // The default wrote last again: nothing is echoed.
@@ -294,7 +408,14 @@ test('plain text while another linked session wrote last: it goes to the default
   const refused = setup({ loopback: fakeLoopback({ fail: Object.assign(new Error('no'), { status: 403, remoteError: 'refused' }) }) });
   refused.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 171, conversationId: CACHE, askId: null, kind: 'reply' });
   await refused.send('Ship it.');
-  assert.deepEqual(refused.api.texts(), ['Not sent to Night build: refused']);
+  assert.deepEqual(refused.api.texts(), [tEn('telegram.inbound.notSent', { name: 'Night build', reason: 'refused' })]);
+
+  // A coded refusal reads as its errors.* text (the relay's English here).
+  const model = Object.assign(new Error('no'), { status: 400, remoteError: tEn('errors.conversationModelRequired'), remoteBody: { code: 'CONVERSATION_MODEL_REQUIRED' } });
+  const coded = setup({ loopback: fakeLoopback({ fail: model }) });
+  coded.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 171, conversationId: CACHE, askId: null, kind: 'reply' });
+  await coded.send('Ship it.');
+  assert.deepEqual(coded.api.texts(), [tEn('telegram.inbound.notSent', { name: 'Night build', reason: tEn('errors.conversationModelRequired') })]);
 });
 
 test('the line is left out when the last writer is archived or no longer linked', async () => {
@@ -320,7 +441,7 @@ test('a refused prompt is told in the chat, short; a redelivered update (409 dup
   const refused = Object.assign(new Error('Relay refused (403)'), { code: 'forbidden', status: 403, remoteError: 'The session is in plan-only mode' });
   const ctx = setup({ loopback: fakeLoopback({ fail: refused }) });
   await ctx.send('Ship it.');
-  assert.deepEqual(ctx.api.texts(), ['Not sent to Night build: The session is in plan-only mode']);
+  assert.deepEqual(ctx.api.texts(), [tEn('telegram.inbound.notSent', { name: 'Night build', reason: 'The session is in plan-only mode' })]);
   const again = setup({ loopback: fakeLoopback({ fail: Object.assign(new Error('conflict'), { status: 409, detail: 'DUPLICATE_MESSAGE_ID' }) }) });
   await again.send('Ship it.');
   assert.deepEqual(again.api.calls, []);
@@ -330,7 +451,7 @@ test('without a loopback prompts are refused with a line, and a photo gets "only
   const ctx = setup({ loopback: null });
   await ctx.send('Hello');
   await ctx.send(undefined, { photo: [{ file_id: 'f-fixture' }] });
-  assert.deepEqual(ctx.api.texts(), ['Prompts from Telegram are not available on this relay.', ONLY_TEXT_TEXT]);
+  assert.deepEqual(ctx.api.texts(), [tEn('telegram.inbound.promptsOff'), ONLY_TEXT_TEXT]);
 });
 
 test('a message from another chat, or a group chat, is dropped', async () => {
@@ -349,7 +470,7 @@ test('/sessions lists the linked sessions, the default first; /help and unknown 
   await ctx.send('/help');
   await ctx.send('/deploy now');
   const [list, help, unknown] = ctx.api.texts();
-  assert.match(list, /^Linked sessions:\n1\. Night build \(default\)\n2\. Cache layer\n/);
+  assert.match(list, new RegExp(`^${escapeRe(`${tEn('telegram.sessions.head')}\n1. Night build ${tEn('telegram.sessions.isDefault')}\n2. Cache layer\n`)}`));
   assert.equal(help, HELP_TEXT);
   assert.equal(unknown, HELP_TEXT);
   assert.equal(ctx.loopback.requests.length, 0, 'a command is no prompt');
@@ -366,11 +487,11 @@ test('/use picks the default by number or name, in one transaction; unknown, amb
   await ctx.send('/use 9');
   await ctx.send('/use nothing like it');
   const texts = ctx.api.texts();
-  assert.equal(texts[0], 'Default session: Cache layer');
-  assert.equal(texts[1], 'Default session: Night build');
-  assert.match(texts[2], /^More than one session matches "cache"/);
-  assert.match(texts[3], /^There is no session 9\./);
-  assert.match(texts[4], /^No session matches "nothing like it"/);
+  assert.equal(texts[0], tEn('telegram.use.defaultIs', { title: 'Cache layer' }));
+  assert.equal(texts[1], tEn('telegram.use.defaultIs', { title: 'Night build' }));
+  assert.match(texts[2], new RegExp(`^${escapeRe(tEn('telegram.use.manyMatch', { name: 'cache' }))}`));
+  assert.match(texts[3], new RegExp(`^${escapeRe(tEn('telegram.use.noSuchNumber', { number: '9' }))}`));
+  assert.match(texts[4], new RegExp(`^${escapeRe(tEn('telegram.use.noneMatch', { name: 'nothing like it' }))}`));
   assert.equal(ctx.inbound.links.defaultOf('bot_a').id, NIGHT);
   const defaults = ctx.db.prepare(`SELECT COUNT(*) AS n FROM bot_session_links WHERE bot_id = 'bot_a' AND is_default = 1`).get().n;
   assert.equal(defaults, 1);
@@ -380,7 +501,7 @@ test('/use picks the default by number or name, in one transaction; unknown, amb
 test('/status names the default session, whether it works, and the open questions', async () => {
   const ctx = setup();
   await ctx.send('/status');
-  assert.deepEqual(ctx.api.texts(), ['Default session: Night build (idle)\nLinked sessions: 2\nOpen questions in them: 0']);
+  assert.deepEqual(ctx.api.texts(), [`${tEn('telegram.status.default', { title: 'Night build', state: tEn('telegram.status.idle') })}\n${tEn('telegram.status.linked', { count: 2 })}\n${tEn('telegram.status.open', { count: 0 })}`]);
 });
 
 test('a compaction of the default: a plain text lands in the successor, not in the archived source', async () => {
@@ -414,12 +535,12 @@ test('skip while archived: each prompt to an archived session is refused with a 
   assert.equal(reply, ARCHIVED_SESSION_TEXT);
   assert.equal(useNumber, ARCHIVED_SESSION_TEXT);
   assert.equal(useName, ARCHIVED_SESSION_TEXT, 'a name only an archived session matches is refused like /use <n>');
-  assert.match(list, /^Linked sessions:\n1\. Night build \(default\) \(archived\)\n2\. Cache layer\n/);
-  assert.match(status, /^Default session: Night build \(archived\)\n/);
+  assert.match(list, new RegExp(`^${escapeRe(`${tEn('telegram.sessions.head')}\n1. Night build ${tEn('telegram.sessions.isDefault')} ${tEn('telegram.sessions.isArchived')}\n2. Cache layer\n`)}`));
+  assert.match(status, new RegExp(`^${escapeRe(tEn('telegram.status.default', { title: 'Night build', state: tEn('telegram.status.archived') }))}\n`));
   // A name a live session matches too: the live one wins.
   ctx.db.prepare('UPDATE conversations SET title = ? WHERE id = ?').run('Night cache', CACHE);
   await ctx.send('/use night');
-  assert.equal(ctx.api.texts().at(-1), 'Default session: Night cache');
+  assert.equal(ctx.api.texts().at(-1), tEn('telegram.use.defaultIs', { title: 'Night cache' }));
   ctx.inbound.links.setDefault('bot_a', NIGHT);
   ctx.db.prepare('UPDATE conversations SET title = ? WHERE id = ?').run('Cache layer', CACHE);
   for (const text of [plain, reply, useNumber, useName, list, status]) assert.doesNotMatch(text, /conv-|bot_session|is_default/, 'no internals');
@@ -596,7 +717,7 @@ test('bot_message_received: a text that went nowhere is heard without a session;
   broken.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 171, conversationId: NIGHT, askId: 'ask_fixture01', kind: 'ask' });
   await broken.press('m:0', 171);
   assert.deepEqual(broken.relayAsks.answered.map((one) => one.choice), ['Postgres']);
-  assert.deepEqual(broken.api.toasts(), ['Answered: Postgres']);
+  assert.deepEqual(broken.api.toasts(), [answeredToast('Postgres')]);
 });
 
 test('bot_message_received: a card answered after a compaction names the ask\'s session now; a refused answer names none; a redelivered press is raised once', async () => {
@@ -632,4 +753,321 @@ test('bot_message_received: a card answered after a compaction names the ask\'s 
   assert.equal(events.recorded[2].sessionId, undefined);
   assert.equal(events.recorded[3].sessionId, undefined);
   assert.equal(ctx.loopback.requests.length, 0, 'card answers are no prompts');
+});
+
+// ── A relay's approval card (relay_questions), through the Inbox's answer ────
+
+// Every variant of the approval, as the relay asks it (remote-relay-caller-context.mjs).
+const APPROVAL_VARIANTS = {
+  'a write action': { action: 'send_message', args: { session: 's-2' } },
+  'starting local sessions': { action: 'create_session', args: {}, localSessions: true },
+  'another session\'s settings': { action: 'update_session', args: { session: 'conv-2' }, sessionSettings: { session: 'conv-2', title: 'Docs pass', changed: ['effort'] } },
+  'watching sessions': { action: 'watch', args: {}, watch: { sessions: [{ id: 'conv-2', title: 'Docs pass' }], events: ['turn_done'] } },
+  'the loop guard': { action: 'send_message', args: { session: 's-2' }, agentPrompts: 4 },
+  'an agent right': { action: 'agent_right', agentRight: { right: 'groups', detail: 'group "Docs"' } },
+  'a pipeline grant': { action: 'run_pipeline', args: { pipeline: 'chain' }, pipelineGrant: { key: 'chain', level: 'run', scripts: [] } },
+  'the browser': { action: 'browser', args: { op: 'screenshot', tab: 3 }, browser: { op: 'screenshot', tab: 3, title: 'Checkout', site: 'shop.example.com' } },
+};
+
+async function approvalPressed(variant, press, options = {}) {
+  const harness = createBotPressHarness({ press, ...options });
+  const result = await harness.requestApproval({ conversationId: 'conv-fixture-lead', callerContext: harness.callerContext(), relay: BOT_PRESS_RELAY, ...variant });
+  return { harness, result, row: harness.cards()[0] };
+}
+
+// The answer route's own log lines (console) while `run` runs.
+async function consoleLines(run) {
+  const lines = [];
+  const log = console.log;
+  console.log = (...args) => { lines.push(args.join(' ')); };
+  try {
+    return { value: await run(), lines };
+  } finally {
+    console.log = log;
+  }
+}
+
+test('a press settles every variant of a relay\'s approval through the Inbox\'s answer, via telegram, with the pressed choice', async () => {
+  for (const [name, variant] of Object.entries(APPROVAL_VARIANTS)) {
+    const last = { choices: null };
+    const { value: { harness, result, row }, lines } = await consoleLines(() => approvalPressed(variant, (open) => {
+      last.choices = open.choices;
+      return `q:${open.id}:0`;
+    }));
+    assert.equal(result.approved, true, name);
+    assert.equal(row.status, 'answered', name);
+    assert.equal(row.answer, last.choices[0], name);
+    assert.deepEqual(harness.toasts, [answeredToast(last.choices[0])], name);
+    assert.ok(lines.some((line) => line.includes(`QUESTION  ${row.id.slice(0, 8)} answered`) && line.endsWith(' via=telegram')), `${name}: the Inbox's own answer line, marked`);
+
+    // Settled: the next press changes nothing and says what settled it.
+    await harness.pressData(`q:${row.id}:${last.choices.length - 1}`);
+    assert.equal(harness.toasts.at(-1), settledToast(last.choices[0]), name);
+    assert.equal(harness.card(row.id).answer, last.choices[0], name);
+  }
+});
+
+test('the last choice of every approval refuses it, from the bot as from the Inbox', async () => {
+  for (const [name, variant] of Object.entries(APPROVAL_VARIANTS)) {
+    const { result, row } = await approvalPressed(variant, (open) => `q:${open.id}:${open.choices.length - 1}`);
+    assert.equal(result.approved, false, name);
+    assert.equal(row.status, 'answered', name);
+    assert.match(row.answer, /^(Deny|No)$/, name);
+  }
+});
+
+test('stale and refused presses on stored cards change nothing: expired, gone, out of range, typed, without the Inbox\'s answer', async () => {
+  // Expired: the card's own expiry, read against the bot's clock.
+  const expired = createBotPressHarness({ press: null });
+  await expired.requestApproval({ conversationId: 'conv-fixture-lead', callerContext: expired.callerContext(), relay: BOT_PRESS_RELAY, ...APPROVAL_VARIANTS['a write action'] });
+  const [card] = expired.cards();
+  expired.db.prepare(`UPDATE relay_questions SET status = 'pending', expires_at = ? WHERE id = ?`).run('2026-09-20T09:59:59.000Z', card.id);
+  await expired.pressData(`q:${card.id}:0`);
+  assert.deepEqual(expired.toasts, [CARD_CLOSED_TEXT]);
+  assert.equal(expired.card(card.id).status, 'pending');
+  assert.equal(expired.card(card.id).answer, null);
+  // Out of range: no choice of the card (an unexpired one; expiry is read first).
+  expired.db.prepare('UPDATE relay_questions SET expires_at = ? WHERE id = ?').run('2099-01-01T00:00:00.000Z', card.id);
+  await expired.pressData(`q:${card.id}:9`);
+  assert.equal(expired.card(card.id).status, 'pending');
+  assert.equal(expired.toasts.at(-1), ANSWER_IN_OAR_TEXT);
+  // Gone.
+  await expired.pressData('q:b3f1c2d4-0000-4000-8000-0000000000ee:0');
+  assert.equal(expired.toasts.at(-1), CARD_CLOSED_TEXT);
+
+  // Without the Inbox's answer wired, a stored card is never settled from here.
+  const db = new Database(':memory:');
+  applySchema(db);
+  const bare = createBotPressHarness({ db, press: null });
+  await bare.requestApproval({ conversationId: 'conv-fixture-lead', callerContext: bare.callerContext(), relay: BOT_PRESS_RELAY, ...APPROVAL_VARIANTS['a write action'] });
+  const [open] = bare.cards();
+  db.prepare(`UPDATE relay_questions SET status = 'pending' WHERE id = ?`).run(open.id);
+  const repository = createBotRepository(db);
+  const inbound = createBotInbound({ db, logger: { log() {}, warn() {} }, now: () => new Date(BOT_PRESS_T0) });
+  const api = fakeApi();
+  await inbound.handleUpdate({ bot: repository.get('bot_fixture'), api, update: { update_id: 1, callback_query: { id: 'cb-1', data: `q:${open.id}:0`, message: { message_id: 9, chat: { id: BOT_PRESS_CHAT, type: 'private' } } } } });
+  assert.deepEqual(api.toasts(), [ANSWER_IN_OAR_TEXT]);
+  assert.equal(bare.card(open.id).status, 'pending');
+});
+
+test('Safety checks, sensitive files and tool permissions are never settled from a bot, even by a forged press', async () => {
+  const harness = createBotPressHarness({ press: null });
+  const insert = (id, envelope, choices) => harness.db.prepare(`
+    INSERT INTO relay_questions (id, queue_id, conversation_id, message_id, relay_mode, prompt, choices, request, status, created_at, expires_at)
+    VALUES (?, 'turn-conv-fixture-lead', 'conv-fixture-lead', 'turn-conv-fixture-lead', 'ask', 'Go on?', ?, ?, 'pending', ?, '2026-09-20T11:00:00.000Z')
+  `).run(id, JSON.stringify(choices), JSON.stringify(envelope), BOT_PRESS_T0);
+  const cards = {
+    'card-safety': [{ context: { source: 'ClaudeSafetyCheck' }, allowFreeform: false }, ['Allow', 'Deny']], // i18n-ignore: a card's choice value, data
+    'card-sensitive': [{ context: { source: 'remote_relay', kind: 'sensitive-file' }, allowFreeform: false }, ['Allow', 'Deny']], // i18n-ignore: a card's choice value, data
+    'card-permission': [{ context: { source: 'onPermissionRequest' }, allowFreeform: false }, ['Allow', 'Deny']], // i18n-ignore: a card's choice value, data
+    'card-person-only': [{ context: { source: 'remote_relay', personOnly: true }, allowFreeform: false }, ['Allow', 'Deny']], // i18n-ignore: a card's choice value, data
+    'card-cloud': [{ context: { source: 'ClaudeCloudPermission' }, allowFreeform: false }, ['Allow', 'Deny']], // i18n-ignore: a card's choice value, data
+    'card-question': [{ context: { source: 'AskUserQuestion' }, allowFreeform: true }, ['Yes', 'No']],
+  };
+  for (const [id, [envelope, choices]] of Object.entries(cards)) insert(id, envelope, choices);
+  const { lines } = await consoleLines(async () => {
+    for (const id of Object.keys(cards)) {
+      await harness.pressData(`q:${id}:0`);
+      await harness.pressData(`a:${id}:0`);
+    }
+  });
+  assert.deepEqual(harness.toasts, Object.keys(cards).flatMap(() => [ANSWER_IN_OAR_TEXT, ANSWER_IN_OAR_TEXT]));
+  for (const id of Object.keys(cards)) {
+    assert.equal(harness.card(id).status, 'pending', id);
+    assert.equal(harness.card(id).answer, null, id);
+  }
+  assert.equal(lines.some((line) => line.includes('QUESTION')), false, 'the Inbox\'s answer was never reached');
+});
+
+test('a typed reply to an approval\'s message settles nothing: closed choices only', async () => {
+  const harness = createBotPressHarness({ press: null });
+  await harness.requestApproval({ conversationId: 'conv-fixture-lead', callerContext: harness.callerContext(), relay: BOT_PRESS_RELAY, ...APPROVAL_VARIANTS['a write action'] });
+  const [card] = harness.cards();
+  harness.db.prepare(`UPDATE relay_questions SET status = 'pending' WHERE id = ?`).run(card.id);
+  const messages = createBotMessageRepository(harness.db);
+  messages.record({ botId: 'bot_fixture', chatId: String(BOT_PRESS_CHAT), messageId: 160, conversationId: 'conv-fixture-lead', askId: card.id, kind: 'card' });
+  const inbound = createBotInbound({ db: harness.db, messages, answerQuestion: harness.answerQuestion, logger: { log() {}, warn() {} }, now: () => new Date(BOT_PRESS_T0) });
+  const api = fakeApi();
+  const bot = createBotRepository(harness.db).get('bot_fixture');
+  await inbound.handleUpdate({ bot, api, update: { update_id: 2, message: { message_id: 2, chat: { id: BOT_PRESS_CHAT, type: 'private' }, text: 'Allow', reply_to_message: { message_id: 160 } } } }); // i18n-ignore: a card's choice value, data
+  assert.deepEqual(api.texts(), [ANSWER_IN_OAR_TEXT]);
+  assert.equal(harness.card(card.id).status, 'pending');
+  // The button on that message (m:<n>) does settle it.
+  await inbound.handleUpdate({ bot, api, update: { update_id: 3, callback_query: { id: 'cb-3', data: 'm:0', message: { message_id: 160, chat: { id: BOT_PRESS_CHAT, type: 'private' } } } } });
+  assert.deepEqual(api.toasts(), [answeredToast('Allow')]); // i18n-ignore: a card's choice value, data
+  assert.equal(harness.card(card.id).answer, 'Allow'); // i18n-ignore: a card's choice value, data
+});
+
+test('bot_message_received: a q: press on an approval raises one event with input button, the label and the card\'s session', async () => {
+  const events = fakeEvents();
+  const { harness, row } = await approvalPressed(APPROVAL_VARIANTS['the loop guard'], (open) => `q:${open.id}:1`, { events });
+  assert.equal(row.answer, 'Allow for this session'); // i18n-ignore: a card's choice value, data
+  assert.equal(events.recorded.length, 1);
+  const [detail] = events.recorded;
+  assert.equal(detail.input, 'button');
+  assert.equal(detail.sessionId, 'conv-fixture-lead');
+  assert.equal(JSON.stringify(detail).includes(String(BOT_PRESS_CHAT)), false);
+  // A press from another chat is no message the bot heard.
+  await harness.pressData(`q:${row.id}:0`, { from: BOT_PRESS_FOREIGN_CHAT });
+  assert.equal(events.recorded.length, 1);
+});
+
+// ── A paired relay's approval card (pairedCards) ────────────────────────────
+
+// The paired relay's Inbox item (`?answer=1`), as pairedCards.read gives it.
+const PAIRED_ITEM = (extra = {}) => ({
+  id: 'card-p1',
+  kind: 'approval',
+  status: 'pending',
+  session: { id: 'conv-remote', title: 'Remote build' },
+  summary: 'Write notes.md in /home/dev/demo',
+  variant: 'write',
+  options: ['Allow', 'Deny'], // i18n-ignore: a card's choice value, data
+  allowFreeform: false,
+  multiSelect: false,
+  structured: false,
+  answerKind: 'approval',
+  answerable: true,
+  ...extra,
+});
+
+// `read`: what pairedCards.read resolves (or an Error it throws); `answer` the same for its answer.
+function fakePairedCards({ read = { name: 'relay-b', reachable: true, item: PAIRED_ITEM() }, answer = { status: 200, body: { ok: true } } } = {}) {
+  const fake = { reads: [], answers: [], read, answer };
+  fake.cards = {
+    async read(relayId, cardId) {
+      fake.reads.push([relayId, cardId]);
+      if (fake.read instanceof Error) throw fake.read;
+      return typeof fake.read === 'function' ? fake.read() : fake.read;
+    },
+    async answer(relayId, cardId, input) {
+      fake.answers.push([relayId, cardId, input]);
+      if (fake.answer instanceof Error) throw fake.answer;
+      return fake.answer;
+    },
+  };
+  return fake;
+}
+
+function pairedSetup(options = {}) {
+  const paired = fakePairedCards(options);
+  const ledger = createBotMessageLedger();
+  const ctx = setup({ pairedCards: paired.cards, ledger });
+  // Bot A sent the card (telegram-bot-outbound.mjs remoteCard) as message 101.
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 101, conversationId: null, askId: pairedCardKey('r-b', 'card-p1'), kind: 'card' });
+  const buttonsOff = () => ctx.api.calls.filter((call) => call.method === 'editMessageReplyMarkup');
+  return { ...ctx, paired, ledger, buttonsOff };
+}
+
+test('a press on a paired relay\'s approval answers it through the paired Inbox answer, with that choice, and takes the buttons off', async () => {
+  const ctx = pairedSetup();
+  await ctx.press('m:1', 101);
+  assert.deepEqual(ctx.paired.reads, [['r-b', 'card-p1']], 'read again there first');
+  assert.equal(ctx.paired.answers.length, 1);
+  const [relayId, cardId, input] = ctx.paired.answers[0];
+  assert.deepEqual([relayId, cardId, input.answer], ['r-b', 'card-p1', 'Deny']); // i18n-ignore: a card's choice value, data
+  assert.match(input.answerId, /^tg_[0-9a-f]{32}$/);
+  assert.deepEqual(ctx.api.toasts(), [answeredToast('Deny')]); // i18n-ignore: a card's choice value, data
+  assert.deepEqual(ctx.buttonsOff().map((call) => [call.messageId, call.replyMarkup]), [[101, null]]);
+  assert.equal(ctx.ledger.has('bot_a', String(CHAT), 101), true, 'its own close leaves the message as the press left it');
+  assert.deepEqual(ctx.relayAsks.answered, [], 'nothing answered here');
+});
+
+test('a paired card takes only its own closed choices, by its button: no typed reply, no other id, no number past its choices', async () => {
+  const ctx = pairedSetup();
+  await ctx.press('m:2', 101);
+  await ctx.press('q:card-p1:0', 101);
+  await ctx.send('Allow', { reply_to_message: { message_id: 101 } }); // i18n-ignore: a card's choice value, data
+  assert.deepEqual(ctx.paired.answers, []);
+  assert.equal(ctx.api.toasts()[0], ANSWER_IN_OAR_TEXT);
+  assert.equal(ctx.api.toasts().length, 2, 'the id is no card here');
+  assert.deepEqual(ctx.api.texts(), [ANSWER_IN_OAR_TEXT]);
+  assert.deepEqual(ctx.buttonsOff(), []);
+});
+
+test('a paired card a bot may not answer is refused at the press: a Safety check, person-only, a form, several choices, free text, read only', async () => {
+  const shapes = {
+    'a Safety check': { answerKind: 'safety_check' },
+    'person-only': { answerKind: 'person_only' },
+    'a Cloud permission': { answerKind: 'cloud_permission' },
+    'an agent\'s question': { kind: 'ask_user', answerKind: 'ask_user' },
+    'the maintainer\'s Allow': { kind: 'ask', answerKind: 'ask' },
+    'a form': { structured: true },
+    'several choices': { multiSelect: true },
+    'free text': { allowFreeform: true },
+    'read only there': { answerable: false },
+  };
+  for (const [what, extra] of Object.entries(shapes)) {
+    const ctx = pairedSetup({ read: { name: 'relay-b', reachable: true, item: PAIRED_ITEM(extra) } });
+    await ctx.press('m:0', 101);
+    assert.deepEqual(ctx.paired.answers, [], what);
+    assert.deepEqual(ctx.api.toasts(), [ANSWER_IN_OAR_TEXT], what);
+    assert.deepEqual(ctx.buttonsOff(), [], what);
+  }
+});
+
+test('a paired card settled there, gone, or refused by its relay: told so, nothing answered from here', async () => {
+  const settled = pairedSetup({ read: { name: 'relay-b', reachable: true, item: PAIRED_ITEM({ status: 'answered' }) } });
+  await settled.press('m:0', 101);
+  assert.deepEqual([settled.paired.answers.length, settled.api.toasts()], [0, [settledToast('answered')]]);
+
+  const gone = pairedSetup({ read: { name: 'relay-b', reachable: true, item: null } });
+  await gone.press('m:0', 101);
+  assert.deepEqual([gone.paired.answers.length, gone.api.toasts()], [0, [CARD_CLOSED_TEXT]]);
+
+  // Answered meanwhile (on its relay, or another Inbox).
+  const raced = pairedSetup({ answer: { status: 409, settled: true, body: { code: 'PAIRED_CARD_ANSWERED' } } });
+  await raced.press('m:0', 101);
+  assert.deepEqual(raced.api.toasts(), [SETTLED_ANSWERED]);
+
+  // Its relay refused it (its own closed-choice or person-only check).
+  const refused = pairedSetup({ answer: { status: 403, body: { error: 'Only the person answers this card.' } } });
+  await refused.press('m:0', 101);
+  assert.deepEqual(refused.api.toasts(), [ANSWER_IN_OAR_TEXT]);
+  assert.deepEqual(refused.buttonsOff(), [], 'the buttons stay');
+  assert.ok(refused.lines.some((line) => line.includes('was refused (403)')));
+});
+
+test('a press while the paired relay is not reachable: "not reachable, try again", the buttons stay, the next press goes', async () => {
+  const ctx = pairedSetup({ read: { name: 'relay-b', reachable: false, item: null } });
+  await ctx.press('m:0', 101);
+  assert.equal(relayNotReachableText('relay-b'), notReachable('relay-b'));
+  assert.deepEqual(ctx.api.toasts(), [notReachable('relay-b')]);
+  assert.deepEqual(ctx.paired.answers, []);
+  // Read, but its answer does not get there (it timed out, or answers are held for it).
+  ctx.paired.read = { name: 'relay-b', reachable: true, item: PAIRED_ITEM() };
+  ctx.paired.answer = { status: 503, unreachable: true, body: { error: 'Relay "relay-b" is not reachable.' } };
+  await ctx.press('m:0', 101);
+  // The read throws: by the relay id.
+  ctx.paired.read = new Error('socket hang up');
+  await ctx.press('m:0', 101);
+  assert.deepEqual(ctx.api.toasts(), [notReachable('relay-b'), notReachable('relay-b'), notReachable('r-b')]);
+  assert.deepEqual(ctx.buttonsOff(), [], 'the buttons stay');
+  assert.equal(ctx.ledger.has('bot_a', String(CHAT), 101), false, 'not marked: its close still edits the message');
+  // Back: the press answers.
+  ctx.paired.read = { name: 'relay-b', reachable: true, item: PAIRED_ITEM() };
+  ctx.paired.answer = { status: 200, body: { ok: true } };
+  await ctx.press('m:0', 101);
+  assert.equal(ctx.api.toasts().at(-1), answeredToast('Allow')); // i18n-ignore: a card's choice value, data
+  assert.equal(ctx.buttonsOff().length, 1);
+});
+
+test('without the paired answer wired, a paired card\'s press is refused', async () => {
+  const ctx = setup();
+  ctx.messages.record({ botId: 'bot_a', chatId: String(CHAT), messageId: 101, conversationId: null, askId: pairedCardKey('r-b', 'card-p1'), kind: 'card' });
+  await ctx.press('m:0', 101);
+  assert.deepEqual(ctx.api.toasts(), [ANSWER_IN_OAR_TEXT]);
+});
+
+test('a settled card says its status in ja by a key (telegram.inbound.settled.*); English keeps the status word', () => {
+  assert.equal(settledStatusText('timed_out', 'en'), tEn('telegram.inbound.settled.timedOut'));
+  assert.equal(settledStatusText('cancelled', 'en'), tEn('telegram.inbound.settled.cancelled'));
+  assert.equal(settledStatusText('odd_state', 'en'), 'odd state');
+  assert.equal(settledStatusText('odd_state', 'ja', (word) => word), 'odd_state', 'another status as written');
+  for (const [status, key] of [['dismissed', 'dismissed'], ['withdrawn', 'withdrawn'], ['cancelled', 'cancelled'], ['timed_out', 'timedOut'], ['expired', 'expired']]) {
+    const k = 'telegram.inbound.settled.' + key;
+    assert.equal(settledStatusText(status, 'ja'), tServer('ja', k, tEn(k)));
+  }
+  assert.equal(alreadySettledText(settledStatusText('timed_out', 'ja'), 'ja'), tServer('ja', 'telegram.inbound.alreadySettled', tEn('telegram.inbound.alreadySettled'), { outcome: tServer('ja', 'telegram.inbound.settled.timedOut', tEn('telegram.inbound.settled.timedOut')) }));
+  assert.equal(alreadySettledText(tEn('telegram.inbound.settled.timedOut')), tEn('telegram.inbound.alreadySettled', { outcome: tEn('telegram.inbound.settled.timedOut') }));
 });

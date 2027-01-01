@@ -42,7 +42,7 @@ export function readPipelineSessionRef(value) {
 /** "Pipeline <key>, run <n>, step <segment>" ('' for no reference). */
 export function pipelineSessionRefText(ref) {
   if (!ref) return '';
-  return [`Pipeline ${ref.pipelineKey}`, ref.run ? `run ${ref.run}` : '', ref.segment ? `step ${ref.segment}` : ''].filter(Boolean).join(', ');
+  return [`Pipeline ${ref.pipelineKey}`, ref.run ? `run ${ref.run}` : '', ref.segment ? `step ${ref.segment}` : ''].filter(Boolean).join(', '); // i18n-ignore: also the relay's answer field for agents (read_session, list_sessions)
 }
 
 /** The run's link: `/?pipeline=<id>&run=<runId>`, on `base` when given (a relay's address). */

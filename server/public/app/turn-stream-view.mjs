@@ -10,6 +10,7 @@ import {
   normalizeRelayActivityEntry,
   normalizeTurnSeq,
 } from './activity-replay-state.mjs';
+import { t } from './i18n-core.mjs';
 
 function escHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
@@ -106,7 +107,7 @@ export function renderTurnStreamMarkup(entries, {
     const seqAttr = entry.turnSeq != null ? ` data-turn-seq="${escHtml(entry.turnSeq)}"` : '';
     if (entry.kind === 'thought') {
       return `<details class="msg-stream-thought"${seqAttr}${entry.reasoningId ? ` data-reasoning-id="${escHtml(entry.reasoningId)}"` : ''}${thoughtsOpen ? ' open' : ''}>`
-        + `<summary>💭 ${escHtml(firstLine(entry.text) || 'Thought')}</summary>`
+        + `<summary>💭 ${escHtml(firstLine(entry.text) || t('tasks.timeline.thought', 'Thought'))}</summary>`
         + `<div class="msg-stream-thought-body">${renderMarkdown(entry.text)}</div></details>`;
     }
     if (entry.kind === 'tool') {

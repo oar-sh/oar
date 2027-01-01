@@ -7,8 +7,7 @@ minimumReleaseAge: 30240
 # An urgent fix younger than that: one exact name@version entry, with its
 # publish time as a "# published <ISO time>" comment. The test fails once the
 # entry is 21 days old, so it is removed then.
-minimumReleaseAgeExclude:
-  - pnpm@11.29.1  # published 2026-12-10T19:51:31Z
+minimumReleaseAgeExclude: []
 
 trustPolicy: no-downgrade
 blockExoticSubdeps: true

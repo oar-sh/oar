@@ -4,6 +4,7 @@ import { devices, expect, test } from "@playwright/test";
 
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * A slice on a project's page folds to its head and owner line, on a relay
@@ -105,7 +106,7 @@ test.describe.serial("a slice folds on a project's page", () => {
           const body = (key) => slice(key).locator(":scope > .project-slice-body");
 
           // Folded: the head and owner line show, the rest does not.
-          for (const [key, state] of [["apple", "Verified"], ["quince", "Implemented"]]) {
+          for (const [key, state] of [["apple", tEn("project.state.verified")], ["quince", tEn("project.state.implemented")]]) {
             await expect(head(key), `${label} ${key}`).toHaveAttribute("aria-expanded", "false");
             await expect(head(key).locator(".project-slice-chip")).toHaveText(state);
             await expect(head(key).locator(".project-slice-title")).toBeVisible();

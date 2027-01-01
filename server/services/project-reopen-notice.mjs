@@ -17,6 +17,13 @@
 //   notice only for a session whose chain carries a ref to this project on
 //   this relay, and at most REOPEN_NOTICE_RATE_MAX an hour per pairing;
 //   else it answers `told: false` and records nothing.
+//
+// The owner's "Mark verified…" tells the same way (plan with `verified`):
+// the session that implemented the slice, the one that held its claim and
+// the one that asked the owner to verify, each one `project_verification`
+// event by the owner (`byHand`), through the same peer path with state
+// `verified` on a paired relay. A paired relay older than that answers the
+// state invalid: the notice is skipped there as failed.
 
 import { REMOTE_RELAY_PROJECT_PEER_PATHS } from '../../shared/remote-relay-contract.mjs';
 import { PROJECT_VERIFICATION_NOTE_CHARS } from '../../shared/relay-events.mjs';
@@ -44,8 +51,9 @@ export const REOPEN_NOTICE_SKIPPED = Object.freeze({
 const PROJECT_ID_RE = /^prj_[A-Za-z0-9_-]{1,190}$/;
 const SLICE_ID_RE = /^slc_[A-Za-z0-9_-]{1,190}$/;
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,200}$/;
-const ROLES = new Set(['implemented', 'verified', 'proposed']);
+const ROLES = new Set(['implemented', 'verified', 'proposed', 'claimed']);
 const REOPEN_STATES = new Set(['in_progress', 'implemented']);
+const COMMIT_FAILED = new Set(['missing', 'not_on_target']);
 const COMPACT_HOPS = 20;
 const UNREACHABLE_STATES = new Set(['offline', 'unauthorized']);
 
@@ -70,7 +78,7 @@ const shortId = (value) => text(value).slice(0, 8) || '-';
  * implemented, verified, proposed. Only agents' records; an import
  * session's never.
  */
-export function reopenRecipients(slice) {
+export function reopenRecipients(slice, { verified = false } = {}) {
   const out = [];
   const add = (record, role) => {
     const entry = asObject(record);
@@ -86,14 +94,24 @@ export function reopenRecipients(slice) {
     out.push({ relayId, conversationId, roles: [role] });
   };
   add(slice?.implemented, 'implemented');
-  add(slice?.verified?.by, 'verified');
+  // A verify by hand: the claim's holder too; nobody verified it yet.
+  if (verified) add(slice?.claimed, 'claimed');
+  else add(slice?.verified?.by, 'verified');
   add(slice?.verified?.proposedBy, 'proposed');
   return out;
 }
 
 /** What a notice says: ids, keys, the new state and version, the owner's note clipped. */
-function noticeDetail({ project, slice, answer, note }) {
+function noticeDetail({ project, slice, answer, note, verified = null }) {
+  const overridden = COMMIT_FAILED.has(text(verified?.overridden)) ? text(verified.overridden) : '';
+  const verify = verified ? {
+    decision: 'verify',
+    byHand: true,
+    verificationId: SESSION_ID_RE.test(text(verified.verificationId)) ? text(verified.verificationId) : '',
+    ...(overridden ? { overridden } : {}),
+  } : {};
   return {
+    ...verify,
     projectId: text(project?.id),
     projectKey: clip(project?.key, PROJECT_LIMITS.key),
     sliceId: text(slice?.id),
@@ -151,16 +169,16 @@ export function createProjectReopenNotice({ parts, registry = null, client = nul
    * owner path plans inside the reopen's transaction and sends once it
    * committed (project-owner-ops.mjs). Never throws.
    */
-  function plan({ project, slice, answer, note }) {
+  function plan({ project, slice, answer, note, verified = null }) {
     let self = '';
     try {
       self = text(parts.selfRelayId());
     } catch {
       return nobody;
     }
-    const recipients = reopenRecipients(slice);
+    const recipients = reopenRecipients(slice, { verified: !!verified });
     if (!recipients.length) return nobody;
-    const detail = noticeDetail({ project, slice, answer, note });
+    const detail = noticeDetail({ project, slice, answer, note, verified });
     const told = recipients.map((recipient) => ({
       relay: recipient.relayId === self ? 'this' : 'paired',
       relayId: recipient.relayId,
@@ -196,12 +214,11 @@ export function createProjectReopenNotice({ parts, registry = null, client = nul
     if (here.length) {
       let results = [];
       try {
-        results = parts.relayEvents?.()?.recordProjectReopened?.({
-          sessions: here.map((entry) => ({ conversationId: entry.conversationId, roles: entry.roles })),
-          deliveryId: `${detail.sliceId}:${detail.version}`,
-          relay: { name: text(relayName()) || null },
-          detail,
-        }) || [];
+        const sessions = here.map((entry) => ({ conversationId: entry.conversationId, roles: entry.roles }));
+        const relay = { name: text(relayName()) || null };
+        results = detail.byHand
+          ? verifiedHere(parts.relayEvents?.(), { sessions, deliveryId: `${detail.sliceId}:${detail.version}`, relay: { id: self, ...relay }, detail })
+          : parts.relayEvents?.()?.recordProjectReopened?.({ sessions, deliveryId: `${detail.sliceId}:${detail.version}`, relay, detail }) || [];
       } catch (error) {
         log(`failed: ${error?.code || error?.name || 'error'}`);
       }
@@ -222,6 +239,30 @@ export function createProjectReopenNotice({ parts, registry = null, client = nul
   }
 
   return { plan, tell };
+}
+
+/**
+ * The owner's verify by hand told to sessions of this relay: one
+ * `project_verification` each (relay-event-service.mjs
+ * recordProjectVerification), with its roles; a session an earlier one
+ * leads to is told once. Answers per session { conversationId, to, same? }
+ * as recordProjectReopened does.
+ */
+function verifiedHere(relayEvents, { sessions, deliveryId, relay, detail }) {
+  if (typeof relayEvents?.recordProjectVerification !== 'function') return [];
+  const seen = new Set();
+  return sessions.map((session) => {
+    const to = relayEvents.recordProjectVerification({
+      conversationId: session.conversationId,
+      verificationId: `owner:${deliveryId}:${session.conversationId}`,
+      relay,
+      detail: { ...detail, roles: session.roles },
+    });
+    if (!to) return { conversationId: session.conversationId, to: null };
+    if (seen.has(to)) return { conversationId: session.conversationId, to: null, same: true };
+    seen.add(to);
+    return { conversationId: session.conversationId, to };
+  });
 }
 
 /**
@@ -278,7 +319,9 @@ export function createProjectReopenHandlers({ parts, now = () => Date.now() } = 
       if (!PROJECT_ID_RE.test(projectId)) throw invalid('project_reopened names the project id', 'projectId');
       if (!SLICE_ID_RE.test(sliceId)) throw invalid('project_reopened names the slice id', 'sliceId');
       if (!SESSION_ID_RE.test(conversationId)) throw invalid('project_reopened names the session', 'conversationId');
-      if (!REOPEN_STATES.has(state)) throw invalid('state is in_progress or implemented', 'state');
+      // `verified` is the owner's verify by hand (byHand), told as project_verification.
+      const byHand = state === 'verified' && args.byHand === true;
+      if (!REOPEN_STATES.has(state) && !byHand) throw invalid('state is in_progress, implemented, or verified by hand', 'state');
       // A relay tells only of its own projects.
       if (text(args.homeRelayId) !== text(relayId)) {
         throw new ProjectError(PROJECT_ERRORS.ownerOnly, 'a relay tells only of the projects it keeps', { field: 'homeRelayId' });
@@ -291,15 +334,18 @@ export function createProjectReopenHandlers({ parts, now = () => Date.now() } = 
           slice: { id: sliceId, key: args.sliceKey },
           answer: { state, version: args.version },
           note: typeof args.ownerNote === 'string' ? args.ownerNote : '',
+          verified: byHand ? { overridden: args.overridden, verificationId: args.verificationId } : null,
         }),
       };
       const roles = (Array.isArray(args.roles) ? args.roles : []).map(text).filter((role) => ROLES.has(role)).slice(0, ROLES.size);
-      const [result] = parts.relayEvents?.()?.recordProjectReopened?.({
-        sessions: [{ conversationId, roles }],
-        deliveryId: `${relayId}:${sliceId}:${detail.version}`,
-        relay: { id: relayId, name: text(relayName) || null },
-        detail,
-      }) || [];
+      const [result] = byHand
+        ? verifiedHere(parts.relayEvents?.(), { sessions: [{ conversationId, roles }], deliveryId: `${relayId}:${sliceId}:${detail.version}`, relay: { id: relayId, name: text(relayName) || null }, detail })
+        : parts.relayEvents?.()?.recordProjectReopened?.({
+          sessions: [{ conversationId, roles }],
+          deliveryId: `${relayId}:${sliceId}:${detail.version}`,
+          relay: { id: relayId, name: text(relayName) || null },
+          detail,
+        }) || [];
       return result?.to ? { told: true } : { told: false, reason: REOPEN_NOTICE_SKIPPED.gone };
     },
   };

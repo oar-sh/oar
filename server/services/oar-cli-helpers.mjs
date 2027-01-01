@@ -1,10 +1,12 @@
 /**
  * Pure helpers behind the `oar` command line — everything here is
- * deterministic and unit-testable; the interactive glue stays in bin/oar.js.
+ * deterministic and unit-testable but the port probes and the relay calls at
+ * the end, which take their fetch; the interactive glue stays in bin/oar.js.
  */
 
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -120,8 +122,10 @@ const CLI_COMMANDS = {
   start: { flags: ['--force'] },
   stop: { flags: ['--now', '--yes'] },
   restart: { flags: ['--now', '--yes'] },
-  status: {},
-  url: { flags: ['--sign-in', '--yes'] },
+  status: { flags: ['--json'] },
+  url: { flags: ['--sign-in', '--yes', '--json'], values: ['--target'] },
+  relays: { flags: ['--json'] },
+  open: { flags: ['--sign-in', '--json'], values: ['--target'] },
   doctor: {},
   backup: { values: ['--reason'] },
   help: {},
@@ -129,7 +133,7 @@ const CLI_COMMANDS = {
   setup: { flags: ['--lan', '--local', '--new-token', '--defaults', '--start'], values: ['--port', '--migrate-from', '--autostart'] },
   'agent-token': {},
   service: { words: ['install', 'remove', 'status'], flags: ['--replace'] },
-  autostart: { words: ['signin', 'boot', 'off', 'status'], flags: ['--replace'] },
+  autostart: { words: ['signin', 'boot', 'off', 'status'], flags: ['--replace', '--json'] },
   uninstall: { flags: ['--purge', '--yes'] },
   update: { flags: ['--beta'], values: ['--to'] },
   'build-native': { flags: ['--force'] },
@@ -148,16 +152,24 @@ export function usageText() {
     '                         Restart the relay (waits for running turns; --now does not, and asks first)',
     '  oar status             Is the relay running, on which port, as a service, which versions;',
     '                         exit 0 running, 3 stopped or not set up, 4 not answering',
-    '  oar url [--sign-in]    Relay URL, with a QR code when a phone can reach it;',
+    '                         --json: one JSON object (state, url, version, pid, autostart), same exit codes',
+    '  oar url [--sign-in] [--json]',
+    '                         Relay URL, with a QR code when a phone can reach it;',
     '                         --sign-in: a link (and QR code) that signs one browser in, once, for 10 minutes',
-    '                         (in a terminal only; the other browsers are told)',
+    '                         (in a terminal only; the other browsers are told); --json: { url, expiresAt }',
+    '                         --target add-relay: the link opens Settings → Relays → Add a relay',
+    '  oar relays [--json]    The paired relays: name, URL, online (no tokens)',
+    '  oar open --sign-in [--target add-relay] [--json]',
+    '                         Open a one-time sign-in link in this machine\'s browser (never printed);',
+    '                         --target add-relay: at Settings → Relays → Add a relay; --json: { opened, expiresAt }',
     '  oar agent-token        Print an agent token for scripts on this host (never the relay token)',
     '  oar setup              Relay token, access, port and autostart; asks, or takes',
     '                         [--port <port>] [--lan | --local] [--new-token] [--autostart signin|boot|off]',
     '                         [--defaults] [--start]',
     '  oar autostart signin | boot | off | status [--replace]',
     '                         Start the relay at sign-in or at boot (Windows: boot asks for an admin once);',
-    '                         --replace replaces hand-made entries, keeping a copy',
+    '                         --replace replaces hand-made entries, keeping a copy;',
+    '                         status --json: { mode }',
     '  oar service install | remove | status [--replace]',
     '                         Start the relay at boot and keep it running (Linux: a systemd user service);',
     '                         --replace replaces a hand-made unit, keeping a copy',
@@ -801,4 +813,315 @@ export function removeGeneratedCopilotWrapper({
   // The folder too, when nothing else is in it.
   try { fsImpl.rmdirSync(pathImpl.dirname(wrapper)); } catch {}
   return { status: 'removed', path: wrapper };
+}
+
+// ─── The relay's port and status call (not pure: sockets and fetch) ─────────
+
+// `token` may be a function: a relay that starts for the first time makes
+// the agent key the token is derived from.
+export async function waitForRelay({ statusUrl, token, fetchImpl = globalThis.fetch, deadlineMs = 20_000, stillStarting = () => true } = {}) {
+  const deadline = Date.now() + deadlineMs;
+  for (;;) {
+    try {
+      const value = typeof token === 'function' ? token() : token;
+      const res = await fetchImpl(statusUrl, { headers: { Authorization: `Bearer ${value}` } });
+      if (res && res.ok) return true;
+    } catch {
+      // retry
+    }
+    if (Date.now() >= deadline || !stillStarting()) return false;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+}
+
+/**
+ * What answers on the relay's port: 'oar' (this relay: its status call accepts
+ * the configured token and has the relay's shape; `status` is its answer),
+ * 'taken' (something else answers, or holds the port without answering), or
+ * 'none'.
+ */
+export async function readRelayStatus({ statusUrl, token = '', fetchImpl = globalThis.fetch, timeoutMs = 2500 } = {}) {
+  if (typeof fetchImpl !== 'function' || !statusUrl) return { answer: 'none', status: null };
+  try {
+    const response = await fetchImpl(statusUrl, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response) return { answer: 'none', status: null };
+    if (!response.ok) return { answer: 'taken', status: null };
+    const body = await Promise.resolve(response.json?.()).catch(() => null);
+    return body && typeof body === 'object' && 'cliOnline' in body
+      ? { answer: 'oar', status: body }
+      : { answer: 'taken', status: null };
+  } catch (error) {
+    // A port that accepts the connection and then stays silent is held too
+    // (`silent`: by a relay that is not answering yet, if it holds the lock).
+    const silent = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    return silent ? { answer: 'taken', status: null, silent: true } : { answer: 'none', status: null };
+  }
+}
+
+function canBind(port, host) {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once('error', (error) => {
+      // A host this machine does not have (no IPv6) says nothing about the port.
+      resolve(error?.code === 'EADDRNOTAVAIL' || error?.code === 'EAFNOSUPPORT');
+    });
+    probe.once('listening', () => probe.close(() => resolve(true)));
+    if (host) probe.listen(port, host);
+    else probe.listen(port);
+  });
+}
+
+function acceptsConnection(port, host, timeoutMs = 400) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host });
+    let settled = false;
+    const finish = (accepted) => {
+      if (settled) return;
+      settled = true;
+      // An accepted connection is closed politely: destroying it reaches the
+      // listener as a reset, which a program without an error handler on its
+      // sockets would take as a fault.
+      if (accepted) socket.end();
+      else socket.destroy();
+      resolve(accepted);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.on('error', () => finish(false));
+  });
+}
+
+/**
+ * A port is free when nothing accepts a connection on it and it can be bound
+ * on the loopback addresses and on all interfaces. One wildcard bind is not
+ * enough: Windows allows it beside a listener on 127.0.0.1 alone.
+ */
+export async function isPortFree(port) {
+  for (const host of ['127.0.0.1', '::1']) {
+    if (await acceptsConnection(port, host)) return false;
+  }
+  for (const host of ['127.0.0.1', '::1', '']) {
+    if (!(await canBind(port, host))) return false;
+  }
+  return true;
+}
+
+/** The first free port from `start` on, so a fresh config does not name a port something else holds. */
+export async function findFreePort(start = 3333, { attempts = 20, isPortFreeImpl = isPortFree } = {}) {
+  for (let port = start; port < start + attempts && port <= 65535; port += 1) {
+    if (await isPortFreeImpl(port)) return port;
+  }
+  return start;
+}
+
+
+// ─── --json (`oar status`, `url`, `autostart status`, `relays`) ──────────────
+
+/**
+ * With `--json` in `ctx.argv` the command prints one JSON object on stdout
+ * and nothing else, for a program that reads it (a tray): `ctx.logger` is
+ * swapped for one that drops the lines it would print and keeps its error
+ * lines on stderr. Null without `--json`. No answer carries a token.
+ */
+export function jsonOutput(ctx) {
+  if (!ctx.argv.includes('--json')) return null;
+  const out = ctx.logger;
+  ctx.logger = { log() {}, warn() {}, error: (...lines) => out.error?.(...lines) };
+  return { print: (value) => out.log(JSON.stringify(value)) };
+}
+
+// `oar status --json`'s `state` for the status's `relay`.
+export const JSON_RELAY_STATE = Object.freeze({
+  running: 'running',
+  stopped: 'stopped',
+  taken: 'port_taken',
+  unconfigured: 'not_set_up',
+  'not answering': 'not_answering',
+});
+
+// `oar relays`' error lines: the relay's state, or the list's refusal.
+export const RELAY_DOWN_LINES = Object.freeze({
+  not_set_up: '[oar] Not set up yet — run: oar setup',
+  port_taken: '[oar] The relay\'s port is in use by another program, or by a relay with another token.',
+  not_answering: '[oar] The relay process does not answer yet; see: oar status',
+  stopped: '[oar] The relay is not running. Start it with: oar start',
+  refused: '[oar] This relay does not list its paired relays for the oar command (an older version, or a proxy in between); see Settings → Relays.',
+  'no-answer': '[oar] The relay did not list its paired relays: no answer.',
+});
+
+/** Linux autostart (the systemd user service): at boot with lingering, else at login. */
+export function linuxAutostartMode(serviceState, linger) {
+  if (!['active', 'installed'].includes(serviceState)) return 'off';
+  return linger === 'yes' ? 'boot' : 'signin';
+}
+
+/**
+ * The paired relays from the running relay (GET
+ * /api/remote-relays/local-list), field by field whatever else the answer
+ * holds: `{ relays }`, or `{ error: 'refused' | 'no-answer' }`.
+ */
+export async function fetchPairedRelays({ port, token, fetchImpl = globalThis.fetch } = {}) {
+  let response = null;
+  try {
+    response = await fetchImpl(`http://localhost:${port}/api/remote-relays/local-list`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    response = null;
+  }
+  const answer = response?.ok ? await Promise.resolve(response.json?.()).catch(() => null) : null;
+  if (!Array.isArray(answer?.relays)) return { error: response?.status === 403 || response?.status === 404 ? 'refused' : 'no-answer' };
+  return {
+    relays: answer.relays.map((entry) => ({
+      name: String(entry?.name ?? ''),
+      url: String(entry?.url ?? ''),
+      online: entry?.online === true,
+      lastSeenAt: typeof entry?.lastSeenAt === 'string' ? entry.lastSeenAt : null,
+    })),
+  };
+}
+
+/**
+ * `oar url --json`'s `tunnelUrl`: the tunnel's base address alone, without
+ * credentials, query or fragment (no token or sign-in code); null for none.
+ */
+export function plainTunnelBase(address) {
+  try {
+    const url = new URL(String(address || ''));
+    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    url.username = '';
+    url.password = '';
+    url.search = '';
+    url.hash = '';
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A single-use sign-in code from the running relay (POST
+ * /api/auth/signin-codes/terminal, the cli agent token over loopback, 3 per
+ * 10 minutes): `{ signInCode, expiresAt }`, or `{ reason, line }` with the
+ * error line to print.
+ */
+export async function requestSignInCode({ port, token, fetchImpl = globalThis.fetch } = {}) {
+  let response = null;
+  try {
+    response = await fetchImpl(`http://localhost:${port}/api/auth/signin-codes/terminal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: '{}',
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    response = null;
+  }
+  const answer = response ? await Promise.resolve(response.json?.()).catch(() => null) : null;
+  if (response?.ok && answer?.code) return { signInCode: String(answer.code), expiresAt: typeof answer.expiresAt === 'string' ? answer.expiresAt : null };
+  const why = response?.status === 429
+    ? `at most 3 sign-in links in 10 minutes${Number(answer?.retryAfterSeconds) > 0 ? `; try again in ${Math.ceil(Number(answer.retryAfterSeconds) / 60)} min` : ''}`
+    : response?.status === 403 || response?.status === 404
+      ? 'this relay does not make sign-in links for the oar command (an older version, or a proxy in between); use Settings → Security → Sign in another device'
+      : 'no answer';
+  return { reason: response?.status === 429 ? 'rate-limited' : 'refused', line: `[oar] The relay made no sign-in link: ${why}.` };
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * `oar open --sign-in`'s link: this machine's loopback address of the relay
+ * on `port`, never the LAN or a tunnel; null when it is not one.
+ */
+export function loopbackSignInLink(port, signInCode, { host = 'localhost' } = {}) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !signInCode) return null;
+  try {
+    const url = new URL(`http://${host}:${port}/?signin=${encodeURIComponent(signInCode)}`);
+    const ok = url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) && Number(url.port) === port && !url.username && !url.password;
+    return ok ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// What a failed opener may say: an error code alone (ENOENT), never its
+// message, path or arguments, which carry the link.
+function openerErrorCode(error) {
+  const code = String(error?.code ?? '');
+  return /^[A-Z][A-Z0-9_]{1,40}$/.test(code) ? code : 'OPEN_FAILED';
+}
+
+/**
+ * Hands `url` to the default browser: rundll32's URL handler on Windows,
+ * `open` on macOS, xdg-open elsewhere; an argument list, no shell, detached.
+ * `{ opened: true }` once the handler started, else `{ opened: false, error }`
+ * with an error code only.
+ */
+export function openInBrowser(url, { platform = process.platform, spawnImpl } = {}) {
+  const [command, args] = platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+    : platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  return new Promise((resolve) => {
+    let child = null;
+    try {
+      child = spawnImpl(command, args, { detached: true, stdio: 'ignore', windowsHide: true, shell: false });
+    } catch (error) {
+      resolve({ opened: false, error: openerErrorCode(error) });
+      return;
+    }
+    if (typeof child?.once !== 'function') return resolve({ opened: false, error: 'OPEN_FAILED' });
+    child.once('error', (error) => resolve({ opened: false, error: openerErrorCode(error) }));
+    child.once('spawn', () => {
+      child.unref?.();
+      resolve({ opened: true });
+    });
+  });
+}
+
+/** `oar relays`' lines: one per relay. */
+export function pairedRelayLines(relays = []) {
+  if (!relays.length) return ['[oar] No paired relays. Pair one in the web UI: Settings → Relays.'];
+  return relays.map((entry) => `[oar] ${entry.name || '(no name)'}  ${entry.url}  ${entry.online ? 'online' : 'offline'}${entry.lastSeenAt ? `, last seen ${entry.lastSeenAt}` : ''}`);
+}
+
+// What a relay that is still bringing its database over is doing.
+export function takeoverLine(takeover, logDir) {
+  const what = takeover ? ` (${takeover.from}, ${Math.max(1, Math.round(Number(takeover.bytes || 0) / 1048576))} MB)` : '';
+  const doing = {
+    backup: `is backing up its database${what} before this version's migrations`,
+    compare: `is comparing its two database files${what}`,
+    'wait-backup': `is waiting for \`oar backup\` (process ${takeover?.waitingFor}) to finish before its own backup`,
+  }[takeover?.task] || `is bringing over the database it ran on until now${what}`;
+  return `[oar] The relay${takeover ? ` (process ${takeover.pid})` : ''} ${doing} and is still running; it answers once that is done. Its log: ${path.join(String(logDir || ''), 'server.log')}`;
+}
+
+// The line(s) `oar start` and friends print for ensureRelayRunning's result.
+export function reportRelayStart(result, logger) {
+  // A port held by something else was already explained.
+  if (result.how === 'port-taken') return;
+  if (result.how === 'bringing-over') {
+    logger.log(takeoverLine(result.takeover, result.logDir));
+    return;
+  }
+  if (!result.ok && result.stoppedOnPurpose) {
+    logger.error?.(`[oar] The relay stopped on purpose; the reason is the last line of ${path.join(result.logDir, 'server-err.log')}. Fix that, then run: oar start`);
+    return;
+  }
+  if (!result.ok) {
+    logger.error?.(`[oar] The relay did not come up — see ${result.how === 'service' ? 'journalctl --user -u oar' : path.join(result.logDir, 'server-err.log')}`);
+    if (result.lock?.known) logger.error?.(`[oar] The lock ${result.lock.path} is held by relay process ${result.lock.pid} (started ${result.lock.startedAt}): oar stop, or end process ${result.lock.pid}.`);
+    else if (result.lock) logger.error?.(`[oar] The lock ${result.lock.path} names process ${result.lock.pid}, which cannot be told to be a relay: if no relay is running, end process ${result.lock.pid} or delete the lock.`);
+    return;
+  }
+  if (result.how === 'already') {
+    logger.log('[oar] The relay is already running. It keeps the version and settings it started with until you restart it: oar restart');
+  } else if (result.how === 'service') {
+    logger.log('[oar] The relay is running as a systemd user service (systemctl --user status oar).');
+  } else {
+    logger.log(`[oar] The relay is running in the background (log: ${path.join(result.logDir, 'server.log')}). After a reboot, start it again with: oar start`);
+  }
 }

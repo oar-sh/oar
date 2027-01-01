@@ -49,7 +49,7 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.deepEqual(defaults('run'), { autostart: true, paused: false, parallel: 1, queue_cap: 10, max_steps: 4 });
   assert.deepEqual(defaults('failure'), { retries: 0, then: 'stop', max_sendbacks: 2, skip: false });
   assert.deepEqual(keys('project'), ['key', 'milestone']);
-  assert.deepEqual(keys('segment'), ['type', 'inputs', 'outputs', 'failure', 'executor']);
+  assert.deepEqual(keys('segment'), ['type', 'inputs', 'outputs', 'failure', 'executor', 'hook_visible']);
   assert.deepEqual(keys('trigger_schedule'), ['name', 'at', 'every_minutes', 'once', 'inputs']);
   assert.deepEqual(keys('trigger_webhook'), ['hook', 'map']);
   assert.deepEqual(keys('trigger_event'), ['name', 'type', 'session', 'project', 'slice_state', 'pipeline', 'bot', 'match', 'map']);
@@ -61,7 +61,7 @@ test('the table holds the properties the plan names, per scope and per segment t
   const own = (type) => Object.keys(SEGMENT_TYPE_PROPERTIES[type].properties);
   assert.deepEqual(own('agent'), ['timeout_minutes']);
   assert.deepEqual(own('check'), ['executor_must_differ_from', 'on', 'timeout_minutes']);
-  assert.deepEqual(own('owner_gate'), ['options', 'on']);
+  assert.deepEqual(own('owner_gate'), ['options', 'on', 'hook_settle']);
   assert.deepEqual(own('branch'), ['when', 'else', 'on']);
   assert.deepEqual(own('script'), ['relay', 'needs', 'command', 'script', 'args', 'program', 'offline', 'timeout_minutes']);
   // Exactly one of command and script; program auto by default.
@@ -86,7 +86,7 @@ test('the table holds the properties the plan names, per scope and per segment t
   assert.deepEqual(keys('control'), ['type', 'title', 'default']);
   // The engine's step timeout: whole minutes, 1 to 1440.
   assert.deepEqual({ ...SEGMENT_TYPE_PROPERTIES.agent.properties.timeout_minutes }, { kind: 'number', integer: true, minimum: 1, maximum: 1440 });
-  assert.deepEqual(Object.keys(segmentProperties('script')), ['type', 'inputs', 'outputs', 'failure', 'executor', 'relay', 'needs', 'command', 'script', 'args', 'program', 'offline', 'timeout_minutes']);
+  assert.deepEqual(Object.keys(segmentProperties('script')), ['type', 'inputs', 'outputs', 'failure', 'executor', 'hook_visible', 'relay', 'needs', 'command', 'script', 'args', 'program', 'offline', 'timeout_minutes']);
   assert.equal(segmentProperties('magic'), null);
 
   // What pipeline-ports took from its own lists now comes from the table.
@@ -202,13 +202,13 @@ test('an unknown property, or one of another segment type, is a problem with its
   only((m) => { m.executor.temperature = 1; }, 'property_unknown', /^unknown property "executor\.temperature" \(known: kind, relay, provider, /, ['executor', 'temperature']);
   only((m) => { m.run.burst = 3; }, 'property_unknown', /"run\.burst"/, ['run', 'burst']);
   only((m) => { m.segments.design.failure.backoff = 5; }, 'property_unknown', /^segment design: unknown property "failure\.backoff"/, ['segments', 'design', 'failure', 'backoff']);
-  only((m) => { m.segments.design.color = 'red'; }, 'property_unknown', /^segment design: unknown property "color" \(known: type, inputs, outputs, failure, executor, timeout_minutes\)/);
+  only((m) => { m.segments.design.color = 'red'; }, 'property_unknown', /^segment design: unknown property "color" \(known: type, inputs, outputs, failure, executor, hook_visible, timeout_minutes\)/);
   only((m) => { m.segments.mesh.url = 'https://example.com'; }, 'property_type', /^segment mesh: url is a property of http segments, not of script$/, ['segments', 'mesh', 'url']);
   only((m) => { m.segments.design.on = { a: 'gate' }; }, 'property_type', /on is a property of check, owner_gate, maintainer_gate, branch segments/);
   only((m) => { m.segments.pick.when[0].unless = 'y'; }, 'property_unknown', /"when\[0\]\.unless"/, ['segments', 'pick', 'when', 0, 'unless']);
   only((m) => { m.limits.runs_per_day = 3; }, 'property_unknown', /^unknown property "limits\.runs_per_day" \(known: images_per_run, image_spend_per_day_usd, audio_per_run\)$/, ['limits', 'runs_per_day']);
   only((m) => { m.project.owner = 'x'; }, 'property_unknown', /^unknown property "project\.owner" \(known: key, milestone\)$/, ['project', 'owner']);
-  only((m) => { m.segments.review.strictness = 2; }, 'property_unknown', /^segment review: unknown property "strictness" \(known: type, inputs, outputs, failure, executor, executor_must_differ_from, on, timeout_minutes\)$/, ['segments', 'review', 'strictness']);
+  only((m) => { m.segments.review.strictness = 2; }, 'property_unknown', /^segment review: unknown property "strictness" \(known: type, inputs, outputs, failure, executor, hook_visible, executor_must_differ_from, on, timeout_minutes\)$/, ['segments', 'review', 'strictness']);
   only((m) => { m.segments.post.retry_on = [500]; }, 'property_unknown', /^segment post: unknown property "retry_on" \(known: .*method, url, headers, body, expect_status, request_timeout_seconds, allow_private, timeout_minutes\)$/, ['segments', 'post', 'retry_on']);
   only((m) => { m.segments.paint.style = 'flat'; }, 'property_unknown', /^segment paint: unknown property "style" \(known: .*preset, size, quality, count, timeout_minutes\)$/, ['segments', 'paint', 'style']);
   // A property of other segment types names them.
@@ -280,6 +280,16 @@ test('failure.skip: a boolean, and not together with failure.then; the conflict 
   assert.deepEqual(problems.map((problem) => problem.path), [['segments', 'design', 'failure', 'skip'], ['segments', 'design', 'failure', 'then']]);
   assert.match(problems[0].message, /^segment design: failure\.skip cannot be set together with failure\.then/);
   assert.deepEqual(check((m) => { m.segments.design.failure = { retries: 2, skip: false, then: 'stop' }; }), [], 'skip: false is the default');
+});
+
+test('hook_visible: true, false or a list of port names; hook_settle only a boolean of owner_gate', () => {
+  assert.deepEqual(check((m) => { m.segments.design.hook_visible = true; m.segments.gate.hook_settle = true; }), []);
+  assert.deepEqual(check((m) => { m.segments.design.hook_visible = ['title', 'sheet']; m.segments.gate.hook_settle = false; }), []);
+  only((m) => { m.segments.design.hook_visible = []; }, 'property_value', /^segment design: hook_visible needs at least 1 entry$/, ['segments', 'design', 'hook_visible']);
+  only((m) => { m.segments.design.hook_visible = ['title', 3]; }, 'property_kind', /hook_visible must list port names/, ['segments', 'design', 'hook_visible', 1]);
+  only((m) => { m.segments.design.hook_visible = 'title'; }, 'property_kind', /hook_visible must be true or false, or a list of port names/);
+  only((m) => { m.segments.gate.hook_settle = ['Publish']; }, 'property_kind', /hook_settle must be true or false$/);
+  only((m) => { m.segments.design.hook_settle = true; }, 'property_type', /hook_settle is a property of owner_gate segments, not of agent/);
 });
 
 test('a missing required property is told at its owner', () => {

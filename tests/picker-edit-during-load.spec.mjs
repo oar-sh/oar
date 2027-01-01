@@ -122,7 +122,7 @@ test.describe("Picks made while a chat's transcript is on its way", () => {
 
   test.afterAll(async () => {
     if (relay) {
-      // Each delete of a chat with an idle worker waits out its 3 s stop grace: one by one they ran past the hook's 60 s.
+      // Each delete of a chat with an idle worker waits out its 3 s stop grace: one by one they could run past the hook's timeout (the describe's, above).
       await Promise.all((await listedConversations().catch(() => [])).map((conversation) =>
         relayApi("DELETE", `/api/conversation/${encodeURIComponent(conversation.id)}`).catch(() => {})));
       for (const record of readRecords()) {

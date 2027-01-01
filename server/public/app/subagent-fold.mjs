@@ -8,6 +8,8 @@
 // for as long as the bubble lives. The folded header makes up for it with one
 // line: how many steps the run has taken and the latest one.
 
+import { t, tp } from './i18n-core.mjs';
+
 const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'dropped', 'done']);
 
 export function isTerminalSubagentStatus(status) {
@@ -44,7 +46,9 @@ export function subagentFoldSummary({ activities = [], streamText = '', cap = 0 
   if (steps.length) {
     const latest = steps[steps.length - 1];
     const atCap = Number(cap) > 0 && steps.length >= Number(cap);
-    const count = atCap ? `${steps.length}+ steps` : (steps.length === 1 ? '1 step' : `${steps.length} steps`);
+    const count = atCap
+      ? t('tasks.fold.stepsCapped', '{count}+ steps', { count: steps.length })
+      : tp('tasks.fold.steps', { one: '{count} step', other: '{count} steps' }, { count: steps.length });
     return `${count} · ${latest}`.slice(0, SUMMARY_MAX_CHARS);
   }
   const lines = String(streamText || '').split(/\r?\n/).map(oneLine).filter(Boolean);

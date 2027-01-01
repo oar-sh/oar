@@ -693,12 +693,25 @@ const STORAGE_HOLD_CAUSES = Object.freeze({
   preflight: 'the test write at the start failed',
 });
 
-/** "the disk with the database has 12 MB free" or the cause's words; '' for none. */
-export function storageHoldCauseText(cause, freeBytes = null) {
+/**
+ * The cause taken apart, for a text in another language: `kind` is
+ * 'freeMb' (with `free` in MB), 'known' (`key` one of the causes above),
+ * 'other' (`short`, the cause clipped) or 'unknown'.
+ */
+export function storageHoldCauseParts(cause, freeBytes = null) {
   const key = toText(cause);
   const free = Number.isFinite(Number(freeBytes)) && freeBytes !== null && freeBytes !== '' ? Math.max(0, Math.floor(Number(freeBytes) / (1024 * 1024))) : null;
-  if (key === 'low-space' && free !== null) return `the disk with the database has ${free} MB free`;
-  return STORAGE_HOLD_CAUSES[key] || (key ? `storage error (${oneLine(key, 40)})` : 'storage error');
+  if (key === 'low-space' && free !== null) return { kind: 'freeMb', key, free };
+  if (Object.hasOwn(STORAGE_HOLD_CAUSES, key)) return { kind: 'known', key };
+  return key ? { kind: 'other', key, short: oneLine(key, 40) } : { kind: 'unknown', key };
+}
+
+/** "the disk with the database has 12 MB free" or the cause's words; '' for none. */
+export function storageHoldCauseText(cause, freeBytes = null) {
+  const parts = storageHoldCauseParts(cause, freeBytes);
+  if (parts.kind === 'freeMb') return `the disk with the database has ${parts.free} MB free`;
+  if (parts.kind === 'known') return STORAGE_HOLD_CAUSES[parts.key];
+  return parts.kind === 'other' ? `storage error (${parts.short})` : 'storage error';
 }
 
 function storageHoldLine(prefix, event, detail) {
@@ -800,10 +813,14 @@ function projectOutboxLine(event, detail) {
   return `${RELAY_EVENT_LINE_PREFIX} ${RELAY_EVENT_PROJECT_OUTBOX_TYPE}: the updates this session queued for ${project} on relay ${quote(relayDisplayName(event), 60)} while it did not answer: ${rows.join('; ') || 'none'}.`;
 }
 
+// What a session did on a slice the owner marked verified by hand.
+const PROJECT_VERIFIED_ROLES = Object.freeze({ implemented: 'implemented it', claimed: 'held its claim', proposed: 'asked the owner to verify it' });
+
 /**
  * The owner's answer to a session's verification (relay-event-service.mjs
  * recordProjectVerification): ids, keys, the decision, the slice's state and
- * version, and the owner's note clipped; never the agent's own note.
+ * version, and the owner's note clipped; never the agent's own note. With
+ * `byHand`, the owner's "Mark verified…" of a slice the session worked on.
  */
 function projectVerificationLine(detail) {
   const id = (value) => oneLine(value, 80).replace(/[()]/g, '');
@@ -815,6 +832,14 @@ function projectVerificationLine(detail) {
   const version = Number.isInteger(detail.version) ? ` (version ${detail.version})` : '';
   const state = oneLine(detail.state, 20) || (verified ? 'verified' : 'in_progress');
   const note = oneLine(detail.ownerNote, PROJECT_VERIFICATION_NOTE_CHARS);
+  if (detail.byHand === true) {
+    // The owner's "Mark verified…" (project-reopen-notice.mjs): what this session did on the slice.
+    const roles = (Array.isArray(detail.roles) ? detail.roles : []).filter((role) => Object.hasOwn(PROJECT_VERIFIED_ROLES, role)).map((role) => PROJECT_VERIFIED_ROLES[role]);
+    const overridden = ['missing', 'not_on_target'].includes(detail.overridden) ? ` The commit check answered ${detail.overridden}; the owner verified it anyway.` : '';
+    return `${RELAY_EVENT_LINE_PREFIX} ${RELAY_EVENT_PROJECT_VERIFICATION_TYPE}: the owner marked ${slice} of ${project} verified by hand`
+      + `${roles.length ? ` (this session ${roles.join(' and ')})` : ''}; the slice is now ${state}${version}.${overridden}`
+      + `${note ? ` The owner's note: ${quote(note, PROJECT_VERIFICATION_NOTE_CHARS)}` : ''}`;
+  }
   return `${RELAY_EVENT_LINE_PREFIX} ${RELAY_EVENT_PROJECT_VERIFICATION_TYPE}: the owner ${verified ? 'verified' : 'rejected'} `
     + `the verification ${id(detail.verificationId) || '?'} this session asked for on ${slice} of ${project}; the slice is now ${state}${version}.`
     + `${note ? ` The owner's note: ${quote(note, PROJECT_VERIFICATION_NOTE_CHARS)}` : ''}`;

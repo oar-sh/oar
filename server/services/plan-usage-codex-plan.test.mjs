@@ -22,6 +22,12 @@ import {
   mergeCodexPlanRateLimits,
 } from './plan-usage-codex-plan.mjs';
 import { OPENAI_CODEX_ROUTES } from '../openai-codex-worker/codex-turn-runner.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
+
+const FIVE_HOUR = tEn('planUsage.codexPlan.window.fiveHour');
+const WEEKLY = tEn('planUsage.codexPlan.window.weekly');
+const credits = (count) => tEn('planUsage.codexPlan.credits.balance', { count });
+const usageSource = (plan) => tEn('planUsage.codexPlan.usageSource', { plan });
 
 const NOW = Date.parse('2026-06-01T12:00:00.000Z');
 const IN_ONE_HOUR = Math.floor(NOW / 1000) + 3600;
@@ -50,12 +56,12 @@ test('the worker route constant is the one the runner posts to', () => {
 });
 
 test('window labels go by length, unknown lengths by their size', () => {
-  assert.equal(codexWindowLabel(300), '5-hour limit');
-  assert.equal(codexWindowLabel(10080), 'Weekly limit');
-  assert.equal(codexWindowLabel(2880), '2-day limit');
-  assert.equal(codexWindowLabel(120), '2-hour limit');
-  assert.equal(codexWindowLabel(90), '90-minute limit');
-  assert.equal(codexWindowLabel(null), 'Limit');
+  assert.equal(codexWindowLabel(300), FIVE_HOUR);
+  assert.equal(codexWindowLabel(10080), WEEKLY);
+  assert.equal(codexWindowLabel(2880), tEn('planUsage.codexPlan.window.days', { count: 2 }));
+  assert.equal(codexWindowLabel(120), tEn('planUsage.codexPlan.window.hours', { count: 2 }));
+  assert.equal(codexWindowLabel(90), tEn('planUsage.codexPlan.window.minutes', { count: 90 }));
+  assert.equal(codexWindowLabel(null), tEn('planUsage.codexPlan.window.limit'));
 });
 
 test('windows map by duration, not by slot position', () => {
@@ -67,8 +73,8 @@ test('windows map by duration, not by slot position', () => {
   }, { at: new Date(NOW).toISOString() });
   const card = buildCodexPlanCard({ enabled: true, snapshot: storedRow(merged), nowMs: NOW });
   assert.deepEqual(card.meters.map((m) => [m.id, m.label, m.used, m.remaining]), [
-    ['codex-plan-window-300', '5-hour limit', 20, 80],
-    ['codex-plan-window-10080', 'Weekly limit', 70, 30],
+    ['codex-plan-window-300', FIVE_HOUR, 20, 80],
+    ['codex-plan-window-10080', WEEKLY, 70, 30],
   ]);
   assert.equal(card.meters[0].resetAt, new Date(IN_ONE_HOUR * 1000).toISOString());
   assert.equal(card.meters[0].unit, 'percent');
@@ -79,7 +85,7 @@ test('an unknown window length is listed by its length after the known ones', ()
     rateLimits: snapshot({ primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: IN_ONE_HOUR }, secondary: { usedPercent: 9, windowDurationMins: 43200, resetsAt: IN_THREE_DAYS } }),
   });
   const card = buildCodexPlanCard({ enabled: true, snapshot: storedRow(merged), nowMs: NOW });
-  assert.deepEqual(card.meters.map((m) => m.label), ['5-hour limit', '30-day limit']);
+  assert.deepEqual(card.meters.map((m) => m.label), [FIVE_HOUR, tEn('planUsage.codexPlan.window.days', { count: 30 })]);
 });
 
 test('sparse updates: a null field keeps the stored value', () => {
@@ -116,9 +122,9 @@ test('no data: the card says the limits are not read yet and offers Check now', 
   assert.equal(card.message, CODEX_PLAN_NOT_READ);
   assert.deepEqual(card.meters, []);
   assert.equal(card.actions[0].id, CODEX_PLAN_LIMITS_CHECK_ACTION);
-  assert.equal(card.actions[0].label, 'Check now');
+  assert.equal(card.actions[0].label, tEn('planUsage.codexPlan.check.now'));
   assert.equal(buildCodexPlanCard({ enabled: false, snapshot: null, nowMs: NOW }), null);
-  assert.equal(buildCodexPlanCard({ enabled: true, checking: true, nowMs: NOW }).actions[0].label, 'Checking…');
+  assert.equal(buildCodexPlanCard({ enabled: true, checking: true, nowMs: NOW }).actions[0].label, tEn('planUsage.codexPlan.check.checking'));
   assert.deepEqual(buildCodexPlanCard({ enabled: true, canCheck: false, nowMs: NOW }).actions, []);
 });
 
@@ -217,11 +223,34 @@ test('refreshIfDue waits at most the timeout for a slow read', async () => {
   let release;
   const account = { readRateLimits: () => new Promise((resolve) => { release = resolve; }) };
   const usage = createCodexPlanUsage({ planUsageService: memoryService(), account, now: () => NOW, timeoutMs: 5 });
-  assert.equal(await usage.refreshIfDue({ enabled: true }), true);
-  assert.equal(usage.checking(), true);
-  assert.equal(usage.buildCard({ enabled: true }).actions[0].label, 'Checking…');
-  release({ rateLimits: snapshot({ primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: IN_ONE_HOUR } }) });
-  await usage.check();
+  // The wait's timer is unref'd and the read never settles by itself: without
+  // a ref'd handle Node ends the event loop before the timeout fires.
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    assert.equal(await usage.refreshIfDue({ enabled: true }), true);
+    assert.equal(usage.checking(), true);
+    assert.equal(usage.buildCard({ enabled: true }).actions[0].label, tEn('planUsage.codexPlan.check.checking'));
+    release({ rateLimits: snapshot({ primary: { usedPercent: 2, windowDurationMins: 300, resetsAt: IN_ONE_HOUR } }) });
+    await usage.check();
+  } finally {
+    clearInterval(keepAlive);
+  }
+});
+
+test('the card follows the locale: en and no locale give the same text, a locale without a catalog falls back to English', async () => {
+  const payload = mergeCodexPlanRateLimits(null, { rateLimits: { ...snapshot({ planType: 'plus', rateLimitReachedType: 'primary', primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: IN_ONE_HOUR }, secondary: { usedPercent: 40, windowDurationMins: 2880, resetsAt: IN_THREE_DAYS } }), credits: { hasCredits: true, unlimited: false, balance: '3' } } });
+  payload.lastCheck = { ok: false, at: new Date(NOW).toISOString(), code: 'empty', message: 'x' };
+  const build = (extra) => buildCodexPlanCard({ enabled: false, snapshot: storedRow(payload), nowMs: NOW, ...extra });
+  const plain = build({});
+  assert.deepEqual(build({ locale: 'en' }), plain);
+  assert.deepEqual(build({ locale: 'pt' }), plain);
+  assert.ok(plain.notes.some((note) => note.text === tEn('planUsage.codexPlan.lastCheck.text', { reason: tEn('planUsage.codexPlan.check.empty') })));
+  assert.equal(plain.message, tEn('planUsage.codexPlan.switchedOff', { provider: 'Codex' }));
+
+  const service = memoryService();
+  service.saveSnapshot('codex-plan', payload, { source: 'worker', capturedAt: new Date(NOW).toISOString() });
+  const usage = createCodexPlanUsage({ planUsageService: service, account: null, now: () => NOW });
+  assert.deepEqual(usage.buildCard({ enabled: true, locale: 'pt' }), usage.buildCard({ enabled: true }));
 });
 
 test('relay_tool usage lists the Codex meters and names no account', async () => {
@@ -232,7 +261,7 @@ test('relay_tool usage lists the Codex meters and names no account', async () =>
   const card = usageCard(buildCodexPlanCard({ enabled: true, snapshot: storedRow(merged), nowMs: NOW }));
   assert.equal(card.provider, 'codex-plan');
   assert.equal(card.plan, 'Plus');
-  assert.deepEqual(card.meters.map((meter) => meter.label), ['5-hour limit', 'Weekly limit']);
+  assert.deepEqual(card.meters.map((meter) => meter.label), [FIVE_HOUR, WEEKLY]);
   assert.equal(JSON.stringify(card).includes('@'), false);
 });
 
@@ -245,21 +274,21 @@ test('OpenAI wording: source line, both limits as meters with what is left, the 
     }),
   }, { at: new Date(NOW).toISOString() });
   const card = buildCodexPlanCard({ enabled: true, snapshot: storedRow(payload), nowMs: NOW });
-  assert.equal(card.notes[0].text, 'Usage source: Your Plus plan');
-  assert.deepEqual(card.meters.map((m) => [m.label, m.remaining, m.unit]), [['5-hour limit', 93, 'percent'], ['Weekly limit', 98, 'percent']]);
+  assert.equal(card.notes[0].text, usageSource('Plus'));
+  assert.deepEqual(card.meters.map((m) => [m.label, m.remaining, m.unit]), [[FIVE_HOUR, 93, 'percent'], [WEEKLY, 98, 'percent']]);
   assert.ok(card.notes.some((note) => note.id === 'codex-plan-shared' && note.text === CODEX_PLAN_SHARED_NOTE));
-  assert.equal(CODEX_PLAN_SHARED_NOTE, 'Shared across all of ChatGPT and Codex.');
-  assert.deepEqual(card.links, [{ label: 'Manage usage', url: CODEX_PLAN_USAGE_URL }]);
+  assert.equal(CODEX_PLAN_SHARED_NOTE, tEn('planUsage.codexPlan.sharedNote'));
+  assert.deepEqual(card.links, [{ label: tEn('planUsage.codexPlan.manageUsageLink'), url: CODEX_PLAN_USAGE_URL }]);
   assert.equal(CODEX_PLAN_USAGE_URL, 'https://chatgpt.com/settings/usage');
   assert.ok(!card.notes.some((note) => note.id === 'codex-plan-credits'), 'no credits row when the limits carry none');
   // A plan named "unknown" gives no source line; two-word plans read as words.
   const unknown = mergeCodexPlanRateLimits(null, { rateLimits: snapshot({ planType: 'unknown', primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: IN_ONE_HOUR } }) });
   assert.ok(!buildCodexPlanCard({ enabled: true, snapshot: storedRow(unknown), nowMs: NOW }).notes.some((note) => note.id === 'codex-plan-source'));
   const edu = mergeCodexPlanRateLimits(null, { rateLimits: snapshot({ planType: 'edu_plus', primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: IN_ONE_HOUR } }) });
-  assert.equal(buildCodexPlanCard({ enabled: true, snapshot: storedRow(edu), nowMs: NOW }).notes[0].text, 'Usage source: Your Edu Plus plan');
+  assert.equal(buildCodexPlanCard({ enabled: true, snapshot: storedRow(edu), nowMs: NOW }).notes[0].text, usageSource('Edu Plus'));
   // The one formatter: a raw usage-based id reads as its plan.
   const ent = mergeCodexPlanRateLimits(null, { rateLimits: snapshot({ planType: 'enterprise_cbp_usage_based', primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: IN_ONE_HOUR } }) });
-  assert.equal(buildCodexPlanCard({ enabled: true, snapshot: storedRow(ent), nowMs: NOW }).notes[0].text, 'Usage source: Your Enterprise plan');
+  assert.equal(buildCodexPlanCard({ enabled: true, snapshot: storedRow(ent), nowMs: NOW }).notes[0].text, usageSource('Enterprise'));
 });
 
 test('Credits only when the limits carry credits; a sparse update keeps them', () => {
@@ -270,16 +299,16 @@ test('Credits only when the limits carry credits; a sparse update keeps them', (
   assert.equal(valueOf({ hasCredits: false, unlimited: false, balance: null }), undefined);
   assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: null }), undefined);
   const five = mergeCodexPlanRateLimits(null, withCredits({ hasCredits: true, unlimited: false, balance: '5' }));
-  assert.deepEqual([credit(five).label, credit(five).value], ['Credits', '5 credits']);
-  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '12.5' }), '12.5 credits');
-  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '1' }), '1 credit');
-  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '0' }), '0 credits');
+  assert.deepEqual([credit(five).label, credit(five).value], [tEn('planUsage.codexPlan.credits.label'), credits(5)]);
+  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '12.5' }), credits(12.5));
+  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '1' }), credits(1));
+  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '0' }), credits(0));
   // The plural follows the number shown.
-  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '0.999' }), '1 credit');
-  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '1.004' }), '1 credit');
-  assert.equal(valueOf({ hasCredits: true, unlimited: true, balance: null }), 'Unlimited');
+  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '0.999' }), credits(1));
+  assert.equal(valueOf({ hasCredits: true, unlimited: false, balance: '1.004' }), credits(1));
+  assert.equal(valueOf({ hasCredits: true, unlimited: true, balance: null }), tEn('planUsage.codexPlan.credits.unlimited'));
   const kept = mergeCodexPlanRateLimits(five, withCredits(null));
-  assert.equal(credit(kept).value, '5 credits');
+  assert.equal(credit(kept).value, credits(5));
 });
 
 test('the source line names the plan account/read gives over the one in the limits', async () => {
@@ -290,10 +319,10 @@ test('the source line names the plan account/read gives over the one in the limi
   };
   const usage = createCodexPlanUsage({ planUsageService: service, account, now: () => NOW });
   await usage.check();
-  assert.equal(usage.buildCard({ enabled: true }).notes[0].text, 'Usage source: Your Pro plan');
+  assert.equal(usage.buildCard({ enabled: true }).notes[0].text, usageSource('Pro'));
   // A worker update afterwards keeps the account's plan.
   usage.recordUpdate({ rateLimits: snapshot({ primary: { usedPercent: 4, windowDurationMins: 300, resetsAt: IN_ONE_HOUR } }) });
-  assert.equal(usage.buildCard({ enabled: true }).notes[0].text, 'Usage source: Your Pro plan');
+  assert.equal(usage.buildCard({ enabled: true }).notes[0].text, usageSource('Pro'));
 });
 
 test('codex-account.mjs answers: a refusal object, not a throw; signed out on disk starts no Codex; messages are scrubbed', async () => {
@@ -632,8 +661,8 @@ test('codexPlanLimitReset names the used-up window with a reset ahead, the lates
   const reading = (primary, secondary) => mergeCodexPlanRateLimits(null, { rateLimits: { limitId: 'codex', primary, secondary } });
   const fiveHour = { usedPercent: 100, windowDurationMins: 300, resetsAt: at('2026-10-02T12:00:00.000Z') };
   const weekly = { usedPercent: 40, windowDurationMins: 10080, resetsAt: at('2026-10-06T10:00:00.000Z') };
-  assert.deepEqual(codexPlanLimitReset(reading(fiveHour, weekly), nowMs), { resetAt: '2026-10-02T12:00:00.000Z', label: '5-hour limit' });
-  assert.deepEqual(codexPlanLimitReset(reading(fiveHour, { ...weekly, usedPercent: 100 }), nowMs), { resetAt: '2026-10-06T10:00:00.000Z', label: 'Weekly limit' });
+  assert.deepEqual(codexPlanLimitReset(reading(fiveHour, weekly), nowMs), { resetAt: '2026-10-02T12:00:00.000Z', label: FIVE_HOUR });
+  assert.deepEqual(codexPlanLimitReset(reading(fiveHour, { ...weekly, usedPercent: 100 }), nowMs), { resetAt: '2026-10-06T10:00:00.000Z', label: WEEKLY });
   // Nothing used up, a reset already past, no reading: none.
   assert.equal(codexPlanLimitReset(reading({ ...fiveHour, usedPercent: 99 }, weekly), nowMs), null);
   assert.equal(codexPlanLimitReset(reading({ ...fiveHour, resetsAt: at('2026-10-02T09:00:00.000Z') }, weekly), nowMs), null);

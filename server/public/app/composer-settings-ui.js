@@ -16,6 +16,7 @@ import {
   composerSettingsLabelText,
 } from './composer-settings-label.mjs';
 import { FONT_SCALE_CHANGE_EVENT, getUiScale } from './font-scaling.js';
+import { t } from './i18n-core.mjs';
 
 const PANEL_ID = 'composer-settings';
 const PHONE_QUERY = '(max-width: 680px)';
@@ -93,6 +94,7 @@ function readLabelInput() {
     effort: shownOptionText(effort),
     effortValue: effort ? String(effort.value || '') : '',
     mode: shownOptionText(mode),
+    modeValue: mode ? String(mode.value || '') : undefined,
     tier: shownOptionText(tier),
     tierValue: tier ? String(tier.value || '') : '',
     billing: billing.billing,
@@ -123,7 +125,7 @@ function partNode(part) {
     const lock = document.createElement('span');
     lock.className = 'composer-settings-lock';
     lock.textContent = '🔒';
-    lock.setAttribute('aria-label', 'locked');
+    lock.setAttribute('aria-label', t('composer.settings.locked', 'locked'));
     node.append(lock, ' ');
   }
   // The billing word: "Code" (subscription) or "API" (key), in its colour.
@@ -161,25 +163,31 @@ function renderLabel() {
     if (!parts.length) {
       const empty = document.createElement('span');
       empty.className = 'composer-settings-part composer-settings-empty';
-      empty.textContent = 'Chat settings';
+      empty.textContent = t('composer.settings.title', 'Chat settings');
       inner.append(empty);
     }
     label.replaceChildren(inner);
     label.dataset.renderKey = key;
   }
   const text = composerSettingsLabelText(parts);
-  const title = text ? `Chat settings: ${text}` : 'Chat settings';
+  const title = text
+    ? t('composer.settings.titleWith', 'Chat settings: {settings}', { settings: text })
+    : t('composer.settings.title', 'Chat settings');
   if (label.title !== title) label.title = title;
   if (label.getAttribute('aria-label') !== title) label.setAttribute('aria-label', title);
 }
 
 // Image models turn the effort select into Quality and the context-window
-// select into the image size (bootstrap.js sets their titles).
+// select into the image size. An image chat's size options carry
+// data-image-options (image-composer-ui.js); the English title bootstrap.js
+// sets still counts while that file is not translated.
 function renderFieldLabels() {
   const effort = el('reasoning-effort-select');
   const tier = el('context-tier-select');
-  setText(el('reasoning-effort-label'), effort?.title === 'Quality' ? 'Quality' : 'Effort');
-  setText(el('context-tier-label'), tier?.title === 'Image size' ? 'Image size' : 'Context window');
+  const image = tier?.dataset?.imageOptions !== undefined;
+  const quality = image || effort?.title === 'Quality'; // i18n-ignore: bootstrap.js's English title, compared until W02
+  setText(el('reasoning-effort-label'), quality ? t('composer.settings.quality', 'Quality') : t('composer.settings.effort', 'Effort'));
+  setText(el('context-tier-label'), image ? t('composer.settings.imageSize', 'Image size') : t('composer.settings.contextWindow', 'Context window'));
 }
 
 /** Redraws the label (with its billing word) and the field names now. */
@@ -436,7 +444,7 @@ function bindEvents() {
         childList: true,
         characterData: true,
         attributes: true,
-        attributeFilter: ['hidden', 'title', 'disabled', 'data-billing', 'data-runtime-model-locked', 'data-plan-only'],
+        attributeFilter: ['hidden', 'title', 'disabled', 'data-billing', 'data-runtime-model-locked', 'data-plan-only', 'data-image-options'],
       });
     }
     new MutationObserver(() => scheduleComposerSettingsSync()).observe(document.body, {

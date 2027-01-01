@@ -7,6 +7,8 @@
 // the elements a renderer put inside it (syntax highlighting); each piece is
 // marked on its own. Marks inside attributes (a title, a link) are dropped.
 
+import { t } from './i18n-core.mjs';
+
 export const PREVIEW_MARK_CHARS = Object.freeze({
   redactedStart: '',
   redactedEnd: '',
@@ -28,8 +30,8 @@ const CLASS_BY_KIND = {
   suspect: 'share-preview-suspect',
 };
 const TITLE_BY_KIND = {
-  redacted: 'Hidden from shared viewers: they see this instead',
-  suspect: 'Still looks like a path: shared viewers see it as it is',
+  redacted: () => t('security.preview.redacted', 'Hidden from shared viewers: they see this instead'),
+  suspect: () => t('security.preview.suspect', 'Still looks like a path: shared viewers see it as it is'),
 };
 
 /** The text without any mark. */
@@ -66,7 +68,7 @@ export function splitPreviewMarks(text, state = { kind: null }) {
 function markElement(doc, piece) {
   const element = doc.createElement('mark');
   element.className = CLASS_BY_KIND[piece.kind];
-  element.title = TITLE_BY_KIND[piece.kind];
+  element.title = TITLE_BY_KIND[piece.kind]?.() ?? '';
   element.textContent = piece.text;
   return element;
 }

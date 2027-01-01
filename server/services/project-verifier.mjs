@@ -23,7 +23,8 @@
 // checkForVerify({conversationId, repo, targetBranch?, commit}) runs the commit check of
 // project-commit-check.mjs in the session's checkout: the workspace of the
 // session's latest compaction, read from this relay's database, never from
-// the call. That path stays inside this module; the answer has no path in it.
+// the call. That path stays inside this module; the answer has no path in it
+// (refusalHint gives a failed check's words, with it, to this relay's caller).
 // A cloud session and a session without a workspace answer `pending` with the
 // reason `no_checkout` without running git.
 
@@ -31,6 +32,7 @@ import {
   COMMIT_CHECK_LIMIT,
   CommitCheckInputError,
   commitCheckEvidence,
+  commitCheckRefusalHint,
   createCommitChecker,
 } from './project-commit-check.mjs';
 import { LINEAGE_MAX, PROJECT_ERRORS, ProjectError, readLineage } from './project-service.mjs';
@@ -65,6 +67,9 @@ export function createProjectVerifier({
 } = {}) {
   const self = text(selfRelayId);
   if (!self) throw new Error('createProjectVerifier needs selfRelayId');
+  // A failed check's words for its refusal (refusalHint), by its answer:
+  // they name this relay's checkout, so they stay here, never in the answer.
+  const hints = new WeakMap();
 
   const conversationStmt = db.prepare(`
     SELECT id, compacted_from, compacted_into, origin_json,
@@ -374,7 +379,20 @@ export function createProjectVerifier({
       }
       throw new ProjectError(PROJECT_ERRORS.invalid, 'the project\'s repo cannot be checked: its url or branch is not usable', { field: 'repo' });
     }
-    return answerOf(check, hex);
+    const answer = answerOf(check, hex);
+    const hint = commitCheckRefusalHint({ checkout: cwd, check });
+    if (hint) hints.set(answer, hint);
+    return answer;
+  }
+
+  /**
+   * The words a PROJECT_COMMIT_CHECK_FAILED refusal adds for the calling
+   * agent when `answer` (from checkForVerify, the same object) answered
+   * missing or not_on_target: the checkout it read on this relay, its
+   * ref's tip and age, and the fetch to run. '' for any other answer.
+   */
+  function refusalHint(answer) {
+    return (answer && typeof answer === 'object' && hints.get(answer)) || '';
   }
 
   /**
@@ -393,5 +411,5 @@ export function createProjectVerifier({
     return checker.readRepoLine(cwd, options);
   }
 
-  return { verifierContext, lineGap, lineStop, checkForVerify, checkoutOf, readRepoLine };
+  return { verifierContext, lineGap, lineStop, checkForVerify, refusalHint, checkoutOf, readRepoLine };
 }

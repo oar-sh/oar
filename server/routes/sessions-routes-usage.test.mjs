@@ -11,6 +11,7 @@ import { createPlanUsageService } from '../services/plan-usage-service.mjs';
 import { createTokenUsageService } from '../services/token-usage-service.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { captureRoutes, invokeRoute, makeRouteDeps } from './messages-routes-test-harness.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // GET /api/usage with the Claude account's live usage: read best-effort beside
 // the other providers' fetches, never a reason for the modal to fail or wait.
@@ -125,8 +126,8 @@ test('the report carries the live Claude card and the Claude Cloud card after it
   const cloud = res.body.providers[2];
   assert.deepEqual(cloud.meters.map((meter) => meter.id), ['claude-cloud-credit-iguana_necktie', 'claude-cloud-spend']);
   assert.deepEqual(cloud.details[0].rows.map((row) => [row.label, row.value]), [
-    ['All cloud conversations', '$0.25'],
-    ['This conversation', '$0.18'],
+    [tEn('planUsage.claudeCloud.spend.allConversations'), '$0.25'],
+    [tEn('planUsage.claudeCloud.spend.thisConversation'), '$0.18'],
   ]);
 });
 
@@ -558,7 +559,7 @@ test('the Codex card: off with nothing stored there is none; on, the first open 
   assert.equal(typeof res.body.fetchedAt['codex-plan'], 'string');
   const card = res.body.providers.find((entry) => entry.provider === 'codex-plan');
   assert.equal(card.label, 'Codex · Plus');
-  assert.deepEqual(card.meters.map((meter) => [meter.label, meter.used, meter.remaining]), [['5-hour limit', 42, 58], ['Weekly limit', 10, 90]]);
+  assert.deepEqual(card.meters.map((meter) => [meter.label, meter.used, meter.remaining]), [[tEn('planUsage.codexPlan.window.fiveHour'), 42, 58], [tEn('planUsage.codexPlan.window.weekly'), 10, 90]]);
   assert.equal(card.actions[0].id, 'codex-plan-limits-check');
   assert.equal(reads, 1);
   assert.equal(planUsageService.readSnapshot('codex-plan').source, 'live');
@@ -646,7 +647,7 @@ test('the Codex card on the account host openAICodexProvider.account() holds: it
   const { app } = setup({ cloudEnabled: false, openAICodexProvider: { account: () => host } });
   const card = (await getUsage(app, { providers: 'codex-plan' })).body.providers.find((entry) => entry.provider === 'codex-plan');
   assert.equal(card.label, 'Codex · Pro');
-  assert.deepEqual(card.meters.map((meter) => [meter.label, meter.remaining]), [['5-hour limit', 79], ['Weekly limit', 90]]);
+  assert.deepEqual(card.meters.map((meter) => [meter.label, meter.remaining]), [[tEn('planUsage.codexPlan.window.fiveHour'), 79], [tEn('planUsage.codexPlan.window.weekly'), 90]]);
   assert.ok(!JSON.stringify(card).includes('user@example.com'), 'the card names no account');
   assert.equal(reads, 1);
   // Signed out on disk: no Codex start, no card.
@@ -859,7 +860,7 @@ test('cached=1 with an empty relay cache reads no provider: the cards come back 
   }
   const github = res.body.providers.find((card) => card.provider === 'github');
   assert.equal(github.status, 'error');
-  assert.equal(github.message, 'Not read yet.');
+  assert.equal(github.message, tEn('planUsage.copilot.notReadYet'));
   // The Claude account came from the service's own kept answer (a peek, not a read).
   assert.equal(peeks(), 1);
   // Asked again: still nothing read, and nothing was put into the cache by the first call.
@@ -909,4 +910,18 @@ test('the answer names its relay: the id, or an empty one on a relay that has no
   assert.equal((await getUsage(app, { cached: '1' })).body.relayId, '');
   const broken = setup({ extraDeps: { usageRelayId: () => { throw new Error('no registry'); } } });
   assert.equal((await getUsage(broken.app, { cached: '1' })).body.relayId, '');
+});
+
+test('the cards are built in the locale the page asks in: a supported one as matched, anything else English', async () => {
+  const { app, planUsageService } = setup({ cloudEnabled: false });
+  const seen = [];
+  const build = planUsageService.buildReport;
+  planUsageService.buildReport = (options) => {
+    seen.push(options.locale);
+    return build(options);
+  };
+  for (const locale of ['de', 'de-AT', 'zh-Hant-HK', 'ja', 'xx-YY', '<b>', '', undefined]) {
+    await getUsage(app, { cached: '1', ...(locale === undefined ? {} : { locale }) });
+  }
+  assert.deepEqual(seen, ['de', 'de', 'zh-TW', 'ja', 'en', 'en', 'en', 'en']);
 });

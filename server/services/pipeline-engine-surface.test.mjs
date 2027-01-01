@@ -116,8 +116,8 @@ test('surface: the keys createPipelineEngine returns, in order', () => {
   const { engine } = setup();
   assert.deepEqual(keysOf(engine), [
     'trigger', 'startRun', 'controlRun', 'submitStepResult', 'readRun', 'listRuns', 'runFacts', 'runRef', 'runTree',
-    'runRevision', 'repinRun', 'nudgeTarget', 'treeScriptPins', 'scriptRevision', 'raiseOwnerCard', 'raiseStallCard',
-    'noteActivity', 'noteSentMessage', 'noteCase', 'pipelineChanged', 'answerCard', 'cardCancelled', 'answerHold', 'noteEvent', 'watches',
+    'runRevision', 'repinRun', 'nudgeTarget', 'treeScriptPins', 'stepSegment', 'scriptRevision', 'raiseOwnerCard', 'raiseStallCard',
+    'noteActivity', 'noteSentMessage', 'noteCase', 'pipelineChanged', 'answerCard', 'cardCancelled', 'answerHold', 'cardOwnerOnly', 'noteEvent', 'watches',
     'poke', 'startsAllowedFor', 'recover', 'checkStalls', 'registerHandler', 'use', 'idle', 'close',
   ]);
   for (const [key, value] of Object.entries(engine)) assert.equal(typeof value, 'function', key);

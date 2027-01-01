@@ -24,6 +24,8 @@
 // the origin's conversation). There, and only for a chip the conversation
 // has, the menu carries an entry that does the same.
 
+import { t } from './i18n-core.mjs';
+
 export const CHAT_ACTIONS_MENU_TRIGGER_ID = 'chat-actions-menu-btn';
 
 /** The stand-ins for the meta line's chips in phone landscape, by chip. */
@@ -223,7 +225,7 @@ export function chatActionsMenuMetaChipLabels({ watching = '', origin = '' } = {
   const originText = String(origin || '').trim();
   return {
     watching: watchingText ? `👁 ${watchingText.charAt(0).toUpperCase()}${watchingText.slice(1)}…` : '',
-    schedules: '⏰ Schedules…',
+    schedules: `⏰ ${t('sidebar.menu.schedules', 'Schedules…')}`,
     origin: originText ? `↗ ${originText}` : '',
   };
 }

@@ -12,12 +12,13 @@ import { GEMINI_PLAN_PICKER_LABEL, GEMINI_PLAN_PROVIDER, geminiPlanListed } from
 import { MODEL_BRIDGE_KIND_LABELS } from './model-bridge-kinds.mjs';
 import { sortTabsByLabel } from './tab-strip-fade.mjs';
 import { CODEX_PLAN_PROVIDER, OPENAI_CODEX_PROVIDER, codexPlanPickerOption, openAIBridgeChatsOn, openAICodexPickerOption } from './openai-codex-picker.mjs';
+import { QWEN_IMAGE_NEW_CHAT_PROVIDER, QWEN_IMAGE_PROVIDER_LABEL } from './image-provider-ui.mjs';
 
 export const NEW_CHAT_PROVIDER_STORAGE_KEY = 'oar_new_chat_provider';
 
 /**
  * @param {object} settings the payloads New Chat loads, keyed as in provider
- *   readiness: copilot, openai, openaiApi, claude, claudeApi, claudeCloud, cursor, grok, deepseek, geminiPlan, geminiApi, openaiCodex, codexPlan
+ *   readiness: copilot, openai, openaiApi, claude, claudeApi, claudeCloud, cursor, grok, deepseek, geminiPlan, geminiApi, openaiCodex, codexPlan, qwen
  * @returns {{ value: string, label: string }[]} A to Z by label
  */
 export function newChatProviderOptions(settings = {}) {
@@ -26,7 +27,7 @@ export function newChatProviderOptions(settings = {}) {
   if (settings?.copilot?.enabled !== false) options.push({ value: 'github', label: 'Copilot' });
   if (on('openai')) {
     options.push({ value: 'openai', label: 'OpenAI (BYOK)' });
-    options.push({ value: 'openai-image', label: 'OpenAI Image (BYOK)' });
+    options.push({ value: 'openai-image', label: 'OpenAI Image (BYOK)' }); // i18n-ignore: provider name
   }
   // OpenAI over Codex: the "OpenAI API" entry, once enabled (not installed says so in its label).
   const codex = openAICodexPickerOption(settings?.openaiCodex);
@@ -39,7 +40,7 @@ export function newChatProviderOptions(settings = {}) {
   if (on('openaiApi') && openAIBridgeChatsOn(settings?.openaiCodex)) options.push({ value: 'openai-api', label: MODEL_BRIDGE_KIND_LABELS['openai-api'] });
   if (on('claude')) options.push({ value: 'claude', label: 'Claude SDK' });
   if (on('claudeApi')) options.push({ value: 'claude-api', label: 'Claude API' });
-  if (on('claudeCloud')) options.push({ value: 'claude-cloud', label: 'Claude Cloud' });
+  if (on('claudeCloud')) options.push({ value: 'claude-cloud', label: 'Claude Cloud' }); // i18n-ignore: provider name
   if (on('cursor')) options.push({ value: 'cursor', label: 'Cursor SDK' });
   if (on('grok')) options.push({ value: 'grok', label: 'Grok' });
   if (on('deepseek')) options.push({ value: 'deepseek', label: 'DeepSeek' });
@@ -48,6 +49,8 @@ export function newChatProviderOptions(settings = {}) {
   if (geminiPlanListed(settings?.geminiPlan)) options.push({ value: GEMINI_PLAN_PROVIDER, label: GEMINI_PLAN_PICKER_LABEL });
   // The Gemini API: Claude Code on a Gemini API key, beside the plan entry.
   if (on('geminiApi')) options.push({ value: 'gemini', label: MODEL_BRIDGE_KIND_LABELS.gemini });
+  // Qwen Image (GET /api/settings/qwen): on once its key and workspace are saved and the switch is on.
+  if (on('qwen')) options.push({ value: QWEN_IMAGE_NEW_CHAT_PROVIDER, label: QWEN_IMAGE_PROVIDER_LABEL });
   return sortTabsByLabel(options);
 }
 

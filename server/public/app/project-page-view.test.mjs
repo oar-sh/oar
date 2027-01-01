@@ -20,8 +20,6 @@ import {
   SLICE_STATES,
   SLICE_STATES_MAX,
   SLICE_STATES_PREFIX,
-  USAGE_GROK_NOTE,
-  USAGE_GEMINI_PLAN_NOTE,
   VERIFYING_MARK,
   claimHolderText,
   dismissWarningDialogNode,
@@ -42,6 +40,7 @@ import {
   readFilterMode,
   readLastSeen,
   readMilestoneFolds,
+  readReleaseFilter,
   readSliceStateFilters,
   readUnfoldedSlices,
   renderProjectPage,
@@ -50,17 +49,16 @@ import {
   setFoldAllButton,
   sliceMenuItems,
   sliceBodyId,
-  usageCostText,
-  usageTimeText,
-  usageTokenText,
   updateFilterPopover,
   writeFilterMode,
   writeLastSeen,
   writeMilestoneFold,
+  writeReleaseFilter,
   writeSliceStateFilter,
   writeSlicesUnfolded,
   writeSliceUnfolded,
 } from './project-page-view.mjs';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 const { window } = new JSDOM('<!doctype html><body></body>');
 const doc = window.document;
@@ -90,7 +88,7 @@ function page(extra = {}) {
         slice('s3', { state: 'implemented', awaitingOwner: true, claimed: { relayId: 'instance-lab', conversationId: 'c-far-away-0001', at: ago(20), local: false, title: null, relayName: 'lab-relay' } }),
       ] },
     ],
-    links: [{ id: 'lnk_1', kind: 'url', ref: 'https://example.com/spec', title: 'Spec', sliceId: null }],
+    links: [{ id: 'lnk_1', kind: 'url', ref: 'https://example.com/spec', title: tEn('project.sliceDialog.spec'), sliceId: null }],
     groups: [],
     verifications: [{ id: 'ver_1', status: 'pending', projectId: 'prj_walnut', projectKey: 'walnut', sliceId: 'slc_s3', sliceKey: 's3', sliceTitle: 'Slice s3', version: 2, evidence: { note: 'done', commit: 'def5678', check: null }, session: { id: 'c-far', title: 'Far' }, createdAt: ago(5) }],
     activity: [
@@ -113,10 +111,10 @@ function page(extra = {}) {
 
 const render = (data = page(), options = {}) => renderProjectPage(doc, data, { now: NOW, ...options });
 
-test('the blocks in their order: milestones, what waits on the owner, what runs now, the usage, the changes', () => {
+test('the blocks in their order: milestones, what waits on the owner, what runs now, the changes', () => {
   const root = render();
   assert.deepEqual([...root.querySelectorAll('[data-block]')].map((node) => node.dataset.block), [...PROJECT_PAGE_BLOCKS]);
-  assert.deepEqual(PROJECT_PAGE_BLOCKS, ['milestones', 'waiting', 'running', 'usage', 'changes']);
+  assert.deepEqual(PROJECT_PAGE_BLOCKS, ['milestones', 'waiting', 'running', 'changes']);
   assert.equal(root.dataset.projectId, 'prj_walnut');
   assert.equal(root.querySelector('.project-progress-label').textContent, '1 of 3 verified');
 });
@@ -127,7 +125,7 @@ test('the current milestone is open, the others folded; a slice shows its state,
   assert.deepEqual(folds.map((fold) => [fold.dataset.milestoneId, fold.open]), [['mil_1', false], ['mil_2', true]]);
   assert.ok(folds[0].classList.contains('is-closed'));
   const s1 = root.querySelector('[data-slice-id="slc_s1"]');
-  assert.equal(s1.querySelector('.project-slice-chip').textContent, 'Verified');
+  assert.equal(s1.querySelector('.project-slice-chip').textContent, tEn('project.state.verified'));
   assert.equal(s1.querySelector('.project-slice-commit').textContent, 'Commit abc1234');
   assert.match(s1.querySelector('.project-slice-check').textContent, /^Commit check: the commit is not on origin yet/);
   const again = s1.querySelector('[data-page-action="check-again"]');
@@ -136,7 +134,7 @@ test('the current milestone is open, the others folded; a slice shows its state,
   assert.equal(s2.querySelector('[data-page-action="open"]').dataset.sessionId, 'c-soil');
   const s3 = root.querySelector('[data-slice-id="slc_s3"]');
   assert.equal(s3.querySelector('.project-slice-owner').textContent, 'Owner session: lab-relay · c-far-aw');
-  assert.equal(s3.querySelector('.project-slice-waits').textContent, 'waits on you');
+  assert.equal(s3.querySelector('.project-slice-waits').textContent, tEn('project.slice.waitsOnYou'));
   assert.equal(s3.querySelector('[data-page-action="open"]'), null, 'another relay\'s session is not opened here');
 });
 
@@ -189,7 +187,7 @@ test('a commit-check warning has Dismiss… beside its text; a dismissal shows m
   assert.deepEqual([...s1.querySelectorAll('.project-slice-warning')].map((node) => node.textContent), [pending.text]);
   const dismiss = s1.querySelector('[data-page-action="warning-dismiss"]');
   assert.deepEqual({ ...dismiss.dataset }, { pageAction: 'warning-dismiss', projectId: 'prj_walnut', sliceId: 'slc_s1', kind: 'commit_pending' });
-  assert.equal(dismiss.textContent, 'Dismiss…');
+  assert.equal(dismiss.textContent, tEn('project.warning.dismiss'));
   assert.equal(root.querySelector('[data-slice-id="slc_s2"] [data-page-action="warning-dismiss"]'), null, 'not for another kind');
 
   const note = `${HOSTILE} lives in another repository`;
@@ -247,8 +245,8 @@ test('a slice title, a milestone title, this relay\'s card line and a link title
   data.milestones[1].slices[0].title = marked('Soil');
   data.activity[0].cards[0].title = marked('Which spade?');
   data.links = [
-    { id: 'lnk_1', kind: 'url', ref: 'https://example.com/spec', title: marked('Spec'), sliceId: null },
-    { id: 'lnk_2', kind: 'file', ref: 'docs/plan.md', title: marked('Notes'), sliceId: 'slc_s2' },
+    { id: 'lnk_1', kind: 'url', ref: 'https://example.com/spec', title: marked(tEn('project.sliceDialog.spec')), sliceId: null },
+    { id: 'lnk_2', kind: 'file', ref: 'docs/plan.md', title: marked(tEn('project.sliceDialog.notes')), sliceId: 'slc_s2' },
   ];
   const root = render(data);
   assert.equal(root.querySelector('img'), null);
@@ -256,8 +254,8 @@ test('a slice title, a milestone title, this relay\'s card line and a link title
   assert.ok(texts('.project-milestone-title').includes(marked('Beds')));
   assert.ok(texts('.project-slice-title').includes(marked('Soil')));
   assert.deepEqual(texts('.project-page-card-text'), [marked('Which spade?')]);
-  assert.ok(texts('.project-page-link').includes(`url: ${marked('Spec')}`));
-  assert.ok(texts('.project-page-link').includes(`file: ${marked('Notes')}`));
+  assert.ok(texts('.project-page-link').includes(`url: ${marked(tEn('project.sliceDialog.spec'))}`));
+  assert.ok(texts('.project-page-link').includes(`file: ${marked(tEn('project.sliceDialog.notes'))}`));
 });
 
 test('waiting on you: the Verify card with its buttons, this relay\'s card with its line, a paired relay\'s card without text', () => {
@@ -300,13 +298,13 @@ test('running now: a relay that did not answer greys its rows, "working" reads "
   data.activity[1].sessions[0] = { ...data.activity[1].sessions[0], working: true };
   const model = pageModel(data, { now: NOW });
   const far = model.blocks.running.sessions.find((row) => row.id === 'c-far');
-  assert.deepEqual([far.stateText, far.stale, far.seenText, far.lastText], ['was working', true, 'last seen 40 min ago', 'last activity 45 min ago']);
+  assert.deepEqual([far.stateText, far.stale, far.seenText, far.lastText], [tEn('project.session.wasWorking'), true, 'last seen 40 min ago', 'last activity 45 min ago']);
   const soil = model.blocks.running.sessions.find((row) => row.id === 'c-soil');
   assert.deepEqual([soil.stateText, 'stale' in soil, 'seenText' in soil], ['working', false, false]);
   const rows = render(data).querySelectorAll('.project-page-session-row');
   const row = [...rows].find((node) => node.dataset.sessionId === 'c-far');
   assert.equal(row.className, 'project-page-session-row is-stale');
-  assert.equal(row.querySelector('.project-page-session-state').textContent, 'was working');
+  assert.equal(row.querySelector('.project-page-session-state').textContent, tEn('project.session.wasWorking'));
   assert.equal(row.querySelector('.project-page-seen').textContent, 'last seen 40 min ago');
   assert.equal([...rows].find((node) => node.dataset.sessionId === 'c-soil').className, 'project-page-session-row is-working');
   // Its last answer too old to show (stale): no rows, and since when.
@@ -351,17 +349,17 @@ test('running now on a paired relay\'s page: the home\'s rows age by its clock, 
 
 test('the changes: newest first, by whom, and how many since the last visit; older ones on request', () => {
   const first = pageModel(page(), { now: NOW });
-  assert.equal(first.blocks.changes.headText, 'Recent changes');
+  assert.equal(first.blocks.changes.headText, tEn('project.changes.recent'));
   assert.deepEqual(first.blocks.changes.rows.map((row) => [row.seq, row.text, row.who, row.queued]), [
-    [12, 's3: In progress → Implemented', 'An agent on a paired relay', true],
-    [11, 's2: Ready → In progress', 'An agent here', false],
-    [10, 'Slice s3 added', 'You', false],
+    [12, 's3: In progress → Implemented', tEn('project.who.pairedAgent'), true],
+    [11, 's2: Ready → In progress', tEn('project.who.homeAgent'), false],
+    [10, 'Slice s3 added', tEn('project.who.owner'), false],
   ]);
   assert.equal(first.blocks.changes.maxSeq, 12);
   const seen = pageModel(page(), { now: NOW, lastSeen: 10 });
   assert.equal(seen.blocks.changes.headText, '2 changes since your last visit');
   assert.deepEqual(seen.blocks.changes.rows.map((row) => row.isNew), [true, true, false]);
-  assert.equal(pageModel(page(), { now: NOW, lastSeen: 12 }).blocks.changes.headText, 'Nothing new since your last visit');
+  assert.equal(pageModel(page(), { now: NOW, lastSeen: 12 }).blocks.changes.headText, tEn('project.changes.nothingNew'));
   const root = render(page(), { lastSeen: 10 });
   assert.equal(root.querySelectorAll('.project-page-change.is-new').length, 2);
   assert.equal(root.querySelector('[data-page-action="older"]').dataset.before, '10');
@@ -378,13 +376,13 @@ test('the owner writing from a paired relay\'s page reads "You, from <relay>" in
   ];
   const data = page({ history: { entries: rows, before: 30, more: false } });
   assert.deepEqual(pageModel(data, { now: NOW }).blocks.changes.rows.map((row) => [row.seq, row.who]), [
-    [33, 'An agent on a paired relay'],
+    [33, tEn('project.who.pairedAgent')],
     [32, 'You, from a paired relay'],
     [31, 'You, from lab-relay'],
-    [30, 'You'],
+    [30, tEn('project.who.owner')],
   ]);
   const who = [...render(data).querySelectorAll('.project-page-change-who')].map((node) => node.textContent);
-  assert.deepEqual(who, ['An agent on a paired relay', 'You, from a paired relay', 'You, from lab-relay', 'You']);
+  assert.deepEqual(who, [tEn('project.who.pairedAgent'), 'You, from a paired relay', 'You, from lab-relay', tEn('project.who.owner')]);
 });
 
 test('archiving and moving a project read as words in the changes', () => {
@@ -392,11 +390,11 @@ test('archiving and moving a project read as words in the changes', () => {
     .map((action, i) => ({ seq: 20 + i, at: NOW, action, who: 'owner', before: null, after: action === 'project.move_end' ? { moveId: true, toRelayId: 'instance-far' } : null }));
   const texts = pageModel(page({ history: { entries: rows, before: 20, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
   assert.deepEqual(texts, [
-    'Project moved here from another relay',
-    'Move to another relay did not happen',
-    'Move to another relay started',
-    'Project taken out of the archive',
-    'Project archived',
+    tEn('project.history.moveIn'),
+    tEn('project.history.moveFailed'),
+    tEn('project.history.moveStart'),
+    tEn('project.history.projectUnarchive'),
+    tEn('project.history.projectArchive'),
   ]);
 });
 
@@ -407,14 +405,48 @@ test('an import\'s slice state and its hand-over to the owner read as words in t
     { seq: 52, at: NOW, action: 'project.propose', who: 'home_agent', before: null, after: { proposed: true } },
   ];
   const texts = pageModel(page({ history: { entries: rows, before: 50, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
-  assert.deepEqual(texts, ['Import handed to the owner to confirm', 'Slice s1 changed by the import', 's1: Ready → In progress (from the import)']);
+  assert.deepEqual(texts, [tEn('project.history.propose'), 'Slice s1 changed by the import', 's1: Ready → In progress (from the import)']);
 });
 
 test('a repository proposal, its dismissal and its end read as words in the changes', () => {
   const rows = ['repo.propose', 'repo.dismiss', 'repo.supersede']
     .map((action, i) => ({ seq: 40 + i, at: NOW, action, who: 'owner', before: null, after: { proposalId: 'rp_1', url: 'https://example.com/demo.git', branch: 'main' } }));
   const texts = pageModel(page({ history: { entries: rows, before: 40, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
-  assert.deepEqual(texts, ['A repository proposal ended without a change', 'A proposed repository dismissed', 'A repository proposed']);
+  assert.deepEqual(texts, [tEn('project.history.repoSupersede'), tEn('project.history.repoDismiss'), tEn('project.history.repoPropose')]);
+});
+
+test('a backfill proposed, confirmed and discarded, and its booked slices, read as words in the changes', () => {
+  // As the page's history rows carry them (project-page.mjs): ids named only, counts kept.
+  const rows = [
+    { action: 'backfill.propose', after: { backfillId: true, added: 3, count: 3 } },
+    { action: 'backfill.confirm', after: { backfillId: true, count: 3, merged: 2, checks: true } },
+    { action: 'backfill.discard', after: { backfillId: true, count: 1 } },
+    { action: 'slice.state', sliceId: 'slc_s1', before: { state: 'planned' }, after: { state: 'implemented', backfill: true, merged: true, check: true } },
+    { action: 'slice.state', sliceId: 'slc_s1', before: { state: 'planned' }, after: { state: 'implemented', backfill: true } },
+  ].map((row, i) => ({ seq: 70 + i, at: NOW, who: 'owner', before: null, ...row }));
+  const texts = pageModel(page({ history: { entries: rows, before: 70, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
+  assert.deepEqual(texts, [
+    's1: Planned → Implemented (backfill)',
+    's1: Planned → Implemented (backfill, merged)',
+    'A backfill of 1 slice discarded by the owner',
+    'A backfill of 3 slices confirmed by the owner (2 merged)',
+    'A backfill of 3 slices proposed by an agent',
+  ]);
+});
+
+test('a backfilled slice\'s added row names the proposing agent as who added it and the owner as who confirmed it', () => {
+  // As project-page.mjs carries the Confirm's slice.add rows: the proposer's actor class, the backfill and confirmer named only.
+  const rows = [
+    { seq: 80, at: NOW, action: 'slice.add', who: 'home_agent', sliceId: 'slc_s1', before: null, after: { key: 's1', backfill: true, confirmedBy: true } },
+    { seq: 81, at: NOW, action: 'slice.add', who: 'paired_agent', sliceId: 'slc_s3', before: null, after: { key: 's3', backfill: true, confirmedBy: true } },
+    { seq: 82, at: NOW, action: 'slice.add', who: 'owner', sliceId: 'slc_s3', before: null, after: { key: 's3' } },
+  ];
+  const changes = pageModel(page({ history: { entries: rows, before: 80, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => [row.text, row.who]);
+  assert.deepEqual(changes, [
+    ['Slice s3 added', tEn('project.who.owner')],
+    ['Slice s3 added by a backfill, confirmed by the owner', tEn('project.who.pairedAgent')],
+    ['Slice s1 added by a backfill, confirmed by the owner', tEn('project.who.homeAgent')],
+  ]);
 });
 
 test('a plan stub filed, answered and dismissed reads as words in the changes', () => {
@@ -465,7 +497,7 @@ test('a parked milestone carries the label "parked" in its head, folded like the
 
 // Every slice in a parked milestone, a verified one too: the service counts 0 of 0.
 const allParked = () => page({
-  progress: { verified: 0, total: 0, dropped: 0, pendingChecks: 0, label: 'no slices' },
+  progress: { verified: 0, total: 0, dropped: 0, pendingChecks: 0, label: tEn('projects.progress.noSlices') },
   currentMilestoneId: null,
   milestones: [
     { id: 'mil_1', key: 'm1', title: 'Roots', state: 'closed', progress: { verified: 1, total: 1, dropped: 0, label: '1 of 1 verified' }, slices: [slice('s1', { state: 'verified' })] },
@@ -474,12 +506,12 @@ const allParked = () => page({
 });
 
 test('a project with only parked slices: the head\'s bar is 0 of 0 at 0 %, no NaN and no full bar', () => {
-  assert.deepEqual(pageModel(allParked(), { now: NOW }).progress, { verified: 0, total: 0, percent: 0, label: 'no slices' });
+  assert.deepEqual(pageModel(allParked(), { now: NOW }).progress, { verified: 0, total: 0, percent: 0, label: tEn('projects.progress.noSlices') });
   const head = render(allParked()).querySelector('.project-page-head');
   const bar = head.querySelector('[role="progressbar"]');
-  assert.deepEqual(['aria-valuemax', 'aria-valuenow', 'aria-valuetext'].map((name) => bar.getAttribute(name)), ['0', '0', 'no slices']);
+  assert.deepEqual(['aria-valuemax', 'aria-valuenow', 'aria-valuetext'].map((name) => bar.getAttribute(name)), ['0', '0', tEn('projects.progress.noSlices')]);
   assert.equal(bar.querySelector('.project-bar-fill').style.width, '0%');
-  assert.equal(head.querySelector('.project-progress-label').textContent, 'no slices');
+  assert.equal(head.querySelector('.project-progress-label').textContent, tEn('projects.progress.noSlices'));
   assert.doesNotMatch(head.textContent, /NaN|100 ?%/);
 });
 
@@ -502,9 +534,9 @@ test('a move refused by the other relay\'s owner reads with the reason; a withdr
   ];
   const texts = pageModel(page({ history: { entries: rows, before: 30, more: false } }), { now: NOW }).blocks.changes.rows.map((row) => row.text);
   assert.deepEqual(texts, [
-    'Move cancelled here while the other relay could not be asked',
-    'Move to another relay withdrawn',
-    'Move refused by the other relay\'s owner',
+    tEn('project.history.moveForced'),
+    tEn('project.history.moveWithdrawn'),
+    tEn('project.history.moveRefused'),
     'Move refused by the other relay\'s owner: Wrong relay',
   ]);
 });
@@ -518,7 +550,7 @@ test('every slice has a "…" menu for the owner, beside its head, carrying the 
   assert.equal(buttons[0].getAttribute('aria-haspopup'), 'menu');
   assert.equal(buttons[0].closest('.project-slice-body, .project-slice-head'), null, 'outside the fold and its button');
   assert.equal(root.querySelector('[data-page-action="reopen"], [data-page-action="move"]'), null, 'Reopen and Move are in the menu');
-  assert.deepEqual(sliceMenuItems({ state: 'verified' }).map((item) => item.label), ['Edit…', 'Reopen…']);
+  assert.deepEqual(sliceMenuItems({ state: 'verified' }).map((item) => item.label), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.reopen')]);
 });
 
 test('a reopen reads in the changes with the check it set aside and the owner\'s reason, as text; an agent\'s row has no reason', () => {
@@ -549,9 +581,9 @@ test('the Reopen dialog: a native dialog, in progress or implemented, a reason n
   assert.deepEqual(states.map((input) => [input.value, input.checked]), [['in_progress', true], ['implemented', false]]);
   const note = dialog.querySelector('textarea');
   assert.deepEqual([note.name, note.required, note.maxLength], ['note', true, 4000]);
-  assert.equal(dialog.querySelector(`label[for="${note.id}"]`).textContent, 'Why');
+  assert.equal(dialog.querySelector(`label[for="${note.id}"]`).textContent, tEn('project.dialog.why'));
   assert.equal(dialog.querySelector('[role="alert"]').hidden, true);
-  assert.deepEqual([...dialog.querySelectorAll('button')].map((button) => [button.textContent, button.type]), [['Cancel', 'button'], ['Reopen', 'submit']]);
+  assert.deepEqual([...dialog.querySelectorAll('button')].map((button) => [button.textContent, button.type]), [[tEn('common.action.cancel'), 'button'], [tEn('common.action.reopen'), 'submit']]);
 });
 
 test('the Reopen dialog fits a phone: centred, never wider than the screen, its buttons a finger\'s size', async () => {
@@ -576,7 +608,7 @@ test('Move to milestone… is offered for each slice of an open or parked milest
   const data = page();
   data.milestones.push(structuredClone(LATER));
   assert.deepEqual(movable(data), ['slc_s2', 'slc_s3', 'slc_p1']);
-  assert.deepEqual(sliceMenuItems({ state: 'planned', move: true }).map((item) => item.label), ['Edit…', 'Move to milestone…', 'Drop…']);
+  assert.deepEqual(sliceMenuItems({ state: 'planned', move: true }).map((item) => item.label), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.move'), tEn('project.sliceMenu.drop')]);
   // p1 has nothing to fold: its head and its "…" alone.
   const root = render(data);
   assert.equal(root.querySelector('[data-slice-id="slc_p1"]').classList.contains('has-fold'), false);
@@ -606,9 +638,9 @@ test('sliceMenuItems: Edit always; Reopen for verified; Drop while planned, read
 
 test('sliceMenuItems: Release claim… for a slice in progress that a session holds, before Drop; none without a holder or in another state', () => {
   const labels = (options) => sliceMenuItems(options).map((item) => item.label);
-  assert.deepEqual(labels({ state: 'in_progress', claimed: true }), ['Edit…', 'Release claim…', 'Drop…']);
-  assert.deepEqual(labels({ state: 'in_progress', claimed: true, move: true }), ['Edit…', 'Move to milestone…', 'Release claim…', 'Drop…']);
-  assert.deepEqual(labels({ state: 'in_progress', claimed: false }), ['Edit…', 'Drop…']);
+  assert.deepEqual(labels({ state: 'in_progress', claimed: true }), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.release'), tEn('project.sliceMenu.drop')]);
+  assert.deepEqual(labels({ state: 'in_progress', claimed: true, move: true }), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.move'), tEn('project.sliceMenu.release'), tEn('project.sliceMenu.drop')]);
+  assert.deepEqual(labels({ state: 'in_progress', claimed: false }), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.drop')]);
   for (const state of ['planned', 'ready', 'implemented', 'verified', 'dropped']) {
     assert.equal(sliceMenuItems({ state, claimed: true }).some((item) => item.id === 'release'), false, state);
   }
@@ -618,7 +650,7 @@ test('claimHolderText names the holder as the owner line does: this relay\'s ses
   const [, beds] = page().milestones;
   assert.equal(claimHolderText(beds.slices[0].claimed), HOSTILE);
   assert.equal(claimHolderText(beds.slices[1].claimed), 'lab-relay · c-far-aw');
-  assert.equal(claimHolderText({ relayId: SELF, conversationId: 'c-old', local: true, title: null }), 'Untitled session');
+  assert.equal(claimHolderText({ relayId: SELF, conversationId: 'c-old', local: true, title: null }), tEn('common.label.untitledSession'));
   for (const none of [null, undefined, {}, { conversationId: '' }]) assert.equal(claimHolderText(none), '', JSON.stringify(none));
 });
 
@@ -681,15 +713,15 @@ test('the Move dialog: a native dialog with the milestones (a parked one counts 
   assert.equal(dialog.getAttribute('aria-labelledby'), 'project-move-title');
   const milestone = dialog.querySelector('select[name="milestone"]');
   assert.deepEqual([...milestone.options].map((option) => [option.value, option.textContent]), [['mil_2', '<b>Beds</b>'], ['mil_3', 'Later (parked: counts nowhere)']]);
-  assert.equal(dialog.querySelector(`label[for="${milestone.id}"]`).textContent, 'Milestone');
+  assert.equal(dialog.querySelector(`label[for="${milestone.id}"]`).textContent, tEn('project.move.milestone'));
   const after = dialog.querySelector('select[name="after"]');
-  assert.deepEqual([...after.options].map((option) => [option.value, option.textContent]), [['', 'At the end'], ['s2', 'After s2'], ['s3', 'After s3']]);
+  assert.deepEqual([...after.options].map((option) => [option.value, option.textContent]), [['', tEn('project.move.atEnd')], ['s2', 'After s2'], ['s3', 'After s3']]);
   assert.equal(after.value, '');
-  assert.equal(dialog.querySelector(`label[for="${after.id}"]`).textContent, 'Position');
+  assert.equal(dialog.querySelector(`label[for="${after.id}"]`).textContent, tEn('project.move.position'));
   fillMovePositions(doc, after, targets[1]);
-  assert.deepEqual([...after.options].map((option) => option.textContent), ['At the end']);
+  assert.deepEqual([...after.options].map((option) => option.textContent), [tEn('project.move.atEnd')]);
   assert.equal(dialog.querySelector('[role="alert"]').hidden, true);
-  assert.deepEqual([...dialog.querySelectorAll('button')].map((button) => [button.textContent, button.type]), [['Cancel', 'button'], ['Move', 'submit']]);
+  assert.deepEqual([...dialog.querySelectorAll('button')].map((button) => [button.textContent, button.type]), [[tEn('common.action.cancel'), 'button'], [tEn('project.move.submit'), 'submit']]);
   // The Reopen dialog's frame: centred, within a phone's width.
   assert.ok(dialog.classList.contains('project-reopen-dialog'));
   const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 680px)'), PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
@@ -718,7 +750,7 @@ const marks = (node) => [...node.querySelectorAll(':scope > .project-activity-sl
 test('activity: a spinner on an in-progress slice a working session carries now, on any relay; none without one', () => {
   const root = render();
   const head = (id) => root.querySelector(`[data-slice-id="${id}"] .project-slice-head`);
-  assert.deepEqual(marks(head('slc_s2')), [['project-activity-spinner', 'img', 'Active now', '']]);
+  assert.deepEqual(marks(head('slc_s2')), [['project-activity-spinner', 'img', tEn('project.mark.active'), '']]);
   // Every row keeps its slot, empty or not: nothing moves when a mark comes or goes.
   for (const id of ['slc_s1', 'slc_s3']) {
     assert.equal(head(id).firstElementChild.className, 'project-activity-slot');
@@ -731,7 +763,7 @@ test('activity: a spinner on an in-progress slice a working session carries now,
   const far = page();
   far.activity[0].sessions = [];
   far.activity[1].sessions[0] = { id: 'c-far', title: 'Far', sliceKey: 's2', working: true, lastActivityAt: ago(1) };
-  assert.deepEqual(marks(render(far).querySelector('[data-slice-id="slc_s2"] .project-slice-head')), [['project-activity-spinner', 'img', 'Active now', '']]);
+  assert.deepEqual(marks(render(far).querySelector('[data-slice-id="slc_s2"] .project-slice-head')), [['project-activity-spinner', 'img', tEn('project.mark.active'), '']]);
   // Working, but on a slice that is not in progress: no spinner.
   const done = page();
   done.activity[0].sessions[0] = { ...done.activity[0].sessions[0], sliceId: 'slc_s3', sliceKey: 's3' };
@@ -741,8 +773,8 @@ test('activity: a spinner on an in-progress slice a working session carries now,
 test('activity: a milestone\'s summary has a spinner while a slice of it is active, else a check once done, else neither; and its own bar', () => {
   const root = render();
   const summary = (id) => root.querySelector(`[data-milestone-id="${id}"] > summary`);
-  assert.deepEqual(marks(summary('mil_1')), [['project-activity-done', 'img', 'Done', '✓']], 'closed');
-  assert.deepEqual(marks(summary('mil_2')), [['project-activity-spinner', 'img', 'Work running', '']]);
+  assert.deepEqual(marks(summary('mil_1')), [['project-activity-done', 'img', tEn('project.mark.done'), '✓']], 'closed');
+  assert.deepEqual(marks(summary('mil_2')), [['project-activity-spinner', 'img', tEn('project.mark.running'), '']]);
   for (const [id, now, max, text] of [['mil_1', '1', '1', '1 of 1 verified'], ['mil_2', '0', '2', '0 of 2 verified']]) {
     const bar = summary(id).querySelector('.project-milestone-progress [role="progressbar"]');
     assert.equal(bar.tagName, 'SPAN', 'phrasing content in a summary');
@@ -757,7 +789,7 @@ test('activity: a milestone\'s summary has a spinner while a slice of it is acti
   assert.deepEqual(open('mil_2'), [], 'nothing active, not all verified: neither');
   // All its slices verified but the dropped one: done, though not closed.
   data.milestones[1].slices = [slice('s2', { state: 'verified' }), slice('s3', { state: 'dropped' })];
-  assert.deepEqual(open('mil_2'), [['project-activity-done', 'img', 'Done', '✓']]);
+  assert.deepEqual(open('mil_2'), [['project-activity-done', 'img', tEn('project.mark.done'), '✓']]);
   // Only dropped slices: none verified, so not done.
   data.milestones[1].slices = [slice('s3', { state: 'dropped' })];
   assert.deepEqual(open('mil_2'), []);
@@ -767,7 +799,7 @@ test('activity: a milestone\'s summary has a spinner while a slice of it is acti
   const busy = page();
   busy.milestones[0].slices = [slice('s1', { state: 'in_progress' })];
   busy.activity[0].sessions[0] = { ...busy.activity[0].sessions[0], sliceId: 'slc_s1', sliceKey: 's1' };
-  assert.deepEqual(marks(render(busy).querySelector('[data-milestone-id="mil_1"] > summary')), [['project-activity-spinner', 'img', 'Work running', '']]);
+  assert.deepEqual(marks(render(busy).querySelector('[data-milestone-id="mil_1"] > summary')), [['project-activity-spinner', 'img', tEn('project.mark.running'), '']]);
 });
 
 // An implemented slice its implementer (and claimer) took there, with no session on it yet.
@@ -787,24 +819,24 @@ const s3Head = (data) => render(data).querySelector('[data-slice-id="slc_s3"] .p
 const s3Model = (data) => pageModel(data, { now: NOW }).blocks.milestones.milestones[1].slices[1];
 
 test('activity: an implemented slice a working session that neither implemented nor claimed it carries spins "Being verified", on this relay or a paired one, by id or by key', () => {
-  assert.equal(VERIFYING_MARK.label, 'Being verified');
+  assert.equal(VERIFYING_MARK.label, tEn('project.mark.verifying'));
   assert.equal(VERIFYING_MARK.className, 'project-activity-spinner', 'the same spinner');
   assert.deepEqual(marks(s3Head(checkPage())), [], 'no session on it: none');
   assert.equal(s3Model(checkPage()).verifying, false);
 
   const here = checkPage();
   here.activity[0].sessions = [{ id: 'c-checker', title: 'Checker', sliceId: 'slc_s3', sliceKey: 's3', working: true, lastActivityAt: ago(1) }];
-  assert.deepEqual(marks(s3Head(here)), [['project-activity-spinner', 'img', 'Being verified', '']]);
+  assert.deepEqual(marks(s3Head(here)), [['project-activity-spinner', 'img', tEn('project.mark.verifying'), '']]);
   assert.equal(s3Model(here).verifying, true);
   assert.equal(s3Model(here).active, false, 'not "Active now"');
 
   const far = checkPage();
   far.activity[1].sessions = [{ id: 'c-far-checker', title: 'Far checker', sliceId: 'slc_s3', sliceKey: 's3', working: true, lastActivityAt: ago(1) }];
-  assert.deepEqual(marks(s3Head(far)), [['project-activity-spinner', 'img', 'Being verified', '']], 'a paired relay\'s checker');
+  assert.deepEqual(marks(s3Head(far)), [['project-activity-spinner', 'img', tEn('project.mark.verifying'), '']], 'a paired relay\'s checker');
 
   const byKey = checkPage();
   byKey.activity[1].sessions = [{ id: 'c-far-checker', title: 'Far checker', sliceKey: 's3', working: true, lastActivityAt: ago(1) }];
-  assert.deepEqual(marks(s3Head(byKey)), [['project-activity-spinner', 'img', 'Being verified', '']], 'by its key alone');
+  assert.deepEqual(marks(s3Head(byKey)), [['project-activity-spinner', 'img', tEn('project.mark.verifying'), '']], 'by its key alone');
 });
 
 test('activity: no "Being verified" for an implementer or the claimer at work, an idle checker, a slice waiting on the owner\'s Verify, or a slice in another state', () => {
@@ -838,14 +870,14 @@ test('activity: no "Being verified" for an implementer or the claimer at work, a
   const busy = checkPage();
   busy.milestones[1].slices[1].state = 'in_progress';
   busy.activity[0].sessions = [{ id: 'c-checker', title: 'Checker', sliceId: 'slc_s3', sliceKey: 's3', working: true, lastActivityAt: ago(1) }];
-  assert.deepEqual(marks(s3Head(busy)), [['project-activity-spinner', 'img', 'Active now', '']]);
+  assert.deepEqual(marks(s3Head(busy)), [['project-activity-spinner', 'img', tEn('project.mark.active'), '']]);
 });
 
 test('activity: a milestone whose only running work is a slice being verified shows "Work running"; it stays under Implemented in its funnel', () => {
   const data = checkPage();
   data.activity[0].sessions = [{ id: 'c-checker', title: 'Checker', sliceId: 'slc_s3', sliceKey: 's3', working: true, lastActivityAt: ago(1) }];
   const summary = render(data).querySelector('[data-milestone-id="mil_2"] > summary');
-  assert.deepEqual(marks(summary), [['project-activity-spinner', 'img', 'Work running', '']]);
+  assert.deepEqual(marks(summary), [['project-activity-spinner', 'img', tEn('project.mark.running'), '']]);
   assert.equal(s3Model(data).verifying && s3Model(data).active === false, true, 's3 is being verified, not active: the spinner comes from the check alone');
   const options = milestoneSliceFilter(data.milestones[1].slices).options;
   assert.equal(options.length, 6, 'no seventh state');
@@ -865,7 +897,7 @@ test('activity: the slot is one width with a mark or none, the spinner spins, an
 test('empty states', () => {
   const root = render(page({ milestones: [], verifications: [], activity: [{ id: 'self', self: true, reachable: true, sessions: [], cards: [] }], history: { entries: [], before: null, more: false } }));
   assert.deepEqual([...root.querySelectorAll('.project-page-empty')].map((node) => node.textContent), [
-    'No milestones yet.', 'Nothing waits on you.', 'No session carries this project.', 'No changes yet.',
+    tEn('project.milestones.none'), tEn('project.waiting.none'), tEn('project.running.none'), tEn('project.changes.none'),
   ]);
 });
 
@@ -888,16 +920,16 @@ test('an import\'s draft has Confirm (once proposed) and Discard, and says where
   const root = render(data);
   const buttons = [...root.querySelectorAll('.project-page-import button')];
   assert.deepEqual(buttons.map((node) => [node.textContent, node.dataset.pageAction, node.dataset.projectId]), [
-    ['Confirm', 'import-confirm', data.project.id], ['Discard', 'import-discard', data.project.id],
+    [tEn('common.action.confirm'), 'import-confirm', data.project.id], [tEn('common.action.discard'), 'import-discard', data.project.id],
   ]);
-  assert.match(root.querySelector('.project-page-import-state').textContent, /^The import proposed this draft: confirm or discard it\./);
+  assert.match(root.querySelector('.project-page-import-state').textContent, new RegExp('^' + escapeRe(tEn('project.import.proposedNote'))));
   for (const [state, note] of [
-    ['working', 'The import session is still working.'],
-    ['asking', 'The import session asks you a question: open the session to answer it.'],
-    ['stopped', 'The import session stopped before it proposed the draft: open the session and tell it to go on, or discard the draft.'],
+    ['working', tEn('projects.import.stillWorking')],
+    ['asking', tEn('projects.import.asking')],
+    ['stopped', tEn('projects.import.stopped')],
   ]) {
     const unproposed = render(page({ readOnly: true, readOnlyReason: 'draft', importPending: true, importState: state, importConversationId: 'conv-import' }));
-    assert.deepEqual([...unproposed.querySelectorAll('.project-page-import button')].map((node) => node.textContent), ['Discard'], `${state}: no Confirm`);
+    assert.deepEqual([...unproposed.querySelectorAll('.project-page-import button')].map((node) => node.textContent), [tEn('common.action.discard')], `${state}: no Confirm`);
     const line = unproposed.querySelector('.project-page-import-state');
     assert.equal(line.firstChild.textContent, note, state);
     assert.equal(line.querySelector('button').dataset.sessionId, 'conv-import');
@@ -909,7 +941,7 @@ test('an import\'s draft has Confirm (once proposed) and Discard, and says where
 });
 
 test('loading, and a refusal with the relay a moved project went to', () => {
-  assert.equal(renderProjectPage(doc, null).querySelector('.projects-message').textContent, 'Loading the project…');
+  assert.equal(renderProjectPage(doc, null).querySelector('.projects-message').textContent, tEn('project.page.loading'));
   const moved = renderProjectPage(doc, null, { failed: 'The project moved.', openThere: 'https://relay-b.example.test' });
   assert.equal(moved.querySelector('.projects-message').textContent, 'The project moved.');
   assert.equal(new URL(moved.querySelector('a').href).host, 'relay-b.example.test');
@@ -945,174 +977,75 @@ test('the last visit: kept per relay and project, only ever higher, the oldest d
   assert.equal(readLastSeen(store, SELF, 'prj_bad'), null);
 });
 
-// ─── Usage ──────────────────────────────────────────────────────────────────
+// ─── Usage: the 📈 button, and each unfolded item's own sums ─────────────────
 
 function sums(extra = {}) {
   return { turns: 0, inputTokens: null, outputTokens: null, cacheTokens: null, costUsd: null, estimateUsd: null, noCostTurns: 0, costIncomplete: false, ...extra };
 }
 
-function usage(extra = {}) {
-  // Counted since Wednesday 18 November: three weeks, the oldest in part.
-  const weeks = ['2026-11-30', '2026-11-23', '2026-11-16']
-    .map((week, i) => ({ week, ...(i === 2 ? { from: '2026-11-18' } : {}), ...sums(i === 0 ? { turns: 3, inputTokens: 1200, outputTokens: 300, cacheTokens: 4_500_000, costUsd: 1.2, estimateUsd: 3.4, noCostTurns: 1 } : { turns: i === 2 ? 2 : 0 }) }));
-  return {
-    measure: 'tokens+cost',
-    since: '2026-11-18',
-    currentWeek: '2026-11-30',
-    totals: sums({ turns: 5, inputTokens: 12_500, outputTokens: 980, cacheTokens: 4_500_000, costUsd: 1.2, estimateUsd: 3.4, noCostTurns: 2, costIncomplete: true }),
-    noSlice: sums({ turns: 2, inputTokens: 800, noCostTurns: 2 }),
-    milestones: [{ milestoneId: 'mil_2', key: 'm2', ...sums({ turns: 3, inputTokens: 11_700, outputTokens: 980, cacheTokens: 4_500_000, costUsd: 1.2, estimateUsd: 3.4 }) }],
-    slices: [{ sliceId: 'slc_s2', key: 's2', milestoneId: 'mil_2', ...sums({ turns: 3, inputTokens: 11_700, outputTokens: 980, cacheTokens: 4_500_000, costUsd: 1.2, estimateUsd: 3.4 }) }],
-    weeks,
-    ...extra,
+const counted = (extra = {}) => ({
+  measure: 'tokens+cost',
+  slices: { slc_s2: sums({ turns: 3, inputTokens: 11_700, outputTokens: 980, cacheTokens: 4_500_000, costUsd: 1.2 }) },
+  milestones: { mil_2: sums({ turns: 4, inputTokens: 12_000, outputTokens: 1000, cacheTokens: 0, costUsd: 1.5 }) },
+  releaseGroups: {},
+  ...extra,
+});
+
+test('usage: the page carries no usage block; 📈 sits between the settings and Refresh and opens the usage dialog', () => {
+  const root = render(page({ usageSums: counted() }), { settings: () => ({ gear: { label: 'Settings' } }) });
+  assert.equal(root.querySelector('[data-block="usage"]'), null);
+  assert.equal(root.querySelector('.project-usage-table'), null);
+  const actions = [...root.querySelectorAll('.project-page-toolbar-actions > *')].map((node) => node.dataset.pageAction || node.className);
+  const at = actions.indexOf('usage');
+  assert.ok(at > 0, 'the 📈 button is there');
+  assert.equal(actions[at + 1], 'refresh');
+  assert.ok(actions.slice(0, at).includes('settings'), 'after the settings');
+  const button = root.querySelector('[data-page-action="usage"]');
+  assert.equal(button.getAttribute('aria-haspopup'), 'dialog');
+  assert.equal(button.getAttribute('aria-label'), tEn('projects.usage.button'));
+  assert.match(button.textContent, /📈/);
+});
+
+test('usage: an unfolded slice and a milestone show their own sums; an item without turns shows none', () => {
+  const unfolded = new Set(['slc_s2', 'slc_s3']);
+  const root = render(page({ usageSums: counted() }), { unfolded });
+  const model = pageModel(page({ usageSums: counted() }), { now: NOW });
+  const [roots, beds] = model.blocks.milestones.milestones;
+  assert.equal(beds.usageText, 'Usage: 4 turns · 12k input · 1k output · 0 cache · $1.50');
+  assert.equal(roots.usageText, '');
+  assert.equal(beds.slices[0].usageText, 'Usage: 3 turns · 11.7k input · 980 output · 4.5M cache · $1.20');
+  assert.equal(beds.slices[1].usageText, '');
+  const s2 = root.querySelector('[data-slice-id="slc_s2"] .project-slice-usage');
+  assert.equal(s2.textContent, beds.slices[0].usageText);
+  assert.equal(root.querySelector('[data-slice-id="slc_s3"] .project-slice-usage'), null);
+  assert.equal(root.querySelector('.project-milestone-fold[data-milestone-id="mil_2"] .project-milestone-usage').textContent, beds.usageText);
+  assert.equal(root.querySelector('.project-milestone-fold[data-milestone-id="mil_1"] .project-milestone-usage'), null);
+  // The relay's measure: cost alone.
+  const cost = pageModel(page({ usageSums: counted({ measure: 'cost' }) }), { now: NOW });
+  assert.equal(cost.blocks.milestones.milestones[1].slices[0].usageText, 'Usage: 3 turns · $1.20');
+});
+
+test('usage: an older home sends the whole usage block; its rows give the same sums, and nothing breaks', () => {
+  const block = {
+    measure: 'tokens', since: '2026-11-18', currentWeek: '2026-11-30', totals: sums({ turns: 3 }), noSlice: null,
+    milestones: [{ milestoneId: 'mil_2', key: 'm2', ...sums({ turns: 3, inputTokens: 10 }) }],
+    slices: [{ sliceId: 'slc_s2', key: 's2', milestoneId: 'mil_2', ...sums({ turns: 3, inputTokens: 10 }) }],
+    weeks: [],
   };
-}
-
-const share = (extra = {}) => ({ since: '2026-11-30', ...sums({ turns: 2, inputTokens: 900, outputTokens: 40, costUsd: 0.4 }), ...extra });
-
-function usagePage(extra = {}, activity = null) {
-  const data = page({ usage: usage(extra) });
-  data.activity[0].usage = share({ turns: 3 });
-  data.activity[1] = { ...data.activity[1], usage: share(), usageAt: new Date(2026, 11, 3, 10, 42).toISOString() };
-  if (activity) data.activity = activity(data.activity);
-  return data;
-}
-
-test('usage: counts and costs read short, an estimate says so, and no cost reads as a dash', () => {
-  assert.deepEqual([null, 0, 980, 12_500, 999_999, 4_500_000, 2_000_000_000].map(usageTokenText), ['—', '0', '980', '12.5k', '1000k', '4.5M', '2B']);
-  assert.equal(usageCostText(sums({ costUsd: 1.2 })), '$1.20');
-  assert.equal(usageCostText(sums({ estimateUsd: 3.4 })), '$3.40 estimate');
-  assert.equal(usageCostText(sums({ costUsd: 1.2, estimateUsd: 3.4 })), '$1.20 + $3.40 estimate');
-  assert.equal(usageCostText(sums({ costUsd: 0 })), '$0.00');
-  assert.equal(usageCostText(sums({ costUsd: 0.004 })), 'under $0.01');
-  assert.equal(usageCostText(sums()), '—');
+  const root = render(page({ usage: block }), { unfolded: new Set(['slc_s2']) });
+  assert.equal(root.querySelector('[data-block="usage"]'), null);
+  assert.equal(root.querySelector('[data-slice-id="slc_s2"] .project-slice-usage').textContent, 'Usage: 3 turns · 10 input · — output · — cache');
+  assert.equal(root.querySelector('.project-milestone-fold[data-milestone-id="mil_2"] .project-milestone-usage').textContent, 'Usage: 3 turns · 10 input · — output · — cache');
+  // Neither: no lines.
+  assert.equal(render(page(), { unfolded: new Set(['slc_s2']) }).querySelector('.project-item-usage'), null);
 });
 
-test('usage: the totals, per milestone, per slice with the turns without a slice, and per week', () => {
-  const model = pageModel(usagePage(), { now: NOW }).blocks.usage;
-  assert.equal(model.totalsText, 'In all: 5 turns · 12.5k input · 980 output · 4.5M cache · $1.20 + $3.40 estimate (2 turns without a cost · part of the cost not known)');
-  assert.equal(model.sinceText, 'Counted since 18 Nov 2026; earlier turns are not counted.');
-  assert.deepEqual(model.columns.map((column) => column.title), ['Turns', 'Input', 'Output', 'Cache', 'Cost']);
-  const [milestones, slices, weeks] = model.tables;
-  assert.deepEqual(milestones.rows.map((row) => [row.label, row.turns, row.input, row.cost]), [['Beds', '3', '11.7k', '$1.20 + $3.40 estimate']]);
-  assert.deepEqual(slices.rows.map((row) => [row.label, row.sub || '', row.turns, row.output, row.cost, row.costNote]), [
-    ['s2', 'Slice s2', '3', '980', '$1.20 + $3.40 estimate', ''],
-    // Only turns without a cost: the dash, and how many they are.
-    ['Without a slice', '', '2', '—', '—', '2 turns without a cost'],
-  ]);
-  assert.deepEqual(weeks.rows.map((row) => [row.label, row.sub, row.current, row.turns, row.cost, row.costNote]), [
-    ['Week of 30 Nov', 'this week', true, '3', '$1.20 + $3.40 estimate', '1 turn without a cost'],
-    ['Week of 23 Nov', '', false, '0', '—', ''],
-    ['Week of 16 Nov', 'from 18 Nov', false, '2', '—', ''],
-  ]);
-  const root = render(usagePage());
-  const block = root.querySelector('[data-block="usage"]');
-  assert.deepEqual([...block.querySelectorAll('caption')].map((node) => node.textContent), ['By milestone', 'By slice', 'By week']);
-  const cell = block.querySelector('.project-usage-weeks tbody tr.is-current .project-usage-cost');
-  assert.equal(cell.dataset.label, 'Cost');
-  assert.equal(cell.textContent, '$1.20 + $3.40 estimate1 turn without a cost');
-  assert.ok(block.querySelector('.project-usage-slices tr.is-loose'));
-  assert.equal(block.querySelector('.project-usage-weeks tbody tr:last-child .project-usage-sub').textContent, 'from 18 Nov');
+test('usage: an item\'s sums are text', () => {
+  const root = render(page({ usageSums: counted({ slices: { slc_s2: sums({ turns: 1, inputTokens: HOSTILE }) } }) }), { unfolded: new Set(['slc_s2']) });
+  assert.equal(root.querySelector('img'), null);
+  assert.equal(root.querySelector('[data-slice-id="slc_s2"] .project-slice-usage').textContent, 'Usage: 1 turn · — input · — output · — cache · —');
 });
 
-test('usage: the week counting began in reads "from" that day, this week too', () => {
-  const started = usage({ since: '2026-12-01', weeks: [{ week: '2026-11-30', from: '2026-12-01', ...sums({ turns: 1 }) }] });
-  const [row] = pageModel(page({ usage: started }), { now: NOW }).blocks.usage.tables.find((table) => table.id === 'weeks').rows;
-  assert.deepEqual([row.label, row.sub, row.current], ['Week of 30 Nov', 'this week · from 1 Dec', true]);
-});
-
-test('usage: a Grok cost carries its note; without one there is none', () => {
-  assert.deepEqual(pageModel(usagePage({ grokEstimate: true }), { now: NOW }).blocks.usage.notes, [USAGE_GROK_NOTE]);
-  assert.match(USAGE_GROK_NOTE, /API key can't be told apart/);
-  assert.deepEqual(pageModel(usagePage(), { now: NOW }).blocks.usage.notes, []);
-  const root = render(usagePage({ grokEstimate: true }));
-  assert.equal(root.querySelector('.project-usage-note').textContent, USAGE_GROK_NOTE);
-});
-
-test('usage: a Gemini plan cost is marked an estimate, unconfirmed, beside the Grok note', () => {
-  assert.deepEqual(pageModel(usagePage({ geminiPlanEstimate: true }), { now: NOW }).blocks.usage.notes, [USAGE_GEMINI_PLAN_NOTE]);
-  assert.match(USAGE_GEMINI_PLAN_NOTE, /estimate, unconfirmed/);
-  assert.deepEqual(pageModel(usagePage({ grokEstimate: true, geminiPlanEstimate: true }), { now: NOW }).blocks.usage.notes,
-    [USAGE_GROK_NOTE, USAGE_GEMINI_PLAN_NOTE]);
-});
-
-test('usage: each relay\'s share; a sleeping one with its last known values and their time, an older one needing a newer OAR', () => {
-  const fixed = (value) => (value ? 'at 10:42' : '');
-  const model = pageModel(usagePage(), { now: NOW, formatTime: fixed }).blocks.usage;
-  assert.deepEqual(model.relays, [
-    'This relay: 3 turns · 900 input · 40 output · — cache · $0.40.',
-    'lab-relay: asleep, last known values from at 10:42: 2 turns · 900 input · 40 output · — cache · $0.40.',
-  ]);
-  const older = usagePage({}, (relays) => [relays[0], { ...relays[1], reachable: true, error: undefined, usage: null, usageAt: null, usageMissing: true }]);
-  assert.equal(pageModel(older, { now: NOW }).blocks.usage.relays[1], 'lab-relay: usage needs a newer OAR there.');
-  const unknown = usagePage({}, (relays) => [relays[0], { ...relays[1], usage: null, usageAt: null }]);
-  assert.equal(pageModel(unknown, { now: NOW }).blocks.usage.relays[1], 'lab-relay: asleep, no usage known yet.');
-  const cut = usagePage({}, (relays) => [relays[0], { ...relays[1], reachable: true, usage: share({ truncated: true }) }]);
-  assert.equal(pageModel(cut, { now: NOW }).blocks.usage.relays[1], 'lab-relay: 2 turns · 900 input · 40 output · — cache · $0.40. Its oldest turns without a slice are left out.');
-  // This relay alone: no share lines.
-  assert.deepEqual(pageModel(usagePage({}, (relays) => [relays[0]]), { now: NOW }).blocks.usage.relays, []);
-  const root = render(usagePage(), { formatTime: fixed });
-  assert.equal(root.querySelectorAll('.project-usage-relay').length, 2);
-});
-
-test('usage: the time a sleeping relay was last known reads as this browser\'s clock time, with the day once it is not today', () => {
-  const at = new Date(2026, 11, 3, 10, 42);
-  assert.equal(usageTimeText(at.toISOString(), new Date(2026, 11, 3, 18, 0).getTime()), '10:42');
-  assert.equal(usageTimeText(at.toISOString(), new Date(2026, 11, 5, 9, 0).getTime()), '3 Dec, 10:42');
-  assert.equal(usageTimeText('', NOW), '');
-  assert.equal(usageTimeText('not a time', NOW), '');
-});
-
-test('usage: each measure shows only its columns', () => {
-  const tokens = pageModel(usagePage({ measure: 'tokens' }), { now: NOW }).blocks.usage;
-  assert.deepEqual(tokens.columns.map((column) => column.id), ['turns', 'input', 'output', 'cache']);
-  assert.equal(tokens.totalsText, 'In all: 5 turns · 12.5k input · 980 output · 4.5M cache');
-  const cost = pageModel(usagePage({ measure: 'cost' }), { now: NOW }).blocks.usage;
-  assert.deepEqual(cost.columns.map((column) => column.id), ['turns', 'cost']);
-  assert.equal(cost.totalsText, 'In all: 5 turns · $1.20 + $3.40 estimate (2 turns without a cost · part of the cost not known)');
-  const root = render(usagePage({ measure: 'cost' }));
-  assert.deepEqual([...root.querySelectorAll('.project-usage-slices thead th')].map((node) => node.textContent), ['Slice', 'Turns', 'Cost']);
-  const both = pageModel(usagePage(), { now: NOW }).blocks.usage;
-  assert.deepEqual(both.columns.map((column) => column.id), ['turns', 'input', 'output', 'cache', 'cost']);
-});
-
-test('usage: nothing counted yet says counting starts now; a relay that cannot count says so', () => {
-  const none = usage({ since: null, totals: sums(), noSlice: null, milestones: [], slices: [] });
-  const model = pageModel(page({ usage: none }), { now: NOW }).blocks.usage;
-  assert.equal(model.emptyText, 'No turns counted yet. Counting starts with this version of OAR; earlier turns are not counted.');
-  assert.deepEqual([model.totalsText, model.sinceText, model.tables.length], ['', '', 0]);
-  assert.equal(pageModel(page({ usage: null }), { now: NOW }).blocks.usage.emptyText, 'Usage is not counted on this relay yet.');
-  assert.equal(render(page({ usage: null })).querySelector('[data-block="usage"] .project-usage-empty').textContent, 'Usage is not counted on this relay yet.');
-});
-
-test('usage: slice and milestone titles and relay names are text', () => {
-  const data = usagePage();
-  data.milestones[1].title = HOSTILE;
-  data.milestones[1].slices[0].title = HOSTILE;
-  data.activity[1].name = HOSTILE;
-  const root = render(data, { formatTime: () => '10:42' });
-  const block = root.querySelector('[data-block="usage"]');
-  assert.equal(block.querySelector('img'), null);
-  assert.equal(block.querySelector('.project-usage-milestones .project-usage-label').textContent, HOSTILE);
-  assert.equal(block.querySelector('.project-usage-slices .project-usage-sub').textContent, HOSTILE);
-  assert.ok([...block.querySelectorAll('.project-usage-relay')].some((node) => node.textContent.startsWith(`${HOSTILE}: asleep`)));
-});
-
-test('usage: the tables stack at phone width', async () => {
-  const { PROJECT_PAGE_CSS } = await import('./project-page-view.mjs');
-  const phone = PROJECT_PAGE_CSS.slice(PROJECT_PAGE_CSS.indexOf('@media (max-width: 640px)'));
-  assert.match(phone, /\.project-usage-table thead \{ display: none; \}/);
-  assert.match(phone, /\.project-usage-table td::before \{ content: attr\(data-label\)/);
-  // A caption left as table-caption would be as narrow as a letter.
-  assert.match(phone, /\.project-usage-table caption \{ display: block; \}/);
-});
-
-test('usage: on a wide screen the columns line up from table to table', async () => {
-  const { PROJECT_PAGE_CSS } = await import('./project-page-view.mjs');
-  const wide = PROJECT_PAGE_CSS.slice(0, PROJECT_PAGE_CSS.indexOf('@media'));
-  assert.match(wide, /\.project-usage-table \{[^}]*table-layout: fixed;/);
-  assert.match(wide, /\.project-usage-table th:first-child \{ width: \d+%; \}/);
-});
 
 // ─── A slice folds to its head and owner line ───────────────────────────────
 
@@ -1163,7 +1096,35 @@ test('activity: an implementer or claimer whose session was compacted is still t
   // A checker that was compacted is a checker still.
   const checker = checkPage();
   checker.activity[0].sessions = [working('c-checker-2', 'c-checker')];
-  assert.deepEqual(marks(s3Head(checker)), [['project-activity-spinner', 'img', 'Being verified', '']]);
+  assert.deepEqual(marks(s3Head(checker)), [['project-activity-spinner', 'img', tEn('project.mark.verifying'), '']]);
+});
+
+test('activity: a session the slice names that no activity row is maps to its chain root from the live entries, for the check and for the contributors', () => {
+  const live = (session, root) => ({ session, root, relayId: SELF, here: true, role: 'implementer', model: null, state: 'stale', lastActivityAt: ago(9) });
+  const working = (id, rootId) => ({ id, title: 'At work', sliceId: 'slc_s3', sliceKey: 's3', working: true, lastActivityAt: ago(1), ...(rootId ? { rootId } : {}) });
+  // The slice names c-fixer-2 (no row), the working c-fixer-3 is of the same chain.
+  const maker = checkPage();
+  maker.milestones[1].slices[1].implementers = [{ relayId: SELF, conversationId: 'c-fixer-2' }];
+  maker.milestones[1].slices[1].claimed = null;
+  maker.milestones[1].slices[1].activity = [live('c-fixer-2', 'c-fixer')];
+  maker.activity[0].sessions = [working('c-fixer-3', 'c-fixer')];
+  assert.equal(s3Model(maker).verifying, false, 'the implementer after a compaction, by the slice\'s live entry');
+  // The same root known from the milestone's live entries.
+  maker.milestones[1].slices[1].activity = [];
+  maker.milestones[1].activity = [live('c-fixer-2', 'c-fixer')];
+  assert.equal(s3Model(maker).verifying, false, 'by the milestone\'s live entry');
+  // A checker of another chain still verifies.
+  maker.activity[0].sessions = [working('c-checker-2', 'c-checker')];
+  assert.equal(s3Model(maker).verifying, true);
+  // The claim names c-soil-2 (no row); the contributors name its root c-soil: the owner, hidden.
+  const data = page();
+  const s2 = data.milestones[1].slices[0];
+  s2.links = [];
+  s2.claimed = { ...s2.claimed, conversationId: 'c-soil-2' };
+  s2.contributors = [CONTRIBUTORS[0]];
+  s2.activity = [live('c-soil-2', 'c-soil')];
+  data.activity[0].sessions = [];
+  assert.deepEqual(pageModel(data, { now: NOW }).blocks.milestones.milestones[1].slices[0].contributors, []);
 });
 
 const CONTRIBUTORS = [
@@ -1195,7 +1156,7 @@ test('a slice lists its contributors in its fold: the role, then the session by 
   // Last in the part that folds.
   assert.equal([...body.children].at(-1).className.split(' ')[0], 'project-slice-contributors');
   const box = body.querySelector('.project-slice-contributors');
-  assert.equal(box.querySelector('.project-slice-contributors-title').textContent, 'Contributors');
+  assert.equal(box.querySelector('.project-slice-contributors-title').textContent, tEn('project.contributors.title'));
   const lines = [...box.querySelectorAll('ul.project-slice-contributor-list > li.project-slice-contributor')];
   assert.deepEqual(lines.map((line) => [...line.children].map((node) => node.textContent)), model[0].contributors.map((who) => [who.role, who.text]));
   assert.deepEqual(lines.map((line) => line.children[0].className), Array(5).fill('project-slice-contributor-role'));
@@ -1298,7 +1259,7 @@ test('a slice with nothing to fold shows its head and owner line as before: no b
   assert.ok(row.querySelector(':scope > .project-slice-tools > [data-page-action="slice-menu"]'), 'its ⋮ still, in its strip');
   assert.equal(row.querySelector('.project-slice-body, [data-slice-fold], [aria-expanded], .project-slice-fold-warn'), null);
   assert.ok(!row.classList.contains('has-fold'));
-  assert.equal(row.querySelector('.project-slice-waits').textContent, 'waits on you');
+  assert.equal(row.querySelector('.project-slice-waits').textContent, tEn('project.slice.waitsOnYou'));
   assert.equal(row.querySelector('.project-slice-owner [data-page-action="open"]').dataset.sessionId, 'c-soil');
 });
 
@@ -1308,7 +1269,7 @@ test('folded, the head shows the activity mark, state, warning count, key, title
   assert.deepEqual([...head.children].map((node) => node.className), ['project-activity-slot', 'project-slice-chip', 'project-slice-warn', 'project-slice-key', 'project-slice-title']);
   assert.ok(head.querySelector('.project-activity-spinner[aria-label="Active now"]'));
   assert.equal(head.querySelector('.project-slice-warn').textContent, '⚠ 1');
-  assert.equal(rowOf(root, 's-implemented').querySelector('.project-slice-head .project-slice-waits').textContent, 'waits on you');
+  assert.equal(rowOf(root, 's-implemented').querySelector('.project-slice-head .project-slice-waits').textContent, tEn('project.slice.waitsOnYou'));
   for (const key of FOLDING) {
     const row = rowOf(root, key);
     assert.equal(row.querySelector('.project-slice-head').querySelector('a, button, input, select, textarea, details, summary, [tabindex], [href], [contenteditable]'), null, key);
@@ -1324,7 +1285,7 @@ test('a folded slice whose commit check failed, or that waits on the owner, has 
   assert.equal(mark('s-missing').getAttribute('aria-label'), 'Commit check: not found in the checkout');
   assert.equal(mark('s-missing').getAttribute('role'), 'img');
   assert.equal(mark('s-off').title, 'Commit check: not on the target branch · Waits on you');
-  assert.equal(mark('s-implemented').getAttribute('aria-label'), 'Waits on you');
+  assert.equal(mark('s-implemented').getAttribute('aria-label'), tEn('project.slice.waitsOnYouFold'));
   for (const key of ['s-planned', 's-ready', 's-progress', 's-ok', 's-pending', 's-dropped']) assert.equal(mark(key), null, key);
   assert.match(PROJECT_PAGE_CSS, /button\.project-slice-head\[aria-expanded="true"\] \.project-slice-fold-warn \{ display: none; \}/);
 });
@@ -1341,7 +1302,7 @@ test('a failed check whose warnings the owner all dismissed has no fold mark; on
   const root = render(data);
   const mark = (key) => rowOf(root, key).querySelector('.project-slice-head .project-slice-fold-warn');
   assert.equal(mark('s-missing'), null, 'dismissed: seen');
-  assert.equal(mark('s-off').getAttribute('aria-label'), 'Waits on you');
+  assert.equal(mark('s-off').getAttribute('aria-label'), tEn('project.slice.waitsOnYouFold'));
   assert.equal(mark('s-both').getAttribute('aria-label'), 'Commit check: not found in the checkout', 'another kind still raised');
 });
 
@@ -1378,7 +1339,7 @@ test('the slices unfolded by hand: kept per relay and project, folded again remo
   writeSliceUnfolded(store, SELF, 'prj_walnut', 'slc_a', true, 1002);
   assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_walnut')], ['slc_b', 'slc_a']);
   assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_other')], [], 'another project');
-  assert.deepEqual([...readUnfoldedSlices(store, 'instance-lab', 'prj_walnut')], [], 'another relay');
+  assert.deepEqual([...readUnfoldedSlices(store, 'instance-lab', 'prj_walnut')], [], tEn('project.relay.another'));
   assert.deepEqual([...readUnfoldedSlices(store, '', 'prj_walnut')], [], 'no relay id is not this one');
   writeSliceUnfolded(store, SELF, 'prj_walnut', 'slc_b', false, 1003);
   assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_walnut')], ['slc_a']);
@@ -1430,11 +1391,11 @@ test('Fold all: in the head\'s strip before the funnel, while the milestone show
   assert.deepEqual([...button.parentElement.children].map((node) => node.dataset.pageAction), ['milestone-fold-all', 'milestone-filter', 'milestone-menu']);
   assert.ok(button.closest('.project-milestone').classList.contains('has-three-tools'));
   assert.deepEqual(button.getAttribute('aria-controls').split(' '), FOLDING.map((key) => rowOf(root, key).querySelector('.project-slice-body').id), 'not the slice with nothing to fold');
-  assert.deepEqual(foldAllState(button), ['false', 'Milestone Folds: unfold all slices', 'Unfold all']);
+  assert.deepEqual(foldAllState(button), ['false', 'Milestone Folds: unfold all slices', tEn('project.milestone.unfoldAll')]);
   const unfoldFace = button.querySelector('svg path').getAttribute('d');
 
   const one = foldAllOf(render(foldPage(), { unfolded: new Set(['slc_s-ok']) }), 'mil_f');
-  assert.deepEqual(foldAllState(one), ['true', 'Milestone Folds: fold all slices', 'Fold all']);
+  assert.deepEqual(foldAllState(one), ['true', 'Milestone Folds: fold all slices', tEn('project.milestone.foldAll')]);
   assert.notEqual(one.querySelector('svg path').getAttribute('d'), unfoldFace, 'its face follows too');
   assert.equal(one.querySelector('svg').getAttribute('aria-hidden'), 'true');
 
@@ -1512,7 +1473,7 @@ test('the milestones opened or closed by hand: kept per relay and project, the l
   writeMilestoneFold(store, SELF, 'prj_walnut', 'mil_2', false, 1003);
   assert.deepEqual(kept('prj_walnut'), { mil_1: true, mil_2: false }, 'the last choice wins');
   assert.deepEqual(kept('prj_other'), {}, 'another project');
-  assert.deepEqual(kept('prj_walnut', 'instance-lab'), {}, 'another relay');
+  assert.deepEqual(kept('prj_walnut', 'instance-lab'), {}, tEn('project.relay.another'));
   assert.deepEqual(Object.fromEntries(readMilestoneFolds(store, '', 'prj_walnut')), {}, 'no relay id is not this one');
   assert.deepEqual([...readUnfoldedSlices(store, SELF, 'prj_walnut')], [], 'apart from the slices');
 
@@ -1585,7 +1546,7 @@ test('page funnel: All shows every milestone; Unfinished leaves out the closed o
   assert.deepEqual(optionsOf(finishedFilter(finishedPage().milestones)), [['all', 4, true], ['unfinished', 2, false], ['finished', 2, false]]);
   const chosen = finishedFilter(finishedPage().milestones, { mode: 'finished' });
   assert.deepEqual(optionsOf(chosen), [['all', 4, false], ['unfinished', 2, false], ['finished', 2, true]]);
-  assert.deepEqual(chosen.options.map((option) => [option.label, option.hint || '']), [['All', ''], ['Unfinished', 'open and parked'], ['Finished', 'closed']]);
+  assert.deepEqual(chosen.options.map((option) => [option.label, option.hint || '']), [[tEn('project.filter.all'), ''], [tEn('project.filter.unfinished'), tEn('project.filter.unfinishedHint')], [tEn('project.filter.finished'), 'closed']]);
   assert.deepEqual([...chosen.hidden], ['mil_2', 'mil_3']);
   assert.equal(finishedFilter(finishedPage().milestones, { mode: 'nonsense' }).mode, 'all', 'an unknown choice shows everything');
 
@@ -1593,7 +1554,6 @@ test('page funnel: All shows every milestone; Unfinished leaves out the closed o
   const allModel = pageModel(finishedPage(), { now: NOW });
   const onModel = pageModel(finishedPage(), { now: NOW, filterMode: 'unfinished' });
   assert.deepEqual(onModel.progress, allModel.progress);
-  assert.deepEqual(onModel.blocks.usage, allModel.blocks.usage);
   assert.deepEqual(onModel.blocks.milestones.milestones.map((m) => [m.id, m.progress, m.hidden]),
     allModel.blocks.milestones.milestones.map((m) => [m.id, m.progress, m.id === 'mil_1' || m.id === 'mil_4']));
   assert.equal(unfinished.querySelector('.project-page-head .project-progress-label').textContent, all.querySelector('.project-page-head .project-progress-label').textContent);
@@ -1638,7 +1598,7 @@ test('page search: milestone titles and keys, slice keys, titles and owner sessi
 
   const none = renderProjectPage(doc, finishedPage(), { now: NOW, search: 'zzz' });
   assert.deepEqual(shownMilestones(none), []);
-  assert.equal(none.querySelector('.project-page-milestones .project-page-empty').textContent, 'No match.');
+  assert.equal(none.querySelector('.project-page-milestones .project-page-empty').textContent, tEn('project.milestones.noMatch'));
 
   // With the funnel's choice: both apply.
   const both = renderProjectPage(doc, finishedPage(), { now: NOW, search: 'slice', filterMode: 'unfinished' });
@@ -1657,16 +1617,17 @@ test('page search: whether it leaves a slice out, by the slice\'s id or key', ()
   assert.equal(searchHidesSlice(finishedPage(), 'beds', 'slc_nope'), false, 'not on the page');
 });
 
-test('the pinned bar: ← Projects on the left; Add milestone, the funnel and 🔄 on the right, the last two square icon buttons with their names; nothing of the filter in the head; only ← Projects while the page loads', () => {
+test('the pinned bar: ← Projects on the left; Add milestone, the funnel, 📈 and 🔄 on the right, the last three square icon buttons with their names; nothing of the filter in the head; only ← Projects while the page loads', () => {
   const root = renderProjectPage(doc, finishedPage(), { now: NOW });
   const bar = root.querySelector(':scope > .project-page-toolbar');
   assert.deepEqual([...bar.children].map((node) => node.className), ['project-page-back', 'project-page-toolbar-actions']);
   const buttons = [...bar.querySelectorAll('.project-page-toolbar-actions > button')];
-  assert.deepEqual(buttons.map((node) => [node.dataset.pageAction, node.getAttribute('aria-label'), node.type]), [['add-milestone', 'Add milestone', 'button'], ['page-filter', 'Filter', 'button'], ['refresh', 'Refresh', 'button']]);
+  assert.deepEqual(buttons.map((node) => [node.dataset.pageAction, node.getAttribute('aria-label'), node.type]), [['add-milestone', tEn('project.milestoneDialog.addTitle'), 'button'], ['page-filter', tEn('project.filter.button'), 'button'], ['usage', tEn('projects.usage.button'), 'button'], ['refresh', tEn('common.action.refresh'), 'button']]);
   const [add, ...icons] = buttons;
   assert.ok(icons.every((node) => node.classList.contains('project-page-icon')));
-  assert.equal(icons[1].textContent, '🔄');
-  assert.equal(icons[1].title, 'Refresh');
+  assert.equal(icons[1].textContent, '📈');
+  assert.equal(icons[2].textContent, '🔄');
+  assert.equal(icons[2].title, tEn('common.action.refresh'));
   // A + and its words; the + is not read out, the words are its name.
   assert.equal(add.textContent, '+Add milestone');
   assert.equal(add.querySelector('.project-page-add-icon').getAttribute('aria-hidden'), 'true');
@@ -1700,9 +1661,9 @@ test('the ⚙ sits between the funnel and 🔄 when the project has settings her
   const root = renderProjectPage(doc, finishedPage(), { now: NOW, settings });
   assert.equal(calls.length, 1);
   const icons = [...root.querySelectorAll('.project-page-toolbar-actions > button.project-page-icon')];
-  assert.deepEqual(icons.map((node) => node.dataset.pageAction), ['page-filter', 'settings', 'refresh']);
+  assert.deepEqual(icons.map((node) => node.dataset.pageAction), ['page-filter', 'settings', 'usage', 'refresh']);
   const gear = icons[1];
-  assert.deepEqual([gear.getAttribute('aria-label'), gear.getAttribute('aria-haspopup'), gear.type], ['Project settings', 'dialog', 'button']);
+  assert.deepEqual([gear.getAttribute('aria-label'), gear.getAttribute('aria-haspopup'), gear.type], [tEn('project.toolbar.settings'), 'dialog', 'button']);
   assert.ok(gear.classList.contains('project-page-icon'));
   assert.equal(gear.querySelector('.project-page-gear-dot'), null);
   assert.equal(root.querySelector('.project-move-status'), null);
@@ -1744,20 +1705,20 @@ test('page funnel: every milestone left out says why', () => {
   closed.milestones = closed.milestones.filter((m) => m.state === 'closed');
   const all = renderProjectPage(doc, closed, { now: NOW, filterMode: 'unfinished' });
   assert.deepEqual(shownMilestones(all), []);
-  assert.equal(all.querySelector('.project-page-milestones .project-page-empty').textContent, 'Every milestone is finished and hidden.');
+  assert.equal(all.querySelector('.project-page-milestones .project-page-empty').textContent, tEn('project.milestones.allFinishedHidden'));
   const open = page();
   open.milestones = open.milestones.filter((m) => m.state !== 'closed');
-  assert.equal(pageModel(open, { now: NOW, filterMode: 'finished' }).blocks.milestones.emptyText, 'No milestone is finished yet.');
+  assert.equal(pageModel(open, { now: NOW, filterMode: 'finished' }).blocks.milestones.emptyText, tEn('project.milestones.noneFinished'));
   assert.equal(pageModel(closed, { now: NOW }).blocks.milestones.emptyText, '');
 });
 
 test('a filter popover: a search field on top, then the choices with their counts; updated in place; checkboxes and action buttons for a milestone\'s', () => {
   const options = finishedFilter(finishedPage().milestones, { mode: 'unfinished' }).options;
-  const node = filterPopoverNode(doc, { id: 'pop-1', label: 'Filter milestones', searchLabel: 'Search', placeholder: 'Key', search: '<b>s2</b>', name: 'mode', legend: 'Milestones', options });
-  assert.deepEqual([node.id, node.getAttribute('role'), node.getAttribute('aria-label')], ['pop-1', 'dialog', 'Filter milestones']);
+  const node = filterPopoverNode(doc, { id: 'pop-1', label: tEn('project.filter.milestonesLabel'), searchLabel: 'Search', placeholder: 'Key', search: '<b>s2</b>', name: 'mode', legend: tEn('project.filter.milestonesLegend'), options });
+  assert.deepEqual([node.id, node.getAttribute('role'), node.getAttribute('aria-label')], ['pop-1', 'dialog', tEn('project.filter.milestonesLabel')]);
   const field = node.firstElementChild;
   assert.deepEqual([field.tagName, field.type, field.value, field.getAttribute('aria-label'), field.placeholder], ['INPUT', 'search', '<b>s2</b>', 'Search', 'Key']);
-  assert.equal(node.querySelector('legend').textContent, 'Milestones');
+  assert.equal(node.querySelector('legend').textContent, tEn('project.filter.milestonesLegend'));
   const radios = () => [...node.querySelectorAll('.project-filter-option > input')].map((input) => [input.type, input.name, input.value, input.checked]);
   assert.deepEqual(radios(), [['radio', 'mode', 'all', false], ['radio', 'mode', 'unfinished', true], ['radio', 'mode', 'finished', false]]);
   const counts = () => [...node.querySelectorAll('.project-filter-option-count')].map((count) => count.textContent);
@@ -1769,9 +1730,9 @@ test('a filter popover: a search field on top, then the choices with their count
   assert.deepEqual(counts(), ['5', '3', '2']);
   assert.equal(node.querySelectorAll('.project-filter-option > input')[0], before, 'in place');
 
-  const boxes = filterPopoverNode(doc, { id: 'pop-2', label: 'Filter slices', searchLabel: 'Search slices', type: 'checkbox', name: 'state', options: [{ value: 'ready', label: 'Ready', count: 1, checked: true }], actions: [{ id: 'all', label: 'All' }, { id: 'none', label: 'None' }] });
+  const boxes = filterPopoverNode(doc, { id: 'pop-2', label: 'Filter slices', searchLabel: tEn('project.filter.searchSlices'), type: 'checkbox', name: 'state', options: [{ value: 'ready', label: tEn('project.state.ready'), count: 1, checked: true }], actions: [{ id: 'all', label: 'All' }, { id: 'none', label: tEn('project.filter.none') }] });
   assert.equal(boxes.querySelector('.project-filter-option > input').type, 'checkbox');
-  assert.deepEqual([...boxes.querySelectorAll('.project-filter-actions > button')].map((button) => [button.dataset.filterAction, button.textContent, button.type]), [['all', 'All', 'button'], ['none', 'None', 'button']]);
+  assert.deepEqual([...boxes.querySelectorAll('.project-filter-actions > button')].map((button) => [button.dataset.filterAction, button.textContent, button.type]), [['all', 'All', 'button'], ['none', tEn('project.filter.none'), 'button']]);
 });
 
 test('the funnel and its popover: lit with the accent, square in the bar, a finger\'s size on a phone, its field big enough not to zoom', () => {
@@ -1801,7 +1762,7 @@ test('page funnel: the choice is All by default, kept per relay and project, All
   assert.equal(readFilterMode(store, SELF, 'prj_walnut'), 'finished');
   assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { mode: 'finished', at: 1000 });
   assert.equal(readFilterMode(store, SELF, 'prj_other'), 'all', 'another project');
-  assert.equal(readFilterMode(store, 'instance-lab', 'prj_walnut'), 'all', 'another relay');
+  assert.equal(readFilterMode(store, 'instance-lab', 'prj_walnut'), 'all', tEn('project.relay.another'));
   assert.equal(readFilterMode(store, '', 'prj_walnut'), 'all', 'no relay id is not this one');
   assert.deepEqual([...readMilestoneFolds(store, SELF, 'prj_walnut')], [], 'apart from the folds');
   writeFilterMode(store, SELF, 'prj_walnut', 'all', 1001);
@@ -1844,6 +1805,42 @@ test('page funnel: storage that throws keeps nothing and throws nothing; a key\'
   writeFilterMode(store, SELF, 'walnut', 'finished', 500);
   moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
   assert.deepEqual(JSON.parse(store.getItem(`${HIDE_FINISHED_PREFIX}${SELF}.prj_walnut`)), { mode: 'unfinished', at: 1000 }, 'the id\'s own entry stays as it was');
+});
+
+test('page funnel: the Releases choice is All by default, kept beside the milestones\' in the one entry; All and All drop it; it moves to the id with them', () => {
+  const store = memoryStorage();
+  const key = (projectId) => `${HIDE_FINISHED_PREFIX}${SELF}.${projectId}`;
+  assert.equal(readReleaseFilter(store, SELF, 'prj_walnut'), 'all', 'All by default');
+  writeReleaseFilter(store, SELF, 'prj_walnut', 'open', 1000);
+  assert.equal(readReleaseFilter(store, SELF, 'prj_walnut'), 'open');
+  assert.equal(readFilterMode(store, SELF, 'prj_walnut'), 'all', 'the milestones stay All');
+  assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { mode: 'all', releases: 'open', at: 1000 });
+  assert.equal(readReleaseFilter(store, SELF, 'prj_other'), 'all', 'another project');
+  assert.equal(readReleaseFilter(store, 'instance-lab', 'prj_walnut'), 'all', tEn('project.relay.another'));
+  writeFilterMode(store, SELF, 'prj_walnut', 'finished', 1001);
+  assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { mode: 'finished', releases: 'open', at: 1001 }, 'the milestones\' choice keeps the Releases\'');
+  writeReleaseFilter(store, SELF, 'prj_walnut', 'released', 1002);
+  assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { mode: 'finished', releases: 'released', at: 1002 }, 'and the other way round');
+  writeReleaseFilter(store, SELF, 'prj_walnut', 'sideways', 1003);
+  assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { mode: 'finished', at: 1003 }, 'an unknown choice is All: not kept');
+  writeFilterMode(store, SELF, 'prj_walnut', 'all', 1004);
+  assert.equal(store.getItem(key('prj_walnut')), null, 'All and All: no entry');
+
+  store.setItem(key('prj_odd'), JSON.stringify({ releases: 'sideways', at: 5 }));
+  assert.equal(readReleaseFilter(store, SELF, 'prj_odd'), 'all');
+  store.setItem(key('prj_old'), JSON.stringify({ on: true, at: 5 }));
+  assert.equal(readReleaseFilter(store, SELF, 'prj_old'), 'all', 'the old Hide finished had no Releases');
+
+  const refuse = () => { throw new Error('quota'); };
+  const broken = { get length() { return refuse(); }, key: refuse, getItem: refuse, setItem: refuse, removeItem: refuse };
+  assert.equal(readReleaseFilter(broken, SELF, 'prj_walnut'), 'all');
+  assert.doesNotThrow(() => writeReleaseFilter(broken, SELF, 'prj_walnut', 'open'));
+  assert.equal(readReleaseFilter(null, SELF, 'prj_walnut'), 'all');
+
+  writeReleaseFilter(store, SELF, 'walnut', 'released', 700);
+  moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
+  assert.deepEqual(JSON.parse(store.getItem(key('prj_walnut'))), { mode: 'all', releases: 'released', at: 700 }, 'the key\'s choice moves to the id');
+  assert.equal(store.getItem(key('walnut')), null);
 });
 
 // ─── A page opened by the project's key ─────────────────────────────────────
@@ -1999,9 +1996,30 @@ test('a merged mark shows next to the state: "merged" when checked, "merged?" wh
   assert.equal(ok.textContent, 'merged');
   assert.equal(ok.title, `Merged: ${'a'.repeat(12)} on main`);
   const pending = rowOf(root, 's-implemented').querySelector('.project-slice-head .project-slice-merged.is-pending');
-  assert.equal(pending.textContent, 'merged?');
+  assert.equal(pending.textContent, tEn('project.merged.pendingMark'));
   assert.match(pending.getAttribute('aria-label'), /check pending/);
   assert.equal(rowOf(root, 's-pending').querySelector('.project-slice-merged'), null);
+});
+
+test('a stale merged mark shows no "merged" on the slice row, as the release card counts it not merged', () => {
+  const first = 'a'.repeat(39) + '1';
+  const rework = 'b'.repeat(39) + '2';
+  const merge = 'c'.repeat(39) + '3';
+  const evidence = (commit) => ({ commit, branch: 'work', at: ago(60) });
+  const mark = { commit: merge, implemented: evidence(first), branch: 'main', at: ago(30), by: { kind: 'relay', relayId: SELF }, check: { result: 'ok' } };
+  const data = foldPage();
+  const slices = data.milestones[0].slices;
+  const at = (key) => slices.find((item) => item.key === key);
+  // Implemented again with another commit since the mark.
+  Object.assign(at('s-implemented'), { implemented: { ...evidence(rework), at: ago(10) }, merged: mark });
+  // Sent back after the mark.
+  Object.assign(at('s-progress'), { implemented: evidence(first), merged: mark });
+  // The mark of the work as it stands still shows.
+  Object.assign(at('s-ok'), { implemented: evidence(first), merged: mark });
+  const root = render(data);
+  assert.equal(rowOf(root, 's-implemented').querySelector('.project-slice-merged'), null, 'implemented again');
+  assert.equal(rowOf(root, 's-progress').querySelector('.project-slice-merged'), null, 'sent back');
+  assert.equal(rowOf(root, 's-ok').querySelector('.project-slice-merged').textContent, 'merged');
 });
 
 test('a slice\'s own target branch shows in its details when it differs from the project\'s, never when it is the same', () => {
@@ -2096,8 +2114,8 @@ test('a milestone\'s filter: by state, by search over key, title and owner in an
   const all = milestoneSliceFilter(slices);
   assert.deepEqual([all.active, all.count, all.states, all.title], [false, 0, [...SLICE_STATES], 'Filter slices: every state']);
   assert.deepEqual(all.options.map((option) => [option.value, option.label, option.count, option.checked]), [
-    ['planned', 'Planned', 2, true], ['ready', 'Ready', 1, true], ['in_progress', 'In progress', 1, true],
-    ['implemented', 'Implemented', 1, true], ['verified', 'Verified', 4, true], ['dropped', 'Dropped', 1, true],
+    ['planned', tEn('project.state.planned'), 2, true], ['ready', tEn('project.state.ready'), 1, true], ['in_progress', tEn('project.state.inProgress'), 1, true],
+    ['implemented', tEn('project.state.implemented'), 1, true], ['verified', tEn('project.state.verified'), 4, true], ['dropped', tEn('project.state.dropped'), 1, true],
   ]);
   assert.equal(milestoneSliceFilter(slices, { states: [...SLICE_STATES] }).active, false, 'every state filters nothing');
 
@@ -2151,7 +2169,7 @@ test('a milestone filtered: only its slices that pass, its funnel lit with how m
 
   const none = render(data, { sliceFilters: new Map([['mil_f', { states: [] }]]) });
   assert.deepEqual(sliceIdsOf(none, 'mil_f'), []);
-  assert.equal(NO_SLICE_MATCHES_TEXT, 'No slice matches');
+  assert.equal(NO_SLICE_MATCHES_TEXT, tEn('project.slices.noMatch'));
   assert.equal(none.querySelector('details[data-milestone-id="mil_f"] .project-milestone-no-match').textContent, NO_SLICE_MATCHES_TEXT);
   assert.ok(none.querySelector('details[data-milestone-id="mil_f"]'), 'the milestone stays');
   assert.equal(render(data, { sliceFilters: new Map([['mil_f', { search: 'zzz' }]]) }).querySelector('.project-milestone-no-match').textContent, NO_SLICE_MATCHES_TEXT);
@@ -2172,7 +2190,7 @@ test('a milestone\'s chosen states: kept per relay, project and milestone, every
   assert.deepEqual(entryOf(store, SLICE_STATES_PREFIX, 'prj_walnut'), { milestones: { mil_2: ['ready', 'verified'] }, at: 1000 });
   writeSliceStateFilter(store, SELF, 'prj_walnut', 'mil_3', [], 1001);
   assert.deepEqual(Object.fromEntries(readSliceStateFilters(store, SELF, 'prj_walnut')), { mil_2: ['ready', 'verified'], mil_3: [] }, 'None is kept too');
-  assert.equal(readSliceStateFilters(store, 'instance-lab', 'prj_walnut').size, 0, 'another relay');
+  assert.equal(readSliceStateFilters(store, 'instance-lab', 'prj_walnut').size, 0, tEn('project.relay.another'));
   assert.equal(readSliceStateFilters(store, SELF, 'prj_other').size, 0, 'another project');
   writeSliceStateFilter(store, SELF, 'prj_walnut', 'mil_3', [...SLICE_STATES], 1002);
   assert.deepEqual([...readSliceStateFilters(store, SELF, 'prj_walnut').keys()], ['mil_2'], 'every state: no entry');
@@ -2204,4 +2222,42 @@ test('a page opened by its key: the milestones\' chosen states move to the id, t
   moveProjectEntries(store, SELF, 'walnut', 'prj_walnut');
   assert.deepEqual(entryOf(store, SLICE_STATES_PREFIX, 'prj_walnut'), { milestones: { mil_1: ['ready'], mil_2: ['dropped'] }, at: 501 });
   assert.equal(store.getItem(`${SLICE_STATES_PREFIX}${SELF}.walnut`), null, 'the key entry is gone');
+});
+
+test('external evidence: one line in the slice body with repo, short commit and checked or unchecked; a verified external slice reads live in its own repo', () => {
+  const commit = 'e'.repeat(39) + '7';
+  const external = { repo: 'https://example.com/acme/tool.git', branch: 'main', note: 'ran its tests', checked: 'unchecked' };
+  const data = page();
+  data.milestones[1].slices.push(
+    slice('s4', { state: 'verified', verified: { commit, note: 'ran its tests', external } }),
+    slice('s5', { state: 'implemented', implemented: { commit, external: { ...external, repo: 'acme-tool', checked: 'ok' } } }),
+  );
+  const root = render(data, { unfolded: new Set(['slc_s4', 'slc_s5']) });
+  const s4 = root.querySelector('[data-slice-id="slc_s4"]');
+  assert.equal(s4.querySelector('.project-slice-external').textContent, `External: https://example.com/acme/tool.git @ ${commit.slice(0, 12)} on main (unchecked)`);
+  assert.equal(s4.querySelector('.project-slice-merged').title, `Live in its own repo https://example.com/acme/tool.git: ${commit.slice(0, 12)} on main`);
+  const s5 = root.querySelector('[data-slice-id="slc_s5"]');
+  assert.equal(s5.querySelector('.project-slice-external').textContent, `External: acme-tool @ ${commit.slice(0, 12)} on main (checked)`);
+  assert.equal(s5.querySelector('.project-slice-merged'), null, 'implemented is not live anywhere yet');
+  const s1 = root.querySelector('[data-slice-id="slc_s1"]');
+  assert.equal(s1.querySelector('.project-slice-external'), null, 'a slice without external evidence has no such line');
+});
+
+test('every slice state has its row class and its own chip rule; the chip keeps its label', () => {
+  const data = page();
+  data.milestones[1].slices = SLICE_STATES.map((state) => slice(`c-${state}`, { state }));
+  const root = render(data);
+  const labels = { planned: tEn('project.state.planned'), ready: tEn('project.state.ready'), in_progress: tEn('project.state.inProgress'), implemented: tEn('project.state.implemented'), verified: tEn('project.state.verified'), dropped: tEn('project.state.dropped') };
+  assert.deepEqual(SLICE_STATES, Object.keys(labels));
+  for (const state of SLICE_STATES) {
+    const row = root.querySelector(`[data-slice-id="slc_c-${state}"]`);
+    assert.ok(row.classList.contains(`is-${state}`), state);
+    assert.equal(row.querySelector('.project-slice-chip').textContent, labels[state]);
+    assert.ok(PROJECT_PAGE_CSS.includes(`.project-slice.is-${state} .project-slice-chip {`), `${state} has a chip rule`);
+  }
+  for (const state of ['planned', 'ready', 'in-progress', 'implemented', 'verified']) {
+    assert.match(PROJECT_PAGE_CSS, new RegExp(`:root \\{[^}]*--chip-${state}: #[0-9a-f]{6};`), `${state} dark`);
+    assert.match(PROJECT_PAGE_CSS, new RegExp(`:root\\[data-theme="light"\\] \\{[^}]*--chip-${state}: #[0-9a-f]{6};`), `${state} light`);
+  }
+  assert.doesNotMatch(PROJECT_PAGE_CSS, /is-verified \.project-slice-chip \{[^}]*--accent/, 'verified is no longer the accent blue');
 });

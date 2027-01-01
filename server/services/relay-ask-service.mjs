@@ -535,11 +535,21 @@ export function createRelayAskService({
     return out;
   }
 
+  // A pipeline card of this relay's own (not a mirror of another relay's card).
+  const ownPipelineRow = (row) => !!row && row.relay_id === SELF && PIPELINE_SYSTEMS.has(systemOf(row));
+
+  /** Whether withdrawPipelineCard(id) would take the card back now: this relay's own pipeline card, still pending. Changes nothing. */
+  function canWithdrawPipelineCard(id) {
+    if (!available) return false;
+    const row = sql.get.get(toText(id));
+    return ownPipelineRow(row) && row.status === 'pending';
+  }
+
   /** The run no longer holds: the relay takes its pipeline card back. */
   function withdrawPipelineCard(id) {
     if (!available) return false;
     const row = sql.get.get(toText(id));
-    if (!row || row.relay_id !== SELF || !PIPELINE_SYSTEMS.has(systemOf(row))) return false;
+    if (!ownPipelineRow(row)) return false;
     const at = isoNow();
     if (!sql.close.run('withdrawn', null, null, at, null, at, row.id).changes) return false;
     log(`${row.id} withdrawn by its pipeline run`);
@@ -946,6 +956,7 @@ export function createRelayAskService({
     createLoopGuardCard,
     createPipelineCard,
     withdrawPipelineCard,
+    canWithdrawPipelineCard,
     pendingLoopGuardCard,
     withdrawLoopGuardCards,
     get,

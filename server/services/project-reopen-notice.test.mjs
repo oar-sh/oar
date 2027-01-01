@@ -77,6 +77,10 @@ function home({ answer = async () => ({ ok: true, told: true }), entries = [LAB_
   const parts = {
     selfRelayId: () => HOME,
     relayEvents: () => ({
+      recordProjectVerification(call) {
+        recorded.push({ verification: true, ...call });
+        return live(call.conversationId);
+      },
       recordProjectReopened(call) {
         recorded.push(call);
         const seen = new Set();
@@ -171,6 +175,10 @@ function pairedRelay({ now = () => Date.parse(AT) } = {}) {
     recordProjectReopened(call) {
       recorded.push(call);
       return call.sessions.map((session) => ({ conversationId: session.conversationId, to: session.conversationId }));
+    },
+    recordProjectVerification(call) {
+      recorded.push({ verification: true, ...call });
+      return call.conversationId;
     },
   };
   const session = (id, { ref = { homeRelayId: HOME, projectId: 'prj_walnut', sliceId: 'slc_soil', setAt: AT }, into = null } = {}) => {
@@ -287,4 +295,41 @@ test('the hourly guard counts a call before the ref check: no_ref probes use up 
   const over = await r.call(ARGS);
   assert.deepEqual([over.body.told, over.body.reason], [false, SKIPPED.rate]);
   assert.deepEqual(r.recorded, []);
+});
+
+// ─── The owner's "Mark verified…" ───────────────────────────────────────────
+
+const VERIFIED = { ok: true, projectId: 'prj_walnut', sliceId: 'slc_soil', state: 'verified', version: 8 };
+
+test('whom a verify by hand tells: the implementer, the claim\'s holder and the session that asked; nobody verified it yet', () => {
+  const held = slice({ state: 'implemented', claimed: agent(LAB, 'c-holder'), verified: { by: agent(LAB, 'c-checker'), proposedBy: agent(HOME, 'c-asker') } });
+  assert.deepEqual(reopenRecipients(held, { verified: true }).map((entry) => [entry.conversationId, entry.roles]), [['c-maker', ['implemented']], ['c-holder', ['claimed']], ['c-asker', ['proposed']]]);
+  assert.deepEqual(reopenRecipients(held).map((entry) => entry.conversationId), ['c-maker', 'c-checker', 'c-asker'], 'a reopen as before');
+});
+
+test('a verify by hand: this relay\'s sessions get a project_verification by hand; a paired relay\'s are sent state verified with byHand', async () => {
+  const h = home();
+  const worked = slice({ state: 'implemented', verified: null, claimed: agent(LAB, 'c-checker') });
+  const { told, done } = h.notice.tell({ project: PROJECT, slice: worked, answer: VERIFIED, note: 'Looked at it.', verified: { overridden: 'missing', verificationId: '' } });
+  assert.deepEqual(told.map((entry) => [entry.relay, entry.conversationId, entry.outcome]), [['this', 'c-maker', 'told'], ['paired', 'c-checker', 'pending']]);
+  assert.equal(h.recorded.length, 1);
+  assert.equal(h.recorded[0].verification, true);
+  assert.equal(h.recorded[0].conversationId, 'c-maker');
+  assert.deepEqual([h.recorded[0].detail.byHand, h.recorded[0].detail.decision, h.recorded[0].detail.state, h.recorded[0].detail.overridden, h.recorded[0].detail.roles], [true, 'verify', 'verified', 'missing', ['implemented']]);
+  await done;
+  assert.deepEqual([h.requests[0].body.args.state, h.requests[0].body.args.byHand, h.requests[0].body.args.roles], ['verified', true, ['claimed']]);
+});
+
+test('a paired relay takes state verified only by hand, and tells it as a project_verification', async () => {
+  const r = pairedRelay();
+  r.session('c-checker');
+  const plain = await r.call({ ...ARGS, state: 'verified' });
+  assert.equal(plain.status, 400);
+  assert.deepEqual(r.recorded, []);
+  const ok = await r.call({ ...ARGS, state: 'verified', byHand: true, overridden: 'not_on_target', roles: ['claimed'] });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.told, true);
+  assert.equal(r.recorded.length, 1);
+  assert.equal(r.recorded[0].verification, true);
+  assert.deepEqual([r.recorded[0].detail.byHand, r.recorded[0].detail.overridden, r.recorded[0].detail.roles, r.recorded[0].relay.id], [true, 'not_on_target', ['claimed'], HOME]);
 });

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // The task console, against the shared e2e relay. A task row names a real
 // file under the OS temp dir as its `outputPath`; the relay reads that file
@@ -140,7 +141,7 @@ test.describe("task console", () => {
       // "Load earlier" prepends the older lines.
       const earlier = page.locator("#task-console-earlier");
       await expect(earlier).toBeVisible();
-      await expect(earlier).toHaveText("Load earlier");
+      await expect(earlier).toHaveText(tEn("tasks.console.loadEarlier"));
       await earlier.click();
       await expect(body).toContainText("compile step 0001 of the lantern bundle");
       await expect(earlier).toBeHidden();
@@ -173,7 +174,7 @@ test.describe("task console", () => {
         && req.url().includes(`/background-task/${encodeURIComponent(taskId)}/stop`));
       await page.locator("#task-console-stop").click();
       await stopRequest;
-      await expect(page.locator("#task-console-stop")).toHaveText("Stopping…");
+      await expect(page.locator("#task-console-stop")).toHaveText(tEn("tasks.stopping"));
 
       // Escape closes it.
       await page.keyboard.press("Escape");
@@ -260,12 +261,12 @@ test.describe("task console", () => {
       await expect(row).toHaveClass(/bg-task-row-ended/);
       await expect(row.locator(".bg-task-outcome")).toHaveText("✘");
       await expect(row.locator(".bg-task-stop")).toHaveCount(0);
-      await expect(page.locator("#background-tasks-summary")).toHaveText("1 finished");
+      await expect(page.locator("#background-tasks-summary")).toHaveText(tEn('bots.panel.finished', { count: 1 }));
 
       await row.locator(`[data-task-console="${taskId}"]`).click();
       await expect(page.locator("#task-console-modal")).toHaveClass(/visible/);
       await expect(page.locator("#task-console-body")).toContainText("glaze too thick, giving up");
-      await expect(page.locator("#task-console-meta")).toContainText("failed, exit code 1");
+      await expect(page.locator("#task-console-meta")).toContainText(tEn("tasks.outcome.failedExit", { code: 1 }));
       await expect(page.locator("#task-console-stop")).toBeHidden();
       await page.locator(".task-console-close").click();
       await expect(page.locator("#task-console-modal")).not.toHaveClass(/visible/);

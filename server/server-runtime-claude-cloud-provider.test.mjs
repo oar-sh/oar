@@ -74,7 +74,7 @@ test('the cloud launch environment is the kind and the model: no login, no key',
 test('the clear chain the runtime runs removes a stale cloud kind before binding another provider', () => {
   assert.match(
     launchEnvSource,
-    /const cleared = applyCodexPlanProviderEnvironment\(applyOpenAICodexProviderEnvironment\(applyGeminiPlanProviderEnvironment\(applyModelBridgeProviderEnvironment\(applyClaudeApiProviderEnvironment\(applyDeepSeekProviderEnvironment\(applyClaudeCloudProviderEnvironment\(applyCopilotSdkProviderEnvironment\(applyGrokProviderEnvironment\(applyCursorProviderEnvironment\(applyClaudeProviderEnvironment\(applyOpenAIProviderEnvironment\(sessionWorkerLaunchEnv\)\)\)\)\)\)\)\)\)\)\)\);/,
+    /const cleared = applyImageWorkerEnvironment\(applyCodexPlanProviderEnvironment\(applyOpenAICodexProviderEnvironment\(applyGeminiPlanProviderEnvironment\(applyModelBridgeProviderEnvironment\(applyClaudeApiProviderEnvironment\(applyDeepSeekProviderEnvironment\(applyClaudeCloudProviderEnvironment\(applyCopilotSdkProviderEnvironment\(applyGrokProviderEnvironment\(applyCursorProviderEnvironment\(applyClaudeProviderEnvironment\(applyOpenAIProviderEnvironment\(sessionWorkerLaunchEnv\)\)\)\)\)\)\)\)\)\)\)\)\);/,
   );
   // The same chain, run for real: a base environment that names the cloud
   // worker must not leak it into a GitHub session's launch.

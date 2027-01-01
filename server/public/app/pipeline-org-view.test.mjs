@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 import {
   arrangePipelines,
   createOrganizerActions,
@@ -18,7 +20,7 @@ import { renderPipelineList } from './pipelines-view.mjs';
 
 const { document: doc } = new JSDOM('<!doctype html><body></body>').window;
 
-const row = (key, extra = {}) => ({ id: `ppl_${key}`, key, title: '', state: 'active', version: 1, updatedAt: '2026-12-01T08:00:00.000Z', controls: [], ...extra });
+const row = (key, extra = {}) => ({ id: `ppl_${key}`, key, title: '', state: 'active', version: 1, updatedAt: '2026-12-01T08:00:00.000Z', controls: [], ...extra }); // i18n-ignore: state, attention and group-by values are data
 const EMPTY_ORG = { quick: [], sort: 'name', tagCounts: {} };
 const VIEW = { search: '', tags: [], attention: false };
 const orgState = (organizer = EMPTY_ORG, view = VIEW, extra = {}) => ({ view, tagEditor: null, picker: null, quickEdit: false, organizer, ...extra });
@@ -42,7 +44,7 @@ test('search: key, title and the use line, case-insensitive', () => {
 test('chips AND together; Needs attention keeps only pipelines with a reason', () => {
   const list = [
     row('a', { org: { pinned: null, tags: ['nightly', 'assets'] }, attention: [] }),
-    row('b', { org: { pinned: null, tags: ['nightly'] }, attention: ['problems'] }),
+    row('b', { org: { pinned: null, tags: ['nightly'] }, attention: ['problems'] }), // i18n-ignore: state, attention and group-by values are data
     row('c', { org: { pinned: null, tags: ['assets'] }, attention: ['agents_off_by_edit'] }),
   ];
   assert.deepEqual(arrangePipelines(list, { tags: ['nightly'] }).rest.map((p) => p.key), ['a', 'b']);
@@ -55,7 +57,7 @@ test('sort: name keeps the relay\'s order, last run puts never-run last, last ch
   const list = [
     row('a', { updatedAt: '2026-12-01T08:00:00.000Z' }),
     row('b', { updatedAt: '2026-12-03T08:00:00.000Z', runs: { last: { state: 'succeeded', at: '2026-12-02T08:00:00.000Z' } } }),
-    row('c', { updatedAt: '2026-12-02T08:00:00.000Z', runs: { last: { state: 'failed', at: '2026-12-04T08:00:00.000Z' } } }),
+    row('c', { updatedAt: '2026-12-02T08:00:00.000Z', runs: { last: { state: 'failed', at: '2026-12-04T08:00:00.000Z' } } }), // i18n-ignore: state, attention and group-by values are data
   ];
   assert.deepEqual(sortPipelines(list, 'name').map((p) => p.key), ['a', 'b', 'c']);
   assert.deepEqual(sortPipelines(list, 'last_run').map((p) => p.key), ['c', 'b', 'a']);
@@ -81,27 +83,27 @@ test('no organizer data: the plain list; an empty organizer: the same rows plus 
   };
   assert.equal(strip(organized), strip(plain));
   const tools = organized.querySelector('.pipeline-row-org');
-  assert.deepEqual([...tools.querySelectorAll('button')].map((node) => node.textContent || node.querySelector('.pipeline-switch-label')?.textContent), ['🏷', '📌', 'Agents may run', '⚡']);
+  assert.deepEqual([...tools.querySelectorAll('button')].map((node) => node.textContent || node.querySelector('.pipeline-switch-label')?.textContent), ['🏷', '📌', tEn('pipelines.org.agentsMayRun'), '⚡']);
 });
 
 test('a tag an agent added carries 🤖 on its row; the owner\'s does not', () => {
   const list = [row('alpha', { org: { pinned: null, tags: ['nightly', 'ops'], agentTags: ['ops'] } })];
   const root = renderPipelineList(doc, { pipelines: list, org: orgState({ quick: [], sort: 'name', tagCounts: { nightly: 1, ops: 1 } }) });
-  assert.deepEqual([...root.querySelectorAll('.pipeline-row-org [data-pipeline-org-chip]')].map((node) => [node.textContent, node.title]), [['nightly', ''], ['ops 🤖', 'ops, added by an agent']]);
+  assert.deepEqual([...root.querySelectorAll('.pipeline-row-org [data-pipeline-org-chip]')].map((node) => [node.textContent, node.title]), [['nightly', ''], ['ops 🤖', tEn('pipelines.org.tagByAgent', { tag: 'ops' })]]);
 });
 
 test('the header: chips with counts, the attention chip with its count, the sort read back; Clear on an empty result', () => {
   const list = [
-    row('alpha', { org: { pinned: null, tags: ['nightly'] }, attention: ['last_run_failed'], runs: { last: { state: 'failed', at: '2026-12-01T09:00:00.000Z' } } }),
+    row('alpha', { org: { pinned: null, tags: ['nightly'] }, attention: ['last_run_failed'], runs: { last: { state: 'failed', at: '2026-12-01T09:00:00.000Z' } } }), // i18n-ignore: state, attention and group-by values are data
     row('beta', { org: { pinned: null, tags: [] }, attention: ['agents_off_by_edit'], agentsMayRun: false }),
   ];
   const organizer = { quick: [], sort: 'last_change', tagCounts: { nightly: 1 } };
   const root = renderPipelineList(doc, { pipelines: list, org: orgState(organizer) });
-  assert.deepEqual([...root.querySelectorAll('.pipelines-org-chips button')].map((node) => node.textContent), ['Needs attention 2', 'nightly 1']);
+  assert.deepEqual([...root.querySelectorAll('.pipelines-org-chips button')].map((node) => node.textContent), [tEn('pipelines.org.needsAttention', { count: 2 }), 'nightly 1']);
   assert.equal(root.querySelector('[data-pipeline-org-sort]').value, 'last_change');
   const badges = (key) => [...root.querySelector(`[data-pipeline-id="ppl_${key}"]`).querySelectorAll('.pipeline-warn-badge')].map((node) => node.textContent);
-  assert.deepEqual(badges('alpha'), ['last run failed']);
-  assert.deepEqual(badges('beta'), ['agents off after an edit']);
+  assert.deepEqual(badges('alpha'), [tEn('pipelines.org.attentionLastRunFailed')]);
+  assert.deepEqual(badges('beta'), [tEn('pipelines.org.attentionAgentsOff')]);
   const none = renderPipelineList(doc, { pipelines: list, org: orgState(organizer, { search: 'zzz', tags: [], attention: false }) });
   assert.match(none.querySelector('.pipelines-empty').textContent, /No pipeline matches/);
   assert.ok(none.querySelector('[data-pipeline-org-clear]'));
@@ -121,7 +123,7 @@ test('pins: pinned rows first in pin order (never sorted), under Pinned and All 
     row('d', { org: { pinned: null, tags: [] }, updatedAt: '2026-12-07T08:00:00.000Z' }),
   ];
   const root = renderPipelineList(doc, { pipelines: list, org: orgState({ ...EMPTY_ORG, sort: 'last_change' }) });
-  assert.deepEqual([...root.querySelectorAll('.pipelines-group-heading')].map((node) => node.textContent), ['Pinned', 'All pipelines']);
+  assert.deepEqual([...root.querySelectorAll('.pipelines-group-heading')].map((node) => node.textContent), [tEn('pipelines.view.pinned'), tEn('pipelines.view.allPipelines')]);
   assert.deepEqual(keys(root), ['c', 'b', 'd', 'a']);
   assert.ok(root.querySelector('[data-pipeline-id="ppl_c"] [data-pipeline-org-drag]'), 'a pinned row has its handle');
   assert.equal(root.querySelector('[data-pipeline-id="ppl_a"] [data-pipeline-org-drag]'), null);
@@ -130,7 +132,7 @@ test('pins: pinned rows first in pin order (never sorted), under Pinned and All 
 test('the Quick switches bar: hidden with no entries; each kind as a toggle; a draft greyed; pause locked while the file pauses', () => {
   assert.equal(renderQuickBar(doc, { organizer: EMPTY_ORG, pipelines: [row('a')] }), null);
   const a = row('a', { title: 'Alpha', controls: [{ key: 'window', type: 'switch', title: 'Window', value: 'on' }], agentsMayRun: true });
-  const b = row('b', { state: 'draft', paused: true, pausedBy: ['file'] });
+  const b = row('b', { state: 'draft', paused: true, pausedBy: ['file'] }); // i18n-ignore: state, attention and group-by values are data
   const organizer = { ...EMPTY_ORG, quick: [
     { id: 'pq_1', pipelineId: a.id, kind: 'control', controlKey: 'window' },
     { id: 'pq_2', pipelineId: a.id, kind: 'agents_may_run', controlKey: '' },
@@ -140,7 +142,7 @@ test('the Quick switches bar: hidden with no entries; each kind as a toggle; a d
   const bar = renderQuickBar(doc, { organizer, pipelines: [a, b] });
   const entries = [...bar.querySelectorAll('.pipelines-quick-entry')];
   assert.equal(entries.length, 3, 'an entry of a pipeline not listed is not shown');
-  assert.deepEqual(entries.map((node) => node.querySelector('.pipeline-switch-label').textContent), ['Alpha · Window', 'Alpha · Agents may run', 'b · Paused (draft) · paused in the file']);
+  assert.deepEqual(entries.map((node) => node.querySelector('.pipeline-switch-label').textContent), [tEn('pipelines.org.quickLabel', { name: 'Alpha', switch: 'Window' }), tEn('pipelines.org.quickLabel', { name: 'Alpha', switch: tEn('pipelines.org.agentsMayRun') }), tEn('pipelines.org.quickPausedInFile', { label: tEn('pipelines.org.quickLabelDraft', { name: 'b', switch: tEn('pipelines.org.paused') }) })]);
   assert.deepEqual(entries.map((node) => node.querySelector('[role="switch"]').getAttribute('aria-checked')), ['true', 'true', 'true']);
   assert.ok(entries[2].classList.contains('is-draft'));
   assert.equal(entries[2].querySelector('button').disabled, true);
@@ -156,7 +158,7 @@ test('the pause switch on the pipeline page: locked while the file pauses', () =
   const free = renderPauseSwitch(doc, row('a', { paused: true, pausedBy: ['switch'] }));
   assert.equal(free.querySelector('[data-pipeline-pause]').disabled, false);
   assert.equal(free.querySelector('[data-pipeline-pause]').getAttribute('aria-checked'), 'true');
-  const filed = renderPauseSwitch(doc, row('a', { paused: true, pausedBy: ['file'] }));
+  const filed = renderPauseSwitch(doc, row('a', { paused: true, pausedBy: ['file'] })); // i18n-ignore: state, attention and group-by values are data
   assert.equal(filed.querySelector('[data-pipeline-pause]').disabled, true);
   assert.match(filed.textContent, /edit the file to resume/);
   // No organizer (0088 failed): no switch, as the list shows none of it.
@@ -165,13 +167,14 @@ test('the pause switch on the pipeline page: locked while the file pauses', () =
 
 // -- the actions ------------------------------------------------------------------------
 
-function actions(list, organizer = { ...EMPTY_ORG }) {
+const mapStorage = (map) => ({ getItem: (key) => map.get(key) ?? null, setItem: (key, value) => map.set(key, value) });
+
+function actions(list, organizer = { ...EMPTY_ORG }, { store = new Map(), local = new Map(), keepStorage = mapStorage(local) } = {}) {
   const calls = [];
   const flips = [];
   const notices = [];
   let renders = 0;
   let reloads = 0;
-  const store = new Map();
   const org = createOrganizerActions({
     request: async (method, url, body) => {
       calls.push([method, url, body]);
@@ -184,9 +187,10 @@ function actions(list, organizer = { ...EMPTY_ORG }) {
     renderNow: () => { renders += 1; },
     notice: (text) => notices.push(text),
     flip: async (id, key) => flips.push([id, key]),
-    storage: { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) },
+    storage: mapStorage(store),
+    keepStorage,
   });
-  return { org, calls, flips, notices, store, renders: () => renders, reloads: () => reloads };
+  return { org, calls, flips, notices, store, local, renders: () => renders, reloads: () => reloads };
 }
 
 const node = (html) => {
@@ -221,8 +225,75 @@ test('the sort saves; chips and search are kept in the browser', async () => {
   const search = node('<input data-pipeline-org-search>');
   search.value = 'deploy';
   h.org.input(search);
-  assert.deepEqual(JSON.parse(h.store.get('oar-pipelines-organizer-view')), { search: 'deploy', tags: ['nightly'], attention: false, groupBy: 'none' });
+  assert.deepEqual(JSON.parse(h.store.get('oar-pipelines-organizer-view')), { search: 'deploy', tags: ['nightly'], attention: false });
   assert.equal(h.calls.length, 1, 'filters are not sent to the relay');
+});
+
+const GROUP_BY_KEY = 'oar-pipelines-group-by';
+const pickGroupBy = (h, value) => {
+  const pick = node(`<select data-pipeline-org-group-by><option value="${value}">x</option></select>`);
+  pick.value = value;
+  h.org.change(pick);
+};
+
+test('Group by is kept in localStorage across a reload; search and chips stay with the tab', () => {
+  const local = new Map();
+  const first = actions([row('a')], undefined, { local });
+  pickGroupBy(first, 'family');
+  const search = node('<input data-pipeline-org-search>');
+  search.value = 'deploy';
+  first.org.input(search);
+  assert.equal(local.get(GROUP_BY_KEY), 'family');
+  // A reload or relaunch: a new tab session, the same localStorage.
+  const again = actions([row('a')], undefined, { local });
+  assert.equal(again.org.state().view.groupBy, 'family');
+  assert.equal(again.org.state().view.search, '');
+  assert.deepEqual(again.org.state().view.tags, []);
+  // The same tab keeps its search.
+  const sameTab = actions([row('a')], undefined, { local, store: first.store });
+  assert.equal(sameTab.org.state().view.search, 'deploy');
+});
+
+test('Group by: another tab\'s filters never overwrite a newer choice', () => {
+  const local = new Map();
+  const tabA = actions([row('a')], undefined, { local });
+  const tabB = actions([row('a')], undefined, { local });
+  pickGroupBy(tabB, 'family');
+  const search = node('<input data-pipeline-org-search>');
+  search.value = 'deploy';
+  tabA.org.input(search);
+  tabA.org.click(node('<button data-pipeline-org-chip="nightly"></button>'));
+  tabA.org.click(node('<button data-pipeline-org-attention="1"></button>'));
+  tabA.org.click(node('<button data-pipeline-org-clear="1"></button>'));
+  assert.equal(local.get(GROUP_BY_KEY), 'family');
+  assert.equal(actions([row('a')], undefined, { local }).org.state().view.groupBy, 'family');
+});
+
+test('Group by moves once from the old per-session entry, then localStorage wins', () => {
+  const store = new Map([['oar-pipelines-organizer-view', JSON.stringify({ search: '', tags: [], attention: false, groupBy: 'group' })]]);
+  const local = new Map();
+  const h = actions([row('a')], undefined, { store, local });
+  assert.equal(h.org.state().view.groupBy, 'group');
+  assert.equal(local.get(GROUP_BY_KEY), 'group', 'the old choice is written to localStorage');
+  local.set(GROUP_BY_KEY, 'none'); // i18n-ignore: state, attention and group-by values are data
+  assert.equal(actions([row('a')], undefined, { store, local }).org.state().view.groupBy, 'none', 'localStorage wins over the old entry'); // i18n-ignore: state, attention and group-by values are data
+  pickGroupBy(h, 'family');
+  assert.equal(JSON.parse(store.get('oar-pipelines-organizer-view')).groupBy, undefined, 'the session entry no longer carries it');
+});
+
+test('Group by: missing, unknown or broken values and throwing storage fall back to none', () => {
+  const groupBy = (opts) => actions([row('a')], undefined, opts).org.state().view.groupBy;
+  assert.equal(groupBy({}), 'none'); // i18n-ignore: state, attention and group-by values are data
+  assert.equal(groupBy({ local: new Map([[GROUP_BY_KEY, 'colour']]) }), 'none'); // i18n-ignore: state, attention and group-by values are data
+  assert.equal(groupBy({ local: new Map([[GROUP_BY_KEY, '']]) }), 'none'); // i18n-ignore: state, attention and group-by values are data
+  assert.equal(groupBy({ store: new Map([['oar-pipelines-organizer-view', '{not json']]) }), 'none'); // i18n-ignore: state, attention and group-by values are data
+  assert.equal(groupBy({ store: new Map([['oar-pipelines-organizer-view', JSON.stringify({ groupBy: 42 })]]) }), 'none'); // i18n-ignore: state, attention and group-by values are data
+  const throwing = { getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('denied'); } };
+  const h = actions([row('a')], undefined, { keepStorage: throwing, store: new Map([['oar-pipelines-organizer-view', JSON.stringify({ groupBy: 'family' })]]) });
+  assert.equal(h.org.state().view.groupBy, 'none', 'a throwing localStorage keeps nothing'); // i18n-ignore: state, attention and group-by values are data
+  assert.doesNotThrow(() => pickGroupBy(h, 'group'));
+  assert.equal(h.org.state().view.groupBy, 'group');
+  assert.equal(groupBy({ keepStorage: null }), 'none'); // i18n-ignore: state, attention and group-by values are data
 });
 
 test('each Quick switch kind calls its existing route; pause calls /pause, never the save', async () => {
@@ -292,10 +363,10 @@ test('Group by: group: sections in the owner\'s order, sub-groups after their pa
   const root = renderPipelineList(doc, { pipelines: grouped(), org: orgState(GROUP_ORG, by('group')) });
   assert.equal(root.querySelector('[data-pipeline-org-group-by]').value, 'group');
   assert.ok(root.querySelector('[data-pipeline-org-group-new]'));
-  assert.deepEqual(sectionNames(root), ['Nightly (2)', 'Assets (1)', 'Reports 🤖 (0)', 'Not in a group (1)']);
+  assert.deepEqual(sectionNames(root), ['Nightly (2)', 'Assets (1)', 'Reports 🤖 (0)', `${tEn('pipelines.org.notInGroup')} (1)`]);
   assert.deepEqual(keys(root), ['b', 'a', 'c', 'd'], 'the pinned row first, then each group in its order');
   const nightly = root.querySelector('[data-pipeline-org-section="pg_1"]');
-  assert.equal(nightly.querySelector('li.pipeline-row-copy').textContent, '📌 b · pinned above');
+  assert.equal(nightly.querySelector('li.pipeline-row-copy').textContent, tEn('pipelines.org.pinnedAbove', { name: 'b' }));
   assert.equal(nightly.querySelector('[data-pipeline-id="ppl_b"]'), null, 'the copy is no second row');
   assert.ok(root.querySelector('[data-pipeline-org-section="pg_2"].is-sub'));
   assert.ok(root.querySelector('[data-pipeline-org-section=""] [data-pipeline-org-drag-row="ppl_d"]'), 'rows in a section have a drag handle');
@@ -303,18 +374,18 @@ test('Group by: group: sections in the owner\'s order, sub-groups after their pa
   assert.ok(root.querySelector('[data-pipeline-org-section="pg_1"] [data-pipeline-org-group-sub]'));
   // Collapsed: the rows and the sub-groups go; the arrow says so.
   const folded = renderPipelineList(doc, { pipelines: grouped(), org: orgState({ ...GROUP_ORG, groups: GROUPS.map((g) => (g.id === 'pg_1' ? { ...g, collapsed: true } : g)) }, by('group')) });
-  assert.deepEqual(sectionNames(folded), ['Nightly (2)', 'Reports 🤖 (0)', 'Not in a group (1)']);
+  assert.deepEqual(sectionNames(folded), ['Nightly (2)', 'Reports 🤖 (0)', `${tEn('pipelines.org.notInGroup')} (1)`]);
   assert.equal(folded.querySelector('[data-pipeline-org-collapse="pg_1"]').getAttribute('aria-expanded'), 'false');
   assert.deepEqual(keys(folded), ['b', 'd']);
   // A search hides empty groups; no grouping is the plain arrangement.
   const searched = renderPipelineList(doc, { pipelines: grouped(), org: orgState(GROUP_ORG, { ...by('group'), search: 'd' }) });
-  assert.deepEqual(sectionNames(searched), ['Not in a group (1)']);
-  assert.equal(sectionPipelines({ pinned: [], rest: [] }, GROUP_ORG, 'none'), null);
+  assert.deepEqual(sectionNames(searched), [`${tEn('pipelines.org.notInGroup')} (1)`]);
+  assert.equal(sectionPipelines({ pinned: [], rest: [] }, GROUP_ORG, 'none'), null); // i18n-ignore: state, attention and group-by values are data
 });
 
 test('Group by: family: a frame per family with Make a group from this family, then Not in a family', () => {
   const root = renderPipelineList(doc, { pipelines: grouped(), org: orgState(GROUP_ORG, by('family')) });
-  assert.deepEqual(sectionNames(root), ['a (2)', 'Not in a family (1)']);
+  assert.deepEqual(sectionNames(root), ['a (2)', `${tEn('pipelines.org.notInFamily')} (1)`]);
   assert.ok(root.querySelector('.pipelines-org-section.is-family [data-pipeline-org-family="fam:a"]'));
   assert.equal(root.querySelector('[data-pipeline-org-section]'), null, 'families take no drops');
   assert.equal(root.querySelector('[data-pipeline-org-group-new]'), null);
@@ -327,7 +398,7 @@ test('the row\'s 📁 opens Move to group…; an entry posts the groupId (none: 
   assert.equal(h.org.state().moveMenu, 'ppl_d');
   const root = renderPipelineList(doc, { pipelines: list, org: { ...h.org.state(), organizer: GROUP_ORG } });
   const items = [...root.querySelectorAll('[data-pipeline-org-move-of="ppl_d"]')];
-  assert.deepEqual(items.map((item) => [item.textContent, item.disabled]), [['Nightly', false], ['↳ Assets', false], ['Reports', false], ['Not in a group', true]]);
+  assert.deepEqual(items.map((item) => [item.textContent, item.disabled]), [['Nightly', false], ['↳ Assets', false], ['Reports', false], [tEn('pipelines.org.notInGroup'), true]]);
   assert.ok(items.every((item) => item.getAttribute('role') === 'menuitem'));
   h.org.click(items[1]);
   h.org.click(node('<button data-pipeline-org-move-to="" data-pipeline-org-move-of="ppl_a"></button>'));
@@ -383,7 +454,7 @@ test('group writes: new, sub-group, rename, a family\'s group with a free name, 
   const pick = node('<select data-pipeline-org-group-by><option value="family">f</option></select>');
   pick.value = 'family';
   h.org.change(pick);
-  assert.equal(JSON.parse(h.store.get('oar-pipelines-organizer-view')).groupBy, 'family');
+  assert.equal(h.local.get('oar-pipelines-group-by'), 'family');
   assert.equal(h.calls.length, 6);
 });
 

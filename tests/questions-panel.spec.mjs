@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -26,7 +27,7 @@ const NARROW = { width: 760, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const SHOT_DIR = String(process.env.OAR_E2E_SCREENSHOT_DIR || "").trim();
 
-test.describe.serial("📓 Questions", () => {
+test.describe.serial("📓 Questions", () => { // i18n-ignore: a test title
   test.describe.configure({ timeout: 180_000 });
 
   let relay = null;
@@ -137,7 +138,7 @@ test.describe.serial("📓 Questions", () => {
     await panel.locator(`.inbox-item[data-item-id="${asks.third}"] .inbox-answer-text`).fill("Hourly, for a week");
     await cards.first().locator(".inbox-choice", { hasText: "Option B" }).click();
     await expect(panel).toBeVisible();
-    await expect(panel.locator(".inbox-divider")).toHaveText("Answered in the last day");
+    await expect(panel.locator(".inbox-divider")).toHaveText(tEn("inbox.divider.lastDay"));
     const answered = panel.locator(`.inbox-item[data-item-id="${asks.urgent}"]`);
     await expect(answered.locator(".inbox-item-outcome")).toHaveText("Answered: Option B");
     await expect(panel.locator(`.inbox-item[data-item-id="${asks.third}"] .inbox-answer-text`)).toHaveValue("Hourly, for a week");
@@ -435,7 +436,7 @@ test.describe.serial("📓 stubs", () => {
         // Live: the turn still runs.
         const live = page.locator(`#thinking-indicator .msg-ask-stub[data-ask-id="${ids.live}"]`);
         await expect(live).toHaveText("📓 Question for you · urgent");
-        await expect(live.locator(".msg-ask-stub-urgent")).toHaveText("urgent");
+        await expect(live.locator(".msg-ask-stub-urgent")).toHaveText(tEn("commands.stub.urgent"));
         await shoot(page, `stub-live-${layout}`);
         const answered = await respondAsWorker(turn.messageId, { conversationId: turn.conversationId, text: "The transect plan is ready; one question is in 📓.", model: "gpt-5.4-mini" });
         expect(answered.status, JSON.stringify(answered.payload)).toBe(200);

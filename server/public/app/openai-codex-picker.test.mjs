@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 import {
   OPENAI_CODEX_PICKER_LABEL,
   OPENAI_CODEX_PROVIDER,
@@ -30,11 +32,11 @@ test('Codex is listed once enabled (key set, switched on), as "OpenAI API"; read
 });
 
 test('not ready says why: the key, the switch, then the install', () => {
-  assert.equal(openAICodexNotReadyText({ ready: false, keyConfigured: false, code: 'openai-codex.key_missing' }), 'Set the API key in Settings → Providers → OpenAI API');
-  assert.equal(openAICodexNotReadyText({ ready: false, keyConfigured: true, enabled: false, code: 'openai-codex-disabled' }), 'Switch on "OpenAI API chats in New Chat" in Settings → Providers → OpenAI API');
-  assert.equal(openAICodexNotReadyText({ ready: false, keyConfigured: true, enabled: true, code: 'openai-codex.sdk_missing' }), 'Install the Codex engine in Settings → Providers → OpenAI API');
+  assert.equal(openAICodexNotReadyText({ ready: false, keyConfigured: false, code: 'openai-codex.key_missing' }), tEn('newChat.codex.setKey'));
+  assert.equal(openAICodexNotReadyText({ ready: false, keyConfigured: true, enabled: false, code: 'openai-codex-disabled' }), tEn('newChat.codex.switchOn'));
+  assert.equal(openAICodexNotReadyText({ ready: false, keyConfigured: true, enabled: true, code: 'openai-codex.sdk_missing' }), tEn('newChat.codex.install'));
   assert.deepEqual(openAICodexPickerOption({ ready: false, keyConfigured: true, enabled: true, code: 'openai-codex.hash' }),
-    { value: 'openai-codex', label: 'OpenAI API (Install the Codex engine in Settings → Providers → OpenAI API)' });
+    { value: 'openai-codex', label: tEn('newChat.picker.notReady', { name: 'OpenAI API', why: tEn('newChat.codex.install') }) });
 });
 
 test('the bridge flag: strict true on a payload only', () => {
@@ -46,13 +48,24 @@ test('the status line names the install once: the install\'s own reason, else th
   const base = { keyConfigured: true, enabled: true, ready: false };
   const missing = 'The Codex engine is not installed; install it in Settings → Providers → OpenAI API';
   const { text } = openAICodexStatusText({ ...base, install: { installed: false, verified: false, message: missing } });
-  assert.equal(text, `Not ready: ${missing}.`);
+  assert.equal(text, tEn('newChat.codex.notReady', { why: missing }));
   assert.equal(text.match(/install/gi).length, 2, 'one "not installed", one "install it"');
   assert.equal(openAICodexStatusText({ ...base, install: { installed: false, verified: false, message: null } }).text,
-    'Not ready: Install the Codex engine in Settings → Providers → OpenAI API.');
+    tEn('newChat.codex.notReady', { why: tEn('newChat.codex.install') }));
   // Without the key the key comes first; the install reason follows.
   assert.equal(openAICodexStatusText({ ...base, keyConfigured: false, install: { message: missing } }).text,
-    `Not ready: Set the API key in Settings → Providers → OpenAI API. ${missing}.`);
+    tEn('newChat.codex.notReadyDetail', { why: tEn('newChat.codex.setKey'), detail: missing }));
+});
+
+test('the status line takes the install reason as the caller shows it, by its reasonCode', () => {
+  const base = { keyConfigured: true, enabled: true, ready: false };
+  const install = { installed: false, verified: false, code: 'openai-codex.sdk_missing', reasonCode: 'OPENAI_CODEX_NOT_INSTALLED', message: 'The engine is missing' };
+  const seen = [];
+  const { text } = openAICodexStatusText({ ...base, install }, (given) => { seen.push(given.reasonCode); return 'Translated reason.'; });
+  assert.equal(text, 'Not ready: Translated reason.');
+  assert.deepEqual(seen, ['OPENAI_CODEX_NOT_INSTALLED']);
+  assert.equal(openAICodexStatusText({ ...base, install: { ...install, message: null } }, () => 'never').text,
+    'Not ready: Install the Codex engine in Settings → Providers → OpenAI API.', 'no message, no reason text');
 });
 
 test('the one Codex plan name: words title-cased, raw usage-based ids by their plan, none for unknown', async () => {

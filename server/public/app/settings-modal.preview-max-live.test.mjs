@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // "Maximum live previews" at the top of Settings › Previews: the markup starts
 // at the relay default and the 0..128 range, the label reads "0: no new
@@ -43,7 +44,7 @@ test('the slider is the first setting of the Previews tab, 0 to 128, starting at
   assert.equal(slider().step, '1');
   assert.equal(slider().value, '8');
   assert.equal(label().textContent, '8');
-  assert.match(document.querySelector('label[for="preview-max-live-slider"]').textContent, /Maximum live previews/);
+  assert.match(document.querySelector('label[for="preview-max-live-slider"]').textContent, new RegExp(escapeRe(tEn('shell.settings.previews.maximumLivePreviews'))));
   assert.equal(slider().getAttribute('oninput'), 'previewPreviewMaxLiveSetting(this.value)');
   assert.equal(slider().getAttribute('onchange'), 'updatePreviewMaxLiveSetting(this.value)');
   assert.equal(window.previewPreviewMaxLiveSetting, previewPreviewMaxLiveSetting, 'the inline handlers resolve');
@@ -51,12 +52,12 @@ test('the slider is the first setting of the Previews tab, 0 to 128, starting at
 });
 
 test('the label shows the count, and 0 as no new previews', () => {
-  assert.equal(formatPreviewMaxLiveLabel(0), '0: no new previews');
-  assert.equal(formatPreviewMaxLiveLabel('0'), '0: no new previews');
+  assert.equal(formatPreviewMaxLiveLabel(0), tEn('settings.previews.maxLiveNone'));
+  assert.equal(formatPreviewMaxLiveLabel('0'), tEn('settings.previews.maxLiveNone'));
   assert.equal(formatPreviewMaxLiveLabel(1), '1');
   assert.equal(formatPreviewMaxLiveLabel(128), '128');
   previewPreviewMaxLiveSetting('0');
-  assert.equal(label().textContent, '0: no new previews', 'dragging only moves the label');
+  assert.equal(label().textContent, tEn('settings.previews.maxLiveNone'), 'dragging only moves the label');
 });
 
 test('the slider keeps the default when the load fails', async (t) => {
@@ -85,6 +86,6 @@ test('a loaded value lands on the slider, and a change posts the limit', async (
   assert.match(post.url, /\/api\/settings\/preview-max-live$/);
   assert.deepEqual(post.body, { maxLive: 0 });
   assert.equal(slider().value, '0');
-  assert.equal(label().textContent, '0: no new previews');
+  assert.equal(label().textContent, tEn('settings.previews.maxLiveNone'));
   assert.equal(slider().disabled, false);
 });

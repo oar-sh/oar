@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { expect, test } from "@playwright/test";
 
 import { repoRoot, sleep, startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { attemptOf, relayPresence, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 
 // No turn a fake worker still holds outlives this file.
@@ -151,7 +152,7 @@ test("tiles: a video gets its address in view, remote and archived are marked, a
   await expect(view.locator(".media-tile img")).toHaveCount(0);
   await expect(view.locator(".media-tile-remote .media-tile-remote-host")).toHaveText("127.0.0.1:9");
   await expect(view.locator(".media-tile-badge").filter({ hasText: "🌐" })).toHaveCount(1);
-  await expect(view.locator(".media-gallery-status")).toContainText("1 missing file is not shown.");
+  await expect(view.locator(".media-gallery-status")).toContainText(tEn("media.text.missing", { count: 1 }));
 
   await view.locator('[data-media-filter="session"]').selectOption(sessions.old);
   await expect(view.locator(".media-tile")).toHaveCount(1);
@@ -170,14 +171,14 @@ test("a picture on another site opens as a card with a link out; stepping throug
   await expect(tile).toBeVisible();
   await tile.click();
   const body = page.locator("#file-preview-body");
-  const link = body.getByRole("link", { name: "Open on 127.0.0.1:9" });
+  const link = body.getByRole("link", { name: tEn("media.text.remoteOpen", { host: "127.0.0.1:9" }) });
   await expect(link).toHaveAttribute("href", "http://127.0.0.1:9/remote-sketch.png");
   await expect(link).toHaveAttribute("target", "_blank");
   await expect(link).toHaveAttribute("rel", "noopener noreferrer");
   await expect(body.locator("img, video")).toHaveCount(0);
   await expect(page.locator("#file-preview-open-raw")).toBeHidden();
   // Copy link stays; the arrows move on to the video and back.
-  await expect(page.locator('[data-gallery-action="copy-location"]')).toHaveText("Copy link");
+  await expect(page.locator('[data-gallery-action="copy-location"]')).toHaveText(tEn("common.action.copyLink"));
   await page.keyboard.press("ArrowRight");
   await expect(page.locator("#file-preview-position")).toHaveText("2 / 2");
   await expect(body.locator("video")).toHaveCount(1);

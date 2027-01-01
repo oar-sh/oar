@@ -313,7 +313,7 @@ test('a provider key only in the relay\'s environment is taken out of what a wor
 });
 
 test('the saved keys come from the registered settings; a provider registers by one entry', () => {
-  assert.deepEqual(SAVED_PROVIDER_KEY_SETTINGS.map((entry) => entry.provider), ['deepseek', 'claude-api', 'grok', 'openai-api', 'gemini']);
+  assert.deepEqual(SAVED_PROVIDER_KEY_SETTINGS.map((entry) => entry.provider), ['deepseek', 'claude-api', 'grok', 'qwen', 'openai-api', 'gemini']);
   assert.deepEqual(readSavedProviderKeys({ readSetting }), [SAVED_KEY]);
   assert.deepEqual(readSavedProviderKeys({ readSetting: () => '' }), []);
   assert.deepEqual(readSavedProviderKeys({ readSetting: () => 'short' }), []);

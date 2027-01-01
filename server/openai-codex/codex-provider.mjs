@@ -173,7 +173,10 @@ export function createCodexPlanProvider({ readSetting, writeAppSetting = null, g
   function readiness() {
     // The install's reason in the Codex tab's words: it names that tab's own install row.
     const shared = describeCodexInstall(stateOptions);
-    const install = shared.message ? { ...shared, message: inCodexPlanWords(shared.message) } : shared;
+    // Its own words, so no reasonCode: that code's key holds the OpenAI API tab's sentence.
+    const sharedInstall = { ...shared };
+    delete sharedInstall.reasonCode;
+    const install = shared.message ? { ...sharedInstall, message: inCodexPlanWords(shared.message) } : sharedInstall;
     const isSignedIn = signedIn();
     const enabled = codexPlanSwitchOn(readSetting);
     const code = !isSignedIn ? CODEX_PLAN_CODES.signedOut

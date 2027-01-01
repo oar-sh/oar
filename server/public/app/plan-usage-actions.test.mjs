@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 import { CODEX_PLAN_LIMITS_CHECK_ACTION, CODEX_PLAN_LIMITS_CHECK_URL, GEMINI_PLAN_QUOTA_CHECK_ACTION, GEMINI_PLAN_QUOTA_CHECK_URL, runUsageCardAction } from './plan-usage-actions.mjs';
 import { CODEX_PLAN_LIMITS_CHECK_ACTION as CODEX_PLAN_SERVER_ACTION, CODEX_PLAN_LIMITS_CHECK_ROUTE } from '../../services/plan-usage-codex-plan.mjs';
 
@@ -12,7 +14,7 @@ function fakeButton(action = GEMINI_PLAN_QUOTA_CHECK_ACTION) {
   return {
     dataset: { usageAction: action, provider: 'gemini-plan' },
     disabled: false,
-    textContent: 'Check quota now',
+    textContent: tEn('usage.action.checkQuota'),
     isConnected: true,
     setAttribute: (name, value) => attrs.set(name, value),
     removeAttribute: (name) => attrs.delete(name),
@@ -40,13 +42,13 @@ test('one click: one POST to the check route, then one read of the Gemini card',
   assert.deepEqual(h.posts, [GEMINI_PLAN_QUOTA_CHECK_URL]);
   assert.equal(GEMINI_PLAN_QUOTA_CHECK_URL, '/api/gemini-plan/usage/check');
   assert.equal(button.disabled, true);
-  assert.equal(button.textContent, 'Checking quota…');
+  assert.equal(button.textContent, tEn('usage.action.checkingQuota'));
   assert.deepEqual(h.refreshes, [], 'the card is read after the answer');
   h.release();
   await settle();
   assert.deepEqual(h.refreshes, ['gemini-plan']);
   assert.equal(button.disabled, false);
-  assert.equal(button.textContent, 'Check quota now');
+  assert.equal(button.textContent, tEn('usage.action.checkQuota'));
   assert.deepEqual(h.posts, [GEMINI_PLAN_QUOTA_CHECK_URL]);
 });
 
@@ -92,14 +94,14 @@ test('Check now on the Codex card: one POST to its check route, then one read of
   const h = harness();
   const button = fakeButton(CODEX_PLAN_LIMITS_CHECK_ACTION);
   button.dataset.provider = 'codex-plan';
-  button.textContent = 'Check now';
+  button.textContent = tEn('usage.action.checkNow');
   assert.equal(runUsageCardAction({ target: button }, h.body, h.refresh, { post: h.post }), true);
   assert.deepEqual(h.posts, [CODEX_PLAN_LIMITS_CHECK_URL]);
   assert.equal(CODEX_PLAN_LIMITS_CHECK_URL, CODEX_PLAN_LIMITS_CHECK_ROUTE);
   assert.equal(CODEX_PLAN_LIMITS_CHECK_ACTION, CODEX_PLAN_SERVER_ACTION);
-  assert.equal(button.textContent, 'Checking…');
+  assert.equal(button.textContent, tEn('common.status.checking'));
   h.release();
   await settle();
   assert.deepEqual(h.refreshes, ['codex-plan']);
-  assert.equal(button.textContent, 'Check now');
+  assert.equal(button.textContent, tEn('usage.action.checkNow'));
 });

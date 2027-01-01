@@ -24,21 +24,44 @@
 import { escHtml } from './store.js';
 import { cancelAgentSdkInstall, getAgentSdkStatus, startAgentSdkInstall } from './api-client.js';
 import { updateProviderReadinessInputs } from './provider-readiness.mjs';
+import { fmtDate, t } from './i18n-core.mjs';
 
 export const AGENT_SDK_IDS = Object.freeze(['claude', 'cursor', 'openai', 'gemini', 'codex', 'koffi']);
 const STATES = Object.freeze(['missing', 'installing', 'ready', 'error', 'unsupported']);
 const ACTIONS = Object.freeze(['install', 'retry', 'reinstall', 'cancel']);
-const ACTION_LABELS = Object.freeze({ install: 'Install', retry: 'Retry', reinstall: 'Reinstall', cancel: 'Cancel' });
-// Until the first payload names them.
-const DEFAULT_LABELS = Object.freeze({ claude: 'Claude Agent SDK', cursor: 'Cursor SDK', openai: 'OpenAI SDK', gemini: 'Google Gen AI SDK', codex: 'Codex engine', koffi: 'Windows helper' });
-const STATE_WORDS = Object.freeze({
-  missing: 'Not installed',
-  installing: 'Installing…',
-  ready: 'Installed',
-  error: 'Install failed',
-  unsupported: 'Not available on this platform',
-});
-const LOG_WORDS = Object.freeze({ installing: 'Running', ready: 'Finished', error: 'Failed' });
+function actionLabel(action) {
+  switch (action) {
+    case 'install': return t('common.action.install', 'Install');
+    case 'retry': return t('common.action.retry', 'Retry');
+    case 'reinstall': return t('claude.sdk.reinstall', 'Reinstall');
+    default: return t('common.action.cancel', 'Cancel');
+  }
+}
+// Until the first payload names them (the SDKs' product names stay as they are).
+const DEFAULT_LABELS = Object.freeze({ claude: 'Claude Agent SDK', cursor: 'Cursor SDK', openai: 'OpenAI SDK', gemini: 'Google Gen AI SDK' }); // i18n-ignore: product names
+const defaultLabel = (id) => DEFAULT_LABELS[id]
+  || (id === 'codex' ? t('claude.sdk.codexEngine', 'Codex engine') : id === 'koffi' ? t('claude.sdk.windowsHelper', 'Windows helper') : id);
+// The rows OAR names itself, by row id once the payload is in; the server's
+// label (English, for agents and the API) names only a row this UI does not know.
+const keyedLabel = (id) => (id === 'codex' ? t('claude.sdk.codexEngine', 'Codex engine')
+  : id === 'koffi' ? t('claude.sdk.windowsHelperNamed', 'Windows helper ({name})', { name: 'koffi' }) : '');
+function stateWord(state) {
+  switch (state) {
+    case 'installing': return t('claude.sdk.installing', 'Installing…');
+    case 'ready': return t('claude.sdk.installed', 'Installed');
+    case 'error': return t('claude.sdk.failed', 'Install failed');
+    case 'unsupported': return t('claude.sdk.unsupported', 'Not available on this platform');
+    default: return t('claude.sdk.missing', 'Not installed');
+  }
+}
+function logWord(state) {
+  switch (state) {
+    case 'installing': return t('claude.sdk.logRunning', 'Running');
+    case 'ready': return t('claude.sdk.logFinished', 'Finished');
+    case 'error': return t('claude.sdk.logFailed', 'Failed');
+    default: return '';
+  }
+}
 
 let sdkState = { root: null, host: null, sdks: {} };
 let loadFailed = false;
@@ -65,7 +88,8 @@ function normalizeState(raw) {
 // Codex tab's row says "Codex" for the install OpenAI API's row calls the
 // Codex engine.
 function labelOf(id, status, mount = null) {
-  return String(mount?.dataset?.agentSdkLabel || '').trim() || String(status?.label || '').trim() || DEFAULT_LABELS[id] || id;
+  return String(mount?.dataset?.agentSdkLabel || '').trim()
+    || (status ? keyedLabel(id) : '') || String(status?.label || '').trim() || defaultLabel(id);
 }
 
 /** The Windows helper only where it can exist; the SDK rows always. */
@@ -79,17 +103,17 @@ export function isAgentSdkRowShown(id, snapshot) {
 
 /** "Installed · pinned 0.3.1 · installed 0.3.1", with whose install it waits for. */
 export function agentSdkStatusText(status) {
-  if (!status || typeof status !== 'object') return 'Checking…';
+  if (!status || typeof status !== 'object') return t('common.status.checking', 'Checking…');
   const state = normalizeState(status.state);
   const heldBy = Number(status.heldBy) || 0;
   const parts = [state === 'installing' && heldBy
-    ? `Installing by another OAR process (pid ${heldBy})…`
-    : STATE_WORDS[state]];
+    ? t('claude.sdk.installingElsewhere', 'Installing by another OAR process (pid {pid})…', { pid: heldBy })
+    : stateWord(state)];
   const pinned = String(status.pinned || '').trim();
   const installed = String(status.installed || '').trim();
-  if (pinned) parts.push(`pinned ${pinned}`);
-  if (installed) parts.push(`installed ${installed}`);
-  else if (state !== 'unsupported') parts.push('none installed');
+  if (pinned) parts.push(t('claude.sdk.pinned', 'pinned {version}', { version: pinned }));
+  if (installed) parts.push(t('claude.sdk.installedVersion', 'installed {version}', { version: installed }));
+  else if (state !== 'unsupported') parts.push(t('claude.sdk.noneInstalled', 'none installed'));
   return parts.join(' · ');
 }
 
@@ -106,7 +130,7 @@ function formatRetryTime(iso) {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return '';
   try {
-    return at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return fmtDate(at, { hour: '2-digit', minute: '2-digit' });
   } catch {
     return at.toISOString().slice(11, 16);
   }
@@ -127,16 +151,18 @@ export function agentSdkNoteText(status) {
   const reinstall = reinstallFailureOf(status);
   if (reinstall) {
     const reason = String(reinstall.error).trim().replace(/\.+$/, '');
-    const folder = String(status.dir || status.folder || '').trim() || 'The installed folder';
-    return `Reinstall failed: ${reason}. ${folder} stays in use.`;
+    const folder = String(status.dir || status.folder || '').trim() || t('claude.sdk.installedFolder', 'The installed folder');
+    return t('claude.sdk.reinstallFailed', 'Reinstall failed: {reason}. {folder} stays in use.', { reason, folder });
   }
   const parts = [];
   // "Not available" is the whole story already in the status line.
-  const error = String(status.error || '').trim();
+  const error = status.errorCode === 'CLI_SPAWNS_DISABLED'
+    ? t('claude.sdk.spawnsDisabled', 'cli spawns disabled')
+    : String(status.error || '').trim();
   if (error && state === 'error') parts.push(error);
   if (status.retryAt && state === 'error') {
     const time = formatRetryTime(status.retryAt);
-    if (time) parts.push(`Next automatic retry at ${time}.`);
+    if (time) parts.push(t('claude.sdk.nextRetry', 'Next automatic retry at {time}.', { time }));
   }
   return parts.join(' ');
 }
@@ -154,10 +180,10 @@ export function agentSdkActions(status, { reinstall = true } = {}) {
 }
 
 export function agentSdkLogSummary(status) {
-  const word = status?.kind === 'cancelled' ? 'Cancelled'
-    : reinstallFailureOf(status) ? LOG_WORDS.error
-      : (LOG_WORDS[normalizeState(status?.state)] || 'Install');
-  return `${word} · install log`;
+  const word = status?.kind === 'cancelled' ? t('claude.sdk.logCancelled', 'Cancelled')
+    : reinstallFailureOf(status) ? logWord('error')
+      : (logWord(normalizeState(status?.state)) || t('claude.sdk.logInstall', 'Install'));
+  return t('claude.sdk.logSummary', '{state} · install log', { state: word });
 }
 
 function part(mount, name) {
@@ -172,17 +198,17 @@ function mountSkeleton(mount, id) {
   if (mount.dataset.agentSdkMounted === '1') return;
   mount.dataset.agentSdkMounted = '1';
   const buttons = ACTIONS.map((action) => (
-    `<button type="button" class="summary-btn" data-action="${escHtml(action)}" hidden>${escHtml(ACTION_LABELS[action])}</button>`
+    `<button type="button" class="summary-btn" data-action="${escHtml(action)}" hidden>${escHtml(actionLabel(action))}</button>`
   )).join('');
   mount.innerHTML = `
     <div class="settings-row" style="margin-bottom: 0;">
       <span class="cli-install-label" data-part="label">${escHtml(labelOf(id, null, mount))}</span>
-      <div class="settings-help settings-provider-status" data-part="status" style="flex: 1 1 auto;">Checking…</div>
+      <div class="settings-help settings-provider-status" data-part="status" style="flex: 1 1 auto;">${escHtml(t('common.status.checking', 'Checking…'))}</div>
       <div class="settings-inline-actions">${buttons}</div>
     </div>
     <div class="settings-help settings-provider-status settings-gap-xs" data-part="note" hidden></div>
     <details class="cli-install-log" data-part="log-details" hidden>
-      <summary data-part="log-summary">Install log</summary>
+      <summary data-part="log-summary">${escHtml(t('claude.sdk.logTitle', 'Install log'))}</summary>
       <pre data-part="log"></pre>
     </details>
   `;
@@ -208,7 +234,7 @@ function renderMount(mount, { expandFailure = false } = {}) {
     // The same words as the store's error, which the note shows already.
     const localError = localErrors[id] && localErrors[id] !== String(status?.error || '').trim() ? localErrors[id] : '';
     statusLine.textContent = localError
-      || (!status && loadFailed ? 'Unable to load the SDK status.' : agentSdkStatusText(status));
+      || (!status && loadFailed ? t('claude.sdk.loadFailed', 'Unable to load the SDK status.') : agentSdkStatusText(status));
     statusLine.dataset.state = localError || (!status && loadFailed) ? 'error' : agentSdkStatusState(status);
   }
 
@@ -350,7 +376,7 @@ export async function runAgentSdkAction(sdk, action) {
       : await startAgentSdkInstall(id, { reinstall: wanted === 'reinstall' });
     applyAgentSdkState(payload);
   } catch (error) {
-    localErrors = { ...localErrors, [id]: String(error?.message || 'The SDK request failed.') };
+    localErrors = { ...localErrors, [id]: String(error?.message || t('claude.sdk.requestFailed', 'The SDK request failed.')) };
     // The refusal carried the rows, but as a throw: read them again.
     await refreshAgentSdkRows().catch(() => {});
   } finally {

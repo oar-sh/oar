@@ -11,6 +11,7 @@ import { IS_SHARED_VIEW, closeSummaryModal, escHtml, openSummaryModal } from './
 import { apiFetchOrThrow } from './api-client.js';
 import { getProviderReadiness } from './provider-readiness.mjs';
 import { selectSettingsTab } from './settings-tabs.js';
+import { t } from './i18n-core.mjs';
 import {
   TOOLS_TEXT,
   applyConfirmMessage,
@@ -144,7 +145,7 @@ function openApplyDialog(text, run) {
     bodyHtml: `<p>${escHtml(text)}</p>`
       + '<div class="summary-modal-actions">'
       + `<button id="tools-apply-confirm-btn" class="chat-title-action-btn" type="button">${escHtml(TOOLS_TEXT.applyConfirmButton)}</button>`
-      + '<button id="tools-apply-cancel-btn" class="chat-title-action-btn" type="button">Cancel</button>'
+      + `<button id="tools-apply-cancel-btn" class="chat-title-action-btn" type="button">${escHtml(t('common.action.cancel', 'Cancel'))}</button>`
       + '</div>',
   });
   el('tools-apply-cancel-btn')?.addEventListener('click', () => closeSummaryModal());

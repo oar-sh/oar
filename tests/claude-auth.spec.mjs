@@ -2,6 +2,7 @@ import fs from "fs";
 
 import { expect, test } from "@playwright/test";
 import { relayBaseUrl, relayClaudeCredFile, relayToken } from "./e2e-env.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 // Claude account management (Settings → Providers → Claude) end to end through
 // the real UI. The relay talks to `server/services/fixtures/claude-auth-stub.mjs`
@@ -72,7 +73,7 @@ test.describe.serial("Claude account auth", () => {
     await loadApp(page);
     await openClaudeSettings(page);
 
-    await expectAccountText(page, /Not logged in/i);
+    await expectAccountText(page, new RegExp(escapeRe(tEn('claude.auth.notLoggedIn')), 'i'));
     await expect(reloginBtn(page)).toBeEnabled();
     // Nothing to log out of yet.
     await expect(logoutBtn(page)).toBeDisabled();
@@ -153,7 +154,7 @@ test.describe.serial("Claude account auth", () => {
     await logoutBtn(page).click();
     const dialog = page.locator("#summary-modal");
     await expect(dialog).toHaveClass(/visible/);
-    await expect(page.locator("#summary-modal-title")).toContainText(/Log out of Claude/i);
+    await expect(page.locator("#summary-modal-title")).toContainText(new RegExp(escapeRe(tEn('claude.auth.logoutTitle')), 'i'));
     await expect(page.locator("#summary-modal-body")).toContainText(STUB_EMAIL);
     // Worker count sentence: no Claude workers run in the e2e server, but the
     // assertion also accepts the populated wording.
@@ -161,10 +162,10 @@ test.describe.serial("Claude account auth", () => {
       /No Claude workers are running|Claude workers? (is|are) currently running/,
     );
 
-    await page.locator("#summary-modal-body button", { hasText: "Log out" }).click();
+    await page.locator("#summary-modal-body button", { hasText: tEn('claude.auth.logout') }).click();
     await expect(dialog).not.toHaveClass(/visible/);
 
-    await expect(account(page)).toContainText(/Not logged in/i);
+    await expect(account(page)).toContainText(new RegExp(escapeRe(tEn('claude.auth.notLoggedIn')), 'i'));
     await expect(logoutBtn(page)).toBeDisabled();
     await expect(reloginBtn(page)).toBeEnabled();
     expect(fs.existsSync(relayClaudeCredFile())).toBe(false);

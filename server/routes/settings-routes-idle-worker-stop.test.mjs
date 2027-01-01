@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
@@ -78,5 +79,5 @@ test('hours: 1 … 24, anything at or below 0 or past 24 is Never; the slider pu
   assert.equal(idleWorkerStopSliderValue(5), 5);
   assert.equal(idleWorkerStopHoursFromSlider('25'), 0);
   assert.equal(idleWorkerStopHoursFromSlider('1'), 1);
-  assert.deepEqual([0, 1, 2].map(formatIdleWorkerStopLabel), ['Never', '1 hour', '2 hours']);
+  assert.deepEqual([0, 1, 2].map(formatIdleWorkerStopLabel), [tEn('bots.idleStop.never'), tEn('bots.idleStop.hours', { count: 1 }), tEn('bots.idleStop.hours', { count: 2 })]);
 });

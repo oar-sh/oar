@@ -30,6 +30,7 @@ import {
   redactTelegramToken,
 } from '../../shared/telegram-api.mjs';
 import { BOT_NAME_MAX } from '../repositories/bot-repository.mjs';
+import { normalizeUiLocale, resolveBotLocale, tServer } from '../i18n.mjs';
 import { isStorageError } from './storage-health-service.mjs';
 
 export const LINK_CODE_TTL_MS = 10 * 60_000;
@@ -53,13 +54,20 @@ export const BOT_POLL_STATES = Object.freeze({
 });
 // The notice flags of a bot (Settings → Bots) and their defaults; the stored
 // object only holds the ones the owner set. The outbound slice reads them.
+// forwardApprovals: every card that blocks an agent (an approval, a pipeline
+// hold), with its summary and buttons, even while the app is open.
 export const BOT_FLAG_DEFAULTS = Object.freeze({
   forwardUrgent: true,
   forwardAllAsks: false,
+  forwardApprovals: false,
   forwardErrors: false,
   skipWhileUiOpen: false,
 });
-export const LINKED_REPLY_TEXT = 'This chat is now linked to the relay. Messages from any other chat are ignored.';
+/** The reply to `/start CODE` that linked the chat, in the bot's language. */
+export function linkedReplyText(locale) {
+  return tServer(locale, 'telegram.linked', 'This chat is now linked to the relay. Messages from any other chat are ignored.');
+}
+export const LINKED_REPLY_TEXT = linkedReplyText('en');
 const START_RE = /^\/start(?:@[A-Za-z0-9_]{1,64})?(?:\s+(\S+))?\s*$/;
 
 export class BotServiceError extends Error {
@@ -73,6 +81,20 @@ export class BotServiceError extends Error {
 
 function toText(value) {
   return String(value ?? '').trim();
+}
+
+/**
+ * The bot's Language setting as stored beside its flags (flags_json.locale,
+ * no migration): a supported locale, or '' for the last active device.
+ */
+export function botLocaleSetting(stored) {
+  return normalizeUiLocale(stored?.locale);
+}
+
+/** What flags_json holds: the flags, and the Language setting when one is set. */
+function storedFlags(flags, locale) {
+  const out = botFlags(flags);
+  return locale ? { ...out, locale } : out;
 }
 
 /** The stored flags over the defaults; keys that are not flags are left out. */
@@ -123,6 +145,9 @@ export function createTelegramBotService({
   // A storage error while an update is handled or its offset stored: the
   // hold hears of it, and the round stops (no tight loop, nothing twice).
   noteStorageError = () => {},
+  // The last active device's locale (app-settings.mjs getUiLocaleLast), for
+  // a bot without a Language setting of its own.
+  uiLocaleLast = () => '',
 } = {}) {
   // botId → { chain, stopped, controller, timer, state, error, since, failures }
   const pollers = new Map();
@@ -190,6 +215,8 @@ export function createTelegramBotService({
       username: bot.username,
       mode: bot.mode,
       flags: botFlags(bot.flags),
+      // '' follows the last active device.
+      locale: botLocaleSetting(bot.flags),
       chatLinked: bot.chatId !== null,
       hasToken: !!tokenOf(bot.id),
       poll: poller
@@ -241,7 +268,7 @@ export function createTelegramBotService({
     repository.setChatId(bot.id, chatId);
     log('log', `bot ${bot.id}: a chat was linked`);
     try {
-      await api.sendMessage({ chatId, text: LINKED_REPLY_TEXT, signal });
+      await api.sendMessage({ chatId, text: linkedReplyText(localeOf(bot)), signal });
     } catch (error) {
       log('warn', `bot ${bot.id}: the link confirmation could not be sent (${error?.code || 'error'}: ${error?.message || error})`);
     }
@@ -508,7 +535,7 @@ export function createTelegramBotService({
       throw new BotServiceError('The bot token could not be stored on this relay.', { status: 500, code: 'BOT_TOKEN_NOT_STORED' });
     }
     try {
-      repository.insert({ id, name: named || username || 'Telegram bot', username });
+      repository.insert({ id, name: named || username || 'Telegram bot', username }); // i18n-ignore: the stored default name, data
     } catch (error) {
       try { secrets.deleteBotToken(id); } catch {}
       log('warn', `bot ${id} could not be stored: ${error?.message || error}`, [value]);
@@ -567,9 +594,23 @@ export function createTelegramBotService({
     }
   }
 
-  /** The owner's changes: `name`, and any of the notice flags (BOT_FLAG_DEFAULTS). */
-  function update(botId, { name, flags } = {}) {
+  /** The language of the bot's texts: its Language setting, else the last active device's, else English. */
+  function localeOf(bot) {
+    let last = '';
+    try { last = uiLocaleLast(); } catch {}
+    return resolveBotLocale({ locale: botLocaleSetting(bot?.flags) }, { uiLocaleLast: last });
+  }
+
+  /**
+   * The owner's changes: `name`, any of the notice flags (BOT_FLAG_DEFAULTS),
+   * and `locale`, the Language setting: a supported locale, or '' for the
+   * last active device.
+   */
+  function update(botId, { name, flags, locale } = {}) {
     const bot = requireBot(botId);
+    if (locale !== undefined && locale !== '' && (typeof locale !== 'string' || !normalizeUiLocale(locale))) {
+      throw new BotServiceError('locale must be one of the supported locales, or empty', { code: 'BOT_LOCALE_INVALID' });
+    }
     if (flags !== undefined) {
       if (!flags || typeof flags !== 'object' || Array.isArray(flags)) {
         throw new BotServiceError('flags must be an object', { code: 'BOT_FLAGS_INVALID' });
@@ -583,7 +624,10 @@ export function createTelegramBotService({
       if (typeof name !== 'string' || !toText(name)) throw new BotServiceError('The name must not be empty', { code: 'BOT_NAME_INVALID' });
       repository.setName(bot.id, name);
     }
-    if (flags !== undefined) repository.setFlags(bot.id, botFlags({ ...botFlags(bot.flags), ...flags }));
+    if (flags !== undefined || locale !== undefined) {
+      const nextLocale = locale !== undefined ? normalizeUiLocale(locale) : botLocaleSetting(bot.flags);
+      repository.setFlags(bot.id, storedFlags({ ...botFlags(bot.flags), ...(flags || {}) }, nextLocale));
+    }
     return getView(bot.id);
   }
 
@@ -994,6 +1038,7 @@ export function createTelegramBotService({
     restartPoll,
     replaceToken,
     update,
+    localeOf,
     // Tests and the later slices: one round by hand, for a bot with no live
     // poll and no other round by hand only (two rounds at once would read the
     // same updates twice). A live poll started meanwhile waits for it.

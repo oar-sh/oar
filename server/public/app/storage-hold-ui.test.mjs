@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+import { tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -34,7 +36,7 @@ test('after a reload the status poll shows the red bar with the cause and the bu
   assert.equal(visible(banner()), true);
   assert.equal(banner().getAttribute('role'), 'alert');
   assert.equal(banner().querySelector('.storage-hold-text').textContent, 'Relay on hold: the disk with the database has 0 MB free. Nothing new is accepted; reading works.');
-  assert.equal(banner().querySelector('button.storage-hold-check').textContent, 'Check now and resume');
+  assert.equal(banner().querySelector('button.storage-hold-check').textContent, tEn('usage.hold.checkResume'));
   // A status without the field (an older relay) changes nothing.
   applyPendingActionsFromStatus({ hostSuspend: null });
   assert.equal(visible(banner()), true);
@@ -48,7 +50,7 @@ test('leaving the hold hides the bar and shows "Relay resumed"; no note without 
   ui.applyStorageHoldEvent({ held: false, hold: null, resumed: { since: HOLD.since, cause: 'sqlite-full', how: 'probe' } });
   assert.equal(visible(banner()), false);
   assert.equal(visible(resumed()), true);
-  assert.equal(resumed().textContent, 'Relay resumed');
+  assert.equal(resumed().textContent, tEn('usage.hold.resumed'));
 });
 
 test('the cause words are the relay event line\'s', () => {

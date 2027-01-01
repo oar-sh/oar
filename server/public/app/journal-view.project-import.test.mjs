@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // "Import a project" on the real index.html in JSDOM (harness as in
 // journal-view.new-chat-providers.test.mjs): the New Chat modal in import
@@ -60,7 +61,7 @@ const routes = {
   '/api/settings/grok': () => OFF,
   '/api/conversation/bootstrap': () => bootstrapAnswer,
   '/api/conversation/conv-import': () => ({ id: 'conv-import', title: 'Import walnut', messages: [], runtimeSession: { providerType: 'claude', providerModel: 'claude-sonnet-5' } }),
-  '/api/conversation/conv-plain': () => ({ id: 'conv-plain', title: 'New Conversation', messages: [], runtimeSession: { providerType: 'claude', providerModel: 'claude-sonnet-5' } }),
+  '/api/conversation/conv-plain': () => ({ id: 'conv-plain', title: 'New Conversation', messages: [], runtimeSession: { providerType: 'claude', providerModel: 'claude-sonnet-5' } }), // i18n-ignore: the relay's placeholder title, data
 };
 globalThis.fetch = async (url, opts = {}) => {
   const parsed = new URL(String(url), 'http://localhost');
@@ -85,7 +86,7 @@ const bootstrapBodies = () => requests.filter((request) => request.path === '/ap
 
 test('the Projects view\'s button says "Import a project"', () => {
   const button = importUi.buildProjectImportButton(document);
-  assert.equal(button.textContent, 'Import a project');
+  assert.equal(button.textContent, tEn('projects.import.title'));
   assert.equal(button.dataset.projectImport, '1');
   assert.equal(button.type, 'button');
 });
@@ -95,14 +96,14 @@ test('import mode: its title, its line, the four fields, the import providers on
   await importUi.openProjectImport();
   assert.equal(modalVisible(), true);
   assert.equal(importUi.isProjectImportMode(), true);
-  assert.equal(el('new-conversation-model-title').textContent, 'Import a project');
+  assert.equal(el('new-conversation-model-title').textContent, tEn('projects.import.title'));
   assert.equal(el('new-conversation-model-modal').querySelector('.summary-subtitle').textContent,
-    'An agent reads the folder and proposes the project\'s milestones and slices as a draft. It works read only. You confirm or discard the draft.');
+    tEn('projects.import.explanation'));
   for (const name of ['key', 'name', 'repo', 'branch']) assert.ok(el(`new-conversation-import-${name}`), name);
   assert.equal(el('new-conversation-import-row').hidden, false);
   assert.deepEqual(optionValues('new-conversation-provider-select'), ['claude'], 'Cursor is on but takes no import');
-  assert.equal(el('new-conversation-model-confirm').textContent, 'Start import');
-  assert.notEqual(plainTitle, 'Import a project');
+  assert.equal(el('new-conversation-model-confirm').textContent, tEn('projects.import.submit'));
+  assert.notEqual(plainTitle, tEn('projects.import.title'));
 });
 
 test('a field to fix: said in the modal, nothing sent', async () => {
@@ -144,10 +145,10 @@ test('a started import lands in its session, and the next New Chat is a plain on
   bootstrapAnswer = { conversationId: 'conv-plain', preferredModel: 'claude-sonnet-5', preferredReasoningEffort: 'none' };
   await journal.newConversation();
   assert.equal(importUi.isProjectImportMode(), false);
-  assert.notEqual(el('new-conversation-model-title').textContent, 'Import a project');
+  assert.notEqual(el('new-conversation-model-title').textContent, tEn('projects.import.title'));
   assert.equal(el('new-conversation-import-row').hidden, true);
   assert.deepEqual(optionValues('new-conversation-provider-select'), ['claude', 'cursor']);
-  assert.notEqual(el('new-conversation-model-confirm').textContent, 'Start import');
+  assert.notEqual(el('new-conversation-model-confirm').textContent, tEn('projects.import.submit'));
   await journal.confirmNewConversationModel();
   assert.equal(Object.hasOwn(bootstrapBodies()[0], 'projectImport'), false, 'a plain chat sends no projectImport');
   assert.equal(bootstrapBodies()[0].relayMode, 'agent', 'a plain chat keeps the composer\'s mode');

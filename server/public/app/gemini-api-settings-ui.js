@@ -9,9 +9,10 @@
 // not by inline handlers.
 
 import { loadGeminiApiSettings, testGeminiApiKey, updateGeminiApiSettings } from './api-client.js';
-import { normalizeOpenAIApiSettings, openAIApiModelRows, parseOpenAIApiLevers } from './openai-api-settings-ui.js';
+import { modelRowText, normalizeOpenAIApiSettings, openAIApiModelRows, parseOpenAIApiLevers } from './openai-api-settings-ui.js';
 import { updateProviderReadinessInputs } from './provider-readiness.mjs';
 import { showTransientRelayNotice } from './store.js';
+import { t, tp } from './i18n-core.mjs';
 
 export const GEMINI_API_PROVIDER_TYPE = 'gemini';
 // Mirrors shared/model-bridge-providers.mjs (the browser cannot import it).
@@ -43,15 +44,15 @@ function element(id) {
 
 /** "A key is saved", or what to do without one. */
 export function geminiApiKeyNoteText(settings = state) {
-  if (!settings?.configured) return 'No Gemini API key is saved yet. Create one in Google AI Studio and paste it here.';
-  return 'A key is saved. Leave the field empty to keep it, or paste a new one to replace it.';
+  if (!settings?.configured) return t('providers.geminiApi.keyNoteMissing', 'No Gemini API key is saved yet. Create one in Google AI Studio and paste it here.');
+  return t('providers.geminiApi.keyNoteSaved', 'A key is saved. Leave the field empty to keep it, or paste a new one to replace it.');
 }
 
 /** The section's status line: `{ text, state }`. */
 export function geminiApiSettingsStatus(settings = state) {
-  if (settings?.enabled) return { text: 'Gemini API is on: pick "Gemini API" in New Chat.', state: 'active' };
-  if (settings?.configured) return { text: 'Off. Switch it on to offer it in New Chat.', state: 'saved' };
-  return { text: 'Not configured: it needs a Gemini API key.', state: 'unconfigured' };
+  if (settings?.enabled) return { text: t('providers.geminiApi.statusOn', 'Gemini API is on: pick "Gemini API" in New Chat.'), state: 'active' };
+  if (settings?.configured) return { text: t('providers.geminiApi.statusOff', 'Off. Switch it on to offer it in New Chat.'), state: 'saved' };
+  return { text: t('providers.geminiApi.statusUnconfigured', 'Not configured: it needs a Gemini API key.'), state: 'unconfigured' };
 }
 
 export function geminiApiSettingsState() {
@@ -70,7 +71,7 @@ function renderModels() {
   if (!list) return;
   list.replaceChildren(...openAIApiModelRows(state).map((row) => {
     const item = document.createElement('li');
-    item.textContent = row.notes.length ? `${row.label} (${row.notes.join(', ')})` : row.label;
+    item.textContent = modelRowText(row);
     item.title = row.id;
     return item;
   }));
@@ -81,7 +82,7 @@ function renderInputs() {
   const subagent = element('gemini-api-subagent-select');
   if (subagent) subagent.value = levers.subagentModel;
   const helperOption = subagent?.querySelector?.('option[value="helper"]');
-  if (helperOption) helperOption.textContent = state.helperModel ? `Cheapest model (${state.helperModel})` : 'Cheapest model';
+  if (helperOption) helperOption.textContent = state.helperModel ? t('providers.geminiApi.helperModelNamed', 'Cheapest model ({model})', { model: state.helperModel }) : t('common.label.cheapestModel', 'Cheapest model');
   const compact = element('gemini-api-compact-input');
   if (compact) compact.value = levers.autoCompactWindow === null ? '' : String(levers.autoCompactWindow);
   for (const key of BOOLEAN_LEVERS) {
@@ -143,7 +144,7 @@ export async function syncGeminiApiSettingsInputs() {
   const settings = await refreshGeminiApiSettingsState();
   const status = element('gemini-api-settings-status');
   if (!settings && status) {
-    status.textContent = 'Unable to load the Gemini API settings.';
+    status.textContent = t('providers.geminiApi.loadFailed', 'Unable to load the Gemini API settings.');
     status.dataset.state = 'error';
   }
 }
@@ -190,7 +191,7 @@ function readLeverFields() {
 export async function saveGeminiApiSettings() {
   const apiKey = String(element('gemini-api-key-input')?.value || '').trim();
   if (!apiKey && !state.configured) {
-    alert('Enter a Gemini API key.');
+    alert(t('providers.geminiApi.keyRequired', 'Enter a Gemini API key.'));
     return null;
   }
   const parsed = readLeverFields();
@@ -206,8 +207,8 @@ export async function saveGeminiApiSettings() {
     levers: parsed.levers,
     enabled: state.configured && !apiKey ? state.enabled : true,
   }, {
-    successText: 'Gemini API settings saved.',
-    failureText: 'Failed to save the Gemini API settings.',
+    successText: t('providers.geminiApi.saved', 'Gemini API settings saved.'),
+    failureText: t('providers.geminiApi.saveFailed', 'Failed to save the Gemini API settings.'),
     resetInputs: true,
   });
 }
@@ -215,29 +216,29 @@ export async function saveGeminiApiSettings() {
 export async function toggleGeminiApiProvider(enabled) {
   if (enabled && !state.configured) {
     applyGeminiApiSettingsState(state);
-    alert('Save a Gemini API key before switching the Gemini API on.');
+    alert(t('providers.geminiApi.keyBeforeOn', 'Save a Gemini API key before switching the Gemini API on.'));
     return null;
   }
   return runUpdate({ enabled: enabled === true }, {
-    successText: (result) => (result.enabled ? 'Gemini API switched on.' : 'Gemini API switched off.'),
-    failureText: 'Failed to update the Gemini API provider.',
+    successText: (result) => (result.enabled ? t('providers.geminiApi.switchedOn', 'Gemini API switched on.') : t('providers.geminiApi.switchedOff', 'Gemini API switched off.')),
+    failureText: t('providers.geminiApi.toggleFailed', 'Failed to update the Gemini API provider.'),
   });
 }
 
 export async function removeGeminiApiKey() {
   if (!state.configured) return null;
-  if (!confirm('Remove the saved Gemini API key? Gemini API chats stop until a key is saved again.')) return null;
+  if (!confirm(t('providers.geminiApi.removeConfirm', 'Remove the saved Gemini API key? Gemini API chats stop until a key is saved again.'))) return null;
   return runUpdate({ remove: true }, {
-    successText: 'Gemini API key removed.',
-    failureText: 'Failed to remove the Gemini API key.',
+    successText: t('providers.geminiApi.removed', 'Gemini API key removed.'),
+    failureText: t('providers.geminiApi.removeFailed', 'Failed to remove the Gemini API key.'),
     resetInputs: true,
   });
 }
 
 export async function resetGeminiApiLevers() {
   return runUpdate({ levers: null }, {
-    successText: 'Cost levers back to their defaults.',
-    failureText: 'Failed to reset the cost levers.',
+    successText: t('providers.geminiApi.leversReset', 'Cost levers back to their defaults.'),
+    failureText: t('providers.geminiApi.leversResetFailed', 'Failed to reset the cost levers.'),
     resetInputs: true,
   });
 }
@@ -246,8 +247,8 @@ export async function resetGeminiApiLevers() {
 export async function refreshGeminiApiModels() {
   if (!state.configured) return null;
   return runUpdate({ discover: true }, {
-    successText: 'Gemini models refreshed.',
-    failureText: 'Failed to refresh the Gemini models.',
+    successText: t('providers.geminiApi.modelsRefreshed', 'Gemini models refreshed.'),
+    failureText: t('providers.geminiApi.modelsRefreshFailed', 'Failed to refresh the Gemini models.'),
   });
 }
 
@@ -260,8 +261,8 @@ export async function testGeminiApiSettings() {
   try {
     const result = await testGeminiApiKey({});
     const text = result?.ok
-      ? `Google accepted the key (${Number(result.modelCount) || 0} models).`
-      : `Google refused the key: ${result?.error || 'no answer'}`;
+      ? tp('providers.geminiApi.testAccepted', { other: 'Google accepted the key ({count} models).' }, { count: Number(result.modelCount) || 0 })
+      : t('providers.geminiApi.testRefused', 'Google refused the key: {error}', { error: result?.error || t('providers.geminiApi.testNoAnswer', 'no answer') });
     if (status) {
       status.textContent = text;
       status.dataset.state = result?.ok ? 'active' : 'error';
@@ -269,7 +270,7 @@ export async function testGeminiApiSettings() {
     return result;
   } catch (error) {
     if (status) {
-      status.textContent = error?.message || 'The key test failed.';
+      status.textContent = error?.message || t('providers.geminiApi.testFailed', 'The key test failed.');
       status.dataset.state = 'error';
     }
     return null;

@@ -27,11 +27,16 @@ import { IS_SHARED_VIEW, conversations, currentConvId, onCurrentConvChange, show
 import { apiFetchOrThrow } from './api-client.js';
 import { MENU_SEPARATOR, openContextMenu } from './context-menu.mjs';
 import { bindMenuAction } from './tap-actions.js';
+import { t } from './i18n-core.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ("a, b", "label: value"); English keeps RC3's.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
 
 export const REFRESH_AFTER_MS = 5_000;
 export const BOT_SESSIONS_MENU_ENTRY_ID = 'bot-sessions';
 export const BOT_ACTIONS_MENU_ENTRY_ID = 'chat-menu-bots';
-export const BOT_SESSIONS_MENU_LABEL = 'Telegram bots…';
+export const BOT_SESSIONS_MENU_LABEL = t('bots.menu.entry', 'Telegram bots…');
 
 function toText(value) {
   return String(value ?? '').trim();
@@ -45,14 +50,17 @@ export function botLinkState(bot, conversationId) {
 }
 
 function botName(bot) {
-  return toText(bot?.name) || (bot?.username ? `@${bot.username}` : 'Telegram bot');
+  return toText(bot?.name) || (bot?.username ? `@${bot.username}` : t('bots.bot.unnamed', 'Telegram bot'));
 }
 
 /** One line for the second menu: the bot and what it is to this conversation. */
 export function describeBotForConversation(bot, conversationId, { archived = false } = {}) {
   const { linked, isDefault, mode } = botLinkState(bot, conversationId);
-  const state = !linked ? 'not linked' : `${isDefault ? 'linked, default session' : 'linked'}${mode === 'agent' ? ', agent decides' : ''}`;
-  return `${botName(bot)}: ${state}${linked && archived ? ', skipped while archived' : ''}`;
+  const parts = !linked ? [t('bots.menu.notLinked', 'not linked')] : [t('bots.menu.linked', 'linked')];
+  if (linked && isDefault) parts.push(t('bots.menu.defaultSession', 'default session'));
+  if (linked && mode === 'agent') parts.push(t('bots.menu.agentDecides', 'agent decides'));
+  if (linked && archived) parts.push(t('bots.menu.skippedArchived', 'skipped while archived'));
+  return t('bots.menu.botState', '{bot}: {state}', { bot: botName(bot), state: sepList(parts) });
 }
 
 /**
@@ -63,20 +71,21 @@ export function describeBotForConversation(bot, conversationId, { archived = fal
 export function botEntries(bot, conversation, act, { named = true } = {}) {
   const conversationId = toText(conversation?.id);
   const { linked, isDefault, mode } = botLinkState(bot, conversationId);
-  const name = named ? ` “${botName(bot)}”` : '';
+  // With the bot's name (the row menu) or without (the bot's own menu): one key each.
+  const botParams = { bot: botName(bot) };
   const key = toText(bot?.id);
   if (!linked) {
     if (conversation?.archived === true) return [];
-    return [{ id: `bot-link-${key}`, label: `Link to bot${name}`, onSelect: () => act('link', bot) }];
+    return [{ id: `bot-link-${key}`, label: (named ? t('bots.menu.linkNamed', 'Link to bot “{bot}”', botParams) : t('bots.menu.link', 'Link to bot')), onSelect: () => act('link', bot) }];
   }
   return [
     isDefault
-      ? { id: `bot-default-${key}`, label: `Default session of bot${name}${conversation?.archived === true ? ' (skipped while archived)' : ''}`, note: true }
-      : { id: `bot-default-${key}`, label: `Make default for bot${name}`, disabled: conversation?.archived === true, onSelect: () => act('default', bot) },
+      ? { id: `bot-default-${key}`, label: `${(named ? t('bots.menu.isDefaultNamed', 'Default session of bot “{bot}”', botParams) : t('bots.menu.isDefault', 'Default session of bot'))}${conversation?.archived === true ? ` ${t('bots.menu.skippedArchivedNote', '(skipped while archived)')}` : ''}`, note: true }
+      : { id: `bot-default-${key}`, label: (named ? t('bots.menu.makeDefaultNamed', 'Make default for bot “{bot}”', botParams) : t('bots.menu.makeDefault', 'Make default for bot')), disabled: conversation?.archived === true, onSelect: () => act('default', bot) },
     mode === 'agent'
-      ? { id: `bot-mode-${key}`, label: `Send every reply to bot${name}`, onSelect: () => act('mode-all', bot) }
-      : { id: `bot-mode-${key}`, label: `Let the agent decide for bot${name}`, onSelect: () => act('mode-agent', bot) },
-    { id: `bot-unlink-${key}`, label: `Unlink from bot${name}`, onSelect: () => act('unlink', bot) },
+      ? { id: `bot-mode-${key}`, label: (named ? t('bots.menu.modeAllNamed', 'Send every reply to bot “{bot}”', botParams) : t('bots.menu.modeAll', 'Send every reply to bot')), onSelect: () => act('mode-all', bot) }
+      : { id: `bot-mode-${key}`, label: (named ? t('bots.menu.modeAgentNamed', 'Let the agent decide for bot “{bot}”', botParams) : t('bots.menu.modeAgent', 'Let the agent decide for bot')), onSelect: () => act('mode-agent', bot) },
+    { id: `bot-unlink-${key}`, label: (named ? t('bots.menu.unlinkNamed', 'Unlink from bot “{bot}”', botParams) : t('bots.menu.unlink', 'Unlink from bot')), onSelect: () => act('unlink', bot) },
   ];
 }
 
@@ -126,11 +135,11 @@ export function botSessionRequest(kind, botId, conversationId) {
 }
 
 const FAILED_TEXT = Object.freeze({
-  link: 'The conversation could not be linked to the bot.',
-  unlink: 'The conversation could not be unlinked from the bot.',
-  default: 'The bot\'s default session could not be changed.',
-  'mode-all': 'What the bot sends of this conversation could not be changed.',
-  'mode-agent': 'What the bot sends of this conversation could not be changed.',
+  link: () => t('bots.menu.linkFailed', 'The conversation could not be linked to the bot.'),
+  unlink: () => t('bots.menu.unlinkFailed', 'The conversation could not be unlinked from the bot.'),
+  default: () => t('bots.menu.defaultFailed', 'The bot\'s default session could not be changed.'),
+  'mode-all': () => t('bots.menu.modeFailed', 'What the bot sends of this conversation could not be changed.'),
+  'mode-agent': () => t('bots.menu.modeFailed', 'What the bot sends of this conversation could not be changed.'),
 });
 
 /**
@@ -201,7 +210,7 @@ export function createBotSessionMenu({
       if (payload?.bot) replaceBot(payload.bot);
       return payload?.bot || null;
     } catch (error) {
-      notify(toText(error?.message) || FAILED_TEXT[kind]);
+      notify(toText(error?.message) || FAILED_TEXT[kind]());
       void refresh();
       return null;
     }
@@ -217,10 +226,10 @@ export function createBotSessionMenu({
     const record = conversation || getConversation(conversationId) || {};
     const items = botListMenuItems(bots, { ...record, id: conversationId }, actFor(conversationId));
     if (!items.length) {
-      notify('This relay has no Telegram bots; add one in Settings → Bots.');
+      notify(t('bots.menu.noBots', 'This relay has no Telegram bots; add one in Settings → Bots.'));
       return null;
     }
-    return openMenu(x, y, items, { label: 'Telegram bots' });
+    return openMenu(x, y, items, { label: t('bots.menu.title', 'Telegram bots') });
   }
 
   return {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Autostart (Windows) in Settings › General follows the rules of
 // `oar autostart`: an entry OAR did not make is never replaced from here, the
@@ -41,15 +42,17 @@ function stateWith(boot, mode = 'off') {
 }
 
 test('a foreign, a pre-rebrand or a hand-edited boot task is left as it is, and the status line says how to replace it', async (t) => {
+  const hint = tEn('settings.windows.replaceHint');
   for (const [state, wanted] of [
-    [stateWith({ taskStatus: 'foreign' }), /not created by OAR\. OAR leaves it as it is; to replace it, keeping a copy: oar autostart boot --replace\./],
-    [stateWith({ legacyTaskPresent: true }), /pre-rebrand boot task exists\. OAR leaves it as it is; .*--replace\./],
+    [stateWith({ taskStatus: 'foreign' }), tEn('settings.windows.foreignTask', { name: 'oar-relay', hint })],
+    [stateWith({ legacyTaskPresent: true }), tEn('settings.windows.legacyTask', { hint })],
     [stateWith({ taskStatus: 'ready', customised: true, customisations: ['launcher'], handMade: [{ path: 'L', task: null }] }, 'boot'),
-      /changed by hand \(launcher edited or from an older OAR\)\. OAR leaves it as it is; .*oar autostart boot --replace\./],
+      tEn('settings.windows.handChanged', { parts: tEn('settings.windows.part.launcher'), hint })],
   ]) {
     t.mock.method(globalThis, 'fetch', async () => jsonResponse(state));
     await refreshWindowsAutostartSetting();
-    assert.match(status().textContent, wanted);
+    assert.equal(status().textContent, wanted);
+    assert.match(hint, /oar autostart boot --replace$/);
     assert.doesNotMatch(status().textContent, /replaces it|migrates it|regenerates/);
   }
 });
@@ -64,7 +67,7 @@ test('a switch the relay refuses shows its message, and the mode stays as it was
   const alerts = [];
   t.mock.method(globalThis, 'alert', (text) => alerts.push(text));
   await updateWindowsAutostartMode('signin');
-  assert.deepEqual(alerts, [`Failed to update the Windows autostart setting: ${message}`]);
+  assert.deepEqual(alerts, [tEn('settings.windows.updateFailedWith', { error: message })]);
   const checked = document.querySelector('input[name="windows-autostart-mode"]:checked');
   assert.equal(checked?.value, 'boot');
 });
@@ -73,5 +76,6 @@ test('a Startup entry OAR did not make is named in the status line, with how to 
   const state = { ...stateWith({}, 'signin'), signinHandMade: [{ path: 'C:\\Startup\\oar-web-relay.cmd', otherInstall: 'C:\\old\\oar' }] };
   t.mock.method(globalThis, 'fetch', async () => jsonResponse(state));
   await refreshWindowsAutostartSetting();
-  assert.equal(status().textContent, 'A Startup entry OAR did not make is there: C:\\Startup\\oar-web-relay.cmd (it starts the OAR install in C:\\old\\oar). OAR leaves it as it is; to replace it, keeping a copy: oar autostart signin --replace.');
+  assert.equal(status().textContent, tEn('settings.windows.foreignStartupOtherInstall', { path: 'C:\\Startup\\oar-web-relay.cmd', install: 'C:\\old\\oar' }));
+  assert.match(status().textContent, /oar autostart signin --replace\.$/);
 });

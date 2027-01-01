@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // A project import's card in the Inbox against the real index.html: Confirm
 // and Discard post the decision, the card then says what happened and offers
@@ -71,7 +72,7 @@ test('the Inbox shows a listed import as waiting, with its buttons', async () =>
   assert.equal(walnut.dataset.status, 'pending');
   assert.equal(walnut.querySelector('.inbox-import-line').textContent, 'Import of walnut: 1 milestone, 2 slices (2 planned)');
   assert.deepEqual([...walnut.querySelectorAll('button')].filter((node) => node.dataset.inboxAction).map((node) => node.textContent),
-    ['Open', 'Open the session', 'Confirm', 'Discard']);
+    [tEn('inbox.import.open'), tEn('inbox.import.openSession'), tEn('common.action.confirm'), tEn('common.action.discard')]);
 });
 
 test('Open goes to the draft\'s project page', async () => {
@@ -92,7 +93,7 @@ test('Confirm posts { decision: "confirm" }; the card says the project is active
   const walnut = card('walnut');
   assert.ok(walnut, 'kept after the relay stops listing it');
   assert.equal(walnut.querySelector('.inbox-item-outcome').textContent, 'Confirmed: walnut is active.');
-  assert.deepEqual([...walnut.querySelectorAll('.inbox-item-actions button')].map((node) => node.textContent), ['Open', 'Archive the import session']);
+  assert.deepEqual([...walnut.querySelectorAll('.inbox-item-actions button')].map((node) => node.textContent), [tEn('inbox.import.open'), tEn('projects.import.archive')]);
 });
 
 test('Archive the import session archives it and says so', async () => {
@@ -102,7 +103,7 @@ test('Archive the import session archives it and says so', async () => {
   assert.deepEqual(posts.map((post) => post.path), ['/api/conversation/conv-walnut/archive']);
   assert.equal(conversationRefreshes, 1);
   assert.equal(card('walnut').querySelector('.inbox-import-archive'), null);
-  assert.equal(card('walnut').querySelector('.inbox-item-note').textContent, 'The import session is archived.');
+  assert.equal(card('walnut').querySelector('.inbox-item-note').textContent, tEn('projects.import.archived'));
 });
 
 test('Discard asks first: no, and nothing is sent; yes, and the draft is gone', async () => {
@@ -115,14 +116,14 @@ test('Discard asks first: no, and nothing is sent; yes, and the draft is gone', 
   card('pecan').querySelector('.inbox-import-discard').click();
   await settle();
   assert.equal(posts.length, 0);
-  assert.match(confirms.at(-1), /^Discard the draft pecan\?/);
+  assert.equal(confirms.at(-1), tEn('inbox.import.discardConfirm', { key: 'pecan' }));
   confirmAnswer = true;
   card('pecan').querySelector('.inbox-import-discard').click();
   await settle();
   assert.deepEqual(posts, [{ path: '/api/projects/prj_pecan/import/answer', body: { decision: 'discard' } }]);
   const pecan = card('pecan');
   assert.equal(pecan.querySelector('.inbox-item-outcome').textContent, 'Discarded: the draft pecan is deleted.');
-  assert.deepEqual([...pecan.querySelectorAll('.inbox-item-actions button')].map((node) => node.textContent), ['Archive the import session']);
+  assert.deepEqual([...pecan.querySelectorAll('.inbox-item-actions button')].map((node) => node.textContent), [tEn('projects.import.archive')]);
 });
 
 test('already decided: the Inbox loads again and the card stays unanswered here', async () => {

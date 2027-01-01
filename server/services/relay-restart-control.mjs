@@ -14,6 +14,19 @@ import {
   RELAY_RESTART_MAX_WAIT_SETTING_KEY,
 } from './relay-restart-queue.mjs';
 import { createRestartPictureCollector } from './relay-restart-picture.mjs';
+import { tpServer, tServer } from '../i18n.mjs';
+
+// The queued action (relay-restart-queue.mjs: restart or shutdown) as a word
+// of the locale; another word stays as it comes.
+const ACTION_TEXT = Object.freeze({
+  restart: (l) => tServer(l, 'push.relayRestart.action.restart', 'restart'),
+  shutdown: (l) => tServer(l, 'push.relayRestart.action.shutdown', 'shutdown'),
+});
+
+export function relayRestartActionText(action, locale = 'en') {
+  const word = String(action ?? '');
+  return Object.hasOwn(ACTION_TEXT, word) ? ACTION_TEXT[word](locale) : word;
+}
 
 export function createRelayRestartControl(deps) {
   function queueCounts() {
@@ -34,7 +47,7 @@ export function createRelayRestartControl(deps) {
   }
   function setRelayRestartMaxWaitMinutes(value) {
     const { stmts } = deps;
-    if (!stmts.upsertAppSetting) return { ok: false, error: 'Relay restart settings are unavailable' };
+    if (!stmts.upsertAppSetting) return { ok: false, error: 'Relay restart settings are unavailable' }; // i18n-ignore: an API error; the app shows it by code (SRV-ERRORS-UI)
     const parsed = parseRelayRestartMaxWaitUpdate(value);
     if (!parsed.ok) return parsed;
     stmts.upsertAppSetting.run(RELAY_RESTART_MAX_WAIT_SETTING_KEY, String(parsed.minutes), new Date().toISOString());
@@ -87,7 +100,10 @@ export function createRelayRestartControl(deps) {
       const sessions = Array.isArray(state.waitingFor) ? state.waitingFor.length : 0;
       const minutes = Math.max(1, Math.round(Number(state.maxWaitMs || 0) / 60_000));
       void pushDispatchService.notifyRelayRestart({
-        body: `The queued relay ${state.action} has waited ${minutes} min for ${sessions} session${sessions === 1 ? '' : 's'}. Restart now, keep waiting or cancel it.`,
+        body: (l) => tpServer(l, 'push.relayRestart.waited', {
+          one: 'The queued relay {action} has waited {minutes} min for {count} session. Restart now, keep waiting or cancel it.',
+          other: 'The queued relay {action} has waited {minutes} min for {count} sessions. Restart now, keep waiting or cancel it.',
+        }, { action: relayRestartActionText(state.action, l), minutes, count: sessions }),
       });
     },
     logger: console,

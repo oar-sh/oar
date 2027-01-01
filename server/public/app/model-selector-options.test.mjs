@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 import {
   buildCatalogModelOptions,
   catalogModelLabel,
@@ -30,12 +32,12 @@ test('without a server order, Auto leads and labels sort alphabetically', () => 
   const options = normalizeModelSelectorOptions(
     ['zeta', 'auto', 'Alpha', 'beta-10', 'beta-2', 'Alpha'],
     {
-      labelFor: (modelId) => modelId === 'auto' ? 'Auto' : modelId,
+      labelFor: (modelId) => modelId === 'auto' ? 'Auto' : modelId, // i18n-ignore: fixture label
     },
   );
 
   assert.deepEqual(options, [
-    { value: 'auto', label: 'Auto' },
+    { value: 'auto', label: 'Auto' }, // i18n-ignore: fixture label
     { value: 'Alpha', label: 'Alpha' },
     { value: 'beta-2', label: 'beta-2' },
     { value: 'beta-10', label: 'beta-10' },
@@ -48,7 +50,7 @@ test('a server order wins over the alphabet; unindexed models trail alphabetical
   const options = normalizeModelSelectorOptions(
     ['Alpha', 'gamma', 'auto', 'zeta', 'beta'],
     {
-      labelFor: (modelId) => modelId === 'auto' ? 'Auto' : modelId,
+      labelFor: (modelId) => modelId === 'auto' ? 'Auto' : modelId, // i18n-ignore: fixture label
       orderFor: (modelId) => order[modelId] ?? null,
     },
   );
@@ -79,7 +81,7 @@ test('buildCatalogModelOptions: canonical Copilot order, display names, window a
     { metadataByModel: CATALOG_METADATA },
   );
   assert.deepEqual(options, [
-    { value: 'auto', label: 'Auto' },
+    { value: 'auto', label: tEn('newChat.models.auto') },
     { value: 'gpt-5.4-mini', label: 'GPT-5.4 mini · 400K' },
     { value: 'gpt-5.6-terra', label: 'GPT-5.6 Terra · 1.05M' },
     { value: 'claude-opus-4-8-fast', label: 'Claude Opus 4.8 (fast mode) · 200K' },
@@ -108,7 +110,7 @@ test('the Claude SDK picker keeps display names but drops the (Copilot) window',
     annotateContextWindow: false,
   });
   assert.deepEqual(options, [
-    { value: 'auto', label: 'Auto' },
+    { value: 'auto', label: tEn('newChat.models.auto') },
     { value: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
   ]);
 });
@@ -119,8 +121,8 @@ test('catalog helpers: display name fallback, variant tails, order, suffix, case
   assert.equal(catalogModelLabel('gpt-5.4-mini-minimal', CATALOG_METADATA), 'GPT-5.4 mini (minimal)');
   assert.equal(catalogModelLabel('claude-fable-5-1', CATALOG_METADATA), 'Fable 5.1', 'null displayName humanizes');
   assert.equal(catalogModelLabel('grok-4', CATALOG_METADATA), 'grok-4', 'unknown model passes through');
-  assert.equal(catalogModelLabel('auto', CATALOG_METADATA), 'Auto');
-  assert.equal(catalogModelLabel('AUTO', {}), 'Auto');
+  assert.equal(catalogModelLabel('auto', CATALOG_METADATA), tEn('newChat.models.auto'));
+  assert.equal(catalogModelLabel('AUTO', {}), tEn('newChat.models.auto'));
   assert.equal(catalogOrderFor('gpt-5.6-terra', CATALOG_METADATA), 2);
   assert.equal(catalogOrderFor('claude-fable-5-1', CATALOG_METADATA), null);
   assert.equal(catalogOrderFor('missing', CATALOG_METADATA), null);
@@ -135,7 +137,7 @@ test('catalog helpers: display name fallback, variant tails, order, suffix, case
 
 test('detects identical option sequences without requiring DOM replacement', () => {
   const options = normalizeModelSelectorOptions(['gpt-5', 'gpt-4'], {
-    labelFor: (modelId) => modelId === 'auto' ? 'Auto' : modelId,
+    labelFor: (modelId) => modelId === 'auto' ? 'Auto' : modelId, // i18n-ignore: fixture label
   });
 
   assert.equal(modelSelectorOptionsEqual(options, options.map((option) => ({ ...option }))), true);
@@ -171,14 +173,14 @@ test('colliding labels (alias + dated snapshot) fall back to raw ids', () => {
 
 test('the composer placeholder follows the model family', () => {
   const cases = [
-    ['claude-fable-5-1', '', 'Message Claude…'],
-    ['claude-sonnet-5', 'cursor', 'Message Claude…'],
-    ['grok-4.5', '', 'Message Grok…'],
-    ['gpt-5.4-mini', 'github', 'Message GPT…'],
-    ['gpt-5.6-luna', 'openai', 'Message GPT…'],
-    ['gemini-3.5-flash', 'github', 'Message Gemini…'],
-    ['composer-2.5', 'cursor', 'Message Cursor…'],
-    ['claude-opus-5[1m]', 'claude', 'Message Claude…'],
+    ['claude-fable-5-1', '', tEn('newChat.models.messagePlaceholder', { provider: 'Claude' })],
+    ['claude-sonnet-5', 'cursor', tEn('newChat.models.messagePlaceholder', { provider: 'Claude' })],
+    ['grok-4.5', '', tEn('newChat.models.messagePlaceholder', { provider: 'Grok' })],
+    ['gpt-5.4-mini', 'github', tEn('newChat.models.messagePlaceholder', { provider: 'GPT' })],
+    ['gpt-5.6-luna', 'openai', tEn('newChat.models.messagePlaceholder', { provider: 'GPT' })],
+    ['gemini-3.5-flash', 'github', tEn('newChat.models.messagePlaceholder', { provider: 'Gemini' })],
+    ['composer-2.5', 'cursor', tEn('newChat.models.messagePlaceholder', { provider: 'Cursor' })],
+    ['claude-opus-5[1m]', 'claude', tEn('newChat.models.messagePlaceholder', { provider: 'Claude' })],
   ];
   for (const [modelId, providerType, expected] of cases) {
     assert.equal(composerPlaceholderFor({ modelId, providerType }), expected, `${modelId} (${providerType})`);
@@ -186,23 +188,23 @@ test('the composer placeholder follows the model family', () => {
 });
 
 test('Auto and unknown models fall back to the bound provider', () => {
-  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'claude' }), 'Message Claude…');
-  assert.equal(composerPlaceholderFor({ modelId: '', providerType: 'claude-cloud' }), 'Message Claude…');
-  assert.equal(composerPlaceholderFor({ modelId: '', providerType: 'claude-api' }), 'Message Claude…');
-  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'grok' }), 'Message Grok…');
-  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'openai' }), 'Message OpenAI…');
-  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'cursor' }), 'Message Cursor…');
-  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'github' }), 'Message Copilot…');
+  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'claude' }), tEn('newChat.models.messagePlaceholder', { provider: 'Claude' }));
+  assert.equal(composerPlaceholderFor({ modelId: '', providerType: 'claude-cloud' }), tEn('newChat.models.messagePlaceholder', { provider: 'Claude' }));
+  assert.equal(composerPlaceholderFor({ modelId: '', providerType: 'claude-api' }), tEn('newChat.models.messagePlaceholder', { provider: 'Claude' }));
+  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'grok' }), tEn('newChat.models.messagePlaceholder', { provider: 'Grok' }));
+  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'openai' }), tEn('newChat.models.messagePlaceholder', { provider: 'OpenAI' }));
+  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'cursor' }), tEn('newChat.models.messagePlaceholder', { provider: 'Cursor' }));
+  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'github' }), tEn('newChat.models.messagePlaceholder', { provider: 'Copilot' }));
   // No provider: the hint names none (Copilot may be switched off).
-  assert.equal(composerPlaceholderFor({ modelId: '', providerType: '' }), 'Send a message…');
-  assert.equal(composerPlaceholderFor({ modelId: 'my-custom-endpoint-model', providerType: 'openai' }), 'Message OpenAI…');
-  assert.equal(composerPlaceholderFor({ modelId: 'my-custom-endpoint-model', providerType: 'github' }), 'Message Copilot…');
-  assert.equal(composerPlaceholderFor(), 'Send a message…');
+  assert.equal(composerPlaceholderFor({ modelId: '', providerType: '' }), tEn('common.placeholder.sendMessage'));
+  assert.equal(composerPlaceholderFor({ modelId: 'my-custom-endpoint-model', providerType: 'openai' }), tEn('newChat.models.messagePlaceholder', { provider: 'OpenAI' }));
+  assert.equal(composerPlaceholderFor({ modelId: 'my-custom-endpoint-model', providerType: 'github' }), tEn('newChat.models.messagePlaceholder', { provider: 'Copilot' }));
+  assert.equal(composerPlaceholderFor(), tEn('common.placeholder.sendMessage'));
 });
 
 test('DeepSeek ids get readable labels and their own composer placeholder', () => {
   assert.equal(humanizeModelLabel('deepseek-flash'), 'DeepSeek Flash');
   assert.equal(humanizeModelLabel('deepseek-v4-pro'), 'DeepSeek V4 Pro');
-  assert.equal(composerPlaceholderFor({ modelId: 'deepseek-v4-pro', providerType: 'deepseek' }), 'Message DeepSeek…');
-  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'deepseek' }), 'Message DeepSeek…');
+  assert.equal(composerPlaceholderFor({ modelId: 'deepseek-v4-pro', providerType: 'deepseek' }), tEn('newChat.models.messagePlaceholder', { provider: 'DeepSeek' }));
+  assert.equal(composerPlaceholderFor({ modelId: 'auto', providerType: 'deepseek' }), tEn('newChat.models.messagePlaceholder', { provider: 'DeepSeek' }));
 });

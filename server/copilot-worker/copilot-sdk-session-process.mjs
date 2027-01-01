@@ -116,10 +116,9 @@ import { registerContinuationRow as requestContinuationRow } from '../../shared/
 import { createFinishedTurnStore, isStaleAttemptError } from '../../shared/worker-runtime/finished-turns.mjs';
 import { createTurnStartReporter } from '../../shared/worker-runtime/turn-started.mjs';
 import {
-  isOpenAIImageTerminalError,
-  runDirectOpenAIImageTurn,
+  createDirectImageTurnRunner,
   shouldUseDirectOpenAIImageApi,
-} from '../../shared/worker-runtime/direct-openai-image.mjs';
+} from '../../shared/worker-runtime/direct-image-turn.mjs';
 import {
   createTurnLiveness,
   createTurnStalledError,
@@ -567,7 +566,11 @@ export function createCopilotSdkSessionRunner({
   // Image-model rows running on the relay's image routes (id → message). They
   // never reach the runtime, so no turn owns them; the heartbeat and the crash
   // guard still have to.
-  const directImageMessages = new Map();
+  const directImageTurns = createDirectImageTurnRunner({
+    api, attemptFields, dbg, publishResponse: (...args) => publishResponse(...args),
+    requeueFields: (message) => turnStarts.requeueFields(message), onChange: () => touch(),
+  });
+  const directImageMessages = directImageTurns.running;
   // `openai` on a BYOK worker; the failure notes name the provider.
   const workerProvider = String(env.COPILOT_PROVIDER_TYPE || '').trim().toLowerCase();
   // Settle markers that could not be posted even terminally; the heartbeat
@@ -4934,57 +4937,9 @@ export function createCopilotSdkSessionRunner({
     return runTurn(turn);
   }
 
-  /**
-   * One image-model row (shared/worker-runtime/direct-openai-image.mjs). With
-   * an image operation the relay's execute route publishes the reply or the
-   * failure itself; without one the shared helper publishes the reply, and
-   * any failure of the request is published here as the row's failure, never
-   * requeued: the relay already retried it once, and a second run is billed
-   * again. Only an execute call that did not get through requeues the row
-   * (the route refuses to send an operation's request twice).
-   */
-  async function runDirectImageTurn(message) {
-    const id = String(message.id || '');
-    directImageMessages.set(id, message);
-    touch();
-    try {
-      const result = await runDirectOpenAIImageTurn({
-        api,
-        message,
-        // An edit can take minutes, longer than fetch waits for headers.
-        requestOptions: { longCall: true },
-        responseFields: attemptFields(message),
-      });
-      dbg('image turn', message.id, result.via, result.outcome);
-    } catch (error) {
-      if (isOpenAIImageTerminalError(error)) {
-        // The relay's note and code (the ones its image operation uses for
-        // the same cases); an older relay names no code.
-        const code = error.imageCode
-          || (error.relayProcessing === true ? 'image-reply-unprocessed' : 'image-provider-rejected');
-        dbg('image turn failed', message.id, code, error.message);
-        await publishResponse(message, {
-          text: error.message,
-          model: null,
-          terminalError: {
-            kind: 'openai-image-failed',
-            code,
-            stableCode: code,
-            message: error.message,
-            ...(error.detail ? { detail: String(error.detail) } : {}),
-            failedAt: new Date().toISOString(),
-            queueMessageId: id || null,
-          },
-        });
-      } else {
-        dbg('image turn failed; requeueing', message.id, error?.message || String(error));
-        await api('POST', '/api/requeue', { messageId: message.id, ...attemptFields(message), ...turnStarts.requeueFields(message) }).catch(() => {});
-      }
-    } finally {
-      directImageMessages.delete(id);
-      touch();
-    }
-    return true;
+  // One image-model row (shared/worker-runtime/direct-image-turn.mjs).
+  function runDirectImageTurn(message) {
+    return directImageTurns.run(message);
   }
 
   // --------------------------------------------------------------- teardown --

@@ -13,12 +13,18 @@
  */
 
 import { escapeHtml } from './context-usage-view.mjs';
+import { t } from './i18n-core.mjs';
 
 const MONEY_UNITS = Object.freeze(['usd', 'cny']);
 
-/** Whether a figure's text is an amount of money: "$1.23", "¥0.0042", "USD 1.23". */
+/**
+ * Whether a figure's text is an amount of money: "$1.23", "¥0.0042", "USD 1.23",
+ * a locale's "1,23 $", "12,50 US$" or "12,50 $US", or a currency code before the
+ * number ("CNY 2.00"; only ISO codes, so "GPT 4" or "CPU 2" is not money). Keep it
+ * in line with the relay's looksLikeMoney (server/services/plan-usage-contract.mjs).
+ */
 export function looksLikeMoney(value) {
-  return /[$¥]\s?\d|\b(?:USD|CNY)\s?\d/.test(String(value ?? ''));
+  return /\p{Sc}\s?\d|\d\s?[A-Z]{0,3}\p{Sc}|\b(?:USD|CNY|JPY|EUR)\s?\d/u.test(String(value ?? ''));
 }
 
 /** A figure's token twin as `{ value, hint }` (`hint` null when it keeps the figure's), or null. */
@@ -50,7 +56,7 @@ const shownIn = (mode, unit) => ` data-figure-unit="${mode}"${mode === unit ? ''
 
 /** The mark of an amount that stays money, shown in Tokens mode only. */
 export function moneyMarkHtml(unit) {
-  return `<span class="plan-usage-flag plan-usage-money-mark"${shownIn('tokens', unit)} title="An amount of money; there is no token count for it">money</span>`;
+  return `<span class="plan-usage-flag plan-usage-money-mark"${shownIn('tokens', unit)} title="${escapeHtml(t('usage.figure.moneyTitle', 'An amount of money; there is no token count for it'))}">${escapeHtml(t('usage.figure.money', 'money'))}</span>`;
 }
 
 /**

@@ -131,7 +131,7 @@ test('a task set sent again after a restart blocks a suspend, for a live worker 
     conversationId: BUILDER,
     title: 'Orbit camera',
     count: 1,
-    detail: '1 background agent: npm run soak',
+    what: 'npm run soak', detail: '1 background agent: npm run soak',
   }], 'the store and the tracker name the same task once');
   t.dead.add(BUILDER);
   assert.deepEqual(t.blockers(), []);
@@ -161,7 +161,7 @@ test('background work a live worker reports without a set is a placeholder and a
     conversationId: BUILDER,
     title: 'Orbit camera',
     count: 1,
-    detail: '1 background agent: background work, details not reported since the relay restarted (Kill session in its ︙ menu ends it)',
+    what: 'background work, details not reported since the relay restarted (Kill session in its ︙ menu ends it)', detail: '1 background agent: background work, details not reported since the relay restarted (Kill session in its ︙ menu ends it)',
   }]);
 
   // The flag goes false: gone, with nothing to say about an end.
@@ -214,7 +214,7 @@ test('a running background sub-agent known only from the database blocks a suspe
     conversationId: BUILDER,
     title: 'Orbit camera',
     count: 1,
-    detail: '1 background agent: M1 orbit camera',
+    what: 'M1 orbit camera', detail: '1 background agent: M1 orbit camera',
   }]);
 });
 
@@ -235,7 +235,7 @@ test('a worker whose session id is not the conversation id: the placeholder show
     conversationId: RENDER,
     title: 'Render queue',
     count: 1,
-    detail: '1 background agent: background work, details not reported since the relay restarted (Kill session in its ︙ menu ends it)',
+    what: 'background work, details not reported since the relay restarted (Kill session in its ︙ menu ends it)', detail: '1 background agent: background work, details not reported since the relay restarted (Kill session in its ︙ menu ends it)',
   }]);
   // Its set, posted under the session id, replaces it under the same conversation.
   t.store.replace(RENDER_SESSION, [shell()]);
@@ -246,7 +246,7 @@ test('a worker whose session id is not the conversation id: the placeholder show
     conversationId: RENDER,
     title: 'Render queue',
     count: 1,
-    detail: '1 background agent: npm run soak',
+    what: 'npm run soak', detail: '1 background agent: npm run soak',
   }]);
   t.dead.add(RENDER_SESSION);
   assert.deepEqual(t.blockers(), []);
@@ -267,7 +267,7 @@ test('a worker whose session id is not the conversation id: a database-only sub-
     conversationId: RENDER,
     title: 'Render queue',
     count: 1,
-    detail: '1 background agent: frame export',
+    what: 'frame export', detail: '1 background agent: frame export',
   }]);
 });
 

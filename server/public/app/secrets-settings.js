@@ -16,7 +16,7 @@
 import { IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
 import { apiFetchOrThrow } from './api-client.js';
 import { SETTINGS_TAB_SHOWN_EVENT } from './settings-tabs.js';
-import { formatRelativeTime } from './remote-relays-settings.js';
+import { fmtAgo, t } from './i18n-core.mjs';
 
 export const SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 export const SECRET_VALUE_MAX = 8192;
@@ -39,28 +39,35 @@ function toText(value) {
 
 // ─── Pure helpers (unit-tested) ──────────────────────────────────────────────
 
+/** "5 min ago", "never" for no stamp, "unknown" for one that does not read. */
+function ago(value, now) {
+  return fmtAgo(value, 'round', { now });
+}
+
 /** '' when the name and value can be sent, else why not. */
 export function secretFormProblem(name, value) {
   const key = toText(name);
-  if (!key) return 'Enter a name.';
-  if (!SECRET_NAME_PATTERN.test(key)) return 'A name is a capital letter, then up to 63 capital letters, digits or _.';
+  if (!key) return t('security.secrets.enterName', 'Enter a name.');
+  if (!SECRET_NAME_PATTERN.test(key)) return t('security.secrets.namePattern', 'A name is a capital letter, then up to 63 capital letters, digits or _.');
   const text = String(value ?? '');
-  if (!text) return 'Enter a value.';
-  if (text.length > SECRET_VALUE_MAX) return `A value is ${SECRET_VALUE_MAX} characters at most.`;
+  if (!text) return t('security.secrets.enterValue', 'Enter a value.');
+  if (text.length > SECRET_VALUE_MAX) return t('security.secrets.valueTooLong', 'A value is {max} characters at most.', { max: SECRET_VALUE_MAX });
   return '';
 }
 
 /** '' when the description can be sent, else why not. */
 export function secretDescriptionProblem(description) {
-  if (toText(description).length > SECRET_DESCRIPTION_MAX) return `A description is ${SECRET_DESCRIPTION_MAX} characters at most.`;
+  if (toText(description).length > SECRET_DESCRIPTION_MAX) return t('security.secrets.descriptionTooLong', 'A description is {max} characters at most.', { max: SECRET_DESCRIPTION_MAX });
   return '';
 }
 
 /** "set 2 h ago · changed 5 min ago · last used 1 min ago" (never a value). */
 export function describeSecret(secret, now = Date.now()) {
-  const parts = [`set ${formatRelativeTime(secret?.createdAt, now)}`];
-  if (secret?.updatedAt && secret.updatedAt !== secret.createdAt) parts.push(`changed ${formatRelativeTime(secret.updatedAt, now)}`);
-  parts.push(secret?.lastUsedAt ? `last used ${formatRelativeTime(secret.lastUsedAt, now)}` : 'not used yet');
+  const parts = [t('security.secrets.set', 'set {when}', { when: ago(secret?.createdAt, now) })];
+  if (secret?.updatedAt && secret.updatedAt !== secret.createdAt) parts.push(t('security.secrets.changed', 'changed {when}', { when: ago(secret.updatedAt, now) }));
+  parts.push(secret?.lastUsedAt
+    ? t('security.secrets.lastUsed', 'last used {when}', { when: ago(secret.lastUsedAt, now) })
+    : t('security.secrets.notUsed', 'not used yet'));
   return parts.join(' · ');
 }
 
@@ -68,7 +75,7 @@ export function describeSecret(secret, now = Date.now()) {
 export function describeSecretMaker(secret) {
   if (secret?.madeBy?.kind !== 'agent') return '';
   const title = toText(secret.madeBy.title);
-  return title ? `made by agent "${title}"` : 'made by an agent session';
+  return title ? t('security.secrets.madeByAgent', 'made by agent "{title}"', { title }) : t('security.secrets.madeByAgentSession', 'made by an agent session');
 }
 
 // ─── Rendering ───────────────────────────────────────────────────────────────
@@ -101,7 +108,7 @@ function buildRow(secret, now) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'summary-btn secret-delete-btn';
-  button.textContent = busy.has(key) ? 'Deleting…' : 'Delete';
+  button.textContent = busy.has(key) ? t('security.secrets.deleting', 'Deleting…') : t('common.action.delete', 'Delete');
   button.disabled = busy.has(key);
   button.addEventListener('click', (event) => {
     event.preventDefault();
@@ -122,7 +129,7 @@ function buildReplaceTick(secret) {
   box.checked = secret.agentsMayReplace === true;
   box.disabled = busy.has(`replace:${name}`);
   box.addEventListener('change', () => { void saveAgentsMayReplace(name, box.checked); });
-  label.append(box, document.createTextNode(' agents may replace'));
+  label.append(box, document.createTextNode(' '), document.createTextNode(t('security.secrets.agentsMayReplace', 'agents may replace')));
   return label;
 }
 
@@ -137,8 +144,8 @@ function buildDescription(secret) {
     input.className = 'secret-description-input';
     input.maxLength = SECRET_DESCRIPTION_MAX;
     input.value = text;
-    input.placeholder = 'Which bot, which platform';
-    input.setAttribute('aria-label', `Description of ${name}`);
+    input.placeholder = t('security.secrets.descriptionPlaceholder', 'Which bot, which platform');
+    input.setAttribute('aria-label', t('security.secrets.descriptionOf', 'Description of {name}', { name }));
     let done = false;
     const finish = (save) => {
       if (done) return;
@@ -159,9 +166,11 @@ function buildDescription(secret) {
   button.type = 'button';
   button.className = 'secret-description';
   button.dataset.empty = text ? 'false' : 'true';
-  button.textContent = busy.has(`describe:${name}`) ? 'Saving…' : text || '—';
-  button.title = 'Edit the description';
-  button.setAttribute('aria-label', text ? `Description of ${name}: ${text}. Edit` : `Add a description to ${name}`);
+  button.textContent = busy.has(`describe:${name}`) ? t('common.status.saving', 'Saving…') : text || '—';
+  button.title = t('security.secrets.editDescription', 'Edit the description');
+  button.setAttribute('aria-label', text
+    ? t('security.secrets.descriptionEdit', 'Description of {name}: {text}. Edit', { name, text })
+    : t('security.secrets.addDescription', 'Add a description to {name}', { name }));
   button.disabled = busy.has(`describe:${name}`);
   button.addEventListener('click', (event) => {
     event.preventDefault();
@@ -178,13 +187,13 @@ export function renderSecrets(now = Date.now()) {
     for (const secret of secrets) list.append(buildRow(secret, now));
   }
   if (loadError) setStatus('secrets-status', 'error', loadError);
-  else if (!loaded) setStatus('secrets-status', '', 'Loading the secrets…');
-  else if (!secrets.length) setStatus('secrets-status', '', 'No secret is set.');
+  else if (!loaded) setStatus('secrets-status', '', t('security.secrets.loading', 'Loading the secrets…'));
+  else if (!secrets.length) setStatus('secrets-status', '', t('security.secrets.none', 'No secret is set.'));
   else setStatus('secrets-status', '', '');
   const save = el('secrets-save-btn');
   if (save) {
     save.disabled = busy.has('save');
-    save.textContent = busy.has('save') ? 'Saving…' : 'Save';
+    save.textContent = busy.has('save') ? t('common.status.saving', 'Saving…') : t('common.action.save', 'Save');
   }
 }
 
@@ -204,7 +213,7 @@ async function loadSecrets() {
     loaded = true;
     loadError = '';
   } catch (error) {
-    loadError = `Could not load the secrets: ${error?.message || 'unknown error'}`;
+    loadError = t('security.secrets.loadFailed', 'Could not load the secrets: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') });
   }
 }
 
@@ -235,11 +244,13 @@ export async function saveSecret(name, value, description = '') {
     if (nameInput) nameInput.value = '';
     const descriptionInput = el('secrets-description-input');
     if (descriptionInput) descriptionInput.value = '';
-    setStatus('secrets-form-status', '', payload?.created === false ? `${key} was replaced.` : `${key} was set.`);
+    setStatus('secrets-form-status', '', payload?.created === false
+      ? t('security.secrets.replaced', '{name} was replaced.', { name: key })
+      : t('security.secrets.wasSet', '{name} was set.', { name: key }));
     await loadSecrets();
     return true;
   } catch (error) {
-    setStatus('secrets-form-status', 'error', error?.message || 'The secret could not be saved.');
+    setStatus('secrets-form-status', 'error', error?.message || t('security.secrets.saveFailed', 'The secret could not be saved.'));
     return false;
   } finally {
     busy.delete('save');
@@ -270,7 +281,7 @@ export async function saveDescription(name, description) {
     secrets = secrets.map((secret) => (secret.name === key ? { ...secret, description: saved } : secret));
     return true;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'The description could not be saved.');
+    showTransientRelayNotice(error?.message || t('security.secrets.descriptionSaveFailed', 'The description could not be saved.'));
     return false;
   } finally {
     busy.delete(busyKey);
@@ -294,7 +305,7 @@ export async function saveAgentsMayReplace(name, allowed) {
     secrets = secrets.map((secret) => (secret.name === key ? { ...secret, agentsMayReplace: saved } : secret));
     return true;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'The change could not be saved.');
+    showTransientRelayNotice(error?.message || t('security.secrets.changeFailed', 'The change could not be saved.'));
     return false;
   } finally {
     busy.delete(busyKey);
@@ -311,10 +322,10 @@ export async function deleteSecret(name) {
   try {
     await apiFetchOrThrow(`/api/settings/secrets/${encodeURIComponent(key)}`, { method: 'DELETE' });
     secrets = secrets.filter((secret) => secret.name !== key);
-    showTransientRelayNotice(`${key} was deleted.`);
+    showTransientRelayNotice(t('security.secrets.deleted', '{name} was deleted.', { name: key }));
     return true;
   } catch (error) {
-    showTransientRelayNotice(error?.message || 'The secret could not be deleted.');
+    showTransientRelayNotice(error?.message || t('security.secrets.deleteFailed', 'The secret could not be deleted.'));
     return false;
   } finally {
     busy.delete(busyKey);

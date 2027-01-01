@@ -19,6 +19,7 @@ import { admitRemoteRelayRequest, readRemoteRelayRequest } from '../services/rem
 import { RelayEventError, cleanSubscriberRelayId } from '../services/relay-event-service.mjs';
 import { publicStorageHold } from '../services/storage-hold-signals.mjs';
 import { LIVE_ACTIVITY_FIELD } from '../services/project-live-activity.mjs';
+import { agentConversationOf, agentMayAct, refuseOtherSession } from '../services/relay-principal.mjs';
 
 const RELAY_EVENT_ERROR_STATUS = Object.freeze({
   invalid: [400, REMOTE_RELAY_ERROR_CODES.invalidInput],
@@ -184,8 +185,11 @@ export function registerRelayEventRoutes(app, deps) {
   app.delete('/api/relay-events/subscriptions/:id', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
     if (!relayEventService?.isAvailable?.()) return res.status(503).json({ error: 'Relay event subscriptions are not available' });
+    // A session's token ends its own conversation's only.
+    const by = agentMayAct(req, '', null) ? '' : agentConversationOf(req) || null;
+    if (by === null) return refuseOtherSession(res);
     try {
-      const ended = relayEventService.unsubscribe({ subscriptionId: String(req.params.id || '').trim(), reason: 'unsubscribed-by-user' });
+      const ended = relayEventService.unsubscribe({ watcherConversationId: by, subscriptionId: String(req.params.id || '').trim(), reason: 'unsubscribed-by-user' });
       res.json({ ok: true, ended });
     } catch (error) {
       if (error instanceof RelayEventError) {

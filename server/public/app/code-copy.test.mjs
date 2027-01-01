@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // code-copy.mjs is DOM-bound through and through (element injection, a
 // document-level delegated listener, Clipboard API with an execCommand
@@ -78,7 +79,7 @@ test('clicking copies the code text, not the button label, and shows feedback', 
   clipboardWrites.length = 0;
   await click(btn);
   assert.deepEqual(clipboardWrites, ['echo "hello phone"'], 'the button label must never ride along');
-  assert.equal(btn.textContent, '✓ Copied');
+  assert.equal(btn.textContent, tEn('providers.grok.copied'));
   assert.ok(btn.classList.contains('is-copied'));
   host.remove();
 });
@@ -108,7 +109,7 @@ test('the execCommand fallback covers a missing Clipboard API', async () => {
     const btn = host.querySelector('.code-copy-btn');
     await click(btn);
     assert.deepEqual(execCalls, [['copy', 'fallback text']], 'the hidden textarea carries the code text');
-    assert.equal(btn.textContent, '✓ Copied');
+    assert.equal(btn.textContent, tEn('providers.grok.copied'));
     assert.equal(document.querySelector('textarea'), null, 'the helper textarea is removed');
     host.remove();
   } finally {
@@ -126,7 +127,7 @@ test('a failed copy says so instead of claiming success', async () => {
     attachCodeCopyButtons(host);
     const btn = host.querySelector('.code-copy-btn');
     await click(btn);
-    assert.equal(btn.textContent, 'Copy failed');
+    assert.equal(btn.textContent, tEn('journal.code.copyFailed'));
     assert.equal(btn.classList.contains('is-copied'), false);
     host.remove();
   } finally {

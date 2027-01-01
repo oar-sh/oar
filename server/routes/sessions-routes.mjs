@@ -792,6 +792,10 @@ export function registerSessionsRoutes(app, deps) {
     // re-announces it after the cap or the override changed. Absent in older
     // wiring and most tests: no card, nothing announced.
     getOpenAIImageSpendState = null,
+    // The Qwen image spend, likewise (a row on the same card), and Qwen's
+    // settings (whether its key is saved).
+    getQwenImageSpendState = null,
+    qwenSettingsService = null,
     // Opt-in. An empty list disables the check entirely, which is the default
     // and preserves the historical "any existing directory" behaviour.
     workspaceRootAllowList = [],
@@ -1226,6 +1230,7 @@ export function registerSessionsRoutes(app, deps) {
     getModelBridgeSettings,
     geminiPlanSettingsService,
     openAICodexProvider,
+    qwenSettingsService,
   });
 
   // The worker recycle's status, read at request time: the recycle is set on
@@ -1426,6 +1431,8 @@ export function registerSessionsRoutes(app, deps) {
     getGrokPlanAllowanceSettings,
     claudeApiPlanUsage,
     getOpenAIImageSpendState,
+    getQwenImageSpendState,
+    qwenSettingsService,
     tokenUsageService,
   });
 }

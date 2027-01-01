@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The install UI writes into markup that lives in index.html, so the smoke test
 // renders against the real file rather than a hand-rolled fixture: a renamed or
@@ -91,13 +92,13 @@ const el = (id) => document.getElementById(id);
 
 test('a never-probed row says so instead of claiming the CLI is missing', () => {
   applyCliInstallState(payload({ grok: providerRow({ checkedAt: null }) }));
-  assert.equal(el('cli-grok-status').textContent, 'Checking…');
+  assert.equal(el('cli-grok-status').textContent, tEn('providers.cliInstall.checking'));
   assert.equal(el('cli-grok-status').dataset.state, 'pending');
 });
 
 test('a not-installed row offers Install only, off the commands keys', () => {
   applyCliInstallState(payload({ grok: providerRow() }));
-  assert.equal(el('cli-grok-status').textContent, 'Not installed');
+  assert.equal(el('cli-grok-status').textContent, tEn('providers.cliInstall.notInstalled'));
   assert.equal(el('cli-grok-status').dataset.state, 'unconfigured');
   assert.equal(el('cli-grok-install-btn').hidden, false);
   assert.equal(el('cli-grok-install-btn').disabled, false);
@@ -122,7 +123,7 @@ test('an installed row composes version · path · method · update state', () =
   }));
   assert.equal(
     el('cli-grok-status').textContent,
-    '1.0.13 · /opt/grok/bin/grok · native · update available (1.0.14)',
+    `1.0.13 · /opt/grok/bin/grok · native · ${tEn('providers.cliInstall.updateAvailableVersion', { version: '1.0.14' })}`,
   );
   assert.equal(el('cli-grok-status').dataset.state, 'active');
   assert.equal(el('cli-grok-install-btn').hidden, true);
@@ -132,11 +133,11 @@ test('an installed row composes version · path · method · update state', () =
 test('an unknown update state drops the segment rather than guessing "up to date"', () => {
   const row = providerRow({ installed: true, version: '2.1.247', path: '/usr/bin/claude', updateAvailable: null });
   assert.equal(cliRowText(row), '2.1.247 · /usr/bin/claude');
-  assert.equal(cliRowText({ ...row, updateAvailable: false }), '2.1.247 · /usr/bin/claude · up to date');
+  assert.equal(cliRowText({ ...row, updateAvailable: false }), `2.1.247 · /usr/bin/claude · ${tEn('providers.cliInstall.upToDate')}`);
   // An installer that changed its banner must not turn a working install into
   // a missing one.
-  assert.equal(cliRowText({ ...row, version: null }), 'installed (version unknown) · /usr/bin/claude');
-  assert.equal(cliRowText(null), 'CLI status unavailable.');
+  assert.equal(cliRowText({ ...row, version: null }), `${tEn('providers.cliInstall.versionUnknown')} · /usr/bin/claude`);
+  assert.equal(cliRowText(null), tEn('providers.cliInstall.statusUnavailable'));
   assert.equal(cliRowState(null), 'error');
 });
 
@@ -170,7 +171,7 @@ test('the npm-global-not-writable case quotes the doctor warning and offers the 
   assert.equal(el('cli-claude-migrate-btn').hidden, false);
   assert.equal(el('cli-claude-note').hidden, false);
   assert.match(el('cli-claude-note').textContent, /npm global folder isn't writable/);
-  assert.match(el('cli-claude-note').textContent, /native build takes PATH precedence/);
+  assert.ok(el('cli-claude-note').textContent.includes(tEn('providers.cliInstall.migrateNote')));
 
   // A healthy npm-global install must not be offered a second, shadowing copy.
   const healthy = { ...claude, doctor: { ...doctor, npmGlobalNotWritable: false, warnings: [] } };
@@ -210,7 +211,8 @@ test('a Copilot row carries the login hint, and its confirm sheet the command\'s
     id: 'copilot',
     label: 'GitHub Copilot CLI',
     binary: 'copilot',
-    hint: 'Install it here, then run copilot once in a terminal on the relay host and log in.',
+    hint: tEn('errors.copilotCliInstallThenLogin'),
+    hintCode: 'COPILOT_CLI_INSTALL_THEN_LOGIN',
     commands: { install },
   });
   applyCliInstallState(payload({ copilot }));
@@ -249,7 +251,7 @@ test('a running install streams the log and freezes every provider (single fligh
   assert.equal(isCliInstallBusy(), true);
   assert.equal(el('cli-grok-log-details').hidden, false);
   assert.equal(el('cli-grok-log').textContent, 'Downloading grok 1.0.13…\n');
-  assert.equal(el('cli-grok-log-summary').textContent, `Running · ${GROK_INSTALL_COMMAND.display}`);
+  assert.equal(el('cli-grok-log-summary').textContent, `${tEn('providers.cliInstall.stateRunning')} · ${GROK_INSTALL_COMMAND.display}`);
   assert.equal(el('cli-grok-cancel-btn').hidden, false);
   assert.equal(el('cli-grok-dismiss-btn').hidden, true);
   // Relay-wide: two installers writing ~/.local/bin at once is the failure the
@@ -295,7 +297,7 @@ test('a failure expands its own log once and stays put afterwards', () => {
     finishedAt: '2026-08-31T12:10:20.000Z',
   }));
   assert.equal(el('cli-grok-log-details').open, true);
-  assert.equal(el('cli-grok-log-summary').textContent, `Failed · ${GROK_INSTALL_COMMAND.display}`);
+  assert.equal(el('cli-grok-log-summary').textContent, `${tEn('providers.cliInstall.stateFailed')} · ${GROK_INSTALL_COMMAND.display}`);
   assert.equal(el('cli-grok-note').textContent, 'Grok CLI install exited with code 6');
   assert.equal(el('cli-grok-note').dataset.state, 'error');
   assert.equal(el('cli-grok-dismiss-btn').hidden, false);
@@ -377,7 +379,7 @@ test('a payload with only one half of the contract leaves the other alone', () =
   // Junk never throws and never blanks the panel.
   applyCliInstallState(null);
   assert.match(el('cli-grok-status').textContent, /^1\.0\.13/);
-  assert.equal(installLogSummary({ state: 'nonsense', command: '' }), 'Install · install log');
+  assert.equal(installLogSummary({ state: 'nonsense', command: '' }), `${tEn('common.action.install')} · ${tEn('providers.cliInstall.installLog')}`);
   assert.equal(cliRowNote(null), '');
 });
 
@@ -410,4 +412,27 @@ test('openAINeedsCopilotCli: a missing, probed CLI, not while its install runs',
   assert.equal(openAINeedsCopilotCli({ checkedAt: 'x', installed: true }), false);
   assert.equal(openAINeedsCopilotCli({ checkedAt: null, installed: false }), false);
   assert.equal(openAINeedsCopilotCli(null), false);
+});
+
+test('the Copilot and Claude Code rows keep their translated names; the server label names only an unknown row', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const rows = () => payload({
+    grok: providerRow(),
+    claude: providerRow({ id: 'claude', label: tEn('shell.settings.claude.claudeCodeCli'), binary: 'claude' }),
+    copilot: providerRow({ id: 'copilot', label: tEn('shell.settings.copilot.githubCopilotCli'), binary: 'copilot' }),
+  });
+  const labelOf = (id) => document.getElementById(`cli-${id}-label`).textContent;
+  try {
+    applyCliInstallState(rows());
+    assert.equal(labelOf('copilot'), tEn('shell.settings.copilot.githubCopilotCli'));
+    assert.equal(labelOf('claude'), tEn('shell.settings.claude.claudeCodeCli'));
+    setActiveLocale('es', { 'shell.settings.copilot.githubCopilotCli': 'CLI de GitHub Copilot (prueba)', 'shell.settings.claude.claudeCodeCli': 'CLI de Claude Code (prueba)' });
+    applyCliInstallState(rows());
+    assert.equal(labelOf('copilot'), 'CLI de GitHub Copilot (prueba)');
+    assert.equal(labelOf('claude'), 'CLI de Claude Code (prueba)');
+    assert.equal(labelOf('grok'), 'Grok CLI', 'the server label, for a row with no key');
+  } finally {
+    setActiveLocale('en');
+    applyCliInstallState(rows());
+  }
 });

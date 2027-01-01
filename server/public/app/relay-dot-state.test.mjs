@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { tEn, escapeRe } from './i18n-test-helper.mjs';
+
 import { resolveRelayDotState } from './relay-dot-state.mjs';
 
 const MANAGED_CONNECTED = { mode: 'managed', connected: true };
@@ -10,20 +12,20 @@ test('an unreachable relay is grey regardless of tunnel state', () => {
   for (const tunnel of [null, MANAGED_CONNECTED, MANAGED_DOWN]) {
     const state = resolveRelayDotState({ relayOnline: false, cliOnline: true, cloudflaredTunnel: tunnel });
     assert.equal(state.className, 'offline');
-    assert.equal(state.title, 'Web relay unreachable');
+    assert.equal(state.title, tEn('relays.dot.unreachable'));
   }
 });
 
 test('a reachable relay with no tunnel configured stays green', () => {
   const state = resolveRelayDotState({ relayOnline: true, cliOnline: true, cloudflaredTunnel: null });
   assert.equal(state.className, 'online');
-  assert.equal(state.title, 'Web relay reachable');
+  assert.equal(state.title, tEn('relays.dot.reachable'));
 });
 
 test('a connected Cloudflare tunnel turns the dot amber', () => {
   const state = resolveRelayDotState({ relayOnline: true, cliOnline: true, cloudflaredTunnel: MANAGED_CONNECTED });
   assert.equal(state.className, 'online tunnelled');
-  assert.match(state.title, /via Cloudflare Tunnel/);
+  assert.match(state.title, new RegExp(escapeRe(tEn('relays.dot.reachableTunnel'))));
 });
 
 test('the legacy enabled flag counts as managed', () => {
@@ -42,7 +44,7 @@ test('a disabled tunnel is ignored even when it reports connected', () => {
     cloudflaredTunnel: { mode: 'disabled', connected: true },
   });
   assert.equal(state.className, 'online');
-  assert.equal(state.title, 'Web relay reachable');
+  assert.equal(state.title, tEn('relays.dot.reachable'));
 });
 
 test('a managed but disconnected tunnel stays green and says so', () => {
@@ -50,7 +52,7 @@ test('a managed but disconnected tunnel stays green and says so', () => {
   // locally. The tooltip carries the bad news instead.
   const state = resolveRelayDotState({ relayOnline: true, cliOnline: true, cloudflaredTunnel: MANAGED_DOWN });
   assert.equal(state.className, 'online');
-  assert.equal(state.title, 'Web relay reachable; Cloudflare tunnel disconnected');
+  assert.equal(state.title, tEn('relays.dot.tunnelDisconnected'));
 });
 
 test('a disconnected tunnel surfaces its last error', () => {
@@ -59,7 +61,7 @@ test('a disconnected tunnel surfaces its last error', () => {
     cliOnline: true,
     cloudflaredTunnel: { mode: 'managed', connected: false, lastError: 'auth-or-config' },
   });
-  assert.equal(state.title, 'Web relay reachable; Cloudflare tunnel disconnected (auth-or-config)');
+  assert.equal(state.title, tEn('relays.dot.tunnelDisconnectedError', { error: 'auth-or-config' }));
 });
 
 test('a tunnel without cloudflared reads off and says how to install it', () => {
@@ -77,7 +79,7 @@ test('a tunnel without cloudflared reads off and says how to install it', () => 
   assert.equal(state.tone, 'online');
   assert.equal(
     state.title,
-    'Web relay reachable; Cloudflare tunnel off: cloudflared is not installed — install it with: brew install cloudflared',
+    tEn('relays.dot.tunnelOff', { error: 'cloudflared is not installed — install it with: brew install cloudflared' }),
   );
   assert.equal(
     resolveRelayDotState({
@@ -85,32 +87,32 @@ test('a tunnel without cloudflared reads off and says how to install it', () => 
       cliOnline: true,
       cloudflaredTunnel: { mode: 'managed', connected: false, binaryMissing: true },
     }).title,
-    'Web relay reachable; Cloudflare tunnel off: cloudflared is not installed',
+    tEn('relays.dot.tunnelNotInstalled'),
   );
 });
 
 test('an offline CLI is reported alongside the tunnel reach', () => {
   const state = resolveRelayDotState({ relayOnline: true, cliOnline: false, cloudflaredTunnel: MANAGED_CONNECTED });
   assert.equal(state.className, 'online tunnelled');
-  assert.equal(state.title, 'Web relay reachable via Cloudflare Tunnel; CLI offline');
+  assert.equal(state.title, tEn('relays.dot.cliOffline', { reach: tEn('relays.dot.reachableTunnel') }));
 });
 
 test('worker counts keep their existing wording and pluralisation', () => {
   assert.equal(
     resolveRelayDotState({ relayOnline: true, cliOnline: true, processingCount: 1 }).title,
-    'Web relay reachable; 1 session worker processing',
+    tEn('relays.dot.withWorkers', { reach: tEn('relays.dot.reachable'), workers: tEn('relays.dot.workersProcessing', { count: 1 }) }),
   );
   assert.equal(
     resolveRelayDotState({ relayOnline: true, cliOnline: true, processingCount: 2 }).title,
-    'Web relay reachable; 2 session workers processing',
+    tEn('relays.dot.withWorkers', { reach: tEn('relays.dot.reachable'), workers: tEn('relays.dot.workersProcessing', { count: 2 }) }),
   );
   assert.equal(
     resolveRelayDotState({ relayOnline: true, cliOnline: true, errorCount: 3 }).title,
-    'Web relay reachable; 3 session workers degraded',
+    tEn('relays.dot.withWorkers', { reach: tEn('relays.dot.reachable'), workers: tEn('relays.dot.workersDegraded', { count: 3 }) }),
   );
   assert.equal(
     resolveRelayDotState({ relayOnline: true, cliOnline: true, questionCount: 1 }).title,
-    'Web relay reachable; 1 session worker waiting on a question',
+    tEn('relays.dot.withWorkers', { reach: tEn('relays.dot.reachable'), workers: tEn('relays.dot.workersQuestion', { count: 1 }) }),
   );
 });
 
@@ -122,7 +124,7 @@ test('worker precedence is processing, then degraded, then question', () => {
     errorCount: 1,
     questionCount: 1,
   });
-  assert.equal(state.title, 'Web relay reachable; 1 session worker processing');
+  assert.equal(state.title, tEn('relays.dot.withWorkers', { reach: tEn('relays.dot.reachable'), workers: tEn('relays.dot.workersProcessing', { count: 1 }) }));
 });
 
 test('worker counts combine with the tunnel reach', () => {
@@ -132,7 +134,7 @@ test('worker counts combine with the tunnel reach', () => {
     cloudflaredTunnel: MANAGED_CONNECTED,
     processingCount: 2,
   });
-  assert.equal(state.title, 'Web relay reachable via Cloudflare Tunnel; 2 session workers processing');
+  assert.equal(state.title, tEn('relays.dot.withWorkers', { reach: tEn('relays.dot.reachableTunnel'), workers: tEn('relays.dot.workersProcessing', { count: 2 }) }));
 });
 
 test('the tone mirrors the dot colour for the mobile burger bars', () => {

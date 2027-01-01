@@ -10,6 +10,7 @@ import {
 } from './messages-routes-test-harness.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
+import { createQuestionRepository } from '../repositories/question-repository.mjs';
 import { createSessionWorkerRegistry } from '../services/session-worker-registry-service.mjs';
 import { applySchema } from '../db-schema.mjs';
 
@@ -36,16 +37,18 @@ function seed(db) {
   `).run(RUNTIME_SESSION_ID, CONV, CONV, `runtime-key-${RUNTIME_SESSION_ID}`, MODEL, MODEL, NOW, NOW);
 }
 
-function boot() {
+function boot({ computeRetryDelayMs = () => 0 } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seed(db);
   const stmts = {
     ...createSessionRepository(db),
     ...createMessageRepository(db),
+    ...createQuestionRepository(db),
   };
   const registry = createSessionWorkerRegistry();
   const idleMarks = [];
+  const errorMarks = [];
   const queueCounts = () => {
     const map = Object.fromEntries(
       db.prepare(`SELECT status, COUNT(*) AS cnt FROM queue GROUP BY status`).all().map((row) => [row.status, row.cnt]),
@@ -85,18 +88,19 @@ function boot() {
     emitToClientsExceptSessionId: () => {},
     sanitizeActivityText: (value) => String(value || '').trim().slice(0, 4000),
     addMsIso: (ms) => new Date(Date.now() + Math.max(0, Number(ms) || 0)).toISOString(),
-    computeRetryDelayMs: () => 0,
+    computeRetryDelayMs,
     runtimeState: {},
     sessionWorkerRegistry: registry,
     sessionWorkerSupervisor: {
       markIdle: (sessionId, depth) => { idleMarks.push({ sessionId, depth }); },
+      markError: (sessionId, reason) => { errorMarks.push({ sessionId, reason }); },
     },
   });
   const routes = captureRoutes(deps);
   const headers = { 'x-relay-session-id': CONV };
   const post = (routePath, body) => invokeRoute(routes, 'POST', routePath, { body, headers });
   const pending = () => invokeRoute(routes, 'GET', '/api/pending', { headers });
-  return { db, stmts, registry, idleMarks, post, pending };
+  return { db, stmts, registry, idleMarks, errorMarks, post, pending };
 }
 
 // Sends a message and has the session's worker claim it: the registry entry
@@ -168,4 +172,90 @@ test('the provider-mismatch code takes no branch of its own: the row is requeued
   const row = fx.stmts.findQById.get(messageId);
   assert.equal(row.status, 'pending');
   assert.equal(row.retry_count, 1);
+});
+
+// A Claude resume on another model that failed before any output is handed
+// back once for a fresh CLI (claude-model-switch-resume.mjs). The worker has
+// noted that the message runs again, so the hand-back counts no retry: a row
+// at the retry limit gets that run as well.
+for (const [label, retryCount] of [['below the retry limit', 1], ['at the retry limit', 4]]) {
+  test(`a model-switch hand-back ${label} goes back to pending without a retry`, async (t) => {
+    t.mock.method(console, 'log', () => {});
+    const fx = boot();
+    const { messageId, attemptId } = await claimTurn(fx);
+    fx.db.prepare('UPDATE queue SET retry_count = ? WHERE id = ?').run(retryCount, messageId);
+
+    const res = await fx.post('/api/requeue', { messageId, attemptId, class: 'model-switch' });
+
+    assert.deepEqual(res.body, { ok: true, held: true });
+    const row = fx.stmts.findQById.get(messageId);
+    assert.equal(row.status, 'pending');
+    assert.equal(row.retry_count, retryCount, 'no retry counted');
+    assert.equal(row.next_attempt_at, null, 'no backoff');
+    assert.deepEqual(fx.errorMarks, []);
+    assert.equal(fx.registry.getWorker(CONV)?.status, 'ready', 'the worker ended its turn');
+    assert.deepEqual(fx.idleMarks, [{ sessionId: CONV, depth: 1 }]);
+  });
+}
+
+test('a plain requeue at the retry limit still fails the row', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  const fx = boot();
+  const { messageId, attemptId } = await claimTurn(fx);
+  fx.db.prepare('UPDATE queue SET retry_count = 4 WHERE id = ?').run(messageId);
+
+  const res = await fx.post('/api/requeue', { messageId, attemptId });
+
+  assert.deepEqual(res.body, { ok: true });
+  assert.equal(fx.stmts.findQById.get(messageId).status, 'failed');
+});
+
+// The backoff: a model-switch hand-back on a row that already has activity
+// lines (the failed resume noted itself) waits for nothing, while a plain
+// requeue of such a row keeps its ladder (not transient: the turn started).
+for (const [label, requeueClass] of [
+  ['a model-switch hand-back', 'model-switch'],
+  ['a plain requeue', undefined],
+  ['a requeue of an unknown class', 'model-switch-fresh'],
+  ['a requeue of another case of the class', 'Model-Switch'],
+]) {
+  const handBack = requeueClass === 'model-switch';
+  test(`${label} of a row with activity lines ${handBack ? 'takes no backoff' : 'keeps its backoff'}`, async (t) => {
+    t.mock.method(console, 'log', () => {});
+    const delays = [];
+    const fx = boot({ computeRetryDelayMs: (retryCount, options) => { delays.push({ retryCount, ...options }); return 60_000; } });
+    const { messageId, attemptId } = await claimTurn(fx);
+    const activity = await fx.post('/api/activity', { messageId, attemptId, conversationId: CONV, text: 'Claude Code could not continue this conversation' });
+    assert.equal(activity.status, 200);
+
+    const before = Date.now();
+    await fx.post('/api/requeue', { messageId, attemptId, ...(requeueClass ? { class: requeueClass } : {}) });
+
+    const row = fx.stmts.findQById.get(messageId);
+    assert.equal(row.status, 'pending');
+    if (handBack) {
+      assert.deepEqual(delays, []);
+      assert.equal(row.next_attempt_at, null, 'runs again at once');
+      return;
+    }
+    assert.deepEqual(delays, [{ retryCount: 1, transient: false }]);
+    const waitMs = Date.parse(row.next_attempt_at) - before;
+    assert.ok(waitMs >= 59_000 && waitMs <= 61_000, `the ladder's delay: ${waitMs} ms`);
+  });
+}
+
+test('a model-switch hand-back at the retry limit does not lift it: the row\'s next plain requeue fails it', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  const fx = boot();
+  const { messageId, attemptId } = await claimTurn(fx);
+  fx.db.prepare('UPDATE queue SET retry_count = 4 WHERE id = ?').run(messageId);
+  assert.deepEqual((await fx.post('/api/requeue', { messageId, attemptId, class: 'model-switch' })).body, { ok: true, held: true });
+
+  const claimed = await fx.pending();
+  assert.equal(claimed.body?.message?.id, messageId, 'the fresh run claims the row');
+  const res = await fx.post('/api/requeue', { messageId, attemptId: claimed.body.message.attemptId });
+
+  assert.deepEqual(res.body, { ok: true });
+  const row = fx.stmts.findQById.get(messageId);
+  assert.equal(row.status, 'failed');
 });

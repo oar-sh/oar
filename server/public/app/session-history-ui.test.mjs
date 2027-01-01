@@ -241,6 +241,13 @@ test('a waiting question opens its conversation in place of nothing, never out o
   // Until the reader opens one.
   ui.noteConversationShown('conv-plover', 'none');
   assert.equal(ui.isConversationAutoOpenHeld(), false);
+  // Nothing holds it now; a view being read still does.
+  for (const view of ['inbox', 'status', 'media', 'projects', 'pipelines']) {
+    document.body.classList.add(`${view}-view-active`);
+    await loadRelayQuestions(null);
+    assert.deepEqual(jumps, [], `the ${view} view is being read`);
+    document.body.classList.remove(`${view}-view-active`);
+  }
   await loadRelayQuestions(null);
   assert.deepEqual(jumps, [['conv-kestrel', { history: 'replace', automatic: true }]], 'nothing open: it replaces, not as the person\'s open');
   await wait(50);

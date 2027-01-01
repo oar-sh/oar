@@ -1,8 +1,8 @@
 'use strict';
 
 import { catalogEffortsFor, normalizeEffort, toText } from './remote-relay-info.mjs';
-import { supportedEffortsText } from './remote-relay-replies.mjs';
-import { normalizeRemoteRelayPermission } from '../../shared/remote-relay-contract.mjs';
+import { failure, supportedEffortsText } from './remote-relay-replies.mjs';
+import { REMOTE_RELAY_ERROR_CODES, normalizeRemoteRelayPermission } from '../../shared/remote-relay-contract.mjs';
 import { readPipelineSessionRef } from '../public/app/pipeline-session-ref.mjs';
 import { parseAutoCompactWindow } from '../../shared/auto-compact-window.mjs';
 
@@ -39,6 +39,31 @@ export function createEffortChoice(ctx, args, { catalog, provider, model, cloud,
       ? `${model || provider} on relay "${ctx.relay.name}" does not offer this session's effort "${callerEffort}"${supportedEffortsText(offered || [])}; the session uses the remote's default.`
       : null,
   };
+}
+
+/**
+ * One level on this relay: a session an agent created (it has an origin, from
+ * this relay or a paired one) starts no session here unless the owner allowed
+ * it for that session (mayCreateSessions). Read from this relay's storage
+ * alone, so the dispatcher refuses the call before the caller's context, any
+ * read of the target, card, wait or queue. Null when the rule lets the call
+ * on, or when the storage cannot be read (refuseLocalCreate answers that).
+ */
+export function nestedCreateRefusal(repository, conversationId, relay) {
+  let origin = null;
+  let ownerAllowed = false;
+  try {
+    origin = repository.getConversationOrigin(conversationId);
+  } catch {
+    return null;
+  }
+  try {
+    ownerAllowed = repository.mayCreateSessions?.(conversationId) === true;
+  } catch {}
+  if (!origin || ownerAllowed) return null;
+  return failure(403, REMOTE_RELAY_ERROR_CODES.nestedSession,
+    'A session that an agent created cannot create sessions (unless the relay\'s owner allows it for this session). Do the work in this session, or say in your reply what the agent that prompted you should start.',
+    { relay: relay.name });
 }
 
 /**

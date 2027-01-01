@@ -23,6 +23,7 @@ import {
   formatWaitMinutesLabel,
   normalizeAgentSessionsSettings,
 } from './agent-sessions-settings.mjs';
+import { t } from './i18n-core.mjs';
 
 // null until the first successful read: "never answered" is not "off".
 let settingsState = null;
@@ -230,7 +231,7 @@ export async function refreshAgentSessionsSection() {
   } else if (!settingsState) {
     // Keep what an earlier read said: one failed refresh is not "gone".
     loadFailed = true;
-    setStatusLine('error', 'Could not load the agent session settings from this relay.');
+    setStatusLine('error', t('claude.sessions.loadFailed', 'Could not load the agent session settings from this relay.'));
   }
   renderAgentSessionsSection();
   return settingsState;
@@ -255,7 +256,7 @@ export async function resyncAgentSessionsSection() {
 async function saveAgentSessionsChange(change, patch, failureText, { pending = patch, savedText = null } = {}) {
   saveInFlight = true;
   pendingChange = pending;
-  setStatusLine('saved', 'Saving…');
+  setStatusLine('saved', t('claude.sessions.saving', 'Saving…'));
   renderAgentSessionsSection({ forceSlider: true });
   let result = null;
   try {
@@ -281,7 +282,7 @@ export async function toggleAgentSessions(checked) {
     renderAgentSessionsSection();
     return;
   }
-  await saveAgentSessionsChange('enabled', { enabled: checked === true }, 'Failed to update the setting.');
+  await saveAgentSessionsChange('enabled', { enabled: checked === true }, t('claude.sessions.toggleFailed', 'Failed to update the setting.'));
 }
 
 /** Live label feedback while dragging; nothing is saved until change fires. */
@@ -300,7 +301,7 @@ export async function saveAgentSessionsMaxWait(value) {
     renderAgentSessionsSection({ forceSlider: true });
     return;
   }
-  await saveAgentSessionsChange('maxWaitSeconds', { maxWaitSeconds: seconds }, 'Failed to save the longest wait.');
+  await saveAgentSessionsChange('maxWaitSeconds', { maxWaitSeconds: seconds }, t('claude.wait.failed', 'Failed to save the longest wait.'));
 }
 
 /** The loop guard's limit: 0 (never ask), or 10–500 in steps of 10. */
@@ -314,14 +315,14 @@ export async function saveAgentSessionsAgentPrompts(value) {
     renderAgentSessionsSection({ forceSlider: true });
     return;
   }
-  await saveAgentSessionsChange('agentPromptsBeforeAsking', { agentPromptsBeforeAsking: prompts }, 'Failed to save the loop guard limit.');
+  await saveAgentSessionsChange('agentPromptsBeforeAsking', { agentPromptsBeforeAsking: prompts }, t('claude.loopGuard.failed', 'Failed to save the loop guard limit.'));
 }
 
 /** Revoke an "Allow for this session": the loop guard asks in it again. */
 export async function revokeLoopGuardOff(conversationId) {
   const id = String(conversationId || '').trim();
   if (saveInFlight || !settingsState || !id) return;
-  await saveAgentSessionsChange('loopGuardOff', { loopGuardOff: { revoke: [id] } }, 'Failed to revoke it.');
+  await saveAgentSessionsChange('loopGuardOff', { loopGuardOff: { revoke: [id] } }, t('claude.sessions.revokeFailed', 'Failed to revoke it.'));
 }
 
 /** A right's level from Settings: 'ask' or 'always'. */
@@ -336,7 +337,7 @@ export async function saveAgentRightLevel(right, level) {
     return;
   }
   pendingRight = { right, level };
-  await saveAgentSessionsChange('rights', { rights: { levels: { [right]: level } } }, 'Failed to save the agent right.', {
+  await saveAgentSessionsChange('rights', { rights: { levels: { [right]: level } } }, t('claude.right.failed', 'Failed to save the agent right.'), {
     pending: null,
     savedText: () => agentRightLevelSavedText(right, settingsState?.rights?.levels?.[right] ?? level),
   });
@@ -348,7 +349,7 @@ export async function revokeAgentRight(conversationId, right) {
   const name = String(right || '').trim();
   if (saveInFlight || !settingsState?.rights || !id || !name) return;
   // The list redraws from the relay's answer.
-  await saveAgentSessionsChange('rights', { rights: { revoke: [{ conversationId: id, right: name }] } }, 'Failed to revoke it.', {
+  await saveAgentSessionsChange('rights', { rights: { revoke: [{ conversationId: id, right: name }] } }, t('claude.sessions.revokeFailed', 'Failed to revoke it.'), {
     pending: null,
     savedText: () => agentRightRevokedText(name),
   });

@@ -1,6 +1,6 @@
 'use strict';
 
-import { channelForVersion, compareSemverIsh, parseSemverIsh } from '../../shared/update-semver.mjs';
+import { channelForVersion, compareSemverIsh, manifestEntryFor, versionFitsChannel } from '../../shared/update-semver.mjs';
 
 // Polls oar.sh/latest.json for new OAR releases. Zero-telemetry promise:
 // automatic checking is OPT-IN (off unless the stored setting says '1'), so a
@@ -70,7 +70,7 @@ export function createUpdateCheckService({
   function getSnapshot() {
     const result = readResult();
     const latest = String(result?.version || '');
-    const available = !!latest && compareSemverIsh(latest, runningVersion) > 0;
+    const available = !!latest && versionFitsChannel(latest, channel) && compareSemverIsh(latest, runningVersion) > 0;
     const critical = result?.critical === true;
     const dismissedVersion = String(readSetting(DISMISSED_SETTING_KEY) || '').trim();
     return {
@@ -149,8 +149,8 @@ export function createUpdateCheckService({
           }
           return getSnapshot();
         }
-        const entry = manifest.channels?.[channel] || manifest.channels?.stable;
-        if (!entry || !parseSemverIsh(entry.version)) return getSnapshot();
+        const entry = manifestEntryFor(manifest, channel);
+        if (!entry) return getSnapshot();
         const responseEtag = String(response.headers?.get?.('etag') || '').trim();
         if (responseEtag) writeSetting(ETAG_SETTING_KEY, responseEtag);
         writeSetting(RESULT_SETTING_KEY, JSON.stringify({

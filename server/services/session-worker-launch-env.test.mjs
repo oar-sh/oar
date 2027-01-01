@@ -19,6 +19,7 @@ import { SESSION_TOOLS_ENV } from '../../shared/session-tools.mjs';
 import { REMOTE_RELAY_NOTIFY_ENV } from '../../shared/remote-relay-notify.mjs';
 import { MODEL_BRIDGE_PROVIDERS, OPENAI_API_PROVIDER_TYPE } from '../../shared/model-bridge-providers.mjs';
 import { OPENAI_CODEX_WORKER_ENV } from '../../shared/openai-codex.mjs';
+import { QWEN_SETTING_KEYS } from './qwen-provider-settings.mjs';
 
 // A session worker's launch environment with a tools policy: the
 // policy and the step token only for a conversation that has one, under a
@@ -255,4 +256,23 @@ test('OAR_TELEGRAM_NOTIFY only while Telegram is set up; an inherited one never 
   assert.equal(REMOTE_RELAY_NOTIFY_ENV in env({ hasTelegramBot: () => false }), false);
   assert.equal(REMOTE_RELAY_NOTIFY_ENV in env({ hasTelegramBot: () => { throw new Error('not wired yet'); } }), false);
   assert.equal(env({ hasTelegramBot: () => true })[REMOTE_RELAY_NOTIFY_ENV], '1');
+});
+
+test('a qwen conversation launches the image worker: kind image, no key, no Copilot SDK; off or not set up gives the launch note', () => {
+  const on = { [QWEN_SETTING_KEYS.apiKey]: FAKE_API_KEY, [QWEN_SETTING_KEYS.workspaceId]: 'ws-example', [QWEN_SETTING_KEYS.enabled]: 'true' };
+  const { launch } = makeLaunch({ provider: 'qwen', appSettings: on, base: { COPILOT_WEB_RELAY_WORKER_KIND: 'copilot-sdk' } });
+  const env = launch.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1');
+  assert.equal(env.COPILOT_WEB_RELAY_WORKER_KIND, 'image');
+  assert.equal(Object.values(env).includes(FAKE_API_KEY), false, 'the Qwen key stays in the relay');
+  assert.equal(env.COPILOT_PROVIDER_TYPE, undefined, 'no Copilot provider binding');
+  assert.ok(env[AGENT_TOKEN_ENV], 'the session\'s agent token');
+  const off = makeLaunch({ provider: 'qwen', appSettings: { ...on, [QWEN_SETTING_KEYS.enabled]: 'false' } }).launch;
+  assert.throws(() => off.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1'), (error) => /switched off/.test(error.message) && !error.message.includes(FAKE_API_KEY));
+  const keyless = makeLaunch({ provider: 'qwen', appSettings: { [QWEN_SETTING_KEYS.enabled]: 'true' } }).launch;
+  assert.throws(() => keyless.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1'), (error) => /Qwen API key/.test(error.message));
+  const noWorkspace = makeLaunch({ provider: 'qwen', appSettings: { [QWEN_SETTING_KEYS.apiKey]: FAKE_API_KEY, [QWEN_SETTING_KEYS.enabled]: 'true' } }).launch;
+  assert.throws(() => noWorkspace.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1'), (error) => /workspace id/.test(error.message));
+  // An image kind left in the base environment does not leak into a Claude launch.
+  const claude = makeLaunch({ provider: 'claude', base: { COPILOT_WEB_RELAY_WORKER_KIND: 'image' } }).launch;
+  assert.equal(claude.buildSessionWorkerLaunchEnvWithAgentToken('sdk-1').COPILOT_WEB_RELAY_WORKER_KIND, 'claude');
 });

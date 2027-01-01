@@ -36,6 +36,7 @@ function setup() {
       upsertWorker: (worker) => { calls.push(['registry-upsert', worker.sdkSessionId, worker.status]); workers.set(worker.sdkSessionId, worker); },
     },
     sessionWorkerSupervisor: {
+      noteTurnFailed: (sid) => calls.push(['turn-failed', sid]),
       markError: (sid, reason) => calls.push(['mark-error', sid, reason]),
       markIdle: (sid) => calls.push(['mark-idle', sid]),
     },
@@ -66,13 +67,14 @@ const fail = (fx, row, code, extra = {}) => fx.quiet(() => fx.failQueueMessage({
   ...extra,
 }));
 
-test('by default a failed turn is pushed and its worker marked in error', () => {
+test('by default a failed turn is pushed and its worker marked in error, the failure counted for the session', () => {
   const fx = setup();
   const row = fx.claim('msg-1');
   assert.ok(fail(fx, row, 'worker-crashed'));
   assert.deepEqual(fx.calls, [
     ['push', 'msg-1'],
     ['relay-error', 'msg-1'],
+    ['turn-failed', 'sdk-worker'],
     ['mark-error', 'sdk-worker', 'queue-failed:worker-crashed'],
   ]);
   assert.equal(fx.db.prepare(`SELECT status FROM queue WHERE id = 'msg-1'`).get().status, 'failed');
@@ -82,7 +84,7 @@ test('a turn the archive ended is not pushed; its relay event and failure reply 
   const fx = setup();
   const row = fx.claim('msg-1');
   assert.ok(fail(fx, row, 'conversation-archived'));
-  assert.deepEqual(fx.calls.filter(([kind]) => kind !== 'mark-error'), [['relay-error', 'msg-1']]);
+  assert.deepEqual(fx.calls.filter(([kind]) => kind !== 'mark-error' && kind !== 'turn-failed'), [['relay-error', 'msg-1']]);
   assert.deepEqual(fx.emitted.filter(([event]) => event === 'assistant_message').map(([, payload]) => payload.message.text), ['failed: conversation-archived']);
 });
 
@@ -92,7 +94,7 @@ test('settleWorker: false leaves the owner session\'s worker alone', () => {
     const row = fx.claim(`msg-${markWorkerError}`);
     assert.ok(fail(fx, row, 'conversation-archived', { settleWorker: false, markWorkerError }));
   }
-  assert.deepEqual(fx.calls.filter(([kind]) => ['mark-error', 'mark-idle', 'registry-upsert'].includes(kind)), []);
+  assert.deepEqual(fx.calls.filter(([kind]) => ['turn-failed', 'mark-error', 'mark-idle', 'registry-upsert'].includes(kind)), []);
 });
 
 // The card clean-up runs after the failure has committed: a throw there would

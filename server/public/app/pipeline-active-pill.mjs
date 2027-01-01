@@ -6,6 +6,8 @@
 // A tap opens the Pipelines view on that pipeline's run. No DOM here but
 // the markup; the store and the rendering are the callers'.
 
+import { t } from './i18n-core.mjs';
+
 const ENDED_RUN_STATES = new Set(['succeeded', 'failed', 'cancelled', 'skipped']);
 const ENDED_KEEP = 500;
 
@@ -92,7 +94,13 @@ export function pipelinePillModel(conversation, options = {}) {
   const lines = runs.map((entry) => {
     const key = text(entry.pipelineKey);
     const name = nameOf(entry);
-    return `Pipeline ${name}${key && key !== name ? ` (${key})` : ''}${entry.run ? `, run ${entry.run}` : ''}`;
+    const withKey = key && key !== name;
+    if (entry.run) {
+      return withKey
+        ? t('pipelines.pill.lineKeyRun', 'Pipeline {name} ({key}), run {run}', { name, key, run: entry.run })
+        : t('pipelines.pill.lineRun', 'Pipeline {name}, run {run}', { name, run: entry.run });
+    }
+    return withKey ? t('pipelines.pill.lineKey', 'Pipeline {name} ({key})', { name, key }) : t('pipelines.pill.name', 'Pipeline {name}', { name });
   });
   return {
     text: nameOf(first),
@@ -110,10 +118,13 @@ export function pipelinePillModel(conversation, options = {}) {
 export function pipelinePillHtml(model, { className = 'conv-pipeline-pill' } = {}) {
   if (!model) return '';
   const more = model.more > 0 ? ` +${model.more}` : '';
+  const label = model.more > 0
+    ? t('pipelines.pill.nameMore', 'Pipeline {name} +{more}', { name: model.text, more: model.more })
+    : t('pipelines.pill.name', 'Pipeline {name}', { name: model.text });
   return [
     `<button type="button" class="${escapeHtml(className)}"`,
     ` data-pipeline-id="${escapeHtml(model.pipelineId)}" data-run-id="${escapeHtml(model.runId)}"`,
-    ` title="${escapeHtml(model.tooltip)}" aria-label="${escapeHtml(`Pipeline ${model.text}${more}`)}"`,
+    ` title="${escapeHtml(model.tooltip)}" aria-label="${escapeHtml(label)}"`,
     ' onclick="openPipelineFromPill(event,this)">',
     `<span class="conv-pipeline-pill-text">${escapeHtml(model.text)}</span>`,
     more ? `<span class="conv-pipeline-pill-more">${escapeHtml(more)}</span>` : '',

@@ -53,5 +53,5 @@ export function describeCodexInstall({
   }
   return binary?.ok
     ? { installed: true, verified: true, code: null, message: null }
-    : { installed: !!storeDir, verified: false, code: binary?.code || OPENAI_CODEX_CODES.sdkMissing, message: binary?.message || null };
+    : { installed: !!storeDir, verified: false, code: binary?.code || OPENAI_CODEX_CODES.sdkMissing, message: binary?.message || null, ...(binary?.reasonCode ? { reasonCode: binary.reasonCode } : {}) };
 }

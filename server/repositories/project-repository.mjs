@@ -395,6 +395,10 @@ export function createProjectRepository(db) {
         stmt('deleteProjectReleaseMembers').run(projectId);
         stmt('deleteProjectReleaseGroups').run(projectId);
       }
+      // A pending backfill (migration 0094) goes with its project.
+      if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_backfills'`).get()) {
+        db.prepare(`DELETE FROM project_backfills WHERE project_id = ?`).run(projectId);
+      }
       for (const name of ['deleteProjectVerifications', 'deleteProjectWriteResults', 'deleteProjectHistory',
         'deleteProjectGroups', 'deleteProjectLinks', 'deleteProjectSlices', 'deleteProjectMilestones']) {
         stmt(name).run(projectId);

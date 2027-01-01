@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
+import { listenOnFetchablePort } from '../../tests/helpers/fetchable-port.mjs';
 
 import { registerGeminiPlanSettingsRoutes } from './gemini-plan-settings-routes.mjs';
 import { GEMINI_PLAN_WORKER_ROUTES, registerGeminiPlanWorkerRoutes } from './gemini-plan-worker-routes.mjs';
 import { buildDequeuedRelayMessage } from './messages-worker-claim-routes.mjs';
+import { agentTargetGuard } from '../services/relay-principal.mjs';
 import { PERSON_ONLY_ROUTES, ROUTE_ACCESS, isInternalRoute, routePolicyFor } from '../../shared/relay-route-policy.mjs';
 import { REMOTE_RELAY_PEER_ROUTES } from '../../shared/remote-relay-contract.mjs';
 
@@ -69,9 +71,9 @@ async function startApp(t, { service = fakeService(), rows = {} } = {}) {
   const stmts = fakeStmts(rows);
   const emitted = [];
   registerGeminiPlanSettingsRoutes(app, { auth, geminiPlanSettingsService: service });
-  registerGeminiPlanWorkerRoutes(app, { auth, stmts, io: { emit: (...args) => emitted.push(args) }, geminiPlanSettingsService: service });
+  registerGeminiPlanWorkerRoutes(app, { auth, stmts, io: { emit: (...args) => emitted.push(args) }, geminiPlanSettingsService: service, bind: agentTargetGuard(null, stmts) });
   const server = http.createServer(app);
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await listenOnFetchablePort(server, '127.0.0.1');
   t.after(() => new Promise((resolve) => server.close(resolve)));
   const { port } = server.address();
   const call = async (method, path, body) => {

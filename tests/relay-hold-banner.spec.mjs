@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 import { apiOf } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+
+const BY_PIPELINE = tEn('bots.hold.byPipeline', { pipeline: 'night-maintenance' }).replace(/^, /, '');
 
 /**
  * The maintenance hold in the app, on a relay of its own:
@@ -12,6 +15,7 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  *   since when and by which pipeline, on desktop and on a phone, light and
  *   dark. The status says it too, and never the hold's id.
  * - While held, another pipeline's run starts no step.
+ * - At 1280 px the banner sits right of the sidebar, a widened one too.
  * - "Release now" is the owner's: the banner goes, the gate gives idle
  *   false with "released by the owner", and the waiting run goes on.
  *
@@ -102,8 +106,8 @@ test.describe.serial("the maintenance hold banner", () => {
     // The page learns it from the relay's event, without a reload.
     await expect(row(page)).toBeVisible({ timeout: 30_000 });
     await expect(row(page).locator(".pending-action-text"))
-      .toHaveText(/^🛠️ Held for planned maintenance until idle, since \d{1,2}:\d{2}( [AP]M)?, by pipeline night-maintenance$/);
-    await expect(row(page).getByRole("button", { name: "Release now" })).toBeVisible();
+      .toHaveText(new RegExp(`^🛠️ ${escapeRe(tEn('bots.hold.held', { since: tEn('bots.hold.since', { time: 'HHMM' }), by: tEn('bots.hold.byPipeline', { pipeline: 'night-maintenance' }) })).replace('HHMM', '\\d{1,2}:\\d{2}( [AP]M)?')}$`));
+    await expect(row(page).getByRole("button", { name: tEn('bots.hold.release') })).toBeVisible();
 
     const hold = await holdOfStatus();
     expect(hold?.phase).toBe("waiting");
@@ -121,18 +125,32 @@ test.describe.serial("the maintenance hold banner", () => {
     // A phone in the dark theme, after a reload: the row comes with the status.
     await openApp(page, PHONE, "dark");
     await expect(row(page)).toBeVisible({ timeout: 30_000 });
-    await expect(row(page).locator(".pending-action-text")).toContainText("by pipeline night-maintenance");
-    const button = row(page).getByRole("button", { name: "Release now" });
+    await expect(row(page).locator(".pending-action-text")).toContainText(BY_PIPELINE);
+    const button = row(page).getByRole("button", { name: tEn('bots.hold.release') });
     await expect(button).toBeVisible();
     const box = await button.boundingBox();
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(PHONE.width);
   });
 
+  test("at 1280 px the banner stays right of the sidebar, at its own width and a wide one", async ({ page }, testInfo) => {
+    for (const percent of [null, 40]) {
+      if (percent !== null) await page.evaluate((value) => localStorage.setItem("copilot_sidebar_width_pct_landscape", String(value)), percent);
+      await openApp(page, DESKTOP, "dark");
+      await expect(row(page)).toBeVisible({ timeout: 30_000 });
+      const sidebar = await page.locator("#sidebar").boundingBox();
+      const banner = await page.locator("#pending-action-banner").boundingBox();
+      if (percent !== null) expect(sidebar.width).toBeGreaterThan(DESKTOP.width * 0.3);
+      expect(banner.x, `sidebar ${percent ?? "default"}`).toBeGreaterThanOrEqual(sidebar.x + sidebar.width);
+      expect(banner.x + banner.width).toBeLessThanOrEqual(DESKTOP.width);
+      await page.screenshot({ path: testInfo.outputPath(`hold-banner-1280-sidebar-${percent ?? "default"}.png`) });
+    }
+  });
+
   test("Release now ends the hold at once: the banner goes, the gate says not idle, the waiting run goes on", async ({ page }) => {
     await openApp(page, DESKTOP, "dark");
     await expect(row(page)).toBeVisible({ timeout: 30_000 });
-    await row(page).getByRole("button", { name: "Release now" }).click();
+    await row(page).getByRole("button", { name: tEn('bots.hold.release') }).click();
     await expect(row(page)).toHaveCount(0, { timeout: 30_000 });
     expect(await holdOfStatus()).toBeNull();
 

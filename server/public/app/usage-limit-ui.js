@@ -10,7 +10,8 @@
 // with GET /api/status polls, so a client that missed an event catches up.
 
 import { showTransientRelayNotice } from './store.js';
-import { cancelUsageLimitPause, resumeUsageLimitPause, switchConversationBilling } from './api-client.js';
+import { fmtDate, t } from './i18n-core.mjs';
+import { cancelUsageLimitPause, errorText, resumeUsageLimitPause, switchConversationBilling } from './api-client.js';
 
 const BANNER_ID = 'usage-limit-banner';
 const DISMISSED_KEY = 'oar.usageLimitWarningDismissed';
@@ -49,10 +50,10 @@ function isFuture(iso, nowMs) {
 export function formatUsageLimitTime(iso, nowMs = Date.now()) {
   const at = new Date(String(iso || ''));
   if (Number.isNaN(at.getTime())) return '';
-  const clock = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const clock = fmtDate(at, { hour: '2-digit', minute: '2-digit' });
   if (new Date(nowMs).toDateString() === at.toDateString()) return clock;
-  const day = at.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
-  return `${day}, ${clock}`;
+  const day = fmtDate(at, { weekday: 'short', day: 'numeric', month: 'short' });
+  return t('usage.limit.dayClock', '{day}, {clock}', { day, clock });
 }
 
 /** The pause of a conversation while it still holds the turn back. */
@@ -70,42 +71,43 @@ export function usageLimitPauseText(pause, nowMs = Date.now()) {
   // guess from the error, and the turn waits for Resume.
   if (pause.provider === 'gemini-plan') {
     return isFuture(pause.resetsAt, nowMs)
-      ? `⏸ Gemini plan limit reached? — the last quota check named the reset: ${formatUsageLimitTime(pause.resetsAt, nowMs)}`
-      : '⏸ Gemini plan limit reached? — resume once it has reset';
+      ? `⏸ ${t('usage.limit.geminiResetNamed', 'Gemini plan limit reached? — the last quota check named the reset: {time}', { time: formatUsageLimitTime(pause.resetsAt, nowMs) })}`
+      : `⏸ ${t('usage.limit.geminiResume', 'Gemini plan limit reached? — resume once it has reset')}`;
   }
-  const label = String(pause.label || 'usage limit');
+  // The relay's label of the limit ("weekly limit"), as it sent it.
+  const label = String(pause.label || t('usage.limit.fallbackLabel', 'usage limit'));
   // Codex on the ChatGPT plan pauses like Claude, under its own name.
   const who = pause.provider === 'codex-plan' ? 'Codex' : 'Claude';
   if (pause.auto) {
-    return `⏸ Paused at the ${who} ${label} — carries on at ${formatUsageLimitTime(pause.resumeAt, nowMs)}`;
+    return `⏸ ${t('usage.limit.pausedCarriesOn', 'Paused at the {who} {label} — carries on at {time}', { who, label, time: formatUsageLimitTime(pause.resumeAt, nowMs) })}`;
   }
   if (isFuture(pause.resetsAt, nowMs)) {
-    return `⏸ Paused at the ${who} ${label} — resets ${formatUsageLimitTime(pause.resetsAt, nowMs)}`;
+    return `⏸ ${t('usage.limit.pausedResets', 'Paused at the {who} {label} — resets {time}', { who, label, time: formatUsageLimitTime(pause.resetsAt, nowMs) })}`;
   }
-  if (!pause.resetsAt) return `⏸ Paused at the ${who} ${label}`;
-  return `⏸ Paused at the ${who} ${label} — the limit has reset`;
+  if (!pause.resetsAt) return `⏸ ${t('usage.limit.paused', 'Paused at the {who} {label}', { who, label })}`;
+  return `⏸ ${t('usage.limit.pausedReset', 'Paused at the {who} {label} — the limit has reset', { who, label })}`;
 }
 
 /** The account's line: a warning before the limit, the reset at the limit. */
 export function usageLimitAccountText(state, nowMs = Date.now()) {
   if (!state || !isFuture(state.resetsAt, nowMs) || state.isUsingOverage) return '';
-  const label = String(state.label || 'usage limit');
+  const label = String(state.label || t('usage.limit.fallbackLabel', 'usage limit'));
   const resets = formatUsageLimitTime(state.resetsAt, nowMs);
   if (state.status === 'rejected') {
-    return `Claude ${label} reached — resets ${resets}. A turn sent before that is paused until then.`;
+    return t('usage.limit.reached', 'Claude {label} reached — resets {time}. A turn sent before that is paused until then.', { label, time: resets });
   }
   const utilization = Number(state.utilization);
   if (state.status !== 'allowed_warning' || !Number.isFinite(utilization) || utilization < WARNING_FROM) return '';
-  return `Claude usage at ${Math.round(utilization * 100)} % of the ${label} — resets ${resets}`;
+  return t('usage.limit.warning', 'Claude usage at {percent} % of the {label} — resets {time}', { percent: Math.round(utilization * 100), label, time: resets });
 }
 
 /** "04:00" today, "Tue 04:00" on another day: the one-line banner's time. */
 export function formatUsageLimitShortTime(iso, nowMs = Date.now()) {
   const at = new Date(String(iso || ''));
   if (Number.isNaN(at.getTime())) return '';
-  const clock = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const clock = fmtDate(at, { hour: '2-digit', minute: '2-digit' });
   if (new Date(nowMs).toDateString() === at.toDateString()) return clock;
-  return `${at.toLocaleDateString([], { weekday: 'short' })} ${clock}`;
+  return t('usage.limit.weekdayClock', '{day} {clock}', { day: fmtDate(at, { weekday: 'short' }), clock });
 }
 
 /**
@@ -116,11 +118,12 @@ export function formatUsageLimitShortTime(iso, nowMs = Date.now()) {
  */
 export function usageLimitAccountShortText(state, nowMs = Date.now()) {
   if (!usageLimitAccountText(state, nowMs)) return '';
-  const label = String(state.label || 'usage limit');
+  const label = String(state.label || t('usage.limit.fallbackLabel', 'usage limit'));
   const resets = formatUsageLimitShortTime(state.resetsAt, nowMs);
-  if (state.status === 'rejected') return `⚠ Claude ${label} reached · resets ${resets}`;
+  if (state.status === 'rejected') return `⚠ ${t('usage.limit.reachedShort', 'Claude {label} reached · resets {time}', { label, time: resets })}`;
+  // The relay's label is English ("weekly limit"); its window word is what is left.
   const limitWindow = label.replace(/\s*limit$/i, '').trim() || label;
-  return `⚠ Claude ${Math.round(Number(state.utilization) * 100)} % ${limitWindow} · resets ${resets}`;
+  return `⚠ ${t('usage.limit.warningShort', 'Claude {percent} % {window} · resets {time}', { percent: Math.round(Number(state.utilization) * 100), window: limitWindow, time: resets })}`;
 }
 
 /**
@@ -147,7 +150,7 @@ export function usageLimitSwitchBlockedText(conversationId, providerType = curre
   const billing = billings.get(String(conversationId || '')) || null;
   if (billing?.provider !== 'claude' || billing?.switchable?.to !== 'claude-api') return '';
   if (billing.switchable.allowed === true || billing.switchable.code !== 'CLAUDE_API_CAP_REACHED') return '';
-  return "No switch to the API key: this month's Claude API cap is reached.";
+  return t('usage.limit.switchBlocked', 'No switch to the API key: this month\'s Claude API cap is reached.');
 }
 
 function dismissedKey(state) {
@@ -182,7 +185,7 @@ async function runPauseAction(action) {
       const switched = await switchConversationBilling(conversationId, { to: 'claude-api', by: 'usage-limit' });
       if (!switched?.ok) {
         // Refused (the cap, the model, the key): the pause stays, and says why.
-        showTransientRelayNotice(`Not switched: ${switched?.error || 'the relay refused it.'}`, 7000);
+        showTransientRelayNotice(t('usage.limit.notSwitched', 'Not switched: {reason}', { reason: errorText(switched) || t('usage.limit.refused', 'the relay refused it.') }), 7000);
         return;
       }
       pauses.delete(conversationId);
@@ -190,21 +193,21 @@ async function runPauseAction(action) {
         billings.set(conversationId, switched.billing);
         notifyBilling(conversationId);
       }
-      showTransientRelayNotice('This chat now runs on the Claude API key; the paused turn carries on there.', 5000);
+      showTransientRelayNotice(t('usage.limit.switched', 'This chat now runs on the Claude API key; the paused turn carries on there.'), 5000);
       return;
     }
     const result = action === 'resume'
       ? await resumeUsageLimitPause(conversationId)
       : await cancelUsageLimitPause(conversationId);
     if (!result?.ok) {
-      showTransientRelayNotice(action === 'resume' ? 'Failed to resume the paused turn.' : 'Failed to cancel the paused turn.', 5000);
+      showTransientRelayNotice(action === 'resume' ? t('usage.limit.resumeFailed', 'Failed to resume the paused turn.') : t('usage.limit.cancelFailed', 'Failed to cancel the paused turn.'), 5000);
       return;
     }
     pauses.delete(conversationId);
     if (action === 'resume') {
-      showTransientRelayNotice(result.resumed ? 'Paused turn resumed.' : 'No turn was paused.', 4000);
+      showTransientRelayNotice(result.resumed ? t('usage.limit.resumed', 'Paused turn resumed.') : t('usage.limit.nonePaused', 'No turn was paused.'), 4000);
     } else {
-      showTransientRelayNotice(result.cancelled ? 'Paused turn cancelled.' : 'No turn was paused.', 4000);
+      showTransientRelayNotice(result.cancelled ? t('usage.limit.cancelled', 'Paused turn cancelled.') : t('usage.limit.nonePaused', 'No turn was paused.'), 4000);
     }
   } finally {
     actionInFlight = false;
@@ -243,9 +246,9 @@ export function renderUsageLimitBanner(nowMs = Date.now()) {
     const text = document.createElement('span');
     text.className = 'usage-limit-text';
     text.textContent = usageLimitPauseText(pause, nowMs);
-    children.push(text, button('Resume now', 'usage-limit-resume', () => runPauseAction('resume')));
+    children.push(text, button(t('usage.limit.resumeNow', 'Resume now'), 'usage-limit-resume', () => runPauseAction('resume')));
     if (usageLimitSwitchOffered(currentConversationId)) {
-      children.push(button('Switch this chat to API key', 'usage-limit-switch', () => runPauseAction('switch')));
+      children.push(button(t('usage.limit.switchToKey', 'Switch this chat to API key'), 'usage-limit-switch', () => runPauseAction('switch')));
     } else {
       const blocked = usageLimitSwitchBlockedText(currentConversationId);
       if (blocked) {
@@ -255,7 +258,7 @@ export function renderUsageLimitBanner(nowMs = Date.now()) {
         children.push(note);
       }
     }
-    children.push(button('Cancel', 'usage-limit-cancel', () => runPauseAction('cancel')));
+    children.push(button(t('common.action.cancel', 'Cancel'), 'usage-limit-cancel', () => runPauseAction('cancel')));
     banner.dataset.state = 'paused';
   } else {
     const line = currentConversationId && currentProviderType === 'claude' && !isDismissed(account)
@@ -283,8 +286,8 @@ export function renderUsageLimitBanner(nowMs = Date.now()) {
         if (event.key === 'Enter' || event.key === ' ') toggle(event);
       });
       const hide = button('✕', 'usage-limit-dismiss', async () => dismissWarning());
-      hide.title = 'Hide';
-      hide.setAttribute('aria-label', 'Hide');
+      hide.title = t('common.action.hide', 'Hide');
+      hide.setAttribute('aria-label', t('common.action.hide', 'Hide'));
       children.push(text, hide);
       banner.dataset.state = account.status === 'rejected' ? 'reached' : 'warning';
       compact = true;

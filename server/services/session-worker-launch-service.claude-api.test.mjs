@@ -26,7 +26,7 @@ import {
 } from './session-worker-launch-service.mjs';
 
 const TEST_KEY = 'sk-ant-api03-test-0000';
-const OTHER_KINDS = Object.freeze(['claude', 'claude-cloud', 'cursor', 'grok', 'copilot-sdk', 'deepseek']);
+const OTHER_KINDS = Object.freeze(['claude', 'claude-cloud', 'cursor', 'grok', 'copilot-sdk', 'deepseek', 'image']);
 
 function claudeApiEnv(extra = {}) {
   return applyClaudeApiProviderEnvironment({ PATH: '/bin', ...extra }, {

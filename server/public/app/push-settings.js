@@ -1,5 +1,6 @@
 import { DEVICE_ID, IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
 import { apiFetch } from './api-client.js';
+import { fmtDate, t } from './i18n-core.mjs';
 
 // Per-device Web Push settings, following the shape of settings-modal.js:
 // module state + sync functions driven by the DOM ids in index.html.
@@ -25,14 +26,14 @@ function pushSupportStatus() {
   if (!window.isSecureContext) {
     return {
       supported: false,
-      reason: 'Push requires a secure context. Open the app over HTTPS (or localhost) to enable notifications on this device.',
+      reason: t('core.push.insecure', 'Push requires a secure context. Open the app over HTTPS (or localhost) to enable notifications on this device.'),
     };
   }
   if (!('serviceWorker' in navigator)) {
-    return { supported: false, reason: 'This browser does not support service workers, which push notifications require.' };
+    return { supported: false, reason: t('core.push.noServiceWorker', 'This browser does not support service workers, which push notifications require.') };
   }
   if (!('PushManager' in window) || !('Notification' in window)) {
-    return { supported: false, reason: 'This browser does not support Web Push notifications.' };
+    return { supported: false, reason: t('core.push.noWebPush', 'This browser does not support Web Push notifications.') };
   }
   return { supported: true, reason: '' };
 }
@@ -52,10 +53,10 @@ function defaultDeviceLabel() {
   const ua = String(navigator.userAgent || '');
   const platform = /Android/i.test(ua)
     ? 'Android'
-    : (/iPhone|iPad/i.test(ua) ? 'iOS' : (/Windows/i.test(ua) ? 'Windows' : (/Mac/i.test(ua) ? 'macOS' : (/Linux/i.test(ua) ? 'Linux' : 'Device'))));
+    : (/iPhone|iPad/i.test(ua) ? 'iOS' : (/Windows/i.test(ua) ? 'Windows' : (/Mac/i.test(ua) ? 'macOS' : (/Linux/i.test(ua) ? 'Linux' : t('core.push.deviceFallback', 'Device')))));
   const browser = /Edg\//i.test(ua)
     ? 'Edge'
-    : (/Chrome\//i.test(ua) ? 'Chrome' : (/Firefox\//i.test(ua) ? 'Firefox' : (/Safari\//i.test(ua) ? 'Safari' : 'Browser')));
+    : (/Chrome\//i.test(ua) ? 'Chrome' : (/Firefox\//i.test(ua) ? 'Firefox' : (/Safari\//i.test(ua) ? 'Safari' : t('core.push.browserFallback', 'Browser'))));
   return `${platform} ${browser}`;
 }
 
@@ -109,11 +110,14 @@ function setPushControlsDisabled(disabled) {
   }
 }
 
+// RC3's toLocaleString(): date and time in the browser's format.
+const DATE_TIME = Object.freeze({ year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+
 function formatDeviceTimestamp(value) {
-  if (!value) return 'never';
+  if (!value) return t('core.push.never', 'never');
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'unknown';
-  return date.toLocaleString();
+  if (Number.isNaN(date.getTime())) return t('core.push.unknownTime', 'unknown');
+  return fmtDate(date, DATE_TIME);
 }
 
 function renderDeviceList() {
@@ -123,7 +127,7 @@ function renderDeviceList() {
   if (!pushDevices.length) {
     const empty = document.createElement('div');
     empty.className = 'settings-help';
-    empty.textContent = 'No devices are subscribed yet.';
+    empty.textContent = t('core.push.noDevices', 'No devices are subscribed yet.');
     host.appendChild(empty);
     return;
   }
@@ -138,19 +142,22 @@ function renderDeviceList() {
     info.style.flex = '1';
     info.style.minWidth = '0';
     const name = document.createElement('div');
-    name.textContent = `${device.label || 'Unnamed device'}${isCurrent ? ' (this device)' : ''}`;
-    if (!device.preferences?.enabled) name.textContent += ' — disabled';
+    let label = device.label || t('core.push.unnamedDevice', 'Unnamed device');
+    if (isCurrent) label = t('core.push.thisDevice', '{name} (this device)', { name: label });
+    if (!device.preferences?.enabled) label = t('core.push.disabledDevice', '{name} — disabled', { name: label });
+    name.textContent = label;
     const meta = document.createElement('div');
     meta.className = 'settings-help';
     meta.style.marginTop = 'calc(2px * var(--ui-scale))';
-    meta.textContent = `Last delivery: ${formatDeviceTimestamp(device.lastSuccessAt)}${device.lastError ? ` · last error: ${device.lastError}` : ''}`;
+    const lastError = device.lastError ? ` · ${t('core.push.lastError', 'last error: {error}', { error: device.lastError })}` : '';
+    meta.textContent = `${t('core.push.lastDelivery', 'Last delivery: {time}', { time: formatDeviceTimestamp(device.lastSuccessAt) })}${lastError}`;
     info.appendChild(name);
     info.appendChild(meta);
 
     const renameBtn = document.createElement('button');
     renameBtn.type = 'button';
     renameBtn.className = 'summary-btn';
-    renameBtn.textContent = 'Rename';
+    renameBtn.textContent = t('common.action.rename', 'Rename');
     renameBtn.addEventListener('click', () => {
       void renamePushDevice(device.id, device.label || '');
     });
@@ -158,7 +165,7 @@ function renderDeviceList() {
     const revokeBtn = document.createElement('button');
     revokeBtn.type = 'button';
     revokeBtn.className = 'summary-btn';
-    revokeBtn.textContent = 'Revoke';
+    revokeBtn.textContent = t('common.action.revoke', 'Revoke');
     revokeBtn.addEventListener('click', () => {
       void revokePushDevice(device.id, isCurrent);
     });
@@ -235,7 +242,7 @@ export async function refreshPushSettingsSection() {
       enableToggle.disabled = true;
     }
     setPushControlsDisabled(true);
-    setPushStatus('Notifications are blocked for this site. Re-enable them in the browser\'s site settings, then reopen this dialog.', 'error');
+    setPushStatus(t('core.push.blocked', 'Notifications are blocked for this site. Re-enable them in the browser\'s site settings, then reopen this dialog.'), 'error');
   }
 
   await loadLocalSubscriptionEndpoint();
@@ -256,8 +263,8 @@ export async function refreshPushSettingsSection() {
   setPushControlsDisabled(!enabledHere || pushUpdateInFlight);
   setPushStatus(
     enabledHere
-      ? 'Push notifications are enabled on this device. They are only sent while no device has the app open.'
-      : 'Enable to get notified about questions and finished turns while the app is in the background. Your browser will ask for notification permission.',
+      ? t('core.push.enabledHere', 'Push notifications are enabled on this device. They are only sent while no device has the app open.')
+      : t('core.push.enableHelp', 'Enable to get notified about questions and finished turns while the app is in the background. Your browser will ask for notification permission.'),
     enabledHere ? 'active' : 'unconfigured',
   );
 }
@@ -268,12 +275,12 @@ async function subscribeThisDevice() {
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') {
     throw new Error(permission === 'denied'
-      ? 'Notification permission was denied. Re-enable it in the browser\'s site settings.'
-      : 'Notification permission was not granted.');
+      ? t('core.push.permissionDenied', 'Notification permission was denied. Re-enable it in the browser\'s site settings.')
+      : t('core.push.permissionNotGranted', 'Notification permission was not granted.'));
   }
   const keyResult = await apiFetch('/api/push/vapid-public-key');
   const publicKey = String(keyResult?.publicKey || '').trim();
-  if (!publicKey) throw new Error('The relay did not provide a push key.');
+  if (!publicKey) throw new Error(t('core.push.noPushKey', 'The relay did not provide a push key.'));
   const registration = await getPushRegistration();
   let subscription = await registration.pushManager.getSubscription();
   if (!subscription) {
@@ -296,7 +303,7 @@ async function subscribeThisDevice() {
       preferences,
     }),
   });
-  if (!result?.device) throw new Error('Failed to register the subscription with the relay.');
+  if (!result?.device) throw new Error(t('core.push.registerFailed', 'Failed to register the subscription with the relay.'));
 }
 
 export async function togglePushOnThisDevice(enabled) {
@@ -310,17 +317,17 @@ export async function togglePushOnThisDevice(enabled) {
   try {
     if (enabled) {
       await subscribeThisDevice();
-      showTransientRelayNotice('Push notifications enabled on this device.');
+      showTransientRelayNotice(t('core.push.enabledNotice', 'Push notifications enabled on this device.'));
     } else if (currentDeviceRow) {
       // Keep the subscription row so re-enabling is instant; just stop sending.
       await apiFetch(`/api/push/devices/${encodeURIComponent(currentDeviceRow.id)}`, {
         method: 'PATCH',
         body: JSON.stringify({ preferences: { ...currentDeviceRow.preferences, enabled: false } }),
       });
-      showTransientRelayNotice('Push notifications disabled on this device.');
+      showTransientRelayNotice(t('core.push.disabledNotice', 'Push notifications disabled on this device.'));
     }
   } catch (error) {
-    alert(error?.message || 'Failed to update push notifications.');
+    alert(error?.message || t('core.push.updateFailed', 'Failed to update push notifications.'));
   } finally {
     pushUpdateInFlight = false;
     void refreshPushSettingsSection();
@@ -338,7 +345,7 @@ export async function updatePushPreferencesFromControls() {
     });
     if (result?.device) currentDeviceRow = result.device;
   } catch (error) {
-    alert(error?.message || 'Failed to save push preferences.');
+    alert(error?.message || t('core.push.saveFailed', 'Failed to save push preferences.'));
   } finally {
     pushUpdateInFlight = false;
     void refreshPushSettingsSection();
@@ -346,21 +353,21 @@ export async function updatePushPreferencesFromControls() {
 }
 
 async function renamePushDevice(id, currentLabel) {
-  const label = prompt('Device name', currentLabel || '');
+  const label = prompt(t('core.push.deviceNamePrompt', 'Device name'), currentLabel || '');
   if (label === null) return;
   const result = await apiFetch(`/api/push/devices/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     body: JSON.stringify({ label: String(label).trim() }),
   });
-  if (!result?.device) alert('Failed to rename the device.');
+  if (!result?.device) alert(t('core.push.renameFailed', 'Failed to rename the device.'));
   void refreshPushSettingsSection();
 }
 
 async function revokePushDevice(id, isCurrent) {
-  if (!confirm('Revoke push notifications for this device?')) return;
+  if (!confirm(t('core.push.revokeConfirm', 'Revoke push notifications for this device?'))) return;
   const result = await apiFetch(`/api/push/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!result?.ok) {
-    alert('Failed to revoke the device.');
+    alert(t('core.push.revokeFailed', 'Failed to revoke the device.'));
   } else if (isCurrent) {
     try {
       const registration = await navigator.serviceWorker.getRegistration();
@@ -368,7 +375,7 @@ async function revokePushDevice(id, isCurrent) {
       await subscription?.unsubscribe();
     } catch {}
     localSubscriptionEndpoint = '';
-    showTransientRelayNotice('Push notifications revoked for this device.');
+    showTransientRelayNotice(t('core.push.revokedNotice', 'Push notifications revoked for this device.'));
   }
   void refreshPushSettingsSection();
 }

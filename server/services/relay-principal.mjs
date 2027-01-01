@@ -1,5 +1,7 @@
 'use strict';
 
+import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
+
 // Who a request acts for, as `auth` (relay-auth.mjs) resolved it:
 //
 //   { kind: 'owner' }                         the owner token (Bearer, or today's cookie)
@@ -52,6 +54,29 @@ export function agentConversationOf(req) {
   const principal = principalOf(req);
   return principal?.kind === 'agent' ? String(principal.conversationId || '') : '';
 }
+
+/** Whether the caller may act for `id` (a conversation or SDK session id): a session's token for its own only; fails closed without `sameConversation`. */
+export function agentMayAct(req, id, sameConversation) {
+  const principal = principalOf(req);
+  if (principal?.kind !== 'agent') return true;
+  // Of agent tokens, only the cli one ('c') is bound to no conversation.
+  if (principal.agentKind === 'c') return true;
+  const own = String(principal.conversationId || '');
+  return Boolean(own && id) && typeof sameConversation === 'function' && sameConversation(String(id), own) === true;
+}
+
+export const refuseOtherSession = (res) => res.status(403).json({ ok: false, code: AUTH_ERROR_CODES.conversationMismatch, error: 'An agent token acts for its own session only.' });
+
+/** Worker route guard: every id a session's token names (bridge header, query, body, the queue rows named) must be its own session, with one value each. */
+export const agentTargetGuard = (sameConversation, stmts) => (req, res, next) => {
+  const p = principalOf(req), h = req.headers?.['x-relay-session-id'], q = req.query || {}, b = req.body || {};
+  if (p?.kind !== 'agent' || p.agentKind === 'c') return next();
+  const row = (id) => id && (stmts?.findQById?.get(String(id))?.conversation_id || id), two = (...v) => new Set(v.filter(Boolean).map(String)).size > 1;
+  // Query and body apart: a body key never hides the query's.
+  const ids = [h, b.sdk_session_id, ...[q, b].flatMap((s) => [s.conversationId, s.sdkSessionId, row(s.queueId), row(s.messageId), row(s.queueMessageId)])].filter(Boolean);
+  if (!ids.length || !ids.every((id) => agentMayAct(req, id, sameConversation))) return refuseOtherSession(res);
+  return two(h, q.sdkSessionId, b.sdkSessionId) || ['conversationId', 'queueId', 'messageId', 'queueMessageId'].some((k) => two(q[k], b[k])) ? res.status(400).json({ ok: false, error: 'An id is given twice with two values.' }) : next();
+};
 
 /**
  * "Not the owner" for the in-route checks that used to read only the

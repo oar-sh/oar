@@ -517,7 +517,7 @@ test('a person-only ask is denied on Deny, other text, timeout, abort, a failed 
     ['Deny', { askUserBridge: recordingBridge({ answer: PERSON_ONLY_DENY_CHOICE }) }, options(), /the user denied it\./],
     ['other text', { askUserBridge: recordingBridge({ answer: 'no, move it to the sample archive' }) }, options(), /the user denied it: no, move it to the sample archive\./],
     ['empty', { askUserBridge: recordingBridge({ answer: '' }) }, options(), /the user denied it\./],
-    ['timeout', { askUserBridge: recordingBridge({ answer: 'Allow once', timedOut: true }) }, options(), /no answer came before the timeout/],
+    ['timeout', { askUserBridge: recordingBridge({ answer: 'Allow once', timedOut: true }) }, options(), /, and no answer came within 480 min\. Write a less dangerous command/],
     ['no bridge', {}, options(), /the relay could not show the question/],
     ['bridge failed', { askUserBridge: { handleAskUserQuestion: async () => { throw new Error('relay down'); } } }, options(), /the relay could not show the question/],
   ];
@@ -526,7 +526,9 @@ test('a person-only ask is denied on Deny, other text, timeout, abort, a failed 
     assert.equal(result.behavior, 'deny', label);
     assert.match(result.message, pattern, label);
     assert.ok(result.message.startsWith(`Not run: Claude Code marks this as person-only (${PERSON_ONLY_RM_REASON})`), label);
-    assert.match(result.message, /Do not work around it/, label);
+    // A card nobody answered tells how to write the command instead.
+    if (label === 'timeout') assert.doesNotMatch(result.message, /Do not work around it/, label);
+    else assert.match(result.message, /Do not work around it/, label);
     assert.equal('updatedPermissions' in result, false, label);
   }
 
@@ -543,6 +545,56 @@ test('a person-only ask is denied on Deny, other text, timeout, abort, a failed 
     assert.equal(result.behavior, 'deny', mode);
     assert.match(result.message, /the turn was stopped/, mode);
   }
+});
+
+test('the Safety check timeout setting reaches the card, and a timeout on an rm gives the rewrite advice', async () => {
+  const input = { command: PERSON_ONLY_RM_COMMAND };
+  let timeoutMs = 10 * 60_000;
+  const bridge = recordingBridge({ answer: '', timedOut: true });
+  const canUseTool = createCanUseTool({ askUserBridge: bridge, getSafetyCheckTimeoutMs: () => timeoutMs });
+  const result = await canUseTool('Bash', input, { ...ASK_SHAPES.rmWorkspace, signal: new AbortController().signal });
+  assert.equal(bridge.calls[0].opts.timeoutMs, 10 * 60_000, 'the card waits the set 10 minutes');
+  assert.deepEqual(result, {
+    behavior: 'deny',
+    message: `Not run: Claude Code marks this as person-only (${PERSON_ONLY_RM_REASON}), and no answer came within 10 min. `
+      + 'Write a less dangerous command, not through a script or another tool, so the relay can see which folder it acts on: one command, no cd in it, '
+      + 'a literal absolute path inside your working folder (for a variable, use "$' + '{VAR:?}"). '
+      + 'If it can\'t be written that way, skip it and go on, and mention it in your reply.',
+  });
+  // Read at each ask: a new delivered value counts at the next card.
+  timeoutMs = 3 * 60_000;
+  const again = await canUseTool('Bash', input, ASK_SHAPES.defaultToNo);
+  assert.equal(bridge.calls[1].opts.timeoutMs, 3 * 60_000);
+  assert.match(again.message, /no answer came within 3 min\. Write a less dangerous command/);
+  // None delivered: the bridge keeps its own deadline (the 8 h of any question).
+  const plain = recordingBridge({ answer: '', timedOut: true });
+  const unset = await createCanUseTool({ askUserBridge: plain, getSafetyCheckTimeoutMs: () => null })('Bash', input, ASK_SHAPES.rmWorkspace);
+  assert.equal('timeoutMs' in plain.calls[0].opts, false);
+  assert.match(unset.message, /no answer came within 480 min\./);
+  // A person's answer within the timeout works as before.
+  const answered = recordingBridge({ answer: PERSON_ONLY_DENY_CHOICE });
+  const denied = await createCanUseTool({ askUserBridge: answered, getSafetyCheckTimeoutMs: () => 60_000 })('Bash', input, ASK_SHAPES.rmWorkspace);
+  assert.equal(denied.message, `Not run: Claude Code marks this as person-only (${PERSON_ONLY_RM_REASON}), and the user denied it. `
+    + 'Do not work around it by splitting, scripting or re-issuing it through another tool.');
+  const allowed = await createCanUseTool({ askUserBridge: recordingBridge({ answer: PERSON_ONLY_ALLOW_CHOICE }), getSafetyCheckTimeoutMs: () => 60_000 })('Bash', input, ASK_SHAPES.rmWorkspace);
+  assert.deepEqual(allowed, { behavior: 'allow', updatedInput: input });
+});
+
+test('the Safety check timeout also bounds a sensitive-file card; its timeout keeps the old text plus one line', async () => {
+  const bridge = recordingBridge({ answer: '', timedOut: true });
+  const result = await createCanUseTool({ askUserBridge: bridge, getSafetyCheckTimeoutMs: () => 10 * 60_000 })(
+    'Write', { file_path: BASHRC_PATH, content: 'alias ll="ls -l"' }, { ...ASK_SHAPES.sensitiveRcFile, signal: new AbortController().signal });
+  assert.equal(bridge.calls[0].opts.timeoutMs, 10 * 60_000);
+  assert.equal(result.message, `Not changed: Claude Code marks ${BASHRC_PATH} as a sensitive file and no answer came within 10 min. `
+    + 'Do not work around it (no shell redirection, no other tool); ask the user. Say in your reply what you needed.');
+});
+
+test('other questions keep the bridge\'s own deadline', async () => {
+  const bridge = recordingBridge({ answer: 'A' });
+  const canUseTool = createCanUseTool({ askUserBridge: bridge, getSafetyCheckTimeoutMs: () => 60_000 });
+  await canUseTool('AskUserQuestion', { questions: [{ question: 'Q?', options: [{ label: 'A' }] }] }, { signal: new AbortController().signal });
+  assert.equal(bridge.calls.length, 1);
+  assert.equal('timeoutMs' in bridge.calls[0].opts, false);
 });
 
 test('a turn already stopped denies a person-only ask without creating a card', async () => {
@@ -705,7 +757,7 @@ test('a sensitive-file ask is denied on Deny, other text, timeout, abort, a fail
     ['other text', { askUserBridge: recordingBridge({ answer: 'no, put it in .bash_aliases' }) }, options(), /the user denied it: no, put it in \.bash_aliases\./],
     ['Allow typed differently', { askUserBridge: recordingBridge({ answer: 'allow once' }) }, options(), /the user denied it: allow once\./],
     ['empty', { askUserBridge: recordingBridge({ answer: '' }) }, options(), /and the user denied it\./],
-    ['timeout', { askUserBridge: recordingBridge({ answer: 'Allow once', timedOut: true }) }, options(), /no answer came before the timeout/],
+    ['timeout', { askUserBridge: recordingBridge({ answer: 'Allow once', timedOut: true }) }, options(), /and no answer came within 480 min\./],
     ['no bridge', {}, options(), /the relay could not show the question/],
     ['bridge failed', { askUserBridge: { handleAskUserQuestion: async () => { throw new Error('relay down'); } } }, options(), /the relay could not show the question/],
   ];
@@ -714,7 +766,9 @@ test('a sensitive-file ask is denied on Deny, other text, timeout, abort, a fail
     assert.equal(result.behavior, 'deny', label);
     assert.match(result.message, pattern, label);
     assert.ok(result.message.startsWith(`Not changed: Claude Code marks ${BASHRC_PATH} as a sensitive file and `), label);
-    assert.ok(result.message.endsWith('Do not work around it (no shell redirection, no other tool); ask the user.'), label);
+    assert.ok(result.message.endsWith(label === 'timeout'
+      ? 'Do not work around it (no shell redirection, no other tool); ask the user. Say in your reply what you needed.'
+      : 'Do not work around it (no shell redirection, no other tool); ask the user.'), label);
     assert.equal('updatedPermissions' in result, false, label);
   }
   // No path at all: "this file".

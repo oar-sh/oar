@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 import { REMOTE_RELAY_PROVIDERS } from '../../../shared/remote-relay-contract.mjs';
 import {
   PIPELINE_DEFAULT_PROVIDER,
@@ -129,8 +130,9 @@ test('efforts: per provider and model; none for Claude Cloud or without a model'
 test('pipeline providers: the mapping lands on create_session\'s provider words', () => {
   for (const word of Object.values(PIPELINE_PROVIDER_FOR_PICKER)) assert.ok(REMOTE_RELAY_PROVIDERS.includes(word), word);
   assert.ok(REMOTE_RELAY_PROVIDERS.includes(PIPELINE_DEFAULT_PROVIDER));
-  // Every create_session provider but the cloud one is offered.
-  assert.deepEqual([...Object.values(PIPELINE_PROVIDER_FOR_PICKER)].sort(), REMOTE_RELAY_PROVIDERS.filter((word) => word !== 'claude-cloud').sort());
+  // Every create_session provider but the cloud one and Qwen Image (image steps stay OpenAI's) is offered.
+  assert.deepEqual([...Object.values(PIPELINE_PROVIDER_FOR_PICKER)].sort(), REMOTE_RELAY_PROVIDERS.filter((word) => word !== 'claude-cloud' && word !== 'qwen').sort());
+  assert.equal(pipelineProviderFor('qwen-image'), '', 'no Qwen Image executor');
   assert.equal(pipelineProviderFor('github'), 'github');
   assert.equal(pipelineProviderFor('claude-api'), 'claude-api');
   assert.equal(pipelineProviderFor('openai-api'), 'openai-api');
@@ -145,10 +147,10 @@ test('pipeline providers: the mapping lands on create_session\'s provider words'
 test('executor choices: not set first, the providers a step can use, the provider\'s models and efforts', () => {
   const lists = pipelineExecutorChoices(SOURCE, { value: { provider: 'claude', model: 'opus-x', effort: 'high' } });
   assert.deepEqual(values(lists.provider.entries), [undefined, 'claude-api', 'claude', 'github', 'cursor', 'deepseek', 'grok', 'openai', 'openai-codex', 'openai-api']);
-  assert.equal(lists.provider.entries[0].label, '(not set)');
+  assert.equal(lists.provider.entries[0].label, tEn('settingsPickers.pipeline.notSet'));
   assert.deepEqual(values(lists.model.entries), [undefined, 'opus-x', 'sonnet-x']);
   assert.deepEqual(values(lists.effort.entries), [undefined, 'low', 'high', 'xhigh', 'ultracode']);
-  assert.equal(lists.effort.entries.find((entry) => entry.value === 'ultracode').label, 'Ultracode');
+  assert.equal(lists.effort.entries.find((entry) => entry.value === 'ultracode').label, tEn('settingsPickers.effort.ultracode'));
   assert.ok(lists.effort.entries.find((entry) => entry.value === 'ultracode').title);
   assert.equal(lists.model.note, '');
   assert.equal(lists.effort.note, '');
@@ -158,15 +160,15 @@ test('executor choices: not set first, the providers a step can use, the provide
 test('executor choices: nothing set lists the default provider\'s models and says so', () => {
   const lists = pipelineExecutorChoices(SOURCE, { value: {} });
   assert.deepEqual(values(lists.model.entries), [undefined, 'auto', 'gpt-9-mini']);
-  assert.match(lists.model.note, /No provider set: the models of Copilot, the default\./);
+  assert.equal(lists.model.note, tEn('settingsPickers.pipeline.defaultProviderModels', { provider: 'Copilot' }));
   assert.deepEqual(values(lists.effort.entries), [undefined]);
-  assert.equal(lists.effort.note, 'Pick a model to see its efforts.');
+  assert.equal(lists.effort.note, tEn('settingsPickers.pipeline.pickModel'));
 });
 
 test('executor choices: a segment inherits the pipeline\'s provider and model, and its (not set) says which', () => {
   const lists = pipelineExecutorChoices(SOURCE, { value: {}, inherited: { provider: 'deepseek', model: 'deep-chat' } });
-  assert.equal(lists.provider.entries[0].label, '(not set): DeepSeek');
-  assert.equal(lists.model.entries[0].label, '(not set): deep-chat');
+  assert.equal(lists.provider.entries[0].label, tEn('settingsPickers.pipeline.notSetInherited', { inherited: 'DeepSeek' }));
+  assert.equal(lists.model.entries[0].label, tEn('settingsPickers.pipeline.notSetInherited', { inherited: 'deep-chat' }));
   assert.deepEqual(values(lists.model.entries), [undefined, 'deep-chat']);
   assert.deepEqual(values(lists.effort.entries), [undefined, 'high', 'max']);
   assert.equal(lists.model.note, '');
@@ -176,18 +178,18 @@ test('executor choices: unknown values stay, selected and marked, never rewritte
   const off = { ...ALL_ON, cursor: { enabled: false } };
   const lists = pipelineExecutorChoices({ catalog: CATALOG, settings: off }, { value: { provider: 'cursor', model: 'cursor-one', effort: 'turbo' } });
   const provider = lists.provider.entries.at(-1);
-  assert.deepEqual(provider, { value: 'cursor', label: 'cursor (not available)', unavailable: true });
+  assert.deepEqual(provider, { value: 'cursor', label: tEn('settingsPickers.pipeline.unavailable', { value: 'cursor' }), unavailable: true });
   assert.ok(!lists.provider.entries.slice(0, -1).some((entry) => entry.value === 'cursor'));
-  assert.match(lists.model.note, /cursor is not a provider on this relay's list/);
-  assert.deepEqual(lists.model.entries.at(-1), { value: 'cursor-one', label: 'cursor-one (not available)', unavailable: true });
-  assert.deepEqual(lists.effort.entries.at(-1), { value: 'turbo', label: 'turbo (not available)', unavailable: true });
+  assert.equal(lists.model.note, tEn('settingsPickers.pipeline.unknownProvider', { provider: 'cursor' }));
+  assert.deepEqual(lists.model.entries.at(-1), { value: 'cursor-one', label: tEn('settingsPickers.pipeline.unavailable', { value: 'cursor-one' }), unavailable: true });
+  assert.deepEqual(lists.effort.entries.at(-1), { value: 'turbo', label: tEn('settingsPickers.pipeline.unavailable', { value: 'turbo' }), unavailable: true });
 
   const old = pipelineExecutorChoices(SOURCE, { value: { provider: 'copilot', model: 'retired-1' } });
-  assert.equal(old.provider.entries.at(-1).label, 'copilot (not available)');
+  assert.equal(old.provider.entries.at(-1).label, tEn('settingsPickers.pipeline.unavailable', { value: 'copilot' }));
   assert.equal(old.model.entries.at(-1).value, 'retired-1');
 
   const cloud = pipelineExecutorChoices(SOURCE, { value: { provider: 'claude-cloud' } });
-  assert.deepEqual(cloud.provider.entries.at(-1), { value: 'claude-cloud', label: 'claude-cloud (not available)', unavailable: true });
+  assert.deepEqual(cloud.provider.entries.at(-1), { value: 'claude-cloud', label: tEn('settingsPickers.pipeline.unavailable', { value: 'claude-cloud' }), unavailable: true });
 });
 
 test('executor choices: a model or effort written in another case is the listed one, kept as written', () => {
@@ -200,19 +202,19 @@ test('executor choices: a model or effort written in another case is the listed 
 test('executor choices: the default provider switched off has no models to pick', () => {
   const lists = pipelineExecutorChoices({ catalog: CATALOG, settings: { ...ALL_ON, copilot: { enabled: false } } }, { value: {} });
   assert.deepEqual(values(lists.model.entries), [undefined]);
-  assert.match(lists.model.note, /github \(the default\) is off on this relay/);
+  assert.equal(lists.model.note, tEn('settingsPickers.pipeline.defaultProviderOff', { provider: 'github' }));
 });
 
 test('wordChoices: not set first, an unknown word kept and marked', () => {
   assert.deepEqual(values(wordChoices(['plan', 'agent'], 'agent')), [undefined, 'plan', 'agent']);
-  assert.deepEqual(wordChoices(['plan'], 'Plan').at(-1), { value: 'Plan', label: 'Plan (not available)', unavailable: true });
+  assert.deepEqual(wordChoices(['plan'], 'Plan').at(-1), { value: 'Plan', label: tEn('settingsPickers.pipeline.unavailable', { value: 'Plan' }), unavailable: true });
 });
 
 test('fillPickerSelect: options, selection, and the value back', () => {
   const { window } = new JSDOM('<!doctype html><select id="s"></select>');
   const select = window.document.getElementById('s');
   select.append(window.document.createElement('option'));
-  const entries = [{ value: undefined, label: '(not set)' }, { value: 'a', label: 'A', title: 'first' }, { value: 'old', label: 'old (not available)', unavailable: true }];
+  const entries = [{ value: undefined, label: tEn('settingsPickers.pipeline.notSet') }, { value: 'a', label: 'A', title: 'first' }, { value: 'old', label: tEn('settingsPickers.pipeline.unavailable', { value: 'old' }), unavailable: true }];
   const back = fillPickerSelect(select, entries, 'old');
   assert.equal(select.options.length, 3);
   assert.equal(select.value, 'old');
@@ -228,11 +230,11 @@ test('a provider in another case is not a provider (a step\'s create_session tak
   assert.equal(pickerProviderForPipeline(' Claude '), '');
   assert.equal(pickerProviderForPipeline(' claude '), 'claude');
   const lists = pipelineExecutorChoices(SOURCE, { value: { provider: 'Claude', model: 'OPUS-X' } });
-  assert.deepEqual(lists.provider.entries.at(-1), { value: 'Claude', label: 'Claude (not available)', unavailable: true });
-  assert.match(lists.model.note, /Claude is not a provider on this relay's list/);
-  assert.equal(lists.model.entries.at(-1).label, 'OPUS-X (not available)');
+  assert.deepEqual(lists.provider.entries.at(-1), { value: 'Claude', label: tEn('settingsPickers.pipeline.unavailable', { value: 'Claude' }), unavailable: true });
+  assert.equal(lists.model.note, tEn('settingsPickers.pipeline.unknownProvider', { provider: 'Claude' }));
+  assert.equal(lists.model.entries.at(-1).label, tEn('settingsPickers.pipeline.unavailable', { value: 'OPUS-X' }));
   const inherited = pipelineExecutorChoices(SOURCE, { value: {}, inherited: { provider: 'DeepSeek' } });
-  assert.equal(inherited.provider.entries[0].label, '(not set): DeepSeek');
+  assert.equal(inherited.provider.entries[0].label, tEn('settingsPickers.pipeline.notSetInherited', { inherited: 'DeepSeek' }));
   assert.deepEqual(values(inherited.model.entries), [undefined]);
   const right = pipelineExecutorChoices(SOURCE, { value: { provider: 'claude', model: 'OPUS-X', effort: 'High' } });
   assert.ok(!Object.values(right).some((list) => list.entries.some((entry) => entry.unavailable)));
@@ -301,4 +303,17 @@ test('New Chat: a bridge provider lists the models Select Models has on, Codex i
   assert.equal(modelMatchesPickerProvider(catalog, 'gpt-off', 'github', settings), false);
   // Codex: the state's `models`, the ones its tab has on.
   assert.deepEqual(pickerModelIds({ catalog, settings: { openaiCodex: { models: ['gpt-off'] } } }, 'openai-codex'), ['gpt-off']);
+});
+
+test('Qwen Image in New Chat: its own model list (the catalog has none), no efforts, no pipeline step', () => {
+  assert.equal(normalizePickerProvider('qwen'), 'qwen-image');
+  assert.equal(normalizePickerProvider('Qwen-Image'), 'qwen-image');
+  const source = { catalog: CATALOG, settings: { qwen: { enabled: true } } };
+  assert.deepEqual(pickerModelIds(source, 'qwen-image'), ['qwen-image-3.5']);
+  assert.deepEqual(pickerModelChoices(source, 'qwen-image'), [{ value: 'qwen-image-3.5', label: 'Qwen Image 3.5' }]);
+  assert.deepEqual(pickerEffortChoices(source, 'qwen-image', 'qwen-image-3.5'), []);
+  // OpenAI Image lists no Qwen model, Qwen lists no OpenAI one.
+  assert.ok(!pickerModelIds(source, 'openai-image').includes('qwen-image-3.5'));
+  assert.equal(pipelineProviderFor('qwen-image'), '');
+  assert.ok(pickerProviderOptions({ copilot: { enabled: false }, qwen: { enabled: true } }).some((option) => option.value === 'qwen-image'));
 });

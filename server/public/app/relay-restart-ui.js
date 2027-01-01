@@ -24,28 +24,32 @@ import {
   updateRelayRestartMaxWaitSetting as requestRelayRestartMaxWaitSetting,
 } from './api-client.js';
 import { describeRelayRestartError } from './relay-restart-error.mjs';
+import { t, tp } from './i18n-core.mjs';
 
 const CONFIRM_KIND = 'restart-relay';
 const NOW_KIND = 'restart-relay-now';
 const LIST_LIMIT = 6;
 
-function plural(count, word, many = `${word}s`) {
-  return `${count} ${count === 1 ? word : many}`;
-}
+const sessionCount = (count) => tp('relays.restart.sessions', { one: '{count} session', other: '{count} sessions' }, { count });
+const turnCount = (count) => tp('relays.restart.runningTurns', { one: '{count} running turn', other: '{count} running turns' }, { count });
+const messageCount = (count) => tp('relays.restart.messages', { one: '{count} message', other: '{count} messages' }, { count });
+const taskCount = (count) => tp('relays.restart.backgroundTasks', { one: '{count} background task', other: '{count} background tasks' }, { count });
+const turnsSuffix = (count) => tp('relays.restart.turnsSuffix', { other: '({count} turns)' }, { count });
+const aSession = () => t('relays.restart.aSession', 'a session');
 
 /** "less than a minute", "12 min", "1 h 5 min". */
 export function formatWaited(ms) {
   const minutes = Math.floor(Math.max(0, Number(ms) || 0) / 60_000);
-  if (minutes < 1) return 'less than a minute';
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 1) return t('relays.restart.lessThanMinute', 'less than a minute');
+  if (minutes < 60) return t('relays.restart.minutes', '{minutes} min', { minutes });
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+  return rest ? t('relays.restart.hoursMinutes', '{hours} h {minutes} min', { hours, minutes: rest }) : t('relays.restart.hours', '{hours} h', { hours });
 }
 
 export function formatMaxWait(ms) {
   const value = Number(ms) || 0;
-  return value > 0 ? formatWaited(value) : 'no limit';
+  return value > 0 ? formatWaited(value) : t('relays.restart.noLimit', 'no limit');
 }
 
 function isQueued(state) {
@@ -74,19 +78,29 @@ export function isRelayRestartAsking(state) {
 export function relayRestartHeadline(state) {
   const action = actionOf(state);
   const icon = action === 'restart' ? '🌄' : '⏻';
+  const restart = action === 'restart';
   if (String(state?.status || '') === 'shutting_down') {
-    return `${icon} Relay ${action === 'restart' ? 'restarting' : 'shutting down'} now…`;
+    return `${icon} ${restart ? t('relays.restart.restartingNow', 'Relay restarting now…') : t('relays.restart.shuttingDownNow', 'Relay shutting down now…')}`;
   }
   if (!isQueued(state)) return '';
   const sessions = waitingSessions(state).length;
   const turns = runningTurns(state);
-  const what = sessions > 0 ? plural(sessions, 'session') : turns > 0 ? plural(turns, 'running turn') : '';
+  const what = sessions > 0 ? sessionCount(sessions) : turns > 0 ? turnCount(turns) : '';
   if (isRelayRestartAsking(state)) {
-    const now = action === 'restart' ? 'restart now' : 'shut down now';
-    return `${icon} The relay ${action} has waited ${formatMaxWait(state.maxWaitMs)}${what ? ` for ${what}` : ''} — ${now}, keep waiting or cancel?`;
+    const waited = formatMaxWait(state.maxWaitMs);
+    if (restart) {
+      return `${icon} ${what ? t('relays.restart.askRestartFor', 'The relay restart has waited {waited} for {what} — restart now, keep waiting or cancel?', { waited, what })
+        : t('relays.restart.askRestart', 'The relay restart has waited {waited} — restart now, keep waiting or cancel?', { waited })}`;
+    }
+    return `${icon} ${what ? t('relays.restart.askShutdownFor', 'The relay shutdown has waited {waited} for {what} — shut down now, keep waiting or cancel?', { waited, what })
+      : t('relays.restart.askShutdown', 'The relay shutdown has waited {waited} — shut down now, keep waiting or cancel?', { waited })}`;
   }
-  if (!what) return `${icon} Relay ${action} queued — nothing is running, going ahead now`;
-  return `${icon} Relay ${action} queued — waiting for ${what}`;
+  if (!what) {
+    return `${icon} ${restart ? t('relays.restart.queuedIdle', 'Relay restart queued — nothing is running, going ahead now')
+      : t('relays.restart.shutdownQueuedIdle', 'Relay shutdown queued — nothing is running, going ahead now')}`;
+  }
+  return `${icon} ${restart ? t('relays.restart.queuedWaiting', 'Relay restart queued — waiting for {what}', { what })
+    : t('relays.restart.shutdownQueuedWaiting', 'Relay shutdown queued — waiting for {what}', { what })}`;
 }
 
 /** "waited 12 min of 30 min", from the start of the current waiting period. */
@@ -96,29 +110,34 @@ export function relayRestartWaitedText(state, nowMs = Date.now()) {
   if (!Number.isFinite(since)) return '';
   const waited = formatWaited(nowMs - since);
   const limit = Number(state.maxWaitMs) || 0;
-  if (isRelayRestartAsking(state)) return `waited ${waited}`;
-  return limit > 0 ? `waited ${waited} of ${formatMaxWait(limit)}` : `waited ${waited}, no time limit`;
+  if (isRelayRestartAsking(state)) return t('relays.restart.waited', 'waited {waited}', { waited });
+  return limit > 0 ? t('relays.restart.waitedOf', 'waited {waited} of {limit}', { waited, limit: formatMaxWait(limit) })
+    : t('relays.restart.waitedNoLimit', 'waited {waited}, no time limit', { waited });
 }
 
 // survives: true, false, or null for a task held since the last restart
 // that its worker has not confirmed yet (nobody knows whether it runs).
 function taskFate(task) {
-  if (task?.survives === false) return 'may stop';
-  if (task?.survives == null) return 'not yet confirmed';
-  return 'keeps running';
+  if (task?.survives === false) return t('relays.restart.taskMayStop', 'may stop');
+  if (task?.survives == null) return t('relays.restart.taskUnconfirmed', 'not yet confirmed');
+  return t('relays.restart.taskKeepsRunning', 'keeps running');
 }
 
 /** "2 background agents: export (keeps running)". */
 export function describeRestartBackgroundTask(task) {
-  const title = String(task?.title || '').trim() || 'a session';
-  const detail = String(task?.detail || '').trim() || plural(Number(task?.count) || 1, 'background task');
-  return `${title} — ${detail} (${taskFate(task)})`;
+  const title = String(task?.title || '').trim() || aSession();
+  const detail = String(task?.detail || '').trim() || taskCount(Number(task?.count) || 1);
+  return t('relays.restart.taskLine', '{title} — {detail} ({fate})', { title, detail, fate: taskFate(task) });
 }
 
 function heldText(state) {
   const count = Number(state?.held?.count ?? (Number(state?.queue?.pendingCount || 0) + Number(state?.queue?.parkedCount || 0))) || 0;
-  if (count > 0) return `New messages are held until the ${actionOf(state)}: ${plural(count, 'message')} waiting.`;
-  return `New messages are held until the ${actionOf(state)}.`;
+  const restart = actionOf(state) === 'restart';
+  if (count > 0) {
+    return restart ? t('relays.restart.heldWaiting', 'New messages are held until the restart: {messages} waiting.', { messages: messageCount(count) })
+      : t('relays.restart.heldWaitingShutdown', 'New messages are held until the shutdown: {messages} waiting.', { messages: messageCount(count) });
+  }
+  return restart ? t('relays.restart.held', 'New messages are held until the restart.') : t('relays.restart.heldShutdown', 'New messages are held until the shutdown.');
 }
 
 function sessionLink(entry, onOpen) {
@@ -126,7 +145,7 @@ function sessionLink(entry, onOpen) {
   link.href = '#';
   link.className = 'relay-restart-session-link';
   link.dataset.conversationId = String(entry?.conversationId || '');
-  link.textContent = String(entry?.title || entry?.conversationId || 'a session');
+  link.textContent = String(entry?.title || entry?.conversationId || aSession());
   link.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -184,39 +203,40 @@ export function renderRelayRestartRow(state, { nowMs = Date.now(), handlers = {}
 
   const sessions = waitingSessions(state);
   if (sessions.length) {
-    const line = detailLine('relay-restart-waiting-for', 'Waiting for: ');
+    const line = detailLine('relay-restart-waiting-for', `${t('relays.restart.waitingFor', 'Waiting for:')} `);
     sessions.slice(0, LIST_LIMIT).forEach((entry, index) => {
       if (index) line.appendChild(document.createTextNode(', '));
       line.appendChild(sessionLink(entry, handlers.onOpen));
       const turns = Number(entry?.turns) || 0;
-      if (turns > 1) line.appendChild(document.createTextNode(` (${turns} turns)`));
+      if (turns > 1) line.appendChild(document.createTextNode(` ${turnsSuffix(turns)}`));
     });
-    if (sessions.length > LIST_LIMIT) line.appendChild(document.createTextNode(`, +${sessions.length - LIST_LIMIT} more`));
+    if (sessions.length > LIST_LIMIT) line.appendChild(document.createTextNode(`, ${t('relays.restart.more', '+{count} more', { count: sessions.length - LIST_LIMIT })}`));
     row.appendChild(line);
   }
   if (state.holdsNewTurns !== false) row.appendChild(detailLine('relay-restart-held', heldText(state)));
   const tasks = Array.isArray(state.backgroundTasks) ? state.backgroundTasks : [];
   if (tasks.length) {
-    const line = detailLine('relay-restart-background', 'Background tasks: ');
+    const line = detailLine('relay-restart-background', `${t('relays.restart.backgroundTasksLabel', 'Background tasks:')} `);
     tasks.slice(0, LIST_LIMIT).forEach((task, index) => {
       if (index) line.appendChild(document.createTextNode('; '));
       line.appendChild(sessionLink(task, handlers.onOpen));
       const detail = String(task?.detail || '').trim();
       line.appendChild(document.createTextNode(`${detail ? ` — ${detail}` : ''} (${taskFate(task)})`));
     });
-    if (tasks.length > LIST_LIMIT) line.appendChild(document.createTextNode(`; +${tasks.length - LIST_LIMIT} more`));
+    if (tasks.length > LIST_LIMIT) line.appendChild(document.createTextNode(`; ${t('relays.restart.more', '+{count} more', { count: tasks.length - LIST_LIMIT })}`));
     if (state.survival?.summary) line.title = String(state.survival.summary);
     row.appendChild(line);
   }
 
   const actions = document.createElement('div');
   actions.className = 'relay-restart-actions';
-  const nowLabel = actionOf(state) === 'restart' ? 'Restart now' : 'Shut down now';
+  const restart = actionOf(state) === 'restart';
+  const nowLabel = restart ? t('relays.restart.restartNow', 'Restart now') : t('relays.restart.shutDownNow', 'Shut down now');
   actions.appendChild(actionButton(nowLabel, 'relay-restart-now', handlers.onRestartNow, busy));
   if (isRelayRestartAsking(state)) {
-    actions.appendChild(actionButton(`Keep waiting (${formatMaxWait(state.maxWaitMs)})`, 'relay-restart-keep-waiting', handlers.onKeepWaiting, busy));
+    actions.appendChild(actionButton(t('relays.restart.keepWaiting', 'Keep waiting ({wait})', { wait: formatMaxWait(state.maxWaitMs) }), 'relay-restart-keep-waiting', handlers.onKeepWaiting, busy));
   }
-  actions.appendChild(actionButton(`Cancel ${actionOf(state)}`, 'pending-action-cancel', handlers.onCancel, busy));
+  actions.appendChild(actionButton(restart ? t('relays.restart.cancelRestart', 'Cancel restart') : t('relays.restart.cancelShutdown', 'Cancel shutdown'), 'pending-action-cancel', handlers.onCancel, busy));
   row.appendChild(actions);
   return row;
 }
@@ -234,7 +254,7 @@ function listHtml(items) {
 }
 
 function sessionItemHtml(entry, suffix = '') {
-  const title = escHtml(String(entry?.title || entry?.conversationId || 'a session'));
+  const title = escHtml(String(entry?.title || entry?.conversationId || aSession()));
   return `<strong>${title}</strong>${suffix ? ` ${escHtml(suffix)}` : ''}`;
 }
 
@@ -244,11 +264,11 @@ function backgroundSectionHtml(picture) {
   const survive = tasks.filter((task) => task?.survives === true);
   const stop = tasks.filter((task) => task?.survives === false);
   const unknown = tasks.filter((task) => task?.survives == null);
-  const item = (task) => `<strong>${escHtml(String(task?.title || 'a session'))}</strong> — ${escHtml(String(task?.detail || plural(Number(task?.count) || 1, 'background task')))}`;
+  const item = (task) => `<strong>${escHtml(String(task?.title || aSession()))}</strong> — ${escHtml(String(task?.detail || taskCount(Number(task?.count) || 1)))}`;
   let html = '';
-  if (stop.length) html += `<p><strong>These background tasks may stop:</strong></p>${listHtml(stop.map(item))}`;
-  if (survive.length) html += `<p>These background tasks keep running:</p>${listHtml(survive.map(item))}`;
-  if (unknown.length) html += `<p>Not yet confirmed by their worker since the last relay restart, so whether they still run is not known:</p>${listHtml(unknown.map(item))}`;
+  if (stop.length) html += `<p><strong>${escHtml(t('relays.restart.tasksMayStop', 'These background tasks may stop:'))}</strong></p>${listHtml(stop.map(item))}`;
+  if (survive.length) html += `<p>${escHtml(t('relays.restart.tasksKeepRunning', 'These background tasks keep running:'))}</p>${listHtml(survive.map(item))}`;
+  if (unknown.length) html += `<p>${escHtml(t('relays.restart.tasksUnconfirmed', 'Not yet confirmed by their worker since the last relay restart, so whether they still run is not known:'))}</p>${listHtml(unknown.map(item))}`;
   if (picture?.survival?.summary) html += `<p class="settings-help">${escHtml(picture.survival.summary)}</p>`;
   return `<div class="relay-restart-background-list">${html}</div>`;
 }
@@ -262,22 +282,29 @@ export function renderRestartConfirmBody(picture = {}, { maxWaitMs = 0 } = {}) {
   const heldCount = Number(picture?.held?.count || 0);
   const parts = [];
   if (sessions.length) {
-    parts.push(`<p>The restart waits until these running turns end:</p>`);
-    parts.push(listHtml(sessions.map((entry) => sessionItemHtml(entry, Number(entry?.turns) > 1 ? `(${entry.turns} turns)` : ''))));
-    parts.push(`<p>Until then new messages are held${heldCount ? ` (${plural(heldCount, 'message')} already waiting)` : ''}; they run after the restart. `
-      + `${Number(maxWaitMs) > 0 ? `After ${escHtml(formatMaxWait(maxWaitMs))} the banner asks whether to restart now, keep waiting or cancel.` : 'There is no time limit on the wait (Settings › Relays).'}</p>`);
+    parts.push(`<p>${escHtml(t('relays.restart.confirmWaits', 'The restart waits until these running turns end:'))}</p>`);
+    parts.push(listHtml(sessions.map((entry) => sessionItemHtml(entry, Number(entry?.turns) > 1 ? turnsSuffix(Number(entry.turns)) : ''))));
+    const held = heldCount
+      ? t('relays.restart.confirmHeldCount', 'Until then new messages are held ({messages} already waiting); they run after the restart.', { messages: messageCount(heldCount) })
+      : t('relays.restart.confirmHeld', 'Until then new messages are held; they run after the restart.');
+    const limit = Number(maxWaitMs) > 0
+      ? t('relays.restart.confirmAsksAfter', 'After {wait} the banner asks whether to restart now, keep waiting or cancel.', { wait: formatMaxWait(maxWaitMs) })
+      : t('relays.restart.confirmNoLimit', 'There is no time limit on the wait (Settings › Relays).');
+    parts.push(`<p>${escHtml(held)} ${escHtml(limit)}</p>`);
   } else {
-    parts.push(`<p>Nothing is running: the relay restarts at once${heldCount ? `, and the ${plural(heldCount, 'waiting message')} run after it` : ''}.</p>`);
+    parts.push(`<p>${escHtml(heldCount
+      ? tp('relays.restart.confirmIdleHeld', { one: 'Nothing is running: the relay restarts at once, and the {count} waiting message run after it.', other: 'Nothing is running: the relay restarts at once, and the {count} waiting messages run after it.' }, { count: heldCount })
+      : t('relays.restart.confirmIdle', 'Nothing is running: the relay restarts at once.'))}</p>`);
   }
   parts.push(backgroundSectionHtml(picture));
   const buttons = [];
   if (sessions.length) {
-    buttons.push('<button class="chat-title-action-btn" type="button" onclick="confirmRestartWebRelay()">🌄 Restart when idle</button>');
-    buttons.push('<button class="chat-title-action-btn danger-btn" type="button" onclick="confirmRestartRelayNow()">Restart now</button>');
+    buttons.push(`<button class="chat-title-action-btn" type="button" onclick="confirmRestartWebRelay()">🌄 ${escHtml(t('relays.restart.whenIdle', 'Restart when idle'))}</button>`);
+    buttons.push(`<button class="chat-title-action-btn danger-btn" type="button" onclick="confirmRestartRelayNow()">${escHtml(t('relays.restart.restartNow', 'Restart now'))}</button>`);
   } else {
-    buttons.push('<button class="chat-title-action-btn" type="button" onclick="confirmRestartWebRelay()">🌄 Restart web relay</button>');
+    buttons.push(`<button class="chat-title-action-btn" type="button" onclick="confirmRestartWebRelay()">🌄 ${escHtml(t('relays.restart.restartWebRelay', 'Restart web relay'))}</button>`);
   }
-  buttons.push('<button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>');
+  buttons.push(`<button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${escHtml(t('common.action.cancel', 'Cancel'))}</button>`);
   return `${parts.filter(Boolean).join('\n')}\n<div class="summary-modal-actions">${buttons.join('')}</div>`;
 }
 
@@ -285,26 +312,33 @@ export function renderRestartConfirmBody(picture = {}, { maxWaitMs = 0 } = {}) {
 export function renderRestartNowBody(picture = {}, { action = 'restart', offerCancel = false } = {}) {
   const sessions = Array.isArray(picture?.waitingFor) ? picture.waitingFor : [];
   const workersSurvive = picture?.survival?.workersSurvive !== false;
-  const verb = action === 'restart' ? 'Restart' : 'Shut down';
+  const restart = action === 'restart';
   const parts = [];
   if (sessions.length) {
+    const count = sessionCount(sessions.length);
     if (workersSurvive) {
-      parts.push(`<p><strong>${verb} now without waiting for ${plural(sessions.length, 'session')}:</strong></p>`);
-      parts.push(listHtml(sessions.map((entry) => sessionItemHtml(entry, Number(entry?.turns) > 1 ? `(${entry.turns} turns)` : ''))));
-      parts.push('<p>Their workers keep running and report back to the restarted relay; the live output of these turns pauses while the relay is away, and a turn whose reply does not arrive has to be sent again.</p>');
+      const lead = restart ? t('relays.restart.nowWithoutWaiting', 'Restart now without waiting for {sessions}:', { sessions: count })
+        : t('relays.restart.shutdownNowWithoutWaiting', 'Shut down now without waiting for {sessions}:', { sessions: count });
+      parts.push(`<p><strong>${escHtml(lead)}</strong></p>`);
+      parts.push(listHtml(sessions.map((entry) => sessionItemHtml(entry, Number(entry?.turns) > 1 ? turnsSuffix(Number(entry.turns)) : ''))));
+      parts.push(`<p>${escHtml(t('relays.restart.workersKeepRunning', 'Their workers keep running and report back to the restarted relay; the live output of these turns pauses while the relay is away, and a turn whose reply does not arrive has to be sent again.'))}</p>`);
     } else {
-      parts.push(`<p><strong>${verb} now may cut off ${plural(sessions.length, 'session')}:</strong></p>`);
+      const lead = restart ? t('relays.restart.nowMayCutOff', 'Restart now may cut off {sessions}:', { sessions: count })
+        : t('relays.restart.shutdownNowMayCutOff', 'Shut down now may cut off {sessions}:', { sessions: count });
+      parts.push(`<p><strong>${escHtml(lead)}</strong></p>`);
       parts.push(listHtml(sessions.map((entry) => sessionItemHtml(entry))));
-      parts.push('<p>Their workers may stop with the relay; a turn whose worker stops ends without a reply.</p>');
+      parts.push(`<p>${escHtml(t('relays.restart.workersMayStop', 'Their workers may stop with the relay; a turn whose worker stops ends without a reply.'))}</p>`);
     }
   } else {
-    parts.push('<p>No turn is running any more.</p>');
+    parts.push(`<p>${escHtml(t('relays.restart.noTurnRunning', 'No turn is running any more.'))}</p>`);
   }
   parts.push(backgroundSectionHtml(picture));
+  const nowLabel = restart ? t('relays.restart.restartNow', 'Restart now') : t('relays.restart.shutDownNow', 'Shut down now');
+  const cancelLabel = restart ? t('relays.restart.cancelRestart', 'Cancel restart') : t('relays.restart.cancelShutdown', 'Cancel shutdown');
   parts.push(`<div class="summary-modal-actions">
-    <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmRestartRelayNow()">${verb} now</button>
-    ${offerCancel ? `<button class="chat-title-action-btn" type="button" onclick="cancelQueuedRelayRestart()">Cancel ${action}</button>` : ''}
-    <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${offerCancel ? 'Close' : 'Cancel'}</button>
+    <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmRestartRelayNow()">${escHtml(nowLabel)}</button>
+    ${offerCancel ? `<button class="chat-title-action-btn" type="button" onclick="cancelQueuedRelayRestart()">${escHtml(cancelLabel)}</button>` : ''}
+    <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${escHtml(offerCancel ? t('common.action.close', 'Close') : t('common.action.cancel', 'Cancel'))}</button>
   </div>`);
   return parts.filter(Boolean).join('\n');
 }
@@ -366,10 +400,10 @@ async function loadPictureInto({ kind, title, subtitle, render }) {
     renderSummaryModalContent({
       title,
       kind,
-      bodyHtml: `<div class="summary-error">Could not read what is running: ${escHtml(error?.message || 'unknown error')}</div>
+      bodyHtml: `<div class="summary-error">${escHtml(t('relays.restart.readFailed', 'Could not read what is running: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }))}</div>
         <div class="summary-modal-actions">
-          <button class="chat-title-action-btn" type="button" onclick="confirmRestartWebRelay()">🌄 Restart when idle</button>
-          <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>
+          <button class="chat-title-action-btn" type="button" onclick="confirmRestartWebRelay()">🌄 ${escHtml(t('relays.restart.whenIdle', 'Restart when idle'))}</button>
+          <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
         </div>`,
     });
     return;
@@ -382,18 +416,19 @@ async function loadPictureInto({ kind, title, subtitle, render }) {
 /** ︙ → Restart web relay: shows what the restart would wait for first. */
 export function openRestartRelayConfirmation() {
   nowTarget = { action: 'restart', requestedAt: null };
-  const title = 'Restart web relay';
+  const title = t('relays.restart.restartWebRelay', 'Restart web relay');
+  const subtitle = t('relays.restart.confirmSubtitle', 'Queues restart via /api/relay/shutdown');
   openSummaryModal({
     title,
-    subtitle: 'Queues restart via /api/relay/shutdown',
+    subtitle,
     kind: CONFIRM_KIND,
-    bodyHtml: '<div class="summary-loading">Checking what is running…</div>',
+    bodyHtml: `<div class="summary-loading">${escHtml(t('relays.restart.checking', 'Checking what is running…'))}</div>`,
   });
   setSummaryModalLoading(true);
   void loadPictureInto({
     kind: CONFIRM_KIND,
     title,
-    subtitle: 'Queues restart via /api/relay/shutdown',
+    subtitle,
     render: (result) => {
       nowTarget = targetFrom(result);
       if (isQueued(result)) {
@@ -409,18 +444,19 @@ export function openRestartRelayConfirmation() {
 export function openRestartNowConfirmation(state = null) {
   nowTarget = targetFrom(state);
   const action = nowTarget.action;
-  const title = action === 'restart' ? 'Restart web relay now' : 'Shut down web relay now';
+  const title = action === 'restart' ? t('relays.restart.nowTitle', 'Restart web relay now') : t('relays.restart.shutdownNowTitle', 'Shut down web relay now');
+  const subtitle = t('relays.restart.nowSubtitle', 'Does not wait for the running turns');
   openSummaryModal({
     title,
-    subtitle: 'Does not wait for the running turns',
+    subtitle,
     kind: NOW_KIND,
-    bodyHtml: state ? renderRestartNowBody(state, { action }) : '<div class="summary-loading">Checking what is running…</div>',
+    bodyHtml: state ? renderRestartNowBody(state, { action }) : `<div class="summary-loading">${escHtml(t('relays.restart.checking', 'Checking what is running…'))}</div>`,
   });
   // Fresh from the relay: the banner's copy can be a second old.
   void loadPictureInto({
     kind: NOW_KIND,
     title,
-    subtitle: 'Does not wait for the running turns',
+    subtitle,
     render: (result) => {
       // A dialog for a queued request keeps naming that request: if it is
       // gone, the relay refuses the button.
@@ -451,19 +487,19 @@ export async function confirmRestartRelayNow() {
     }
     closeSummaryModal();
     if (!result?.ok) {
-      alert('Failed to restart the relay');
+      alert(t('relays.restart.failed', 'Failed to restart the relay'));
       return;
     }
     if (result.stale) {
-      showTransientRelayNotice('That queued restart is no longer pending; nothing was restarted.', 7000);
+      showTransientRelayNotice(t('relays.restart.stale', 'That queued restart is no longer pending; nothing was restarted.'), 7000);
       if (result.status) applyState(result);
       return;
     }
     if (result.accepted === false) {
-      showTransientRelayNotice('The relay is already shutting down or restarting.', 7000);
+      showTransientRelayNotice(t('relays.restart.alreadyGoing', 'The relay is already shutting down or restarting.'), 7000);
       return;
     }
-    showTransientRelayNotice(nowTarget.action === 'restart' ? 'Relay restarting now.' : 'Relay shutting down now.', 7000);
+    showTransientRelayNotice(nowTarget.action === 'restart' ? t('relays.restart.restartingNotice', 'Relay restarting now.') : t('relays.restart.shuttingDownNotice', 'Relay shutting down now.'), 7000);
   });
 }
 
@@ -473,14 +509,14 @@ export async function keepWaitingForQueuedRelayRestart() {
     try {
       result = await keepWaitingForRelayRestart();
     } catch (error) {
-      showTransientRelayNotice(`Failed to keep the relay restart waiting: ${error?.message || 'unknown error'}`, 6000);
+      showTransientRelayNotice(t('relays.restart.keepWaitingFailed', 'Failed to keep the relay restart waiting: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }), 6000);
       return;
     }
     if (!result?.ok) return;
     applyState(result);
     showTransientRelayNotice(result.extended
-      ? `The relay restart keeps waiting, for at most ${formatMaxWait(result.maxWaitMs)} more.`
-      : 'No relay restart was pending.', 5000);
+      ? t('relays.restart.keepsWaiting', 'The relay restart keeps waiting, for at most {wait} more.', { wait: formatMaxWait(result.maxWaitMs) })
+      : t('relays.restart.nonePending', 'No relay restart was pending.'), 5000);
   });
 }
 
@@ -490,16 +526,16 @@ export async function cancelQueuedRelayRestart() {
     try {
       result = await cancelRelayRestart();
     } catch (error) {
-      showTransientRelayNotice(`Failed to cancel the queued relay restart: ${error?.message || 'unknown error'}`, 6000);
+      showTransientRelayNotice(t('relays.restart.cancelFailedError', 'Failed to cancel the queued relay restart: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }), 6000);
       return;
     }
     if (summaryModalState.kind === CONFIRM_KIND || summaryModalState.kind === NOW_KIND) closeSummaryModal();
     if (!result?.ok) {
-      showTransientRelayNotice('Failed to cancel the queued relay restart.', 5000);
+      showTransientRelayNotice(t('relays.restart.cancelFailed', 'Failed to cancel the queued relay restart.'), 5000);
       return;
     }
     applyState(result);
-    showTransientRelayNotice(result.cancelled ? 'Queued relay restart cancelled; held messages go out now.' : 'No relay restart was pending.', 4000);
+    showTransientRelayNotice(result.cancelled ? t('relays.restart.cancelled', 'Queued relay restart cancelled; held messages go out now.') : t('relays.restart.nonePending', 'No relay restart was pending.'), 4000);
   });
 }
 
@@ -539,10 +575,10 @@ export async function updateRelayRestartMaxWaitSetting(value) {
     const result = await requestRelayRestartMaxWaitSetting(Number(value));
     if (result && Number.isFinite(Number(result.maxWaitMinutes))) maxWaitMinutes = Number(result.maxWaitMinutes);
     showTransientRelayNotice(maxWaitMinutes === 0
-      ? 'A queued relay restart now waits without a time limit.'
-      : `A queued relay restart asks after ${formatMaxWait(maxWaitMinutes * 60_000)}.`);
+      ? t('relays.restart.maxWaitNone', 'A queued relay restart now waits without a time limit.')
+      : t('relays.restart.maxWaitSet', 'A queued relay restart asks after {wait}.', { wait: formatMaxWait(maxWaitMinutes * 60_000) }));
   } catch (error) {
-    alert(error?.message || 'Failed to update the maximum wait of a queued relay restart.');
+    alert(error?.message || t('relays.restart.maxWaitFailed', 'Failed to update the maximum wait of a queued relay restart.'));
   } finally {
     maxWaitUpdateInFlight = false;
     syncMaxWaitSelect();

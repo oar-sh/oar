@@ -74,6 +74,7 @@ import { pipelineGraph } from './pipeline-graph.mjs';
 import { SKIPPED_AFTER_FAILURE, failureMaySkip, skippedByPolicy, skipsOnFailure } from './pipeline-relay-offline.mjs';
 import { createRunFinally } from './pipeline-run-finally.mjs';
 import { createRunView } from './pipeline-run-view.mjs';
+import { TURN_STOP_STATE, createTurnStops } from './pipeline-turn-stop.mjs';
 
 export const PIPELINE_RUN_ID_PREFIX = 'run_';
 export const PIPELINE_STEP_ID_PREFIX = 'stp_';
@@ -126,6 +127,8 @@ export const PIPELINE_RUN_ERRORS = Object.freeze({
   runState: 'PIPELINE_RUN_STATE',
   invalid: 'PIPELINE_RUN_INVALID',
   holdGone: 'PIPELINE_HOLD_GONE',
+  // A webhook's settle of a gate whose card this relay cannot take back (missing, or not its own): the owner's alone.
+  holdOwnerOnly: 'PIPELINE_HOLD_OWNER_ONLY',
 });
 
 const STATUS = Object.freeze({
@@ -138,6 +141,7 @@ const STATUS = Object.freeze({
   PIPELINE_RUN_STATE: 409,
   PIPELINE_RUN_INVALID: 400,
   PIPELINE_HOLD_GONE: 409,
+  PIPELINE_HOLD_OWNER_ONLY: 409,
 });
 
 export class PipelineRunError extends Error {
@@ -396,6 +400,10 @@ export function createPipelineEngine({
       endedAt: row.ended_at,
       // A branch's relay rules: the relays it read when it chose (pipeline-segments createBranchHandler).
       ...(Array.isArray(handlerState(row).relays) ? { relays: handlerState(row).relays } : {}),
+      // A gate a webhook caller settled: { kind: 'hook', name } (pipeline-segments createOwnerGateHandler).
+      ...(isMap(handlerState(row).settledBy) ? { settledBy: handlerState(row).settledBy } : {}),
+      // The stop of its session's turn when the run was cancelled or stopped, or cancel_step (pipeline-turn-stop.mjs).
+      ...(isMap(handlerState(row)[TURN_STOP_STATE]) ? { turnStop: handlerState(row)[TURN_STOP_STATE] } : {}),
     };
   }
 
@@ -1192,10 +1200,11 @@ export function createPipelineEngine({
     return true;
   }
 
-  /** Stops an active step that is no longer wanted (superseded, run ended): cancelled, its handler told. */
-  function cancelStep(step, patch = {}) {
+  /** Stops an active step that is no longer wanted (superseded, run ended): cancelled, its handler told; `stopTurn`: its session's turn stopped too. */
+  function cancelStep(step, patch = {}, { stopTurn = false } = {}) {
     const wasRunning = step.state === 'running' || step.state === 'held';
     const ended = endStep(step, 'cancelled', patch);
+    if (wasRunning && stopTurn) turnStops.stopTurn(step.id);
     if (wasRunning) callHandler(step.id, 'cancel');
     return ended;
   }
@@ -1623,6 +1632,8 @@ export function createPipelineEngine({
     if (isHeld(runId)) return;
     let run = repo.runById(runId);
     if (!run || !['running', 'holding'].includes(run.state)) return;
+    // Nothing new starts (the finally segment neither) until the stopped turns have ended.
+    if (turnStops.stopping(runId)) return;
     const ending = endingOf(run);
     if (ending) return advanceFinally(run, ending);
     const graph = graphOf(run);
@@ -1772,8 +1783,10 @@ export function createPipelineEngine({
     const at = iso();
     for (const entry of holdsOf(run)) if (entry.cardId) withdrawCard(entry.cardId);
     repo.updateRun(run.id, { hold_json: null }, at);
+    // A run cancelled or stopped stops its steps' turns too.
+    const stopTurn = ['cancelled', 'stopped'].includes(error?.code);
     for (const row of repo.stepsOfRun(run.id)) {
-      if (!row.superseded_at && ACTIVE_STEP_STATES.includes(row.state)) cancelStep(row);
+      if (!row.superseded_at && ACTIVE_STEP_STATES.includes(row.state)) cancelStep(row, {}, { stopTurn });
     }
     repo.updateRun(run.id, { state, ended_at: at, wait_reason: null, error_json: json(error) }, at);
     const ended = repo.runById(run.id);
@@ -1789,6 +1802,15 @@ export function createPipelineEngine({
     repo, iso, json, text, isMap, parseJson, scopeKey, ACTIVE_STEP_STATES,
     runRevision, graphOf, planOf, counters, currentSteps, holdsOf, holding, holdReason, dropHolds,
     cancelStep, failStep, callHandler, insertStep, resolveInputs, beforeStart, startStep, endRun, tell, schedule,
+    stopTurn: (stepId) => turnStops.stopTurn(stepId),
+  });
+
+  // -- the turns of the steps a cancel, stop or cancel_step ends (pipeline-turn-stop.mjs) --
+
+  const turnStops = createTurnStops({
+    repo, iso, json, parseJson, isMap, text, contextFor, later, schedule, tell, warn,
+    handlerOf: (step, run) => handlers.get(stepModel(step, run).segments?.[step.segment]?.type),
+    log: (message) => logger?.log?.(`[pipelines] ${message}`),
   });
 
   function effectiveParallel(pipeline) {
@@ -2188,7 +2210,10 @@ export function createPipelineEngine({
         needsStarted();
         const step = stepOf(run, stepId);
         if (!['running', 'waiting', 'held'].includes(step.state) || step.superseded_at) fail(PIPELINE_RUN_ERRORS.stepNotRunning, `step ${step.segment} is ${step.state}`, { state: step.state });
-        if (step.state === 'running' || step.state === 'held') callHandler(step.id, 'cancel');
+        if (step.state === 'running' || step.state === 'held') {
+          turnStops.stopTurn(step.id);
+          callHandler(step.id, 'cancel');
+        }
         failStep(step, { code: 'cancelled_by_control', message: 'the step was cancelled' });
         break;
       }
@@ -2496,7 +2521,7 @@ export function createPipelineEngine({
    * the card closes everywhere; one without (deferred, dismissed) here. A hold
    * that ended or was answered meanwhile is refused (PIPELINE_HOLD_GONE).
    */
-  function answerHold(runId, holdId, { choice = '', answer = '' } = {}) {
+  function answerHold(runId, holdId, { choice = '', answer = '', edits = null, by = null } = {}) {
     const run = loadRun(text(runId));
     const entry = holdsOf(run).find((hold) => hold.id === text(holdId));
     if (!entry || entry.pending || entry.answeredAt || !CARD_HOLD_KINDS.includes(entry.kind) || ENDED_RUN_STATES.includes(run.state)) {
@@ -2507,6 +2532,29 @@ export function createPipelineEngine({
     const labels = (entry.options || []).map((option) => (typeof option === 'string' ? option : option.label));
     if (picked && !labels.includes(picked)) fail(PIPELINE_RUN_ERRORS.invalid, 'the choice is none of the hold\'s options', { options: labels });
     if (!picked && (entry.kind !== 'step' || !typed)) fail(PIPELINE_RUN_ERRORS.invalid, entry.kind === 'step' ? 'pick an option or type an answer' : 'pick an option', { options: labels });
+    if (isMap(by)) {
+      // A webhook caller settles a gate (pipeline-hook-runs.mjs): its card goes from the Inbox. A card
+      // the owner answered meanwhile is closed (withdraw false): their answer wins. All of it runs in
+      // one turn, so a second settle finds the hold answered.
+      if (!picked || !entry.gate) fail(PIPELINE_RUN_ERRORS.invalid, 'pick an option', { options: labels });
+      if (entry.cardId && cards?.withdraw) {
+        let closed = false;
+        try { closed = cards.withdraw(entry.cardId) === false; } catch (error) { warn(`card ${entry.cardId} could not be withdrawn: ${error?.message || error}`); }
+        if (closed) {
+          // Answered or closed in the store: the owner's answer wins. Missing or not this relay's card: never
+          // settled by a hook (the owner still answers it), and said so, so the caller stops trying.
+          let card = null;
+          try { card = cards.status?.(entry.cardId) || null; } catch { card = null; }
+          if (card && text(card.status) && text(card.status) !== 'pending') fail(PIPELINE_RUN_ERRORS.holdGone, 'this hold was answered or has ended', { run: run.id, hold: entry.id });
+          fail(PIPELINE_RUN_ERRORS.holdOwnerOnly, 'this gate\'s card is not kept on this relay: only the owner answers it', { run: run.id, hold: entry.id });
+        }
+      }
+      applyAnswer(run, entry, {
+        kind: 'card_answered', askId: entry.cardId || null, choice: picked, answer: typed, dismissed: false,
+        edits: isMap(edits) ? edits : null, settledBy: { kind: text(by.kind) || 'hook', name: text(by.name) },
+      });
+      return { ok: true, runId: run.id, holdId: entry.id };
+    }
     if (entry.cardId && cards?.answer) {
       try {
         cards.answer(entry.cardId, { choice: picked, answer: typed });
@@ -2848,6 +2896,17 @@ export function createPipelineEngine({
     repinRun,
     nudgeTarget,
     treeScriptPins,
+    /** The segment step `stepId` runs, at the revision it started on: { segment, schemas }, or null. */
+    stepSegment: (stepId) => {
+      try {
+        const step = repo.stepById(text(stepId));
+        const run = step ? repo.runById(step.run_id) : null;
+        const model = run ? stepModel(step, run) : null;
+        return isMap(model?.segments?.[step.segment]) ? { segment: model.segments[step.segment], schemas: isMap(model.schemas) ? model.schemas : {} } : null;
+      } catch {
+        return null;
+      }
+    },
     /** A kept revision of a pipeline's script: { name, code } or null. */
     scriptRevision: (scriptId, rev) => pipelines.scripts?.revisionCode?.(scriptId, rev) ?? null,
     raiseOwnerCard,
@@ -2859,6 +2918,15 @@ export function createPipelineEngine({
     answerCard,
     cardCancelled,
     answerHold,
+    /**
+     * Whether a hook's settle of a gate with card `cardId` can only be refused
+     * (answerHold: owner_only, or answered already): a card this relay cannot
+     * take back now. Fails closed: a store without the check, or one that throws, says true.
+     */
+    cardOwnerOnly: (cardId) => {
+      if (!text(cardId) || !cards?.withdraw) return false;
+      try { return cards.takeable?.(text(cardId)) !== true; } catch { return true; }
+    },
     noteEvent,
     watches,
     poke,

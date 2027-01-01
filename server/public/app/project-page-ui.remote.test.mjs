@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // A paired relay's project page, read through this relay (GET
 // /api/projects/remote/:relayId/:projectId) and changed through its owner
@@ -83,6 +84,7 @@ globalThis.fetch = async (rawUrl, options = {}) => {
   }
   if (url.pathname === `/api/projects/remote/${HOME}/prj_pond`) {
     const next = queued.page.shift();
+    if (next?.unreachable) throw new TypeError('Failed to fetch');
     return next ? json(next.status, next.body) : json(200, pageBody());
   }
   if (url.pathname === '/api/projects/prj_pond') return json(200, { ...pageBody(), relay: { id: 'instance-bench' }, homeRelayId: undefined, home: { self: true }, remoteAllowed: undefined, now: undefined });
@@ -147,8 +149,8 @@ test('a paired relay\'s page reads through this relay, names its home, and links
 test('controls its home does not allow are hidden; the milestone\'s Close says to do it there', async () => {
   await openPond();
   assert.equal(host.querySelector('[data-page-action="add-milestone"]'), null, 'milestone.add not allowed');
-  assert.deepEqual(menuLabels('[data-slice-id="slc_s1"] [data-page-action="slice-menu"]'), ['Edit…', 'Reopen…'], 'no Move');
-  assert.deepEqual(menuLabels('[data-page-action="milestone-menu"][data-milestone-id="mil_2"]'), ['Rename…', 'Close: do this on relay B', 'Park', 'Add slice…']);
+  assert.deepEqual(menuLabels('[data-slice-id="slc_s1"] [data-page-action="slice-menu"]'), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.reopen')], 'no Move');
+  assert.deepEqual(menuLabels('[data-page-action="milestone-menu"][data-milestone-id="mil_2"]'), [tEn('project.milestoneMenu.rename'), 'Close: do this on relay B', tEn('project.milestoneMenu.park'), tEn('project.milestoneMenu.addSlice')]);
   allowedOps = ALL_BUT('slice.change', 'slice.reopen', 'slice.move', 'verification.answer', 'slice.check_again');
   clear();
   click('[data-page-action="refresh"]');
@@ -313,6 +315,40 @@ test('release groups stay the home\'s, also when it lists their op: the ⋮ open
   }
 });
 
+test('📈 on a paired relay\'s page reads its usage through this relay (?usage=1) only when it opens; a refusal, or no answer, says so in the modal', async () => {
+  await openPond();
+  assert.deepEqual(pageReads(), [`/api/projects/remote/${HOME}/prj_pond`], 'the page read asks for no usage');
+  const turns = { turns: 2, inputTokens: 1500, outputTokens: 20, cacheTokens: 0, costUsd: null, estimateUsd: null, noCostTurns: 0, costIncomplete: false };
+  queued.page.push({ status: 200, body: { ...pageBody(), usage: { measure: 'tokens', since: '2026-11-18', currentWeek: '2026-11-30', totals: turns, milestones: [{ milestoneId: 'mil_1', key: 'm1', ...turns }], slices: [], weeks: [] } } });
+  const open = async () => {
+    clear();
+    click('[data-page-action="usage"]');
+    await wait(10);
+    return document.querySelector('body > dialog.project-usage-dialog');
+  };
+  const close = (dialog) => dialog.querySelector('.project-usage-close').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  let dialog = await open();
+  assert.deepEqual(pageReads(), [`/api/projects/remote/${HOME}/prj_pond?usage=1`]);
+  assert.equal(dialog.querySelector('#project-usage-title').textContent, 'Usage: Pond');
+  assert.deepEqual([...dialog.querySelectorAll('[data-usage-tab]')].map((tab) => tab.textContent).slice(0, 2), [tEn('projects.usage.inAll'), tEn('projects.usage.byMilestone')]);
+  assert.match(dialog.querySelector('.project-usage-totals').textContent, /^In all: 2 turns/);
+  close(dialog);
+  assert.equal(document.querySelector('body > dialog.project-usage-dialog'), null);
+
+  queued.page.push({ status: 502, body: offlineBody() });
+  dialog = await open();
+  assert.deepEqual(pageReads(), [`/api/projects/remote/${HOME}/prj_pond?usage=1`]);
+  assert.equal(dialog.querySelector('[data-usage-tab]'), null);
+  assert.equal(dialog.querySelector('.project-usage-message').textContent, 'the home relay is offline');
+  close(dialog);
+
+  queued.page.push({ unreachable: true });
+  dialog = await open();
+  assert.equal(dialog.querySelector('.project-usage-message').textContent, tEn('project.notice.usageFailed'));
+  close(dialog);
+  assert.equal(pageNode().dataset.projectId, 'prj_pond', 'the page stays');
+});
+
 test('every 30 s while visible the page reads again; hidden, or closed, it does not', async () => {
   await openPond();
   clear();
@@ -329,4 +365,33 @@ test('every 30 s while visible the page reads again; hidden, or closed, it does 
   mock.timers.tick(30_000);
   await wait(10);
   assert.deepEqual(pageReads(), []);
+});
+
+test('the page funnel\'s Releases on a paired relay\'s page: the same section and choice, kept under its home\'s id', async () => {
+  window.localStorage.clear();
+  releaseGroups = [releaseGroup('rel_a', '1.4.0', 3), { ...releaseGroup('rel_s', '1.3.0', 2), state: 'released', release: { releaseVersion: '1.3.0', commit: 'a'.repeat(40), tag: '', notes: '' } }];
+  try {
+    await openPond();
+    const shown = () => [...host.querySelectorAll('ul.project-release-list > li.project-release[data-release-id]')].map((row) => row.dataset.releaseId);
+    const funnel = () => host.querySelector(':scope > .project-page .project-page-toolbar [data-page-action="page-filter"]');
+    assert.deepEqual(shown(), ['rel_a', 'rel_s']);
+    funnel().dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    const set = host.querySelector(':scope > .project-filter-popover fieldset[data-filter-name="project-page-release-mode"]');
+    assert.equal(set.querySelector('legend').textContent, tEn('project.filter.releasesLegend'));
+    assert.deepEqual([...set.querySelectorAll('.project-filter-option-count')].map((node) => node.textContent), ['2', '1', '1']);
+    const open = set.querySelector('input[value="open"]');
+    open.checked = true;
+    open.dispatchEvent(new window.Event('change', { bubbles: true }));
+    assert.deepEqual(shown(), ['rel_a']);
+    assert.equal(funnel().classList.contains('is-filtered'), true);
+    assert.equal(funnel().querySelector('.project-funnel-count').textContent, '1');
+    assert.equal(JSON.parse(window.localStorage.getItem(`oar.projectPage.hideFinished.${HOME}.prj_pond`)).releases, 'open');
+    assert.deepEqual(writes(), [], 'view only: nothing goes to its home');
+    await openPond();
+    assert.deepEqual(shown(), ['rel_a'], 'a fresh page keeps it');
+    ui.closeProjectPage();
+  } finally {
+    releaseGroups = [];
+    window.localStorage.clear();
+  }
 });

@@ -445,12 +445,12 @@ export function createPipelineOrganizer({
     return agents.apply(actor, body);
   }
 
-  /** The owner's Undo or OK on an Inbox notice of agents' changes. */
-  function answerAgentChange(actor, id, answer) {
+  /** The owner's Undo or OK on an Inbox notice of agents' changes, up to the card's `lastChangeId` when given. */
+  function answerAgentChange(actor, id, answer, lastChangeId) {
     owner(actor);
     need();
     if (answer !== 'undo' && answer !== 'ok') fail(PIPELINE_ORG_ERRORS.invalid, 'answer must be undo or ok', { field: 'answer' });
-    return { ok: true, ...(answer === 'undo' ? agents.undo(id) : agents.seen(id)) };
+    return { ok: true, ...(answer === 'undo' ? agents.undo(id, lastChangeId) : agents.seen(id, lastChangeId)) };
   }
 
   return {

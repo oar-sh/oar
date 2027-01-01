@@ -67,9 +67,11 @@ import { syncClaudeApiSettingsInputs } from './claude-api-settings-ui.js';
 import { closeGeminiPlanSection, refreshGeminiPlanSection } from './gemini-plan-settings-ui.js';
 import { onOpenAIApiKeySaved, refreshOpenAIApiSettingsState, runOpenAIApiCta, syncOpenAIApiSettingsInputs } from './openai-api-settings-ui.js';
 import { refreshGeminiApiSettingsState, runGeminiApiCta, syncGeminiApiSettingsInputs } from './gemini-api-settings-ui.js';
+import { refreshQwenImageSettingsState, syncQwenImageSettingsInputs } from './qwen-image-settings-ui.js';
 import { applyOpenAIImageSpendSettings, syncOpenAIImageSpendSettings } from './openai-image-cost-ui.js';
 import { applyOpenAIAudioCapSettings } from './openai-audio-cap-ui.js';
 import { openAIKeyStateLine } from './openai-key-state.mjs';
+import { t, tp } from './i18n-core.mjs';
 
 export {
   applyDeepSeekSettingsState,
@@ -107,7 +109,7 @@ export function runModelBridgeCta(cta) {
 
 /** Reads every bridge provider's settings (each read feeds provider readiness). */
 export function refreshModelBridgeSettingsStates() {
-  return Promise.all([refreshOpenAIApiSettingsState(), refreshGeminiApiSettingsState(), refreshOpenAICodexSettingsState()]);
+  return Promise.all([refreshOpenAIApiSettingsState(), refreshGeminiApiSettingsState(), refreshOpenAICodexSettingsState(), refreshQwenImageSettingsState()]);
 }
 import { refreshCliInstallSections } from './cli-install-ui.js';
 import { refreshCopilotSettingsState } from './copilot-settings-ui.js';
@@ -141,12 +143,13 @@ import {
 const THEME_STORAGE_KEY = 'copilot_theme';
 const SHOW_SUSPEND_HOST_STORAGE_KEY = 'copilot_show_suspend_host';
 
+const OPENAI_DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 let defaultSessionWorkspaceRootUpdateInFlight = false;
 let openAISettingsUpdateInFlight = false;
 let openAISettingsState = {
   configured: false,
   enabled: false,
-  baseUrl: 'https://api.openai.com/v1',
+  baseUrl: OPENAI_DEFAULT_BASE_URL,
 };
 let openAISettingsInputsDirty = false;
 
@@ -172,11 +175,13 @@ let turnCeilingUpdateInFlight = false;
 
 function formatTurnCeilingLabel(minutes) {
   const value = Math.max(0, Math.round(Number(minutes) || 0));
-  if (value === 0) return 'No limit';
-  if (value < 60) return `${value} min`;
+  if (value === 0) return t('settings.duration.noLimit', 'No limit');
+  if (value < 60) return tp('settings.duration.minutes', { other: '{count} min' }, { count: value });
   const hours = Math.floor(value / 60);
   const remainder = value % 60;
-  return remainder ? `${hours} h ${remainder} min` : `${hours} h`;
+  return remainder
+    ? t('settings.duration.hoursMinutes', '{hours} h {minutes} min', { hours, minutes: remainder })
+    : tp('settings.duration.hours', { other: '{count} h' }, { count: hours });
 }
 
 function syncTurnCeilingSlider() {
@@ -229,11 +234,11 @@ export async function updateTurnCeilingSetting(value) {
       : requested;
     showTransientRelayNotice(
       turnCeilingMinutes === 0
-        ? 'Turns will run without a time limit.'
-        : `Max turn duration set to ${formatTurnCeilingLabel(turnCeilingMinutes)}.`,
+        ? t('settings.turnCeiling.noLimit', 'Turns will run without a time limit.')
+        : t('settings.turnCeiling.set', 'Max turn duration set to {duration}.', { duration: formatTurnCeilingLabel(turnCeilingMinutes) }),
     );
   } catch (error) {
-    alert(error?.message || 'Failed to update the max turn duration.');
+    alert(error?.message || t('settings.turnCeiling.failed', 'Failed to update the max turn duration.'));
   } finally {
     turnCeilingUpdateInFlight = false;
     syncTurnCeilingSlider();
@@ -288,7 +293,7 @@ let taskStallMinutesUpdateInFlight = false;
 
 export function formatTaskStallMinutesLabel(value) {
   const minutes = Math.max(1, Math.round(Number(value) || DEFAULT_TASK_STALL_MINUTES));
-  return `${minutes} min`;
+  return tp('settings.duration.minutes', { other: '{count} min' }, { count: minutes });
 }
 
 function syncTaskStallMinutesSlider() {
@@ -336,13 +341,13 @@ export async function updateTaskStallMinutesSetting(value) {
   syncTaskStallMinutesSlider();
   try {
     const result = await requestTaskStallMinutesSetting(requested);
-    if (!result) throw new Error('Failed to update when a background task counts as quiet.');
+    if (!result) throw new Error(t('settings.taskStall.failed', 'Failed to update when a background task counts as quiet.'));
     taskStallMinutes = Number.isFinite(Number(result.minutes)) ? Number(result.minutes) : requested;
     // The open conversation's rows follow at once, not on the next load.
     setTaskStallThreshold(taskStallMinutes);
-    showTransientRelayNotice(`Background tasks are marked as quiet after ${formatTaskStallMinutesLabel(taskStallMinutes)} without output.`);
+    showTransientRelayNotice(t('settings.taskStall.set', 'Background tasks are marked as quiet after {duration} without output.', { duration: formatTaskStallMinutesLabel(taskStallMinutes) }));
   } catch (error) {
-    alert(error?.message || 'Failed to update when a background task counts as quiet.');
+    alert(error?.message || t('settings.taskStall.failed', 'Failed to update when a background task counts as quiet.'));
   } finally {
     taskStallMinutesUpdateInFlight = false;
     syncTaskStallMinutesSlider();
@@ -359,7 +364,7 @@ let previewMaxLiveUpdateInFlight = false;
 export function formatPreviewMaxLiveLabel(value) {
   const number = Number(value);
   const count = Number.isFinite(number) ? Math.max(0, Math.round(number)) : DEFAULT_PREVIEW_MAX_LIVE;
-  return count === 0 ? '0: no new previews' : String(count);
+  return count === 0 ? t('settings.previews.maxLiveNone', '0: no new previews') : String(count);
 }
 
 function syncPreviewMaxLiveSlider() {
@@ -407,13 +412,13 @@ export async function updatePreviewMaxLiveSetting(value) {
   syncPreviewMaxLiveSlider();
   try {
     const result = await requestPreviewMaxLiveSetting(requested);
-    if (!result) throw new Error('Failed to update the maximum number of live previews.');
+    if (!result) throw new Error(t('settings.previews.maxLiveFailed', 'Failed to update the maximum number of live previews.'));
     previewMaxLive = Number.isFinite(Number(result.maxLive)) ? Number(result.maxLive) : requested;
     showTransientRelayNotice(previewMaxLive === 0
-      ? 'No new previews can be published.'
-      : `Up to ${previewMaxLive} previews can be live at once.`);
+      ? t('settings.previews.maxLiveZero', 'No new previews can be published.')
+      : tp('settings.previews.maxLiveSet', { other: 'Up to {count} previews can be live at once.' }, { count: previewMaxLive }));
   } catch (error) {
-    alert(error?.message || 'Failed to update the maximum number of live previews.');
+    alert(error?.message || t('settings.previews.maxLiveFailed', 'Failed to update the maximum number of live previews.'));
   } finally {
     previewMaxLiveUpdateInFlight = false;
     syncPreviewMaxLiveSlider();
@@ -457,13 +462,13 @@ export async function updateRestartResumeSettingFromToggle(checked) {
   syncRestartResumeToggle();
   try {
     const result = await requestRestartResumeSetting(checked === true);
-    if (!result || typeof result.enabled !== 'boolean') throw new Error('Failed to update the restart setting.');
+    if (!result || typeof result.enabled !== 'boolean') throw new Error(t('settings.restartResume.failed', 'Failed to update the restart setting.'));
     restartResumeEnabled = result.enabled;
     showTransientRelayNotice(restartResumeEnabled
-      ? 'After a relay restart, sessions whose turn it cut off are told to carry on.'
-      : 'After a relay restart, interrupted sessions are left as they are.');
+      ? t('settings.restartResume.on', 'After a relay restart, sessions whose turn it cut off are told to carry on.')
+      : t('settings.restartResume.off', 'After a relay restart, interrupted sessions are left as they are.'));
   } catch (error) {
-    alert(error?.message || 'Failed to update the restart setting.');
+    alert(error?.message || t('settings.restartResume.failed', 'Failed to update the restart setting.'));
   } finally {
     restartResumeUpdateInFlight = false;
     syncRestartResumeToggle();
@@ -507,11 +512,11 @@ export async function updateSubagentRecordRetentionSetting(value) {
     if (result && Number.isFinite(Number(result.retentionDays))) subagentRecordRetentionDays = Number(result.retentionDays);
     showTransientRelayNotice(
       subagentRecordRetentionDays === 0
-        ? 'Sub-agent tool output is kept for good.'
-        : `Sub-agent tool output is removed after ${subagentRecordRetentionDays} days.`,
+        ? t('settings.subagentRetention.forever', 'Sub-agent tool output is kept for good.')
+        : tp('settings.subagentRetention.days', { other: 'Sub-agent tool output is removed after {count} days.' }, { count: subagentRecordRetentionDays }),
     );
   } catch (error) {
-    alert(error?.message || 'Failed to update how long sub-agent tool output is kept.');
+    alert(error?.message || t('settings.subagentRetention.failed', 'Failed to update how long sub-agent tool output is kept.'));
   } finally {
     subagentRecordRetentionUpdateInFlight = false;
     syncSubagentRecordRetentionSelect();
@@ -557,11 +562,11 @@ function renderModelRefreshProviderRows(list) {
   };
   let statusLine = null;
   if (modelRefreshLoadError) {
-    statusLine = status(`Could not load the providers: ${modelRefreshLoadError}`, 'settings-help model-refresh-providers-error');
+    statusLine = status(t('settings.modelRefresh.loadFailed', 'Could not load the providers: {error}', { error: modelRefreshLoadError }), 'settings-help model-refresh-providers-error');
   } else if (!modelRefreshProvidersLoaded) {
-    statusLine = status('Loading…', 'settings-help model-refresh-providers-loading');
+    statusLine = status(t('common.status.loading', 'Loading…'), 'settings-help model-refresh-providers-loading');
   } else if (!modelRefreshSettings.providers.length) {
-    statusLine = status('No provider is switched on.', 'settings-help');
+    statusLine = status(t('settings.modelRefresh.noProvider', 'No provider is switched on.'), 'settings-help');
   }
   // After a failed read, the providers of an earlier answer stay below it.
   const providers = modelRefreshProvidersLoaded ? modelRefreshSettings.providers : [];
@@ -572,17 +577,17 @@ function renderModelRefreshProviderRows(list) {
     const label = document.createElement('label');
     label.htmlFor = inputId;
     const name = document.createElement('span');
-    name.textContent = `Check ${provider.label}`;
+    name.textContent = t('settings.modelRefresh.checkProvider', 'Check {provider}', { provider: provider.label });
     const last = document.createElement('span');
     last.className = 'model-refresh-provider-last';
     // An enabled provider without its key or CLI is not checked until it is.
-    last.textContent = provider.setUp ? formatModelRefreshLastChecked(provider.last, now) : 'Not set up';
+    last.textContent = provider.setUp ? formatModelRefreshLastChecked(provider.last, now) : t('settings.modelRefresh.notSetUp', 'Not set up');
     label.append(name, last);
     const input = document.createElement('input');
     input.id = inputId;
     input.type = 'checkbox';
     input.dataset.modelRefreshProvider = provider.id;
-    input.setAttribute('aria-label', `Check ${provider.label} for new models`);
+    input.setAttribute('aria-label', t('settings.modelRefresh.checkProviderAria', 'Check {provider} for new models', { provider: provider.label }));
     input.checked = !excluded.has(provider.id);
     input.disabled = disabled;
     input.addEventListener('change', () => {
@@ -616,13 +621,13 @@ export async function refreshModelRefreshSettings() {
   syncModelRefreshSection();
   try {
     const result = await loadModelRefreshSettings();
-    if (!result || typeof result !== 'object') throw new Error('The relay did not answer.');
+    if (!result || typeof result !== 'object') throw new Error(t('settings.modelRefresh.noAnswer', 'The relay did not answer.'));
     modelRefreshSettings = normalizeModelRefreshSettings(result);
     modelRefreshProvidersLoaded = true;
     modelRefreshLoadError = '';
   } catch (error) {
     // Keep the last known value; the setting is not critical.
-    modelRefreshLoadError = String(error?.message || '').trim() || 'The relay did not answer.';
+    modelRefreshLoadError = String(error?.message || '').trim() || t('settings.modelRefresh.noAnswer', 'The relay did not answer.');
   } finally {
     syncModelRefreshSection();
   }
@@ -637,13 +642,13 @@ async function saveModelRefreshSettings(patch, describe) {
   syncModelRefreshSection();
   try {
     const result = await requestModelRefreshSettings(patch);
-    if (!result) throw new Error('Failed to update the check for new models.');
+    if (!result) throw new Error(t('settings.modelRefresh.failed', 'Failed to update the check for new models.'));
     modelRefreshSettings = normalizeModelRefreshSettings(result);
     modelRefreshProvidersLoaded = true;
     modelRefreshLoadError = '';
     showTransientRelayNotice(describe(modelRefreshSettings));
   } catch (error) {
-    alert(error?.message || 'Failed to update the check for new models.');
+    alert(error?.message || t('settings.modelRefresh.failed', 'Failed to update the check for new models.'));
   } finally {
     modelRefreshUpdateInFlight = false;
     syncModelRefreshSection();
@@ -652,13 +657,13 @@ async function saveModelRefreshSettings(patch, describe) {
 
 export function updateModelRefreshAutoSetting(checked) {
   return saveModelRefreshSettings({ auto: checked === true }, (settings) => (settings.auto
-    ? `The relay checks for new models ${formatModelRefreshIntervalLabel(settings.intervalHours).toLowerCase()}.`
-    : 'The relay no longer checks for new models by itself.'));
+    ? t('settings.modelRefresh.autoOn', 'The relay checks for new models {interval}.', { interval: formatModelRefreshIntervalLabel(settings.intervalHours).toLowerCase() })
+    : t('settings.modelRefresh.autoOff', 'The relay no longer checks for new models by itself.')));
 }
 
 export function updateModelRefreshIntervalSetting(value) {
   return saveModelRefreshSettings({ intervalHours: Math.round(Number(value)) }, (settings) => (
-    `The relay checks for new models ${formatModelRefreshIntervalLabel(settings.intervalHours).toLowerCase()}.`
+    t('settings.modelRefresh.autoOn', 'The relay checks for new models {interval}.', { interval: formatModelRefreshIntervalLabel(settings.intervalHours).toLowerCase() })
   ));
 }
 
@@ -668,8 +673,8 @@ export function updateModelRefreshProviderSetting(providerId, checked) {
   return saveModelRefreshSettings(
     { excluded: nextModelRefreshExcluded(modelRefreshSettings.excluded, id, checked === true) },
     (settings) => (settings.excluded.includes(id)
-      ? `${label} is no longer checked for new models.`
-      : `${label} is checked for new models.`),
+      ? t('settings.modelRefresh.providerOff', '{provider} is no longer checked for new models.', { provider: label })
+      : t('settings.modelRefresh.providerOn', '{provider} is checked for new models.', { provider: label })),
   );
 }
 
@@ -688,11 +693,11 @@ export async function updateBackgroundTaskTimeoutSetting(value) {
       : requested;
     showTransientRelayNotice(
       backgroundTaskTimeoutMinutes === 0
-        ? 'Background tasks will run without a time limit.'
-        : `Background task timeout set to ${formatTurnCeilingLabel(backgroundTaskTimeoutMinutes)}.`,
+        ? t('settings.backgroundTimeout.noLimit', 'Background tasks will run without a time limit.')
+        : t('settings.backgroundTimeout.set', 'Background task timeout set to {duration}.', { duration: formatTurnCeilingLabel(backgroundTaskTimeoutMinutes) }),
     );
   } catch (error) {
-    alert(error?.message || 'Failed to update the background task timeout.');
+    alert(error?.message || t('settings.backgroundTimeout.failed', 'Failed to update the background task timeout.'));
   } finally {
     backgroundTaskTimeoutUpdateInFlight = false;
     syncBackgroundTaskTimeoutSlider();
@@ -759,7 +764,7 @@ export function applyOpenAISettingsState(settings = {}, { resetInputs = false } 
   openAISettingsState = {
     configured: settings?.configured === true,
     enabled: settings?.configured === true && settings?.enabled === true,
-    baseUrl: String(settings?.baseUrl || openAISettingsState.baseUrl || 'https://api.openai.com/v1').trim() || 'https://api.openai.com/v1',
+    baseUrl: String(settings?.baseUrl || openAISettingsState.baseUrl || OPENAI_DEFAULT_BASE_URL).trim() || OPENAI_DEFAULT_BASE_URL,
     // The last real call with the key (openai-key-state.mjs); kept when an answer names none.
     lastCall: settings?.lastCall || (settings?.configured === true ? openAISettingsState.lastCall || null : null),
   };
@@ -770,11 +775,11 @@ export function applyOpenAISettingsState(settings = {}, { resetInputs = false } 
   const status = document.getElementById('openai-settings-status');
   if (keyInput && (!openAISettingsInputsDirty || resetInputs)) {
     keyInput.value = '';
-    keyInput.placeholder = openAISettingsState.configured ? 'Saved API key (enter to replace)' : 'sk-...';
+    keyInput.placeholder = openAISettingsState.configured ? t('settings.apiKey.savedPlaceholder', 'Saved API key (enter to replace)') : 'sk-...';
   }
   if (baseUrlInput && (!openAISettingsInputsDirty || resetInputs)) {
-    baseUrlInput.value = openAISettingsState.baseUrl === 'https://api.openai.com/v1' ? '' : openAISettingsState.baseUrl;
-    baseUrlInput.placeholder = 'https://api.openai.com/v1';
+    baseUrlInput.value = openAISettingsState.baseUrl === OPENAI_DEFAULT_BASE_URL ? '' : openAISettingsState.baseUrl;
+    baseUrlInput.placeholder = OPENAI_DEFAULT_BASE_URL;
   }
   if (resetInputs) openAISettingsInputsDirty = false;
   if (toggle) {
@@ -786,10 +791,10 @@ export function applyOpenAISettingsState(settings = {}, { resetInputs = false } 
   }
   if (status) {
     status.textContent = openAISettingsState.enabled
-      ? 'OpenAI image and text models are on. Select OpenAI or OpenAI Image in New Chat to use them.'
+      ? t('settings.openai.statusOn', 'OpenAI image and text models are on. Select OpenAI or OpenAI Image in New Chat to use them.')
       : (openAISettingsState.configured
-          ? 'API key saved but currently disabled. Enable it to allow OpenAI selection in New Chat.'
-          : 'Not configured.');
+          ? t('settings.openai.statusSaved', 'API key saved but currently disabled. Enable it to allow OpenAI selection in New Chat.')
+          : t('settings.notConfigured', 'Not configured.'));
     // Saved is not working: the key's last real call, or "not tested yet".
     const keyLine = openAISettingsState.configured ? openAIKeyStateLine(openAISettingsState.lastCall) : null;
     if (keyLine) status.textContent += ` ${keyLine.text}`;
@@ -858,8 +863,8 @@ export function applyClaudeSettingsState(settings = {}, { resetInputs = false } 
   }
   if (status) {
     status.textContent = claudeSettingsState.enabled
-      ? "Claude is enabled. Select Claude in New Chat to use it. Uses the host machine's logged-in Claude credentials."
-      : 'Not enabled. Enable to allow Claude selection in New Chat (requires a logged-in Claude Code CLI on the relay host).';
+      ? t('settings.claude.statusOn', "Claude is enabled. Select Claude in New Chat to use it. Uses the host machine's logged-in Claude credentials.")
+      : t('settings.claude.statusOff', 'Not enabled. Enable to allow Claude selection in New Chat (requires a logged-in Claude Code CLI on the relay host).');
     status.dataset.state = claudeSettingsState.enabled ? 'active' : 'unconfigured';
   }
   window.syncAutoModelAvailability?.();
@@ -877,7 +882,7 @@ async function syncClaudeSettingsInputs() {
   if (!status) return;
   const settings = await refreshClaudeSettingsState();
   if (!settings) {
-    status.textContent = 'Unable to load Claude settings.';
+    status.textContent = t('settings.claude.loadFailed', 'Unable to load Claude settings.');
     status.dataset.state = 'error';
   }
 }
@@ -885,10 +890,12 @@ async function syncClaudeSettingsInputs() {
 // What commits will carry for the chosen mode: the example trailer the relay
 // rendered for the default model, Claude Code's own line, or nothing.
 export function claudeAttributionExampleText(mode, example = '') {
-  if (mode === 'vanilla') return 'Commits keep Claude Code\'s own attribution (Co-Authored-By: Claude … <noreply@anthropic.com>).';
-  if (mode === 'off') return 'Commits and pull requests carry no attribution line.';
+  if (mode === 'vanilla') return t('settings.claude.attributionVanilla', 'Commits keep Claude Code\'s own attribution (Co-Authored-By: Claude … <noreply@anthropic.com>).');
+  if (mode === 'off') return t('settings.claude.attributionOff', 'Commits and pull requests carry no attribution line.');
   const trailer = String(example || '').trim();
-  return trailer ? `Commits end with: ${trailer}` : 'Commits end with: Co-authored-by: Open Agent Relay (<model>) <no-reply@oar.sh>';
+  return trailer
+    ? t('settings.claude.attributionTrailer', 'Commits end with: {trailer}', { trailer })
+    : t('settings.claude.attributionDefault', 'Commits end with: Co-authored-by: Open Agent Relay (<model>) <no-reply@oar.sh>');
 }
 
 function renderClaudeAttributionExample(mode) {
@@ -925,16 +932,16 @@ export async function saveClaudeSettings() {
   setClaudeSettingsControlsDisabled(true);
   try {
     const result = await updateClaudeSettings({ attributionMode, backgroundCommandLimitMinutes });
-    if (!result) throw new Error('Failed to save Claude settings.');
+    if (!result) throw new Error(t('settings.claude.saveFailed', 'Failed to save Claude settings.'));
     applyClaudeSettingsState(result, { resetInputs: true });
     showTransientRelayNotice(
       result.warning
-        ? `Claude settings saved. ${result.warning}`
-        : 'Claude settings saved.',
+        ? t('settings.claude.savedWarning', 'Claude settings saved. {warning}', { warning: result.warning })
+        : t('settings.claude.saved', 'Claude settings saved.'),
       result.warning ? 8000 : 4000,
     );
   } catch (error) {
-    alert(error?.message || 'Failed to save Claude settings.');
+    alert(error?.message || t('settings.claude.saveFailed', 'Failed to save Claude settings.'));
   } finally {
     claudeSettingsUpdateInFlight = false;
     setClaudeSettingsControlsDisabled(false);
@@ -948,16 +955,18 @@ export async function toggleClaudeProvider(enabled) {
   setClaudeSettingsControlsDisabled(true);
   try {
     const result = await updateClaudeSettings({ enabled: enabled === true });
-    if (!result) throw new Error('Failed to update the Claude provider.');
+    if (!result) throw new Error(t('settings.claude.toggleFailed', 'Failed to update the Claude provider.'));
     applyClaudeSettingsState(result);
-    const providerLabel = result.enabled ? 'Claude provider enabled' : 'Claude provider disabled';
+    const providerLabel = result.enabled
+      ? t('settings.claude.enabled', 'Claude provider enabled.')
+      : t('settings.claude.disabled', 'Claude provider disabled.');
     showTransientRelayNotice(
-      `${providerLabel}.${result.warning ? ` ${result.warning}` : ''}`,
+      `${providerLabel}${result.warning ? ` ${result.warning}` : ''}`,
       result.warning ? 8000 : 4500,
     );
   } catch (error) {
     applyClaudeSettingsState(claudeSettingsState);
-    alert(error?.message || 'Failed to update the Claude provider.');
+    alert(error?.message || t('settings.claude.toggleFailed', 'Failed to update the Claude provider.'));
   } finally {
     claudeSettingsUpdateInFlight = false;
     setClaudeSettingsControlsDisabled(false);
@@ -976,12 +985,13 @@ let grokSettingsState = {
   apiKeyConfigured: false,
   credentialSource: null,
 };
+// Functions: the line is read in the language shown when it renders.
 const GROK_CREDENTIAL_SOURCE_TEXT = {
-  saved: 'In use: the saved xAI API key.',
-  env: "In use: XAI_API_KEY in the relay's environment.",
+  saved: () => t('settings.grok.sourceSaved', 'In use: the saved xAI API key.'),
+  env: () => t('settings.grok.sourceEnv', "In use: XAI_API_KEY in the relay's environment."),
   // The relay cannot see a key a tmux worker's shell has (the tmux server's
   // environment or ~/.profile), so the line says that one comes first.
-  login: "In use: the host's grok login (under tmux, an XAI_API_KEY in ~/.profile or the tmux server's environment comes first).",
+  login: () => t('settings.grok.sourceLogin', "In use: the host's grok login (under tmux, an XAI_API_KEY in ~/.profile or the tmux server's environment comes first)."),
 };
 
 function bindGrokApiKeyButtons() {
@@ -1021,14 +1031,16 @@ export function applyGrokSettingsState(settings = {}) {
   const keyRemove = document.getElementById('grok-api-key-remove-btn');
   if (keyInput) {
     keyInput.placeholder = grokSettingsState.apiKeyConfigured
-      ? 'Key saved — paste a new one to replace it'
-      : 'xAI API key (xai-…)';
+      ? t('settings.grok.keySavedPlaceholder', 'Key saved — paste a new one to replace it')
+      : t('settings.grok.keyPlaceholder', 'xAI API key (xai-…)');
   }
   if (keyRemove) keyRemove.hidden = !grokSettingsState.apiKeyConfigured;
   if (keyStatus) {
-    const saved = grokSettingsState.apiKeyConfigured ? 'An xAI API key is saved.' : 'No xAI API key saved.';
-    const inUse = GROK_CREDENTIAL_SOURCE_TEXT[grokSettingsState.credentialSource]
-      || "No Grok credential found on the relay: save a key, set XAI_API_KEY for the relay, or sign in above (under tmux, a worker also takes an XAI_API_KEY from ~/.profile or the tmux server's environment).";
+    const saved = grokSettingsState.apiKeyConfigured
+      ? t('settings.grok.keySaved', 'An xAI API key is saved.')
+      : t('settings.grok.noKey', 'No xAI API key saved.');
+    const inUse = GROK_CREDENTIAL_SOURCE_TEXT[grokSettingsState.credentialSource]?.()
+      || t('settings.grok.noCredential', "No Grok credential found on the relay: save a key, set XAI_API_KEY for the relay, or sign in above (under tmux, a worker also takes an XAI_API_KEY from ~/.profile or the tmux server's environment).");
     keyStatus.textContent = `${saved} ${inUse}`;
     keyStatus.dataset.state = grokSettingsState.credentialSource ? 'active' : 'unconfigured';
   }
@@ -1038,8 +1050,8 @@ export function applyGrokSettingsState(settings = {}) {
   }
   if (status) {
     status.textContent = grokSettingsState.enabled
-      ? 'Grok is enabled. Select Grok in New Chat to use it.'
-      : 'Not enabled. Enable to allow Grok selection in New Chat (requires an xAI API key, XAI_API_KEY on the relay or the host\'s grok login).';
+      ? t('settings.grok.statusOn', 'Grok is enabled. Select Grok in New Chat to use it.')
+      : t('settings.grok.statusOff', 'Not enabled. Enable to allow Grok selection in New Chat (requires an xAI API key, XAI_API_KEY on the relay or the host\'s grok login).');
     status.dataset.state = grokSettingsState.enabled ? 'active' : 'unconfigured';
   }
   window.syncAutoModelAvailability?.();
@@ -1057,7 +1069,7 @@ async function syncGrokSettingsInputs() {
   if (!status) return;
   const settings = await refreshGrokSettingsState();
   if (!settings) {
-    status.textContent = 'Unable to load Grok settings.';
+    status.textContent = t('settings.grok.loadFailed', 'Unable to load Grok settings.');
     status.dataset.state = 'error';
   }
 }
@@ -1067,22 +1079,22 @@ export async function saveGrokApiKey() {
   const input = document.getElementById('grok-api-key-input');
   const apiKey = String(input?.value || '').trim();
   if (!apiKey) {
-    alert('Paste an xAI API key first.');
+    alert(t('settings.grok.pasteKey', 'Paste an xAI API key first.'));
     return;
   }
   grokSettingsUpdateInFlight = true;
   setGrokSettingsControlsDisabled(true);
   try {
     const result = await updateGrokSettings({ apiKey });
-    if (!result) throw new Error('Failed to save the xAI API key.');
+    if (!result) throw new Error(t('settings.grok.saveFailed', 'Failed to save the xAI API key.'));
     if (input) input.value = '';
     applyGrokSettingsState(result);
     showTransientRelayNotice(
-      `xAI API key saved.${result.warning ? ` ${result.warning}` : ''}`,
+      `${t('settings.grok.keySavedNotice', 'xAI API key saved.')}${result.warning ? ` ${result.warning}` : ''}`,
       result.warning ? 8000 : 4500,
     );
   } catch (error) {
-    alert(error?.message || 'Failed to save the xAI API key.');
+    alert(error?.message || t('settings.grok.saveFailed', 'Failed to save the xAI API key.'));
   } finally {
     grokSettingsUpdateInFlight = false;
     setGrokSettingsControlsDisabled(false);
@@ -1092,16 +1104,16 @@ export async function saveGrokApiKey() {
 
 export async function removeGrokApiKey() {
   if (grokSettingsUpdateInFlight) return;
-  if (!confirm('Remove the saved xAI API key? Grok then uses XAI_API_KEY in the relay\'s environment or the host\'s grok login, if there is one. Running Grok chats restart on it with their next message.')) return;
+  if (!confirm(t('settings.grok.removeConfirm', 'Remove the saved xAI API key? Grok then uses XAI_API_KEY in the relay\'s environment or the host\'s grok login, if there is one. Running Grok chats restart on it with their next message.'))) return;
   grokSettingsUpdateInFlight = true;
   setGrokSettingsControlsDisabled(true);
   try {
     const result = await updateGrokSettings({ remove: true });
-    if (!result) throw new Error('Failed to remove the xAI API key.');
+    if (!result) throw new Error(t('settings.grok.removeFailed', 'Failed to remove the xAI API key.'));
     applyGrokSettingsState(result);
-    showTransientRelayNotice('xAI API key removed.', 4500);
+    showTransientRelayNotice(t('settings.grok.removed', 'xAI API key removed.'), 4500);
   } catch (error) {
-    alert(error?.message || 'Failed to remove the xAI API key.');
+    alert(error?.message || t('settings.grok.removeFailed', 'Failed to remove the xAI API key.'));
   } finally {
     grokSettingsUpdateInFlight = false;
     setGrokSettingsControlsDisabled(false);
@@ -1115,16 +1127,18 @@ export async function toggleGrokProvider(enabled) {
   setGrokSettingsControlsDisabled(true);
   try {
     const result = await updateGrokSettings({ enabled: enabled === true });
-    if (!result) throw new Error('Failed to update the Grok provider.');
+    if (!result) throw new Error(t('settings.grok.toggleFailed', 'Failed to update the Grok provider.'));
     applyGrokSettingsState(result);
-    const providerLabel = result.enabled ? 'Grok provider enabled' : 'Grok provider disabled';
+    const providerLabel = result.enabled
+      ? t('settings.grok.enabled', 'Grok provider enabled.')
+      : t('settings.grok.disabled', 'Grok provider disabled.');
     showTransientRelayNotice(
-      `${providerLabel}.${result.warning ? ` ${result.warning}` : ''}`,
+      `${providerLabel}${result.warning ? ` ${result.warning}` : ''}`,
       result.warning ? 8000 : 4500,
     );
   } catch (error) {
     applyGrokSettingsState(grokSettingsState);
-    alert(error?.message || 'Failed to update the Grok provider.');
+    alert(error?.message || t('settings.grok.toggleFailed', 'Failed to update the Grok provider.'));
   } finally {
     grokSettingsUpdateInFlight = false;
     setGrokSettingsControlsDisabled(false);
@@ -1172,7 +1186,7 @@ export function applyCursorSettingsState(settings = {}, { resetInputs = false } 
   const status = document.getElementById('cursor-settings-status');
   if (keyInput && (!cursorSettingsInputsDirty || resetInputs)) {
     keyInput.value = '';
-    keyInput.placeholder = cursorSettingsState.configured ? 'Saved API key (enter to replace)' : 'Cursor API key…';
+    keyInput.placeholder = cursorSettingsState.configured ? t('settings.apiKey.savedPlaceholder', 'Saved API key (enter to replace)') : t('settings.cursor.keyPlaceholder', 'Cursor API key…');
   }
   if (resetInputs) cursorSettingsInputsDirty = false;
   if (toggle) {
@@ -1184,10 +1198,10 @@ export function applyCursorSettingsState(settings = {}, { resetInputs = false } 
   }
   if (status) {
     status.textContent = cursorSettingsState.enabled
-      ? 'Cursor is enabled. Select Cursor in New Chat to use it.'
+      ? t('settings.cursor.statusOn', 'Cursor is enabled. Select Cursor in New Chat to use it.')
       : (cursorSettingsState.configured
-          ? 'API key saved but currently disabled. Enable it to allow Cursor selection in New Chat.'
-          : 'Not configured.');
+          ? t('settings.cursor.statusSaved', 'API key saved but currently disabled. Enable it to allow Cursor selection in New Chat.')
+          : t('settings.notConfigured', 'Not configured.'));
     status.dataset.state = cursorSettingsState.enabled
       ? 'active'
       : (cursorSettingsState.configured ? 'saved' : 'unconfigured');
@@ -1239,8 +1253,8 @@ export function applyCursorAllowanceState(settings = {}) {
   if (status) {
     const configured = settings?.cursorModelsUsd != null || settings?.otherModelsUsd != null;
     status.textContent = configured
-      ? `Tracking spend against your allowances; resets on day ${settings?.resetDay ?? 1} of each month.`
-      : 'No allowance set — the usage card shows Cursor spend without a remaining balance.';
+      ? t('settings.cursorAllowance.tracking', 'Tracking spend against your allowances; resets on day {day} of each month.', { day: settings?.resetDay ?? 1 })
+      : t('settings.cursorAllowance.none', 'No allowance set — the usage card shows Cursor spend without a remaining balance.');
     status.dataset.state = configured ? 'active' : 'unconfigured';
   }
   setCursorAllowanceControlsDisabled(cursorAllowanceUpdateInFlight);
@@ -1255,7 +1269,7 @@ export async function refreshCursorAllowanceState() {
   } catch {
     const status = document.getElementById('cursor-allowance-status');
     if (status) {
-      status.textContent = 'Unable to load Cursor allowances.';
+      status.textContent = t('settings.cursorAllowance.loadFailed', 'Unable to load Cursor allowances.');
       status.dataset.state = 'error';
     }
     return null;
@@ -1277,24 +1291,24 @@ export async function refreshCursorAllowanceState() {
 function readAllowanceInput(id, label) {
   const input = document.getElementById(id);
   if (!input) return undefined;
-  if (input.validity?.badInput) throw new Error(`${label} must be a number, for example 20 or 20.00.`);
+  if (input.validity?.badInput) throw new Error(t('settings.allowance.notANumber', '{label} must be a number, for example 20 or 20.00.', { label }));
   const raw = String(input.value ?? '').trim();
   // An emptied field clears the allowance rather than leaving the old value.
   if (raw === '') return null;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`${label} must be zero or a positive amount.`);
+  if (!Number.isFinite(parsed) || parsed < 0) throw new Error(t('settings.allowance.notPositive', '{label} must be zero or a positive amount.', { label }));
   return parsed;
 }
 
 function readResetDayInput() {
   const input = document.getElementById('cursor-allowance-reset-day-input');
   if (!input) return undefined;
-  if (input.validity?.badInput) throw new Error('Billing reset day must be a whole number between 1 and 31.');
+  if (input.validity?.badInput) throw new Error(t('settings.allowance.resetDayWhole', 'Billing reset day must be a whole number between 1 and 31.'));
   const raw = String(input.value ?? '').trim();
   if (raw === '') return undefined;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 1 || parsed > 31) {
-    throw new Error('Billing reset day must be between 1 and 31.');
+    throw new Error(t('settings.allowance.resetDayRange', 'Billing reset day must be between 1 and 31.'));
   }
   return Math.round(parsed);
 }
@@ -1305,13 +1319,13 @@ export async function saveCursorAllowanceSettings({ resetAccounting = false } = 
   try {
     const resetDay = readResetDayInput();
     payload = {
-      cursorModelsUsd: readAllowanceInput('cursor-allowance-cursor-models-input', 'Cursor Models allowance'),
-      otherModelsUsd: readAllowanceInput('cursor-allowance-other-models-input', 'Other Models allowance'),
+      cursorModelsUsd: readAllowanceInput('cursor-allowance-cursor-models-input', t('settings.cursorAllowance.cursorModels', 'Cursor Models allowance')),
+      otherModelsUsd: readAllowanceInput('cursor-allowance-other-models-input', t('settings.cursorAllowance.otherModels', 'Other Models allowance')),
       ...(resetDay === undefined ? {} : { resetDay }),
       ...(resetAccounting ? { resetAccounting: true } : {}),
     };
   } catch (error) {
-    alert(error?.message || 'Please check the Cursor allowance values.');
+    alert(error?.message || t('settings.cursorAllowance.checkValues', 'Please check the Cursor allowance values.'));
     return;
   }
   cursorAllowanceUpdateInFlight = true;
@@ -1321,17 +1335,17 @@ export async function saveCursorAllowanceSettings({ resetAccounting = false } = 
     cursorAllowanceUpdateInFlight = false;
     applyCursorAllowanceState(result);
     showTransientRelayNotice(resetAccounting
-      ? 'Cursor allowances saved and tracked spend reset.'
-      : 'Cursor allowances saved.');
+      ? t('settings.cursorAllowance.savedReset', 'Cursor allowances saved and tracked spend reset.')
+      : t('settings.cursorAllowance.saved', 'Cursor allowances saved.'));
   } catch (error) {
     cursorAllowanceUpdateInFlight = false;
     setCursorAllowanceControlsDisabled(false);
-    alert(error?.message || 'Failed to update Cursor allowances.');
+    alert(error?.message || t('settings.cursorAllowance.failed', 'Failed to update Cursor allowances.'));
   }
 }
 
 export async function resetCursorAllowanceAccounting() {
-  if (!confirm('Reset the tracked Cursor spend for the current billing cycle?')) return;
+  if (!confirm(t('settings.cursorAllowance.resetConfirm', 'Reset the tracked Cursor spend for the current billing cycle?'))) return;
   await saveCursorAllowanceSettings({ resetAccounting: true });
 }
 
@@ -1357,16 +1371,20 @@ export function applyCursorDashboardTokenState(settings = {}) {
   const configured = settings?.configured === true;
   const source = String(settings?.source || '');
   if (input) input.value = '';
-  if (input) input.placeholder = source === 'manual' ? 'Token saved — paste a new one to replace it' : 'WorkosCursorSessionToken cookie value';
+  if (input) {
+    input.placeholder = source === 'manual'
+      ? t('settings.cursorDashboard.savedPlaceholder', 'Token saved — paste a new one to replace it')
+      : t('settings.cursorDashboard.placeholder', 'WorkosCursorSessionToken cookie value');
+  }
   if (status) {
     const STATUS_TEXT = {
-      ide: "Using this machine's Cursor IDE login automatically — nothing to configure. Paste a token only to override it.",
-      env: 'Using the CURSOR_SESSION_TOKEN environment variable on the relay. Paste a token only to override it.',
+      ide: t('settings.cursorDashboard.sourceIde', "Using this machine's Cursor IDE login automatically — nothing to configure. Paste a token only to override it."),
+      env: t('settings.cursorDashboard.sourceEnv', 'Using the CURSOR_SESSION_TOKEN environment variable on the relay. Paste a token only to override it.'),
     };
     status.textContent = STATUS_TEXT[source]
       || (configured
-        ? 'Dashboard token saved. The usage card shows live plan bars while it stays valid.'
-        : 'No Cursor IDE login found on the relay host and no token pasted — the usage card shows local spend estimates only.');
+        ? t('settings.cursorDashboard.saved', 'Dashboard token saved. The usage card shows live plan bars while it stays valid.')
+        : t('settings.cursorDashboard.none', 'No Cursor IDE login found on the relay host and no token pasted — the usage card shows local spend estimates only.'));
     status.dataset.state = configured ? 'active' : 'unconfigured';
   }
   setCursorDashboardTokenControlsDisabled(cursorDashboardTokenUpdateInFlight);
@@ -1381,7 +1399,7 @@ export async function refreshCursorDashboardTokenState() {
   } catch {
     const status = document.getElementById('cursor-dashboard-token-status');
     if (status) {
-      status.textContent = 'Unable to load the Cursor dashboard token state.';
+      status.textContent = t('settings.cursorDashboard.loadFailed', 'Unable to load the Cursor dashboard token state.');
       status.dataset.state = 'error';
     }
     return null;
@@ -1393,7 +1411,7 @@ export async function saveCursorDashboardToken() {
   const input = document.getElementById('cursor-dashboard-token-input');
   const sessionToken = String(input?.value || '').trim();
   if (!sessionToken) {
-    alert('Paste the WorkosCursorSessionToken cookie value first.');
+    alert(t('settings.cursorDashboard.pasteFirst', 'Paste the WorkosCursorSessionToken cookie value first.'));
     return;
   }
   cursorDashboardTokenUpdateInFlight = true;
@@ -1405,13 +1423,13 @@ export async function saveCursorDashboardToken() {
   } catch (error) {
     cursorDashboardTokenUpdateInFlight = false;
     setCursorDashboardTokenControlsDisabled(false);
-    alert(error?.message || 'Failed to save the Cursor dashboard token.');
+    alert(error?.message || t('settings.cursorDashboard.saveFailed', 'Failed to save the Cursor dashboard token.'));
   }
 }
 
 export async function removeCursorDashboardToken() {
   if (cursorDashboardTokenUpdateInFlight) return;
-  if (!confirm('Remove the stored Cursor dashboard token?')) return;
+  if (!confirm(t('settings.cursorDashboard.removeConfirm', 'Remove the stored Cursor dashboard token?'))) return;
   cursorDashboardTokenUpdateInFlight = true;
   setCursorDashboardTokenControlsDisabled(true);
   try {
@@ -1421,7 +1439,7 @@ export async function removeCursorDashboardToken() {
   } catch (error) {
     cursorDashboardTokenUpdateInFlight = false;
     setCursorDashboardTokenControlsDisabled(false);
-    alert(error?.message || 'Failed to remove the Cursor dashboard token.');
+    alert(error?.message || t('settings.cursorDashboard.removeFailed', 'Failed to remove the Cursor dashboard token.'));
   }
 }
 
@@ -1454,8 +1472,8 @@ export function applyGrokAllowanceState(settings = {}) {
   if (status) {
     const configured = settings?.monthlyUsd != null;
     status.textContent = configured
-      ? `Tracking estimated spend against $${settings.monthlyUsd}/mo; resets on day ${settings?.resetDay ?? 1}.`
-      : 'No allowance set — Check Usage shows last-turn Grok cost/tokens without a remaining-budget meter.';
+      ? t('settings.grokAllowance.tracking', 'Tracking estimated spend against ${amount}/mo; resets on day {day}.', { amount: settings.monthlyUsd, day: settings?.resetDay ?? 1 })
+      : t('settings.grokAllowance.none', 'No allowance set — Check Usage shows last-turn Grok cost/tokens without a remaining-budget meter.');
     status.dataset.state = configured ? 'active' : 'unconfigured';
   }
   setGrokAllowanceControlsDisabled(grokAllowanceUpdateInFlight);
@@ -1470,7 +1488,7 @@ export async function refreshGrokAllowanceState() {
   } catch {
     const status = document.getElementById('grok-allowance-status');
     if (status) {
-      status.textContent = 'Unable to load Grok allowances.';
+      status.textContent = t('settings.grokAllowance.loadFailed', 'Unable to load Grok allowances.');
       status.dataset.state = 'error';
     }
     return null;
@@ -1480,12 +1498,12 @@ export async function refreshGrokAllowanceState() {
 function readGrokResetDayInput() {
   const input = document.getElementById('grok-allowance-reset-day-input');
   if (!input) return undefined;
-  if (input.validity?.badInput) throw new Error('Billing reset day must be a whole number between 1 and 31.');
+  if (input.validity?.badInput) throw new Error(t('settings.allowance.resetDayWhole', 'Billing reset day must be a whole number between 1 and 31.'));
   const raw = String(input.value ?? '').trim();
   if (raw === '') return undefined;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 1 || parsed > 31) {
-    throw new Error('Billing reset day must be between 1 and 31.');
+    throw new Error(t('settings.allowance.resetDayRange', 'Billing reset day must be between 1 and 31.'));
   }
   return Math.round(parsed);
 }
@@ -1496,12 +1514,12 @@ export async function saveGrokAllowanceSettings({ resetAccounting = false } = {}
   try {
     const resetDay = readGrokResetDayInput();
     payload = {
-      monthlyUsd: readAllowanceInput('grok-allowance-monthly-input', 'Grok monthly allowance'),
+      monthlyUsd: readAllowanceInput('grok-allowance-monthly-input', t('settings.grokAllowance.monthly', 'Grok monthly allowance')),
       ...(resetDay === undefined ? {} : { resetDay }),
       ...(resetAccounting ? { resetAccounting: true } : {}),
     };
   } catch (error) {
-    alert(error?.message || 'Please check the Grok allowance values.');
+    alert(error?.message || t('settings.grokAllowance.checkValues', 'Please check the Grok allowance values.'));
     return;
   }
   grokAllowanceUpdateInFlight = true;
@@ -1511,17 +1529,17 @@ export async function saveGrokAllowanceSettings({ resetAccounting = false } = {}
     grokAllowanceUpdateInFlight = false;
     applyGrokAllowanceState(result);
     showTransientRelayNotice(resetAccounting
-      ? 'Grok allowances saved and tracked spend reset.'
-      : 'Grok allowances saved.');
+      ? t('settings.grokAllowance.savedReset', 'Grok allowances saved and tracked spend reset.')
+      : t('settings.grokAllowance.saved', 'Grok allowances saved.'));
   } catch (error) {
     grokAllowanceUpdateInFlight = false;
     setGrokAllowanceControlsDisabled(false);
-    alert(error?.message || 'Failed to update Grok allowances.');
+    alert(error?.message || t('settings.grokAllowance.failed', 'Failed to update Grok allowances.'));
   }
 }
 
 export async function resetGrokAllowanceAccounting() {
-  if (!confirm('Reset the tracked Grok spend for the current billing cycle?')) return;
+  if (!confirm(t('settings.grokAllowance.resetConfirm', 'Reset the tracked Grok spend for the current billing cycle?'))) return;
   await saveGrokAllowanceSettings({ resetAccounting: true });
 }
 
@@ -1531,7 +1549,7 @@ async function syncCursorSettingsInputs() {
   if (!keyInput || !status) return;
   const settings = await refreshCursorSettingsState();
   if (!settings) {
-    status.textContent = 'Unable to load Cursor settings.';
+    status.textContent = t('settings.cursor.loadFailed', 'Unable to load Cursor settings.');
     status.dataset.state = 'error';
     return;
   }
@@ -1542,7 +1560,7 @@ export async function saveCursorSettings() {
   const keyInput = document.getElementById('cursor-api-key-input');
   const apiKey = String(keyInput?.value || '').trim();
   if (!apiKey && !cursorSettingsState.configured) {
-    alert('Enter a Cursor API key.');
+    alert(t('settings.cursor.enterKey', 'Enter a Cursor API key.'));
     return;
   }
   cursorSettingsUpdateInFlight = true;
@@ -1552,16 +1570,16 @@ export async function saveCursorSettings() {
       apiKey,
       enabled: cursorSettingsState.configured ? cursorSettingsState.enabled : true,
     });
-    if (!result) throw new Error('Failed to save Cursor settings.');
+    if (!result) throw new Error(t('settings.cursor.saveFailed', 'Failed to save Cursor settings.'));
     applyCursorSettingsState(result, { resetInputs: true });
     showTransientRelayNotice(
       result.warning
-        ? `Cursor settings saved. ${result.warning}`
-        : 'Cursor settings saved.',
+        ? t('settings.cursor.savedWarning', 'Cursor settings saved. {warning}', { warning: result.warning })
+        : t('settings.cursor.saved', 'Cursor settings saved.'),
       result.warning ? 8000 : 4000,
     );
   } catch (error) {
-    alert(error?.message || 'Failed to save Cursor settings.');
+    alert(error?.message || t('settings.cursor.saveFailed', 'Failed to save Cursor settings.'));
   } finally {
     cursorSettingsUpdateInFlight = false;
     setCursorSettingsControlsDisabled(false);
@@ -1573,23 +1591,25 @@ export async function toggleCursorProvider(enabled) {
   if (cursorSettingsUpdateInFlight) return;
   if (enabled && !cursorSettingsState.configured) {
     applyCursorSettingsState(cursorSettingsState);
-    alert('Save a Cursor API key before enabling Cursor.');
+    alert(t('settings.cursor.saveKeyFirst', 'Save a Cursor API key before enabling Cursor.'));
     return;
   }
   cursorSettingsUpdateInFlight = true;
   setCursorSettingsControlsDisabled(true);
   try {
     const result = await updateCursorSettings({ enabled: enabled === true });
-    if (!result) throw new Error('Failed to update the Cursor provider.');
+    if (!result) throw new Error(t('settings.cursor.toggleFailed', 'Failed to update the Cursor provider.'));
     applyCursorSettingsState(result);
-    const providerLabel = result.enabled ? 'Cursor API key enabled' : 'Cursor API key disabled';
+    const providerLabel = result.enabled
+      ? t('settings.cursor.keyEnabled', 'Cursor API key enabled.')
+      : t('settings.cursor.keyDisabled', 'Cursor API key disabled.');
     showTransientRelayNotice(
-      `${providerLabel}.${result.warning ? ` ${result.warning}` : ''}`,
+      `${providerLabel}${result.warning ? ` ${result.warning}` : ''}`,
       result.warning ? 8000 : 4500,
     );
   } catch (error) {
     applyCursorSettingsState(cursorSettingsState);
-    alert(error?.message || 'Failed to update the Cursor provider.');
+    alert(error?.message || t('settings.cursor.toggleFailed', 'Failed to update the Cursor provider.'));
   } finally {
     cursorSettingsUpdateInFlight = false;
     setCursorSettingsControlsDisabled(false);
@@ -1600,18 +1620,18 @@ export async function toggleCursorProvider(enabled) {
 export async function removeCursorSettings() {
   if (cursorSettingsUpdateInFlight) return;
   if (!cursorSettingsState.configured) return;
-  if (!confirm('Remove the saved Cursor API key?')) return;
+  if (!confirm(t('settings.cursor.removeConfirm', 'Remove the saved Cursor API key?'))) return;
   cursorSettingsUpdateInFlight = true;
   setCursorSettingsControlsDisabled(true);
   try {
     const result = await updateCursorSettings({ remove: true });
-    if (!result) throw new Error('Failed to remove Cursor settings.');
+    if (!result) throw new Error(t('settings.cursor.removeFailed', 'Failed to remove Cursor settings.'));
     applyCursorSettingsState(result, { resetInputs: true });
-    showTransientRelayNotice('Cursor API key removed.');
+    showTransientRelayNotice(t('settings.cursor.removed', 'Cursor API key removed.'));
   } catch (error) {
     // A 409 'cursor-key-removal-blocked' rejection carries the active
     // conversation counts inside the server's error message.
-    alert(error?.message || 'Failed to remove Cursor settings.');
+    alert(error?.message || t('settings.cursor.removeFailed', 'Failed to remove Cursor settings.'));
   } finally {
     cursorSettingsUpdateInFlight = false;
     setCursorSettingsControlsDisabled(false);
@@ -1625,7 +1645,7 @@ async function syncOpenAISettingsInputs() {
   if (!keyInput || !status) return;
   const settings = await refreshOpenAISettingsState();
   if (!settings) {
-    status.textContent = 'Unable to load OpenAI settings.';
+    status.textContent = t('settings.openai.loadFailed', 'Unable to load OpenAI settings.');
     status.dataset.state = 'error';
     return;
   }
@@ -1636,9 +1656,9 @@ export async function saveOpenAISettings() {
   const keyInput = document.getElementById('openai-api-key-input');
   const baseUrlInput = document.getElementById('openai-base-url-input');
   const apiKey = String(keyInput?.value || '').trim();
-  const baseUrl = String(baseUrlInput?.value || '').trim() || 'https://api.openai.com/v1';
+  const baseUrl = String(baseUrlInput?.value || '').trim() || OPENAI_DEFAULT_BASE_URL;
   if (!apiKey && !openAISettingsState.configured) {
-    alert('Enter an OpenAI API key.');
+    alert(t('settings.openai.enterKey', 'Enter an OpenAI API key.'));
     return;
   }
   openAISettingsUpdateInFlight = true;
@@ -1649,19 +1669,19 @@ export async function saveOpenAISettings() {
       baseUrl,
       enabled: openAISettingsState.configured ? openAISettingsState.enabled : true,
     });
-    if (!result) throw new Error('Failed to save OpenAI settings.');
+    if (!result) throw new Error(t('settings.openai.saveFailed', 'Failed to save OpenAI settings.'));
     applyOpenAISettingsState(result, { resetInputs: true });
     // The Claude Code engine and Codex sections use this key: they follow.
     void refreshOpenAIApiSettingsState();
     void refreshOpenAICodexSettingsState();
     showTransientRelayNotice(
       result.warning
-        ? `OpenAI settings saved. ${result.warning}`
-        : 'OpenAI settings saved.',
+        ? t('settings.openai.savedWarning', 'OpenAI settings saved. {warning}', { warning: result.warning })
+        : t('settings.openai.saved', 'OpenAI settings saved.'),
       result.warning ? 8000 : 4000,
     );
   } catch (error) {
-    alert(error?.message || 'Failed to save OpenAI settings.');
+    alert(error?.message || t('settings.openai.saveFailed', 'Failed to save OpenAI settings.'));
   } finally {
     openAISettingsUpdateInFlight = false;
     setOpenAISettingsControlsDisabled(false);
@@ -1673,7 +1693,7 @@ export async function toggleOpenAIProvider(enabled) {
   if (openAISettingsUpdateInFlight) return;
   if (enabled && !openAISettingsState.configured) {
     applyOpenAISettingsState(openAISettingsState);
-    alert('Save an OpenAI API key before enabling OpenAI.');
+    alert(t('settings.openai.saveKeyFirst', 'Save an OpenAI API key before enabling OpenAI.'));
     return;
   }
   openAISettingsUpdateInFlight = true;
@@ -1683,16 +1703,18 @@ export async function toggleOpenAIProvider(enabled) {
       baseUrl: openAISettingsState.baseUrl,
       enabled: enabled === true,
     });
-    if (!result) throw new Error('Failed to update OpenAI provider.');
+    if (!result) throw new Error(t('settings.openai.toggleFailed', 'Failed to update OpenAI provider.'));
     applyOpenAISettingsState(result);
-    const providerLabel = result.enabled ? 'OpenAI API key enabled' : 'OpenAI API key disabled';
+    const providerLabel = result.enabled
+      ? t('settings.openai.keyEnabled', 'OpenAI API key enabled.')
+      : t('settings.openai.keyDisabled', 'OpenAI API key disabled.');
     showTransientRelayNotice(
-      `${providerLabel}.${result.warning ? ` ${result.warning}` : ''}`,
+      `${providerLabel}${result.warning ? ` ${result.warning}` : ''}`,
       result.warning ? 8000 : 4500,
     );
   } catch (error) {
     applyOpenAISettingsState(openAISettingsState);
-    alert(error?.message || 'Failed to update OpenAI provider.');
+    alert(error?.message || t('settings.openai.toggleFailed', 'Failed to update OpenAI provider.'));
   } finally {
     openAISettingsUpdateInFlight = false;
     setOpenAISettingsControlsDisabled(false);
@@ -1703,19 +1725,19 @@ export async function toggleOpenAIProvider(enabled) {
 export async function removeOpenAISettings() {
   if (openAISettingsUpdateInFlight) return;
   if (!openAISettingsState.configured) return;
-  if (!confirm('Remove the saved OpenAI API key?')) return;
+  if (!confirm(t('settings.openai.removeConfirm', 'Remove the saved OpenAI API key?'))) return;
   openAISettingsUpdateInFlight = true;
   setOpenAISettingsControlsDisabled(true);
   try {
     const result = await updateOpenAISettings({ remove: true });
-    if (!result) throw new Error('Failed to remove OpenAI settings.');
+    if (!result) throw new Error(t('settings.openai.removeFailed', 'Failed to remove OpenAI settings.'));
     applyOpenAISettingsState(result, { resetInputs: true });
     // The Claude Code engine and Codex sections use this key: they follow.
     void refreshOpenAIApiSettingsState();
     void refreshOpenAICodexSettingsState();
-    showTransientRelayNotice('OpenAI API key removed.');
+    showTransientRelayNotice(t('settings.openai.removed', 'OpenAI API key removed.'));
   } catch (error) {
-    alert(error?.message || 'Failed to remove OpenAI settings.');
+    alert(error?.message || t('settings.openai.removeFailed', 'Failed to remove OpenAI settings.'));
   } finally {
     openAISettingsUpdateInFlight = false;
     setOpenAISettingsControlsDisabled(false);
@@ -1723,52 +1745,56 @@ export async function removeOpenAISettings() {
   }
 }
 
+// Functions: the words are read in the language shown when the status renders.
 const WINDOWS_BOOT_CUSTOMISATION_LABELS = Object.freeze({
-  action: 'what it runs',
-  'working-directory': 'working folder',
-  'logon-type': 'logon type',
-  trigger: 'trigger',
-  'boot-delay': 'boot delay',
-  launcher: 'launcher edited or from an older OAR',
-  'launcher-missing': 'launcher missing',
-  user: 'account',
-  'run-level': 'run level',
-  settings: 'settings',
-  other: 'other parts',
-  unreadable: 'unreadable',
+  action: () => t('settings.windows.part.action', 'what it runs'),
+  'working-directory': () => t('settings.windows.part.workingDirectory', 'working folder'),
+  'logon-type': () => t('settings.windows.part.logonType', 'logon type'),
+  trigger: () => t('settings.windows.part.trigger', 'trigger'),
+  'boot-delay': () => t('settings.windows.part.bootDelay', 'boot delay'),
+  launcher: () => t('settings.windows.part.launcher', 'launcher edited or from an older OAR'),
+  'launcher-missing': () => t('settings.windows.part.launcherMissing', 'launcher missing'),
+  user: () => t('settings.windows.part.user', 'account'),
+  'run-level': () => t('settings.windows.part.runLevel', 'run level'),
+  settings: () => t('settings.windows.part.settings', 'settings'),
+  other: () => t('settings.windows.part.other', 'other parts'),
+  unreadable: () => t('settings.windows.part.unreadable', 'unreadable'),
 });
 
 function windowsAutostartStatusText() {
   const boot = windowsAutostartState?.boot;
   if (boot?.pendingElevation) {
-    return 'Confirm the admin prompt on the PC… (it only appears on the physical desktop)';
+    return t('settings.windows.confirmAdmin', 'Confirm the admin prompt on the PC… (it only appears on the physical desktop)');
   }
   if (boot?.lastError) return boot.lastError;
-  if (boot?.readError) return `The boot task could not be read: ${boot.readError}`;
+  if (boot?.readError) return t('settings.windows.readError', 'The boot task could not be read: {error}', { error: boot.readError });
   const [startupEntry] = windowsAutostartState?.signinHandMade || [];
   if (startupEntry) {
-    const starts = startupEntry.otherInstall ? ` (it starts the OAR install in ${startupEntry.otherInstall})` : '';
-    return `A Startup entry OAR did not make is there: ${startupEntry.path}${starts}. OAR leaves it as it is; to replace it, keeping a copy: oar autostart signin --replace.`;
+    return startupEntry.otherInstall
+      ? t('settings.windows.foreignStartupOtherInstall', 'A Startup entry OAR did not make is there: {path} (it starts the OAR install in {install}). OAR leaves it as it is; to replace it, keeping a copy: oar autostart signin --replace.', { path: startupEntry.path, install: startupEntry.otherInstall })
+      : t('settings.windows.foreignStartup', 'A Startup entry OAR did not make is there: {path}. OAR leaves it as it is; to replace it, keeping a copy: oar autostart signin --replace.', { path: startupEntry.path });
   }
   if (windowsAutostartState?.mode === 'boot' && windowsAutostartState?.signinEnabled) {
-    return 'A sign-in Startup entry also exists and can double-start the relay. Re-select "At system startup" to clean it up.';
+    return t('settings.windows.doubleStart', 'A sign-in Startup entry also exists and can double-start the relay. Re-select "At system startup" to clean it up.');
   }
   // OAR never deletes or writes over an entry it did not make (as `oar autostart`).
-  const replaceHint = 'OAR leaves it as it is; to replace it, keeping a copy: oar autostart boot --replace';
+  const hint = t('settings.windows.replaceHint', 'OAR leaves it as it is; to replace it, keeping a copy: oar autostart boot --replace');
   if (windowsAutostartState?.mode === 'boot' && boot?.customised) {
-    const labels = (boot.customisations || []).map((name) => WINDOWS_BOOT_CUSTOMISATION_LABELS[name] || name);
+    const parts = (boot.customisations || [])
+      .map((name) => (Object.hasOwn(WINDOWS_BOOT_CUSTOMISATION_LABELS, name) ? WINDOWS_BOOT_CUSTOMISATION_LABELS[name]() : name))
+      .join(', ');
     return boot.handMade?.length
-      ? `The boot task or its launcher was changed by hand (${labels.join(', ')}). ${replaceHint}.`
-      : `The boot task or its launcher differs from what OAR generates (${labels.join(', ')}). Re-selecting "At system startup" regenerates it.`;
+      ? t('settings.windows.handChanged', 'The boot task or its launcher was changed by hand ({parts}). {hint}.', { parts, hint })
+      : t('settings.windows.differs', 'The boot task or its launcher differs from what OAR generates ({parts}). Re-selecting "At system startup" regenerates it.', { parts });
   }
   if (windowsAutostartState?.mode === 'boot' && boot?.launcherBackupPath) {
-    return `The previous launcher was replaced and kept as ${boot.launcherBackupPath}.`;
+    return t('settings.windows.launcherKept', 'The previous launcher was replaced and kept as {path}.', { path: boot.launcherBackupPath });
   }
   if (boot?.taskStatus === 'foreign') {
-    return `A task named "${boot.taskName}" exists but was not created by OAR. ${replaceHint}.`;
+    return t('settings.windows.foreignTask', 'A task named "{name}" exists but was not created by OAR. {hint}.', { name: boot.taskName, hint });
   }
   if (boot?.legacyTaskPresent && windowsAutostartState?.mode !== 'boot') {
-    return `A pre-rebrand boot task exists. ${replaceHint}.`;
+    return t('settings.windows.legacyTask', 'A pre-rebrand boot task exists. {hint}.', { hint });
   }
   return '';
 }
@@ -1823,8 +1849,8 @@ function pollWindowsAutostartWhilePending(deadline) {
     } else if (!windowsAutostartState?.boot?.lastError) {
       showTransientRelayNotice(
         windowsAutostartState?.mode === 'boot'
-          ? 'System-startup autostart enabled.'
-          : 'Boot task removed.',
+          ? t('settings.windows.bootEnabled', 'System-startup autostart enabled.')
+          : t('settings.windows.bootRemoved', 'Boot task removed.'),
       );
     }
   }, 2_000);
@@ -1838,12 +1864,14 @@ export async function refreshWindowsAutostartSetting() {
   try {
     const result = await loadWindowsAutostartSetting();
     if (!result?.supported) {
-      alert('Failed to read the Windows autostart setting.');
+      alert(t('settings.windows.readFailed', 'Failed to read the Windows autostart setting.'));
       return;
     }
     windowsAutostartState = result;
   } catch (error) {
-    alert(error?.message ? `Failed to read the Windows autostart setting: ${error.message}` : 'Failed to read the Windows autostart setting.');
+    alert(error?.message
+      ? t('settings.windows.readFailedWith', 'Failed to read the Windows autostart setting: {error}', { error: error.message })
+      : t('settings.windows.readFailed', 'Failed to read the Windows autostart setting.'));
   } finally {
     windowsAutostartUpdateInFlight = false;
     syncWindowsAutostartSetting();
@@ -1863,7 +1891,7 @@ export async function updateWindowsAutostartMode(mode) {
   try {
     const result = await updateWindowsAutostartSetting(String(mode));
     if (!result?.supported) {
-      alert('Failed to update the Windows autostart setting.');
+      alert(t('settings.windows.updateFailed', 'Failed to update the Windows autostart setting.'));
       return;
     }
     windowsAutostartState = result;
@@ -1871,13 +1899,15 @@ export async function updateWindowsAutostartMode(mode) {
       pollWindowsAutostartWhilePending(Date.now() + 120_000);
     } else if (!result?.boot?.lastError) {
       showTransientRelayNotice(
-        result.mode === 'signin' ? 'Sign-in autostart enabled.'
-          : result.mode === 'off' ? 'Windows autostart disabled.'
-            : 'Windows autostart updated.',
+        result.mode === 'signin' ? t('settings.windows.signinEnabled', 'Sign-in autostart enabled.')
+          : result.mode === 'off' ? t('settings.windows.disabled', 'Windows autostart disabled.')
+            : t('settings.windows.updated', 'Windows autostart updated.'),
       );
     }
   } catch (error) {
-    alert(error?.message ? `Failed to update the Windows autostart setting: ${error.message}` : 'Failed to update the Windows autostart setting.');
+    alert(error?.message
+      ? t('settings.windows.updateFailedWith', 'Failed to update the Windows autostart setting: {error}', { error: error.message })
+      : t('settings.windows.updateFailed', 'Failed to update the Windows autostart setting.'));
   } finally {
     windowsAutostartUpdateInFlight = false;
     syncWindowsAutostartSetting();
@@ -1954,7 +1984,7 @@ export async function updateDefaultSessionWorkspaceRootSetting(rawValue) {
       clear: !normalizedPath,
     });
     if (!result) {
-      alert('Failed to update the default CWD for new sessions.');
+      alert(t('settings.defaultCwd.failed', 'Failed to update the default CWD for new sessions.'));
       syncDefaultSessionWorkspaceRootInput();
       return;
     }
@@ -1964,12 +1994,12 @@ export async function updateDefaultSessionWorkspaceRootSetting(rawValue) {
     }
     if (normalizedPath) {
       const savedPath = String(result.defaultSessionWorkspaceRootPath || normalizedPath).trim();
-      showTransientRelayNotice(`Default CWD for new sessions saved as ${savedPath}.`);
+      showTransientRelayNotice(t('settings.defaultCwd.saved', 'Default CWD for new sessions saved as {path}.', { path: savedPath }));
     } else {
-      showTransientRelayNotice('Default CWD reset. New sessions will use relay workspace root.');
+      showTransientRelayNotice(t('settings.defaultCwd.reset', 'Default CWD reset. New sessions will use relay workspace root.'));
     }
   } catch (error) {
-    alert(error?.message || 'Failed to update the default CWD for new sessions.');
+    alert(error?.message || t('settings.defaultCwd.failed', 'Failed to update the default CWD for new sessions.'));
     syncDefaultSessionWorkspaceRootInput();
   } finally {
     defaultSessionWorkspaceRootUpdateInFlight = false;
@@ -1988,7 +2018,7 @@ export function renderPreviewsSection() {
   renderPreviewRowsInto(list, previews, { withConversation: true, withAge: true });
   if (empty) {
     empty.hidden = previews.length > 0;
-    empty.textContent = 'No previews are published right now.';
+    empty.textContent = t('settings.previews.none', 'No previews are published right now.');
   }
 }
 
@@ -2056,6 +2086,7 @@ export function openSettingsModal(tab, providerTab) {
   // Codex's switch follows the key, which may have been saved since the last read.
   void refreshOpenAICodexSettingsState();
   void syncGeminiApiSettingsInputs();
+  void syncQwenImageSettingsInputs();
   void refreshCursorAllowanceState();
   void refreshCursorDashboardTokenState();
   void refreshGrokAllowanceState();

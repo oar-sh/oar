@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Settings → Tools renders into markup that lives in index.html, so this runs
 // against the real file; the API is injected.
@@ -96,7 +97,7 @@ test('each provider tab says what a new session gets, with a link to Settings �
   await ui.refreshToolsSettingsSection();
   const line = (provider) => document.querySelector(`[data-tools-provider-line="${provider}"]`);
   assert.equal(line('claude').hidden, false);
-  assert.equal(line('claude').querySelector('[data-tools-provider-line-text]').textContent, 'Tools for new sessions: relay_tool on · preview off · built-in tools on');
+  assert.equal(line('claude').querySelector('[data-tools-provider-line-text]').textContent, `${tEn('tasks.tools.linePrefix')} ${[tEn('tasks.tools.lineOn', { name: 'relay_tool' }), tEn('tasks.tools.lineOff', { name: 'preview' }), tEn('tasks.tools.builtinAllOn')].join(' · ')}`);
   assert.match(line('github').textContent, /relay_tool off · preview off/);
   assert.ok(line('claude').querySelector('[data-tools-settings-link]'));
   assert.equal(document.querySelector('[data-settings-provider-panel="claude-cloud"] [data-tools-provider-line]'), null, 'Claude Cloud has none');

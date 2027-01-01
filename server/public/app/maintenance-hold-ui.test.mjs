@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -40,12 +41,23 @@ test('the page and the relay name the same event and route', () => {
   assert.equal(ui.MAINTENANCE_HOLD_RELEASE_PATH, routes.MAINTENANCE_HOLD_RELEASE_PATH);
 });
 
+const since = (time) => tEn('bots.hold.since', { time });
+const by = tEn('bots.hold.byPipeline', { pipeline: 'night-maintenance' });
+
 test('the banner line: waiting, idle with the lease\'s end, rebooting', () => {
-  assert.equal(ui.maintenanceHoldBannerText(WAITING, utc), 'Held for planned maintenance until idle, since 02:05, by pipeline night-maintenance');
+  assert.equal(ui.maintenanceHoldBannerText(WAITING, utc), tEn('bots.hold.held', { since: since('02:05'), by }));
   assert.equal(ui.maintenanceHoldBannerText({ ...WAITING, phase: 'idle', until: '2030-01-01T02:40:00.000Z' }, utc),
-    'Held for planned maintenance: idle, the host may reboot until 02:40, since 02:05, by pipeline night-maintenance');
-  assert.equal(ui.maintenanceHoldBannerText({ ...WAITING, phase: 'rebooting' }, utc), 'Rebooting the host for planned maintenance, by pipeline night-maintenance…');
-  assert.equal(ui.maintenanceHoldBannerText({ phase: 'waiting' }, utc), 'Held for planned maintenance until idle');
+    tEn('bots.hold.idleUntil', { time: '02:40', since: since('02:05'), by }));
+  assert.equal(ui.maintenanceHoldBannerText({ ...WAITING, phase: 'idle', until: '2030-01-01T02:40:00.000Z' }, utc),
+    'Held for planned maintenance: idle, the host may reboot until 02:40, since 02:05, by pipeline night-maintenance',
+    'the English line with an end time is unchanged');
+  assert.equal(ui.maintenanceHoldBannerText({ ...WAITING, phase: 'idle', until: null }, utc),
+    tEn('bots.hold.idle', { since: since('02:05'), by }));
+  assert.equal(ui.maintenanceHoldBannerText({ ...WAITING, phase: 'idle', until: null }, utc),
+    'Held for planned maintenance: idle, the host may reboot, since 02:05, by pipeline night-maintenance',
+    'the English line without an end time is unchanged');
+  assert.equal(ui.maintenanceHoldBannerText({ ...WAITING, phase: 'rebooting' }, utc), tEn('bots.hold.rebooting', { by }));
+  assert.equal(ui.maintenanceHoldBannerText({ phase: 'waiting' }, utc), tEn('bots.hold.held', { since: '', by: '' }));
   assert.equal(ui.maintenanceHoldBannerText(null, utc), '');
   assert.equal(ui.maintenanceHoldClock('not a time', utc), '');
   assert.match(ui.maintenanceHoldClock(WAITING.since), /^\d{2}:\d{2}$/, 'the device\'s own clock: 24 hours');
@@ -56,8 +68,8 @@ test('after a reload the status poll shows the row with "Release now"; a status 
   suspend.applyPendingActionsFromStatus({ hostSuspend: null, relayShutdown: null, maintenanceHold: WAITING });
   assert.equal(banner().hidden, false);
   assert.ok(banner().classList.contains('visible'));
-  assert.match(row().querySelector('.pending-action-text').textContent, /Held for planned maintenance until idle, since \d{2}:\d{2}, by pipeline night-maintenance$/);
-  assert.equal(row().querySelector('button.pending-action-cancel').textContent, 'Release now');
+  assert.match(row().querySelector('.pending-action-text').textContent, new RegExp(`${escapeRe(tEn('bots.hold.held', { since: since('HHMM'), by })).replace('HHMM', '\\d{2}:\\d{2}')}$`));
+  assert.equal(row().querySelector('button.pending-action-cancel').textContent, tEn('bots.hold.release'));
   suspend.applyPendingActionsFromStatus({ hostSuspend: null });
   assert.ok(row(), 'an older relay\'s status');
   suspend.applyPendingActionsFromStatus({ maintenanceHold: null });
@@ -71,9 +83,9 @@ test('the socket event shows the row, changes it and takes it away; it stands fi
   const rows = [...banner().querySelectorAll('.pending-action-row')].map((element) => element.dataset.pending);
   assert.deepEqual(rows, ['maintenance-hold', 'relay-shutdown']);
   ui.applyMaintenanceHoldEvent({ held: true, hold: { ...WAITING, phase: 'idle' } });
-  assert.match(row().textContent, /idle, the host may reboot until/);
+  assert.ok(row().textContent.includes(tEn('bots.hold.idle', { until: '', since: '', by: '' })));
   ui.applyMaintenanceHoldEvent({ held: true, hold: { ...WAITING, phase: 'rebooting' } });
-  assert.match(row().textContent, /Rebooting the host/);
+  assert.ok(row().textContent.includes(tEn('bots.hold.rebooting', { by })));
   assert.equal(row().querySelector('button'), null, 'nothing to release once the host goes down');
   ui.applyMaintenanceHoldEvent(null);
   assert.ok(row(), 'an empty event changes nothing');
@@ -96,7 +108,7 @@ test('"Release now" posts the release once and the row goes with the answer', as
     row().querySelector('button').click();
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(row().querySelector('button').disabled, true);
-    assert.equal(row().querySelector('button').textContent, 'Releasing…');
+    assert.equal(row().querySelector('button').textContent, tEn('bots.hold.releasing'));
     row().querySelector('button').click();
     assert.equal(await ui.releaseMaintenanceHold(), null, 'one release at a time');
     answer();
@@ -118,8 +130,22 @@ test('a refused release leaves the row and the button', async () => {
     await ui.releaseMaintenanceHold();
     assert.ok(row());
     assert.equal(row().querySelector('button').disabled, false);
-    assert.equal(row().querySelector('button').textContent, 'Release now');
+    assert.equal(row().querySelector('button').textContent, tEn('bots.hold.release'));
   } finally {
     globalThis.fetch = realFetch;
+  }
+});
+
+test('the hold clock reads as RC3 did: hour and minute, 24 h, in en-US and de-DE', async () => {
+  const { setActiveLocale } = await import('./i18n-core.mjs');
+  const options = { hour: '2-digit', minute: '2-digit', hour12: false };
+  const at = new Date(2026, 11, 31, 14, 5);
+  try {
+    for (const [app, intl] of [['en', 'en-US'], ['de', 'de-DE']]) {
+      setActiveLocale(app);
+      assert.equal(ui.maintenanceHoldClock(at.toISOString()), at.toLocaleTimeString(intl, options), intl);
+    }
+  } finally {
+    setActiveLocale('en');
   }
 });

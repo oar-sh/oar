@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { apiOf, dropSessionProof, localhostOrigin, openInbox, signInByCode, waitForApp } from "./helpers/browser-signin.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * Answering a paired relay's question in a popup (agent auth §13.2, 1a), on
@@ -169,7 +170,7 @@ test.describe.serial("answer in a popup", () => {
     const card = page.locator(`.inbox-relay:not([data-relay-id="self"]) .inbox-item[data-item-id="${id}"]`);
     await expect(card).toBeVisible({ timeout: 20_000 });
     await expect(card.locator(".inbox-answer-there-hint")).toHaveText("answers on linux-test");
-    await expect(card.locator(".inbox-open-there-button")).toHaveText("Open there");
+    await expect(card.locator(".inbox-open-there-button")).toHaveText(tEn("common.action.openThere"));
     const choice = card.locator('[data-inbox-action="answer-there"][data-option="1"]');
     await expect(choice).toHaveText("Tomorrow");
     await expect(choice).toHaveAttribute("data-url", `${relayB.baseUrl}/?answer=${id}&option=1`);
@@ -188,7 +189,7 @@ test.describe.serial("answer in a popup", () => {
     await expect(popup.locator("#auth-gate")).toBeVisible();
     expect(new URL(popup.url()).searchParams.get("answer")).toBe(id);
     await expect(popup.locator("#auth-username")).toHaveValue("linux-test");
-    await expect(popup.locator("#auth-context")).toHaveText("Sign in to linux-test to answer");
+    await expect(popup.locator("#auth-context")).toHaveText(tEn("inbox.answerThere.signIn", { relay: "linux-test" }));
     await popup.locator("#token-input").fill(relayB.token);
     await popup.locator("#token-input").press("Enter");
     await waitForApp(popup);
@@ -235,13 +236,13 @@ test.describe.serial("answer in a popup", () => {
       await open.goto(`${relayB.baseUrl}/?answer=${encodeURIComponent(answered)}&option=1`);
       await waitForApp(open);
       const view = open.locator("#answer-there-view");
-      await expect(view.locator(".answer-there-status")).toHaveText("Already answered on linux-test.");
+      await expect(view.locator(".answer-there-status")).toHaveText(tEn("inbox.answerThere.alreadyAnswered", { relay: "linux-test" }));
       await expect(view.locator('input[type="radio"]')).toHaveCount(0);
       await expect(view.locator(".answer-there-confirm")).toHaveCount(0);
 
       await open.goto(`${relayB.baseUrl}/?answer=${encodeURIComponent("../x")}&option=0`);
       await waitForApp(open);
-      await expect(open.locator("#answer-there-view .answer-there-status")).toHaveText("This link does not name a question.");
+      await expect(open.locator("#answer-there-view .answer-there-status")).toHaveText(tEn("inbox.answerThere.badLink"));
       expect(new URL(open.url()).searchParams.has("answer")).toBe(false);
 
       for (const option of ["7", "-1", "1.5", "x"]) {

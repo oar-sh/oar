@@ -15,8 +15,9 @@
 // read from and when it expires.
 
 import { showTransientRelayNotice } from './store.js';
-import { loadClaudeCloudSettings, updateClaudeCloudSettings } from './api-client.js';
+import { errorText, loadClaudeCloudSettings, updateClaudeCloudSettings } from './api-client.js';
 import { selectSettingsTab } from './settings-tabs.js';
+import { fmtDate, t } from './i18n-core.mjs';
 
 // null until the first successful read: "never answered" is not "disabled".
 let settingsState = null;
@@ -87,11 +88,11 @@ function subscriptionLabel(value) {
 
 /** "dev@example.com · Example Org · Max": the account cloud chats are billed to. */
 export function claudeCloudAccountLineText(account) {
-  if (!account) return 'Claude account status unavailable.';
-  if (account.loggedIn !== true) return 'Not signed in to Claude on the relay host.';
+  if (!account) return t('claude.cloud.accountUnavailable', 'Claude account status unavailable.');
+  if (account.loggedIn !== true) return t('claude.cloud.notSignedIn', 'Not signed in to Claude on the relay host.');
   const parts = [oneLine(account.email), oneLine(account.orgName), subscriptionLabel(account.subscriptionType)]
     .filter((part, index, all) => part && all.indexOf(part) === index);
-  return parts.length ? `Billed to ${parts.join(' · ')}` : 'Signed in to Claude.';
+  return parts.length ? t('claude.cloud.billedTo', 'Billed to {account}', { account: parts.join(' · ') }) : t('claude.cloud.signedIn', 'Signed in to Claude.');
 }
 
 export function claudeCloudAccountLineState(account) {
@@ -100,7 +101,7 @@ export function claudeCloudAccountLineState(account) {
 }
 
 function defaultFormatTime(date) {
-  return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return fmtDate(date, 'dateTime');
 }
 
 /**
@@ -111,15 +112,15 @@ function defaultFormatTime(date) {
 export function claudeCloudTokenLineText(token, { now = Date.now(), formatTime = defaultFormatTime } = {}) {
   const source = oneLine(token?.source).toLowerCase();
   if (!token || token.hasToken !== true || source === 'none') {
-    return 'No Claude login found on the relay host. Sign in on the Claude tab first.';
+    return t('claude.cloud.noLogin', 'No Claude login found on the relay host. Sign in on the Claude tab first.');
   }
-  if (source === 'env') return 'Login: CLAUDE_CODE_OAUTH_TOKEN from the relay environment.';
+  if (source === 'env') return t('claude.cloud.loginEnv', 'Login: {variable} from the relay environment.', { variable: 'CLAUDE_CODE_OAUTH_TOKEN' });
   const expiresAtMs = token.expiresAt ? Date.parse(token.expiresAt) : NaN;
-  if (!Number.isFinite(expiresAtMs)) return 'Login: read from the Claude CLI on the relay host.';
+  if (!Number.isFinite(expiresAtMs)) return t('claude.cloud.loginCli', 'Login: read from the Claude CLI on the relay host.');
   if (expiresAtMs <= Number(now)) {
-    return 'Login: read from the Claude CLI on the relay host. It has expired; the relay picks up the new one as soon as the CLI refreshes it.';
+    return t('claude.cloud.loginExpired', 'Login: read from the Claude CLI on the relay host. It has expired; the relay picks up the new one as soon as the CLI refreshes it.');
   }
-  return `Login: read from the Claude CLI on the relay host, valid until ${formatTime(new Date(expiresAtMs))}.`;
+  return t('claude.cloud.loginValid', 'Login: read from the Claude CLI on the relay host, valid until {time}.', { time: formatTime(new Date(expiresAtMs)) });
 }
 
 export function claudeCloudTokenLineState(token, { now = Date.now() } = {}) {
@@ -144,7 +145,7 @@ export function claudeCloudEnvironmentOptions(settings) {
     options.push({ value: id, label: name ? `${name} (${id})` : id });
   }
   const stored = oneLine(settings?.environmentId);
-  if (stored && !seen.has(stored)) options.push({ value: stored, label: `${stored} (saved)` });
+  if (stored && !seen.has(stored)) options.push({ value: stored, label: t('claude.cloud.envSaved', '{id} (saved)', { id: stored }) });
   return options;
 }
 
@@ -155,29 +156,29 @@ export function claudeCloudEnvironmentOptions(settings) {
  */
 export function claudeCloudEnvironmentNoteText(settings) {
   const error = oneLine(settings?.environmentsError);
-  if (error) return `Could not list the cloud environments: ${error}`;
+  if (error) return t('claude.cloud.envListFailed', 'Could not list the cloud environments: {error}', { error });
   if (claudeCloudEnvironmentOptions(settings).length) return '';
   if (Array.isArray(settings?.environments)) {
-    return 'No cloud environment found. Open claude.ai/code once with this account to create the default one.';
+    return t('claude.cloud.envNone', 'No cloud environment found. Open claude.ai/code once with this account to create the default one.');
   }
   if (settings?.token && settings.token.hasToken !== true) {
-    return 'The environments are listed once the relay host is signed in to Claude.';
+    return t('claude.cloud.envNeedsLogin', 'The environments are listed once the relay host is signed in to Claude.');
   }
   return settings?.enabled
-    ? 'The cloud environments have not been listed yet.'
-    : 'The environments of the account are listed once Claude Cloud is enabled.';
+    ? t('claude.cloud.envNotListed', 'The cloud environments have not been listed yet.')
+    : t('claude.cloud.envNeedsEnable', 'The environments of the account are listed once Claude Cloud is enabled.');
 }
 
 export function claudeCloudStatusLine(settings, { loadFailed = false, error = '' } = {}) {
   if (error) return { text: error, state: 'error' };
   if (!settings) {
     return loadFailed
-      ? { text: 'Claude Cloud is not available on this relay.', state: 'unconfigured' }
-      : { text: 'Loading Claude Cloud settings…', state: 'pending' };
+      ? { text: t('claude.cloud.unavailable', 'Claude Cloud is not available on this relay.'), state: 'unconfigured' }
+      : { text: t('claude.cloud.loading', 'Loading Claude Cloud settings…'), state: 'pending' };
   }
-  if (settings.enabled) return { text: 'Claude Cloud is enabled. Select Claude Cloud in New Chat.', state: 'active' };
+  if (settings.enabled) return { text: t('claude.cloud.enabledStatus', 'Claude Cloud is enabled. Select Claude Cloud in New Chat.'), state: 'active' };
   return {
-    text: 'Not enabled. Enable to offer Claude Cloud in New Chat (needs a Claude login on the relay host).',
+    text: t('claude.cloud.disabledStatus', 'Not enabled. Enable to offer Claude Cloud in New Chat (needs a Claude login on the relay host).'),
     state: 'unconfigured',
   };
 }
@@ -250,7 +251,7 @@ export function renderClaudeCloudSettingsSection() {
     environmentSelect,
     environmentOptions,
     settings?.environmentId,
-    Array.isArray(settings?.environments) ? 'No environment found' : 'Not listed yet',
+    Array.isArray(settings?.environments) ? t('claude.cloud.envEmpty', 'No environment found') : t('claude.cloud.envNotYet', 'Not listed yet'),
   );
   if (environmentSelect) environmentSelect.disabled = !available || updateInFlight || !environmentOptions.length;
 
@@ -317,7 +318,7 @@ async function submitClaudeCloudSettings(change, { successNotice, failureText, r
   } catch (error) {
     // Inline rather than an alert: "sign in first" is an instruction to act on
     // in the tab next door, and it should still be there after switching back.
-    localError = String(error?.message || failureText);
+    localError = errorText(error) || failureText;
   } finally {
     updateInFlight = false;
     renderClaudeCloudSettingsSection();
@@ -328,8 +329,8 @@ export async function toggleClaudeCloudProvider(enabled) {
   await submitClaudeCloudSettings(
     { enabled: enabled === true },
     {
-      successNotice: (state) => (state?.enabled ? 'Claude Cloud enabled.' : 'Claude Cloud disabled.'),
-      failureText: 'Failed to update Claude Cloud.',
+      successNotice: (state) => (state?.enabled ? t('claude.cloud.enabled', 'Claude Cloud enabled.') : t('claude.cloud.disabled', 'Claude Cloud disabled.')),
+      failureText: t('claude.cloud.toggleFailed', 'Failed to update Claude Cloud.'),
     },
   );
 }
@@ -339,8 +340,8 @@ export async function saveClaudeCloudSettings() {
   await submitClaudeCloudSettings(
     { environmentId: environmentId || undefined },
     {
-      successNotice: () => 'Claude Cloud settings saved.',
-      failureText: 'Failed to save Claude Cloud settings.',
+      successNotice: () => t('claude.cloud.saved', 'Claude Cloud settings saved.'),
+      failureText: t('claude.cloud.saveFailed', 'Failed to save Claude Cloud settings.'),
       resetInputs: true,
     },
   );

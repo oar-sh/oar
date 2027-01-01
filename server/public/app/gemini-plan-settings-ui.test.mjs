@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 // Settings → Providers → Gemini → Google AI plan, against the real
 // index.html. The relay is a fake fetch; codes and links are made up.
@@ -59,10 +61,10 @@ const {
 test('the Gemini tab: the Google AI plan section, then the API key section', () => {
   assert.equal(selectSettingsTab('providers', 'gemini').providerTab, 'gemini');
   assert.equal(el('settings-provider-panel-gemini').hidden, false);
-  assert.equal(el('gemini-plan-section-title').textContent.trim(), 'Google AI plan (agy)');
+  assert.equal(el('gemini-plan-section-title').textContent.trim(), tEn('shell.settings.gemini.googleAiPlanAgy'));
   const api = el('gemini-api-section');
   assert.ok(api && api.closest('#settings-provider-panel-gemini'));
-  assert.equal(el('gemini-api-section-title').textContent.trim(), 'API key');
+  assert.equal(el('gemini-api-section-title').textContent.trim(), 'API key'); // i18n-ignore: index.html markup, not this module's text
   assert.ok(el('gemini-plan-section').compareDocumentPosition(api) & 4, 'the plan section comes first');
   const code = el('gemini-plan-login-code');
   assert.equal(code.tagName, 'TEXTAREA');
@@ -71,7 +73,7 @@ test('the Gemini tab: the Google AI plan section, then the API key section', () 
 
 test('the sign-in from the page: Google\'s link shown, the code sent once and the field cleared', async () => {
   await ui.refreshGeminiPlanSection();
-  assert.match(el('gemini-plan-agy-status').textContent, /agy 1\.6\.4 found/);
+  assert.ok(el('gemini-plan-agy-status').textContent.includes(tEn('providers.geminiPlan.agyFoundAt', { version: '1.6.4', path: '/opt/agy/agy' })));
   assert.equal(el('gemini-plan-install').hidden, true, 'no install links once agy is verified');
   assert.equal(el('gemini-plan-signin-btn').hidden, false);
   await ui.startGeminiPlanSignIn();
@@ -115,14 +117,25 @@ test('the sign-in box: Google\'s link only, polling while the flow runs, a new l
 
 test('the status lines', () => {
   assert.equal(geminiPlanAgyStatus({ state: 'ok', version: '1.6.4', path: '/opt/agy/agy' }).state, 'active');
-  assert.match(geminiPlanAgyStatus({ state: 'missing', supported: ['1.6.4'] }).text, /not installed.*Supported: 1\.6\.4/);
+  assert.equal(geminiPlanAgyStatus({ state: 'missing', supported: ['1.6.4'] }).text, tEn('providers.geminiPlan.withSupported', { text: tEn('providers.geminiPlan.agyMissing'), versions: '1.6.4' }));
   assert.equal(geminiPlanAgyStatus({ state: 'hash', message: 'checksum differs' }).text, 'checksum differs');
   // A CPU without the instructions agy needs: said as such, never "not installed".
   const cpu = geminiPlanAgyStatus({ state: 'cpu_unsupported', message: 'this agy build needs CPU instructions (PCLMUL)', supported: ['1.6.4'] });
   assert.deepEqual(cpu, { text: 'this agy build needs CPU instructions (PCLMUL)', state: 'error' });
-  assert.match(geminiPlanAgyStatus({ state: 'cpu_unsupported' }).text, /does not run on this processor/);
-  assert.doesNotMatch(geminiPlanAgyStatus({ state: 'cpu_unsupported' }).text, /not installed/);
+  assert.ok(geminiPlanAgyStatus({ state: 'cpu_unsupported' }).text.includes(tEn('providers.geminiPlan.agyCpuUnsupported')));
+  assert.ok(!geminiPlanAgyStatus({ state: 'cpu_unsupported' }).text.includes(tEn('providers.geminiPlan.agyMissing')));
   assert.equal(geminiPlanLoginStatus({ agy: { state: 'ok' }, login: { state: 'signed_in' } }).state, 'active');
   assert.equal(geminiPlanLoginStatus({ agy: { state: 'missing' }, login: { state: 'signed_in' } }).state, 'unconfigured');
-  assert.match(geminiPlanLoginStatus({ agy: { state: 'ok' }, login: { state: 'signed_out' } }).text, /Not signed in/);
+  assert.equal(geminiPlanLoginStatus({ agy: { state: 'ok' }, login: { state: 'signed_out' } }).text, tEn('providers.geminiPlan.loginSignedOut'));
+});
+
+// The common.sep.* separators as the ja catalog has them, nothing else translated.
+const SEP_JA = { 'common.sep.list': '{a}、{b}', 'common.sep.clauses': '{a}；{b}', 'common.sep.label': '{label}：{value}' };
+
+test('the supported agy versions join through common.sep.list, RC3\'s \', \' in en', (t) => {
+  t.after(() => setActiveLocale('en'));
+  const agy = { state: 'missing', supported: ['1.6.4', '1.7.0'] };
+  assert.equal(geminiPlanAgyStatus(agy).text, tEn('providers.geminiPlan.withSupported', { text: tEn('providers.geminiPlan.agyMissing'), versions: '1.6.4, 1.7.0' }));
+  setActiveLocale('ja', SEP_JA);
+  assert.equal(geminiPlanAgyStatus(agy).text, tEn('providers.geminiPlan.withSupported', { text: tEn('providers.geminiPlan.agyMissing'), versions: '1.6.4、1.7.0' }));
 });

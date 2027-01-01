@@ -6,25 +6,35 @@
 // A switch is made between turns: the relay restarts the chat's Codex process
 // on the other billing and answers once the chat continues there.
 
+import { t } from './i18n-core.mjs';
+
 export const CODEX_BILLING_PLAN = 'codex-plan';
 export const CODEX_BILLING_KEY = 'openai-codex';
 
-// The help lines say each side's cost as the Settings switches do.
+// The help lines say each side's cost as the Settings switches do. The texts
+// are read when shown (getters), in the language of that moment.
 export const CODEX_BILLING_TOGGLE_OPTIONS = Object.freeze([
   Object.freeze({
     value: CODEX_BILLING_PLAN,
-    label: 'ChatGPT plan',
-    help: 'Uses your ChatGPT plan limits (5-hour and weekly, shared with ChatGPT). No API charges.',
+    get label() { return t('providers.codexBilling.plan', 'ChatGPT plan'); },
+    get help() { return t('providers.codexBilling.planHelp', 'Uses your ChatGPT plan limits (5-hour and weekly, shared with ChatGPT). No API charges.'); },
   }),
   Object.freeze({
     value: CODEX_BILLING_KEY,
-    label: 'API key',
-    help: 'Billed per call to your API key.',
+    get label() { return t('providers.codexBilling.key', 'API key'); },
+    get help() { return t('providers.codexBilling.keyHelp', 'Billed per call to your API key.'); },
   }),
 ]);
 
-export const CODEX_BILLING_BUSY_TEXT = 'A turn or a background command runs in this chat. Switch when it has finished, or stop it first.';
-export const CODEX_BILLING_IN_FLIGHT_TEXT = 'Switching…';
+export function codexBillingBusyText() {
+  return t('providers.codexBilling.busy', 'A turn or a background command runs in this chat. Switch when it has finished, or stop it first.');
+}
+
+export function codexBillingInFlightText() {
+  return t('providers.codexBilling.switching', 'Switching…');
+}
+
+const notAllowedText = () => t('providers.codexBilling.notAllowed', 'The relay does not allow this switch now.');
 
 // The relay's refusals that describe a moment, not a state: the page knows
 // itself whether the chat works now, and the relay checks again at the press.
@@ -87,9 +97,9 @@ export function codexBillingToggleModel({
   // What the relay said stands, except a refusal for a moment that has passed.
   const refused = switchable.allowed !== true && !MOMENT_CODES.has(code);
   let closedReason = '';
-  if (switching) closedReason = 'A switch is on its way.';
-  else if (busy) closedReason = CODEX_BILLING_BUSY_TEXT;
-  else if (refused) closedReason = String(switchable.reason || '').trim() || 'The relay does not allow this switch now.';
+  if (switching) closedReason = t('providers.codexBilling.onItsWay', 'A switch is on its way.');
+  else if (busy) closedReason = codexBillingBusyText();
+  else if (refused) closedReason = String(switchable.reason || '').trim() || notAllowedText();
   const options = CODEX_BILLING_TOGGLE_OPTIONS.map((option) => {
     const pressed = option.value === current;
     const closed = !pressed && (closedReason !== '' || option.value !== target);
@@ -99,16 +109,16 @@ export function codexBillingToggleModel({
       help: option.help,
       pressed,
       available: !closed,
-      reason: closed ? (closedReason || 'The relay does not allow this switch now.') : '',
+      reason: closed ? (closedReason || notAllowedText()) : '',
     };
   });
   let status = optionOf(current)?.help || '';
   let statusKind = '';
   if (switching) {
-    status = CODEX_BILLING_IN_FLIGHT_TEXT;
+    status = codexBillingInFlightText();
     statusKind = 'pending';
   } else if (busy) {
-    status = CODEX_BILLING_BUSY_TEXT;
+    status = codexBillingBusyText();
     statusKind = 'pending';
   } else if (refused && code === 'CODEX_BILLING_CAP_REACHED') {
     status = String(switchable.reason || '').trim() || status;
@@ -120,5 +130,5 @@ export function codexBillingToggleModel({
 /** The notice after a switch the relay accepted. */
 export function codexBillingSwitchedText(to) {
   const option = optionOf(normalizeCodexBilling(to));
-  return option ? `This chat runs on the ${option.label} from the next turn. ${option.help}` : '';
+  return option ? t('providers.codexBilling.switched', 'This chat runs on the {billing} from the next turn. {help}', { billing: option.label, help: option.help }) : '';
 }

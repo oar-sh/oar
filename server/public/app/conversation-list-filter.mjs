@@ -4,6 +4,7 @@
 // node:test.
 
 import { parseConversationTimeMs } from './conversation-group-order.mjs';
+import { t, tp } from './i18n-core.mjs';
 
 // NFC first so a decomposed "é" (e + U+0301, as some IMEs and pasted text
 // produce) matches a precomposed one. Case folding is toLocaleLowerCase only, so
@@ -30,9 +31,10 @@ export function filterConversations(conversations, filterText) {
 
 export function describeFilterMatchCount(count, { loadedOnly = false } = {}) {
   const n = Math.max(0, Number(count) || 0);
-  const noun = loadedOnly ? 'loaded conversation' : 'conversation';
-  if (n === 0) return `No ${noun}s match`;
-  return n === 1 ? `1 ${noun} matches` : `${n} ${noun}s match`;
+  if (n === 0) return loadedOnly ? t('sidebar.filter.noLoadedMatch', 'No loaded conversations match') : t('sidebar.filter.noMatch', 'No conversations match');
+  return loadedOnly
+    ? tp('sidebar.filter.loadedMatches', { one: '{count} loaded conversation matches', other: '{count} loaded conversations match' }, { count: n })
+    : tp('sidebar.filter.matches', { one: '{count} conversation matches', other: '{count} conversations match' }, { count: n });
 }
 
 function cursorKey(state) {
@@ -341,24 +343,29 @@ export function writeActiveWindowMs(windowMs, store = globalThis.localStorage) {
 /** "5 min", "1 h", "24 h": whole hours from an hour on. */
 export function formatActiveWindow(windowMs = ACTIVE_WINDOW_MS) {
   const minutes = Math.max(1, Math.round((Number(windowMs) || ACTIVE_WINDOW_MS) / MINUTE_MS));
-  return minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
+  return minutes >= 60 && minutes % 60 === 0
+    ? t('sidebar.active.hours', '{count} h', { count: minutes / 60 })
+    : t('sidebar.active.minutes', '{count} min', { count: minutes });
 }
 
 /** The slider's label and aria-valuetext. */
 export function describeActiveWindow(windowMs = ACTIVE_WINDOW_MS) {
-  return `Active in the last ${formatActiveWindow(windowMs)}`;
+  return t('sidebar.active.window', 'Active in the last {span}', { span: formatActiveWindow(windowMs) });
 }
 
 // The 🔥 button's accessible name. It stays the same: aria-pressed carries
 // the state, the status region the count.
-export const ACTIVE_FILTER_LABEL = 'Show active sessions only';
+export const ACTIVE_FILTER_LABEL = t('sidebar.active.filterLabel', 'Show active sessions only');
 
 /** The 🔥 button's tooltip: what a click does, the window, and while on, how many rows show. */
 export function describeActiveFilterTitle(on, count = 0, windowMs = ACTIVE_WINDOW_MS) {
   const span = formatActiveWindow(windowMs);
-  if (!on) return `${ACTIVE_FILTER_LABEL}: working, active in the last ${span}, or waiting for you`;
+  if (!on) return t('sidebar.active.filterTitleOff', '{label}: working, active in the last {span}, or waiting for you', { label: ACTIVE_FILTER_LABEL, span });
   const n = Math.max(0, Number(count) || 0);
-  return `Showing ${n} active session${n === 1 ? '' : 's'} (last ${span}); click to show all`;
+  return tp('sidebar.active.filterTitleOn', {
+    one: 'Showing {count} active session (last {span}); click to show all',
+    other: 'Showing {count} active sessions (last {span}); click to show all',
+  }, { count: n, span });
 }
 
 /** The count on the 🔥 button: up to 99, then "99+"; nothing while off. */
@@ -370,7 +377,8 @@ export function activeFilterBadgeText(on, count = 0) {
 
 export function describeActiveMatchCount(count, { loadedOnly = false } = {}) {
   const n = Math.max(0, Number(count) || 0);
-  const noun = loadedOnly ? 'loaded active session' : 'active session';
-  if (n === 0) return loadedOnly ? 'No loaded sessions are active' : 'Nothing active right now';
-  return n === 1 ? `1 ${noun}` : `${n} ${noun}s`;
+  if (n === 0) return loadedOnly ? t('sidebar.active.noLoaded', 'No loaded sessions are active') : t('sidebar.active.none', 'Nothing active right now');
+  return loadedOnly
+    ? tp('sidebar.active.loadedCount', { one: '{count} loaded active session', other: '{count} loaded active sessions' }, { count: n })
+    : tp('sidebar.active.count', { one: '{count} active session', other: '{count} active sessions' }, { count: n });
 }

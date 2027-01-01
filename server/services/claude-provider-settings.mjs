@@ -28,6 +28,7 @@ import {
 import { mergeClaudeModelEfforts, mergeDiscoveredClaudeModels } from '../../shared/claude-model-catalog.mjs';
 import { parseSafeFoldersUpdate, readSafeFoldersSetting } from '../../shared/claude-safe-folders.mjs';
 import { isSafeClaudeModelId } from '../../shared/model-id.mjs';
+import { normalizeSafetyCheckTimeoutMinutes, parseSafetyCheckTimeoutUpdate } from '../../shared/question-timeout.mjs';
 import { DEFAULT_CLAUDE_REASONING_EFFORTS, withClaudeUltracodeTier } from './provider-reasoning-effort.mjs';
 
 const CLAUDE_ENABLED_SETTING_KEY = 'claude_enabled';
@@ -46,6 +47,9 @@ const CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY = 'claude_background_command_l
 // card (Settings → Security; shared/claude-safe-folders.mjs): a JSON list of
 // {path, label}; absent means none.
 const CLAUDE_SAFE_FOLDERS_SETTING_KEY = 'claude_safe_folders';
+// Minutes a person-only Safety check card waits for its answer
+// (shared/question-timeout.mjs); absent means 10, 0 as long as any question.
+const CLAUDE_SAFETY_CHECK_TIMEOUT_SETTING_KEY = 'claude_safety_check_timeout_minutes';
 // The set of levels the SDK itself can report/accept as EffortLevel values.
 // Discovery results are filtered through this, so it must NOT contain the
 // relay's derived 'ultracode' sentinel — supportedModels() never reports it
@@ -145,6 +149,7 @@ export function createClaudeProviderSettings(deps) {
       attributionMode: normalizeClaudeAttributionMode(readAppSettingValue(CLAUDE_ATTRIBUTION_SETTING_KEY)) || DEFAULT_CLAUDE_ATTRIBUTION_MODE,
       backgroundCommandLimitMinutes: getClaudeBackgroundCommandLimitMinutes(),
       safeFolders: readClaudeSafeFolders(),
+      safetyCheckTimeoutMinutes: getClaudeSafetyCheckTimeoutMinutes(),
       providerType: 'claude',
     };
   }
@@ -152,6 +157,10 @@ export function createClaudeProviderSettings(deps) {
   function getClaudeBackgroundCommandLimitMinutes() {
     const { readAppSettingValue } = deps;
     return readClaudeBackgroundCommandLimitSetting(readAppSettingValue(CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY));
+  }
+
+  function getClaudeSafetyCheckTimeoutMinutes() {
+    return normalizeSafetyCheckTimeoutMinutes(deps.readAppSettingValue(CLAUDE_SAFETY_CHECK_TIMEOUT_SETTING_KEY));
   }
 
   // Stored as JSON in app_settings, read as readJsonAppSetting reads it.
@@ -203,6 +212,12 @@ export function createClaudeProviderSettings(deps) {
     if (backgroundCommandLimit && !backgroundCommandLimit.ok) {
       return { ok: false, error: backgroundCommandLimit.error };
     }
+    const safetyCheckTimeout = payload.safetyCheckTimeoutMinutes === undefined
+      ? null
+      : parseSafetyCheckTimeoutUpdate(payload.safetyCheckTimeoutMinutes);
+    if (safetyCheckTimeout && !safetyCheckTimeout.ok) {
+      return { ok: false, error: safetyCheckTimeout.error };
+    }
     const safeFolders = payload.safeFolders === undefined ? null : parseSafeFoldersUpdate(payload.safeFolders, safeFolderContext());
     if (safeFolders && !safeFolders.ok) {
       return { ok: false, error: safeFolders.error };
@@ -215,6 +230,9 @@ export function createClaudeProviderSettings(deps) {
     }
     if (backgroundCommandLimit) {
       stmts.upsertAppSetting.run(CLAUDE_BACKGROUND_COMMAND_LIMIT_SETTING_KEY, String(backgroundCommandLimit.minutes), nowIso);
+    }
+    if (safetyCheckTimeout) {
+      stmts.upsertAppSetting.run(CLAUDE_SAFETY_CHECK_TIMEOUT_SETTING_KEY, String(safetyCheckTimeout.minutes), nowIso);
     }
     if (safeFolders?.folders.length) {
       stmts.upsertAppSetting.run(CLAUDE_SAFE_FOLDERS_SETTING_KEY, JSON.stringify(safeFolders.folders), nowIso);
@@ -370,6 +388,7 @@ export function createClaudeProviderSettings(deps) {
     getClaudeProviderSettings,
     getClaudeBackgroundCommandLimitMinutes,
     getClaudeSafeFolders,
+    getClaudeSafetyCheckTimeoutMinutes,
     setClaudeProviderSettings,
     claudeAttributionForConversation,
     refreshClaudeProviderModels,

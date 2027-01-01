@@ -34,6 +34,10 @@ import {
 } from '../../shared/openai-codex.mjs';
 import { GEMINI_PLAN_CODES } from '../../shared/gemini-plan.mjs';
 import { checkAgyPermissions, sha256File } from '../gemini-plan/agy-binary.mjs';
+import { tServer } from '../i18n.mjs';
+
+/** Settings' code for the not-installed sentence (SRV-ERRORS-UI); sends keep checking `code`. */
+export const OPENAI_CODEX_NOT_INSTALLED_CODE = 'OPENAI_CODEX_NOT_INSTALLED';
 
 function refusal(code, message, extra = {}) {
   return { ok: false, code, message, ...extra };
@@ -145,7 +149,8 @@ export function resolveCodexBinary({
   userUid = defaultUid,
 } = {}) {
   const pathImpl = platform === 'win32' ? path.win32 : path.posix;
-  if (!storeDir) return refusal(OPENAI_CODEX_CODES.sdkMissing, 'The Codex engine is not installed; install it in Settings → Providers → OpenAI API');
+  // reasonCode is status-only: Settings maps it to its errors.* key; code stays what sends check.
+  if (!storeDir) return refusal(OPENAI_CODEX_CODES.sdkMissing, tServer('en', 'errors.openaiCodexNotInstalled', 'The Codex engine is not installed; install it in Settings → Providers → OpenAI API'), { reasonCode: OPENAI_CODEX_NOT_INSTALLED_CODE });
   const platformKey = codexPlatformKey(platform, arch);
   const entry = platformKey ? findCodexAllowEntry(version, platformKey, ...(allowList ? [allowList] : [])) : null;
   if (!entry) {

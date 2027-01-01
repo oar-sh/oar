@@ -173,13 +173,16 @@ export function createProjectLivePush({
     const out = new Map();
     const q = db ? prepare() : null;
     if (!q) return out;
-    const relayId = self();
-    if (!relayId) return out;
+    // Asked only once a linked session is there: a relay with none (a bare
+    // start) makes no relay id here.
+    let relayId = null;
     for (const row of q.sessions.all()) {
       const ref = readProjectRef(row.ref);
       if (!ref || (!ref.sliceId && !ref.milestoneId)) continue;
       // An inherited link its home has not answered for yet: nothing of the session leaves this relay.
       if (isPendingLink(ref)) continue;
+      relayId ??= self();
+      if (!relayId) return out;
       let segment = text(readPipelineSessionRef(row.step_ref)?.segment);
       if (!segment && q.step) {
         try { segment = text(q.step.get(row.id)?.segment); } catch { segment = ''; }
@@ -270,9 +273,10 @@ export function createProjectLivePush({
   }
 
   function flush(at = now()) {
-    const here = self();
+    let here = null;
     for (const [home, queue] of queues) {
       if (!queue.size) continue;
+      here ??= self();
       if (home === here) {
         const list = [...queue.values()];
         queue.clear();

@@ -27,6 +27,19 @@ import {
   formatCountdown,
   isHostSuspendPending,
 } from './host-suspend-ui.js';
+import { t, tp } from './i18n-core.mjs';
+
+// A translated sentence as HTML with its one {name} in <strong>: the text and
+// the value are both escaped. t() without params keeps the {name} in place.
+// A function replacer, so `$` patterns in the value ("$&", "$$") stay as typed.
+export function withStrong(template, name, value) {
+  return escHtml(template).replace(`{${name}}`, () => `<strong>${escHtml(value)}</strong>`);
+}
+
+const cancelText = () => escHtml(t('common.action.cancel', 'Cancel'));
+const closeText = () => escHtml(t('common.action.close', 'Close'));
+const noSessionText = () => t('bots.kill.noSession', 'No active session is bound to this conversation.');
+const suspendSubtitle = () => t('bots.suspend.subtitle', 'Suspend-to-RAM once agents are done');
 
 let killSessionInFlight = false;
 let restartRelayInFlight = false;
@@ -57,20 +70,20 @@ function getCurrentConversationSessionInfo() {
 export function openKillSessionConfirmation() {
   const info = getCurrentConversationSessionInfo();
   if (!info) {
-    showTransientRelayNotice('No active session is bound to this conversation.');
+    showTransientRelayNotice(noSessionText());
     return;
   }
-  const escapedTitle = escHtml(info.title);
+  const killText = t('bots.kill.title', 'Kill session');
   openSummaryModal({
-    title: 'Kill session',
+    title: killText,
     subtitle: info.sdkSessionId,
     kind: 'kill-session',
     bodyHtml: `
-      <p>Kill the session for <strong>${escapedTitle}</strong>?</p>
-      <p>This stops the current worker and any active turn will need a manual retry or a new message.</p>
+      <p>${withStrong(t('bots.kill.question', 'Kill the session for {title}?'), 'title', info.title)}</p>
+      <p>${escHtml(t('bots.kill.help', 'This stops the current worker and any active turn will need a manual retry or a new message.'))}</p>
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmKillCurrentSession()">☠️ Kill session</button>
-        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>
+        <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmKillCurrentSession()">☠️ ${escHtml(killText)}</button>
+        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${cancelText()}</button>
       </div>
     `,
   });
@@ -81,7 +94,7 @@ export async function confirmKillCurrentSession() {
   const info = getCurrentConversationSessionInfo();
   if (!info) {
     closeSummaryModal();
-    showTransientRelayNotice('No active session is bound to this conversation.');
+    showTransientRelayNotice(noSessionText());
     return;
   }
   killSessionInFlight = true;
@@ -93,12 +106,12 @@ export async function confirmKillCurrentSession() {
     });
     closeSummaryModal();
     if (!result?.ok) {
-      alert('Failed to kill session');
+      alert(t('bots.kill.failed', 'Failed to kill session'));
       return;
     }
     const statusText = result.processStatus === 'killed'
-      ? 'Session killed.'
-      : 'Session state cleared; no live worker process was found.';
+      ? t('bots.kill.killed', 'Session killed.')
+      : t('bots.kill.cleared', 'Session state cleared; no live worker process was found.');
     showTransientRelayNotice(statusText);
     await menuDeps.refreshSessionWorkerStatus().catch(() => {});
   } finally {
@@ -116,15 +129,15 @@ export function openEmptyQueueConfirmation() {
   menuDeps.lockChatActionsMenuShield(350);
   menuDeps.closeChatActionsMenu();
   openSummaryModal({
-    title: 'Empty queue',
-    subtitle: 'Calls localhost /api/queue/empty',
+    title: t('bots.queue.title', 'Empty queue'),
+    subtitle: t('bots.queue.subtitle', 'Calls localhost {route}', { route: '/api/queue/empty' }),
     kind: 'empty-queue',
     bodyHtml: `
-      <p>Drop all queue rows in pending, processing, and parked states?</p>
-      <p>This is a local maintenance action and cannot be undone.</p>
+      <p>${escHtml(t('bots.queue.question', 'Drop all queue rows in pending, processing, and parked states?'))}</p>
+      <p>${escHtml(t('bots.queue.help', 'This is a local maintenance action and cannot be undone.'))}</p>
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmEmptyQueue()">🚮 Empty queue</button>
-        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>
+        <button class="chat-title-action-btn danger-btn" type="button" onclick="confirmEmptyQueue()">🚮 ${escHtml(t('bots.queue.title', 'Empty queue'))}</button>
+        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${cancelText()}</button>
       </div>
     `,
   });
@@ -141,43 +154,43 @@ export function renderSuspendHostModalBody({ state = null, blockers = [], suppor
   const items = list.map((b) => `<li>${escHtml(describeHostSuspendBlocker(b))}</li>`).join('');
   if (!supported) {
     return `
-      <p>Host suspend is only available when the relay runs on Windows.</p>
+      <p>${escHtml(t('bots.suspend.unsupported', 'Host suspend is only available when the relay runs on Windows.'))}</p>
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Close</button>
+        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${closeText()}</button>
       </div>`;
   }
   if (isHostSuspendPending(state)) {
     const status = String(state?.status || '');
     const countdown = status === 'countdown' ? formatCountdown(state.fireAt) : null;
     const headline = status === 'suspending'
-      ? '<p>The host is suspending now.</p>'
+      ? `<p>${escHtml(t('bots.suspend.suspendingNow', 'The host is suspending now.'))}</p>`
       : status === 'countdown'
-        ? `<p>Everything is idle. The host suspends in <strong>${escHtml(countdown || 'a moment')}</strong> unless you cancel.</p>`
-        : '<p>A suspend is already queued. The PC will not go to sleep until these finish, then after 2 minutes of quiet:</p>';
+        ? `<p>${withStrong(t('bots.suspend.countdownModal', 'Everything is idle. The host suspends in {countdown} unless you cancel.'), 'countdown', countdown || t('bots.suspend.aMoment', 'a moment'))}</p>`
+        : `<p>${escHtml(t('bots.suspend.alreadyQueued', 'A suspend is already queued. The PC will not go to sleep until these finish, then after 2 minutes of quiet:'))}</p>`;
     return `
       ${headline}
       ${items ? `<ul class="suspend-host-blockers">${items}</ul>` : ''}
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn danger-btn" type="button" onclick="cancelQueuedHostSuspend()"${status === 'suspending' ? ' disabled data-keep-disabled="1"' : ''}>Cancel queued suspend</button>
-        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Close</button>
+        <button class="chat-title-action-btn danger-btn" type="button" onclick="cancelQueuedHostSuspend()"${status === 'suspending' ? ' disabled data-keep-disabled="1"' : ''}>${escHtml(t('bots.suspend.cancelQueued', 'Cancel queued suspend'))}</button>
+        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${closeText()}</button>
       </div>`;
   }
   if (!list.length) {
     return `
-      <p>Put this PC to sleep?</p>
-      <p>Nothing is running. The host suspends <strong>30 seconds</strong> after you confirm; a banner with a countdown lets you cancel until then.</p>
+      <p>${escHtml(t('bots.suspend.question', 'Put this PC to sleep?'))}</p>
+      <p>${withStrong(t('bots.suspend.idleHelp', 'Nothing is running. The host suspends {delay} after you confirm; a banner with a countdown lets you cancel until then.'), 'delay', t('bots.suspend.delay', '30 seconds'))}</p>
       <div class="summary-modal-actions">
-        <button class="chat-title-action-btn" type="button" onclick="confirmSuspendHost()">💤 Suspend host</button>
-        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>
+        <button class="chat-title-action-btn" type="button" onclick="confirmSuspendHost()">💤 ${escHtml(t('bots.suspend.menu', 'Suspend host'))}</button>
+        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${cancelText()}</button>
       </div>`;
   }
   return `
-    <p><strong>Agents are still active.</strong> The PC will not suspend until these finish, then after 2 minutes of quiet:</p>
+    <p><strong>${escHtml(t('bots.suspend.busyLead', 'Agents are still active.'))}</strong> ${escHtml(t('bots.suspend.busyHelp', 'The PC will not suspend until these finish, then after 2 minutes of quiet:'))}</p>
     <ul class="suspend-host-blockers">${items}</ul>
-    <p>You can cancel the queued suspend from the banner or this menu at any time.</p>
+    <p>${escHtml(t('bots.suspend.busyCancel', 'You can cancel the queued suspend from the banner or this menu at any time.'))}</p>
     <div class="summary-modal-actions">
-      <button class="chat-title-action-btn" type="button" onclick="confirmSuspendHost()">💤 Suspend when idle</button>
-      <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>
+      <button class="chat-title-action-btn" type="button" onclick="confirmSuspendHost()">💤 ${escHtml(t('bots.suspend.whenIdle', 'Suspend when idle'))}</button>
+      <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${cancelText()}</button>
     </div>`;
 }
 
@@ -186,22 +199,22 @@ async function loadSuspendHostModal() {
   if (summaryModalState.kind !== SUSPEND_MODAL_KIND) return;
   if (!result?.ok) {
     renderSummaryModalContent({
-      title: 'Suspend host',
-      subtitle: 'Suspend-to-RAM once agents are done',
+      title: t('bots.suspend.menu', 'Suspend host'),
+      subtitle: suspendSubtitle(),
       kind: SUSPEND_MODAL_KIND,
       refresh: loadSuspendHostModal,
       bodyHtml: `
-        <div class="summary-error">Could not read what is running right now.</div>
+        <div class="summary-error">${escHtml(t('bots.suspend.readFailed', 'Could not read what is running right now.'))}</div>
         <div class="summary-modal-actions">
-          <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Close</button>
+          <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${closeText()}</button>
         </div>`,
     });
     return;
   }
   if (result.state) applyHostSuspendState(result.state);
   renderSummaryModalContent({
-    title: 'Suspend host',
-    subtitle: isHostSuspendPending(result.state) ? 'Suspend queued' : 'Suspend-to-RAM once agents are done',
+    title: t('bots.suspend.menu', 'Suspend host'),
+    subtitle: isHostSuspendPending(result.state) ? t('bots.suspend.subtitleQueued', 'Suspend queued') : suspendSubtitle(),
     kind: SUSPEND_MODAL_KIND,
     refresh: loadSuspendHostModal,
     bodyHtml: renderSuspendHostModalBody({
@@ -217,22 +230,22 @@ export function openSuspendHostConfirmation() {
   menuDeps.lockChatActionsMenuShield(350);
   menuDeps.closeChatActionsMenu();
   openSummaryModal({
-    title: 'Suspend host',
-    subtitle: 'Suspend-to-RAM once agents are done',
+    title: t('bots.suspend.menu', 'Suspend host'),
+    subtitle: suspendSubtitle(),
     kind: SUSPEND_MODAL_KIND,
     refresh: loadSuspendHostModal,
-    bodyHtml: '<div class="summary-loading">Checking what is still running…</div>',
+    bodyHtml: `<div class="summary-loading">${escHtml(t('bots.suspend.checking', 'Checking what is still running…'))}</div>`,
   });
   setSummaryModalLoading(true);
   loadSuspendHostModal().catch(() => {
     if (summaryModalState.kind !== SUSPEND_MODAL_KIND) return;
     renderSummaryModalContent({
-      title: 'Suspend host',
+      title: t('bots.suspend.menu', 'Suspend host'),
       kind: SUSPEND_MODAL_KIND,
       bodyHtml: `
-        <div class="summary-error">Could not read what is running right now.</div>
+        <div class="summary-error">${escHtml(t('bots.suspend.readFailed', 'Could not read what is running right now.'))}</div>
         <div class="summary-modal-actions">
-          <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Close</button>
+          <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${closeText()}</button>
         </div>`,
     });
   });
@@ -242,7 +255,7 @@ export function openSuspendHostConfirmation() {
     const ariaVisible = String(modal?.getAttribute('aria-hidden') || 'true') === 'false';
     const displayVisible = modal ? window.getComputedStyle(modal).display !== 'none' : false;
     if (classVisible && ariaVisible && displayVisible) return;
-    const confirmed = window.confirm('Put this PC to sleep once all agents are done?\n\nThe suspend is queued and fires after everything has been idle.');
+    const confirmed = window.confirm(t('bots.suspend.confirmFallback', 'Put this PC to sleep once all agents are done?\n\nThe suspend is queued and fires after everything has been idle.'));
     if (!confirmed) return;
     confirmSuspendHost().catch(() => {});
   }, 90);
@@ -260,17 +273,17 @@ export async function confirmSuspendHost() {
     });
     closeSummaryModal();
     if (!result?.ok) {
-      alert('Failed to queue host suspend');
+      alert(t('bots.suspend.queueFailed', 'Failed to queue host suspend'));
       return;
     }
     if (result.state) applyHostSuspendState(result.state);
     const status = String(result.state?.status || '');
     if (result.alreadyPending) {
-      showTransientRelayNotice('A host suspend is already queued.', 5000);
+      showTransientRelayNotice(t('bots.suspend.alreadyQueuedNotice', 'A host suspend is already queued.'), 5000);
     } else if (status === 'countdown') {
-      showTransientRelayNotice('Host suspend queued: everything is idle, sleeping in 30 seconds. Cancel from the banner.', 7000);
+      showTransientRelayNotice(t('bots.suspend.queuedIdle', 'Host suspend queued: everything is idle, sleeping in 30 seconds. Cancel from the banner.'), 7000);
     } else {
-      showTransientRelayNotice('Host suspend queued: the PC sleeps once all agents are done.', 7000);
+      showTransientRelayNotice(t('bots.suspend.queuedBusy', 'Host suspend queued: the PC sleeps once all agents are done.'), 7000);
     }
   } finally {
     suspendHostInFlight = false;
@@ -286,11 +299,11 @@ export async function cancelQueuedHostSuspend() {
     const result = await cancelHostSuspend();
     closeSummaryModal();
     if (!result?.ok) {
-      alert('Failed to cancel the queued host suspend');
+      alert(t('bots.suspend.cancelQueuedFailed', 'Failed to cancel the queued host suspend'));
       return;
     }
     if (result.state) applyHostSuspendState(result.state);
-    showTransientRelayNotice(result.cancelled ? 'Queued host suspend cancelled.' : 'No host suspend was pending.', 4000);
+    showTransientRelayNotice(result.cancelled ? t('bots.suspend.cancelled', 'Queued host suspend cancelled.') : t('bots.suspend.nonePending', 'No host suspend was pending.'), 4000);
   } finally {
     suspendHostInFlight = false;
     setSummaryModalLoading(false);
@@ -310,19 +323,19 @@ export async function confirmEmptyQueue() {
       });
     } catch (error) {
       closeSummaryModal();
-      alert(`Failed to empty queue: ${error?.message || 'unknown error'}`);
+      alert(t('bots.queue.failedWith', 'Failed to empty queue: {error}', { error: error?.message || t('common.error.unknown', 'unknown error') }));
       return;
     }
     closeSummaryModal();
     if (!result?.ok) {
-      alert('Failed to empty queue');
+      alert(t('bots.queue.failed', 'Failed to empty queue'));
       return;
     }
     const droppedCount = Number(result.droppedCount || 0);
     if (droppedCount <= 0) {
-      showTransientRelayNotice('Queue is already empty.');
+      showTransientRelayNotice(t('bots.queue.alreadyEmpty', 'Queue is already empty.'));
     } else {
-      showTransientRelayNotice(`Queue emptied: dropped ${droppedCount} row${droppedCount === 1 ? '' : 's'}.`, 6000);
+      showTransientRelayNotice(tp('bots.queue.emptied', { one: 'Queue emptied: dropped {count} row.', other: 'Queue emptied: dropped {count} rows.' }, { count: droppedCount }), 6000);
     }
     const status = await refreshWorkspaceRootHints();
     menuDeps.syncQueueStatusMenuEntry(status);
@@ -358,20 +371,20 @@ export async function confirmRestartWebRelay() {
     }
     closeSummaryModal();
     if (!result?.ok) {
-      alert('Failed to queue relay restart');
+      alert(t('bots.restart.queueFailed', 'Failed to queue relay restart'));
       return;
     }
     if (result.accepted === false) {
-      showTransientRelayNotice('Relay is already shutting down/restarting.', 7000);
+      showTransientRelayNotice(t('bots.restart.already', 'Relay is already shutting down/restarting.'), 7000);
       return;
     }
     if (result.status === 'shutting_down') {
-      showTransientRelayNotice('Nothing was running: the relay is restarting now.', 7000);
+      showTransientRelayNotice(t('bots.restart.now', 'Nothing was running: the relay is restarting now.'), 7000);
       return;
     }
     const queue = result.queue || {};
     showTransientRelayNotice(
-      `Relay restart queued (pending=${Number(queue.pendingCount || 0)}, processing=${Number(queue.processingCount || 0)}).`,
+      t('bots.restart.queued', 'Relay restart queued (pending={pending}, processing={processing}).', { pending: Number(queue.pendingCount || 0), processing: Number(queue.processingCount || 0) }),
       7000,
     );
   } finally {

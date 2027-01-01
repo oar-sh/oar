@@ -7,6 +7,12 @@
 // The page cannot load shared/ (the relay serves server/public only), so the
 // keys and what each provider can switch are copied from
 // shared/session-tools.mjs here; session-tools-view.test.mjs pins the copy.
+import { t, tp } from './i18n-core.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepLabel = (label, value) => t('common.sep.label', '{label}: {value}', { label, value });
+
 export const OAR_TOOL_KEYS = Object.freeze(['relay_tool', 'preview']);
 const BUILTIN_TOOL_KEYS = Object.freeze(['builtin.shell', 'builtin.edit', 'builtin.read', 'builtin.web', 'builtin.subagents', 'builtin.skills']);
 export const SESSION_TOOL_KEYS = Object.freeze([...OAR_TOOL_KEYS, ...BUILTIN_TOOL_KEYS]);
@@ -49,67 +55,74 @@ export function defaultTools({ providerDefault, globalDefault } = {}) {
 }
 
 export const TOOLS_TEXT = Object.freeze({
-  tabTools: 'Tools',
-  matrixTool: 'Tool',
-  columnGlobal: 'Global',
-  valueOn: 'On',
-  valueOff: 'Off',
-  valueGlobal: 'Global',
+  get tabTools() { return t('tasks.tools.tab', 'Tools'); },
+  get matrixTool() { return t('tasks.tools.matrixTool', 'Tool'); },
+  get columnGlobal() { return t('tasks.tools.global', 'Global'); },
+  get valueOn() { return t('common.choice.on', 'On'); },
+  get valueOff() { return t('common.choice.off', 'Off'); },
+  get valueGlobal() { return t('tasks.tools.global', 'Global'); },
   notSwitchable: '—',
-  notSwitchableTitle: 'Built-in tools cannot be switched for this provider.',
-  newSessionsNote: 'Changes apply to new sessions.',
-  noToolsProviders: 'Claude Cloud and OpenAI image sessions have no OAR tools, so they have no tool selection.',
-  applyAll: 'Set all sessions to default',
-  applyProvider: (provider) => `Apply to ${provider} sessions`,
-  applyTitle: 'Set sessions to default',
-  applyConfirm: (count) => `Apply these defaults to ${count} open ${count === 1 ? 'session' : 'sessions'}? Running turns keep their tools until they end.`,
-  applyConfirmButton: 'Apply',
-  applyNothing: (count) => (count === 1
-    ? 'The one open session already has these defaults.'
-    : `All ${count} open sessions already have these defaults.`),
-  applyNone: 'There are no open sessions to apply the defaults to.',
-  applyDone: (changed) => `Applied to ${changed} ${changed === 1 ? 'session' : 'sessions'}.`,
-  loading: 'Loading the tool defaults…',
-  loadFailed: 'The tool defaults could not be loaded.',
-  saveFailed: 'The change could not be saved.',
-  providerLinePrefix: 'Tools for new sessions:',
-  builtinAllOn: 'built-in tools on',
-  builtinSomeOff: (off, total) => `${off} of ${total} built-in kinds off`,
-  sessionNote: 'Applies from the next turn. A switched-off tool is hidden from the agent and refused if it is called anyway.',
-  sessionNoTools: 'No OAR tools in this session.',
-  sessionNoBuiltins: 'Built-in tools cannot be switched for this provider.',
-  cursorSubagentsHint: 'Cursor sub-agents keep their own tools unless sub-agents are off too.',
-  sessionReset: 'Reset to default',
-  differsFromDefault: 'Differs from the default',
-  sessionOarGroup: 'OAR tools',
-  sessionBuiltinGroup: 'Built-in tools',
-  sessionMcpGroup: 'MCP servers',
-  mcpNextTurn: 'An MCP server switched on is on from the next turn.',
-  mcpNotWired: (provider) => `Unavailable: not wired for ${provider} sessions yet`,
-  mcpDisabled: 'disabled in Settings',
+  get notSwitchableTitle() { return t('tasks.tools.builtinsFixed', 'Built-in tools cannot be switched for this provider.'); },
+  get newSessionsNote() { return t('tasks.tools.newSessionsNote', 'Changes apply to new sessions.'); },
+  get noToolsProviders() { return t('tasks.tools.noToolsProviders', 'Claude Cloud and OpenAI image sessions have no OAR tools, so they have no tool selection.'); },
+  get applyAll() { return t('tasks.tools.applyAll', 'Set all sessions to default'); },
+  applyProvider: (provider) => t('tasks.tools.applyProvider', 'Apply to {provider} sessions', { provider }),
+  get applyTitle() { return t('tasks.tools.applyTitle', 'Set sessions to default'); },
+  applyConfirm: (count) => tp('tasks.tools.applyConfirm', {
+    one: 'Apply these defaults to {count} open session? Running turns keep their tools until they end.',
+    other: 'Apply these defaults to {count} open sessions? Running turns keep their tools until they end.',
+  }, { count }),
+  get applyConfirmButton() { return t('tasks.tools.apply', 'Apply'); },
+  applyNothing: (count) => tp('tasks.tools.applyNothing', {
+    one: 'The one open session already has these defaults.',
+    other: 'All {count} open sessions already have these defaults.',
+  }, { count }),
+  get applyNone() { return t('tasks.tools.applyNone', 'There are no open sessions to apply the defaults to.'); },
+  applyDone: (changed) => tp('tasks.tools.applyDone', { one: 'Applied to {count} session.', other: 'Applied to {count} sessions.' }, { count: changed }),
+  get loading() { return t('tasks.tools.loading', 'Loading the tool defaults…'); },
+  get loadFailed() { return t('tasks.tools.loadFailed', 'The tool defaults could not be loaded.'); },
+  get saveFailed() { return t('tasks.tools.saveFailed', 'The change could not be saved.'); },
+  get providerLinePrefix() { return t('tasks.tools.linePrefix', 'Tools for new sessions:'); },
+  get builtinAllOn() { return t('tasks.tools.builtinAllOn', 'built-in tools on'); },
+  builtinSomeOff: (off, total) => t('tasks.tools.builtinSomeOff', '{off} of {total} built-in kinds off', { off, total }),
+  get sessionNote() { return t('tasks.tools.sessionNote', 'Applies from the next turn. A switched-off tool is hidden from the agent and refused if it is called anyway.'); },
+  get sessionNoTools() { return t('tasks.tools.sessionNoTools', 'No OAR tools in this session.'); },
+  get sessionNoBuiltins() { return t('tasks.tools.builtinsFixed', 'Built-in tools cannot be switched for this provider.'); },
+  get cursorSubagentsHint() { return t('tasks.tools.cursorSubagents', 'Cursor sub-agents keep their own tools unless sub-agents are off too.'); },
+  get sessionReset() { return t('tasks.tools.reset', 'Reset to default'); },
+  get differsFromDefault() { return t('tasks.tools.differs', 'Differs from the default'); },
+  get sessionOarGroup() { return t('tasks.tools.oarGroup', 'OAR tools'); },
+  get sessionBuiltinGroup() { return t('tasks.tools.builtinGroup', 'Built-in tools'); },
+  get sessionMcpGroup() { return t('tasks.tools.mcpGroup', 'MCP servers'); },
+  get mcpNextTurn() { return t('tasks.tools.mcpNextTurn', 'An MCP server switched on is on from the next turn.'); },
+  mcpNotWired: (provider) => t('tasks.tools.mcpNotWired', 'Unavailable: not wired for {provider} sessions yet', { provider }),
+  get mcpDisabled() { return t('tasks.tools.mcpDisabled', 'disabled in Settings'); },
   mcpReason: Object.freeze({
-    not_served: 'The OAR gateway does not serve its transport yet',
-    secret_missing: 'Its secret is missing in Settings',
-    tools_unaccepted: 'Its tools are not accepted in Settings',
-    package_unchecked: 'Its package is not confirmed in Settings',
-    down: 'Server down',
+    get not_served() { return t('tasks.tools.mcp.notServed', 'The OAR gateway does not serve its transport yet'); },
+    get secret_missing() { return t('tasks.tools.mcp.secretMissing', 'Its secret is missing in Settings'); },
+    get tools_unaccepted() { return t('tasks.tools.mcp.toolsUnaccepted', 'Its tools are not accepted in Settings'); },
+    get package_unchecked() { return t('tasks.tools.mcp.packageUnchecked', 'Its package is not confirmed in Settings'); },
+    get down() { return t('tasks.tools.mcp.down', 'Server down'); },
   }),
-  mcpAllowList: (count) => `Allow-list: ${count} ${count === 1 ? 'tool' : 'tools'}`,
-  mcpMatrixHint: 'MCP server (off unless set on)',
-  composerOff: (count) => `🧰 ${count} off`,
-  composerOffTitle: (count) => `${count} ${count === 1 ? 'tool' : 'tools'} off in this session`,
+  mcpAllowList: (count) => tp('tasks.tools.mcpAllowList', { one: 'Allow-list: {count} tool', other: 'Allow-list: {count} tools' }, { count }),
+  get mcpMatrixHint() { return t('tasks.tools.mcpMatrixHint', 'MCP server (off unless set on)'); },
+  composerOff: (count) => `🧰 ${t('tasks.tools.composerOff', '{count} off', { count })}`,
+  composerOffTitle: (count) => tp('tasks.tools.composerOffTitle', { one: '{count} tool off in this session', other: '{count} tools off in this session' }, { count }),
 });
+
+// A label whose name and hint read t() when shown.
+const toolLabel = (name, hint) => Object.freeze({ get name() { return typeof name === 'function' ? name() : name; }, get hint() { return hint(); } });
 
 /** Each key's name and what it covers. */
 export const TOOL_LABELS = Object.freeze({
-  relay_tool: Object.freeze({ name: 'relay_tool', hint: 'Sessions, projects, pipelines, browser, schedules and asks' }),
-  preview: Object.freeze({ name: 'preview', hint: 'Publish previews of apps and folders' }),
-  'builtin.shell': Object.freeze({ name: 'Shell', hint: 'Run commands, background shells, monitors' }),
-  'builtin.edit': Object.freeze({ name: 'Edit files', hint: 'Write and edit files' }),
-  'builtin.read': Object.freeze({ name: 'Read files', hint: 'Read, list and search files' }),
-  'builtin.web': Object.freeze({ name: 'Web', hint: 'Fetch pages, web search' }),
-  'builtin.subagents': Object.freeze({ name: 'Sub-agents', hint: 'Sub-agents and tasks' }),
-  'builtin.skills': Object.freeze({ name: 'Skills', hint: 'Skills and slash commands' }),
+  relay_tool: toolLabel('relay_tool', () => t('tasks.tools.hint.relayTool', 'Sessions, projects, pipelines, browser, schedules and asks')),
+  preview: toolLabel('preview', () => t('tasks.tools.hint.preview', 'Publish previews of apps and folders')),
+  'builtin.shell': toolLabel(() => t('tasks.tools.name.shell', 'Shell'), () => t('tasks.tools.hint.shell', 'Run commands, background shells, monitors')),
+  'builtin.edit': toolLabel(() => t('tasks.tools.name.edit', 'Edit files'), () => t('tasks.tools.hint.edit', 'Write and edit files')),
+  'builtin.read': toolLabel(() => t('tasks.tools.name.read', 'Read files'), () => t('tasks.tools.hint.read', 'Read, list and search files')),
+  'builtin.web': toolLabel(() => t('tasks.tools.name.web', 'Web'), () => t('tasks.tools.hint.web', 'Fetch pages, web search')),
+  'builtin.subagents': toolLabel(() => t('tasks.tools.name.subagents', 'Sub-agents'), () => t('tasks.tools.hint.subagents', 'Sub-agents and tasks')),
+  'builtin.skills': toolLabel(() => t('tasks.tools.name.skills', 'Skills'), () => t('tasks.tools.hint.skills', 'Skills and slash commands')),
 });
 
 /** The matrix columns' names, in the matrix order. */
@@ -142,7 +155,7 @@ const normalizeProvider = (provider) => String(provider || '').trim().toLowerCas
 export const isMcpKey = (key) => typeof key === 'string' && /^mcp\.[a-z][a-z0-9_-]{1,23}$/.test(key);
 const labelOf = (key, provider = '') => {
   const label = TOOL_LABELS[key] || (isMcpKey(key) ? { name: key.slice(4), hint: TOOLS_TEXT.mcpMatrixHint } : { name: key, hint: '' });
-  return provider === 'cursor' && key === 'builtin.subagents' ? { ...label, hint: `. ${TOOLS_TEXT.cursorSubagentsHint}` } : label;
+  return provider === 'cursor' && key === 'builtin.subagents' ? { name: label.name, hint: `. ${TOOLS_TEXT.cursorSubagentsHint}` } : label;
 };
 const providerLabel = (provider) => TOOLS_PROVIDER_LABELS[provider] || provider;
 
@@ -217,7 +230,7 @@ function globalCell(payload, key) {
     key,
     value: cellValue(payload?.global, key, { global: true }),
     options: GLOBAL_OPTIONS,
-    label: `${labelOf(key).name}: ${TOOLS_TEXT.columnGlobal}`,
+    label: sepLabel(labelOf(key).name, TOOLS_TEXT.columnGlobal),
   });
 }
 
@@ -230,7 +243,7 @@ function providerCell(payload, provider, key) {
     key,
     value: cellValue(payload?.providers?.[provider], key),
     options: PROVIDER_OPTIONS,
-    label: `${labelOf(key).name}: ${providerLabel(provider)}`,
+    label: sepLabel(labelOf(key).name, providerLabel(provider)),
   });
 }
 
@@ -284,7 +297,9 @@ export function providerToolsLineText(payload, provider) {
   const tools = toolsDefaultFromPayload(payload, type);
   const switchable = switchableFor(payload, type);
   const parts = OAR_TOOL_KEYS.filter((key) => switchable.includes(key))
-    .map((key) => `${labelOf(key).name} ${tools[key] ? 'on' : 'off'}`);
+    .map((key) => (tools[key]
+      ? t('tasks.tools.lineOn', '{name} on', { name: labelOf(key).name })
+      : t('tasks.tools.lineOff', '{name} off', { name: labelOf(key).name })));
   const builtins = switchable.filter((key) => !OAR_TOOL_KEYS.includes(key));
   if (builtins.length) {
     const off = builtins.filter((key) => tools[key] === false).length;

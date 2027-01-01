@@ -1,4 +1,5 @@
 import { autoResize, isMobileComposerViewport } from './store.js';
+import { escapeHtml, t } from './i18n-core.mjs';
 
 const LAST_EMOJI_STORAGE_KEY = 'copilot_last_emoji';
 const DEFAULT_EMOJI = '🙂';
@@ -61,7 +62,7 @@ function ensureEmojiChoices() {
   if (!popup || popup.dataset.bound === '1') return;
   popup.dataset.bound = '1';
   popup.innerHTML = EMOJI_CHOICES
-    .map((emoji) => `<button class="emoji-choice" type="button" data-emoji="${emoji}" aria-label="Insert ${emoji}">${emoji}</button>`)
+    .map((emoji) => `<button class="emoji-choice" type="button" data-emoji="${emoji}" aria-label="${escapeHtml(t('composer.emoji.insert', 'Insert {emoji}', { emoji }))}">${emoji}</button>`)
     .join('');
   popup.addEventListener('click', (event) => {
     const target = event.target?.closest?.('.emoji-choice');

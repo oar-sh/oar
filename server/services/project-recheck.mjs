@@ -106,6 +106,8 @@ export function createProjectRecheck({ parts, outbox, remote = () => null, regis
     const steps = Array.isArray(answer?.done) ? answer.done : [];
     // A merged mark's check alone verified nothing: no watch, no re-check.
     if (steps.some((item) => item?.step === 'merged') && !steps.some((item) => item?.step === 'state')) return;
+    // External evidence is checked once, never watched or re-checked.
+    if (steps.some((item) => item?.external) || answer?.external) return;
     const taken = steps.find((item) => item?.step === 'state') || answer;
     if (taken?.unchanged === true) return;
     if (commitCheck?.result === 'ok' && watch()) {

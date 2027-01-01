@@ -42,6 +42,7 @@ import {
   toTrimmedString,
 } from './plan-usage-contract.mjs';
 import { tokenTwin } from './plan-usage-tokens.mjs';
+import { fmtMoneyServer, fmtThousandsServer, tServer, tpServer } from '../i18n.mjs';
 
 export const CLAUDE_PROVIDER_ID = 'claude';
 export const CLAUDE_LABEL = 'Claude';
@@ -50,13 +51,40 @@ export const CLAUDE_USAGE_URL = 'https://claude.ai/settings/usage';
 
 // Fixed windows, in display order. Model-scoped windows are appended after
 // these from the server-supplied `model_scoped[]` array.
+// The labels here are the English the snapshot stores; the card names a
+// window through windowLabel() in the reader's language.
 const WINDOW_LABELS = [
-  ['five_hour', 'Current session (5 h)', 'primary'],
-  ['seven_day', 'Weekly limit', 'primary'],
-  ['seven_day_sonnet', 'Weekly Sonnet', 'secondary'],
-  ['seven_day_opus', 'Weekly Opus', 'secondary'],
-  ['seven_day_oauth_apps', 'Weekly (OAuth apps)', 'secondary'],
+  ['five_hour', 'Current session (5 h)', 'primary'], // i18n-ignore: stored snapshot label; the card shows windowLabel()
+  ['seven_day', 'Weekly limit', 'primary'], // i18n-ignore: stored snapshot label; the card shows windowLabel()
+  ['seven_day_sonnet', 'Weekly Sonnet', 'secondary'], // i18n-ignore: stored snapshot label; the card shows windowLabel()
+  ['seven_day_opus', 'Weekly Opus', 'secondary'], // i18n-ignore: stored snapshot label; the card shows windowLabel()
+  ['seven_day_oauth_apps', 'Weekly (OAuth apps)', 'secondary'], // i18n-ignore: stored snapshot label; the card shows windowLabel()
 ];
+
+const MODEL_SCOPED_PREFIX = 'model_scoped:';
+const WEEKLY_PREFIX = 'Weekly ';
+
+/**
+ * A window's label as the card shows it: the fixed windows by id, a
+ * model-scoped one as "Weekly <model>" (the model name stays as the provider
+ * sent it), any other as stored.
+ */
+function windowLabel(window, locale = 'en') {
+  const stored = toTrimmedString(window?.label) || '';
+  switch (window?.id) {
+    case 'five_hour': return tServer(locale, 'planUsage.claude.window.fiveHour', 'Current session (5 h)');
+    case 'seven_day': return tServer(locale, 'planUsage.claude.window.sevenDay', 'Weekly limit');
+    // The model names stay as they are: "Weekly {model}" like the model-scoped windows.
+    case 'seven_day_sonnet': return tServer(locale, 'planUsage.claude.window.weeklyModel', 'Weekly {model}', { model: 'Sonnet' });
+    case 'seven_day_opus': return tServer(locale, 'planUsage.claude.window.weeklyModel', 'Weekly {model}', { model: 'Opus' });
+    case 'seven_day_oauth_apps': return tServer(locale, 'planUsage.claude.window.sevenDayOauthApps', 'Weekly (OAuth apps)');
+    default: break;
+  }
+  if (String(window?.id || '').startsWith(MODEL_SCOPED_PREFIX) && stored.startsWith(WEEKLY_PREFIX) && stored.length > WEEKLY_PREFIX.length) {
+    return tServer(locale, 'planUsage.claude.window.weeklyModel', 'Weekly {model}', { model: stored.slice(WEEKLY_PREFIX.length) });
+  }
+  return stored;
+}
 
 function normalizeWindow(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -200,7 +228,7 @@ export function normalizeClaudePlanUsage(raw) {
 }
 
 function modelScopedWindowId(displayName) {
-  return `model_scoped:${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  return `${MODEL_SCOPED_PREFIX}${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
 }
 
 // `limits[]` of the account endpoint names the two fixed windows by kind.
@@ -416,47 +444,56 @@ export function createClaudeBehaviorScanClaims({
 }
 
 /** "25 min", "3 h 5 min", "2 d 4 h": how long ago, in plain words. */
-function formatAge(ms) {
+function formatAge(ms, locale = 'en') {
   const minutes = Math.max(1, Math.round(ms / 60_000));
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 60) return tServer(locale, 'planUsage.claude.age.minutes', '{minutes} min', { minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return minutes % 60 ? `${hours} h ${minutes % 60} min` : `${hours} h`;
+  if (hours < 24) {
+    return minutes % 60
+      ? tServer(locale, 'planUsage.claude.age.hoursMinutes', '{hours} h {minutes} min', { hours, minutes: minutes % 60 })
+      : tServer(locale, 'planUsage.claude.age.hours', '{hours} h', { hours });
+  }
   const days = Math.floor(hours / 24);
-  return hours % 24 ? `${days} d ${hours % 24} h` : `${days} d`;
+  return hours % 24
+    ? tServer(locale, 'planUsage.claude.age.daysHours', '{days} d {hours} h', { days, hours: hours % 24 })
+    : tServer(locale, 'planUsage.claude.age.days', '{days} d', { days });
 }
 
-function formatDuration(ms) {
+function formatDuration(ms, locale = 'en') {
   const value = toFiniteNumber(ms);
   if (value === null || value < 0) return null;
   const totalSeconds = Math.round(value / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 60) return tServer(locale, 'planUsage.claude.duration.seconds', '{seconds}s', { seconds: totalSeconds });
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  if (minutes < 60) return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  if (minutes < 60) {
+    return seconds
+      ? tServer(locale, 'planUsage.claude.duration.minutesSeconds', '{minutes}m {seconds}s', { minutes, seconds })
+      : tServer(locale, 'planUsage.claude.duration.minutes', '{minutes}m', { minutes });
+  }
   const hours = Math.floor(minutes / 60);
-  return `${hours}h ${minutes % 60}m`;
+  return tServer(locale, 'planUsage.claude.duration.hoursMinutes', '{hours}h {minutes}m', { hours, minutes: minutes % 60 });
 }
 
-function formatTokens(value) {
+function formatTokens(value, locale = 'en') {
   const numeric = toFiniteNumber(value);
   if (numeric === null) return null;
   const abs = Math.abs(numeric);
   if (abs < 1000) return String(Math.round(numeric));
-  if (abs < 1_000_000) return `${(numeric / 1000).toFixed(1)}k`;
-  return `${(numeric / 1_000_000).toFixed(1)}M`;
+  return fmtThousandsServer(locale, numeric);
 }
 
-function formatUsd(value) {
+function formatUsd(value, locale = 'en') {
   const numeric = roundCurrency(value);
-  return numeric === null ? null : `$${numeric.toFixed(2)}`;
+  return numeric === null ? null : fmtMoneyServer(locale, numeric, 'USD') ?? `$${numeric.toFixed(2)}`;
 }
 
-/** "$12.50" for dollars (or an unnamed currency), "12.50 EUR" for any other. */
-export function formatClaudeMoney(amount, currency = null) {
+/** "$12.50" for dollars (or an unnamed currency), "12.50 EUR" for any other; the locale's currency format in another language. */
+export function formatClaudeMoney(amount, currency = null, locale = 'en') {
   const numeric = roundCurrency(amount);
   if (numeric === null) return null;
   const code = toTrimmedString(currency)?.toUpperCase() || 'USD';
-  return code === 'USD' ? `$${numeric.toFixed(2)}` : `${numeric.toFixed(2)} ${code}`;
+  return fmtMoneyServer(locale, numeric, code) ?? (code === 'USD' ? `$${numeric.toFixed(2)}` : `${numeric.toFixed(2)} ${code}`);
 }
 
 /**
@@ -487,91 +524,96 @@ function sessionModelTokens(entry) {
  */
 export function buildClaudeSessionSections(session, {
   idPrefix = 'claude',
-  sessionLabel = 'Latest session totals',
-  modelsLabel = 'By model (session)',
-  costLabel = 'Session cost (estimate)',
-  costHint = 'Client-side estimate, not a billing statement',
+  locale = 'en',
+  sessionLabel = tServer(locale, 'planUsage.claude.session.label', 'Latest session totals'),
+  modelsLabel = tServer(locale, 'planUsage.claude.session.modelsLabel', 'By model (session)'),
+  costLabel = tServer(locale, 'planUsage.claude.session.costLabel', 'Session cost (estimate)'),
+  costHint = tServer(locale, 'planUsage.claude.session.costHint', 'Client-side estimate, not a billing statement'),
 } = {}) {
   if (!session || typeof session !== 'object') return [];
   const sections = [];
   const rows = [];
-  const cost = formatUsd(session.totalCostUsd);
+  const cost = formatUsd(session.totalCostUsd, locale);
   const modelTokens = (Array.isArray(session.modelUsage) ? session.modelUsage : []).map(sessionModelTokens).filter((value) => value !== null);
   if (cost) {
     rows.push({
       label: costLabel,
       value: cost,
       hint: costHint,
-      tokens: modelTokens.length ? tokenTwin(modelTokens.reduce((sum, value) => sum + value, 0), 'All models of the session, the four token kinds together') : null,
+      tokens: modelTokens.length ? tokenTwin(modelTokens.reduce((sum, value) => sum + value, 0), tServer(locale, 'planUsage.claude.session.tokensHint', 'All models of the session, the four token kinds together'), locale) : null,
     });
   }
-  const apiDuration = formatDuration(session.totalApiDurationMs);
-  if (apiDuration) rows.push({ label: 'API time', value: apiDuration });
-  const wallDuration = formatDuration(session.totalDurationMs);
-  if (wallDuration) rows.push({ label: 'Wall-clock time', value: wallDuration });
-  if (toFiniteNumber(session.totalLinesAdded) !== null) rows.push({ label: 'Lines added', value: String(session.totalLinesAdded) });
-  if (toFiniteNumber(session.totalLinesRemoved) !== null) rows.push({ label: 'Lines removed', value: String(session.totalLinesRemoved) });
+  const apiDuration = formatDuration(session.totalApiDurationMs, locale);
+  if (apiDuration) rows.push({ label: tServer(locale, 'planUsage.claude.session.apiTime', 'API time'), value: apiDuration });
+  const wallDuration = formatDuration(session.totalDurationMs, locale);
+  if (wallDuration) rows.push({ label: tServer(locale, 'planUsage.claude.session.wallTime', 'Wall-clock time'), value: wallDuration });
+  if (toFiniteNumber(session.totalLinesAdded) !== null) rows.push({ label: tServer(locale, 'planUsage.claude.session.linesAdded', 'Lines added'), value: String(session.totalLinesAdded) });
+  if (toFiniteNumber(session.totalLinesRemoved) !== null) rows.push({ label: tServer(locale, 'planUsage.claude.session.linesRemoved', 'Lines removed'), value: String(session.totalLinesRemoved) });
   const sessionSection = buildDetailSection({ id: `${idPrefix}-session`, label: sessionLabel, rows });
   if (sessionSection) sections.push(sessionSection);
 
   const modelRows = (Array.isArray(session.modelUsage) ? session.modelUsage : []).map((entry) => ({
     label: entry.model,
-    value: formatUsd(entry.costUsd) ?? '—',
+    value: formatUsd(entry.costUsd, locale) ?? '—',
     hint: [
-      formatTokens(entry.inputTokens) ? `in ${formatTokens(entry.inputTokens)}` : null,
-      formatTokens(entry.outputTokens) ? `out ${formatTokens(entry.outputTokens)}` : null,
-      formatTokens(entry.cacheReadTokens) ? `cache r ${formatTokens(entry.cacheReadTokens)}` : null,
-      formatTokens(entry.cacheWriteTokens) ? `cache w ${formatTokens(entry.cacheWriteTokens)}` : null,
+      formatTokens(entry.inputTokens, locale) ? tServer(locale, 'planUsage.claude.session.tokensIn', 'in {tokens}', { tokens: formatTokens(entry.inputTokens, locale) }) : null,
+      formatTokens(entry.outputTokens, locale) ? tServer(locale, 'planUsage.claude.session.tokensOut', 'out {tokens}', { tokens: formatTokens(entry.outputTokens, locale) }) : null,
+      formatTokens(entry.cacheReadTokens, locale) ? tServer(locale, 'planUsage.claude.session.cacheRead', 'cache r {tokens}', { tokens: formatTokens(entry.cacheReadTokens, locale) }) : null,
+      formatTokens(entry.cacheWriteTokens, locale) ? tServer(locale, 'planUsage.claude.session.cacheWrite', 'cache w {tokens}', { tokens: formatTokens(entry.cacheWriteTokens, locale) }) : null,
     ].filter(Boolean).join(' · ') || null,
-    tokens: tokenTwin(sessionModelTokens(entry)),
+    tokens: tokenTwin(sessionModelTokens(entry), null, locale),
   }));
   const modelSection = buildDetailSection({ id: `${idPrefix}-models`, label: modelsLabel, rows: modelRows });
   if (modelSection) sections.push(modelSection);
   return sections;
 }
 
-function attributionRows(entries, limit = 6) {
+function requestsHint(count, locale) {
+  return count === null ? null : tpServer(locale, 'planUsage.claude.behaviors.requests', { one: '{count} request', other: '{count} requests' }, { count });
+}
+
+function attributionRows(entries, locale, limit = 6) {
   return entries.slice(0, limit).map((entry) => ({
     label: entry.name,
     value: `${entry.pct.toFixed(1)}%`,
-    hint: entry.count === null ? null : `${entry.count} requests`,
+    hint: requestsHint(entry.count, locale),
   }));
 }
 
-function behaviorSections(behaviors) {
+function behaviorSections(behaviors, locale = 'en') {
   if (!behaviors) return [];
   const sections = [];
-  for (const [key, window, windowLabel] of [
-    ['day', behaviors.day, 'Last 24 hours'],
-    ['week', behaviors.week, 'Last 7 days'],
+  for (const [key, window, windowName] of [
+    ['day', behaviors.day, tServer(locale, 'planUsage.claude.behaviors.lastDay', 'Last 24 hours')],
+    ['week', behaviors.week, tServer(locale, 'planUsage.claude.behaviors.lastWeek', 'Last 7 days')],
   ]) {
     if (!window) continue;
     const rows = [];
-    if (window.requestCount !== null) rows.push({ label: 'API requests', value: String(window.requestCount) });
-    if (window.sessionCount !== null) rows.push({ label: 'Sessions', value: String(window.sessionCount) });
+    if (window.requestCount !== null) rows.push({ label: tServer(locale, 'planUsage.claude.behaviors.apiRequests', 'API requests'), value: String(window.requestCount) });
+    if (window.sessionCount !== null) rows.push({ label: tServer(locale, 'planUsage.claude.behaviors.sessions', 'Sessions'), value: String(window.sessionCount) });
     for (const entry of window.behaviors.slice(0, 6)) {
-      rows.push({ label: entry.name, value: `${entry.pct.toFixed(1)}%`, hint: entry.count === null ? null : `${entry.count} requests` });
+      rows.push({ label: entry.name, value: `${entry.pct.toFixed(1)}%`, hint: requestsHint(entry.count, locale) });
     }
     sections.push(buildDetailSection({
       id: `claude-behaviors-${key}`,
-      label: `What is driving usage — ${windowLabel}`,
+      label: tServer(locale, 'planUsage.claude.behaviors.label', 'What is driving usage — {window}', { window: windowName }),
       // The SDK is explicit that this comes from a local transcript scan, so it
       // must not be presented as an account-wide figure.
-      note: 'Approximate, from local transcripts on this machine only. Categories overlap.',
+      note: tServer(locale, 'planUsage.claude.behaviors.note', 'Approximate, from local transcripts on this machine only. Categories overlap.'),
       rows,
     }));
 
     for (const [attrKey, attrLabel, list] of [
-      ['agents', 'Agents', window.agents],
-      ['skills', 'Skills', window.skills],
-      ['plugins', 'Plugins', window.plugins],
-      ['mcp', 'MCP servers', window.mcpServers],
+      ['agents', tServer(locale, 'planUsage.claude.behaviors.agents', 'Agents'), window.agents],
+      ['skills', tServer(locale, 'planUsage.claude.behaviors.skills', 'Skills'), window.skills],
+      ['plugins', tServer(locale, 'planUsage.claude.behaviors.plugins', 'Plugins'), window.plugins],
+      ['mcp', tServer(locale, 'planUsage.claude.behaviors.mcpServers', 'MCP servers'), window.mcpServers],
     ]) {
       if (!list.length) continue;
       sections.push(buildDetailSection({
         id: `claude-${attrKey}-${key}`,
-        label: `${attrLabel} — ${windowLabel}`,
-        rows: attributionRows(list),
+        label: tServer(locale, 'planUsage.claude.behaviors.kindLabel', '{kind} — {window}', { kind: attrLabel, window: windowName }),
+        rows: attributionRows(list, locale),
       }));
     }
   }
@@ -593,14 +635,16 @@ export function buildClaudePlanCard({
   message = null,
   account = null,
   now = Date.now(),
+  locale = 'en',
 } = {}) {
   const nowMs = toMs(now);
+  const usageLink = { label: tServer(locale, 'planUsage.claude.usageSettingsLink', 'Claude usage settings'), url: CLAUDE_USAGE_URL };
   if (!configured) {
     return buildUnavailableCard({
       provider: CLAUDE_PROVIDER_ID,
       label: CLAUDE_LABEL,
       status: STATUS_NOT_CONFIGURED,
-      message: 'Claude is not enabled in provider settings.',
+      message: tServer(locale, 'planUsage.claude.notEnabled', 'Claude is not enabled in provider settings.'),
     });
   }
   const live = normalizeClaudeAccountUsage(account?.usage);
@@ -613,8 +657,8 @@ export function buildClaudePlanCard({
       label: CLAUDE_LABEL,
       status: STATUS_UNAVAILABLE,
       message: toTrimmedString(message)
-        || 'No Claude usage captured yet. Run a Claude turn — usage is read from the live session and never from a hidden extra turn.',
-      links: [{ label: 'Claude usage settings', url: CLAUDE_USAGE_URL }],
+        || tServer(locale, 'planUsage.claude.noUsageYet', 'No Claude usage captured yet. Run a Claude turn — usage is read from the live session and never from a hidden extra turn.'),
+      links: [usageLink],
     });
   }
 
@@ -626,7 +670,7 @@ export function buildClaudePlanCard({
   for (const window of windows) {
     meters.push(buildMeter({
       id: `claude-${window.id}`,
-      label: window.label,
+      label: windowLabel(window, locale),
       unit: 'percent',
       utilization: window.utilization,
       resetAt: window.resetsAt,
@@ -639,13 +683,13 @@ export function buildClaudePlanCard({
   if (extra && (extra.isEnabled || extra.usedCredits !== null || extra.monthlyLimit !== null)) {
     meters.push(buildMeter({
       id: 'claude-extra-usage',
-      label: 'Extra usage credits',
+      label: tServer(locale, 'planUsage.claude.extraUsage.label', 'Extra usage credits'),
       unit: extra.currency && extra.currency.toUpperCase() !== 'USD' ? 'credits' : 'usd',
       money: true,
       used: extraUsageAmount(extra.usedCredits, extra.decimalPlaces),
       allowance: extraUsageAmount(extra.monthlyLimit, extra.decimalPlaces),
       utilization: extra.utilization,
-      note: extra.isEnabled ? null : 'Extra usage is disabled for this account',
+      note: extra.isEnabled ? null : tServer(locale, 'planUsage.claude.extraUsage.disabled', 'Extra usage is disabled for this account'),
       emphasis: 'secondary',
     }));
   }
@@ -654,8 +698,8 @@ export function buildClaudePlanCard({
   if (hasLive && live.breakdown.length) {
     details.push(buildDetailSection({
       id: 'claude-week-by-product',
-      label: 'This week by product',
-      note: 'Share of this week’s usage per product, as claude.ai reports it. Cloud sessions count under Claude Code.',
+      label: tServer(locale, 'planUsage.claude.byProduct.label', 'This week by product'),
+      note: tServer(locale, 'planUsage.claude.byProduct.note', 'Share of this week’s usage per product, as claude.ai reports it. Cloud sessions count under Claude Code.'),
       rows: live.breakdown.map((row) => ({ label: row.name, value: `${Math.round(row.percent * 10) / 10}%` })),
     }));
   }
@@ -663,12 +707,17 @@ export function buildClaudePlanCard({
   if (prepaid && prepaid.amount !== 0) {
     details.push(buildDetailSection({
       id: 'claude-credits',
-      label: 'Credits',
-      rows: [{ label: 'Prepaid credits', value: formatClaudeMoney(prepaid.amount, prepaid.currency), hint: 'Balance of the organisation', money: true }],
+      label: tServer(locale, 'planUsage.claude.credits.label', 'Credits'),
+      rows: [{
+        label: tServer(locale, 'planUsage.claude.credits.prepaid', 'Prepaid credits'),
+        value: formatClaudeMoney(prepaid.amount, prepaid.currency, locale),
+        hint: tServer(locale, 'planUsage.claude.credits.prepaidHint', 'Balance of the organisation'),
+        money: true,
+      }],
     }));
   }
-  details.push(...buildClaudeSessionSections(usage?.session));
-  details.push(...behaviorSections(usage?.behaviors));
+  details.push(...buildClaudeSessionSections(usage?.session, { locale }));
+  details.push(...behaviorSections(usage?.behaviors, locale));
 
   const notes = [];
   if (hasLive) {
@@ -676,14 +725,14 @@ export function buildClaudePlanCard({
     // the CLI login reaches has a field for them.
     notes.push({
       id: 'claude-limit-resets',
-      text: 'Limit resets (full / 5-hour) are shown on claude.ai only.',
-      link: { label: 'Open the usage page', url: CLAUDE_USAGE_URL },
+      text: tServer(locale, 'planUsage.claude.limitResetsNote', 'Limit resets (full / 5-hour) are shown on claude.ai only.'),
+      link: { label: tServer(locale, 'planUsage.claude.openUsagePage', 'Open the usage page'), url: CLAUDE_USAGE_URL },
     });
   } else {
     if (toTrimmedString(account?.error)) {
       notes.push({
         id: 'claude-live-unavailable',
-        text: `Live account usage could not be read, so this is the reading of the last Claude turn. ${toTrimmedString(account.error)}`,
+        text: tServer(locale, 'planUsage.claude.liveUnavailable', 'Live account usage could not be read, so this is the reading of the last Claude turn. {error}', { error: toTrimmedString(account.error) }),
       });
     }
     const carriedReads = windows
@@ -691,12 +740,13 @@ export function buildClaudePlanCard({
       .map((window) => Date.parse(toIsoTimestamp(window.readAt) || ''))
       .filter(Number.isFinite);
     if (carriedReads.length) {
-      const age = formatAge(nowMs - Math.min(...carriedReads));
+      const age = formatAge(nowMs - Math.min(...carriedReads), locale);
       notes.push({
         id: 'claude-windows-carried',
-        text: carriedReads.length === 1
-          ? `The last Claude turn did not report every plan limit; one bar is from a turn ${age} ago.`
-          : `The last Claude turn did not report every plan limit; ${carriedReads.length} bars are from turns up to ${age} ago.`,
+        text: tpServer(locale, 'planUsage.claude.windowsCarried', {
+          one: 'The last Claude turn did not report every plan limit; one bar is from a turn {age} ago.',
+          other: 'The last Claude turn did not report every plan limit; {count} bars are from turns up to {age} ago.',
+        }, { count: carriedReads.length, age }),
       });
     }
   }
@@ -707,13 +757,13 @@ export function buildClaudePlanCard({
   let missingMessage = null;
   if (planLimitsMissing) {
     if (hasLive || usage?.rateLimitsAvailable) {
-      missingMessage = 'Plan rate limits were not reported for this session.';
+      missingMessage = tServer(locale, 'planUsage.claude.missing.notReported', 'Plan rate limits were not reported for this session.');
     } else if (usage?.rateLimitsUnknown) {
-      missingMessage = 'The last Claude turn could not read the plan limits; they show again after a turn that does.';
+      missingMessage = tServer(locale, 'planUsage.claude.missing.unknown', 'The last Claude turn could not read the plan limits; they show again after a turn that does.');
     } else if (subscriptionType) {
-      missingMessage = 'The Claude login does not grant access to the plan limits (no profile scope), so only session cost is available.';
+      missingMessage = tServer(locale, 'planUsage.claude.missing.noProfileScope', 'The Claude login does not grant access to the plan limits (no profile scope), so only session cost is available.');
     } else {
-      missingMessage = 'This session authenticates without claude.ai plan limits (API key or third-party provider), so only session cost is available.';
+      missingMessage = tServer(locale, 'planUsage.claude.missing.noPlanLimits', 'This session authenticates without claude.ai plan limits (API key or third-party provider), so only session cost is available.');
     }
   }
   return buildProviderCard({
@@ -730,6 +780,6 @@ export function buildClaudePlanCard({
     meters: resolvedMeters,
     details: details.filter(Boolean),
     notes,
-    links: [{ label: 'Claude usage settings', url: CLAUDE_USAGE_URL }],
+    links: [usageLink],
   });
 }

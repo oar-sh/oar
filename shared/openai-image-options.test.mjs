@@ -141,3 +141,37 @@ test('summary line: count, sizes, model, cost when known', () => {
   assert.equal(formatOpenAIImageSummary({ images: [{}], model: '' }), '1 image');
   assert.equal(formatOpenAIImageSummary({ images: [{ width: 1, height: 1 }], costUsd: 0.004 }), '1 image · 1x1 · ~USD 0.004');
 });
+
+test('imageOptionsForProvider: the rules of openai and qwen, none for others', async () => {
+  const shared = await import('./openai-image-options.mjs');
+  const qwen = await import('./qwen-image-options.mjs');
+  const openai = shared.imageOptionsForProvider('openai');
+  assert.equal(openai.provider, 'openai');
+  assert.equal(openai.limits, OPENAI_IMAGE_LIMITS);
+  assert.equal(openai.families, shared.OPENAI_IMAGE_FAMILIES);
+  assert.equal(openai.optionKeys, shared.OPENAI_IMAGE_OPTION_KEYS);
+  assert.equal(openai.validate, validateOpenAIImageOptions);
+  assert.equal(openai.isModel('gpt-image-2'), true);
+  assert.equal(openai.modelFamily('dall-e-3'), 'dall-e-3');
+  assert.equal(shared.imageOptionsForProvider(' OpenAI '), openai);
+
+  const rules = shared.imageOptionsForProvider('qwen');
+  assert.equal(rules.provider, 'qwen');
+  assert.equal(rules.limits, qwen.QWEN_IMAGE_LIMITS);
+  assert.equal(rules.families, qwen.QWEN_IMAGE_FAMILIES);
+  assert.equal(rules.optionKeys, qwen.QWEN_IMAGE_OPTION_KEYS);
+  assert.equal(rules.validate, qwen.normalizeQwenImageOptions);
+  assert.equal(rules.isModel('qwen-image-3.5'), true);
+  assert.equal(rules.isModel('gpt-image-2'), false);
+  assert.equal(rules.modelFamily('qwen-image-3.5'), 'qwen-image');
+  assert.equal(rules.limits.inputImagesMax, 10);
+  assert.equal(rules.validate({ quality: 'high' }).ok, false);
+
+  assert.deepEqual(shared.IMAGE_OPTION_PROVIDERS, ['openai', 'qwen']);
+  for (const provider of ['claude', '', null, undefined, 'toString', '__proto__']) {
+    assert.equal(shared.imageOptionsForProvider(provider), null, String(provider));
+  }
+  // OpenAI's own values are the ones they were.
+  assert.equal(OPENAI_IMAGE_LIMITS.inputImagesMax, 4);
+  assert.equal(OPENAI_IMAGE_LIMITS.countMax, 4);
+});

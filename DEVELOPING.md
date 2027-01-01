@@ -113,7 +113,7 @@ is on disk or tracked, and the pre-push hook refuses a commit that has one besid
 (`server/pnpm-workspace.test.mjs` holds it). Install exactly that version, without scripts:
 
 ```sh
-npm install -g pnpm@11.29.1 --ignore-scripts --min-release-age-exclude=pnpm
+npm install -g pnpm@11.29.1 --ignore-scripts
 pnpm --version   # 11.29.1
 ```
 
@@ -121,13 +121,10 @@ Where nothing may be installed globally, put pnpm into the checkout's gitignored
 and run it from there:
 
 ```sh
-npm install --prefix .tools/pnpm --ignore-scripts --no-save --min-release-age-exclude=pnpm pnpm@11.29.1
+npm install --prefix .tools/pnpm --ignore-scripts --no-save pnpm@11.29.1
 .tools/pnpm/node_modules/.bin/pnpm --version   # 11.29.1
 .tools/pnpm/node_modules/.bin/pnpm install --frozen-lockfile
 ```
-
-`--min-release-age-exclude=pnpm` needs npm 11.17.0 or newer and is there for
-[the pnpm 11.29.1 exception](#the-pnpm-11291-exception).
 
 CI (`.github/workflows/unit.yml`, `e2e.yml`) fetches the pnpm 11.29.1 tarball from
 registry.npmjs.org on every run, refuses it unless its sha512 is the one `packageManager` names,
@@ -150,7 +147,7 @@ itself a link to another checkout's.
 
 ```yaml
 minimumReleaseAge: 30240           # 21 days, in minutes: no version published less than 21 days ago
-minimumReleaseAgeExclude: [...]    # dated exceptions, see below
+minimumReleaseAgeExclude: []      # dated exceptions, see below
 trustPolicy: no-downgrade          # no version with weaker publish evidence than an earlier one
 blockExoticSubdeps: true           # no dependency of a dependency from git or a tarball URL
 ignoreScripts: true                # no install script runs
@@ -181,23 +178,6 @@ overrides: { source-map-js: 1.2.2 }
   (`server/npm-install-scripts.test.mjs`).
 - `ignoreScripts` still lets `pnpm test` and `pnpm run <script>` run that script; the package has
   no pre- or post-scripts.
-
-### The pnpm 11.29.1 exception
-
-pnpm 11.29.1 was published on 2026-12-10T19:51:31Z, so it is 21 days old only at
-**2026-12-31 19:51Z**. It is used before that: the older 11.x releases that are old enough bundle
-versions of tar, cross-spawn, glob and minimatch with known holes. The exception is written down
-in two places:
-
-- the entry `pnpm@11.29.1  # published 2026-12-10T19:51:31Z` under `minimumReleaseAgeExclude` in
-  `pnpm-workspace.yaml`. pnpm does not age-check the exact `packageManager` pin, so the entry is a
-  record, held by the test;
-- `--min-release-age-exclude=pnpm` in the commands under [Getting pnpm](#getting-pnpm). CI
-  passes no such flag (it installs the checked tarball as a local file).
-
-`server/pnpm-workspace.test.mjs` fails from 2026-12-31 19:51Z while the entry is still there (and
-fails if a workflow passes `--min-release-age-exclude` for a package without an entry). Then the
-entry and the flag in this file go in one change.
 
 ### npm 11.17 or newer for the npm tools
 
@@ -313,7 +293,9 @@ user's and npm's own config. None of the rules above applies there. What holds t
   (`scripts/pnpm-lock.mjs` converts it: the runtime part only, no devDependency, nothing per
   platform, every `resolved` the registry.npmjs.org tarball, better-sqlite3's `"gypfile": false`
   written, and a self-check that every dependency resolves by Node's lookup to the version the lock
-  names), and prints the tarball's path; publish exactly that file (`npm publish <tarball>`). The
+  names), and prints the tarball's path; publish exactly that file (`npm publish <tarball>`; a
+  release candidate, named X.Y.Z-rc.N, with `npm publish --tag rc <tarball>`, never under
+  `latest`; see the Updates section of `server/README.md`). The
   checkout never holds an `npm-shrinkwrap.json` (`scripts/pack-release.test.mjs`), and no install
   runs a script for it. npm 11 installs the published package's whole tree from it, dependencies
   of dependencies included. **npm 12 ignores a shrinkwrap inside a package** and never packs one
@@ -643,7 +625,7 @@ Common routes:
 - File access: `/api/files/*`, `/api/files-preview/*`, `/api/repo/tree`, `/api/drives/*`
 - Git: `/api/git/status`, `/api/git/diff`, `/api/git/pull`, `/api/git/remote` (the New Chat modal of a Claude Cloud chat)
 - Previews: `/api/previews`, `/api/previews/:token` (publish a local dev server; see `docs/preview-servers.md`)
-- Remote relays: `/api/relay/identity`, `/api/remote-relays`, `/api/remote-relays/:id`, `/api/remote-relays/:id/check`, `/api/remote-relays/pair`, `/api/settings/remote-relays`, `/api/settings/agent-sessions`; agent tool calls go through `/api/remote-relays/tool`, and workers read `/api/remote-relays/inflight` (`/api/remote-relays/summary` counts the remotes; no worker reads it: every session carries `relay_tool`). With agent sessions on, the relay itself is a target of the tool (its name, or `this`): the dispatcher (`server/services/remote-relay-dispatcher.mjs`) hands such a call to the loopback client (`server/services/remote-relay-loopback.mjs`), which runs it through the relay's own Express handler in-process, with the relay's token and the `x-oar-remote-*` headers. A session an agent creates here therefore goes through the same routes as one a paired relay creates (bootstrap, message, conversation, questions, cancel-turn, archive); the inbound switch does not apply to a loopback request, and it alone may store an origin with `local: true`
+- Remote relays: `/api/relay/identity`, `/api/remote-relays`, `/api/remote-relays/:id`, `/api/remote-relays/:id/check`, `/api/remote-relays/pair`, `/api/settings/remote-relays`, `/api/settings/agent-sessions`; agent tool calls go through `/api/remote-relays/tool`, and workers read `/api/remote-relays/inflight` (`/api/remote-relays/summary` counts the remotes; no worker reads it: every session carries `relay_tool`), and `oar relays` reads `/api/remote-relays/local-list` (the `oar` command's token over loopback only). With agent sessions on, the relay itself is a target of the tool (its name, or `this`): the dispatcher (`server/services/remote-relay-dispatcher.mjs`) hands such a call to the loopback client (`server/services/remote-relay-loopback.mjs`), which runs it through the relay's own Express handler in-process, with the relay's token and the `x-oar-remote-*` headers. A session an agent creates here therefore goes through the same routes as one a paired relay creates (bootstrap, message, conversation, questions, cancel-turn, archive); the inbound switch does not apply to a loopback request, and it alone may store an origin with `local: true`
 - Uploads: `/api/upload`, `/api/upload/:sha256/content`
 - Chat bots: `/api/bots` (GET: the bots, never a token; POST: add one with `{ name, token }`, checked with Telegram's getMe), `/api/bots/:id` (PATCH: `{ name?, flags? }`, the four notice flags; DELETE: the bot, its token and its links), `/api/bots/:id/token` (POST: `{ token }`, a new token for the same bot, checked with getMe, links kept; write only), `/api/bots/:id/link-code` (POST: a single-use start code for `/start CODE`, 10 minutes), `/api/bots/:id/unlink-chat` (POST), `/api/bots/:id/restart-poll` (POST: poll a stopped bot again, the chat link kept; no token in or out), `/api/bots/:id/sessions/:conversationId` (POST: link a session, the bot's first link its default, 409 for an archived one; DELETE: unlink, also of an archived one; the oldest live link left becomes the default, else the oldest archived one), `/api/bots/:id/sessions/:conversationId/default` (POST: make a linked session the default, 409 `BOT_SESSION_ARCHIVED` for an archived one). Person-only. A bot in GET has `sessions`, `[{ conversationId, isDefault, archived }]`. An archived session keeps its links; while it is archived, `telegram-bot-outbound.mjs` sends nothing for it to the bots it is linked to (other bots go by their flags) and `telegram-bot-inbound.mjs` answers a plain message to it as the default, a reply to its message and `/use` on it (by number, or by a name no live session matches) with a short text and queues nothing. The bots are wired in `server/services/telegram-bot-wiring.mjs`; `server/services/telegram-bot-service.mjs` long-polls each bot (it stops on a 409 conflict or a refused token) and links the chat that sends the code. The e2e specs point a test relay's bots at a fake Telegram (`tests/fake-telegram-api.mjs`) with `tests/telegram-fake-preload.mjs`, the only writer of the wiring's `TELEGRAM_TEST_HOOK`; the wiring takes it only as a loopback http URL, and no env var or setting reaches it.
 - Chat bots, webhook mode: `/api/bots/:id/mode` (POST: `{ mode: 'polling' | 'webhook' }`; person-only; webhook mode calls Telegram's setWebhook with the relay's public https address and a fresh random secret, polling calls deleteWebhook; a bot never polls and takes webhooks at once). `/api/telegram/:botId/webhook` (POST) is public by design (`TELEGRAM_WEBHOOK_API_ROUTES`): Telegram cannot send the relay's credentials, so it is fenced by `X-Telegram-Bot-Api-Secret-Token`, compared in constant time with that bot's stored SHA-256 of the secret (the secret itself is not kept, logged or shown). Every refusal is the same empty 401. Routes in `server/routes/telegram-webhook-routes.mjs`.
@@ -1861,6 +1843,52 @@ relay, and no test can turn them off.
 Each is escaped file-wide by naming `path.posix` / `path.win32` / `win32`, gating with `skip`, or
 annotating a line `host-platform:` (real host behavior is under test) or `platform-agnostic:` (the
 value never reaches path semantics — e.g. an HTTP route path, which is `/`-separated everywhere).
+
+## Translations (i18n)
+
+The app speaks English, German, Spanish, French, Japanese and Chinese (Simplified and Traditional),
+with OAR's own small library on the browser's `Intl` and no dependency.
+
+- **English stays in the code.** `t('composer.send', 'Send')`, `t('composer.editing', 'Editing {name}', { name })`,
+  `tp('explorer.files', { one: '{count} file', other: '{count} files' }, { count })` and
+  `tHtml(key, english, params)` (params escaped; only `<b> <i> <code> <br>` survive in a value) come from
+  `server/public/app/i18n-core.mjs`; the relay's person texts use `tServer(locale, key, english, params)`
+  from `server/i18n.mjs`. The English argument is the fallback, so English output never depends on a catalog.
+  Formats: `fmtDate`, `fmtNumber`, `fmtPercent`, `fmtBytes`, `fmtRelative`, `fmtList`, `fmtCurrency`. Dates and
+  numbers follow `formatLocale(ui, browserLocale)`, which `loadLocale` hands to `setActiveLocale`: in English the
+  browser's own locale (as `toLocaleString` did), in another language the browser's tag when it is the same
+  language (`de-AT` for German), else the language itself; without a browser locale (the relay), the UI locale.
+  Output that is parsed or sent to an agent keeps a fixed locale, marked `// i18n-ignore: <reason>`.
+- **Relay errors shown to a person** go through `errorText(err)` from `api-client.js`: the catalog's
+  `errors.<code in camelCase>` when the relay's answer has a `code`, else the relay's own English.
+- **What is not translated:** anything an agent reads (tool results, injected notes, errors returned to agents),
+  logs, thrown internal errors, the `oar` CLI, and every text an agent or pipeline wrote. Protocol values that
+  are compared as text (card choice values) stay as they are; translate only OAR's displayed label.
+- **Keys** are `<area>.<thing>[.<detail>]`, 2-4 camelCase segments; the first segment is the area's key prefix
+  from `server/public/app/i18n/areas.mjs`. A key names meaning, not wording. A key built at run time is declared
+  in its area's `dynamicKeys`. Static markup uses `data-i18n="key"`, `data-i18n-html="key"` and
+  `data-i18n-attr="title:key;placeholder:key"`; the English stays in the markup.
+- **Catalogs:** `server/public/app/i18n/<area>/<lang>.json` (web areas) and `server/i18n/<area>/<lang>.json`
+  (relay areas), flat and sorted; `<area>/en.json` is generated, never edited by hand.
+  `server/public/app/i18n/dist/<lang>.json` holds one bundle per language, built from all areas: the browser
+  fetches only its language's bundle, the relay reads the same files, and the package ships only the bundles.
+- **Commands:** `pnpm run i18n:extract [--area <key>]` rewrites en.json from the code and rebuilds the bundles;
+  `pnpm run i18n:bundle` rebuilds the bundles; `pnpm run i18n:check` runs the gate
+  (`server/public/app/i18n-gate.test.mjs`, also part of `pnpm test`): valid and current catalogs, current bundles,
+  one English per key, no stale keys, the same placeholders and tags as English, every key for the languages an
+  area lists as `translated`, and, in areas marked `converted`, no English outside `t*()` in their files or pinned
+  in their tests (mark a deliberate literal `// i18n-ignore: <reason>`).
+- **A merge conflict in `dist/*.json`** is never resolved by hand: take either side, run `pnpm run i18n:bundle`
+  and commit its output. `pnpm run land` rebuilds the bundles and stops when they were not current.
+- **Tests** pin English through the catalog: `tEn(key, params)` from `server/public/app/i18n-test-helper.mjs`
+  (unit tests) or `tests/i18n-en.mjs` (specs) returns the en.json text and throws on a missing key. Tests run in
+  English: Playwright pins `locale: 'en-US'`, and unit tests never read the host's locale: they give the
+  translator a fixed browser locale, or compare with `Intl`'s own output for the same locale.
+- **The setting** is per device (`oar_locale` in the browser's storage: `auto`, the default, follows the browser's
+  languages; Settings → Appearance → Language overrides it, and a change reloads the app). The app tells the relay
+  the locale of the device in use (`app_settings.ui_locale_last`), which cards, Telegram and push follow.
+  `?i18n=pseudo` (or the setting `en-XA`) shows the pseudo-locale, which marks every translated text with `⟦…⟧`
+  and lengthens it, to find English left in the code and layouts that clip.
 
 ## Browser libraries
 

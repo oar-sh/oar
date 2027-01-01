@@ -7,6 +7,10 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 
 import { repoRoot, startRelayServer } from "./relay-server-harness.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
+
+const STATE_RUNNING = escapeRe(tEn("providers.cliInstall.stateRunning"));
+const STATE_FINISHED = escapeRe(tEn("providers.cliInstall.stateFinished"));
 
 /**
  * Installing a provider CLI from Settings → Providers, and the chat-error CTA
@@ -169,7 +173,7 @@ test.describe.serial("Provider CLI install rows", () => {
     await page.locator("#summary-modal-body button", { hasText: confirmLabel }).click();
     await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
 
-    await expect(logSummary(page, providerId)).toHaveText(/^Running · /);
+    await expect(logSummary(page, providerId)).toHaveText(new RegExp(`^${STATE_RUNNING} · `));
     await expect(cancelBtn(page, providerId)).toBeVisible();
     // The log is a <details>; open it so its text is actually rendered.
     await page.locator(`#cli-${providerId}-log-details summary`).click();
@@ -178,7 +182,7 @@ test.describe.serial("Provider CLI install rows", () => {
     await expect(logBody(page, providerId)).toContainText("Resolving latest release");
     await expect(logBody(page, providerId)).not.toContainText("Installed ");
 
-    await expect(logSummary(page, providerId)).toHaveText(/^Finished · /, { timeout: 30_000 });
+    await expect(logSummary(page, providerId)).toHaveText(new RegExp(`^${STATE_FINISHED} · `), { timeout: 30_000 });
   }
 
   test.beforeAll(async () => {
@@ -202,7 +206,7 @@ test.describe.serial("Provider CLI install rows", () => {
     await openProviderSettings(page, "grok");
 
     // The host has a real grok/claude/copilot; the relay must see none of them.
-    await expect(status(page, "grok")).toHaveText("Not installed");
+    await expect(status(page, "grok")).toHaveText(tEn("providers.cliInstall.notInstalled"));
     await expect(status(page, "grok")).toHaveAttribute("data-state", "unconfigured");
     await expect(installBtn(page, "grok")).toBeVisible();
     await expect(installBtn(page, "grok")).toBeEnabled();
@@ -211,7 +215,7 @@ test.describe.serial("Provider CLI install rows", () => {
     await expect(migrateBtn(page, "grok")).toBeHidden();
 
     await openProviderSettings(page, "copilot");
-    await expect(status(page, "copilot")).toHaveText("Not installed");
+    await expect(status(page, "copilot")).toHaveText(tEn("providers.cliInstall.notInstalled"));
     await expect(installBtn(page, "copilot")).toBeVisible();
     // The relay installs the CLI; the login stays in a terminal.
     await expect(note(page, "copilot")).toContainText("run copilot once in a terminal on the relay host and log in");
@@ -241,7 +245,7 @@ test.describe.serial("Provider CLI install rows", () => {
       const bubble = page.locator(".msg.assistant .msg-bubble", { hasText: "relay.grok-cli-missing" });
       await expect(bubble).toBeVisible();
       const ctas = bubble.locator(".msg-error-cta button");
-      await expect(ctas).toHaveText(["Install Grok CLI", "Grok settings"]);
+      await expect(ctas).toHaveText([tEn("relays.cta.installGrokCLI"), tEn("relays.cta.grokSettings")]);
 
       await ctas.first().click();
       // The CTA lands where the state lives: the Grok panel renders the log.
@@ -250,7 +254,7 @@ test.describe.serial("Provider CLI install rows", () => {
       // bubble. The command named is the vendor's own literal, even though the
       // stub is what this relay will actually run.
       await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
-      await expect(page.locator("#summary-modal-title")).toHaveText("Install Grok CLI");
+      await expect(page.locator("#summary-modal-title")).toHaveText(tEn("providers.cliInstall.titleInstall", { cli: "Grok CLI" }));
       // host-platform: the sheet quotes the descriptor entry for the platform
       // the relay under test runs on, so the expected literal follows it.
       const windowsRelay = process.platform === "win32"; // host-platform: sheet quotes this platform's descriptor
@@ -262,9 +266,9 @@ test.describe.serial("Provider CLI install rows", () => {
       await expect(page.locator("#summary-modal-body")).toContainText(
         windowsRelay ? "%USERPROFILE%\\.grok\\bin" : "~/.grok/bin",
       );
-      await expect(page.locator("#summary-modal-body")).toContainText("without sudo");
+      await expect(page.locator("#summary-modal-body")).toContainText(tEn("providers.cliInstall.confirmQuestion"));
 
-      await page.locator("#summary-modal-body button", { hasText: "Cancel" }).click();
+      await page.locator("#summary-modal-body button", { hasText: tEn("common.action.cancel") }).click();
       await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
     } finally {
       await fetch(`${relay.baseUrl}/api/conversation/${conversationId}`, {
@@ -277,7 +281,7 @@ test.describe.serial("Provider CLI install rows", () => {
   test("Install streams the log and lands on a row with the version and path", async ({ page, request }) => {
     await loadApp(page);
     await openProviderSettings(page, "grok");
-    await runActionFromRow(page, "grok", "install", "Install");
+    await runActionFromRow(page, "grok", "install", tEn("common.action.install"));
 
     // host-platform: the stub installs the same launcher shape a real install
     // leaves behind on each platform, so the resolved path carries .cmd on a
@@ -288,7 +292,7 @@ test.describe.serial("Provider CLI install rows", () => {
     await expect(status(page, "grok")).toContainText(installedPath);
     // `grok update --check --json` really ran against the freshly installed
     // binary, so the row can say which side of an update it is on.
-    await expect(status(page, "grok")).toContainText("up to date");
+    await expect(status(page, "grok")).toContainText(tEn("providers.cliInstall.upToDate"));
     await expect(status(page, "grok")).toHaveAttribute("data-state", "active");
     // Installed means Update from here on, never Install again.
     await expect(installBtn(page, "grok")).toBeHidden();
@@ -326,12 +330,12 @@ test.describe.serial("Provider CLI install rows", () => {
     // `grok update`, not a re-run of the install script: the CLI self-updates
     // (`installer: "internal"` in its update check).
     await updateBtn(page, "grok").click();
-    await expect(page.locator("#summary-modal-title")).toHaveText("Update Grok CLI");
+    await expect(page.locator("#summary-modal-title")).toHaveText(tEn("providers.cliInstall.titleUpdate", { cli: "Grok CLI" }));
     await expect(page.locator("#summary-modal-body")).toContainText("grok update");
-    await page.locator("#summary-modal-body button", { hasText: "Update" }).click();
+    await page.locator("#summary-modal-body button", { hasText: tEn("common.action.update") }).click();
     await expect(page.locator("#summary-modal")).not.toHaveClass(/visible/);
 
-    await expect(logSummary(page, "grok")).toHaveText(/^Finished · grok update$/, { timeout: 30_000 });
+    await expect(logSummary(page, "grok")).toHaveText(new RegExp(`^${STATE_FINISHED} · grok update$`), { timeout: 30_000 });
     await expectVersion(page, "grok", INSTALLED_VERSION);
     await expect(status(page, "grok")).not.toContainText(OLDER_VERSION);
     await dismissBtn(page, "grok").click();
@@ -347,11 +351,11 @@ test.describe.serial("Provider CLI install rows", () => {
     // The doctor warning is quoted verbatim — they are the CLI's own words, and
     // the migration note spells out the consequence rather than hiding it.
     await expect(note(page, "claude")).toContainText("npm global folder isn't writable");
-    await expect(note(page, "claude")).toContainText("The npm copy stays where it is");
+    await expect(note(page, "claude")).toContainText(tEn("providers.cliInstall.migrateNote"));
     await expect(migrateBtn(page, "claude")).toBeVisible();
-    await expect(migrateBtn(page, "claude")).toHaveText("Switch to native installer");
+    await expect(migrateBtn(page, "claude")).toHaveText(tEn("providers.cliInstall.migrateButton"));
 
-    await runActionFromRow(page, "claude", "migrate", "Switch to the native installer");
+    await runActionFromRow(page, "claude", "migrate", tEn("providers.cliInstall.migrate"));
 
     // The migration really replaced what the relay resolves, so the row stops
     // offering it — it is never a standing option, only the fix for this case.

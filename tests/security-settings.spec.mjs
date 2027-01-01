@@ -5,7 +5,15 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 import { localhostOrigin, waitForApp } from "./helpers/browser-signin.mjs";
+
+// A pinned English text with "@@" where a value goes, as an anchored pattern.
+function enRe(key, params) {
+  return new RegExp("^" + escapeRe(tEn(key, params)).split("@@").join(".+") + "$");
+}
+// This browser's row title: its label and the "this browser" tag.
+const thisBrowserRe = (label) => new RegExp("^" + escapeRe(`${label} ${tEn("security.sessions.thisBrowser")}`) + "$");
 
 /**
  * Settings → Security, end to end, on a relay of its own (a new relay token
@@ -82,16 +90,16 @@ test.describe.serial("Settings → Security", () => {
     await expect(sessionRows(mainPage)).toHaveCount(1);
     const mine = sessionRows(mainPage).first();
     await expect(mine).toHaveAttribute("data-current", "true");
-    await expect(mine.locator(".security-current-tag")).toHaveText("this browser");
-    await expect(mine.locator(".security-session-meta")).toContainText("with the relay token");
-    await expect(mine.locator(".security-session-meta")).toContainText("last seen just now");
-    await expect(mainPage.locator("#security-token-status")).toContainText("Set, stored as a hash.");
+    await expect(mine.locator(".security-current-tag")).toHaveText(tEn("security.sessions.thisBrowser"));
+    await expect(mine.locator(".security-session-meta")).toContainText(tEn("security.method.token"));
+    await expect(mine.locator(".security-session-meta")).toContainText(tEn("security.sessions.lastSeen", { when: tEn("common.ago.round.justNow") }));
+    await expect(mainPage.locator("#security-token-status")).toContainText(tEn("security.token.setHashed"));
     await expect(mainPage.locator("#security-signout-others-btn")).toBeDisabled();
     // 3b: given its token on the command line, the relay recommends a new
     // one; its banner was dismissed (the harness), the quiet dot stays.
     const dot = mainPage.locator("#settings-tab-security .settings-tab-dot");
     await expect(dot).toBeVisible();
-    await expect(dot).toHaveAttribute("aria-label", "Recommended");
+    await expect(dot).toHaveAttribute("aria-label", tEn("security.recommended"));
     await expect(mainPage.locator("#security-token-recommended")).toBeVisible();
   });
 
@@ -102,7 +110,7 @@ test.describe.serial("Settings → Security", () => {
     await input.fill("Desk browser");
     await mainPage.locator("#security-rename-save").click();
     await expect(mainPage.locator("#summary-modal")).not.toHaveClass(/visible/);
-    await expect(sessionRows(mainPage).first().locator(".security-session-name")).toHaveText(/^Desk browser this browser$/);
+    await expect(sessionRows(mainPage).first().locator(".security-session-name")).toHaveText(thisBrowserRe("Desk browser"));
     // Stored by the relay: a fresh read has it.
     const names = await mainPage.evaluate(async () => {
       // The cookie alone is refused (a page on another port gets it too): the session's key goes along.
@@ -115,7 +123,7 @@ test.describe.serial("Settings → Security", () => {
   test("safe folders: added with a label, a root refused with the reason, removed again", async () => {
     const folder = path.join(os.tmpdir(), `oar-safe-folder-${randomUUID()}`, "trees");
     const rows = mainPage.locator("#safe-folders-list .safe-folder-row");
-    await expect(mainPage.locator("#safe-folders-status")).toHaveText("No safe folders: every Safety check shows its card.");
+    await expect(mainPage.locator("#safe-folders-status")).toHaveText(tEn("security.safeFolders.none"));
     await mainPage.locator("#safe-folders-path-input").fill(folder);
     await mainPage.locator("#safe-folders-label-input").fill("Trees");
     await mainPage.locator("#safe-folders-add-btn").click();
@@ -125,7 +133,7 @@ test.describe.serial("Settings → Security", () => {
     // The relay refuses a root and says why; the list stays as it was.
     await mainPage.locator("#safe-folders-path-input").fill("/");
     await mainPage.locator("#safe-folders-add-btn").click();
-    await expect(mainPage.locator("#safe-folders-status")).toHaveText(/^Not saved: /);
+    await expect(mainPage.locator("#safe-folders-status")).toHaveText(new RegExp("^" + escapeRe(tEn("security.notSaved", { error: "@@" }).split("@@")[0])));
     await expect(rows).toHaveCount(1);
     // Stored by the relay: a fresh read has it.
     const stored = await mainPage.evaluate(async () => {
@@ -135,13 +143,13 @@ test.describe.serial("Settings → Security", () => {
     expect(stored).toEqual([{ path: folder, label: "Trees" }]);
     await rows.first().locator(".safe-folder-remove").click();
     await expect(rows).toHaveCount(0);
-    await expect(mainPage.locator("#safe-folders-status")).toHaveText("No safe folders: every Safety check shows its card.");
+    await expect(mainPage.locator("#safe-folders-status")).toHaveText(tEn("security.safeFolders.none"));
   });
 
   test("a sign-in link signs a second browser in, once", async ({ browser }) => {
     await mainPage.locator("#security-signin-code-btn").click();
     await expect(mainPage.locator("#security-signin-code")).toBeVisible();
-    await expect(mainPage.locator("#security-signin-expiry")).toHaveText(/^Works once, until .+ \((10|9) min left\)\.$/);
+    await expect(mainPage.locator("#security-signin-expiry")).toHaveText(new RegExp("^" + escapeRe(tEn("security.signin.worksOnce", { until: "@@", left: "##" })).replace("@@", ".+").replace("##", `(?:${[10, 9].map((count) => escapeRe(tEn("security.signin.minutesLeft", { count }))).join("|")})`) + "$"));
     signinLink = await mainPage.locator("#security-signin-link").inputValue();
     expect(SIGNIN_LINK_SHAPE.test(signinLink), "the field holds a sign-in link").toBe(true);
     // The QR code: only after a tap, drawn with its quiet zone.
@@ -180,22 +188,22 @@ test.describe.serial("Settings → Security", () => {
     await expect(sessionRows(mainPage)).toHaveCount(2);
     const other = sessionRows(mainPage).nth(1);
     await expect(other).not.toHaveAttribute("data-current", "true");
-    await expect(other.locator(".security-session-meta")).toContainText("with a sign-in link");
+    await expect(other.locator(".security-session-meta")).toContainText(tEn("security.method.code"));
   });
 
   test("signing the second browser out from here gives it the signed-out gate", async () => {
     const other = sessionRows(mainPage).nth(1);
     await other.locator(".security-signout-btn").click();
-    await expect(mainPage.locator("#summary-modal-title")).toHaveText("Sign out browser");
+    await expect(mainPage.locator("#summary-modal-title")).toHaveText(tEn("security.signOutBrowser.title"));
     await mainPage.locator("#security-confirm-btn").click();
     await expect(sessionRows(mainPage)).toHaveCount(1);
-    await expect(mainPage.locator("#relay-toast")).toContainText("Signed out");
+    await expect(mainPage.locator("#relay-toast")).toContainText(new RegExp(escapeRe(tEn("security.signedOutName", { name: "@@" })).split("@@").join(".+")));
 
     // Its next call is refused: the sign-in box, with the reason, over an
     // open Settings dialog too.
     await secondPage.evaluate(() => window.openSettingsModal("security"));
     await expect(secondPage.locator("#auth-gate")).toBeVisible();
-    await expect(secondPage.locator("#auth-error")).toHaveText("This browser was signed out");
+    await expect(secondPage.locator("#auth-error")).toHaveText(tEn("app.auth.signedOut"));
     await expect(secondPage.locator("#settings-modal")).not.toHaveClass(/visible/);
     await expect(secondPage.locator("#app")).not.toHaveClass(/visible/);
     // This browser is not affected.
@@ -205,15 +213,13 @@ test.describe.serial("Settings → Security", () => {
   test("a new relay token: shown once, the old one refused, this browser stays signed in", async ({ browser }) => {
     const oldToken = relay.token;
     await mainPage.locator("#security-rotate-btn").click();
-    await expect(mainPage.locator("#summary-modal-body")).toContainText(
-      "The current token stops working at once. Signed-in browsers stay signed in; agents keep working.",
-    );
+    await expect(mainPage.locator("#summary-modal-body")).toContainText(tEn("security.token.rotateConfirm"));
     await mainPage.locator("#security-confirm-btn").click();
-    await expect(mainPage.locator("#summary-modal-title")).toHaveText("New relay token");
-    await expect(mainPage.locator("#summary-modal-body")).toContainText("Shown once. Keep it in your password manager.");
-    await expect(mainPage.locator("#summary-modal-body")).toContainText("No paired relay uses this relay's token.");
+    await expect(mainPage.locator("#summary-modal-title")).toHaveText(tEn("security.token.newTitle"));
+    await expect(mainPage.locator("#summary-modal-body")).toContainText(tEn("security.token.shownOnce"));
+    await expect(mainPage.locator("#summary-modal-body")).toContainText(tEn("security.token.noAffected"));
     // The harness's own calls used the token without a browser page.
-    await expect(mainPage.locator(".security-token-last-use")).toHaveText(/^Owner token last used by a non-browser client: .+, from .+\.$/);
+    await expect(mainPage.locator(".security-token-last-use")).toHaveText(enRe("security.token.lastUseFrom", { when: "@@", address: "@@" }));
     await expect(mainPage.locator("#security-new-token")).toHaveAttribute("type", "password");
     expect(await mainPage.locator("#security-new-token").evaluate((input) => input.hasAttribute("name"))).toBe(false);
     let newToken = await mainPage.locator("#security-new-token").inputValue();
@@ -236,7 +242,7 @@ test.describe.serial("Settings → Security", () => {
     // 3b: replaced, so no longer recommended.
     await expect(mainPage.locator("#settings-tab-security .settings-tab-dot")).toHaveCount(0);
     await expect(mainPage.locator("#security-token-recommended")).toBeHidden();
-    await expect(mainPage.locator("#security-token-status")).toContainText("Last replaced just now.");
+    await expect(mainPage.locator("#security-token-status")).toContainText(tEn("security.token.replaced", { when: tEn("common.ago.round.justNow") }));
 
     // The old token: refused to a new browser and to a script.
     const fresh = await browser.newContext();
@@ -260,7 +266,7 @@ test.describe.serial("Settings → Security", () => {
     await waitForApp(mainPage);
     await openSecurity(mainPage);
     await expect(sessionRows(mainPage)).toHaveCount(1);
-    await expect(sessionRows(mainPage).first().locator(".security-session-name")).toHaveText(/^Desk browser this browser$/);
+    await expect(sessionRows(mainPage).first().locator(".security-session-name")).toHaveText(thisBrowserRe("Desk browser"));
   });
 });
 
@@ -349,17 +355,17 @@ test.describe.serial("Settings → Security: the QR code and the rotation dialog
     await page.evaluate(() => window.openSettingsModal("security"));
     await page.locator("#security-rotate-btn").click();
     await page.locator("#security-confirm-btn").click();
-    await expect(page.locator("#summary-modal-title")).toHaveText("New relay token");
+    await expect(page.locator("#summary-modal-title")).toHaveText(tEn("security.token.newTitle"));
     const body = page.locator("#summary-modal-body");
-    await expect(body.locator(".security-token-last-use")).toHaveText(/^Owner token last used by a non-browser client: .+\.$/);
+    await expect(body.locator(".security-token-last-use")).toHaveText(enRe("security.token.lastUse", { when: "@@" }));
     const item = body.locator(".security-affected-relays li", { hasText: "linux-test" });
     await expect(item).toHaveCount(1);
     const open = item.locator(".security-affected-open");
-    await expect(open).toHaveText("Open there");
+    await expect(open).toHaveText(tEn("security.token.openThere"));
     await expect(open).toHaveAttribute("href", `${relayB.baseUrl}/?settings=relays&add-relay=1`);
     await expect(open).toHaveAttribute("target", "_blank");
     await expect(open).toHaveAttribute("rel", "noopener noreferrer");
-    await expect(body.locator(".security-clipboard-hint")).toContainText("clear it once you have pasted it");
+    await expect(body.locator(".security-clipboard-hint")).toContainText(tEn("security.token.clipboardHint"));
     await expect(page.locator("#security-token-user")).toHaveValue(/.+/);
 
     const token = await page.locator("#security-new-token").inputValue();

@@ -9,6 +9,7 @@ import {
   keyList, pageModel, releaseCloseDialogNode, releaseGroupDialogNode, releaseMembersDialogNode, releaseMenuItems, releaseMergedText, releaseNotesDialogNode, releasesModel, renderProjectPage,
   sliceMenuItems, sliceReleaseGroupDialogNode,
 } from './project-page-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Release groups on the project page: the section above the milestones, the
 // group chip on a slice, the owner's menus and dialogs, without the page.
@@ -46,8 +47,8 @@ const page = (extra = {}) => ({
 test('releaseMergedText: merged of the slices not dropped, then pending and dropped; none says so', () => {
   assert.equal(releaseMergedText({ merged: 1, pending: 1, dropped: 1, total: 3 }), '1 of 2 merged · 1 pending · 1 dropped');
   assert.equal(releaseMergedText({ merged: 2, pending: 0, dropped: 0, total: 2 }), '2 of 2 merged');
-  assert.equal(releaseMergedText({ merged: 0, pending: 0, dropped: 0, total: 0 }), 'No slices yet.');
-  assert.equal(releaseMergedText(null), 'No slices yet.');
+  assert.equal(releaseMergedText({ merged: 0, pending: 0, dropped: 0, total: 0 }), tEn('project.release.noSlices'));
+  assert.equal(releaseMergedText(null), tEn('project.release.noSlices'));
 });
 
 test('releasesModel: each group with its state, counts, open slice keys, members as keys, the release record (commit short) or the notes draft; edits only where the ops are allowed', () => {
@@ -61,18 +62,18 @@ test('releasesModel: each group with its state, counts, open slice keys, members
   assert.deepEqual(open.milestoneKeys, ['beds']);
   assert.deepEqual(open.sliceKeys, ['x1']);
   assert.equal(open.mergedText, '1 of 2 merged · 1 pending · 1 dropped');
-  assert.equal(open.progress.label, '1 of 2 verified');
+  assert.equal(open.progress.label, tEn('projects.progress.verifiedOf', { verified: 1, total: 2 }));
   assert.match(open.notesDraft, /### Raised beds/);
   assert.equal(open.release, null);
   assert.deepEqual(shipped.release, { releaseVersion: '1.3.0', commit: '0123456789ab', tag: 'v1.3.0', notes: '## 1.3.0\n- Shed' });
   assert.equal(shipped.notesDraft, '');
   const read = releasesModel([OPEN()], { can: () => false });
   assert.deepEqual([read.add, read.groups[0].menu], [false, false]);
-  assert.deepEqual(releasesModel(null), { groups: [], add: false });
+  assert.deepEqual(releasesModel(null), { groups: [], add: false, sorted: false, hint: '' });
 });
 
 test('releaseMenuItems: an open group Change, Milestones and slices, Close as release, Delete; a released one Change, Edit notes, Reopen, Delete', () => {
-  assert.deepEqual(releaseMenuItems({ state: 'open' }).map((item) => item.label), ['Change…', 'Milestones and slices…', 'Close as release…', 'Delete…']);
+  assert.deepEqual(releaseMenuItems({ state: 'open' }).map((item) => item.label), [tEn('project.releaseMenu.change'), tEn('project.releaseMenu.fill'), tEn('project.releaseMenu.close'), tEn('project.releaseMenu.delete')]);
   assert.deepEqual(releaseMenuItems({ state: 'released' }).map((item) => item.id), ['change', 'notes', 'reopen', 'delete']);
 });
 
@@ -93,7 +94,7 @@ test('the page: Releases above the milestones, each group with key, title, state
   const section = block.querySelector('.project-releases');
   assert.ok(section);
   assert.equal(block.querySelector('.project-milestone, .project-milestone-fold').compareDocumentPosition(section) & 2, 2, 'before the milestones');
-  assert.equal(section.querySelector('.project-releases-title').textContent, 'Releases');
+  assert.equal(section.querySelector('.project-releases-title').textContent, tEn('project.filter.releasesLegend'));
   const rows = [...section.querySelectorAll('.project-release')];
   assert.deepEqual(rows.map((row) => row.dataset.releaseId), ['rel_s', 'rel_a']);
   const open = rows[1];
@@ -102,7 +103,7 @@ test('the page: Releases above the milestones, each group with key, title, state
   assert.equal(open.querySelector('.project-release-state').textContent, 'open');
   assert.equal(open.querySelector('.project-release-merged').textContent, '1 of 2 merged · 1 pending · 1 dropped');
   assert.equal(open.querySelector('.project-release-open').textContent, 'Open: t1');
-  assert.equal(open.querySelector('.project-progress-label').textContent, '1 of 2 verified');
+  assert.equal(open.querySelector('.project-progress-label').textContent, tEn('projects.progress.verifiedOf', { verified: 1, total: 2 }));
   assert.equal(open.querySelector('.project-release-record'), null);
   const shipped = rows[0];
   assert.equal(shipped.querySelector('.project-release-state').textContent, 'released');
@@ -141,7 +142,7 @@ test('the page: read-only and a paired relay\'s page show the groups without any
   assert.equal(none.querySelector('.project-releases'), null);
   // The owner with no group yet: the section's head alone, with "+ add Release".
   const first = renderProjectPage(document, page({ releaseGroups: [] }));
-  assert.equal(first.querySelector('.project-releases-title').textContent, 'Releases');
+  assert.equal(first.querySelector('.project-releases-title').textContent, tEn('project.filter.releasesLegend'));
   assert.equal(first.querySelector('.project-releases > .project-releases-head > [data-page-action="add-release"]').textContent, '+ add Release');
   assert.equal(first.querySelector('.project-release-list'), null);
   assert.equal(first.querySelector('.project-page-milestones .project-page-empty'), null, 'no empty text of its own');
@@ -157,10 +158,10 @@ test('pageModel: a slice carries its release group id and key', () => {
 
 test('the group dialog: Add with key, title and goal; Change prefilled; a released group keeps its key read-only', () => {
   const add = releaseGroupDialogNode(document);
-  assert.equal(add.querySelector('#project-release-group-title').textContent, 'Add release group');
+  assert.equal(add.querySelector('#project-release-group-title').textContent, tEn('project.releaseDialog.addTitle'));
   assert.deepEqual([...add.querySelectorAll('input, textarea')].map((node) => [node.name, node.value]), [['key', ''], ['title', ''], ['goal', '']]);
   assert.equal(add.querySelector('[name="key"]').required, true);
-  assert.equal(add.querySelector('.project-reopen-submit').textContent, 'Add');
+  assert.equal(add.querySelector('.project-reopen-submit').textContent, tEn('common.action.add'));
   const change = releaseGroupDialogNode(document, { group: OPEN() });
   assert.equal(change.querySelector('#project-release-group-title').textContent, 'Change 1.4.0');
   assert.deepEqual([...change.querySelectorAll('input, textarea')].map((node) => node.value), ['1.4.0', 'Spring', 'Beds and paths']);
@@ -177,7 +178,7 @@ test('the close dialog: release version prefilled with the key, commit required,
   assert.deepEqual(['releaseVersion', 'commit', 'tag', 'notes'].map((name) => value(name).value), ['1.4.0', '', '', OPEN().notesDraft.trim()]);
   assert.deepEqual(['releaseVersion', 'commit', 'tag'].map((name) => value(name).required), [true, true, false]);
   assert.match(dialog.querySelector('.project-reopen-lead').textContent, /Not merged or dropped yet: t1/);
-  assert.equal(dialog.querySelector('.project-reopen-submit').textContent, 'Close as release');
+  assert.equal(dialog.querySelector('.project-reopen-submit').textContent, tEn('project.closeDialog.submit'));
   const ready = releaseCloseDialogNode(document, { group: { ...OPEN(), openKeys: [] } });
   assert.match(ready.querySelector('.project-reopen-lead').textContent, /Every slice is merged or dropped/);
 });
@@ -215,11 +216,11 @@ test('the slice\'s Release group dialog: the open groups and None, the current o
   const open = sliceReleaseGroupDialogNode(document, { slice: { key: 't1' }, groups: [SHIPPED(), OPEN()], current: 'rel_a' });
   assert.equal(open.querySelector('#project-slice-release-title').textContent, 'Release group of t1');
   assert.deepEqual(choices(open), ['rel_a*', '-']);
-  assert.deepEqual(labels(open), ['1.4.0', 'None']);
+  assert.deepEqual(labels(open), ['1.4.0', tEn('project.filter.none')]);
   const none = sliceReleaseGroupDialogNode(document, { slice: { key: 'x2' }, groups: [OPEN()], current: '' });
   assert.deepEqual(choices(none), ['rel_a', '-*']);
   const shipped = sliceReleaseGroupDialogNode(document, { slice: { key: 'z' }, groups: [SHIPPED(), OPEN()], current: 'rel_s' });
-  assert.deepEqual(labels(shipped), ['1.3.0 (released)', '1.4.0', 'None']);
+  assert.deepEqual(labels(shipped), ['1.3.0 (released)', '1.4.0', tEn('project.filter.none')]);
 });
 
 test('the page as the relay reads it: a release group of a milestone and a single slice shows its row and its chips', async () => {
@@ -246,4 +247,14 @@ test('the page as the relay reads it: a release group of a milestone and a singl
   assert.equal(chip('h1').textContent, '0.3.0');
   assert.equal(chip('p1').textContent, '0.3.0');
   assert.equal(chip('h2'), null);
+});
+
+test('a release group shows its own usage sums where it unfolds; one without turns shows none', () => {
+  const usageSums = { measure: 'tokens', slices: {}, milestones: {}, releaseGroups: { rel_a: { turns: 2, inputTokens: 1500, outputTokens: 20, cacheTokens: 0 } } };
+  const [shipped, open] = pageModel(page({ usageSums })).blocks.milestones.releases.groups;
+  assert.equal(open.usageText, 'Usage: 2 turns · 1.5k input · 20 output · 0 cache');
+  assert.equal(shipped.usageText, '');
+  const root = renderProjectPage(document, page({ usageSums }));
+  assert.equal(root.querySelector('.project-release[data-release-id="rel_a"] .project-release-usage').textContent, open.usageText);
+  assert.equal(root.querySelector('.project-release[data-release-id="rel_s"] .project-release-usage'), null);
 });

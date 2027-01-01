@@ -9,10 +9,10 @@
 
 import { IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
 import { apiFetch } from './api-client.js';
+import { fmtDate, t } from './i18n-core.mjs';
 
 export const MAINTENANCE_HOLD_SOCKET_EVENT = 'relay_maintenance_hold';
 export const MAINTENANCE_HOLD_RELEASE_PATH = '/api/relay/maintenance-hold/release';
-const RELEASE_LABEL = 'Release now';
 
 let hold = null;
 let releasing = false;
@@ -27,8 +27,8 @@ export function getMaintenanceHold() {
   return hold;
 }
 
-/** "HH:MM" of an ISO time in the device's zone; '' when it is no time. */
-export function maintenanceHoldClock(iso, format = (date) => date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })) {
+/** "HH:MM" of an ISO time in the device's zone and the page's language; '' when it is no time. */
+export function maintenanceHoldClock(iso, format = (date) => fmtDate(date, { hour: '2-digit', minute: '2-digit', hour12: false })) {
   const at = Date.parse(String(iso || ''));
   if (!Number.isFinite(at)) return '';
   try { return String(format(new Date(at)) || ''); } catch { return ''; }
@@ -38,15 +38,17 @@ export function maintenanceHoldClock(iso, format = (date) => date.toLocaleTimeSt
 export function maintenanceHoldBannerText(state, format) {
   if (!state || typeof state !== 'object') return '';
   const pipeline = String(state.by?.pipeline || '').trim();
-  const by = pipeline ? `, by pipeline ${pipeline}` : '';
+  // The pipeline's name stays as its author wrote it.
+  const by = pipeline ? t('bots.hold.byPipeline', ', by pipeline {pipeline}', { pipeline }) : '';
   const since = maintenanceHoldClock(state.since, format);
-  const sinceText = since ? `, since ${since}` : '';
-  if (state.phase === 'rebooting') return `Rebooting the host for planned maintenance${by}…`;
+  const sinceText = since ? t('bots.hold.since', ', since {time}', { time: since }) : '';
+  if (state.phase === 'rebooting') return t('bots.hold.rebooting', 'Rebooting the host for planned maintenance{by}…', { by });
   if (state.phase === 'idle') {
     const until = maintenanceHoldClock(state.until, format);
-    return `Held for planned maintenance: idle, the host may reboot${until ? ` until ${until}` : ''}${sinceText}${by}`;
+    if (until) return t('bots.hold.idleUntil', 'Held for planned maintenance: idle, the host may reboot until {time}{since}{by}', { time: until, since: sinceText, by });
+    return t('bots.hold.idle', 'Held for planned maintenance: idle, the host may reboot{since}{by}', { since: sinceText, by });
   }
-  return `Held for planned maintenance until idle${sinceText}${by}`;
+  return t('bots.hold.held', 'Held for planned maintenance until idle{since}{by}', { since: sinceText, by });
 }
 
 /** The banner's row for the hold, or null when the relay is not held. */
@@ -63,7 +65,7 @@ export function maintenanceHoldRow() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'relay-toast-action pending-action-cancel';
-    button.textContent = releasing ? 'Releasing…' : RELEASE_LABEL;
+    button.textContent = releasing ? t('bots.hold.releasing', 'Releasing…') : t('bots.hold.release', 'Release now');
     button.disabled = releasing;
     button.addEventListener('click', (event) => {
       event.preventDefault();
@@ -107,10 +109,10 @@ export async function releaseMaintenanceHold() {
     });
     if (result?.ok && !refused) {
       hold = result.hold && typeof result.hold === 'object' ? { ...result.hold } : null;
-      showTransientRelayNotice(result.released ? 'Maintenance hold released.' : 'The relay was not held.', 4000);
+      showTransientRelayNotice(result.released ? t('bots.hold.released', 'Maintenance hold released.') : t('bots.hold.notHeld', 'The relay was not held.'), 4000);
       return result;
     }
-    showTransientRelayNotice('Could not release the maintenance hold.', 6000);
+    showTransientRelayNotice(t('bots.hold.releaseFailed', 'Could not release the maintenance hold.'), 6000);
     return result || null;
   } finally {
     releasing = false;

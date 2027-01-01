@@ -4,6 +4,8 @@ import { providerDisplayName } from '../public/app/conversation-provider-indicat
 import { DEFAULT_QUESTION_TIMEOUT_MS } from '../../shared/question-timeout.mjs';
 import { REMOTE_RELAY_APPROVAL_VARIANT_LABELS, remoteConversationUrl } from '../../shared/remote-relay-contract.mjs';
 import { questionPushOpensApp } from './user-only-card.mjs';
+import { SOURCE_LOCALE } from '../public/app/i18n-core.mjs';
+import { normalizeUiLocale, tServer } from '../i18n.mjs';
 
 /**
  * Web Push dispatch: decides whether a push should go out at all (suppressed
@@ -31,7 +33,11 @@ export const NEW_SIGNIN_COALESCE_MS = 5 * 60 * 1000;
 export const NEW_SIGNIN_OPEN_PATH = '?settings=security';
 // A linked browser (via `browser_link`) opens Settings → Browser link.
 export const BROWSER_LINKED_OPEN_PATH = '?settings=browser-link';
-const NEW_SIGNIN_VIA_LABELS = Object.freeze({ token: 'the relay token', code: 'a sign-in link', terminal: 'the terminal' });
+const NEW_SIGNIN_VIA_LABELS = Object.freeze({
+  token: (l) => tServer(l, 'push.signIn.viaToken', 'the relay token'),
+  code: (l) => tServer(l, 'push.signIn.viaCode', 'a sign-in link'),
+  terminal: (l) => tServer(l, 'push.signIn.viaTerminal', 'the terminal'),
+});
 
 export const VAPID_PUBLIC_KEY_SETTING = 'push_vapid_public_key';
 export const VAPID_PRIVATE_KEY_SETTING = 'push_vapid_private_key';
@@ -60,30 +66,56 @@ export const PUSH_SEND_TIMEOUT_MS = 30_000;
 const NOTICE_KEEP_MS = DEFAULT_QUESTION_TIMEOUT_MS;
 const NOTICE_PENDING_MAX_MS = 2 * 60_000;
 
+// Each title and fixed body in the subscription's language (`l`): the
+// device's locale kept in its preferences, else the last active device's,
+// else English (the same rule as cards and Telegram).
 const EVENT_LABELS = Object.freeze({
   // A question's title names the provider that asks (questionTitle).
-  question: { title: 'An agent needs your input', generic: 'The agent asked a question.' },
-  turnComplete: { title: 'Turn completed', generic: 'The agent finished its turn.' },
-  turnFailed: { title: 'Turn failed', generic: 'The agent turn failed.' },
-  board: { title: 'Plan ready for review', generic: 'The agent posted a board for review.' },
-  cliOffline: { title: 'CLI offline', generic: 'The relay lost its connection to the CLI host.' },
-  hostSuspend: { title: 'Host suspend', generic: 'The queued host suspend changed state.' },
-  relayRestart: { title: 'Relay restart waiting', generic: 'The queued relay restart has waited its maximum time.' },
-  newSignIn: { title: 'New browser signed in', generic: 'A new browser signed in to this relay.' },
-  storageHold: { title: 'Relay on hold', generic: 'The relay is on hold: its disk does not take writes.' },
+  question: { title: (l) => tServer(l, 'push.question.title', 'An agent needs your input'), generic: (l) => tServer(l, 'push.question.generic', 'The agent asked a question.') },
+  turnComplete: { title: (l) => tServer(l, 'push.turnComplete.title', 'Turn completed'), generic: (l) => tServer(l, 'push.turnComplete.generic', 'The agent finished its turn.') },
+  turnFailed: { title: (l) => tServer(l, 'push.turnFailed.title', 'Turn failed'), generic: (l) => tServer(l, 'push.turnFailed.generic', 'The agent turn failed.') },
+  board: { title: (l) => tServer(l, 'push.board.title', 'Plan ready for review'), generic: (l) => tServer(l, 'push.board.generic', 'The agent posted a board for review.') },
+  cliOffline: { title: (l) => tServer(l, 'push.cliOffline.title', 'CLI offline'), generic: (l) => tServer(l, 'push.cliOffline.generic', 'The relay lost its connection to the CLI host.') },
+  hostSuspend: { title: (l) => tServer(l, 'push.hostSuspend.title', 'Host suspend'), generic: (l) => tServer(l, 'push.hostSuspend.generic', 'The queued host suspend changed state.') },
+  relayRestart: { title: (l) => tServer(l, 'push.relayRestart.title', 'Relay restart waiting'), generic: (l) => tServer(l, 'push.relayRestart.generic', 'The queued relay restart has waited its maximum time.') },
+  newSignIn: { title: (l) => tServer(l, 'push.newSignIn.title', 'New browser signed in'), generic: (l) => tServer(l, 'push.newSignIn.generic', 'A new browser signed in to this relay.') },
+  storageHold: { title: (l) => tServer(l, 'push.storageHold.title', 'Relay on hold'), generic: (l) => tServer(l, 'push.storageHold.generic', 'The relay is on hold: its disk does not take writes.') },
 });
 
-// A card on a paired relay: named by its kind and that relay.
-const REMOTE_GENERIC_APPROVAL = 'An Allow / Deny card waits there.';
+// A paired relay's approval by its variant (REMOTE_RELAY_APPROVAL_VARIANT_LABELS).
+const REMOTE_VARIANT_LABELS = Object.freeze({
+  create_session: (l) => tServer(l, 'serverCommon.approval.newSession', 'New session'),
+  loop_guard: (l) => tServer(l, 'serverCommon.approval.loopGuard', 'Loop guard'),
+  write: (l) => tServer(l, 'push.variant.write', 'Write'),
+  session_settings: (l) => tServer(l, 'serverCommon.approval.sessionSettings', 'Session settings'),
+  watch: (l) => tServer(l, 'push.variant.watch', 'Watch'),
+  local_sessions: (l) => tServer(l, 'serverCommon.approval.startSessions', 'Start sessions'),
+  agent_right: (l) => tServer(l, 'serverCommon.approval.agentRight', 'Agent right'),
+  pipeline_grant: (l) => tServer(l, 'push.variant.pipelineGrant', 'Pipeline'),
+});
 
-function eventTitle(type, providerName, { relayName = null, remoteKind = null } = {}) {
-  const relay = String(relayName || '').trim();
+/**
+ * A push text in `locale`: a caller's finished English stays as it is; a
+ * caller's own text is a function `(locale) => text` (its tServer call),
+ * so the extractor finds its key and English where it is written.
+ */
+export function pushText(value, locale = SOURCE_LOCALE) {
+  if (typeof value === 'function') {
+    try { return String(value(locale) ?? ''); } catch { return ''; }
+  }
+  return value === null || value === undefined ? '' : String(value);
+}
+
+function eventTitle(type, providerName, { relayName = null, remoteKind = null, locale = SOURCE_LOCALE } = {}) {
+  const relay = pushText(relayName, locale).trim();
   if (type === 'question' && relay) {
-    return remoteKind === 'approval' ? `Approval waiting on relay "${relay}"` : `A question waits on relay "${relay}"`;
+    return remoteKind === 'approval'
+      ? tServer(locale, 'push.remote.approvalTitle', 'Approval waiting on relay "{relay}"', { relay })
+      : tServer(locale, 'push.remote.questionTitle', 'A question waits on relay "{relay}"', { relay });
   }
   const name = String(providerName || '').trim();
-  if (type === 'question' && name) return `${name} needs your input`;
-  return EVENT_LABELS[type].title;
+  if (type === 'question' && name) return tServer(locale, 'push.question.providerTitle', '{name} needs your input', { name });
+  return EVENT_LABELS[type].title(locale);
 }
 
 // System events carry their own body: no conversation text to preview, and
@@ -114,7 +146,10 @@ export function normalizePushPreferences(raw) {
     events[type] = typeof rawEvents[type] === 'boolean' ? rawEvents[type] : fallback;
   }
   const preview = PREVIEW_MODES.has(rawContent.preview) ? rawContent.preview : 'none';
+  // The device's locale (the app sends it): kept only when it is a supported one.
+  const locale = normalizeUiLocale(source.locale);
   return {
+    ...(locale ? { locale } : {}),
     enabled: source.enabled !== false,
     events,
     content: {
@@ -137,32 +172,39 @@ export function normalizePushPreferences(raw) {
  * so no title reaches a lock screen against the device's setting. It never
  * carries a question id or choices, so it shows no answer buttons.
  *
- * @param {{ type: string, conversationTitle?: string|null, providerName?: string|null, relayName?: string|null, remoteKind?: string|null, variant?: string|null, summary?: string|null, body?: string|null, data?: object }} event
+ * @param {{ type: string, conversationTitle?: string|null, providerName?: string|null, relayName?: string|((locale: string) => string)|null, remoteKind?: string|null, variant?: string|null, summary?: string|null, body?: string|null, data?: object }} event
  * @param {object} preferences canonical shape from normalizePushPreferences
+ * @param {{ locale?: string }} [options] the language when the preferences name none (the last active device's)
+ *
+ * The titles and fixed bodies are in the subscription's language; the
+ * agent's text (a preview) and a conversation's title go as written.
  */
-export function renderPushNotification(event, preferences) {
+export function renderPushNotification(event, preferences, { locale: fallbackLocale = SOURCE_LOCALE } = {}) {
   const type = PUSH_EVENT_TYPES.includes(event?.type) ? event.type : 'question';
   const prefs = normalizePushPreferences(preferences);
+  const locale = prefs.locale || normalizeUiLocale(fallbackLocale) || SOURCE_LOCALE;
   const labels = EVENT_LABELS[type];
 
-  const remote = type === 'question' && String(event?.relayName || '').trim() !== '';
-  const baseTitle = eventTitle(type, event?.providerName, { relayName: event?.relayName, remoteKind: event?.remoteKind }).slice(0, MAX_TITLE_CHARS);
+  const remote = type === 'question' && pushText(event?.relayName, locale).trim() !== '';
+  const baseTitle = eventTitle(type, event?.providerName, { relayName: event?.relayName, remoteKind: event?.remoteKind, locale }).slice(0, MAX_TITLE_CHARS);
   // A new sign-in names how many signed in ("3 new browsers signed in").
-  const ownTitle = OWN_TITLE_TYPES.has(type) ? String(event?.title || '').trim() : '';
+  const ownTitle = OWN_TITLE_TYPES.has(type) ? pushText(event?.title, locale).trim() : '';
   let title = ownTitle ? ownTitle.slice(0, MAX_TITLE_CHARS) : baseTitle;
   const conversationTitle = String(event?.conversationTitle || '').trim();
   if (prefs.content.includeTitle && conversationTitle) {
     title = `${baseTitle} — ${conversationTitle}`.slice(0, MAX_TITLE_CHARS);
   }
 
-  let body = labels.generic;
+  let body = labels.generic(locale);
   if (remote && event?.remoteKind === 'approval') {
     const variant = String(event?.variant || '');
-    const kindLabel = Object.hasOwn(REMOTE_RELAY_APPROVAL_VARIANT_LABELS, variant) ? REMOTE_RELAY_APPROVAL_VARIANT_LABELS[variant] : '';
-    body = kindLabel ? `${kindLabel} · the session waits` : REMOTE_GENERIC_APPROVAL;
+    const kindLabel = Object.hasOwn(REMOTE_RELAY_APPROVAL_VARIANT_LABELS, variant) && Object.hasOwn(REMOTE_VARIANT_LABELS, variant) ? REMOTE_VARIANT_LABELS[variant](locale) : '';
+    body = kindLabel
+      ? tServer(locale, 'push.remote.sessionWaits', '{kind} · the session waits', { kind: kindLabel })
+      : tServer(locale, 'push.remote.genericApproval', 'An Allow / Deny card waits there.');
   }
   // A remote approval's preview is its summary, never the card's text.
-  const text = String((remote && event?.remoteKind === 'approval' ? event?.summary : event?.body) || '').trim();
+  const text = (remote && event?.remoteKind === 'approval' ? String(event?.summary || '') : pushText(event?.body, locale)).trim();
   // cliOffline has no conversation text to preview; the generic body is the message.
   if (text && SYSTEM_BODY_TYPES.has(type)) {
     body = text.slice(0, MAX_FULL_PREVIEW_CHARS);
@@ -263,6 +305,9 @@ export function createPushDispatchService({
   // Origin binding: `(origin_json text) → boolean`, whether a stored origin
   // carries weight. Only such a turn skips the "reply ready" push.
   originCarriesWeight = null,
+  // The last active device's locale (app-settings.mjs getUiLocaleLast): the
+  // language of a subscription whose device has not told its own.
+  uiLocaleLast = () => '',
 }) {
   const sql = {
     listAll: db.prepare(`
@@ -284,6 +329,7 @@ export function createPushDispatchService({
     `),
     updateLabel: db.prepare(`UPDATE push_subscriptions SET device_label = ?, updated_at = ? WHERE id = ?`),
     updatePreferences: db.prepare(`UPDATE push_subscriptions SET preferences_json = ?, updated_at = ? WHERE id = ?`),
+    listByDeviceId: db.prepare(`SELECT * FROM push_subscriptions WHERE device_id = ?`),
     delete: db.prepare(`DELETE FROM push_subscriptions WHERE id = ?`),
     deleteByDeviceId: db.prepare(`DELETE FROM push_subscriptions WHERE device_id = ?`),
     markSuccess: db.prepare(`
@@ -298,6 +344,37 @@ export function createPushDispatchService({
     `),
     getConversationTitle: db.prepare(`SELECT title FROM conversations WHERE id = ?`),
   };
+
+  // Preferences saved without a locale (the app's push settings send what
+  // their controls show) keep the one the device told before.
+  function withKeptLocale(preferences, row) {
+    const next = normalizePushPreferences(preferences);
+    if (next.locale || !row) return next;
+    const kept = normalizePushPreferences(parseJsonObject(row.preferences_json)).locale;
+    return kept ? { locale: kept, ...next } : next;
+  }
+
+  /**
+   * The device's locale (POST /api/settings/ui-locale with its deviceId):
+   * every subscription of that device takes it. Returns how many changed.
+   */
+  function setDeviceLocale(deviceId, locale) {
+    const id = String(deviceId || '').trim();
+    const normalized = normalizeUiLocale(locale);
+    if (!id || !normalized) return 0;
+    let changed = 0;
+    for (const row of sql.listByDeviceId.all(id)) {
+      const current = normalizePushPreferences(parseJsonObject(row.preferences_json));
+      if (current.locale === normalized) continue;
+      sql.updatePreferences.run(JSON.stringify({ ...current, locale: normalized }), new Date().toISOString(), row.id);
+      changed += 1;
+    }
+    return changed;
+  }
+
+  function fallbackLocale() {
+    try { return normalizeUiLocale(uiLocaleLast()) || SOURCE_LOCALE; } catch { return SOURCE_LOCALE; }
+  }
 
   function listDevices() {
     return sql.listAll.all().map(formatPushDeviceRow).filter(Boolean);
@@ -315,17 +392,18 @@ export function createPushDispatchService({
     const normalizedEndpoint = String(endpoint || '').trim();
     const normalizedDeviceId = String(deviceId || '').trim();
     if (!normalizedEndpoint || !normalizedDeviceId || !keys || typeof keys !== 'object') {
-      return { ok: false, error: 'Missing endpoint, deviceId, or keys' };
+      return { ok: false, error: 'Missing endpoint, deviceId, or keys' }; // i18n-ignore: an API error; the app shows it by code (SRV-ERRORS-UI)
     }
     const now = new Date().toISOString();
     const normalizedLabel = String(label || '').trim().slice(0, 80) || null;
     const normalizedUserAgent = String(userAgent || '').trim().slice(0, 200) || null;
-    const preferencesJson = JSON.stringify(normalizePushPreferences(preferences));
+    const existingRow = sql.getByEndpoint.get(normalizedEndpoint);
+    const preferencesJson = JSON.stringify(withKeptLocale(preferences, existingRow));
     const keysJson = JSON.stringify({
       p256dh: String(keys.p256dh || ''),
       auth: String(keys.auth || ''),
     });
-    const existing = sql.getByEndpoint.get(normalizedEndpoint);
+    const existing = existingRow;
     if (existing) {
       sql.updateSubscription.run(
         normalizedDeviceId,
@@ -355,13 +433,13 @@ export function createPushDispatchService({
 
   function updateDevice(id, { label, preferences } = {}) {
     const row = sql.getById.get(String(id || ''));
-    if (!row) return { ok: false, error: 'Not found' };
+    if (!row) return { ok: false, error: 'Not found' }; // i18n-ignore: an API error; the app shows it by code (SRV-ERRORS-UI)
     const now = new Date().toISOString();
     if (label !== undefined) {
       sql.updateLabel.run(String(label || '').trim().slice(0, 80) || null, now, row.id);
     }
     if (preferences !== undefined) {
-      sql.updatePreferences.run(JSON.stringify(normalizePushPreferences(preferences)), now, row.id);
+      sql.updatePreferences.run(JSON.stringify(withKeptLocale(preferences, row)), now, row.id);
     }
     return { ok: true, device: getDevice(row.id) };
   }
@@ -447,7 +525,7 @@ export function createPushDispatchService({
 
   async function sendToSubscription(row, event) {
     const preferences = normalizePushPreferences(parseJsonObject(row.preferences_json));
-    const payload = renderPushNotification(event, preferences);
+    const payload = renderPushNotification(event, preferences, { locale: fallbackLocale() });
     const keys = parseJsonObject(row.keys_json) || {};
     try {
       await webpush.sendNotification(
@@ -670,7 +748,7 @@ export function createPushDispatchService({
     const url = remoteConversationUrl(relay?.url, item?.session?.id);
     return dispatch({
       type: 'question',
-      relayName: String(relay?.name || '').trim() || relayId || 'another relay',
+      relayName: String(relay?.name || '').trim() || relayId || ((l) => tServer(l, 'push.remote.anotherRelay', 'another relay')),
       remoteKind: approval ? 'approval' : 'ask_user',
       variant: approval ? String(item?.variant || '').trim() || null : null,
       summary: approval ? String(item?.summary || '').trim() || null : null,
@@ -783,12 +861,14 @@ export function createPushDispatchService({
       }
       count = signInWindow.count;
     }
-    const who = [String(label || '').trim() || 'A browser', String(address || '').trim()].filter(Boolean).join(', ');
+    // Rendered per subscription, in its language (pushText). The label and
+    // address are the browser's own.
+    const who = (l) => [String(label || '').trim() || tServer(l, 'push.signIn.aBrowser', 'A browser'), String(address || '').trim()].filter(Boolean).reduce((a, b) => tServer(l, 'common.sep.list', '{a}, {b}', { a, b }));
     if (via === 'browser_link') {
       return dispatch({
         type: 'newSignIn',
-        title: 'Browser linked',
-        body: `${who} was linked to this relay. Not you? Revoke it in Settings → Browser link.`,
+        title: (l) => tServer(l, 'push.browserLinked.title', 'Browser linked'),
+        body: (l) => tServer(l, 'push.browserLinked.body', '{who} was linked to this relay. Not you? Revoke it in Settings → Browser link.', { who: who(l) }),
         bypassActiveSuppression: true,
         includeRow,
         data: { noticeId: String(noticeId || '') || undefined, count: 1, quiet: count > 1, open: BROWSER_LINKED_OPEN_PATH },
@@ -796,11 +876,13 @@ export function createPushDispatchService({
     }
     const viaLabel = NEW_SIGNIN_VIA_LABELS[via] || NEW_SIGNIN_VIA_LABELS.token;
     const body = count === 1
-      ? `${who}, via ${viaLabel}. Not you? Sign it out.`
-      : `${count} new browsers signed in within 5 minutes. Latest: ${who}, via ${viaLabel}.`;
+      ? (l) => tServer(l, 'push.signIn.one', '{who}, via {via}. Not you? Sign it out.', { who: who(l), via: viaLabel(l) })
+      : (l) => tServer(l, 'push.signIn.many', '{count} new browsers signed in within 5 minutes. Latest: {who}, via {via}.', { count, who: who(l), via: viaLabel(l) });
     return dispatch({
       type: 'newSignIn',
-      title: count === 1 ? 'New browser signed in' : `${count} new browsers signed in`,
+      title: count === 1
+        ? (l) => tServer(l, 'push.newSignIn.title', 'New browser signed in')
+        : (l) => tServer(l, 'push.signIn.manyTitle', '{count} new browsers signed in', { count }),
       body,
       bypassActiveSuppression: true,
       includeRow,
@@ -823,6 +905,7 @@ export function createPushDispatchService({
     getDevice,
     upsertSubscription,
     updateDevice,
+    setDeviceLocale,
     deleteDevice,
     deleteDevicesForDevice,
     dispatch,

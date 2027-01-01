@@ -6,15 +6,16 @@
 // Pure: markup in, markup out, so the bubble renderer and the viewer share it
 // and tests run without a DOM.
 
+import { t } from './i18n-core.mjs';
 import { formatTaskModelLabel, formatTaskTokens } from './task-row-format.mjs';
 
 const STATUS_LABELS = {
-  running: 'Running',
-  pending: 'Starting',
-  processing: 'Running',
-  completed: 'Completed',
-  failed: 'Failed',
-  cancelled: 'Stopped',
+  running: () => t('tasks.status.running', 'Running'),
+  pending: () => t('tasks.status.starting', 'Starting'),
+  processing: () => t('tasks.status.running', 'Running'),
+  completed: () => t('tasks.status.completed', 'Completed'),
+  failed: () => t('tasks.status.failed', 'Failed'),
+  cancelled: () => t('tasks.status.stopped', 'Stopped'),
 };
 
 const STATUS_ICONS = {
@@ -41,16 +42,16 @@ export function formatRunDuration(startedAt, endedAt = null, now = Date.now()) {
   if (!Number.isFinite(start)) return '';
   const end = Number.isFinite(parseTime(endedAt)) ? parseTime(endedAt) : now;
   const seconds = Math.max(0, Math.floor((end - start) / 1000));
-  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 60) return t('tasks.duration.s', '{seconds}s', { seconds });
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+  if (minutes < 60) return t('tasks.duration.ms', '{minutes}m {seconds}s', { minutes, seconds: seconds % 60 });
   const hours = Math.floor(minutes / 60);
-  return `${hours}h ${minutes % 60}m`;
+  return t('tasks.duration.hm', '{hours}h {minutes}m', { hours, minutes: minutes % 60 });
 }
 
 export function subagentStatusLabel(status) {
   const key = String(status || 'running').trim().toLowerCase();
-  return STATUS_LABELS[key] || (key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Running');
+  return STATUS_LABELS[key]?.() || (key ? key.charAt(0).toUpperCase() + key.slice(1) : STATUS_LABELS.running());
 }
 
 export function isRunningSubagentStatus(status) {
@@ -69,22 +70,22 @@ export function subagentRowHtml(run, { context = 'bubble', clickable = true, now
   if (!runId) return '';
   const status = String(run?.status || 'running').trim().toLowerCase() || 'running';
   const running = isRunningSubagentStatus(status);
-  const title = String(run?.displayName || '').trim() || `Subagent ${runId.slice(0, 8)}`;
+  const title = String(run?.displayName || '').trim() || t('tasks.subagent.untitled', 'Subagent {id}', { id: runId.slice(0, 8) });
   const modelLabel = formatTaskModelLabel(run?.model);
-  const modelTitle = run?.modelInherited === true ? `${run.model} (inherited from the session)` : (run?.model || '');
-  const kind = String(run?.subagentType || '').trim() || 'Subagent';
+  const modelTitle = run?.modelInherited === true ? t('tasks.subagent.modelInherited', '{model} (inherited from the session)', { model: run.model }) : (run?.model || '');
+  const kind = String(run?.subagentType || '').trim() || t('tasks.subagent.kind', 'Subagent');
   const tokens = formatTaskTokens(run?.totalTokens);
   const time = formatRunDuration(run?.startedAt, running ? null : (run?.completedAt || run?.updatedAt), now);
   const statusIcon = STATUS_ICONS[status] ? `${STATUS_ICONS[status]} ` : '';
   const detailParts = [`${statusIcon}${subagentStatusLabel(status)}`];
-  if (run?.background) detailParts.push('in the background');
-  if (run?.truncated) detailParts.push('record cut');
+  if (run?.background) detailParts.push(t('tasks.subagent.background', 'in the background'));
+  if (run?.truncated) detailParts.push(t('tasks.subagent.recordCut', 'record cut'));
   const titleHtml = clickable
-    ? `<button type="button" class="subagent-open bg-task-desc" data-subagent-open="${escHtml(runId)}" title="Open this sub-agent's thoughts, tool calls and reply">${escHtml(title)}</button>`
+    ? `<button type="button" class="subagent-open bg-task-desc" data-subagent-open="${escHtml(runId)}" title="${escHtml(t('tasks.subagent.openTitle', "Open this sub-agent's thoughts, tool calls and reply"))}">${escHtml(title)}</button>`
     : `<span class="bg-task-desc">${escHtml(title)}</span>`;
   return `
     <div class="bg-task-row subagent-row subagent-row-${escHtml(context)}${running ? ' is-running' : ''}" data-subagent-row="${escHtml(runId)}" data-status="${escHtml(status)}">
-      <span class="bg-task-icon" title="Sub-agent">🤖</span>
+      <span class="bg-task-icon" title="${escHtml(t('tasks.subagent.icon', 'Sub-agent'))}">🤖</span>
       <span class="bg-task-main">
         ${titleHtml}
         <span class="bg-task-detail subagent-row-status subagent-status-${escHtml(status)}">${escHtml(detailParts.join(' · '))}</span>

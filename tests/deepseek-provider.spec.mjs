@@ -3,6 +3,7 @@ import http from "node:http";
 import { expect, test } from "@playwright/test";
 import Database from "better-sqlite3";
 import { relayDbPath, relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // The DeepSeek provider end to end in the browser: saving a key in its own
 // settings tab discovers the models from a fake DeepSeek API on a loopback
@@ -115,9 +116,9 @@ test.describe("DeepSeek provider", () => {
     const conversationId = String(bootstrapResponse?.conversationId || "");
     await expect(page.locator(`.conv-item.active[onclick*="${conversationId}"]`)).toHaveCount(1);
 
-    await expect(page.locator("#model-lock-note")).toHaveText("🔒 Session locked to DeepSeek models.");
+    await expect(page.locator("#model-lock-note")).toHaveText(`🔒 ${tEn("sidebar.provider.locked", { provider: "DeepSeek" })}`);
     await expect(page.locator("#model-lock-note")).toHaveAttribute("data-provider", "deepseek");
-    await expect(page.locator("#msg-input")).toHaveAttribute("placeholder", "Message DeepSeek…");
+    await expect(page.locator("#msg-input")).toHaveAttribute("placeholder", tEn("newChat.models.messagePlaceholder", { provider: "DeepSeek" }));
     await expect(page.locator("#model-select")).toHaveValue("deepseek-flash");
     // Only DeepSeek's models besides Auto, and the switch between them stays open.
     const models = await page.locator("#model-select option").evaluateAll((options) => options.map((option) => option.value));

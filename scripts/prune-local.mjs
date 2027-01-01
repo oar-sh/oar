@@ -38,10 +38,18 @@ export function parsePruneArgs(argv) {
   return args;
 }
 
+// git translates its words (fsck's "unreachable commit" among them) into the
+// caller's language; the script reads them, so git runs in the C locale.
+function gitEnv() {
+  const env = { ...process.env, LC_ALL: 'C' };
+  delete env.LANGUAGE;
+  return env;
+}
+
 function makeGit(cwd) {
   return (args, { allowFail = false } = {}) => {
     try {
-      return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      return execFileSync('git', args, { cwd, env: gitEnv(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     } catch (error) {
       if (allowFail) return null;
       throw error;
@@ -75,7 +83,7 @@ export function findPruneCandidates({ cwd }) {
   let fsck = '';
   try {
     fsck = execFileSync('git', ['fsck', '--unreachable', '--no-reflogs', '--no-progress'], {
-      cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+      cwd, env: gitEnv(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
     });
   } catch (error) {
     fsck = String(error?.stdout || '');

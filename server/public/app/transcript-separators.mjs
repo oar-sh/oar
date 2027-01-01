@@ -10,6 +10,7 @@
 // data-message-id: the render bookkeeping (rendered-fingerprint collection,
 // seen-message ids, the "first row" anchors) walks `.msg`, and a separator
 // that answered those selectors would be mistaken for a message.
+import { fmtDate, t } from './i18n-core.mjs';
 import { parseTimestampMs } from './store.js';
 import { syncSeparatorRail } from './transcript-rail.mjs';
 
@@ -45,17 +46,17 @@ export function formatDayLabel(value, nowMs = Date.now()) {
   const now = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const dayStart = startOfLocalDay(timestampMs);
   const todayStart = startOfLocalDay(now);
-  if (dayStart === todayStart) return 'Today';
-  if (dayStart === startOfLocalDay(todayStart - DAY_MS)) return 'Yesterday';
+  if (dayStart === todayStart) return t('tasks.day.today', 'Today');
+  if (dayStart === startOfLocalDay(todayStart - DAY_MS)) return t('tasks.day.yesterday', 'Yesterday');
   const date = new Date(timestampMs);
   const sameYear = date.getFullYear() === new Date(now).getFullYear();
-  const base = date.toLocaleDateString([], {
+  // The browser's own day order, as RC3's toLocaleDateString([]) had it.
+  return fmtDate(date, {
     weekday: 'short',
     day: 'numeric',
     month: 'short',
     ...(sameYear ? {} : { year: 'numeric' }),
   });
-  return base;
 }
 
 function formatCompactTokens(value) {
@@ -89,15 +90,15 @@ export function parseCompactBoundaryValue(value) {
 }
 
 export function formatCompactBoundaryLabel(boundary) {
-  if (boundary?.pending) return 'Compacting context…';
+  if (boundary?.pending) return t('tasks.compact.pending', 'Compacting context…');
   const preTokens = formatCompactTokens(boundary?.preTokens);
   const postTokens = formatCompactTokens(boundary?.postTokens);
-  if (preTokens && postTokens) return `Context compacted · ${preTokens} → ${postTokens} tokens`;
+  if (preTokens && postTokens) return t('tasks.compact.both', 'Context compacted · {pre} → {post} tokens', { pre: preTokens, post: postTokens });
   // Auto-compact payloads carry no post_tokens — optional in the SDK type and
   // absent from the on-disk transcript of every compaction inspected — so the
   // pre-only count is the whole story the break can tell.
-  if (preTokens) return `Context compacted · was ${preTokens} tokens`;
-  return 'Context compacted';
+  if (preTokens) return t('tasks.compact.pre', 'Context compacted · was {pre} tokens', { pre: preTokens });
+  return t('tasks.compact.done', 'Context compacted');
 }
 
 /**

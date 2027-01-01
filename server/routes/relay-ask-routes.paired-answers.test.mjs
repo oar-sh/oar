@@ -114,7 +114,7 @@ function moveOffers() {
  * Relay X, holding the cards. `entries`: its registry entries for paired
  * relays (B's permission is X's permission for B).
  */
-function bootX({ permissionB = 'full', permissionC = 'full', inboundEnabled = true, inboundOnlyB = false } = {}) {
+function bootX({ permissionB = 'full', permissionC = 'full', inboundEnabled = true, inboundOnlyB = false, botForwarded = null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   seedCards(db);
@@ -169,7 +169,7 @@ function bootX({ permissionB = 'full', permissionC = 'full', inboundEnabled = tr
   };
   const { answerQuestion } = registerAskUserRoutes(app, deps);
   const { actOnBoard } = registerRelayBoardRoutes(app, deps);
-  registerRelayAskRoutes(app, { ...deps, projects, answerQuestion, actOnBoard });
+  registerRelayAskRoutes(app, { ...deps, projects, answerQuestion, actOnBoard, botForwarded });
   const peer = (relayId) => entries.find((entry) => entry.relayId === relayId);
   async function call(method, path, { body = {}, params = {}, query = {}, from = null } = {}) {
     const handler = routes.get(`${method} ${path}`);
@@ -254,7 +254,7 @@ function bootB(x) {
     app[method] = (path, ...handlers) => routes.set(`${method.toUpperCase()} ${path}`, handlers.at(-1));
   }
   let answerIds = 0;
-  registerRelayAskRoutes(app, {
+  const { pairedCards } = registerRelayAskRoutes(app, {
     auth: (_req, _res, next) => next(),
     db,
     stmts,
@@ -292,7 +292,7 @@ function bootB(x) {
     link.down = true;
     xEntry.lastStatus = 'offline';
   }
-  return { db, xEntry, link, heldAnswers, lost, changes, call, answerThere, xReturns, xGoesDown };
+  return { db, xEntry, link, heldAnswers, lost, changes, call, answerThere, xReturns, xGoesDown, pairedCards };
 }
 
 test('B\'s Inbox lists X\'s cards with what B answers there; B\'s person answers an ask, a question, an approval, a Cloud permission, a plan and a move from it', async () => {
@@ -774,4 +774,67 @@ test('the Inbox read without ?answer=1 is as before: no answering, no answerKind
   const approval = listed.body.items.find((item) => item.id === 'card-approval');
   assert.equal(approval.question, '');
   assert.equal('options' in approval, false);
+});
+
+// ── A bot press on B (telegram-bot-inbound.mjs) through pairedCards ─────────
+
+test('a bot press answers X\'s approval through the Inbox\'s paired answer: X runs its checks, and the answer is taken once', async () => {
+  const x = bootX({ permissionB: 'full' });
+  const b = bootB(x);
+  const read = await b.pairedCards.read('rb-x', 'card-approval');
+  assert.equal(read.reachable, true);
+  assert.equal(read.name, 'relay-x');
+  assert.deepEqual([read.item.id, read.item.answerKind, read.item.answerable, read.item.options], ['card-approval', 'approval', true, ['Allow', 'Deny']]);
+  assert.equal((await b.pairedCards.read('rb-x', 'card-none')).item, null, 'gone there');
+
+  // Not one of its choices, a Safety check, a relay ask: refused there, open still.
+  const offChoice = await b.pairedCards.answer('rb-x', 'card-approval', { answer: 'Allow forever', answerId: 'tg_fixture_1' });
+  assert.notEqual(offChoice.status, 200, JSON.stringify(offChoice.body));
+  const safety = await b.pairedCards.answer('rb-x', 'card-safety_check', { answer: 'Allow', answerId: 'tg_fixture_2' });
+  assert.notEqual(safety.status, 200, JSON.stringify(safety.body));
+  const ask = x.newAsk();
+  const notApproval = await b.pairedCards.answer('rb-x', ask.id, { answer: 'SQLite', answerId: 'tg_fixture_3' });
+  assert.notEqual(notApproval.status, 200, JSON.stringify(notApproval.body));
+  assert.deepEqual([x.card('card-approval').status, x.card('card-safety_check').status, x.ask(ask.id).status], ['pending', 'pending', 'pending']);
+
+  const answered = await b.pairedCards.answer('rb-x', 'card-approval', { answer: 'Deny', answerId: 'tg_fixture_4' });
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
+  assert.deepEqual(x.card('card-approval'), { status: 'answered', answer: 'Deny' });
+  const sent = b.link.sent.filter((one) => one.path === RELAY_ASK_REMOTE_PATHS.answer).at(-1);
+  assert.deepEqual(sent.body, { answer: 'Deny', id: 'card-approval', kind: 'approval', answerId: 'tg_fixture_4' });
+  // The same press again (a redelivered update): taken once, not settled twice.
+  const again = await b.pairedCards.answer('rb-x', 'card-approval', { answer: 'Deny', answerId: 'tg_fixture_4' });
+  assert.equal(again.status, 200);
+  // Another press after it was answered: settled.
+  const late = await b.pairedCards.answer('rb-x', 'card-approval', { answer: 'Allow', answerId: 'tg_fixture_5' });
+  assert.equal(late.settled, true, JSON.stringify(late));
+  assert.deepEqual(x.card('card-approval'), { status: 'answered', answer: 'Deny' });
+  assert.equal((await b.pairedCards.answer('rb-none', 'card-approval', { answer: 'Allow' })).status, 404);
+});
+
+test('a bot press while X does not answer: unreachable, nothing held for later', async () => {
+  const x = bootX({ permissionB: 'full' });
+  const b = bootB(x);
+  b.xGoesDown();
+  const read = await b.pairedCards.read('rb-x', 'card-approval');
+  assert.deepEqual([read.reachable, read.item], [false, null]);
+  // The registry saw it offline: refused before a request.
+  const offline = await b.pairedCards.answer('rb-x', 'card-approval', { answer: 'Allow', answerId: 'tg_fixture_1' });
+  assert.equal(offline.unreachable, true);
+  // Marked online still, but it does not answer.
+  b.xEntry.lastStatus = 'online';
+  const silent = await b.pairedCards.answer('rb-x', 'card-approval', { answer: 'Allow', answerId: 'tg_fixture_2' });
+  assert.equal(silent.unreachable, true);
+  assert.equal(b.heldAnswers.heldCount(b.xEntry.id), 0, 'never held');
+  assert.equal(x.card('card-approval').status, 'pending');
+});
+
+test('X marks a card a bot of its own sent (botSent): B\'s bots send it no more; its claim is as before', async () => {
+  const x = bootX({ permissionB: 'full', botForwarded: (id) => id === 'card-approval' });
+  const listed = await x.call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { from: 'instance-b', query: { push: '1', answer: '1' } });
+  const byId = new Map(listed.body.items.map((item) => [item.id, item]));
+  assert.deepEqual([byId.get('card-approval').botSent, byId.get('card-approval').notice, byId.get('card-approval').claimed], [true, 'you', 'now']);
+  assert.equal('botSent' in byId.get('card-ask-user'), false, 'only when a bot sent it');
+  const plain = await bootX({ permissionB: 'full' }).call('GET', RELAY_ASK_REMOTE_PATHS.inbox, { from: 'instance-b', query: { push: '1' } });
+  assert.equal(plain.body.items.some((item) => 'botSent' in item), false, 'no bots: as before');
 });

@@ -4,6 +4,8 @@
 // no chat open the search covers the whole relay, whatever the tab.
 // Pure: the storage is handed in.
 
+import { t } from './i18n-core.mjs';
+
 export const MESSAGE_SEARCH_SCOPE_STORAGE_KEY = 'oar_message_search_scope';
 export const SEARCH_SCOPE_CONVERSATION = 'conversation';
 export const SEARCH_SCOPE_RELAY = 'relay';
@@ -44,9 +46,11 @@ export function effectiveSearchScope(scope, openConversationId) {
 
 export function searchScopePlaceholder(scope) {
   return normalizeSearchScope(scope) === SEARCH_SCOPE_CONVERSATION
-    ? 'Search this conversation…'
-    : 'Search all conversation messages…';
+    ? t('inbox.search.placeholderConversation', 'Search this conversation…')
+    : t('inbox.search.placeholderRelay', 'Search all conversation messages…');
 }
 
 // The empty list's hint, before a query is long enough.
-export const MESSAGE_SEARCH_HINT = 'Type at least 2 characters. Several words: each must occur. "Quotes" find an exact phrase.';
+export function messageSearchHint() {
+  return t('inbox.search.hint', 'Type at least 2 characters. Several words: each must occur. "Quotes" find an exact phrase.');
+}

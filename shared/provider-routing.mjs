@@ -6,12 +6,15 @@
 import { MODEL_BRIDGE_PROVIDER_TYPES } from './model-bridge-providers.mjs';
 import { GEMINI_PLAN_PROVIDER_ID } from './gemini-plan.mjs';
 import { CODEX_PLAN_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID } from './openai-codex.mjs';
+import { QWEN_PROVIDER_TYPE } from './qwen-image.mjs';
 
 // `claude` and `claude-api` stay apart: the two bill different accounts.
 export const SELF_BINDING_PROVIDER_TYPES = Object.freeze(new Set([
   'github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api',
   // codex-plan (the ChatGPT plan) binds as itself, never as openai-codex or openai.
   ...MODEL_BRIDGE_PROVIDER_TYPES, GEMINI_PLAN_PROVIDER_ID, OPENAI_CODEX_PROVIDER_ID, CODEX_PLAN_PROVIDER_ID,
+  // Qwen Image binds as itself, never as openai: its turns get an image-only worker.
+  QWEN_PROVIDER_TYPE,
 ]));
 
 /** The provider type a binding asked for `requested` gets. */

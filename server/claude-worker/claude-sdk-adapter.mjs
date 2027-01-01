@@ -6,6 +6,7 @@ import { loadAgentSdk } from '../agent-sdk-loader.mjs';
 import { formatClaudeBackgroundCommandLimitLabel } from '../../shared/claude-background-command-limit.mjs';
 import { safeFolderForDelete } from '../../shared/claude-safe-folders.mjs';
 import { parseThinkingDisplay } from '../../shared/claude-thinking.mjs';
+import { DEFAULT_QUESTION_TIMEOUT_MS } from '../../shared/question-timeout.mjs';
 import { PERSON_ONLY_QUESTION_SOURCE, SENSITIVE_FILE_QUESTION_KIND } from '../../shared/relay-asks.mjs';
 import { withAgentTokenEnv } from '../../shared/relay-credentials.mjs';
 import { MATH_INSTRUCTION_TEXT } from '../../shared/math-instructions.mjs';
@@ -898,16 +899,31 @@ export function personOnlyQuestionText(toolName, input, decisionReason) {
   return parts.join('\n\n');
 }
 
-function personOnlyDenyMessage(decisionReason, why) {
+// A card nobody answered in time: the agent is told how to write the command
+// so it needs no card, or to skip it, rather than not to work around it.
+const PERSON_ONLY_TIMED_OUT_ADVICE = 'Write a less dangerous command, not through a script or another tool, so the relay can see which folder it acts on: '
+  + 'one command, no cd in it, a literal absolute path inside your working folder (for a variable, use "${VAR:?}"). '
+  + 'If it can\'t be written that way, skip it and go on, and mention it in your reply.';
+
+function personOnlyDenyMessage(decisionReason, why, outcome) {
   const reason = reasonLine(decisionReason);
   return `Not run: Claude Code marks this as person-only${reason ? ` (${reason})` : ''}, and ${why}. `
-    + 'Do not work around it by splitting, scripting or re-issuing it through another tool.';
+    + (outcome === 'timed-out'
+      ? PERSON_ONLY_TIMED_OUT_ADVICE
+      : 'Do not work around it by splitting, scripting or re-issuing it through another tool.');
+}
+
+// The card's wait as the agent reads it: "10 min"; none given is the 8 h of any question.
+function safetyCheckWaitText(timeoutMs) {
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_QUESTION_TIMEOUT_MS;
+  return `${Math.max(1, Math.round(ms / 60_000))} min`;
 }
 
 // Allow/Deny card over the question bridge, no typed replies. Only the exact
 // "Allow once" allows, and never with `updatedPermissions`: the next such ask
 // asks again. `deny(why, outcome)` words the refusal for the card's kind.
-async function askSafetyCheckCard({ askUserBridge, question, rationale, kind, input, signal, deny, onAllowed, dbg, dbgLabel }) {
+// `timeoutMs` is the Safety check timeout setting (none: the bridge's 8 h).
+async function askSafetyCheckCard({ askUserBridge, question, rationale, kind, input, signal, deny, onAllowed, dbg, dbgLabel, timeoutMs }) {
   if (!askUserBridge) return deny('the relay could not show the question', 'no-bridge');
   let result;
   try {
@@ -924,6 +940,7 @@ async function askSafetyCheckCard({ askUserBridge, question, rationale, kind, in
       allowFreeform: false,
       personOnly: true,
       ...(kind ? { kind } : {}),
+      ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
     });
   } catch (error) {
     if (signal?.aborted) return deny('the turn was stopped', 'aborted');
@@ -931,7 +948,7 @@ async function askSafetyCheckCard({ askUserBridge, question, rationale, kind, in
     return deny('the relay could not show the question', 'bridge-failed');
   }
   if (signal?.aborted) return deny('the turn was stopped', 'aborted');
-  if (result?.timedOut) return deny('no answer came before the timeout', 'timed-out');
+  if (result?.timedOut) return deny(`no answer came within ${safetyCheckWaitText(timeoutMs)}`, 'timed-out');
   const answer = String(result?.answers?.[question] ?? '').trim();
   if (answer === PERSON_ONLY_ALLOW_CHOICE) {
     onAllowed();
@@ -941,12 +958,12 @@ async function askSafetyCheckCard({ askUserBridge, question, rationale, kind, in
   return deny(`the user denied it: ${capText(escapeInvisible(answer), PERSON_ONLY_TYPED_ANSWER_MAX)}`, 'denied-other');
 }
 
-async function askPersonOnly({ askUserBridge, toolName, input, options, signal, dbg }) {
+async function askPersonOnly({ askUserBridge, toolName, input, options, signal, dbg, timeoutMs }) {
   const reason = options?.decisionReason;
   const kind = options?.decisionReasonType || 'defaultToNo';
   const deny = (why, outcome) => {
     dbg('person-only ask', toolName, kind, outcome);
-    return { behavior: 'deny', message: personOnlyDenyMessage(reason, why) };
+    return { behavior: 'deny', message: personOnlyDenyMessage(reason, why, outcome) };
   };
   if (signal?.aborted) return deny('the turn was stopped', 'aborted');
   if (subjectTooLong(input)) {
@@ -963,6 +980,7 @@ async function askPersonOnly({ askUserBridge, toolName, input, options, signal, 
     onAllowed: () => dbg('person-only ask', toolName, kind, 'allowed'),
     dbg,
     dbgLabel: 'person-only ask',
+    timeoutMs,
   });
 }
 
@@ -1039,17 +1057,18 @@ export function sensitiveFileQuestionText(toolName, input, options) {
   return parts.join('\n\n');
 }
 
-function sensitiveFileDenyMessage(input, options, why) {
+function sensitiveFileDenyMessage(input, options, why, outcome) {
   const filePath = sensitiveFilePath(input, options);
   const subject = filePath ? capText(escapeInvisible(filePath), SENSITIVE_FILE_PATH_IN_MESSAGE_MAX) : 'this file';
   return `Not changed: Claude Code marks ${subject} as a sensitive file and ${why}. `
-    + 'Do not work around it (no shell redirection, no other tool); ask the user.';
+    + 'Do not work around it (no shell redirection, no other tool); ask the user.'
+    + (outcome === 'timed-out' ? ' Say in your reply what you needed.' : '');
 }
 
-async function askSensitiveEdit({ askUserBridge, toolName, input, options, signal, dbg }) {
+async function askSensitiveEdit({ askUserBridge, toolName, input, options, signal, dbg, timeoutMs }) {
   const deny = (why, outcome) => {
     dbg('sensitive-file ask', toolName, outcome);
-    return { behavior: 'deny', message: sensitiveFileDenyMessage(input, options, why) };
+    return { behavior: 'deny', message: sensitiveFileDenyMessage(input, options, why, outcome) };
   };
   if (signal?.aborted) return deny('the turn was stopped', 'aborted');
   if (sensitiveFileTooLarge(toolName, input, options)) {
@@ -1067,6 +1086,7 @@ async function askSensitiveEdit({ askUserBridge, toolName, input, options, signa
     onAllowed: () => dbg('sensitive-file ask', toolName, 'allowed'),
     dbg,
     dbgLabel: 'sensitive-file ask',
+    timeoutMs,
   });
 }
 
@@ -1227,6 +1247,9 @@ export function createCanUseTool({
   // configDir}; shared/claude-safe-folders.mjs), read at each ask so a folder
   // the owner removed stops counting at the next delivery.
   getSafeFolders = () => null,
+  // The Safety check timeout as last delivered (ms; shared/question-timeout.mjs),
+  // read at each ask; null keeps the bridge's own 8 h.
+  getSafetyCheckTimeoutMs = () => null,
   platform = process.platform,
   dbg = () => {},
 } = {}) {
@@ -1264,10 +1287,10 @@ export function createCanUseTool({
         dbg('person-only ask', normalizedToolName, options?.decisionReasonType || 'defaultToNo', `allowed by safe folder ${folder.label || folder.path}`);
         return { behavior: 'allow', updatedInput: input };
       }
-      return askPersonOnly({ askUserBridge, toolName: normalizedToolName, input, options, signal, dbg });
+      return askPersonOnly({ askUserBridge, toolName: normalizedToolName, input, options, signal, dbg, timeoutMs: getSafetyCheckTimeoutMs() });
     }
     if (isSensitiveFileAsk(options)) {
-      return askSensitiveEdit({ askUserBridge, toolName: normalizedToolName, input, options, signal, dbg });
+      return askSensitiveEdit({ askUserBridge, toolName: normalizedToolName, input, options, signal, dbg, timeoutMs: getSafetyCheckTimeoutMs() });
     }
     try {
       if (normalizedToolName === 'AskUserQuestion' && askUserBridge) {

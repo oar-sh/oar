@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { bootstrapExecutorFields, bootstrapOnlyAnswer, peerPipelineRef } from './remote-relay-session-create.mjs';
+import { bootstrapExecutorFields, bootstrapOnlyAnswer, nestedCreateRefusal, peerPipelineRef } from './remote-relay-session-create.mjs';
 
 // The pipeline executors' part of create_session (EXE-PAIRED): what the
 // bootstrap is asked for, what a paired relay's bootstrap keeps, and the
@@ -51,4 +51,18 @@ test('bootstrapOnlyAnswer: the window the target stored rides back; an answer wi
   assert.equal(bootstrapOnlyAnswer({ conversation: { auto_compact_window: null } }, base).autoCompactWindow, null);
   assert.equal('autoCompactWindow' in bootstrapOnlyAnswer({ conversation: { id: 'conv-1' } }, base), false);
   assert.equal('autoCompactWindow' in bootstrapOnlyAnswer({}, base), false);
+});
+
+test('nestedCreateRefusal: a session with an origin is refused unless the owner allowed it; storage it cannot read is left to the caller', () => {
+  const relay = { name: 'this' };
+  const repo = (origin, allowed) => ({ getConversationOrigin: () => origin, mayCreateSessions: () => allowed });
+  const refused = nestedCreateRefusal(repo({ local: true, conversationId: 'c-0' }, false), 'c-1', relay);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.code, 'REMOTE_RELAY_NESTED_SESSION');
+  assert.equal(refused.body.relay, 'this');
+  assert.equal(nestedCreateRefusal(repo({ local: true, conversationId: 'c-0' }, true), 'c-1', relay), null);
+  assert.equal(nestedCreateRefusal(repo(null, false), 'c-1', relay), null);
+  assert.equal(nestedCreateRefusal({ getConversationOrigin: () => { throw new Error('locked'); } }, 'c-1', relay), null);
+  // A mayCreateSessions that cannot be read allows nothing.
+  assert.equal(nestedCreateRefusal({ getConversationOrigin: () => ({ local: true }), mayCreateSessions: () => { throw new Error('locked'); } }, 'c-1', relay).body.code, 'REMOTE_RELAY_NESTED_SESSION');
 });

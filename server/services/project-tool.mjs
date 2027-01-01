@@ -30,7 +30,7 @@ import {
 import { failure, shortId } from './remote-relay-replies.mjs';
 import { PROJECT_ERRORS, PROJECT_RIGHTS, ProjectError, createProjectService, normalizeProjectKey } from './project-service.mjs';
 import { createProjectVerifier } from './project-verifier.mjs';
-import { createCommitChecker } from './project-commit-check.mjs';
+import { createCommitChecker, withRefusalHint } from './project-commit-check.mjs';
 import { principalOf } from './relay-principal.mjs';
 import {
   createProjectPeer,
@@ -51,7 +51,7 @@ import { createProjectRecheck } from './project-recheck.mjs';
 import { createProjectClaimRelease } from './project-claim-release.mjs';
 import { createProjectDriftWatch } from './project-drift-watch.mjs';
 import { createProjectMove } from './project-move.mjs';
-import { PROJECT_ACTIVITY_ACTION, createProjectActivityGather, createProjectActivityHandlers } from './project-activity.mjs';
+import { PROJECT_ACTIVITY_ACTION, createProjectActivityGather, createProjectActivityHandlers, inProgressClaims } from './project-activity.mjs';
 import { createUsageRepoint } from './project-usage-move.mjs';
 import { createProjectLineage, createProjectLineageHandlers } from './project-lineage.mjs';
 import { createProjectReopenHandlers } from './project-reopen-notice.mjs';
@@ -76,6 +76,7 @@ import { createProjectSessionHint } from './project-session-hint.mjs';
 import { createProjectRules } from './project-rules.mjs';
 import { createProjectRuleCard } from './project-rule-card.mjs';
 import { createProjectRepoCard, repoHintFor } from './project-repo-card.mjs';
+import { createProjectBackfillCard } from './project-backfill-card.mjs';
 import { createPauseHold } from './project-pause-hold.mjs';
 import { createProjectLinkGate } from './project-link-gate.mjs';
 import { onPendingLinkTurn } from './project-usage.mjs';
@@ -83,6 +84,7 @@ import { createProjectImportCard, createProjectImportTool } from './project-impo
 import { createProjectWarnings } from './project-warnings.mjs';
 import { createProjectSameNameScan } from './project-same-name-scan.mjs';
 import { INBOX_REMOTE_CHANGED_EVENT, PROJECTS_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
+import { releaseOrderSetting } from './project-placement.mjs';
 
 const LOG_PREFIX = '[remote-relays]';
 const INTERNAL_TEXT = 'The project action failed on this relay; see its server log. Steps it reports as done stay done.';
@@ -245,6 +247,7 @@ export function createProjectParts({
   let rules = null;
   let rulesRefresh = null;
   let checkAgain = null;
+  let noteVerified = null;
   let moves = null;
   let ownerOps = null;
   const parts = {
@@ -274,7 +277,12 @@ export function createProjectParts({
     relayEvents: () => relayEvents,
     now,
     selfRelayId: () => current().self,
+    // Whether this relay has its id yet, without making it: none means no
+    // project was ever written here (every write makes it).
+    hasSelfRelayId: () => typeof relays?.instanceId !== 'function' || !!text(relays.instanceId({ create: false })),
     service: () => current().service,
+    // How the page shows release groups: this relay's setting (project-placement.mjs).
+    releaseOrder: () => releaseOrderSetting(newItemsAt),
     verifier: () => current().verifier,
     ownerCard: (options = {}) => createProjectOwnerCard({ ...options, parts, relayEvents: () => relayEvents, logger }),
     // The owner's page writes, one op each (project-owner-ops.mjs): the page
@@ -318,6 +326,9 @@ export function createProjectParts({
       if (!checkAgain) throw Object.assign(new Error('The commit re-check is not ready yet on this relay.'), { code: 'PROJECT_RECHECK_UNAVAILABLE', status: 503 });
       return checkAgain(actor, project, slice);
     },
+    // A verify's re-check or drift watch (the owner's "Mark verified…"), once createProjectTool has set it.
+    useNoteVerified: (run) => { noteVerified = run; },
+    noteVerified: (input) => noteVerified?.(input),
     // The person's move of a project (project-routes.mjs), once createProjectTool has set it.
     useMove: (handle) => { moves = handle; },
     move: () => {
@@ -345,6 +356,8 @@ export function createProjectParts({
     ruleCard: (options = {}) => createProjectRuleCard({ ...options, parts, logger }),
     // The waiting repository proposals (project-repo-card.mjs).
     repoCard: (options = {}) => createProjectRepoCard({ ...options, parts, logger }),
+    // The waiting backfills (project-backfill-card.mjs).
+    backfillCard: (options = {}) => createProjectBackfillCard({ ...options, parts, logger }),
     // The warnings (project-warnings.mjs; null without the database), and the
     // paired relays' activity they and the project page share (set by createProjectTool).
     warnings: warningsOf,
@@ -527,6 +540,7 @@ export function createProjectTool({
     auditWrite,
     askRights,
     checkForVerify: (input) => parts.verifier().checkForVerify(input),
+    refusalHint: (check) => parts.verifier().refusalHint?.(check) || '',
     ensureLine,
     randomUUID,
     outbox,
@@ -568,6 +582,7 @@ export function createProjectTool({
   };
   const peer = createProjectPeer({ parts, registry, selfName, handlers, logger });
   parts?.useCheckAgain?.((actor, project, slice) => recheck.checkAgain(actor, project, slice));
+  parts?.useNoteVerified?.((input) => recheck.noteVerified(input));
   parts?.useMove?.({ moveProject: move.moveProject, cancelMove: move.cancelMove, moveState: move.moveState, offerItems: move.offerItems, answerOffer: move.answerOffer });
   outbox?.setLocal?.({ home: () => parts.selfRelayId(), replay: (row) => replayHere(row) });
   if (registry && client) move.start();
@@ -575,7 +590,9 @@ export function createProjectTool({
   // and the warnings' sweep.
   if (registry && client && parts?.useGather && !parts.gather?.()) {
     const groupLinks = createHomeGroupView({ database: () => parts.database?.() || null, service: () => parts.service(), logger });
-    parts.useGather(createProjectActivityGather({ registry, client, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.(), groupLinks, movedFrom: (projectId) => move.movedFrom(projectId) }));
+    // Each relay is asked about its sessions that claim an in-progress slice too.
+    const claims = (projectId) => inProgressClaims(parts.service().readProject(projectId, { historyLimit: 0 }));
+    parts.useGather(createProjectActivityGather({ registry, client, selfRelayId: () => parts.selfRelayId(), usage: () => parts.usage?.(), groupLinks, movedFrom: (projectId) => move.movedFrom(projectId), claims }));
   }
   if (registry && client) parts?.warnings?.()?.start();
   // Each paired relay scanned once for projects with the same key or name (its own timer).
@@ -621,11 +638,23 @@ export function createProjectTool({
     const asCaller = actorOf(call, []);
     const plan = planProjectWrite(action, args, view, { caller: { relayId: asCaller.relayId, conversationId: asCaller.conversationId } });
     const rights = await askRights(call, neededRights(plan));
-    const commitCheck = plan.verify
+    const check = plan.verify
       ? await parts.verifier().checkForVerify({ conversationId: call.conversationId, repo: plan.verify.repo, targetBranch: plan.verify.targetBranch, commit: plan.verify.commit, signal: call.signal })
       : null;
+    // A check of another repository (external evidence) is never the
+    // project's commit check: its own key, no re-check, not answered as one.
+    const commitCheck = plan.verify?.external ? null : check;
+    const externalCheck = plan.verify?.external ? check : null;
     const line = await ensureLine(call.conversationId);
-    executeSteps(service, plan, actorOf(call, rights, line), { writeId: text(randomUUID()), commitCheck }, call.done);
+    try {
+      executeSteps(service, plan, actorOf(call, rights, line), { writeId: text(randomUUID()), commitCheck, externalCheck }, call.done);
+    } catch (error) {
+      // A failed check's refusal names the checkout it read here (words only).
+      if (error instanceof ProjectError && error.code === PROJECT_ERRORS.commitCheckFailed) {
+        error.message = withRefusalHint(error.message, parts.verifier().refusalHint?.(check) || '');
+      }
+      throw error;
+    }
     if (commitCheck) {
       try {
         recheck.noteVerified({ home: parts.selfRelayId(), projectId: plan.state.projectId, sliceId: plan.sliceId, commitCheck, repo: plan.verify.repo, targetBranch: plan.verify.targetBranch, conversationId: call.conversationId, answer: { done: call.done } });
@@ -695,9 +724,11 @@ export function createProjectTool({
           lineageUnknown: context.lineageUnknown,
           ...(context.lineageUnknown && text(line?.note) ? { lineageNote: line.note } : {}),
         };
-        const commitCheck = body.commitCheck && typeof body.commitCheck === 'object' ? body.commitCheck : null;
+        // External evidence: its check only under its own key, never the project's.
+        const commitCheck = !text(body.args?.repo) && body.commitCheck && typeof body.commitCheck === 'object' ? body.commitCheck : null;
+        const externalCheck = body.externalCheck && typeof body.externalCheck === 'object' ? body.externalCheck : null;
         const done = [];
-        executeSteps(service, plan, actor, { writeId: row.write_id, commitCheck }, done);
+        executeSteps(service, plan, actor, { writeId: row.write_id, commitCheck, externalCheck }, done);
         if (commitCheck) {
           try {
             recheck.noteVerified({ home: self, projectId: row.project_id, sliceId: plan.sliceId, commitCheck, repo: body.repo || null, targetBranch: plan.verify?.targetBranch, conversationId, answer: { done } });

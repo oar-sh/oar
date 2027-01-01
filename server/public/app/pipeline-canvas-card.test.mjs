@@ -7,6 +7,7 @@ import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { withAutoLayout } from './pipeline-model-edit.mjs';
 import { HOVER_DELAY_MS, PIPELINE_CANVAS_CSS, bindHoverCard, renderCanvas, renderHoverCard, segmentCardFacts } from './pipeline-canvas.mjs';
 import { stepCardFor } from './pipeline-run-viewer.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 const schema = JSON.parse(JSON.stringify(pipelineSchema()));
 const MODEL = withAutoLayout(parsePipelineText([
@@ -41,8 +42,8 @@ test('the facts: name, type, what it runs on, ports with their sources, problems
   const facts = segmentCardFacts({ model: MODEL, schema, node: 'judge', problems: [{ line: 14, message: 'a gap', path: ['segments', 'judge', 'on'] }, { message: 'elsewhere', path: ['segments', 'draw'] }] });
   assert.equal(facts.title, 'judge');
   assert.equal(facts.type, 'check');
-  assert.equal(facts.typeLabel, 'check');
-  assert.equal(facts.runs, "claude · opus · medium (the pipeline's)");
+  assert.equal(facts.typeLabel, tEn('pipelineEditor.segmentType.check'));
+  assert.equal(facts.runs, tEn('pipelineEditor.hover.inheritedValue', { value: 'claude · opus · medium' }));
   assert.deepEqual(facts.inputs, [{ name: 'board', type: 'image', from: 'draw.board' }, { name: 'notes', type: 'text', optional: true, from: '' }]);
   assert.equal(facts.outputs[0].name, 'verdict');
   assert.deepEqual(facts.problems, ['line 14: a gap']);
@@ -53,9 +54,9 @@ test('the facts: name, type, what it runs on, ports with their sources, problems
   assert.equal(segmentCardFacts({ model: MODEL, schema, node: 'tidy' }).runs, 'script tidy.mjs');
   assert.equal(segmentCardFacts({ model: MODEL, schema, node: 'nested' }).runs, 'calls other-lane');
   assert.equal(segmentCardFacts({ model: MODEL, schema, node: 'speak' }).runs, 'gpt-realtime-2.1-mini · voice marin');
-  assert.equal(segmentCardFacts({ model: { segments: { solo: { type: 'agent' } } }, schema, node: 'solo' }).runs, 'the default executor');
+  assert.equal(segmentCardFacts({ model: { segments: { solo: { type: 'agent' } } }, schema, node: 'solo' }).runs, tEn('pipelineEditor.hover.defaultExecutor'));
   const inputs = segmentCardFacts({ model: MODEL, schema, node: 'inputs' });
-  assert.equal(inputs.title, 'Pipeline inputs');
+  assert.equal(inputs.title, tEn('pipelineEditor.canvas.inputs'));
   assert.deepEqual(inputs.outputs, [{ name: 'brief', type: 'text' }]);
   assert.equal(segmentCardFacts({ model: MODEL, schema, node: 'gone' }), null);
 });
@@ -68,12 +69,12 @@ test('the card: a big name, the type icon, the step of a run', () => {
   assert.equal(card.getAttribute('role'), 'tooltip');
   assert.equal(card.querySelector('.pipeline-hover-card-name').textContent, 'judge');
   assert.ok(card.querySelector('svg.pipeline-type-icon.type-check'));
-  assert.equal(card.querySelector('.pipeline-hover-card-runs').textContent, "claude · opus · medium (the pipeline's)");
+  assert.equal(card.querySelector('.pipeline-hover-card-runs').textContent, tEn('pipelineEditor.hover.inheritedValue', { value: 'claude · opus · medium' }));
   assert.equal(card.querySelector('.pipeline-hover-card-step strong').textContent, 'failed · attempt 2');
   assert.ok(card.querySelector('.pipeline-hover-card-step.is-state-failed'));
   assert.deepEqual([...card.querySelectorAll('.pipeline-hover-card-ports li')].map((li) => li.textContent), [
     'board: image ← draw.board',
-    'notes: text (optional) ← not wired',
+    `${tEn('pipelineEditor.port.nameOptional', { name: 'notes: text' })} ← ${tEn('pipelineEditor.hover.notWired')}`,
     'verdict: json',
   ]);
   assert.match(PIPELINE_CANVAS_CSS, /\.pipeline-hover-card-name \{ font-size: 18px/);

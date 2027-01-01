@@ -11,6 +11,11 @@
 // have moved on from; it shows each preview's age and last use to help.
 
 import { apiFetch } from './api-client.js';
+import { t, tp } from './i18n-core.mjs';
+
+const PREVIEW_LABEL = t('commands.cards.preview', 'Preview');
+const OPEN_TEXT = t('commands.cards.open', 'Open');
+const COPY_TEXT = t('common.action.copyLink', 'Copy link');
 
 let previews = [];
 const closesInFlight = new Set();
@@ -60,7 +65,7 @@ function normalizePreview(entry) {
   return {
     token,
     conversationId: String(entry.conversationId || '').trim() || null,
-    label: String(entry.label || '').trim() || 'Preview',
+    label: String(entry.label || '').trim() || PREVIEW_LABEL,
     targetHost: String(entry.targetHost || '').trim(),
     targetPort: Number(entry.targetPort) || null,
     url: String(entry.url || '').trim(),
@@ -133,10 +138,10 @@ async function copyPreviewUrl(url, button) {
   try {
     await navigator.clipboard.writeText(url);
     const previousText = button.textContent;
-    button.textContent = 'Copied';
+    button.textContent = t('common.status.copied', 'Copied');
     setTimeout(() => { button.textContent = previousText; }, 1500);
   } catch {
-    button.textContent = 'Copy failed';
+    button.textContent = t('common.status.copyFailed', 'Copy failed');
   }
 }
 
@@ -144,26 +149,26 @@ export function formatPreviewAge(timestamp, now = Date.now()) {
   const at = Number(timestamp);
   if (!Number.isFinite(at) || at <= 0) return '';
   const minutes = Math.floor(Math.max(0, now - at) / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1) return t('common.time.justNow', 'just now');
+  if (minutes < 60) return tp('commands.ago.minutes', { other: '{count} min ago' }, { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} h ago`;
-  return `${Math.floor(hours / 24)} d ago`;
+  if (hours < 48) return tp('commands.ago.hours', { other: '{count} h ago' }, { count: hours });
+  return tp('commands.ago.days', { other: '{count} d ago' }, { count: Math.floor(hours / 24) });
 }
 
 function previewDetail(preview, { withConversation = false, withAge = false, now = Date.now() } = {}) {
   const parts = [];
   if (preview.targetPort) parts.push(`:${preview.targetPort}`);
-  if (preview.unverified) parts.push('not served — could not be checked after the restart, trying again');
-  else if (preview.online === false) parts.push('offline — dev server not responding');
+  if (preview.unverified) parts.push(t('commands.cards.unverified', 'not served — could not be checked after the restart, trying again'));
+  else if (preview.online === false) parts.push(t('commands.cards.offlineDetail', 'offline — dev server not responding'));
   if (withConversation && preview.conversationId) {
-    parts.push(`session ${preview.conversationId.slice(0, 8)}`);
+    parts.push(t('commands.cards.session', 'session {session}', { session: preview.conversationId.slice(0, 8) }));
   }
   if (withAge) {
     const published = formatPreviewAge(preview.createdAt, now);
-    if (published) parts.push(`published ${published}`);
+    if (published) parts.push(t('commands.cards.published', 'published {age}', { age: published }));
     const opened = formatPreviewAge(preview.lastHitAt, now);
-    parts.push(opened ? `last opened ${opened}` : 'never opened');
+    parts.push(opened ? t('commands.cards.lastOpened', 'last opened {age}', { age: opened }) : t('commands.cards.neverOpened', 'never opened'));
   }
   return parts.join(' · ');
 }
@@ -181,7 +186,7 @@ export function buildPreviewRow(preview, { withConversation = false, withAge = f
   const icon = document.createElement('span');
   icon.className = 'preview-icon';
   icon.textContent = '🌐';
-  icon.title = 'Preview server';
+  icon.title = t('commands.cards.server', 'Preview server');
   row.appendChild(icon);
 
   const main = document.createElement('span');
@@ -205,7 +210,7 @@ export function buildPreviewRow(preview, { withConversation = false, withAge = f
   // logging in, so the card says so rather than leaving it to be discovered.
   const warning = document.createElement('span');
   warning.className = 'preview-warning';
-  warning.textContent = 'public link — anyone with the URL can reach this app';
+  warning.textContent = t('commands.cards.publicWarning', 'public link — anyone with the URL can reach this app');
   main.appendChild(warning);
 
   const side = document.createElement('span');
@@ -217,7 +222,7 @@ export function buildPreviewRow(preview, { withConversation = false, withAge = f
     badge.className = preview.online
       ? 'preview-badge preview-badge-online'
       : 'preview-badge preview-badge-offline';
-    badge.textContent = preview.online ? 'online' : 'offline';
+    badge.textContent = preview.online ? t('commands.cards.online', 'online') : t('commands.cards.offline', 'offline');
     side.appendChild(badge);
   }
 
@@ -234,13 +239,13 @@ export function buildPreviewRow(preview, { withConversation = false, withAge = f
     // noopener/noreferrer: the preview is a different origin running app code we
     // do not control, and it has no business holding a handle on this window.
     open.rel = 'noopener noreferrer';
-    open.textContent = 'Open';
+    open.textContent = OPEN_TEXT;
     actions.appendChild(open);
 
     const copy = document.createElement('button');
     copy.type = 'button';
     copy.className = 'preview-copy';
-    copy.textContent = 'Copy link';
+    copy.textContent = COPY_TEXT;
     copy.addEventListener('click', (event) => {
       event.preventDefault();
       void copyPreviewUrl(preview.url, copy);
@@ -253,7 +258,7 @@ export function buildPreviewRow(preview, { withConversation = false, withAge = f
   close.type = 'button';
   close.className = 'preview-close';
   close.disabled = closing;
-  close.textContent = closing ? 'Closing…' : 'Close';
+  close.textContent = closing ? t('commands.cards.closing', 'Closing…') : t('common.action.close', 'Close');
   close.addEventListener('click', (event) => {
     event.preventDefault();
     void closePreview(preview.token);
@@ -307,13 +312,13 @@ export function buildTranscriptPreviewCard(snapshot) {
     open.href = url;
     open.target = '_blank';
     open.rel = 'noopener noreferrer';
-    open.textContent = 'Open';
+    open.textContent = OPEN_TEXT;
     card.appendChild(open);
 
     const copy = document.createElement('button');
     copy.type = 'button';
     copy.className = 'preview-copy';
-    copy.textContent = 'Copy link';
+    copy.textContent = COPY_TEXT;
     copy.addEventListener('click', (event) => {
       event.preventDefault();
       void copyPreviewUrl(url, copy);
@@ -322,7 +327,7 @@ export function buildTranscriptPreviewCard(snapshot) {
   } else {
     const badge = document.createElement('span');
     badge.className = 'preview-badge preview-badge-offline';
-    badge.textContent = 'closed';
+    badge.textContent = t('commands.cards.closed', 'closed');
     card.appendChild(badge);
   }
   return card;
@@ -339,12 +344,12 @@ function buildRedactedPreviewCard(snapshot) {
 
   const label = document.createElement('span');
   label.className = 'preview-label';
-  label.textContent = String(snapshot.label || '').trim() || 'Preview';
+  label.textContent = String(snapshot.label || '').trim() || PREVIEW_LABEL;
   card.appendChild(label);
 
   const note = document.createElement('span');
   note.className = 'preview-detail';
-  note.textContent = 'preview link not shared';
+  note.textContent = t('commands.cards.notShared', 'preview link not shared');
   card.appendChild(note);
   return card;
 }

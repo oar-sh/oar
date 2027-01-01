@@ -20,7 +20,11 @@
 // a project that is moving ends its own queue's. A row older than keepMs is
 // expired, never sent. The outcome stays on the row (codes and ids only); a
 // queue drained with a refused or expired update tells its calling session
-// once, through the relay events, in ids, keys, states and codes only.
+// once, through the relay events, in ids, keys, states and codes only. A row
+// replayed in steps (a state change and its appended note, to a home that
+// does not announce it applies both in one write) keeps the step it reached
+// on the row while it waits (`replayStep`), so a step that landed is never
+// sent again.
 //
 // The same table and sweep keep the re-check jobs of this relay's pending
 // commit checks (kind `recheck`, project-recheck.mjs): they never hold a
@@ -190,6 +194,7 @@ const REASONS = Object.freeze({
   [REMOTE_RELAY_ERROR_CODES.projectHomeOutdated]: () => 'that relay runs an older OAR that does not check its version',
   [REMOTE_RELAY_PROJECT_OUTBOX_CODES.callerGone]: () => 'the calling session was deleted',
   [REMOTE_RELAY_PROJECT_OUTBOX_CODES.expired]: () => `it waited ${Math.round(PROJECT_OUTBOX_LIMITS.keepMs / (24 * HOUR_MS))} days`,
+  [REMOTE_RELAY_PROJECT_OUTBOX_CODES.noteNotApplied]: () => 'that relay runs an older OAR that takes no appended note: the note was not added (any state change in the same update was)',
 });
 
 /** The words a told outcome gives for `code` (null: the code alone). */
@@ -314,6 +319,7 @@ export function createProjectOutbox({
         key: text(slice?.key),
         targetBranch: text(slice?.targetBranch) || null,
         state: text(slice?.state),
+        ...(Number.isInteger(slice?.version) ? { version: slice.version } : {}),
         implemented: isPlainObject(slice?.implemented)
           ? { commit: text(slice.implemented.commit), branch: text(slice.implemented.branch), relayId: text(slice.implemented.relayId), conversationId: text(slice.implemented.conversationId) }
           : null,
@@ -362,8 +368,8 @@ export function createProjectOutbox({
 
   /**
    * The slice `sliceId` as the last read of its project showed it, as a view
-   * of that one slice ({ project, milestones }: ids, keys, the state and its
-   * implementer), or null when not known.
+   * of that one slice ({ project, milestones }: ids, keys, the state, its
+   * version and its implementer), or null when not known.
    */
   function knownView(home, projectId, sliceId) {
     const kept = recall(home, projectId);
@@ -408,6 +414,18 @@ export function createProjectOutbox({
         ...(row.maybe_sent ? { outcome: 'unknown' } : {}),
       };
     });
+  }
+
+  /** The replay step a waiting row reached (`keepReplayStep`), or null. */
+  function replayStep(row) {
+    const step = parse(row?.outcome_json, null)?.replay;
+    return isPlainObject(step) ? step : null;
+  }
+
+  /** Keeps `step` (a plain object, JSON) on a row that still waits; false when it settled. */
+  function keepReplayStep(row, step) {
+    if (!available() || !isPlainObject(step)) return false;
+    return stmts().noteCheck.run(JSON.stringify({ replay: step }), row.seq).changes > 0;
   }
 
   function outcomeOf(result) {
@@ -886,6 +904,8 @@ export function createProjectOutbox({
     waiting: (home, projectId) => waiting(home, projectId).length,
     pending,
     retarget,
+    replayStep,
+    keepReplayStep,
     setReplayer(next) {
       replayer = next && typeof next.replay === 'function' ? next : null;
     },

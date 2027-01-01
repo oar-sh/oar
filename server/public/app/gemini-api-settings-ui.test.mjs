@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // Settings → Providers → Gemini → API key (provider `gemini`): the section
 // lives in index.html's Gemini tab, below the Google AI plan one, so this
@@ -104,8 +105,12 @@ test('a saved key is only reported, never shown back; the models come from the r
   reset();
   await ui.syncGeminiApiSettingsInputs();
   assert.equal(el('gemini-api-key-input').value, '');
-  assert.match(el('gemini-api-key-note').textContent, /A key is saved/);
+  assert.ok(el('gemini-api-key-note').textContent.includes(tEn('providers.geminiApi.keyNoteSaved')));
   assert.deepEqual([...el('gemini-api-models-list').children].map((item) => item.title), ['gemini-test-pro', 'gemini-test-lite']);
+  assert.deepEqual([...el('gemini-api-models-list').children].map((item) => item.textContent), [
+    tEn('images.api.model.rowDefault', { label: 'Gemini Test Pro' }),
+    tEn('images.api.model.rowHelper', { label: 'Gemini Test Lite' }),
+  ]);
   assert.equal(el('gemini-api-base-url-input').value, '', 'the default base URL reads as empty');
   assert.equal(el('gemini-api-enabled-toggle').disabled, false);
   assert.equal(requests[0].url, '/api/settings/gemini');
@@ -115,10 +120,10 @@ test('without a key: the note asks for one, Save refuses, the switch stays off',
   reset();
   getResponder = async () => ({ ...SETTINGS, configured: false });
   await ui.syncGeminiApiSettingsInputs();
-  assert.match(el('gemini-api-key-note').textContent, /No Gemini API key/);
+  assert.ok(el('gemini-api-key-note').textContent.includes(tEn('providers.geminiApi.keyNoteMissing')));
   assert.equal(el('gemini-api-enabled-toggle').disabled, true);
   assert.equal(await ui.saveGeminiApiSettings(), null);
-  assert.deepEqual(alerts, ['Enter a Gemini API key.']);
+  assert.deepEqual(alerts, [tEn('providers.geminiApi.keyRequired')]);
   assert.equal(requests.filter((r) => r.method === 'POST').length, 0);
 });
 
@@ -168,7 +173,7 @@ test('Test key, Refresh, Reset and Remove each send their own request', async ()
   await ui.syncGeminiApiSettingsInputs();
   postResponder = async (url, body) => (url.endsWith('/test') ? { ok: true, modelCount: 7 } : okPost(url, body));
   await ui.testGeminiApiSettings();
-  assert.match(el('gemini-api-settings-status').textContent, /Google accepted the key \(7 models\)/);
+  assert.ok(el('gemini-api-settings-status').textContent.includes(tEn('providers.geminiApi.testAccepted', { count: 7 })));
   await ui.refreshGeminiApiModels();
   await ui.resetGeminiApiLevers();
   await ui.removeGeminiApiKey();

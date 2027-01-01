@@ -40,7 +40,17 @@ export function normalizeHostActivityBlocker(raw) {
     title: raw.title ? String(raw.title).slice(0, 160) : null,
     count: Number.isFinite(count) && count > 0 ? Math.trunc(count) : null,
     detail: String(raw.detail || '').slice(0, 400),
+    // The fields the browser words the line from (services/host-activity.mjs,
+    // background-work-view.mjs, github-ci-activity-service.mjs), when sent.
+    ...optionalText(raw, 'pauseLabel', 80),
+    ...optionalText(raw, 'resumeAt', 40),
+    ...optionalText(raw, 'what', 400),
+    ...optionalText(raw, 'error', 200),
   };
+}
+
+function optionalText(raw, field, max) {
+  return typeof raw[field] === 'string' && raw[field] ? { [field]: raw[field].slice(0, max) } : {};
 }
 
 export function blockersFromActivity(activity) {

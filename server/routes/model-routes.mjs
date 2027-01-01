@@ -4,6 +4,9 @@
 // model list and the catalog snapshot) and the plan usage route, registered
 // by registerSessionsRoutes.
 import { fetchUsageSummaryPromise } from '../services/usage-snapshot-helpers.mjs';
+import { githubTokenErrorFields } from '../services/github-token-resolver.mjs';
+import { SOURCE_LOCALE, matchLocale } from '../public/app/i18n-core.mjs';
+import { tServer } from '../i18n.mjs';
 import { claudeAttributionModelLabel } from '../../shared/claude-attribution.mjs';
 import { deepseekModelLabel } from '../../shared/deepseek-models.mjs';
 import { buildOpenAIImagePlanCard } from '../services/plan-usage-openai-image.mjs';
@@ -134,6 +137,9 @@ export function registerModelRoutes(app, deps, shared) {
     getGrokPlanAllowanceSettings,
     claudeApiPlanUsage,
     getOpenAIImageSpendState,
+    // The Qwen image spend against its own cap: a row on the same card.
+    getQwenImageSpendState = null,
+    qwenSettingsService = null,
     tokenUsageService,
     // The Copilot switch (copilot-settings-service.mjs); absent, Copilot is on.
     isCopilotEnabled = () => true,
@@ -568,7 +574,7 @@ export function registerModelRoutes(app, deps, shared) {
     return new Set(ids.filter((id) => USAGE_PROVIDER_IDS.includes(id)));
   }
 
-  function buildGeminiPlanReportCard(conversationId) {
+  function buildGeminiPlanReportCard(conversationId, locale) {
     const service = deps.geminiPlanSettingsService || null;
     if (!service) return null;
     try {
@@ -580,6 +586,7 @@ export function registerModelRoutes(app, deps, shared) {
         hasTurns,
         quota: service.lastQuota?.() || null,
         contextFill: geminiPlanContextFillOf(runtimeSession),
+        locale,
       });
     } catch {
       return null;
@@ -606,14 +613,14 @@ export function registerModelRoutes(app, deps, shared) {
     } catch { return false; }
   }
 
-  async function buildCodexPlanReportCard(wanted) {
+  async function buildCodexPlanReportCard(wanted, locale) {
     if (!codexPlanUsage) return null;
     try {
       const enabled = codexPlanOn();
       if (wanted) await codexPlanUsage.refreshIfDue({ enabled });
       let hasTurns = false;
       try { hasTurns = (tokenUsageService?.readPeriods?.({ provider: CODEX_PLAN_PROVIDER_ID })?.groups || []).length > 0; } catch {}
-      return codexPlanUsage.buildCard({ enabled, hasTurns });
+      return codexPlanUsage.buildCard({ enabled, hasTurns, locale });
     } catch {
       return null;
     }
@@ -629,6 +636,8 @@ export function registerModelRoutes(app, deps, shared) {
   app.get('/api/usage', auth, async (req, res) => {
     const wantsLegacyOnly = String(req.query?.legacy || '').trim() === '1';
     const cacheOnly = String(req.query?.cached || '').trim() === '1';
+    // The device's UI locale for the cards' own text; anything unsupported is English.
+    const locale = matchLocale(req.query?.locale) || SOURCE_LOCALE;
     const requested = parseUsageProviders(req.query?.providers) ?? (cacheOnly ? new Set() : null);
     const live = (id) => requested === null || requested.has(id);
     const nowIso = () => new Date().toISOString();
@@ -640,15 +649,18 @@ export function registerModelRoutes(app, deps, shared) {
     const readCopilotSummary = async () => {
       if (!copilotOn) return { summary: null, error: null, at: nowIso() };
       if (!live('github') && usageLiveCache.copilot) return usageLiveCache.copilot;
-      if (!live('github') && cacheOnly) return { summary: null, error: 'Not read yet.', at: null };
+      if (!live('github') && cacheOnly) return { summary: null, error: tServer(locale, 'planUsage.copilot.notReadYet', 'Not read yet.'), at: null };
       let summary = null;
       let error = null;
+      // A missing GitHub token's code and gh's reason, for the card's own wording.
+      let errorFields = {};
       try {
         summary = await fetchUsageSummaryPromise(fetchUsageSummary);
       } catch (fetchError) {
         error = String(fetchError?.message || fetchError || 'Failed to fetch usage data');
+        errorFields = githubTokenErrorFields(fetchError);
       }
-      const entry = { summary, error, at: nowIso() };
+      const entry = { summary, error, ...errorFields, at: nowIso() };
       // A failure is not kept over a good answer.
       if (summary || !usageLiveCache.copilot) usageLiveCache.copilot = entry;
       return entry;
@@ -759,7 +771,7 @@ export function registerModelRoutes(app, deps, shared) {
     // Built from the database on every answer, so it is always live.
     let claudeApiCard = null;
     try {
-      claudeApiCard = claudeApiPlanUsage?.buildCard?.() || null;
+      claudeApiCard = claudeApiPlanUsage?.buildCard?.({ locale }) || null;
     } catch {
       claudeApiCard = null;
     }
@@ -767,6 +779,8 @@ export function registerModelRoutes(app, deps, shared) {
     const report = planUsageService.buildReport({
       copilotSummary: copilot.summary,
       copilotError: copilot.error,
+      copilotErrorCode: copilot.errorCode || null,
+      copilotErrorReason: copilot.errorReason || '',
       copilotCapturedAt: copilot.at,
       copilotBilling: copilotOn ? billingEntry.value : null,
       copilotConfigured: copilotOn,
@@ -794,6 +808,7 @@ export function registerModelRoutes(app, deps, shared) {
         : null,
       deepseekActuals: deepseekEnabled ? readDeepSeekActuals() : null,
       claudeApiCard,
+      locale,
     });
     // OpenAI images: today's spend against the daily cap, from the booking.
     if (typeof getOpenAIImageSpendState === 'function') {
@@ -809,7 +824,18 @@ export function registerModelRoutes(app, deps, shared) {
       try {
         openAIConfigured = getOpenAIProviderSettings()?.configured === true;
       } catch {}
-      const imageCard = buildOpenAIImagePlanCard({ state: imageSpendState, error: imageSpendError, configured: openAIConfigured });
+      const qwen = { state: null, error: null, configured: false };
+      if (typeof getQwenImageSpendState === 'function') {
+        try {
+          qwen.state = await getQwenImageSpendState(conversationId ? { conversationId } : {});
+        } catch (error) {
+          qwen.error = String(error?.message || error);
+        }
+        try {
+          qwen.configured = qwenSettingsService?.getSettings?.()?.configured === true;
+        } catch {}
+      }
+      const imageCard = buildOpenAIImagePlanCard({ state: imageSpendState, error: imageSpendError, configured: openAIConfigured, qwen, locale });
       if (imageCard && Array.isArray(report.providers)) report.providers.push(imageCard);
     }
     // The bridge providers' cards (openai-api with Codex), from the token
@@ -819,13 +845,14 @@ export function registerModelRoutes(app, deps, shared) {
       report.providers.push(...buildModelBridgePlanCards({
         getModelBridgeSettings,
         readPeriods: tokenUsageService ? (options) => tokenUsageService.readPeriods(options) : null,
+        locale,
       }));
     }
     // Gemini (Google AI plan): tokens and context from ACP, and the last
     // "Check quota now" answer; building it never runs agy.
-    const geminiPlanCard = buildGeminiPlanReportCard(String(req.query?.conversationId || '').trim());
+    const geminiPlanCard = buildGeminiPlanReportCard(String(req.query?.conversationId || '').trim(), locale);
     if (geminiPlanCard && Array.isArray(report.providers)) report.providers.push(geminiPlanCard);
-    const codexPlanCard = await buildCodexPlanReportCard(live(CODEX_PLAN_PROVIDER_ID));
+    const codexPlanCard = await buildCodexPlanReportCard(live(CODEX_PLAN_PROVIDER_ID), locale);
     if (codexPlanCard && Array.isArray(report.providers)) report.providers.push(codexPlanCard);
     // Every tab's Tokens sections, from the token booking.
     if (tokenUsageService) {
@@ -844,6 +871,7 @@ export function registerModelRoutes(app, deps, shared) {
         },
         // The OpenAI card counts Codex too: each path's tokens under its name.
         pathsFor: (provider) => modelBridgeCardPaths(provider),
+        locale,
       });
     }
 

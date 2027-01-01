@@ -15,6 +15,7 @@
  * DOM-free up to paintUsageCards.
  */
 import { normalizeUsageProvider } from './plan-usage-view.mjs';
+import { activeLocale, fmtDate, t, tp } from './i18n-core.mjs';
 
 /** A card older than this is read live when its tab is shown. */
 export const USAGE_STALE_MS = 5 * 60_000;
@@ -65,7 +66,7 @@ export function usageCacheKeys({ basePath = '', relayId = '' } = {}) {
  * is named: `{ relayId, report }`, or null. An entry that cannot be read, has
  * another format or belongs to another relay is ignored.
  */
-export function readUsageCache(storage, { basePath = '', relayId = null } = {}) {
+export function readUsageCache(storage, { basePath = '', relayId = null, locale = null } = {}) {
   try {
     const id = relayId === null
       ? String(storage.getItem(usageCacheKeys({ basePath }).pointer) || '').trim()
@@ -73,6 +74,8 @@ export function readUsageCache(storage, { basePath = '', relayId = null } = {}) 
     if (!id) return null;
     const parsed = JSON.parse(storage.getItem(usageCacheKeys({ relayId: id }).entry) || 'null');
     if (!parsed || typeof parsed !== 'object' || parsed.v !== ENTRY_VERSION || parsed.relayId !== id) return null;
+    // The relay wrote the cards' text in the locale the page asked in: kept cards of another one are not shown.
+    if (locale !== null && (parsed.locale || 'en') !== locale) return null;
     const report = usageReportToKeep(parsed.report);
     return report ? { relayId: id, report } : null;
   } catch {
@@ -81,13 +84,13 @@ export function readUsageCache(storage, { basePath = '', relayId = null } = {}) 
 }
 
 /** Keep `report` as the entry of `relayId` and point this page at it. False when storage refused. */
-export function writeUsageCache(storage, report, { basePath = '', relayId = '', now = Date.now() } = {}) {
+export function writeUsageCache(storage, report, { basePath = '', relayId = '', now = Date.now(), locale = 'en' } = {}) {
   const kept = usageReportToKeep(report);
   if (!kept) return false;
   try {
     const id = relayKeyOf(relayId);
     const keys = usageCacheKeys({ basePath, relayId: id });
-    storage.setItem(keys.entry, JSON.stringify({ v: ENTRY_VERSION, relayId: id, savedAt: new Date(now).toISOString(), report: kept }));
+    storage.setItem(keys.entry, JSON.stringify({ v: ENTRY_VERSION, relayId: id, locale, savedAt: new Date(now).toISOString(), report: kept }));
     storage.setItem(keys.pointer, id);
     return true;
   } catch {
@@ -169,20 +172,23 @@ export function usageCardIsStale(report, provider, now = Date.now()) {
 /** "just now", "3 min ago", "2 h ago", "4 d ago". */
 function agoText(ageMs) {
   const minutes = Math.floor(ageMs / MINUTE_MS);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1) return t('common.time.justNow', 'just now');
+  if (minutes < 60) return tp('usage.ago.minutes', { other: '{count} min ago' }, { count: minutes });
   const hours = Math.floor(minutes / 60);
-  return hours < 48 ? `${hours} h ago` : `${Math.floor(hours / 24)} d ago`;
+  return hours < 48 ? tp('usage.ago.hours', { other: '{count} h ago' }, { count: hours })
+    : tp('usage.ago.days', { other: '{count} d ago' }, { count: Math.floor(hours / 24) });
 }
 
 /** The age line of a card: "read 3 min ago", or "not read yet". */
 export function usageAgeLabel(ageMs) {
-  return ageMs === null ? 'not read yet' : `read ${agoText(ageMs)}`;
+  return ageMs === null ? t('usage.age.notRead', 'not read yet') : t('usage.age.read', 'read {ago}', { ago: agoText(ageMs) });
 }
 
 function clockText(at, timeZone) {
   try {
-    return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone }).format(new Date(at));
+    const options = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', ...(timeZone ? { timeZone } : {}) };
+    // RC3 printed en-GB here; an English UI keeps it.
+    return activeLocale() === 'en' ? new Intl.DateTimeFormat('en-GB', options).format(new Date(at)) : fmtDate(new Date(at), options);
   } catch {
     return '';
   }
@@ -200,7 +206,9 @@ export function usageCardReadState({ report, updating, failures } = {}, provider
   let note = '';
   if (failure) {
     const clock = clockText(failure.at, timeZone);
-    note = `live read failed${clock ? ` ${clock}` : ''}${age === null ? '' : `, showing data from ${agoText(age)}`} · Refresh to retry`;
+    const failed = clock ? t('usage.age.liveFailedAt', 'live read failed {clock}', { clock }) : t('usage.age.liveFailed', 'live read failed');
+    const shown = age === null ? failed : t('usage.age.showingFrom', '{failed}, showing data from {ago}', { failed, ago: agoText(age) });
+    note = t('usage.age.refreshToRetry', '{note} · Refresh to retry', { note: shown });
   }
   return {
     label: usageAgeLabel(age),
@@ -259,8 +267,14 @@ export function paintUsageCards(root, state, { now = Date.now() } = {}) {
  * @param {() => boolean} [deps.isOpen] whether the usage modal is on screen
  * @param {() => number} [deps.now]
  */
-export function createUsageFlow({ storage, basePath = '', load, render, paint = () => {}, isOpen = () => true, now = () => Date.now() }) {
+export function createUsageFlow({ storage, basePath = '', load, render, paint = () => {}, isOpen = () => true, now = () => Date.now(), locale = activeLocale }) {
   let report = null;
+  // The UI locale the report's text is in: a report of another one is dropped, not merged.
+  let reportLocale = null;
+  const current = () => String(locale() || 'en');
+  const dropOtherLocale = () => {
+    if (report && reportLocale !== current()) report = null;
+  };
   // The relay the report is of: known from the entry, then from each answer.
   let relayId = null;
   let queue = Promise.resolve();
@@ -274,26 +288,32 @@ export function createUsageFlow({ storage, basePath = '', load, render, paint = 
   /** Replace the kept report (the page's copy and the relay's entry). */
   function keep(next) {
     report = usageReportToKeep(next);
+    reportLocale = current();
     const target = store();
-    if (report && target) writeUsageCache(target, report, { basePath, relayId: relayId ?? '', now: now() });
+    if (report && target) writeUsageCache(target, report, { basePath, relayId: relayId ?? '', now: now(), locale: reportLocale });
   }
 
   /** The kept report: the page's, else the entry of the relay this page saw last. */
   function restore() {
+    dropOtherLocale();
     if (report) return report;
     const target = store();
-    const entry = target ? readUsageCache(target, { basePath }) : null;
-    if (entry) ({ relayId, report } = entry);
+    const entry = target ? readUsageCache(target, { basePath, locale: current() }) : null;
+    if (entry) {
+      ({ relayId, report } = entry);
+      reportLocale = current();
+    }
     return report;
   }
 
   /** Take a relay answer into the kept report; returns the cards whose live read failed. */
   function take(answer) {
+    dropOtherLocale();
     const answerRelay = relayKeyOf(answer?.relayId);
     if (relayId !== null && answerRelay !== relayId) {
       // Another relay answers on this address: its own entry, not the other's cards.
       const target = store();
-      report = (target ? readUsageCache(target, { basePath, relayId: answerRelay }) : null)?.report || null;
+      report = (target ? readUsageCache(target, { basePath, relayId: answerRelay, locale: current() }) : null)?.report || null;
       failures.clear();
     }
     relayId = answerRelay;
@@ -309,7 +329,7 @@ export function createUsageFlow({ storage, basePath = '', load, render, paint = 
     try {
       const answer = await load({ providers: [target], cached: true });
       // The page's fetch answers null for a request that failed.
-      if (!answer || !Array.isArray(answer.providers)) throw new Error('Usage data unavailable');
+      if (!answer || !Array.isArray(answer.providers)) throw new Error(t('usage.cache.unavailable', 'Usage data unavailable'));
       if (take(answer).includes(target)) failures.set(target, { at: now() });
       else failures.delete(target);
       updating.delete(target);

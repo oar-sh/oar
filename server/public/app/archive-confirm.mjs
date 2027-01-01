@@ -8,6 +8,8 @@
 // /api/conversation/:id/archive `{ asks }`); inbox-ui.js draws that modal.
 // DOM-free so the decision is unit-testable.
 
+import { t, tp } from './i18n-core.mjs';
+
 /**
  * The confirmation an archive needs, or null when it goes through at once.
  * `visualState` is the sidebar row's state (resolveConversationUiState), and
@@ -18,15 +20,15 @@ export function archiveConfirmationFor({ archived = false, visualState = '', run
   if (running === true) {
     return {
       reason: 'running',
-      message: 'Archive this session? It is still working on a reply.',
-      detail: 'The relay archives it only once the turn has stopped.',
+      message: t('sidebar.archive.runningMessage', 'Archive this session? It is still working on a reply.'),
+      detail: t('sidebar.archive.runningDetail', 'The relay archives it only once the turn has stopped.'),
     };
   }
   if (String(visualState || '').trim().toLowerCase() === 'ready') {
     return {
       reason: 'active',
-      message: 'Archive this session? Its process is still active.',
-      detail: 'Archiving stops the idle process. The chat stays in the Archived view.',
+      message: t('sidebar.archive.activeMessage', 'Archive this session? Its process is still active.'),
+      detail: t('sidebar.archive.activeDetail', 'Archiving stops the idle process. The chat stays in the Archived view.'),
     };
   }
   return null;
@@ -56,15 +58,20 @@ export function openCardCount(payload, conversationId) {
 export function archiveCardsWarning({ count = 0, confirmation = null } = {}) {
   const n = Math.max(0, Math.trunc(Number(count) || 0));
   if (!n) return null;
-  const cards = n === 1 ? '1 unanswered card' : `${n} unanswered cards`;
   return {
-    message: `This session has ${cards} in the Inbox.`,
+    message: tp('sidebar.archive.cardsMessage', {
+      one: 'This session has {count} unanswered card in the Inbox.',
+      other: 'This session has {count} unanswered cards in the Inbox.',
+    }, { count: n }),
     details: [
       ...(confirmation ? [toText(confirmation.message), toText(confirmation.detail)].filter(Boolean) : []),
-      `Keep ${n === 1 ? 'it' : 'them'}: ${n === 1 ? 'it stays' : 'they stay'} answerable in the Inbox under "Show cards from archived sessions". Withdraw ${n === 1 ? 'it' : 'them'}: ${n === 1 ? 'it closes' : 'they close'} and nobody is told.`,
+      tp('sidebar.archive.cardsChoice', {
+        one: 'Keep it: it stays answerable in the Inbox under "Show cards from archived sessions". Withdraw it: it closes and nobody is told.',
+        other: 'Keep them: they stay answerable in the Inbox under "Show cards from archived sessions". Withdraw them: they close and nobody is told.',
+      }, { count: n }),
     ],
-    keepLabel: n === 1 ? 'Archive, keep the card' : 'Archive, keep the cards',
-    withdrawLabel: n === 1 ? 'Archive, withdraw the card' : 'Archive, withdraw the cards',
+    keepLabel: tp('sidebar.archive.keep', { one: 'Archive, keep the card', other: 'Archive, keep the cards' }, { count: n }),
+    withdrawLabel: tp('sidebar.archive.withdraw', { one: 'Archive, withdraw the card', other: 'Archive, withdraw the cards' }, { count: n }),
   };
 }
 

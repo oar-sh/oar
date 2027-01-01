@@ -58,17 +58,16 @@ import {
   normalizeRelayAskInput,
 } from './relay-asks.mjs';
 import {
-  OPENAI_IMAGE_BACKGROUNDS,
-  OPENAI_IMAGE_LIMITS,
-  OPENAI_IMAGE_OUTPUT_FORMATS,
-  validateOpenAIImageOptions,
-} from './openai-image-options.mjs';
-import {
-  OPENAI_IMAGE_BUILTIN_PRESETS,
-  OPENAI_IMAGE_PRESET_LIMITS,
-  cleanOpenAIImagePresetName,
-  splitOpenAIImagePreset,
-} from './openai-image-presets.mjs';
+  REMOTE_RELAY_IMAGE_PATH_MAX_CHARS,
+  REMOTE_RELAY_IMAGE_TOOL_DESCRIPTION,
+  REMOTE_RELAY_IMAGE_TOOL_PROPERTIES,
+  REMOTE_RELAY_IMAGES_MAX,
+  readRemoteRelayImageDefaults,
+  readRemoteRelayImagePaths,
+  readRemoteRelayTurnImageOptions,
+  remoteRelayImageProviderRefusal,
+} from './remote-relay-image-contract.mjs';
+export { REMOTE_RELAY_IMAGE_PROVIDER, REMOTE_RELAY_IMAGE_PROVIDERS } from './remote-relay-image-contract.mjs';
 import {
   BROWSER_ERROR_CODES,
   BROWSER_OP_NAMES,
@@ -250,6 +249,7 @@ export const REMOTE_RELAY_TRACKER_WRITE_ACTIONS = Object.freeze(['update_project
 export const REMOTE_OWNER_WRITE_OPS = Object.freeze({
   'slice.check_again': 'prompt',
   'slice.reopen': 'prompt',
+  'slice.verify': 'prompt',
   'slice.move': 'prompt',
   'slices.order': 'prompt',
   'milestones.order': 'prompt',
@@ -447,6 +447,7 @@ export const REMOTE_RELAY_PROJECT_OUTBOX_CODES = Object.freeze({
   callerGone: 'PROJECT_CALLER_GONE',
   expired: 'PROJECT_UPDATE_EXPIRED',
   recheckExpired: 'PROJECT_RECHECK_EXPIRED',
+  noteNotApplied: 'PROJECT_NOTE_NOT_APPLIED',
 });
 // What the commit check behind an agent's `verified` proves, as the checker
 // words it (COMMIT_CHECK_LIMIT, server/services/project-commit-check.mjs).
@@ -466,7 +467,7 @@ export const REMOTE_RELAY_APPROVAL_MODES = Object.freeze(['ask', 'plan']);
 
 export const REMOTE_RELAY_SESSION_SCOPES = Object.freeze(['active', 'recent', 'all']);
 // The bridge kinds (openai-api, gemini) come from their registry.
-export const REMOTE_RELAY_PROVIDERS = Object.freeze(['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api', ...MODEL_BRIDGE_PROVIDER_TYPES, 'gemini-plan', 'openai-codex', 'codex-plan']);
+export const REMOTE_RELAY_PROVIDERS = Object.freeze(['github', 'openai', 'claude', 'cursor', 'grok', 'claude-cloud', 'deepseek', 'claude-api', ...MODEL_BRIDGE_PROVIDER_TYPES, 'gemini-plan', 'openai-codex', 'codex-plan', 'qwen']);
 export const REMOTE_RELAY_MODES = Object.freeze(['plan', 'ask', 'agent', 'autopilot']);
 // What `send` may name as `provider`: a Claude session's billing, the
 // subscription or the API key. Naming the other one switches the session.
@@ -543,8 +544,9 @@ export const REMOTE_RELAY_LIMITS = Object.freeze({
   responseMaxBytes: 5 * 1024 * 1024,
   // send / create_session to an image session: paths of images on the target
   // relay that go to the model with the prompt.
-  imagesMax: OPENAI_IMAGE_LIMITS.inputImagesMax,
-  imagePathMaxChars: 4096,
+  // At most per provider: remote-relay-image-contract.mjs (OpenAI 4, Qwen 10).
+  imagesMax: REMOTE_RELAY_IMAGES_MAX,
+  imagePathMaxChars: REMOTE_RELAY_IMAGE_PATH_MAX_CHARS,
 });
 
 export const REMOTE_RELAY_ERROR_CODES = Object.freeze({
@@ -653,6 +655,7 @@ export const REMOTE_RELAY_PEER_ROUTES = Object.freeze([
   'GET /api/settings/gemini-plan',
   'GET /api/settings/openai-codex',
   'GET /api/settings/codex-plan',
+  'GET /api/settings/qwen',
   'GET /api/settings/claude-cloud',
   'GET /api/conversation-groups',
   'GET /api/conversations',
@@ -871,8 +874,6 @@ export const AGENT_SESSIONS_SOCKET_EVENT = 'agent_sessions_settings_updated';
 export const REMOTE_RELAY_LOCAL_ALIAS = 'this';
 export const REMOTE_RELAY_LOCAL_ID = 'self';
 export const REMOTE_RELAY_CLOUD_PROVIDER = 'claude-cloud';
-// The provider of image sessions (gpt-image-*, dall-e-*): images and image go there.
-export const REMOTE_RELAY_IMAGE_PROVIDER = 'openai';
 
 export const REMOTE_RELAY_TOOL_DESCRIPTION =
   'Work with sessions on OAR relays: the other relays this relay is paired with ("remote relays") '
@@ -927,14 +928,10 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'answer: tell the user, who answers it in the relay UI (only the person answers '
   + 'questions; answer_question is refused). Write actions can first need the user\'s approval. Always '
   + 'tell the user which relay and session you worked on. '
-  + 'Image sessions (provider "openai" with a gpt-image or dall-e model): send and create_session take images (absolute paths '
-  + 'on the target relay to edit or work from) and image {size, quality, count, output_format, background, preset} for that turn '
-  + '(preset: a name relay_info lists in imagePresets; the fields named win over it); '
-  + 'update_session image sets the session\'s defaults. Their replies list images [{path, width, height, mime}] (absolute paths '
-  + 'on that relay, which a later send can attach) with a line on size and model; a failed image call is not repeated more than once. '
+  + REMOTE_RELAY_IMAGE_TOOL_DESCRIPTION
   + 'usage reports what the provider plans of a relay have left (Copilot, Claude, Claude Cloud, Cursor, Grok: '
   + 'meters with used, allowance, remaining, utilization and reset time; providers not set up or not tracked say so; '
-  + 'OpenAI images: today\'s spend against the relay\'s daily cap) '
+  + 'OpenAI images, Qwen images: today\'s spend, each against its own daily cap on the relay) '
   + 'and whether a Claude usage limit has paused turns there, before you start work that costs. '
   + 'read_task_output {session, task_id} reads the end of a background shell or Monitor task\'s output there '
   + '(task ids from read_session\'s tasks; also for an hour after the task ended): the last lines, minutes '
@@ -1076,7 +1073,11 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'order lists that milestone\'s slices as they are after the move); close_milestone closes a milestone whose slices are all verified or dropped; '
   + 'releases {add, update, put, remove, delete, close, notes} keeps release groups (the right to plan; one group per item, an item put '
   + 'into another group moves; close records release_version, commit, tag? and notes as the release and is refused while a slice of '
-  + 'the group is neither merged nor dropped; only the owner reopens one). Each '
+  + 'the group is neither merged nor dropped; only the owner reopens one); backfill {slices: [{milestone, key, title, state, commit, '
+  + `branch?, note?, target_branch?}]} books shipped history (the right to plan): state implemented or merged (never verified), the full `
+  + `commit id; at most ${REMOTE_RELAY_PROJECT_LIMITS.addMax} slices a call and in one pending backfill; it waits for the owner as one Inbox card and its `
+  + 'slices count nowhere until the owner confirms (a later call of the same session adds to it; another session\'s is refused while '
+  + 'one waits); on confirm they are added implemented by your session, merged with the commit check of your relay. Each '
   + 'of those is its own change, in that order; a refusal stops the rest, and its details list the '
   + 'changes already made (done). Over the pairing, close_milestone and a name or goal change are the owner\'s only: a paired relay\'s '
   + 'agent is refused with PROJECT_OWNER_ONLY whatever rights its relay granted, and the owner does them on the home relay. '
@@ -1085,6 +1086,8 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'it needs a note and the right to plan, the work stays its implementer\'s, and the corrector may not verify it); verified takes check_note, and commit on a project with a repo, and is for another session, '
   + 'never yours or one of your line; note is the reason some moves need), notes replaces its notes, append_note adds a dated, signed paragraph at their end (no right needed), link {kind, ref, title?} adds a link, '
   + 'merged {commit} marks the slice merged into the target branch (right to plan; checked as for verified, else pending). '
+  + 'repo (URL or name, with branch and check_note) books external evidence with implemented, verified or merged: the commit lives in that repo; '
+  + 'it is checked only in a checkout with that remote and branch, else stored unchecked, and never counts for the project\'s repo. '
   + 'target_branch (right to plan; "" or null clears it) names the slice\'s own target branch: verified and merged check against it instead of the project\'s. '
   + 'milestone (after?) moves the slice to another milestone of the project, as slices.move does (same rights and refusals). '
   + 'depends_on (right to plan) replaces its dependencies with slices of the same project, [] removes them; a cycle is refused. '
@@ -1203,12 +1206,13 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: 'create_session with provider "claude-cloud" (required there, an error with any other provider): '
         + 'the GitHub repository the cloud session clones, as https://github.com/owner/repo or owner/repo. '
         + 'update_project: the repository to propose for the project, with branch, as a full URL or user@host:path (not owner/repo); '
-        + 'it is stored, not active, until the owner confirms it.',
+        + 'it is stored, not active, until the owner confirms it. update_slice: external evidence, the repository (remote URL or name) '
+        + 'the commit lives in instead of the project\'s, with state implemented or verified and commit, or with merged.',
     },
     branch: {
       type: 'string',
       description: 'create_session with provider "claude-cloud": the branch to check out (default: the repository\'s default branch). '
-        + 'update_slice with state implemented: the branch that holds the commit. update_project: the branch of the proposed repository (with repo).',
+        + 'update_slice with state implemented: the branch that holds the commit (with repo: its branch there, also with merged). update_project: the branch of the proposed repository (with repo).',
     },
     mode: {
       type: 'string',
@@ -1289,35 +1293,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       enum: [...THINKING_DISPLAY_MODES],
       description: 'update_session: whether the thinking text of a Claude, OpenAI API, Gemini API or Gemini plan session shows in its transcript (summarized) or not (omitted).',
     },
-    images: {
-      type: 'array',
-      items: { type: 'string' },
-      maxItems: REMOTE_RELAY_LIMITS.imagesMax,
-      description: `send / create_session to an OpenAI image session (provider openai, a gpt-image or dall-e model): up to ${REMOTE_RELAY_LIMITS.imagesMax} `
-        + `absolute paths of PNG, JPEG or WebP files on the target relay (each at most ${OPENAI_IMAGE_LIMITS.inputImageBytesMax / (1024 * 1024)} MB) that the model edits or works from, `
-        + 'with text as the instruction. Allowed: files inside the target session\'s working directory, or images any session there '
-        + 'generated (the paths its replies list). Refused for other models; a paired relay must run an OAR that takes them.',
-    },
-    image: {
-      type: 'object',
-      properties: {
-        size: { type: 'string', description: '"auto" or WIDTHxHEIGHT, e.g. 1536x1024: gpt-image takes both edges multiples of 16, the longer at most 3840, at most 3840x2160 pixels (gpt-image-2 and later: at least 655360 pixels, e.g. 1024x640), aspect 1:3 to 3:1; dall-e-3 1024x1024, 1792x1024 or 1024x1792; dall-e-2 256x256, 512x512 or 1024x1024.' },
-        quality: { type: 'string', description: 'gpt-image: auto, low, medium or high, and xhigh or max on the gpt-image 2.5 and 2.6 models (checked against the session\'s model); dall-e-3: standard or hd.' },
-        count: { type: 'integer', minimum: 1, maximum: OPENAI_IMAGE_LIMITS.countMax, description: `Images per turn, 1 to ${OPENAI_IMAGE_LIMITS.countMax} (dall-e-3: 1). Default 1.` },
-        output_format: { type: 'string', enum: [...OPENAI_IMAGE_OUTPUT_FORMATS], description: 'gpt-image only: png (default), webp or jpeg.' },
-        background: { type: 'string', enum: [...OPENAI_IMAGE_BACKGROUNDS], description: 'gpt-image only: auto (default), transparent (png or webp) or opaque.' },
-        preset: {
-          type: 'string',
-          maxLength: OPENAI_IMAGE_PRESET_LIMITS.nameChars,
-          description: `send / create_session only: a named set of these options, e.g. ${OPENAI_IMAGE_BUILTIN_PRESETS.map((preset) => `"${preset.name}"`).join(', ')} `
-            + '(the built-ins; relay_info lists imagePresets with the relay owner\'s own). It sits over the session\'s defaults, '
-            + 'and the fields named next to it win over it. An unknown name is refused with the list; nothing is sent.',
-        },
-      },
-      description: 'send / create_session: image options for that turn, over the session\'s defaults. update_session: the image '
-        + 'session\'s defaults from now on (the fields named replace those defaults; auto, 1 and png set one back; no preset). '
-        + 'Refused for a session whose model makes no images.',
-    },
+    ...REMOTE_RELAY_IMAGE_TOOL_PROPERTIES,
     question_id: { type: 'string', description: 'answer_question: id from pendingQuestions. withdraw: the id ask returned.' },
     question: {
       type: 'string',
@@ -1592,6 +1568,26 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       },
       description: 'update_project: add slices, move slices to another milestone, and put a milestone\'s slices in order.',
     },
+    backfill: {
+      type: 'object',
+      properties: {
+        slices: {
+          type: 'array',
+          maxItems: REMOTE_RELAY_PROJECT_LIMITS.addMax,
+          items: {
+            type: 'object',
+            properties: {
+              milestone: { type: 'string' }, key: { type: 'string' }, title: { type: 'string' },
+              state: { type: 'string', enum: ['implemented', 'merged'] },
+              commit: { type: 'string', description: 'The full commit id (40 or 64 hex).' },
+              branch: { type: 'string' }, note: { type: 'string' }, target_branch: { type: 'string' },
+            },
+            required: ['milestone', 'key', 'title', 'commit'],
+          },
+        },
+      },
+      description: 'update_project: shipped slices to book in one go, for the owner to confirm on one Inbox card; never verified.',
+    },
     close_milestone: { type: 'string', description: 'update_project: close this milestone (key or id) once its slices are verified or dropped.' },
     releases: {
       type: 'object',
@@ -1733,7 +1729,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
         + '`git rev-parse <hash>` prints the full id. '
         + `For verified, this relay checks it: ${REMOTE_RELAY_COMMIT_CHECK_LIMIT}`,
     },
-    check_note: { type: 'string', description: 'update_slice with state verified: how you checked the slice.' },
+    check_note: { type: 'string', description: 'update_slice with state verified: how you checked the slice. With repo: the note of the external evidence.' },
     version: {
       type: 'integer',
       description: 'update_slice: the slice\'s version as read_project showed it; update_project: the project\'s (for name or goal). '
@@ -1817,8 +1813,8 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   withdraw: Object.freeze(['question_id']),
   list_projects: Object.freeze([]),
   read_project: Object.freeze(['project', 'milestone', 'view', 'states', 'slice']),
- update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'releases', 'propose', 'version']),
- update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'target_branch', 'milestone', 'after', 'depends_on', 'commit', 'branch', 'check_note', 'version']),
+ update_project: Object.freeze(['project', 'create', 'name', 'goal', 'repo', 'branch', 'milestones', 'slices', 'close_milestone', 'releases', 'backfill', 'propose', 'version']),
+ update_slice: Object.freeze(['project', 'slice', 'state', 'note', 'notes', 'append_note', 'link', 'merged', 'target_branch', 'milestone', 'after', 'depends_on', 'commit', 'branch', 'check_note', 'repo', 'version']),
   next_slice: Object.freeze(['project']),
   propose_rule: Object.freeze(['project', 'text']),
   browser: Object.freeze(['op', 'tab', 'args', 'timeout_ms', 'browser_link']),
@@ -2089,11 +2085,13 @@ function validateToolInput(input, { maxWaitSeconds, now, providers, sendProvider
       }
       args.effort = effort;
     }
-    const imagesCheck = readImagePaths(input?.images);
-    if (!imagesCheck.ok) return imagesCheck;
+    // Checked for the provider create_session names; else the target checks its session's.
+    const imageProvider = action === 'create_session' ? toText(input?.provider).toLowerCase() : '';
+    const imagesCheck = readRemoteRelayImagePaths(input?.images, { provider: imageProvider });
+    if (!imagesCheck.ok) return invalid(imagesCheck.error);
     if (imagesCheck.paths.length) args.images = imagesCheck.paths;
-    const imageCheck = readTurnImageOptions(input?.image);
-    if (!imageCheck.ok) return imageCheck;
+    const imageCheck = readRemoteRelayTurnImageOptions(input?.image, { provider: imageProvider });
+    if (!imageCheck.ok) return invalid(imageCheck.error);
     if (Object.keys(imageCheck.values).length) args.image = imageCheck.values;
     if (action === 'send') {
       const busyCheck = optionalEnum('if_busy', REMOTE_RELAY_IF_BUSY);
@@ -2102,16 +2100,14 @@ function validateToolInput(input, { maxWaitSeconds, now, providers, sendProvider
       const providerCheck = optionalProvider(sendProviders, (value, list) =>
         `provider "${value}" can't be used with send; send takes one of: ${list} (the Claude session's subscription or API key)`);
       if (!providerCheck.ok) return providerCheck;
-      if (args.provider && (args.images || args.image)) {
-        return invalid('images and image go to an OpenAI image session, not with provider (a Claude session\'s billing)');
-      }
+      const imageRefusal = remoteRelayImageProviderRefusal(action, args.provider, args);
+      if (imageRefusal) return invalid(imageRefusal);
     } else {
       const providerCheck = optionalProvider(providers, (value, list) =>
         `provider "${value}" is not a provider here; this relay offers: ${list}`);
       if (!providerCheck.ok) return providerCheck;
-      if (args.provider && args.provider !== REMOTE_RELAY_IMAGE_PROVIDER && (args.images || args.image)) {
-        return invalid(`images and image go with provider "${REMOTE_RELAY_IMAGE_PROVIDER}" and an image model (gpt-image-*, dall-e-*), not provider "${args.provider}"`);
-      }
+      const imageRefusal = remoteRelayImageProviderRefusal(action, args.provider, args);
+      if (imageRefusal) return invalid(imageRefusal);
       optionalText('cwd', 1000);
       optionalText('title', 200);
       // An empty group is no group: the default grouping applies.
@@ -2174,53 +2170,6 @@ function validateToolInput(input, { maxWaitSeconds, now, providers, sendProvider
   }
   const waits = Object.prototype.hasOwnProperty.call(args, 'wait_seconds');
   return { ok: true, action, args, ...(waits ? waitLimited : {}) };
-}
-
-// Image paths are read on the target relay, whose platform this relay may not
-// share: a POSIX path or a drive path (C:\ or C:/). Network and device paths
-// (\\host\share, //host/share, \\?\, \\.\) are refused: merely touching one can
-// open a connection that hands out the relay's credentials.
-const ABSOLUTE_PATH_PATTERN = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/;
-
-/**
- * send / create_session's `images`: absolute paths, at most imagesMax, the
- * same path named twice kept once. A single text is one path.
- */
-function readImagePaths(value) {
-  if (value === undefined || value === null || value === '') return { ok: true, paths: [] };
-  const list = typeof value === 'string' ? [value] : value;
-  if (!Array.isArray(list)) return invalid('images must be a list of absolute file paths on the target relay');
-  const paths = [];
-  for (const entry of list) {
-    if (typeof entry !== 'string') return invalid('images must be a list of absolute file paths on the target relay');
-    const path = entry.trim();
-    if (!path) continue;
-    if (path.length > REMOTE_RELAY_LIMITS.imagePathMaxChars || path.includes('\0')) return invalid('images: a path is too long or not a path');
-    if (!ABSOLUTE_PATH_PATTERN.test(path)) {
-      return invalid(`images: "${path.slice(0, 120)}" is not an absolute local path; give the full path on the target relay (no network paths)`);
-    }
-    if (!paths.includes(path)) paths.push(path);
-  }
-  if (paths.length > REMOTE_RELAY_LIMITS.imagesMax) return invalid(`images takes at most ${REMOTE_RELAY_LIMITS.imagesMax} paths`);
-  return { ok: true, paths };
-}
-
-/**
- * send / create_session's `image`: the options as the validator checks them
- * (without a model; the target checks them against its session's), and
- * `preset` as a clean name. Only its shape is checked here: the target
- * relay knows its presets and resolves the name.
- */
-function readTurnImageOptions(value) {
-  const { preset, own } = splitOpenAIImagePreset(value);
-  const checked = validateOpenAIImageOptions(own, { field: 'image' });
-  if (!checked.ok) return invalid(checked.error);
-  if (preset === null || preset === undefined || (typeof preset === 'string' && !preset.trim())) {
-    return { ok: true, values: checked.values };
-  }
-  const name = cleanOpenAIImagePresetName(preset);
-  if (name.error) return invalid(`image.preset: ${name.error}`);
-  return { ok: true, values: { ...checked.values, preset: name.name } };
 }
 
 /**
@@ -2292,8 +2241,10 @@ function readBoolean(value) {
  * group like "none". The values come out in a form this check takes again
  * (the worker's tool and the relay both run it). Whether the model and the
  * effort exist there, and what a window snaps to, is the relay's to say.
+ * `provider`: the session's, on the relay that holds it (image defaults are
+ * checked for it: Qwen's prompt_extend_mode and seed for a qwen session only).
  */
-export function validateRemoteRelaySessionSettings(input) {
+export function validateRemoteRelaySessionSettings(input, { provider = '' } = {}) {
   const values = {};
   const text = (key, max) => {
     const value = input?.[key];
@@ -2364,13 +2315,10 @@ export function validateRemoteRelaySessionSettings(input) {
     if (!THINKING_DISPLAY_MODES.includes(display)) return invalid(`thinking_display must be one of: ${THINKING_DISPLAY_MODES.join(', ')}`);
     values.thinking_display = display;
   }
-  // A preset is a turn's: the defaults are the fields themselves.
-  const { preset: defaultsPreset, own: defaults } = splitOpenAIImagePreset(input?.image);
-  if (defaultsPreset !== null && defaultsPreset !== undefined && toText(defaultsPreset) !== '') {
-    return invalid('image.preset: a preset is per turn (send, create_session); name its fields to set defaults');
-  }
-  const image = validateOpenAIImageOptions(defaults, { field: 'image' });
-  if (!image.ok) return invalid(image.error);
+  // A preset is a turn's: the defaults are the fields themselves, checked for
+  // `provider` (the target's session; none on this side: either provider's).
+  const image = readRemoteRelayImageDefaults(input?.image, { provider });
+  if (!image.ok) return { ...invalid(image.error), field: 'image' };
   if (Object.keys(image.values).length) values.image = image.values;
   const projectRef = readProjectRefArgs(input, { update: true });
   if (!projectRef.ok) return projectRef;
@@ -2655,7 +2603,8 @@ export const REMOTE_RELAY_APPROVAL_VARIANT_LABELS = Object.freeze({
 // pushes; `other`: another paired relay holds it. With `you`, `claimed` says
 // whether this request recorded the claim (`now`, the caller pushes) or the
 // caller held it already (`before`, e.g. after the caller restarted: no
-// second push).
+// second push). `botSent: true`: a bot of this relay sent the card already;
+// the caller's bots send it no more (its web push still follows `notice`).
 export const REMOTE_INBOX_NOTICES = Object.freeze({ here: 'here', wait: 'wait', you: 'you', other: 'other' });
 export const REMOTE_INBOX_CLAIMS = Object.freeze({ now: 'now', before: 'before' });
 
@@ -2851,6 +2800,7 @@ export function checkRemoteRelayUrlPolicy(url) {
   } catch {
     return { ok: false, error: 'Not a valid URL' };
   }
+  if (parsed.username || parsed.password) return { ok: false, error: 'No user name or password in the address: the relay token goes in its own field' };
   if (parsed.protocol === 'https:') return { ok: true };
   if (parsed.protocol !== 'http:') return { ok: false, error: 'Only https:// (or http:// on loopback and private networks) is supported' };
   const host = parsed.hostname.toLowerCase();

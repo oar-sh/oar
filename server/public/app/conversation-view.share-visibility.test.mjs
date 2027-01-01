@@ -8,11 +8,13 @@ test('completed message bubbles expose owner-only hide and unhide controls', () 
   const source = fs.readFileSync(filePath, 'utf8');
 
   assert.match(source, /!IS_SHARED_VIEW && !!msgId && !isQueuedUserMessage && !belongsToActiveTurn/);
-  assert.match(source, /Hidden from shared viewers/);
+  assert.match(source, /t\('transcript\.share\.hiddenLabel'/);
   assert.match(source, /data-action="toggle-share-visibility"/);
-  assert.match(source, /Hides this message from shared conversations/);
-  assert.match(source, /Shows this message in shared conversations/);
-  assert.match(source, /hiddenFromShares \? 'Unhide' : 'Hide'/);
+  const labels = fs.readFileSync(fileURLToPath(new URL('./conversation-view-labels.mjs', import.meta.url)), 'utf8');
+  assert.match(labels, /t\('transcript\.share\.hideTitle'/);
+  assert.match(labels, /t\('transcript\.share\.unhideTitle'/);
+  assert.match(labels, /hidden \? t\('transcript\.share\.unhide', 'Unhide'\) : t\('common\.action\.hide', 'Hide'\)/);
+  assert.match(source, /\$\{shareButtonText\(hiddenFromShares\)\}<\/button>/);
   assert.match(source, /updateMessageShareVisibility\(conversationKey, targetMessageId, !hiddenFromShares\)/);
 });
 

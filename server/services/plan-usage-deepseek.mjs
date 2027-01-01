@@ -37,6 +37,7 @@ import {
   toTrimmedString,
 } from './plan-usage-contract.mjs';
 import { tokenTwin } from './plan-usage-tokens.mjs';
+import { fmtMoneyServer, fmtThousandsServer, fmtUtcDateServer, sepListServer, tServer, tpServer } from '../i18n.mjs';
 import { DEEPSEEK_PROVIDER_LABEL, DEEPSEEK_PROVIDER_TYPE, DEFAULT_DEEPSEEK_MODELS, deepseekModelLabel } from '../../shared/deepseek-models.mjs';
 import {
   DEEPSEEK_PEAK_HOURS_UTC,
@@ -52,13 +53,24 @@ export const DEEPSEEK_USAGE_URL = 'https://platform.deepseek.com/usage';
 export const DEEPSEEK_TOP_UP_URL = 'https://platform.deepseek.com/top_up';
 
 // Same wording in docs/web-ui.md and the CHANGELOG.
-export const DEEPSEEK_HOLIDAY_NOTE = 'On Chinese public holidays DeepSeek charges off-peak prices all day; the estimate doesn\'t know those dates, so turns at peak hours on a holiday are counted at double the real price.';
+function holidayNote(locale = 'en') {
+  return tServer(locale, 'planUsage.deepseek.holidayNote', 'On Chinese public holidays DeepSeek charges off-peak prices all day; the estimate doesn\'t know those dates, so turns at peak hours on a holiday are counted at double the real price.');
+}
+export const DEEPSEEK_HOLIDAY_NOTE = holidayNote('en');
 // What runs on DeepSeek's servers and what is billed: only WebSearch is a
 // DeepSeek server tool (a server-side fetch tool is refused with a 422), and
 // count_tokens requests are free (a session start makes some; a logging
 // proxy and the DeepSeek dashboard agreed with the estimate, 2026-10-25).
 const utcMinute = (iso) => `${iso.replace('T', ' ').slice(0, 16)} UTC`;
-export const DEEPSEEK_SEARCH_NOTE = `Web searches run on DeepSeek's servers and are counted at $${DEEPSEEK_SEARCH_PRICING.perThousand.USD} / ¥${DEEPSEEK_SEARCH_PRICING.perThousand.CNY} per 1,000 from ${utcMinute(DEEPSEEK_SEARCH_PRICING.chargedFrom)} until ${utcMinute(DEEPSEEK_SEARCH_PRICING.chargedUntil)}; DeepSeek has not billed them since. WebFetch reads the page on the relay host and costs only tokens. DeepSeek does not bill count_tokens requests (Claude Code sends some at each session start).`;
+function searchNote(locale = 'en') {
+  return tServer(locale, 'planUsage.deepseek.searchNote', 'Web searches run on DeepSeek\'s servers and are counted at ${usd} / ¥{cny} per 1,000 from {from} until {until}; DeepSeek has not billed them since. WebFetch reads the page on the relay host and costs only tokens. DeepSeek does not bill count_tokens requests (Claude Code sends some at each session start).', {
+    usd: DEEPSEEK_SEARCH_PRICING.perThousand.USD,
+    cny: DEEPSEEK_SEARCH_PRICING.perThousand.CNY,
+    from: utcMinute(DEEPSEEK_SEARCH_PRICING.chargedFrom),
+    until: utcMinute(DEEPSEEK_SEARCH_PRICING.chargedUntil),
+  });
+}
+export const DEEPSEEK_SEARCH_NOTE = searchNote('en');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The card's schedule of price changes reaches this far around its time: back
@@ -104,8 +116,8 @@ export function deepseekPeakInfo(now) {
     until,
     utcDay: status.utcDay,
     peakWindowsUtc: status.peakWindowsUtc.map((window) => ({ from: window.from.toISOString(), to: window.to.toISOString() })),
-    text: `DeepSeek is at ${period} prices now${nextSwitchAt ? `; ${other} starts ${nextSwitchAt} (in ${until})` : ''}. `
-      + (windowsText ? `Peak windows today (${status.utcDay}, UTC): ${windowsText}.` : `No peak window today (${status.utcDay}, UTC).`),
+    text: `DeepSeek is at ${period} prices now${nextSwitchAt ? `; ${other} starts ${nextSwitchAt} (in ${until})` : ''}. ` // i18n-ignore: agent text (the browser draws its own peak bar)
+      + (windowsText ? `Peak windows today (${status.utcDay}, UTC): ${windowsText}.` : `No peak window today (${status.utcDay}, UTC).`), // i18n-ignore: agent text (the browser draws its own peak bar)
     schedule: deepseekPeakSchedule(at.getTime() - PEAK_SCHEDULE_BACK_MS, at.getTime() + PEAK_SCHEDULE_AHEAD_MS),
   };
 }
@@ -149,7 +161,7 @@ export function normalizeDeepSeekUsageReport(body = {}, { now = () => new Date()
     if (Date.parse(parsed) <= nowMs + FUTURE_TOLERANCE_MS) at = parsed;
   }
   const nativeSessionId = String(payload.claudeNativeSessionId ?? '').trim();
-  if (!SESSION_ID_PATTERN.test(nativeSessionId)) return { ok: false, error: 'Missing or invalid claudeNativeSessionId' };
+  if (!SESSION_ID_PATTERN.test(nativeSessionId)) return { ok: false, error: 'Missing or invalid claudeNativeSessionId' }; // i18n-ignore: an error for the worker
   let runId = '';
   if (payload.runId !== undefined && payload.runId !== null && payload.runId !== '') {
     runId = String(payload.runId).trim();
@@ -158,9 +170,9 @@ export function normalizeDeepSeekUsageReport(body = {}, { now = () => new Date()
   if (!Array.isArray(payload.totals)) return { ok: false, error: 'totals must be a list' };
   const byModel = new Map();
   for (const entry of payload.totals) {
-    if (!entry || typeof entry !== 'object') return { ok: false, error: 'Every totals entry must be an object' };
+    if (!entry || typeof entry !== 'object') return { ok: false, error: 'Every totals entry must be an object' }; // i18n-ignore: an error for the worker
     const model = modelKey(entry.model);
-    if (!model) return { ok: false, error: 'Every totals entry needs a valid model id' };
+    if (!model) return { ok: false, error: 'Every totals entry needs a valid model id' }; // i18n-ignore: an error for the worker
     const current = byModel.get(model) || { model, hitTokens: 0, missTokens: 0, outputTokens: 0 };
     current.hitTokens += tokens(entry.hitTokens);
     current.missTokens += tokens(entry.missTokens);
@@ -173,9 +185,9 @@ export function normalizeDeepSeekUsageReport(body = {}, { now = () => new Date()
     if (!Array.isArray(payload.requests)) return { ok: false, error: 'requests must be a list' };
     const requestsByModel = new Map();
     for (const entry of payload.requests) {
-      if (!entry || typeof entry !== 'object') return { ok: false, error: 'Every requests entry must be an object' };
+      if (!entry || typeof entry !== 'object') return { ok: false, error: 'Every requests entry must be an object' }; // i18n-ignore: an error for the worker
       const model = modelKey(entry.model);
-      if (!model) return { ok: false, error: 'Every requests entry needs a valid model id' };
+      if (!model) return { ok: false, error: 'Every requests entry needs a valid model id' }; // i18n-ignore: an error for the worker
       const current = requestsByModel.get(model) || { model, searchRequests: 0, fetchRequests: 0 };
       current.searchRequests += tokens(entry.searchRequests);
       current.fetchRequests += tokens(entry.fetchRequests);
@@ -183,7 +195,7 @@ export function normalizeDeepSeekUsageReport(body = {}, { now = () => new Date()
     }
     requests = [...requestsByModel.values()].filter((entry) => entry.searchRequests + entry.fetchRequests > 0);
   }
-  if (!totals.length && !requests.length) return { ok: false, error: 'Missing usable usage metrics' };
+  if (!totals.length && !requests.length) return { ok: false, error: 'Missing usable usage metrics' }; // i18n-ignore: an error for the worker
   return { ok: true, report: { nativeSessionId, runId, at, totals, requests } };
 }
 
@@ -194,18 +206,22 @@ function currencySymbol(currency) {
 }
 
 /** "$1.23"; an estimate under one cent keeps four decimals ("¥0.0042"). */
-export function formatDeepSeekMoney(value, currency, { estimate = false } = {}) {
+export function formatDeepSeekMoney(value, currency, { estimate = false, locale = 'en' } = {}) {
   const number = toFiniteNumber(value);
   if (number === null) return null;
   const digits = estimate && number !== 0 && Math.abs(number) < 0.01 ? 4 : 2;
+  const code = String(currency || '').toUpperCase();
+  if (/^[A-Z]{3}$/.test(code)) {
+    const localized = fmtMoneyServer(locale, number, code, digits);
+    if (localized !== null) return localized;
+  }
   return `${number < 0 ? '-' : ''}${currencySymbol(currency)}${Math.abs(number).toFixed(digits)}`;
 }
 
-function formatTokens(value) {
+function formatTokens(value, locale = 'en') {
   const number = toFiniteNumber(value) || 0;
   if (number < 1000) return String(Math.round(number));
-  if (number < 1_000_000) return `${(number / 1000).toFixed(1)}k`;
-  return `${(number / 1_000_000).toFixed(1)}M`;
+  return fmtThousandsServer(locale, number);
 }
 
 function day(value) {
@@ -231,19 +247,20 @@ export function shownBalances(balances) {
   return list.some(hasMoney) ? list.filter(hasMoney) : list;
 }
 
-function balanceNote(entry, { readAt = null } = {}) {
+function balanceNote(entry, { readAt = null, locale = 'en' } = {}) {
   const currency = String(entry.currency).toUpperCase();
-  const total = formatDeepSeekMoney(entry.total, currency);
+  const total = formatDeepSeekMoney(entry.total, currency, { locale });
   if (total === null) return null;
   const parts = [
-    formatDeepSeekMoney(entry.toppedUp, currency) !== null ? `topped up ${formatDeepSeekMoney(entry.toppedUp, currency)}` : null,
-    formatDeepSeekMoney(entry.granted, currency) !== null ? `granted ${formatDeepSeekMoney(entry.granted, currency)}` : null,
+    formatDeepSeekMoney(entry.toppedUp, currency) !== null ? tServer(locale, 'planUsage.deepseek.balance.toppedUp', 'topped up {amount}', { amount: formatDeepSeekMoney(entry.toppedUp, currency, { locale }) }) : null,
+    formatDeepSeekMoney(entry.granted, currency) !== null ? tServer(locale, 'planUsage.deepseek.balance.granted', 'granted {amount}', { amount: formatDeepSeekMoney(entry.granted, currency, { locale }) }) : null,
   ].filter(Boolean);
-  const hint = [parts.join(' · '), readAt ? `as read ${readAt}` : ''].filter(Boolean).join(', ');
+  const asRead = readAt ? tServer(locale, 'planUsage.deepseek.balance.asRead', 'as read {time}', { time: readAt }) : '';
+  const hint = sepListServer(locale, [parts.join(' · '), asRead].filter(Boolean));
   return {
     id: `deepseek-balance-${currency.toLowerCase()}`,
-    text: `Balance (${currency}): ${total}${parts.length ? ` (${parts.join(', ')})` : ''}${readAt ? `, as read ${readAt}` : ''}`,
-    label: `Balance (${currency})`,
+    text: sepListServer(locale, [`${tServer(locale, 'planUsage.deepseek.balance.text', 'Balance ({currency}): {total}', { currency, total })}${parts.length ? ` (${sepListServer(locale, parts)})` : ''}`, asRead].filter(Boolean)),
+    label: tServer(locale, 'planUsage.deepseek.balance.label', 'Balance ({currency})', { currency }),
     value: total,
     hint,
   };
@@ -273,13 +290,13 @@ function normalizeTotals(totals) {
   return { models, firstSeenAt: times('firstSeenAt')[0] || null, lastSeenAt: times('lastSeenAt').pop() || null };
 }
 
-function balanceProblem(balance) {
+function balanceProblem(balance, locale = 'en') {
   if (!balance || balance.ok !== false) return null;
   if (balance.code === 'not_configured') {
-    return { status: STATUS_NOT_CONFIGURED, message: 'No DeepSeek API key is saved. Add one in Settings → Providers → DeepSeek.' };
+    return { status: STATUS_NOT_CONFIGURED, message: tServer(locale, 'planUsage.deepseek.problem.noKey', 'No DeepSeek API key is saved. Add one in Settings → Providers → DeepSeek.') };
   }
-  const reason = toTrimmedString(balance.error) || 'DeepSeek did not answer';
-  return { status: STATUS_PARTIAL, message: `The balance could not be read: ${reason}` };
+  const reason = toTrimmedString(balance.error) || tServer(locale, 'planUsage.deepseek.problem.noAnswer', 'DeepSeek did not answer');
+  return { status: STATUS_PARTIAL, message: tServer(locale, 'planUsage.deepseek.problem.balanceUnread', 'The balance could not be read: {error}', { error: reason }) };
 }
 
 // A Sunday noon: off-peak. Peak prices are exactly double for every part of a
@@ -287,12 +304,14 @@ function balanceProblem(balance) {
 // same at any time; the off-peak prices give the proportions.
 const OFF_PEAK_REFERENCE_AT = '2026-01-04T12:00:00.000Z';
 
-const SHARE_SERIES = Object.freeze([
-  { key: 'hit', label: 'Cache hit' },
-  { key: 'miss', label: 'Cache miss' },
-  { key: 'output', label: 'Output' },
-  { key: 'tools', label: 'Search' },
-]);
+function shareSeries(locale = 'en') {
+  return [
+    { key: 'hit', label: tServer(locale, 'planUsage.deepseek.series.hit', 'Cache hit') },
+    { key: 'miss', label: tServer(locale, 'planUsage.deepseek.series.miss', 'Cache miss') },
+    { key: 'output', label: tServer(locale, 'planUsage.deepseek.series.output', 'Output') },
+    { key: 'tools', label: tServer(locale, 'planUsage.deepseek.series.search', 'Search') },
+  ];
+}
 
 /** The tokens of a day row or a model's totals: every kind DeepSeek counts. */
 function tokensOf(row) {
@@ -300,8 +319,12 @@ function tokensOf(row) {
 }
 
 /** "cache hit 1.2M · cache miss 300.0k · output 20.0k" for a model's totals. */
-function tokenSplitText(entry) {
-  return `cache hit ${formatTokens(entry.hitTokens)} · cache miss ${formatTokens(entry.missTokens)} · output ${formatTokens(entry.outputTokens)}`;
+function tokenSplitText(entry, locale = 'en') {
+  return tServer(locale, 'planUsage.deepseek.tokenSplit', 'cache hit {hit} · cache miss {miss} · output {output}', {
+    hit: formatTokens(entry.hitTokens, locale),
+    miss: formatTokens(entry.missTokens, locale),
+    output: formatTokens(entry.outputTokens, locale),
+  });
 }
 
 function utcDay(time) {
@@ -309,10 +332,10 @@ function utcDay(time) {
 }
 
 /** "Oct 21" for a `YYYY-MM-DD` day, in English and UTC like the booking. */
-function dayLabel(day) {
+function dayLabel(day, locale = 'en') {
   const date = new Date(`${day}T00:00:00.000Z`);
   if (Number.isNaN(date.getTime())) return day;
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return fmtUtcDateServer(locale, date);
 }
 
 /**
@@ -383,7 +406,7 @@ export function deepseekStartingBalanceCurrency(balances) {
  * balance's main currency counts, as for the bar: from `balances` (the last
  * balance read), or without one from the references' last balances.
  */
-export function deepseekStartingBalanceNote(startingBalance, references = [], { balances = null } = {}) {
+export function deepseekStartingBalanceNote(startingBalance, references = [], { balances = null, locale = 'en' } = {}) {
   const amount = toFiniteNumber(startingBalance?.amount);
   if (amount === null || amount <= 0) return null;
   const list = (Array.isArray(references) ? references : []).filter((reference) => toTrimmedString(reference?.currency));
@@ -395,7 +418,7 @@ export function deepseekStartingBalanceNote(startingBalance, references = [], { 
   const reference = list.find((entry) => String(entry.currency).toUpperCase() === currency);
   const replaced = reference ? deepseekStartingBalanceState(startingBalance, reference).replacedAt : null;
   return replaced
-    ? `No longer used: the balance rose on ${day(replaced)} (a top-up), so the bar measures from the balance after it. Enter an amount again to measure from it.`
+    ? tServer(locale, 'planUsage.deepseek.startingBalance.replaced', 'No longer used: the balance rose on {day} (a top-up), so the bar measures from the balance after it. Enter an amount again to measure from it.', { day: day(replaced) })
     : null;
 }
 
@@ -405,7 +428,7 @@ export function deepseekStartingBalanceNote(startingBalance, references = [], { 
  * the DeepSeek tab while it applies (deepseekStartingBalanceState), as a bar
  * that fills with the spend like the Claude bars do.
  */
-function balanceMeter(entry, reference, startingBalance = null) {
+function balanceMeter(entry, reference, startingBalance = null, locale = 'en') {
   const currency = String(entry.currency).toUpperCase();
   const total = toFiniteNumber(entry.total);
   const unit = currency.toLowerCase();
@@ -414,28 +437,32 @@ function balanceMeter(entry, reference, startingBalance = null) {
     const amount = toFiniteNumber(startingBalance.amount);
     return buildMeter({
       id: `deepseek-balance-${unit}`,
-      label: `Balance (${currency})`,
+      label: tServer(locale, 'planUsage.deepseek.balance.label', 'Balance ({currency})', { currency }),
       unit,
       used: Math.max(0, amount - total),
       allowance: amount,
       remaining: total,
-      note: `Measured from ${formatDeepSeekMoney(amount, currency)}, the starting balance set on the DeepSeek tab.`,
+      note: tServer(locale, 'planUsage.deepseek.meter.fromStarting', 'Measured from {amount}, the starting balance set on the DeepSeek tab.', { amount: formatDeepSeekMoney(amount, currency, { locale }) }),
     });
   }
   const referenceTotal = toFiniteNumber(reference?.referenceTotal);
   if (referenceTotal === null || referenceTotal <= 0) return null;
   const since = day(reference.referenceAt);
-  const atReference = formatDeepSeekMoney(referenceTotal, currency);
+  const atReference = formatDeepSeekMoney(referenceTotal, currency, { locale });
   return buildMeter({
     id: `deepseek-balance-${unit}`,
-    label: `Balance (${currency})`,
+    label: tServer(locale, 'planUsage.deepseek.balance.label', 'Balance ({currency})', { currency }),
     unit,
     used: Math.max(0, referenceTotal - total),
     allowance: referenceTotal,
     remaining: total,
     note: total >= referenceTotal
-      ? `Measured from ${atReference}, the highest balance seen${since ? ` (${since})` : ''}.`
-      : `Measured from ${atReference}, the balance after its last rise${since ? ` (${since})` : ''}.`,
+      ? (since
+        ? tServer(locale, 'planUsage.deepseek.meter.fromHighestSince', 'Measured from {amount}, the highest balance seen ({day}).', { amount: atReference, day: since })
+        : tServer(locale, 'planUsage.deepseek.meter.fromHighest', 'Measured from {amount}, the highest balance seen.', { amount: atReference }))
+      : (since
+        ? tServer(locale, 'planUsage.deepseek.meter.fromLastRiseSince', 'Measured from {amount}, the balance after its last rise ({day}).', { amount: atReference, day: since })
+        : tServer(locale, 'planUsage.deepseek.meter.fromLastRise', 'Measured from {amount}, the balance after its last rise.', { amount: atReference })),
   });
 }
 
@@ -468,7 +495,7 @@ function priceCurrency(value) {
  * from 90% or over. The label names the currency, so a budget saved in one
  * is not read in the other.
  */
-function budgetMeter({ budget, days, today, currency, actualDays = [] }) {
+function budgetMeter({ budget, days, today, currency, actualDays = [], locale = 'en' }) {
   const allowance = toFiniteNumber(budget);
   if (allowance === null || allowance <= 0) return null;
   const { costKey, toolsCostKey } = costKeysFor(currency);
@@ -480,7 +507,7 @@ function budgetMeter({ budget, days, today, currency, actualDays = [] }) {
   const actual = actualDays.some((value) => value >= monthStart && value <= today);
   return buildMeter({
     id: 'deepseek-monthly-budget',
-    label: `Monthly budget (${currency})`,
+    label: tServer(locale, 'planUsage.deepseek.budget.label', 'Monthly budget ({currency})', { currency }),
     unit: currency.toLowerCase(),
     used: Math.round(spent * 100) / 100,
     allowance,
@@ -488,8 +515,8 @@ function budgetMeter({ budget, days, today, currency, actualDays = [] }) {
     resetAt: nextMonthStart(today),
     estimated: !actual,
     note: actual
-      ? `Spend since ${dayLabel(monthStart)}: actual on the days of the DeepSeek export, estimated on the others; starts over on the 1st.`
-      : `This relay's estimated spend since ${dayLabel(monthStart)} (UTC); starts over on the 1st.`,
+      ? tServer(locale, 'planUsage.deepseek.budget.noteActual', 'Spend since {day}: actual on the days of the DeepSeek export, estimated on the others; starts over on the 1st.', { day: dayLabel(monthStart, locale) })
+      : tServer(locale, 'planUsage.deepseek.budget.note', 'This relay\'s estimated spend since {day} (UTC); starts over on the 1st.', { day: dayLabel(monthStart, locale) }),
   });
 }
 
@@ -501,7 +528,7 @@ function budgetMeter({ budget, days, today, currency, actualDays = [] }) {
  * Its token twin (`tokens`, for the card's Cost / Tokens switch) counts the
  * same days: cache hits, cache misses and output together, by model.
  */
-function dailyChart({ days, firstDay, today, unit, costKey, toolsCostKey, actual = false, windowDays, seriesModels }) {
+function dailyChart({ days, firstDay, today, unit, costKey, toolsCostKey, actual = false, windowDays, seriesModels, locale = 'en' }) {
   const end = Date.parse(`${today}T00:00:00.000Z`);
   const start = end - (windowDays - 1) * DAY_MS;
   const startDay = utcDay(start);
@@ -520,33 +547,35 @@ function dailyChart({ days, firstDay, today, unit, costKey, toolsCostKey, actual
       values[seriesKey] = (values[seriesKey] || 0) + spendOf(row, costKey, toolsCostKey);
       tokenValues[seriesKey] = (tokenValues[seriesKey] || 0) + tokensOf(row);
     }
-    items.push({ key, label: dayLabel(key), values });
-    tokenItems.push({ key, label: dayLabel(key), values: tokenValues });
+    items.push({ key, label: dayLabel(key, locale), values });
+    tokenItems.push({ key, label: dayLabel(key, locale), values: tokenValues });
   }
   // The daily history began with the relay that keeps it; the totals above
   // may reach further back.
   const shortHistory = firstDay && firstDay > startDay;
   return buildChart({
     id: `deepseek-daily-spend-${windowDays}d`,
-    label: `Daily spend, last ${windowDays} days`,
+    label: tServer(locale, 'planUsage.deepseek.chart.dailySpend', 'Daily spend, last {days} days', { days: windowDays }),
     kind: 'columns',
     unit,
     series,
     items,
     windowDays,
     note: actual
-      ? `Actual from the DeepSeek export on the days it covers, by its days; estimated on the others, by UTC day, from the turns of this relay${shortHistory ? ` (kept by day since ${dayLabel(firstDay)})` : ''}.`
+      ? (shortHistory
+        ? tServer(locale, 'planUsage.deepseek.chart.dailyActualSince', 'Actual from the DeepSeek export on the days it covers, by its days; estimated on the others, by UTC day, from the turns of this relay (kept by day since {day}).', { day: dayLabel(firstDay, locale) })
+        : tServer(locale, 'planUsage.deepseek.chart.dailyActual', 'Actual from the DeepSeek export on the days it covers, by its days; estimated on the others, by UTC day, from the turns of this relay.'))
       : (shortHistory
-        ? `Daily history on this relay starts ${dayLabel(firstDay)}; earlier turns are only in the totals.`
-        : 'Estimated, by UTC day, from the turns of this relay.'),
+        ? tServer(locale, 'planUsage.deepseek.chart.dailyShortHistory', 'Daily history on this relay starts {day}; earlier turns are only in the totals.', { day: dayLabel(firstDay, locale) })
+        : tServer(locale, 'planUsage.deepseek.chart.dailyEstimated', 'Estimated, by UTC day, from the turns of this relay.')),
     tokens: rows.some((row) => tokensOf(row) > 0) ? {
       id: `deepseek-daily-tokens-${windowDays}d`,
-      label: `Daily tokens, last ${windowDays} days`,
+      label: tServer(locale, 'planUsage.deepseek.chart.dailyTokens', 'Daily tokens, last {days} days', { days: windowDays }),
       series,
       items: tokenItems,
       note: actual
-        ? 'Cache hits, cache misses and output together: from the DeepSeek export on the days it covers, by its days; from the turns of this relay on the others, by UTC day.'
-        : 'Cache hits, cache misses and output together, by UTC day, from the turns of this relay.',
+        ? tServer(locale, 'planUsage.deepseek.chart.dailyTokensActual', 'Cache hits, cache misses and output together: from the DeepSeek export on the days it covers, by its days; from the turns of this relay on the others, by UTC day.')
+        : tServer(locale, 'planUsage.deepseek.chart.dailyTokensEstimated', 'Cache hits, cache misses and output together, by UTC day, from the turns of this relay.'),
     } : null,
   });
 }
@@ -559,7 +588,7 @@ function dailyChart({ days, firstDay, today, unit, costKey, toolsCostKey, actual
  * saved: the hit tokens at the miss price, less what they cost. Its token
  * twin is the counts themselves, for every model that ran tokens.
  */
-function sharesChart({ models, currency, unit, costKey, toolsCostKey }) {
+function sharesChart({ models, currency, unit, costKey, toolsCostKey, locale = 'en' }) {
   const priced = models.filter((entry) => entry[costKey] !== null && entry[costKey] > 0);
   if (!priced.length) return null;
   const anyTools = models.some((entry) => entry[toolsCostKey] > 0);
@@ -586,23 +615,23 @@ function sharesChart({ models, currency, unit, costKey, toolsCostKey }) {
   });
   return buildChart({
     id: 'deepseek-spend-shares',
-    label: 'Where the money goes',
+    label: tServer(locale, 'planUsage.deepseek.chart.moneyShares', 'Where the money goes'),
     kind: 'bars',
     unit,
-    series: SHARE_SERIES.filter((entry) => entry.key !== 'tools' || anyTools),
+    series: shareSeries(locale).filter((entry) => entry.key !== 'tools' || anyTools),
     items,
-    summary: saved > 0 ? `Cache saved about ${formatDeepSeekMoney(saved, currency, { estimate: true })}` : null,
-    note: 'All time. Cache saved: the cache hits at the cache-miss price, less what they cost.',
+    summary: saved > 0 ? tServer(locale, 'planUsage.deepseek.chart.cacheSaved', 'Cache saved about {amount}', { amount: formatDeepSeekMoney(saved, currency, { estimate: true, locale }) }) : null,
+    note: tServer(locale, 'planUsage.deepseek.chart.moneySharesNote', 'All time. Cache saved: the cache hits at the cache-miss price, less what they cost.'),
     tokens: {
       id: 'deepseek-token-shares',
-      label: 'Where the tokens go',
-      series: SHARE_SERIES.filter((entry) => entry.key !== 'tools'),
+      label: tServer(locale, 'planUsage.deepseek.chart.tokenShares', 'Where the tokens go'),
+      series: shareSeries(locale).filter((entry) => entry.key !== 'tools'),
       items: models.filter((entry) => tokensOf(entry) > 0).map((entry) => ({
         key: entry.model.toLowerCase(),
         label: deepseekModelLabel(entry.model),
         values: { hit: entry.hitTokens, miss: entry.missTokens, output: entry.outputTokens },
       })),
-      note: 'All time.',
+      note: tServer(locale, 'planUsage.deepseek.chart.allTime', 'All time.'),
     },
   });
 }
@@ -850,12 +879,13 @@ export function buildDeepSeekPlanCard({
   now = null,
   configured = true,
   actuals = null,
+  locale = 'en',
 } = {}) {
   if (!configured) return null;
   const today = day(now) || new Date().toISOString().slice(0, 10);
   const references = (Array.isArray(balanceReferences) ? balanceReferences : [])
     .filter((entry) => toTrimmedString(entry?.currency));
-  const problem = balanceProblem(balance);
+  const problem = balanceProblem(balance, locale);
   const shownBalance = balanceShown(balance);
   const balances = Array.isArray(shownBalance?.balances) ? shownBalance.balances : [];
   const currency = deepseekCardCurrency(balance);
@@ -875,9 +905,11 @@ export function buildDeepSeekPlanCard({
       outputTokens: toFiniteNumber(row?.outputTokens) || 0,
     }))
     .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.model);
+  const usageLinkLabel = tServer(locale, 'planUsage.deepseek.link.usage', 'DeepSeek usage');
+  const topUpLabel = tServer(locale, 'planUsage.deepseek.link.topUp', 'Top up');
   const links = [
-    { label: 'DeepSeek usage', url: DEEPSEEK_USAGE_URL },
-    { label: 'Top up', url: DEEPSEEK_TOP_UP_URL },
+    { label: usageLinkLabel, url: DEEPSEEK_USAGE_URL },
+    { label: topUpLabel, url: DEEPSEEK_TOP_UP_URL },
   ];
 
   // Peak or off-peak now, on every DeepSeek card: the price of the next turn
@@ -890,7 +922,7 @@ export function buildDeepSeekPlanCard({
       provider: DEEPSEEK_PROVIDER_TYPE,
       label: DEEPSEEK_PROVIDER_LABEL,
       status: problem?.status || STATUS_UNAVAILABLE,
-      message: problem?.message || 'No DeepSeek balance or usage yet. The balance is read with the saved key; the spend is counted from DeepSeek turns on this relay.',
+      message: problem?.message || tServer(locale, 'planUsage.deepseek.empty', 'No DeepSeek balance or usage yet. The balance is read with the saved key; the spend is counted from DeepSeek turns on this relay.'),
       links,
       capturedAt: balance?.fetchedAt || null,
     }));
@@ -899,11 +931,11 @@ export function buildDeepSeekPlanCard({
   const readAt = shownBalance && shownBalance !== balance && shownBalance.fetchedAt
     ? `${String(shownBalance.fetchedAt).replace('T', ' ').slice(0, 16)} UTC`
     : null;
-  const notes = shownBalances(balances).map((entry) => balanceNote(entry, { readAt })).filter(Boolean);
+  const notes = shownBalances(balances).map((entry) => balanceNote(entry, { readAt, locale })).filter(Boolean);
   let message = problem?.message || null;
   if (!problem && shownBalance && shownBalance.isAvailable === false) {
-    message = 'DeepSeek reports this balance as not enough for API calls: DeepSeek turns fail until it is topped up.';
-    notes.push({ id: 'deepseek-top-up', text: 'Add money to the account to use DeepSeek again.', link: { label: 'Top up', url: DEEPSEEK_TOP_UP_URL } });
+    message = tServer(locale, 'planUsage.deepseek.notAvailable', 'DeepSeek reports this balance as not enough for API calls: DeepSeek turns fail until it is topped up.');
+    notes.push({ id: 'deepseek-top-up', text: tServer(locale, 'planUsage.deepseek.topUpNote', 'Add money to the account to use DeepSeek again.'), link: { label: topUpLabel, url: DEEPSEEK_TOP_UP_URL } });
   }
 
   const { costKey, toolsCostKey } = costKeysFor(currency);
@@ -919,17 +951,18 @@ export function buildDeepSeekPlanCard({
       entry,
       references.find((ref) => String(ref.currency).toUpperCase() === String(entry.currency).toUpperCase()),
       String(entry.currency).toUpperCase() === startingCurrency ? startingBalance : null,
+      locale,
     ))
     .filter(Boolean);
   const budgetCurrency = priceCurrency(monthlyBudgetCurrency) || currency;
-  meters.push(budgetMeter({ budget: monthlyBudget, days: dayRows, today, currency: budgetCurrency, actualDays: actual && budgetCurrency === currency ? actual.days : [] }));
+  meters.push(budgetMeter({ budget: monthlyBudget, days: dayRows, today, currency: budgetCurrency, actualDays: actual && budgetCurrency === currency ? actual.days : [], locale }));
   const longestStart = utcDay(Date.parse(`${today}T00:00:00.000Z`) - (CHART_WINDOW_DAYS[CHART_WINDOW_DAYS.length - 1] - 1) * DAY_MS);
   const seriesModels = dayRows.filter((row) => row.day >= longestStart && row.day <= today).map((row) => row.model);
   const charts = [
     ...CHART_WINDOW_DAYS.map((windowDays) => dailyChart({
-      days: dayRows, firstDay: toTrimmedString(days?.firstDay), today, unit, costKey, toolsCostKey, actual: !!actual, windowDays, seriesModels,
+      days: dayRows, firstDay: toTrimmedString(days?.firstDay), today, unit, costKey, toolsCostKey, actual: !!actual, windowDays, seriesModels, locale,
     })),
-    sharesChart({ models: spend.models, currency, unit, costKey, toolsCostKey }),
+    sharesChart({ models: spend.models, currency, unit, costKey, toolsCostKey, locale }),
   ];
   const details = [];
   if (spend.models.length) {
@@ -944,78 +977,99 @@ export function buildDeepSeekPlanCard({
     const unpriced = spend.models.length - priced.length;
     // With an export, the spend starts at its first day if that is earlier.
     const since = [day(spend.firstSeenAt), actual?.firstDay].filter(Boolean).sort()[0] || '';
-    const spendValue = priced.length || toolsTotal > 0 ? formatDeepSeekMoney(total, currency, { estimate: true }) : 'no price known';
-    const unpricedText = unpriced ? `${unpriced} model${unpriced === 1 ? '' : 's'} without a known price not included` : '';
-    const spendLabel = actual ? 'Spend, actual and estimated' : 'Estimated spend on this relay';
+    const noPrice = tServer(locale, 'planUsage.deepseek.noPrice', 'no price known');
+    const spendValue = priced.length || toolsTotal > 0 ? formatDeepSeekMoney(total, currency, { estimate: true, locale }) : noPrice;
+    const unpricedText = unpriced ? tpServer(locale, 'planUsage.deepseek.spend.unpriced', { one: '{count} model without a known price not included', other: '{count} models without a known price not included' }, { count: unpriced }) : '';
+    const spendLabel = actual
+      ? tServer(locale, 'planUsage.deepseek.spend.labelActual', 'Spend, actual and estimated')
+      : tServer(locale, 'planUsage.deepseek.spend.label', 'Estimated spend on this relay');
     const spendTokens = spend.models.reduce((sum, entry) => sum + tokensOf(entry), 0);
+    const sinceText = since ? tServer(locale, 'planUsage.deepseek.spend.since', 'since {day}', { day: since }) : '';
+    let spendText = tServer(locale, 'planUsage.deepseek.spend.text', '{label}: {value}', { label: spendLabel, value: spendValue });
+    if (sinceText) spendText = tServer(locale, 'planUsage.deepseek.spend.withSince', '{text} {since}', { text: spendText, since: sinceText });
+    if (unpricedText) spendText = tServer(locale, 'planUsage.deepseek.spend.withUnpriced', '{text} ({unpriced})', { text: spendText, unpriced: unpricedText });
     notes.push({
       id: 'deepseek-spend',
-      text: `${spendLabel}: ${spendValue}${since ? ` since ${since}` : ''}${unpricedText ? ` (${unpricedText})` : ''}`,
+      text: spendText,
       label: spendLabel,
       value: spendValue,
-      hint: [since ? `since ${since}` : '', unpricedText].filter(Boolean).join(', '),
+      hint: sepListServer(locale, [sinceText, unpricedText].filter(Boolean)),
       // Every model's tokens, priced or not: the hint's "not included" goes
       // (without a since date, the twin says the unpriced ones are in).
-      tokens: spendTokens > 0 ? tokenTwin(spendTokens, since ? `since ${since}` : (unpriced ? `${unpriced} model${unpriced === 1 ? '' : 's'} without a known price included` : null)) : null,
+      tokens: spendTokens > 0 ? tokenTwin(spendTokens, sinceText || (unpriced ? tpServer(locale, 'planUsage.deepseek.spend.unpricedIncluded', { one: '{count} model without a known price included', other: '{count} models without a known price included' }, { count: unpriced }) : null), locale) : null,
     });
-    const count = (number, noun) => `${Math.round(number)} ${noun}${number === 1 ? '' : 'es'}`;
+    const searchCount = (number) => tpServer(locale, 'planUsage.deepseek.search.searches', { one: '{count} search', other: '{count} searches' }, { count: Math.round(number) });
+    const fetchCount = (number) => tpServer(locale, 'planUsage.deepseek.search.fetches', { one: '{count} fetch', other: '{count} fetches' }, { count: Math.round(number) });
     details.push(buildDetailSection({
       id: 'deepseek-spend-by-model',
-      label: actual ? 'Spend by model, actual and estimated' : 'Estimated spend by model',
+      label: actual
+        ? tServer(locale, 'planUsage.deepseek.byModel.labelActual', 'Spend by model, actual and estimated')
+        : tServer(locale, 'planUsage.deepseek.byModel.label', 'Estimated spend by model'),
       rows: [
         ...spend.models.map((entry) => ({
           label: deepseekModelLabel(entry.model),
-          value: entry[costKey] !== null ? formatDeepSeekMoney(entry[costKey], currency, { estimate: true }) : 'no price known',
+          value: entry[costKey] !== null ? formatDeepSeekMoney(entry[costKey], currency, { estimate: true, locale }) : noPrice,
           hint: [
-            entry.turnCount > 0 ? `${Math.round(entry.turnCount)} turn${entry.turnCount === 1 ? '' : 's'}${day(entry.firstSeenAt) ? ` since ${day(entry.firstSeenAt)}` : ''}` : '',
-            entry.requestCount > 0 ? `${Math.round(entry.requestCount)} request${entry.requestCount === 1 ? '' : 's'} in the export` : '',
+            entry.turnCount > 0
+              ? (day(entry.firstSeenAt)
+                ? tpServer(locale, 'planUsage.deepseek.byModel.turnsSince', { one: '{count} turn since {day}', other: '{count} turns since {day}' }, { count: Math.round(entry.turnCount), day: day(entry.firstSeenAt) })
+                : tpServer(locale, 'planUsage.deepseek.byModel.turns', { one: '{count} turn', other: '{count} turns' }, { count: Math.round(entry.turnCount) }))
+              : '',
+            entry.requestCount > 0 ? tpServer(locale, 'planUsage.deepseek.byModel.requests', { one: '{count} request in the export', other: '{count} requests in the export' }, { count: Math.round(entry.requestCount) }) : '',
           ].filter(Boolean).join(' · '),
-          tokens: tokensOf(entry) > 0 ? { value: tokenSplitText(entry) } : null,
+          tokens: tokensOf(entry) > 0 ? { value: tokenSplitText(entry, locale) } : null,
         })),
         // Searches are requests, not tokens: money in both modes.
         ...(searches + fetches > 0 ? [{
-          label: 'Search',
-          value: formatDeepSeekMoney(toolsTotal, currency, { estimate: true }),
-          hint: fetches > 0 ? `${count(searches, 'search')} · ${count(fetches, 'fetch')}` : count(searches, 'search'),
+          label: tServer(locale, 'planUsage.deepseek.byModel.search', 'Search'),
+          value: formatDeepSeekMoney(toolsTotal, currency, { estimate: true, locale }),
+          hint: fetches > 0 ? `${searchCount(searches)} · ${fetchCount(fetches)}` : searchCount(searches),
         }] : []),
       ],
       note: actual
-        ? 'The export\'s figures are the saved key\'s, from wherever it was used; the estimate counts DeepSeek turns on this relay only.'
-        : 'DeepSeek turns on this relay only; the DeepSeek platform\'s usage page has every request on the account.',
+        ? tServer(locale, 'planUsage.deepseek.byModel.noteActual', 'The export\'s figures are the saved key\'s, from wherever it was used; the estimate counts DeepSeek turns on this relay only.')
+        : tServer(locale, 'planUsage.deepseek.byModel.note', 'DeepSeek turns on this relay only; the DeepSeek platform\'s usage page has every request on the account.'),
       open: true,
     }));
     details.push(buildDetailSection({
       id: 'deepseek-tokens-by-model',
-      label: 'Priced tokens by model',
+      label: tServer(locale, 'planUsage.deepseek.tokensByModel.label', 'Priced tokens by model'),
       rows: spend.models.map((entry) => {
         const input = entry.hitTokens + entry.missTokens;
         return {
           label: deepseekModelLabel(entry.model),
-          value: tokenSplitText(entry),
-          hint: input > 0 ? `${Math.round((entry.hitTokens / input) * 100)}% of input from the cache` : null,
+          value: tokenSplitText(entry, locale),
+          hint: input > 0 ? tServer(locale, 'planUsage.deepseek.tokensByModel.cacheShare', '{percent}% of input from the cache', { percent: Math.round((entry.hitTokens / input) * 100) }) : null,
         };
       }),
       open: true,
     }));
     const leftOut = actual || overlay.leftOut || {};
     const leftOutText = leftOut.leftOutBefore
-      ? ` Export days through ${dayLabel(leftOut.leftOutBefore)}, the day this relay's daily history starts, are left out: their turns are not all in that history, only in the estimate.`
-      : (leftOut.leftOutAll ? ' The export is left out: this relay keeps no daily history to set it against.' : '');
+      ? tServer(locale, 'planUsage.deepseek.actual.leftOutBefore', 'Export days through {day}, the day this relay\'s daily history starts, are left out: their turns are not all in that history, only in the estimate.', { day: dayLabel(leftOut.leftOutBefore, locale) })
+      : (leftOut.leftOutAll ? tServer(locale, 'planUsage.deepseek.actual.leftOutAll', 'The export is left out: this relay keeps no daily history to set it against.') : '');
     if (actual) {
       notes.push({
         id: 'deepseek-actual',
-        text: `Actual figures from the DeepSeek export on the days it covers (the last through ${exportTime(actual.through) || actual.lastDay}), estimated on the others. On export days the export's cost includes the web searches. Export days follow the export's time zone, the estimate's UTC.${leftOutText}`,
-        link: { label: 'DeepSeek usage', url: DEEPSEEK_USAGE_URL },
+        text: `${tServer(locale, 'planUsage.deepseek.actual.note', 'Actual figures from the DeepSeek export on the days it covers (the last through {through}), estimated on the others. On export days the export\'s cost includes the web searches. Export days follow the export\'s time zone, the estimate\'s UTC.', { through: exportTime(actual.through) || actual.lastDay })}${leftOutText ? ` ${leftOutText}` : ''}`,
+        link: { label: usageLinkLabel, url: DEEPSEEK_USAGE_URL },
       });
     } else if (leftOutText) {
-      notes.push({ id: 'deepseek-actual', text: leftOutText.trim(), link: { label: 'DeepSeek usage', url: DEEPSEEK_USAGE_URL } });
+      notes.push({ id: 'deepseek-actual', text: leftOutText, link: { label: usageLinkLabel, url: DEEPSEEK_USAGE_URL } });
     }
     notes.push({
       id: 'deepseek-estimate',
-      text: `Estimated from DeepSeek's published prices (${DEEPSEEK_PRICING_SOURCE.date}); peak or off-peak by the time of each turn. Peak is ${formatUtcHourRanges(DEEPSEEK_PEAK_HOURS_UTC)} on weekdays (Monday to Friday by UTC). ${DEEPSEEK_HOLIDAY_NOTE} ${DEEPSEEK_SEARCH_NOTE}`,
-      link: { label: 'Prices', url: DEEPSEEK_PRICING_SOURCE.url },
+      text: tServer(locale, 'planUsage.deepseek.estimate', 'Estimated from DeepSeek\'s published prices ({date}); peak or off-peak by the time of each turn. {peakHours} {holidayNote} {searchNote}', {
+        date: DEEPSEEK_PRICING_SOURCE.date,
+        peakHours: tServer(locale, 'planUsage.deepseek.peakHours', 'Peak is {hours} on weekdays (Monday to Friday by UTC).', { hours: formatUtcHourRanges(DEEPSEEK_PEAK_HOURS_UTC, locale) }),
+        holidayNote: holidayNote(locale),
+        searchNote: searchNote(locale),
+      }),
+      link: { label: tServer(locale, 'planUsage.deepseek.link.prices', 'Prices'), url: DEEPSEEK_PRICING_SOURCE.url },
       // The browser shows the peak hours in its own time zone.
       hours: { utcRanges: DEEPSEEK_PEAK_HOURS_UTC },
+      // The language the text names the hours in, for the note's UTC wording.
+      locale,
     });
   }
 

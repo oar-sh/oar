@@ -298,6 +298,8 @@ export function createPipelineParts({
   const cards = {
     raise: (card) => relayAsks()?.createPipelineCard?.(card) || null,
     withdraw: (askId) => relayAsks()?.withdrawPipelineCard?.(askId),
+    // Whether withdraw(askId) would take the card back now (nothing changes): a hook may settle only such a gate.
+    takeable: (askId) => relayAsks()?.canWithdrawPipelineCard?.(askId) === true,
     status: (askId) => relayAsks()?.get?.(askId) || null,
     // The run view's answer to a hold with a card: the card is answered, so it closes everywhere.
     answer: (askId, value) => {

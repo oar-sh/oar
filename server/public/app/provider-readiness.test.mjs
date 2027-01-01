@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import {
   SEED_CATALOG_SOURCE,
   blockingReadinessReasons,
@@ -18,6 +19,18 @@ const seedCatalog = { models: ['auto', 'gpt-5.4-mini'], source: SEED_CATALOG_SOU
 const copilotOn = { engine: 'sdk', engines: ['sdk'], enabled: true, cliFound: true };
 const nothingReady = { copilot: copilotOn, openai: off, claude: off, claudeCloud: off, cursor: off, grok: off, catalog: seedCatalog };
 
+test('Qwen Image needs its own switch on: saved but off, or missing, is not ready', () => {
+  assert.equal(resolveProviderReadiness({ ...nothingReady, qwen: { enabled: false, configured: true } }).anyReady, false);
+  assert.equal(resolveProviderReadiness({ ...nothingReady, qwen: null }).known, true, 'a relay without it is not unknown');
+  resetProviderReadinessForTests();
+  updateProviderReadinessInputs(nothingReady);
+  assert.equal(isProviderSetupRequired(), true);
+  updateProviderReadinessInputs({ qwen: { enabled: true, configured: true, ready: true } });
+  assert.equal(isProviderSetupRequired(), false);
+  assert.deepEqual(getProviderReadiness().ready, ['qwen']);
+  resetProviderReadinessForTests();
+});
+
 test('a seed catalog with nothing enabled is known and not ready, Copilot unknown', () => {
   const readiness = resolveProviderReadiness(nothingReady);
   assert.deepEqual(readiness, { known: true, anyReady: false, ready: [], copilot: 'unknown' });
@@ -34,6 +47,8 @@ test('each settings provider counts as ready when its payload says enabled', () 
     ['grok', 'grok'],
     ['deepseek', 'deepseek'],
     ['openaiApi', 'openai-api'],
+    // Qwen Image: a relay with only it on is not "setup required".
+    ['qwen', 'qwen'],
   ];
   for (const [key, providerId] of cases) {
     const readiness = resolveProviderReadiness({ ...nothingReady, [key]: { enabled: true } });
@@ -166,10 +181,10 @@ test('a missing or installing SDK keeps its providers ready, with a note: the fi
   for (const providerId of ['claude', 'claude-api', 'deepseek']) {
     assert.deepEqual(missing.reasons[providerId], {
       blocking: false,
-      text: 'Claude Agent SDK not installed yet — it installs with the first chat or from Settings',
+      text: tEn('settingsPickers.sdk.missing', { sdk: 'Claude Agent SDK' }),
     }, providerId);
   }
-  assert.deepEqual(missing.reasons.cursor, { blocking: false, text: 'Cursor SDK is installing — the first chat waits for it' });
+  assert.deepEqual(missing.reasons.cursor, { blocking: false, text: tEn('settingsPickers.sdk.installing', { sdk: 'Cursor SDK' }) });
   assert.equal(missing.reasons.grok, undefined, 'Grok runs on no agent SDK');
 });
 
@@ -179,17 +194,17 @@ test('a failed or unavailable SDK makes its providers not ready, with the reason
     agentSdks: sdkSnapshot({ state: 'error', error: 'npm exited with code 1' }, { state: 'unsupported' }),
   });
   assert.deepEqual(readiness.ready, ['grok']);
-  assert.deepEqual(readiness.reasons.claude, { blocking: true, text: 'Claude Agent SDK install failed: npm exited with code 1' });
+  assert.deepEqual(readiness.reasons.claude, { blocking: true, text: tEn('settingsPickers.sdk.installFailedWith', { sdk: 'Claude Agent SDK', error: 'npm exited with code 1' }) });
   assert.equal(readiness.reasons['claude-api'].blocking, true);
   assert.equal(readiness.reasons.deepseek.blocking, true);
-  assert.deepEqual(readiness.reasons.cursor, { blocking: true, text: 'Cursor SDK not available on this platform' });
+  assert.deepEqual(readiness.reasons.cursor, { blocking: true, text: tEn('settingsPickers.sdk.unsupported', { sdk: 'Cursor SDK' }) });
   // Three providers share Claude's SDK: its reason is given once.
   assert.deepEqual(blockingReadinessReasons(readiness), [
-    'Claude Agent SDK install failed: npm exited with code 1',
-    'Cursor SDK not available on this platform',
+    tEn('settingsPickers.sdk.installFailedWith', { sdk: 'Claude Agent SDK', error: 'npm exited with code 1' }),
+    tEn('settingsPickers.sdk.unsupported', { sdk: 'Cursor SDK' }),
   ]);
   assert.deepEqual(blockingReadinessReasons(null), []);
-  assert.equal(resolveProviderReadiness({ ...sdkProvidersOn, agentSdks: sdkSnapshot({ state: 'error' }) }).reasons.claude.text, 'Claude Agent SDK install failed');
+  assert.equal(resolveProviderReadiness({ ...sdkProvidersOn, agentSdks: sdkSnapshot({ state: 'error' }) }).reasons.claude.text, tEn('settingsPickers.sdk.installFailed', { sdk: 'Claude Agent SDK' }));
 });
 
 test('native OpenAI needs both Claude\'s SDK and the OpenAI SDK: either one failing blocks it', () => {
@@ -202,10 +217,10 @@ test('native OpenAI needs both Claude\'s SDK and the OpenAI SDK: either one fail
   assert.deepEqual(resolveProviderReadiness({ ...input, agentSdks: snapshot({}, {}) }).ready, ['openai-api']);
   const openaiFailed = resolveProviderReadiness({ ...input, agentSdks: snapshot({}, { state: 'error', error: 'npm exited with code 1' }) });
   assert.deepEqual(openaiFailed.ready, []);
-  assert.deepEqual(openaiFailed.reasons['openai-api'], { blocking: true, text: 'OpenAI SDK install failed: npm exited with code 1' });
+  assert.deepEqual(openaiFailed.reasons['openai-api'], { blocking: true, text: tEn('settingsPickers.sdk.installFailedWith', { sdk: 'OpenAI SDK', error: 'npm exited with code 1' }) });
   // A blocking one wins over one that only waits.
   const both = resolveProviderReadiness({ ...input, agentSdks: snapshot({ state: 'missing' }, { state: 'unsupported' }) });
-  assert.deepEqual(both.reasons['openai-api'], { blocking: true, text: 'OpenAI SDK not available on this platform' });
+  assert.deepEqual(both.reasons['openai-api'], { blocking: true, text: tEn('settingsPickers.sdk.unsupported', { sdk: 'OpenAI SDK' }) });
   const waiting = resolveProviderReadiness({ ...input, agentSdks: snapshot({}, { state: 'installing' }) });
   assert.deepEqual(waiting.ready, ['openai-api']);
   assert.equal(waiting.reasons['openai-api'].blocking, false);

@@ -922,6 +922,45 @@ or not on the target branch is refused. The mark (commit, branch, when and by wh
 the slice's state on the project's page and in the compact read, and stays when the slice is
 reopened. A paired relay on an older OAR answers that it was not applied.
 
+**Evidence from another repository.** Some slices' work lands in another repository than the
+project's. `update_slice` with `repo` (a remote URL such as `https://example.com/acme/tool.git`, or a
+plain name) books that evidence with `state` implemented or verified and `commit`, or with
+`merged: {commit}`; `branch` names its branch there and `check_note` its note. The relay checks the
+commit only when the session's checkout has a remote of that repository and `branch` is given; ok
+is kept as checked, anything else is stored and shown as external and unchecked, and a commit that
+is missing or not on that branch is refused. Nothing is fetched. Such a commit never counts for the
+project's own repository: a later `verified` without `repo` is checked there as usual, and `repo`
+naming the project's own repository (any spelling of its URL or path, with or without a scheme, or the end of
+its path such as its name) is refused. A verified
+slice with external evidence counts as merged (live in its own repo) for a release group's close.
+The rights are the same as for any booking, and you can book, reopen or override it by hand.
+On a paired relay's project the check of that repository travels apart from the project's own
+check; a home relay on an older OAR is not sent such a booking at all (`PROJECT_HOME_OUTDATED`:
+nothing was sent or changed), and one that cannot be reached is not queued for later.
+The slice's body shows one line: the repository, the short commit and whether it was checked.
+
+**Booking shipped history (backfill).** Work that shipped before the project was tracked is booked
+in one go with `update_project` and `backfill: {slices: [...]}`: per slice `milestone`, `key`,
+`title`, `commit` (the full 40-character id), and optionally `state` (`implemented`, the default, or
+`merged`), `branch`, `note` and `target_branch`. It needs the right to plan a project. A backfill
+never sets `verified`: `state: "verified"` is refused, as are a short or invalid commit, a key the
+project or the backfill already has, a closed milestone, and `merged` on a project without a
+repository. A call takes at most 50 slices, and one backfill holds at most 50 slices in all; the
+same session sends more of it in a second call, which joins the same backfill. While one session's
+backfill waits, another session's is refused (409 `PROJECT_PROPOSALS_FULL`). Nothing is booked
+yet: the answer says `backfill: {status: "pending", backfillId, count}`, and the slices count
+nowhere (not in the progress, `next_slice` or a release group) until you confirm the one
+**Backfill · waits on you** card in the Inbox of the relay that keeps the project. **Confirm**
+books every slice as implemented by the proposing session, and then runs the commit checks of its
+merged slices once, together, in that session's checkout, against the project's repository; each
+result lands on its slice as for an agent's `merged`, and a pending one is stored as pending.
+**Discard** removes the whole backfill. Only you answer the card: no agent token, no paired relay
+and no step of a pipeline can. The backfill call counts as one write toward the agent's write limit
+whatever its size, and your Confirm as one write of yours. On a paired relay's project the
+calling relay checks the merged commits in the session's checkout when the call is made and sends
+the results with it; the home keeps them and runs no checks of its own at Confirm. A home relay on
+an older OAR answers that the backfill was not applied.
+
 **A slice's own target branch.** Some slices' work is meant to stay on another branch than the
 project's target. Such a slice can name its own target branch: `update_slice {target_branch}` or
 `target_branch` on an item of `slices.add` (the right to plan a project; `""` or `null` clears it).
@@ -1097,6 +1136,16 @@ warning stays until the owner's **Check again** answers ok or the owner reopens 
 as `commitCheck` (result, reason when pending, ref, time and a line of text). A check that answered
 missing or not on target leaves the slice verified; the owner can reopen it.
 
+A booker's working directory is to be a freshly fetched checkout of the project's repository: the
+check reads that checkout and nothing else. A `verified` or merged mark whose check answers missing
+or not on target is refused with `PROJECT_COMMIT_CHECK_FAILED`, and the refusal names the checkout
+it read on the booker's relay, the tip of its remote-tracking branch with that commit's time, and
+the fetch to run, for example: "The check read the checkout /home/dev/src/demo on this relay: its
+origin/main is at 1a2b3c4d5e6f, committed 2026-11-20T09:00:00.000Z (40 days before the check)…
+run git -C /home/dev/src/demo fetch origin main and book again." Nothing is run for the booker. On a
+paired relay's project the words are added by the booker's own relay; the path never goes to the
+relay that keeps the project.
+
 **A verified commit that leaves the branch.** A check that answered ok, at the verify or later, is
 run again about daily for 30 days by the relay of the verifying session, in the same checkout as it
 was last fetched (it never fetches). When the commit is provably not on the project's branch there,
@@ -1263,6 +1312,22 @@ When the slice changed after the card was drawn (a move to another milestone too
 refused and the card is drawn again with what is current. A paired relay's Inbox lists the card
 too, read-only, with **Open there**, which opens the relay that keeps the project; it is answered
 there.
+
+**Verifying by hand.** You may also mark a slice verified yourself, from **Mark verified…** in its
+**⋮** on the project's page: an implemented slice, or a ready or in-progress one that no implementer
+handed in (the page asks first). The rule that a session of the implementer's line does not verify
+its own slice is the agents'; it does not apply to you, and a check note is optional for you. On a
+project with a repository the commit (the implemented one unless you name another) takes this
+relay's commit check first, as an agent's `verified` does: `ok` and `pending` are stored as they
+are, `missing` and `not_on_target` are refused with `PROJECT_COMMIT_CHECK_FAILED` until you choose
+**Verify anyway**, and then the slice and its history keep that the failed check was overridden. A
+card waiting on you for the slice is answered verified by the same step. A slice whose dependencies
+are not verified yet is verified with the `verified_before_dependency` warning, as for an agent.
+The sessions that implemented the slice, held its claim or asked you to verify it are told by a
+`project_verification` relay event, by the owner, the way a Reopen tells them; on a paired relay
+through the pairing (a paired relay on an older OAR is skipped). Agents, paired relays, workers and
+the `oar` CLI's token cannot do this; on a paired relay's project you do it through the pairing as
+its owner.
 
 **What needs your leave.** Three agent rights, each set in Settings → Relays → Agent sessions:
 

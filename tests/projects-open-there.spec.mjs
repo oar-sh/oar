@@ -5,6 +5,7 @@ import { devices, expect, test } from "@playwright/test";
 import { clickHeaderAction } from "./header-actions-helpers.mjs";
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * A link to a project's page (`/?project=<id>`, what a paired relay's "Open
@@ -102,7 +103,7 @@ test.describe.serial("a link to a project's page", () => {
     await expect(page.locator("#messages > .projects-view")).toBeVisible();
     await expect(page.locator("#messages .project-row", { hasText: "Hedgerow" })).toBeVisible();
     await expect(projectPage(page)).toHaveCount(0);
-    await expect(page.locator("#relay-toast")).toContainText("That project is not on this relay.");
+    await expect(page.locator("#relay-toast")).toContainText(tEn("projects.link.notHere"));
     await expect.poll(() => params(page).has("project")).toBe(false);
   });
 });

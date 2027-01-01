@@ -11,6 +11,16 @@ import {
   resolveDeliveredAutoCompactWindow,
 } from './auto-compact-window.mjs';
 import * as browserMirror from '../server/public/app/auto-compact-window-options.mjs';
+import { setActiveLocale } from '../server/public/app/i18n-core.mjs';
+
+test('the browser label keeps RC3\'s 100k / 1M in English and is the locale\'s compact number elsewhere', (t) => {
+  t.after(() => setActiveLocale('en'));
+  assert.deepEqual([150_000, 1_000_000].map(browserMirror.formatAutoCompactWindowLabel), ['150k', '1M']);
+  setActiveLocale('de');
+  assert.deepEqual([150_000, 1_000_000].map(browserMirror.formatAutoCompactWindowLabel), ['150.000', '1\u00a0Mio.']);
+  setActiveLocale('fr');
+  assert.deepEqual([150_000, 1_000_000].map(browserMirror.formatAutoCompactWindowLabel), ['150\u00a0k', '1\u00a0M']);
+});
 
 test('every stop round-trips through index and back', () => {
   for (const stop of AUTO_COMPACT_WINDOW_STOPS) {

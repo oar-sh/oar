@@ -3,46 +3,48 @@
 // the file viewer, what the viewer says about it, and which buttons it gets.
 
 import { isRemotePreviewSource } from './external-link-policy.mjs';
+import { fmtDate, t, tp } from './i18n-core.mjs';
 
+// Getters and functions, so each read gives the active language.
 export const MEDIA_TEXT = Object.freeze({
-  title: 'Media',
-  tabMedia: 'Media',
-  tabFiles: 'Files',
-  tabContext: 'Context',
-  sourceAll: 'All',
-  sourceMine: 'Mine',
-  sourceAgent: 'Agent',
-  sourceGenerated: 'Generated',
-  allProviders: 'All providers',
-  allSessions: 'All sessions',
-  hideArchived: 'Hide archived',
-  search: 'Search name, alt text, session',
-  emptyMedia: 'No pictures or videos yet.',
-  emptyFiles: 'No files yet.',
-  emptyFiltered: 'Nothing matches these filters.',
-  loading: 'Loading…',
-  loadMore: 'Load more',
-  failed: 'Could not load the media.',
-  indexing: (count) => `Indexing older messages… (${count >= 10001 ? '10,000+' : count} left)`,
-  missing: (count) => `${count} missing ${count === 1 ? 'file is' : 'files are'} not shown.`,
-  sourceLabel: 'Source',
-  providerLabel: 'Provider',
-  sessionLabel: 'Session',
-  untitled: 'picture',
-  copied: 'Copied.',
-  copyFailed: 'Could not copy.',
-  openInSession: 'Open in session',
-  copyPath: 'Copy path',
-  copyLink: 'Copy link',
-  fromYou: '👤 You',
-  fromAgent: '🤖 Agent',
-  generated: '✨ Generated',
+  get title() { return t('media.text.title', 'Media'); },
+  get tabMedia() { return t('media.text.tabMedia', 'Media'); },
+  get tabFiles() { return t('media.text.tabFiles', 'Files'); },
+  get tabContext() { return t('media.text.tabContext', 'Context'); },
+  get sourceAll() { return t('media.text.sourceAll', 'All'); },
+  get sourceMine() { return t('media.text.sourceMine', 'Mine'); },
+  get sourceAgent() { return t('media.text.sourceAgent', 'Agent'); },
+  get sourceGenerated() { return t('media.text.sourceGenerated', 'Generated'); },
+  get allProviders() { return t('media.text.allProviders', 'All providers'); },
+  get allSessions() { return t('media.text.allSessions', 'All sessions'); },
+  get hideArchived() { return t('media.text.hideArchived', 'Hide archived'); },
+  get search() { return t('media.text.search', 'Search name, alt text, session'); },
+  get emptyMedia() { return t('media.text.emptyMedia', 'No pictures or videos yet.'); },
+  get emptyFiles() { return t('media.text.emptyFiles', 'No files yet.'); },
+  get emptyFiltered() { return t('media.text.emptyFiltered', 'Nothing matches these filters.'); },
+  get loading() { return t('common.status.loading', 'Loading…'); },
+  get loadMore() { return t('media.text.loadMore', 'Load more'); },
+  get failed() { return t('media.text.failed', 'Could not load the media.'); },
+  indexing: (count) => t('media.text.indexing', 'Indexing older messages… ({count} left)', { count: count >= 10001 ? '10,000+' : count }),
+  missing: (count) => tp('media.text.missing', { one: '{count} missing file is not shown.', other: '{count} missing files are not shown.' }, { count }),
+  get sourceLabel() { return t('media.text.sourceLabel', 'Source'); },
+  get providerLabel() { return t('media.text.providerLabel', 'Provider'); },
+  get sessionLabel() { return t('common.label.session', 'Session'); },
+  get untitled() { return t('media.text.untitled', 'picture'); },
+  get copied() { return t('media.text.copied', 'Copied.'); },
+  get copyFailed() { return t('media.text.copyFailed', 'Could not copy.'); },
+  get openInSession() { return t('media.text.openInSession', 'Open in session'); },
+  get copyPath() { return t('media.text.copyPath', 'Copy path'); },
+  get copyLink() { return t('common.action.copyLink', 'Copy link'); },
+  get fromYou() { return `👤 ${t('media.text.fromYou', 'You')}`; },
+  get fromAgent() { return `🤖 ${t('media.text.fromAgent', 'Agent')}`; },
+  get generated() { return `✨ ${t('media.text.generated', 'Generated')}`; },
   remote: '🌐',
-  remoteOpen: (host) => `Open on ${host}`,
-  remoteOpenGeneric: 'Open link',
-  remoteNote: 'Not loaded here: pictures and videos from other sites stay on their site.',
-  archived: 'archived',
-  inMessages: (count) => `in ${count} messages`,
+  remoteOpen: (host) => t('media.text.remoteOpen', 'Open on {host}', { host }),
+  get remoteOpenGeneric() { return t('media.text.remoteOpenGeneric', 'Open link'); },
+  get remoteNote() { return t('media.text.remoteNote', 'Not loaded here: pictures and videos from other sites stay on their site.'); },
+  get archived() { return t('media.text.archived', 'archived'); },
+  inMessages: (count) => t('media.text.inMessages', 'in {count} messages', { count }),
 });
 
 export const MEDIA_PAGE_SIZE = 60;
@@ -85,7 +87,8 @@ export function groupByMonth(items, { locale, timeZone } = {}) {
     const key = valid ? `${year}-${month}` : 'unknown';
     let section = sections[sections.length - 1];
     if (!section || section.key !== key) {
-      const label = valid ? date.toLocaleDateString(locale, { year: 'numeric', month: 'long', timeZone }) : '';
+      const options = { year: 'numeric', month: 'long', timeZone };
+      const label = valid ? (locale ? date.toLocaleDateString(locale, options) : fmtDate(date, options)) : '';
       section = { key, label, items: [] };
       sections.push(section);
     }
@@ -144,7 +147,7 @@ export function mediaRemote(item) {
 export function mediaRemoteCard(remote) {
   const { text = '', href = '', host = '' } = remote || {};
   return {
-    title: host ? `Hosted on ${host}` : 'Not a web address',
+    title: host ? t('media.remote.hostedOn', 'Hosted on {host}', { host }) : t('media.remote.notWebAddress', 'Not a web address'),
     name: host || text,
     meta: href ? MEDIA_TEXT.remoteNote : text,
     href,
@@ -177,7 +180,9 @@ export function mediaViewerItem(item, base = '') {
 export function formatMediaDate(timestamp, locale = undefined) {
   const date = new Date(timestamp);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString(locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const options = { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' };
+  // No locale named: the browser's, as RC3's toLocaleString(undefined) (fmtDate's format locale).
+  return locale ? date.toLocaleString(locale, options) : fmtDate(date, options);
 }
 
 /** The caption line: session title · date · who · how often · archived. */

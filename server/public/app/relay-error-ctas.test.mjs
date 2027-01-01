@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+import { tEn } from './i18n-test-helper.mjs';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -29,7 +31,7 @@ test('the stable code is read out of the rendered failure text', () => {
 test('a missing Grok CLI offers the install and the deep link', () => {
   assert.deepEqual(
     relayErrorCtaActions(CLI_MISSING).map((item) => [item.action, item.label]),
-    [['install-grok-cli', 'Install Grok CLI'], ['open-grok-settings', 'Grok settings']],
+    [['install-grok-cli', tEn('relays.cta.installGrokCLI')], ['open-grok-settings', tEn('relays.cta.grokSettings')]],
   );
 });
 
@@ -94,14 +96,14 @@ test('a DeepSeek key or balance failure links to its settings and to the top-up 
 
 test('a native OpenAI failure points to its section in the OpenAI tab, its billing or its limits', async () => {
   const note = 'OpenAI API did not accept the API key. Check it in Settings → Providers → OpenAI API, then send the message again. Error code: relay.openai-api-key.';
-  assert.deepEqual(relayErrorCtaActions(note).map((item) => [item.action, item.label]), [['open-openai-api-settings', 'OpenAI API settings']]);
+  assert.deepEqual(relayErrorCtaActions(note).map((item) => [item.action, item.label]), [['open-openai-api-settings', tEn('relays.cta.openaiAPISettings')]]);
   assert.deepEqual(relayErrorCtaActionsForCode('openai-quota').map((item) => item.action), ['open-openai-api-billing', 'open-openai-api-settings']);
   assert.deepEqual(relayErrorCtaActionsForCode('openai-billing').map((item) => item.action), ['open-openai-api-billing', 'open-openai-api-settings']);
   assert.deepEqual(relayErrorCtaActionsForCode('openai-rate-limit').map((item) => item.action), ['open-openai-api-limits']);
   // Every openai-api button names the provider whole, the key's tab ("OpenAI API") too.
-  assert.deepEqual(relayErrorCtaActionsForCode('openai-quota').map((item) => item.label), ['OpenAI API billing', 'OpenAI API settings']);
-  assert.deepEqual(relayErrorCtaActionsForCode('openai-rate-limit').map((item) => item.label), ['OpenAI API limits']);
-  assert.deepEqual(relayErrorCtaActionsForCode('openai-api-key-not-configured').map((item) => item.label), ['OpenAI API settings']);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-quota').map((item) => item.label), [tEn('relays.cta.openaiAPIBilling'), tEn('relays.cta.openaiAPISettings')]);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-rate-limit').map((item) => item.label), [tEn('relays.cta.openaiAPILimits')]);
+  assert.deepEqual(relayErrorCtaActionsForCode('openai-api-key-not-configured').map((item) => item.label), [tEn('relays.cta.openaiAPISettings')]);
   assert.deepEqual(relayErrorCtaActionsForCode('openai-api-disabled').map((item) => item.action), ['open-openai-api-settings']);
   // Nothing to change in Settings for the relay's own bridge or a busy OpenAI.
   assert.deepEqual(relayErrorCtaActionsForCode('openai-bridge-refused'), []);
@@ -122,7 +124,7 @@ test('a native OpenAI failure points to its section in the OpenAI tab, its billi
 
 test('a Gemini API failure points to the API key section of the Gemini tab, or its usage page', () => {
   const note = 'Gemini did not accept the API key. Check it in Settings → Providers → Gemini → API key, then send the message again. Error code: relay.gemini-api-key.';
-  assert.deepEqual(relayErrorCtaActions(note).map((item) => [item.action, item.label]), [['open-gemini-api-settings', 'Gemini API settings']]);
+  assert.deepEqual(relayErrorCtaActions(note).map((item) => [item.action, item.label]), [['open-gemini-api-settings', tEn('relays.cta.geminiAPISettings')]]);
   for (const code of ['gemini-quota', 'gemini-billing']) {
     assert.deepEqual(relayErrorCtaActionsForCode(code).map((item) => item.action), ['open-gemini-api-billing', 'open-gemini-api-settings']);
   }
@@ -144,13 +146,13 @@ test('a Claude API row that failed closed offers the tab and the subscription', 
     + 'Settings → Providers → Claude API, then send the message again. Error code: relay.claude-api-not-configured.';
   assert.deepEqual(
     relayErrorCtaActions(notConfigured).map((item) => [item.action, item.label]),
-    [['open-claude-api-settings', 'Claude API settings'], ['switch-claude-billing-to-subscription', 'Switch to subscription']],
+    [['open-claude-api-settings', tEn('relays.cta.claudeAPISettings')], ['switch-claude-billing-to-subscription', tEn('relays.cta.switchToSubscription')]],
   );
   // The cap's note: the cap field, or the subscription. The code is built
   // as the claim builds it (relay.<CODE lowercased, _ → ->).
   assert.deepEqual(
     relayErrorCtaActionsForCode('relay.CLAUDE_API_CAP_REACHED'.toLowerCase().replace(/_/g, '-')).map((item) => [item.action, item.label]),
-    [['open-claude-api-cap', 'Claude API settings'], ['switch-claude-billing-to-subscription', 'Switch to subscription']],
+    [['open-claude-api-cap', tEn('relays.cta.claudeAPISettings')], ['switch-claude-billing-to-subscription', tEn('relays.cta.switchToSubscription')]],
   );
 });
 
@@ -159,7 +161,7 @@ test('each Claude API refusal links where it is fixed', () => {
   assert.deepEqual(actions('claude-api-key'), ['open-claude-api-settings']);
   assert.deepEqual(actions('claude-api-key-source'), ['open-claude-api-settings']);
   assert.deepEqual(actions('claude-api-credit'), ['open-claude-api-billing', 'open-claude-api-settings']);
-  assert.deepEqual(relayErrorCtaActionsForCode('claude-api-credit').map((item) => item.label), ['Add funds', 'Claude API settings']);
+  assert.deepEqual(relayErrorCtaActionsForCode('claude-api-credit').map((item) => item.label), [tEn('relays.cta.addFunds'), tEn('relays.cta.claudeAPISettings')]);
   assert.deepEqual(actions('claude-api-billing'), ['open-claude-api-billing']);
   assert.deepEqual(actions('claude-api-spend-limit'), ['open-claude-api-limits']);
   assert.deepEqual(actions('claude-api-rate-limit'), ['open-claude-api-limits']);
@@ -180,7 +182,7 @@ test('New Chat answers a refused Claude API start with the settings and the same
   // The bootstrap's 409 codes, as the relay sends them.
   assert.deepEqual(
     newChatClaudeApiRefusalActions('CLAUDE_API_CAP_REACHED', { subscriptionOffered: true }).map((item) => [item.action, item.label]),
-    [['open-claude-api-cap', 'Claude API settings'], [START_ON_SUBSCRIPTION_ACTION, 'Start on subscription']],
+    [['open-claude-api-cap', tEn('relays.cta.claudeAPISettings')], [START_ON_SUBSCRIPTION_ACTION, tEn('relays.cta.startOnSubscription')]],
   );
   assert.deepEqual(
     newChatClaudeApiRefusalActions('CLAUDE_API_NOT_CONFIGURED', { subscriptionOffered: true }).map((item) => item.action),
@@ -236,7 +238,7 @@ test('an image turn stopped by the daily image cap opens the OpenAI tab at the c
   const note = 'Daily image cap reached: image turns are refused until tomorrow. Error code: relay.openai-image-daily-cap-reached.';
   assert.deepEqual(
     relayErrorCtaActions(note).map((item) => [item.action, item.label]),
-    [['open-openai-image-cap', 'OpenAI image cap']],
+    [['open-openai-image-cap', tEn('relays.cta.openaiImageCap')]],
   );
   assert.deepEqual(
     relayErrorCtaActionsForCode('OPENAI_IMAGE_DAILY_CAP_REACHED'.toLowerCase().replace(/_/g, '-')).map((item) => item.action),
@@ -245,7 +247,7 @@ test('an image turn stopped by the daily image cap opens the OpenAI tab at the c
 });
 
 test('an OpenAI API (Codex engine) refusal points to Settings → Providers → OpenAI API: the key, the switch and the install', () => {
-  const settings = [{ action: 'open-openai-settings', label: 'OpenAI API settings' }];
+  const settings = [{ action: 'open-openai-settings', label: tEn('relays.cta.openaiAPISettings') }];
   for (const code of ['openai-codex.key-missing', 'openai-codex-disabled', 'openai-codex.sdk-missing', 'openai-codex.unsupported', 'openai-codex.hash',
     'openai-codex.writable', 'openai-codex.not-executable', 'openai-codex.version', 'openai-codex.foreign-config']) {
     assert.deepEqual(relayErrorCtaActionsForCode(code), settings, code);

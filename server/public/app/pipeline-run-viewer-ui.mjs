@@ -14,6 +14,7 @@
 // head's buttons pause, resume, retry, stop or cancel it (POST
 // …/runs/:runId/control); stop and cancel ask first.
 
+import { t } from './i18n-core.mjs';
 import { renderCanvas, segmentCardFacts } from './pipeline-canvas.mjs';
 import { withAutoLayout } from './pipeline-model-edit.mjs';
 import {
@@ -142,7 +143,7 @@ export function createRunViewer({
     if (id !== pipelineId || open?.runId !== runId) return;
     open.loading = false;
     if (!answer.ok) {
-      open.failed = `The run could not be loaded: ${answer.error}`;
+      open.failed = t('pipelines.runView.runLoadFailed', 'The run could not be loaded: {error}', { error: answer.error });
       repaint();
       return;
     }
@@ -226,7 +227,7 @@ export function createRunViewer({
     const { runId } = open;
     const answer = typed === null ? '' : String(typed).trim();
     if (typed !== null && !answer) {
-      open.notes = { ...open.notes, [holdId]: 'Type an answer first.' };
+      open.notes = { ...open.notes, [holdId]: t('pipelines.runView.typeFirst', 'Type an answer first.') };
       repaint();
       return;
     }
@@ -239,7 +240,7 @@ export function createRunViewer({
     if (!result.ok) {
       open.notes = {
         ...open.notes,
-        [holdId]: result.code === 'PIPELINE_HOLD_GONE' ? 'This was answered already (or the run moved on).' : `The answer was refused: ${result.error}`,
+        [holdId]: result.code === 'PIPELINE_HOLD_GONE' ? t('pipelines.runView.holdGone', 'This was answered already (or the run moved on).') : t('pipelines.runView.answerRefused', 'The answer was refused: {error}', { error: result.error }),
       };
     }
     await loadRun(pipeline);
@@ -263,7 +264,7 @@ export function createRunViewer({
     if (open?.runId !== runId) return;
     open.controlling = '';
     if (!result.ok) {
-      open.controlNote = result.code === 'PIPELINE_RUN_STATE' ? `The run cannot do that now: ${result.error}` : `Refused: ${result.error}`;
+      open.controlNote = result.code === 'PIPELINE_RUN_STATE' ? t('pipelines.runView.cannotNow', 'The run cannot do that now: {error}', { error: result.error }) : t('pipelines.runView.controlRefused', 'Refused: {error}', { error: result.error });
     }
     await loadRun(pipeline);
     repaint();
@@ -382,7 +383,7 @@ export function createRunViewer({
       view,
       selection: step ? { segment: step.segment } : null,
       readOnly: true,
-      readOnlyNote: open.model ? '' : 'The run\'s revision could not be drawn.',
+      readOnlyNote: open.model ? '' : t('pipelines.runView.revisionNotDrawn', "The run's revision could not be drawn."),
       stepStates: stepStatesFor(open.model, open.steps),
       activeWires: activeWiresFor(open.model, open.steps),
       activePath: activePathFor(open.model, open.steps),

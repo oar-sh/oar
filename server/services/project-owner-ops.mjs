@@ -23,7 +23,7 @@
 // the asking session, the end of a reopened slice's re-checks) goes out in
 // its `after()`, once the write committed, never from inside it.
 
-import { PROJECT_ERRORS, ProjectError, isProjectLocationError } from './project-service.mjs';
+import { PROJECT_ERRORS, ProjectError, isProjectLocationError, normalizeCommit } from './project-service.mjs';
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
 import { createProjectReopenNotice } from './project-reopen-notice.mjs';
 import { refusalBody as cardRefusal } from './project-owner-card.mjs';
@@ -217,6 +217,68 @@ export function createProjectOwnerOps({ parts, registry = null, client = null, r
               return { body: { ...out, told: sent.told } };
             } catch (error) {
               logged('reopen', project.id, `not told: ${outcomeOf(error)}`);
+              return null;
+            }
+          },
+        };
+      },
+    },
+
+    // The owner's "Mark verified…" ({ note?, commit?, force?, version }),
+    // the service's own rule (project-owner-verify.mjs). On a project with
+    // a repo this relay's commit check runs first, in the checkout of the
+    // session of this relay that worked on the slice (none: pending
+    // no_checkout); the body never brings a check. A failed check is
+    // refused unless `force` ("Verify anyway"). The sessions that worked on
+    // it are told once it is written, as a reopen tells them.
+    'slice.verify': {
+      async: true,
+      what: 'verify by hand',
+      async run({ service, actor, projectRef, params, body }) {
+        const version = versionOf(body, 'version', 'slice\'s version as shown');
+        if (body.force !== undefined && typeof body.force !== 'boolean') throw invalid('force is true or false', 'force');
+        const input = { ...textFields(body, ['note', 'commit']), force: body.force === true };
+        const { project, milestones } = service.readProject(projectRef, { historyLimit: 0 });
+        const slice = sliceIn({ milestones }, params.sliceId);
+        if (!slice) throw new ProjectError(PROJECT_ERRORS.sliceNotFound, 'There is no such slice in this project.');
+        const waiting = service.pendingVerifications(project.id).verifications.find((item) => item.sliceId === slice.id) || null;
+        const self = parts.selfRelayId();
+        const worker = [slice.implemented, slice.claimed, waiting?.requestedBy].find((record) => toText(record?.relayId) === self && toText(record?.conversationId)) || null;
+        // A full id as typed (padded, uppercase) is trimmed and lowercased; anything
+        // else is refused here, before a check runs on it.
+        const commit = normalizeCommit(input.commit) || normalizeCommit(slice.implemented?.commit);
+        if (commit) input.commit = commit;
+        const commitCheck = project.repo && commit
+          ? await parts.verifier().checkForVerify({ conversationId: toText(worker?.conversationId), repo: project.repo, targetBranch: slice.targetBranch, commit })
+          : null;
+        const answer = service.verifyByOwner(actor, project.id, slice.id, input, { version, commitCheck });
+        let notice = null;
+        try {
+          const before = waiting ? { ...slice, verified: { proposedBy: waiting.requestedBy } } : slice;
+          notice = reopenNotice.plan({ project, slice: before, answer, note: input.note, verified: { overridden: answer.overridden ? commitCheck?.result : '', verificationId: answer.verificationId || '' } });
+        } catch (error) {
+          logged('verify by hand', project.id, `not told: ${outcomeOf(error)}`);
+        }
+        const out = { ok: true, ...answer, told: notice ? notice.told : [] };
+        return {
+          status: 200,
+          body: out,
+          after: () => {
+            // Its re-check (pending) or drift watch (ok) runs in that session's checkout.
+            if (commitCheck && worker) {
+              try {
+                parts.noteVerified?.({ home: self, projectId: project.id, sliceId: slice.id, commitCheck, repo: project.repo, targetBranch: slice.targetBranch, conversationId: toText(worker?.conversationId), answer });
+              } catch (error) {
+                logged('verify by hand', project.id, `re-check not noted: ${outcomeOf(error)}`);
+              }
+            }
+            if (!notice) return null;
+            try {
+              const sent = notice.send();
+              sent.done.catch(() => {});
+              return { body: { ...out, told: sent.told } };
+            } catch (error) {
+              logged('verify by hand', project.id, `not told: ${outcomeOf(error)}`);
               return null;
             }
           },

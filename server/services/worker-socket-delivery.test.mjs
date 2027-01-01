@@ -87,7 +87,7 @@ test('an unsent delivery without a message id or a processing row is not requeue
 });
 
 // A whole delivery against the real schema and claim: the settings that ride along.
-async function deliverOnce({ toolsJson }) {
+async function deliverOnce({ toolsJson, safetyCheckTimeoutMinutes }) {
   const { default: Database } = await import('better-sqlite3');
   const { applySchema } = await import('../db-schema.mjs');
   const { createSessionRepository } = await import('../repositories/session-repository.mjs');
@@ -118,6 +118,7 @@ async function deliverOnce({ toolsJson }) {
     getBackgroundTaskTimeoutMinutes: () => 0,
     getTurnCeilingMinutes: () => 0,
     getClaudeBackgroundCommandLimitMinutes: () => 0,
+    ...(safetyCheckTimeoutMinutes === undefined ? {} : { getClaudeSafetyCheckTimeoutMinutes: () => safetyCheckTimeoutMinutes }),
     claudeAttributionForConversation: () => null,
     deepseekAttributionForConversation: () => null,
     wakeSessionWorkerQueue: () => {},
@@ -152,4 +153,10 @@ test('a maintenance hold pauses the delivery to every session until it ends', as
   hold = null;
   runtimeState.tunnelState = { blocking: true };
   assert.equal((await delivery.requestSessionWorkerSocketDelivery({ sessionId: 'session-1', pid: 41 })).reason, 'ssh_tunnel_required');
+});
+
+test('a delivery carries the Safety check timeout in ms: the saved minutes, 10 by default, and 0 as the 8 h of any question', async () => {
+  assert.equal((await deliverOnce({ toolsJson: '', safetyCheckTimeoutMinutes: 3 })).settings.claudeSafetyCheckTimeoutMs, 3 * 60_000);
+  assert.equal((await deliverOnce({ toolsJson: '' })).settings.claudeSafetyCheckTimeoutMs, 10 * 60_000);
+  assert.equal((await deliverOnce({ toolsJson: '', safetyCheckTimeoutMinutes: 0 })).settings.claudeSafetyCheckTimeoutMs, 8 * 60 * 60_000);
 });

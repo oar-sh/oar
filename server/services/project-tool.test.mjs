@@ -8,6 +8,7 @@ import {
   REMOTE_RELAY_ERROR_CODES as CODES,
   REMOTE_RELAY_LIMITS,
   REMOTE_RELAY_PROJECT_ERROR_CODES,
+  REMOTE_RELAY_PROJECT_LIMITS,
   REMOTE_RELAY_PROJECT_LINK_KINDS,
   REMOTE_RELAY_SLICE_STATES,
   REMOTE_RELAY_TOOL_DESCRIPTION,
@@ -325,6 +326,28 @@ test('a crafted commitCheck is not taken: this relay\'s own check decides', asyn
   assert.equal(checker.calls[0].cwd, WORKSPACE);
   assert.equal(ctx.history(), before);
   assert.equal(JSON.stringify(answer.body).includes('garden-checkout-q7z'), false, 'the checkout path stays here');
+});
+
+test('a refused verify names the checkout the check read, how stale its remote ref is, and the fetch to run', async () => {
+  for (const result of ['missing', 'not_on_target']) {
+    const tip = { commit: 'e'.repeat(40), committedAt: '2026-10-22T09:00:00.000Z' };
+    const checker = fakeChecker({ result, remote: 'origin', ref: 'refs/remotes/origin/main', refTip: tip, checkedAt: CHECKED_AT });
+    const ctx = setup({ repo: REPO, checker });
+    implementedByWorker(ctx);
+    const before = ctx.history();
+    const answer = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'ran the tests', commit: COMMIT });
+    assert.equal(answer.status, 409, JSON.stringify(answer.body));
+    assert.equal(answer.body.code, E.commitCheckFailed);
+    const { error } = answer.body;
+    assert.ok(error.includes(`The check read the checkout ${WORKSPACE} on this relay`), error);
+    assert.ok(error.includes(`its origin/main is at ${'e'.repeat(12)}, committed 2026-10-22T09:00:00.000Z (40 days before the check)`), error);
+    assert.ok(error.includes(`run git -C ${WORKSPACE} fetch origin main and book again.`), error);
+    assert.equal(JSON.stringify(answer.body.details?.check || {}).includes(WORKSPACE), false, 'the stored check carries no path');
+    assert.equal(JSON.stringify(answer.body.details?.check || {}).includes('refTip'), false);
+    assert.equal(ctx.history(), before, 'nothing written');
+    assert.equal(ctx.slice('s2').state, 'implemented');
+    assert.equal(JSON.stringify(ctx.db.prepare('SELECT * FROM project_slices').all()).includes(WORKSPACE), false);
+  }
 });
 
 test('crafted fields inside lists are named and dropped; a crafted write id is not used', async () => {
@@ -1981,4 +2004,159 @@ test('read_project shows who works now: activity per slice and per milestone, ag
   const after = await ctx.run('read_project', { project: 'garden' });
   assert.equal('activity' in after.body.milestones[0].slices[0], false);
   assert.equal('agentsActive' in after.body.milestones[0], false);
+});
+
+// ─── External evidence (update_slice repo) ───────────────────────────────────
+
+const EXT_REPO = 'https://example.com/acme/tool.git';
+
+test('update_slice repo books external evidence: the check runs on that repo\'s branch only, and is kept apart from the project\'s', async () => {
+  const checker = fakeChecker((input) => (input.repo.url === EXT_REPO ? { result: 'ok', remote: 'origin', ref: 'refs/remotes/origin/main', checkedAt: CHECKED_AT } : { result: 'missing', checkedAt: CHECKED_AT }));
+  const ctx = setup({ repo: REPO, checker });
+  implementedByWorker(ctx);
+  const answer = await ctx.run('update_slice', {
+    project: 'garden', slice: 's2', state: 'verified', commit: COMMIT, repo: EXT_REPO, branch: 'main', check_note: 'ran its tests',
+  });
+  assert.equal(answer.body.done?.[0]?.external, 'ok', JSON.stringify(answer.body));
+  assert.equal(answer.body.commitCheck, undefined, 'no project commit check is answered');
+  assert.deepEqual(checker.calls.map((call) => [call.repo.url, call.repo.branch, call.cwd]), [[EXT_REPO, 'main', WORKSPACE]]);
+  const row = ctx.slice('s2');
+  assert.deepEqual([row.state, row.commit_check, row.merged_json], ['verified', 'none', null]);
+  assert.equal(JSON.parse(row.verified_json).external.checked, 'ok');
+  assert.equal(ctx.db.prepare("SELECT COUNT(*) AS n FROM project_outbox WHERE kind = 'recheck'").get().n, 0, 'the other repo\'s commit is not watched as the project\'s');
+  // read_project shows it.
+  const read = await ctx.run('read_project', { project: 'garden', view: 'full' });
+  const shown = JSON.stringify(read.body);
+  assert.ok(shown.includes(EXT_REPO), 'the external repo is in the read');
+});
+
+test('update_slice repo as a name, or without branch, runs no check and books unchecked; the project check never stands in', async () => {
+  for (const args of [{ repo: 'acme-tool', branch: 'main' }, { repo: EXT_REPO }]) {
+    const checker = fakeChecker();
+    const ctx = setup({ repo: REPO, checker });
+    implementedByWorker(ctx);
+    const answer = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', commit: COMMIT, check_note: 'seen live', ...args });
+    assert.equal(answer.body.done?.[0]?.external, 'unchecked', JSON.stringify(answer.body));
+    assert.equal(checker.calls.length, 0, 'nothing is checked or fetched');
+    assert.equal(ctx.slice('s2').commit_check, 'none');
+  }
+  // Without repo the same commit is checked against the project's repo: missing is refused.
+  const checker = fakeChecker({ result: 'missing', checkedAt: CHECKED_AT });
+  const ctx = setup({ repo: REPO, checker });
+  implementedByWorker(ctx);
+  const plain = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', commit: COMMIT, check_note: 'x' });
+  assert.equal(plain.body.code, E.commitCheckFailed);
+  assert.equal(checker.calls[0].repo.url, REPO.url);
+});
+
+test('update_slice repo is validated before anything runs: a bad URL, branch or lone repo changes nothing', async () => {
+  const checker = fakeChecker();
+  const ctx = setup({ repo: REPO, checker, rightLevels: { slices: 'always' } });
+  implementedByWorker(ctx);
+  const before = ctx.history();
+  for (const args of [
+    { state: 'verified', commit: COMMIT, check_note: 'x', repo: 'file:///home/dev/tool', branch: 'main' },
+    { state: 'verified', commit: COMMIT, check_note: 'x', repo: EXT_REPO, branch: '-x' },
+    { state: 'verified', check_note: 'x', repo: EXT_REPO },
+    { state: 'ready', repo: EXT_REPO, commit: COMMIT },
+    { repo: EXT_REPO },
+  ]) {
+    const answer = await ctx.run('update_slice', { project: 'garden', slice: 's2', ...args });
+    assert.equal(answer.body.ok, false, JSON.stringify(args));
+  }
+  assert.equal(checker.calls.length, 0);
+  assert.equal(ctx.history(), before);
+  // merged with repo: the plan right, its branch and note taken.
+  const merged = await ctx.run('update_slice', { project: 'garden', slice: 's2', merged: { commit: COMMIT }, repo: 'acme-tool', branch: 'main', check_note: 'live there' });
+  assert.equal(merged.body.done?.[0]?.external, 'unchecked', JSON.stringify(merged.body));
+  assert.deepEqual(JSON.parse(ctx.slice('s2').merged_json).external, { repo: 'acme-tool', branch: 'main', note: 'live there', checked: 'unchecked' });
+});
+
+test('update_slice repo naming the project\'s own repository is refused before any check runs, verified and merged alike', async () => {
+  const checker = fakeChecker({ result: 'ok', remote: 'origin', ref: 'refs/remotes/origin/feature', checkedAt: CHECKED_AT });
+  const ctx = setup({ repo: REPO, checker });
+  implementedByWorker(ctx);
+  const before = ctx.history();
+  for (const args of [
+    { state: 'verified', commit: COMMIT, check_note: 'x', repo: 'git@example.com:demo.git', branch: 'feature' },
+    { state: 'verified', commit: COMMIT, check_note: 'x', repo: 'https://EXAMPLE.com/demo/', branch: 'feature' },
+    { merged: { commit: COMMIT }, repo: 'demo', branch: 'feature' },
+    { state: 'verified', commit: COMMIT, check_note: 'x', repo: 'example.com/demo.git', branch: 'feature' },
+  ]) {
+    const answer = await ctx.run('update_slice', { project: 'garden', slice: 's2', ...args });
+    assert.equal(answer.body.ok, false, JSON.stringify(answer.body));
+    assert.match(JSON.stringify(answer.body), /own repository/);
+  }
+  assert.equal(checker.calls.length, 0, 'no check ran');
+  assert.equal(ctx.history(), before);
+  assert.equal(ctx.slice('s2').state, 'implemented');
+});
+
+// ─── A backfill of shipped slices ────────────────────────────────────────────
+
+const shipped = (milestone, key, extra = {}) => ({ milestone, key, title: `Shipped ${key}`, state: 'merged', commit: COMMIT, branch: `feat/${key}`, note: 'shipped before the tracker', ...extra });
+
+test('40 shipped slices across 5 milestones: 2 calls, 1 card; nothing counts until the owner confirms, then they are merged with checked commits', async () => {
+  const checker = fakeChecker();
+  const ctx = setup({ repo: REPO, checker, rightLevels: { slices: 'always' } });
+  for (let m = 2; m <= 6; m += 1) ctx.service.addMilestone(owner, 'garden', { key: `m${m}`, title: `Milestone ${m}` });
+  const all = Array.from({ length: 40 }, (_, index) => shipped(`m${2 + Math.floor(index / 8)}`, `old${String(index).padStart(2, '0')}`));
+  const first = await ctx.run('update_project', { project: 'garden', backfill: { slices: all.slice(0, 25) } });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual([first.body.backfill.status, first.body.backfill.count], ['pending', 25]);
+  const second = await ctx.run('update_project', { project: 'garden', backfill: { slices: all.slice(25) } });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.deepEqual([second.body.backfill.backfillId, second.body.backfill.count], [first.body.backfill.backfillId, 40]);
+  // Pending: no slice, no progress, no next slice, no release group, no check.
+  assert.equal(ctx.db.prepare(`SELECT COUNT(*) AS n FROM project_slices WHERE key LIKE 'old%'`).get().n, 0);
+  const read = await ctx.run('read_project', { project: 'garden' });
+  assert.deepEqual(read.body.milestones.flatMap((m) => m.slices.map((s) => s.key)), ['s1', 's2']);
+  assert.equal((await ctx.run('next_slice', { project: 'garden', relay: NAME })).body.slice.key, 's2');
+  assert.equal(checker.calls.length, 0);
+  const card = ctx.parts.backfillCard();
+  const items = card.items();
+  assert.equal(items.length, 1, 'one card');
+  assert.equal(items[0].slices.length, 40);
+  const out = await card.answer({ projectId: items[0].projectId, backfillId: items[0].id, decision: 'confirm', version: items[0].version });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  assert.equal(checker.calls.length, 40, 'the checks ran once, batched');
+  assert.deepEqual(card.items(), []);
+  const rows = ctx.db.prepare(`SELECT state, merged_json FROM project_slices WHERE key LIKE 'old%'`).all();
+  assert.equal(rows.length, 40);
+  assert.ok(rows.every((row) => row.state === 'implemented' && JSON.parse(row.merged_json)?.check?.result === 'ok'), 'merged with a checked commit');
+  const confirm = ctx.db.prepare(`SELECT after_json FROM project_history WHERE action = 'backfill.confirm'`).get();
+  assert.deepEqual(JSON.parse(confirm.after_json).checks, { ok: 40 });
+  assert.equal(ctx.db.prepare(`SELECT COUNT(*) AS n FROM project_slices WHERE state = 'verified'`).get().n, 0, 'never verified');
+});
+
+test('a backfill call counts as one write toward the limit, whatever its size; the bound, verified and a short commit are refused with nothing stored', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  const refusals = [
+    [{ slices: Array.from({ length: REMOTE_RELAY_PROJECT_LIMITS.addMax + 1 }, (_, index) => shipped('m1', `b${index}`, { state: 'implemented' })) }, /at most/],
+    [{ slices: [shipped('m1', 'v1', { state: 'verified' })] }, /never sets verified/],
+    [{ slices: [shipped('m1', 'c1', { state: 'implemented', commit: 'abc1234' })] }, /commit/],
+  ];
+  for (const [backfill, message] of refusals) {
+    const refused = await ctx.run('update_project', { project: 'garden', backfill });
+    assert.equal(refused.status, 400, JSON.stringify(refused.body));
+    assert.match(refused.body.error, message);
+  }
+  assert.equal(ctx.db.prepare('SELECT COUNT(*) AS n FROM project_backfills').get().n, 0);
+  ctx.clock.now += 61_000;
+  const states = ['ready', 'planned'];
+  for (let index = 0; index < REMOTE_RELAY_LIMITS.writesPerMinute - 1; index += 1) {
+    assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', state: states[index % 2] })).status, 200);
+  }
+  const big = Array.from({ length: REMOTE_RELAY_PROJECT_LIMITS.addMax }, (_, index) => shipped('m1', `b${index}`, { state: 'implemented' }));
+  const filed = await ctx.run('update_project', { project: 'garden', backfill: { slices: big } });
+  assert.equal(filed.status, 200, JSON.stringify(filed.body));
+  assert.equal(filed.body.backfill.count, REMOTE_RELAY_PROJECT_LIMITS.addMax);
+  const limited = await ctx.run('update_project', { project: 'garden', backfill: { slices: [shipped('m1', 'late', { state: 'implemented' })] } });
+  assert.equal(limited.status, 429, 'the backfill was the tenth write');
+  assert.equal(limited.body.code, CODES.rateLimited);
+  // The owner's confirm is one write of the owner's: the agent's limit stays as it was.
+  const [item] = ctx.parts.backfillCard().items();
+  assert.equal((await ctx.parts.backfillCard().answer({ projectId: item.projectId, backfillId: item.id, decision: 'confirm', version: item.version })).status, 200);
+  assert.equal(ctx.db.prepare(`SELECT COUNT(*) AS n FROM project_history WHERE action = 'backfill.confirm'`).get().n, 1);
+  assert.equal((await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'ready' })).status, 429);
 });

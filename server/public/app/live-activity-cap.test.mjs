@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 
 import {
   LIVE_ACTIVITY_CAP_DEFAULT,
@@ -58,8 +59,8 @@ test('the slider runs 10…500 by 10 and its last step is no limit', () => {
   assert.equal(liveActivityCapFromSlider('x'), 50);
   assert.equal(sliderPositionForLiveActivityCap(0), 510);
   assert.equal(sliderPositionForLiveActivityCap(70), 70);
-  assert.equal(formatLiveActivityCap(50), '50 lines');
-  assert.equal(formatLiveActivityCap(0), 'No limit');
+  assert.equal(formatLiveActivityCap(50), tEn('transcript.liveCap.lines', { count: 50 }));
+  assert.equal(formatLiveActivityCap(0), tEn('transcript.liveCap.noLimit'));
 });
 
 test('a browser that never saw the setting reads 50 and stores nothing', () => {
@@ -72,7 +73,7 @@ test('moving the thumb shows the value; letting go stores it and syncs the slide
   const store = fakeStore();
   const doc = fakeDocument();
   previewLiveActivityCap('510', { doc });
-  assert.equal(doc.label.textContent, 'No limit');
+  assert.equal(doc.label.textContent, tEn('transcript.liveCap.noLimit'));
   assert.equal(store.values.size, 0, 'a preview saves nothing');
 
   let seen = null;
@@ -80,8 +81,8 @@ test('moving the thumb shows the value; letting go stores it and syncs the slide
   assert.equal(seen, 10);
   assert.equal(store.values.get(LIVE_ACTIVITY_CAP_STORAGE_KEY), '10');
   assert.equal(doc.slider.value, '10');
-  assert.equal(doc.label.textContent, '10 lines');
-  assert.equal(doc.slider.attributes.get('aria-valuetext'), '10 lines');
+  assert.equal(doc.label.textContent, tEn('transcript.liveCap.lines', { count: 10 }));
+  assert.equal(doc.slider.attributes.get('aria-valuetext'), tEn('transcript.liveCap.lines', { count: 10 }));
 
   updateLiveActivityCap('510', { doc, store });
   assert.equal(store.values.get(LIVE_ACTIVITY_CAP_STORAGE_KEY), '0');
@@ -90,7 +91,7 @@ test('moving the thumb shows the value; letting go stores it and syncs the slide
   const reloaded = fakeDocument();
   syncLiveActivityCapSlider(reloaded, store);
   assert.equal(reloaded.slider.value, '510');
-  assert.equal(reloaded.label.textContent, 'No limit');
+  assert.equal(reloaded.label.textContent, tEn('transcript.liveCap.noLimit'));
 });
 
 test('storage that throws reads the default, and a page without the slider is left alone', () => {

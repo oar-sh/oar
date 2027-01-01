@@ -44,13 +44,14 @@ test('background task timeout and task stall minutes round-trip; a bad value is 
 
 test('project placement: bottom for both until set; one kind changes, the other stays; stored as JSON', () => {
   const { settings, accessors } = make();
-  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'bottom', slices: 'bottom' });
-  assert.deepEqual(accessors.setProjectPlacement({ milestones: 'top' }), { ok: true, placement: { milestones: 'top', slices: 'bottom' } });
-  assert.deepEqual(JSON.parse(settings.get(PROJECT_PLACEMENT_SETTING_KEY).value), { milestones: 'top', slices: 'bottom' });
+  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'bottom', slices: 'bottom', releaseOrder: 'manual' });
+  assert.deepEqual(accessors.setProjectPlacement({ milestones: 'top' }), { ok: true, placement: { milestones: 'top', slices: 'bottom', releaseOrder: 'manual' } });
+  assert.deepEqual(JSON.parse(settings.get(PROJECT_PLACEMENT_SETTING_KEY).value), { milestones: 'top', slices: 'bottom', releaseOrder: 'manual' });
   accessors.setProjectPlacement({ slices: 'top' });
-  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'top', slices: 'top' });
+  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'top', slices: 'top', releaseOrder: 'manual' });
   assert.equal(accessors.setProjectPlacement({ slices: 'first' }).ok, false);
-  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'top', slices: 'top' });
+  accessors.setProjectPlacement({ releaseOrder: 'newest' });
+  assert.deepEqual(accessors.getProjectPlacement(), { milestones: 'top', slices: 'top', releaseOrder: 'newest' });
 });
 
 test('without the statements every write says unavailable', () => {

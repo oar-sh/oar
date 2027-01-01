@@ -28,7 +28,8 @@
  * - Webhooks: hooks the owner makes (`createHook`, `rotateHook`,
  *   `deleteHook`; the secret is shown once, only its SHA-256 is kept), and
  *   `acceptHook` behind POST /api/pipelines/hooks/:hookId
- *   (routes/pipeline-hook-routes.mjs).
+ *   (routes/pipeline-trigger-routes.mjs). Its 202 answer carries the run's
+ *   token; `readHookRun` and `settleHookRun` take it (pipeline-hook-runs.mjs).
  * - OAR events: `observe(event)` gets every event the relay records
  *   (relay-event-service's observeEvents) and starts a run of each pipeline
  *   whose `event` entry matches.
@@ -63,6 +64,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { EVENT_TRIGGER_TYPES, TRIGGER_LIMITS, triggerEntry } from '../../shared/pipeline-properties.mjs';
 import { compileRelayEventMatch, relayEventMatchText } from '../../shared/relay-events.mjs';
 import { createFixedWindowRateLimiter } from './rate-limit-service.mjs';
+import { createPipelineHookRuns } from './pipeline-hook-runs.mjs';
 
 export const PIPELINE_HOOK_ID_PREFIX = 'hk_';
 export const PIPELINE_HOOK_SECRET_HEADER = 'x-oar-hook-secret';
@@ -163,6 +165,7 @@ export function createPipelineTriggers({
   now = () => Date.now(),
   newSecret = () => randomBytes(32).toString('base64url'),
   newHookId = () => `${PIPELINE_HOOK_ID_PREFIX}${randomBytes(12).toString('base64url')}`,
+  newRunToken = null,
   logger = console,
 } = {}) {
   if (!db) throw new Error('createPipelineTriggers needs db');
@@ -196,6 +199,8 @@ export function createPipelineTriggers({
   const hookFailures = createFixedWindowRateLimiter({ windowMs: 60_000, limit: PIPELINE_TRIGGER_LIMITS.hookFailuresPerMinute, bucketTtlMs: 60_000, maxBuckets: 4096, nowMs: now });
   const hookFailureNotes = createFixedWindowRateLimiter({ windowMs: 60_000, limit: 1, bucketTtlMs: 60_000, maxBuckets: 4096, nowMs: now });
   const eventRate = createFixedWindowRateLimiter({ windowMs: 60_000, limit: PIPELINE_TRIGGER_LIMITS.eventsPerMinute, bucketTtlMs: 60_000, maxBuckets: 4096, nowMs: now });
+  // The run tokens of webhook runs: read the run, settle its gates open to hooks.
+  const hookRuns = createPipelineHookRuns({ db, engine, now, ...(newRunToken ? { newToken: newRunToken } : {}), logger });
 
   function readPipeline(ref, { deleted = false } = {}) {
     try {
@@ -444,6 +449,8 @@ export function createPipelineTriggers({
     const row = ownHook(pipelineRef, hookId);
     const secret = newSecret();
     prep('hookRotate', 'UPDATE pipeline_hooks SET secret_sha256 = ?, rotated_at = ? WHERE id = ? AND deleted_at IS NULL').run(sha256(secret).toString('hex'), iso(), row.id);
+    // The run tokens its old secret's calls got die with it.
+    hookRuns.revokeHook(row.id);
     return { hook: hookView(prep('hookById', 'SELECT * FROM pipeline_hooks WHERE id = ?').get(row.id)), secret };
   }
 
@@ -451,6 +458,7 @@ export function createPipelineTriggers({
   function deleteHook(pipelineRef, hookId) {
     const row = ownHook(pipelineRef, hookId);
     prep('hookDelete', 'UPDATE pipeline_hooks SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL').run(iso(), row.id);
+    hookRuns.revokeHook(row.id);
     return { ok: true, id: row.id };
   }
 
@@ -521,7 +529,11 @@ export function createPipelineTriggers({
       dedupeKey: deliveryKey ? `hook:${row.id}:${deliveryKey}` : null,
     });
     if (answer.duplicate) return { status: 200, json: { ok: true, duplicate: true, run: answer.run } };
-    if (answer.ok) return { status: 202, json: { ok: true, run: answer.run } };
+    if (answer.ok) {
+      // Shown here once: only its hash is kept. A duplicate delivery gets none.
+      const runToken = hookRuns.issue(answer.run.id, row.id);
+      return { status: 202, json: { ok: true, run: answer.run, ...(runToken ? { runToken } : {}) } };
+    }
     if (answer.code === 'input_check') return { status: 422, json: { ok: false, run: answer.run, code: answer.code, reason: answer.reason, problems: answer.problems || [] } };
     return { status: 409, json: { ok: false, run: answer.run, code: answer.code || 'skipped', reason: answer.reason || 'skipped' } };
   }
@@ -682,6 +694,8 @@ export function createPipelineTriggers({
     rotateHook,
     deleteHook,
     acceptHook,
+    readHookRun: (call) => hookRuns.read(call),
+    settleHookRun: (call) => hookRuns.settle(call),
     observe,
     ignoredCounts,
     pipelineChanged,

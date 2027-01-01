@@ -15,6 +15,7 @@ import {
   buildWorkspaceRootAttributionPayload,
 } from './conversation-read-routes.mjs';
 import { claudeBackgroundCommandLimitSettingsFields } from '../../shared/claude-background-command-limit.mjs';
+import { safetyCheckTimeoutSettingsFields } from '../../shared/question-timeout.mjs';
 
 test('the provider parsers pass the Select Models switch on', async () => {
   const { parseCursorSettingsUpdateRequest, parseGrokSettingsUpdateRequest } = await import('./settings-routes.mjs');
@@ -313,4 +314,20 @@ test('the folder payload resolves the effective mode and the example trailer', (
   const vanilla = buildWorkspaceRootAttributionPayload({ path: '/home/dev/demo', folderMode: 'vanilla', providerMode: 'off' });
   assert.equal(vanilla.effectiveMode, 'vanilla');
   assert.equal(vanilla.attributionExample, null);
+});
+
+test('parseClaudeSettingsUpdateRequest takes the Safety check timeout in whole minutes, 0 … 480, and refuses junk', () => {
+  assert.deepEqual(parseClaudeSettingsUpdateRequest({ safetyCheckTimeoutMinutes: 10 }), { ok: true, safetyCheckTimeoutMinutes: 10 });
+  assert.equal(parseClaudeSettingsUpdateRequest({ safetyCheckTimeoutMinutes: 0 }).safetyCheckTimeoutMinutes, 0);
+  assert.equal(parseClaudeSettingsUpdateRequest({ safetyCheckTimeoutMinutes: '25' }).safetyCheckTimeoutMinutes, 25);
+  assert.equal(parseClaudeSettingsUpdateRequest({ safetyCheckTimeoutMinutes: 1000 }).safetyCheckTimeoutMinutes, 480);
+  assert.equal('safetyCheckTimeoutMinutes' in parseClaudeSettingsUpdateRequest({ enabled: true }), false);
+  for (const safetyCheckTimeoutMinutes of ['abc', null, '', {}]) {
+    const result = parseClaudeSettingsUpdateRequest({ enabled: true, safetyCheckTimeoutMinutes });
+    assert.equal(result.ok, false, String(safetyCheckTimeoutMinutes));
+    assert.match(result.error, /safetyCheckTimeoutMinutes must be a number/);
+  }
+  assert.deepEqual(safetyCheckTimeoutSettingsFields({ safetyCheckTimeoutMinutes: 0 }), {
+    safetyCheckTimeoutMinutes: 0, safetyCheckTimeoutMaxMinutes: 480, safetyCheckTimeoutDefaultMinutes: 10,
+  });
 });

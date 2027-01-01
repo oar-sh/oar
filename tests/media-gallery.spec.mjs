@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { expect, test } from "@playwright/test";
 
 import { repoRoot, startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * The media gallery on a relay of its own, seeded straight into its database:
@@ -180,7 +181,7 @@ test("🧠 opens on Context; its Media tab shows the session's pictures and open
   const viewer = page.locator("#file-preview-modal");
   await expect(viewer).toHaveClass(/visible/);
   await expect(page.locator("#file-preview-gallery-caption")).toContainText("Garden planning");
-  await expect(page.locator("#file-preview-gallery-caption")).toContainText("in 2 messages");
+  await expect(page.locator("#file-preview-gallery-caption")).toContainText(tEn("media.text.inMessages", { count: 2 }));
   await expect(page.locator("#file-preview-position")).toHaveText("1 / 10");
   // Opened from the 🧠 modal, the viewer lies above it.
   expect(await page.evaluate(() => Boolean(document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest('#file-preview-modal')))).toBe(true);

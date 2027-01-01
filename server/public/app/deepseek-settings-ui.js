@@ -6,6 +6,7 @@
 // usage card.
 
 import { importDeepSeekUsageExport as postDeepSeekUsageExport, loadDeepSeekSettings, updateDeepSeekSettings } from './api-client.js';
+import { t, tp } from './i18n-core.mjs';
 import { showTransientRelayNotice } from './store.js';
 
 const DEFAULT_BASE_URL = 'https://api.deepseek.com';
@@ -84,7 +85,9 @@ export function applyDeepSeekSettingsState(settings = {}, { resetInputs = false 
   const keyInput = element('deepseek-api-key-input');
   if (keyInput && !keepInputs) {
     keyInput.value = '';
-    keyInput.placeholder = state.configured ? 'Saved API key (enter to replace)' : 'DeepSeek API key…';
+    keyInput.placeholder = state.configured
+      ? t('providers.deepseek.keySavedPlaceholder', 'Saved API key (enter to replace)')
+      : t('providers.deepseek.keyPlaceholder', 'DeepSeek API key…');
   }
   const attributionSelect = element('deepseek-attribution-select');
   if (attributionSelect && !keepInputs) attributionSelect.value = state.attribution;
@@ -117,10 +120,10 @@ export function applyDeepSeekSettingsState(settings = {}, { resetInputs = false 
   const status = element('deepseek-settings-status');
   if (status) {
     status.textContent = state.enabled
-      ? 'DeepSeek is enabled. Select DeepSeek in New Chat to use it.'
+      ? t('providers.deepseek.statusEnabled', 'DeepSeek is enabled. Select DeepSeek in New Chat to use it.')
       : (state.configured
-          ? 'API key saved but currently disabled. Enable it to allow DeepSeek selection in New Chat.'
-          : 'Not configured.');
+          ? t('providers.deepseek.statusDisabled', 'API key saved but currently disabled. Enable it to allow DeepSeek selection in New Chat.')
+          : t('providers.deepseek.statusNotConfigured', 'Not configured.'));
     status.dataset.state = state.enabled ? 'active' : (state.configured ? 'saved' : 'unconfigured');
   }
   window.syncAutoModelAvailability?.();
@@ -141,7 +144,7 @@ export async function syncDeepSeekSettingsInputs() {
   const status = element('deepseek-settings-status');
   const settings = await refreshDeepSeekSettingsState();
   if (!settings && status) {
-    status.textContent = 'Unable to load DeepSeek settings.';
+    status.textContent = t('providers.deepseek.loadFailed', 'Unable to load DeepSeek settings.');
     status.dataset.state = 'error';
   }
 }
@@ -171,20 +174,20 @@ async function runUpdate(payload, { successText, failureText, resetInputs = fals
 export async function saveDeepSeekSettings() {
   const apiKey = String(element('deepseek-api-key-input')?.value || '').trim();
   if (!apiKey && !state.configured) {
-    alert('Enter a DeepSeek API key.');
+    alert(t('providers.deepseek.enterKey', 'Enter a DeepSeek API key.'));
     return;
   }
   const baseUrlText = String(element('deepseek-base-url-input')?.value || '').trim();
   const budgetText = String(element('deepseek-monthly-budget-input')?.value || '').trim();
   const monthlyBudget = budgetText ? Number(budgetText) : null;
   if (budgetText && !(Number.isFinite(monthlyBudget) && monthlyBudget >= 0)) {
-    alert('The monthly budget must be an amount of zero or more, or empty for no budget bar.');
+    alert(t('providers.deepseek.budgetInvalid', 'The monthly budget must be an amount of zero or more, or empty for no budget bar.'));
     return;
   }
   const startingText = String(element('deepseek-starting-balance-input')?.value || '').trim();
   const startingBalance = startingText ? Number(startingText) : null;
   if (startingText && !(Number.isFinite(startingBalance) && startingBalance >= 0)) {
-    alert('The starting balance must be an amount of zero or more, or empty to measure from the balance after the last top-up.');
+    alert(t('providers.deepseek.startingBalanceInvalid', 'The starting balance must be an amount of zero or more, or empty to measure from the balance after the last top-up.'));
     return;
   }
   await runUpdate({
@@ -206,8 +209,8 @@ export async function saveDeepSeekSettings() {
     startingBalanceEdited,
     enabled: state.configured ? state.enabled : true,
   }, {
-    successText: 'DeepSeek settings saved.',
-    failureText: 'Failed to save DeepSeek settings.',
+    successText: t('providers.deepseek.saved', 'DeepSeek settings saved.'),
+    failureText: t('providers.deepseek.saveFailed', 'Failed to save DeepSeek settings.'),
     resetInputs: true,
   });
 }
@@ -215,21 +218,23 @@ export async function saveDeepSeekSettings() {
 export async function toggleDeepSeekProvider(enabled) {
   if (enabled && !state.configured) {
     applyDeepSeekSettingsState(state);
-    alert('Save a DeepSeek API key before enabling DeepSeek.');
+    alert(t('providers.deepseek.saveKeyFirst', 'Save a DeepSeek API key before enabling DeepSeek.'));
     return;
   }
   await runUpdate({ enabled: enabled === true }, {
-    successText: (result) => (result.enabled ? 'DeepSeek enabled.' : 'DeepSeek disabled.'),
-    failureText: 'Failed to update the DeepSeek provider.',
+    successText: (result) => (result.enabled
+      ? t('providers.deepseek.enabled', 'DeepSeek enabled.')
+      : t('providers.deepseek.disabled', 'DeepSeek disabled.')),
+    failureText: t('providers.deepseek.updateFailed', 'Failed to update the DeepSeek provider.'),
   });
 }
 
 export async function removeDeepSeekSettings() {
   if (!state.configured) return;
-  if (!confirm('Remove the saved DeepSeek API key?')) return;
+  if (!confirm(t('providers.deepseek.removeConfirm', 'Remove the saved DeepSeek API key?'))) return;
   await runUpdate({ remove: true }, {
-    successText: 'DeepSeek API key removed.',
-    failureText: 'Failed to remove DeepSeek settings.',
+    successText: t('providers.deepseek.removed', 'DeepSeek API key removed.'),
+    failureText: t('providers.deepseek.removeFailed', 'Failed to remove DeepSeek settings.'),
     resetInputs: true,
   });
 }
@@ -245,7 +250,7 @@ function exportTimeLabel(value) {
 
 function listText(items) {
   if (items.length <= 1) return items.join('');
-  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
+  return t('providers.deepseek.listAnd', '{list} and {last}', { list: items.slice(0, -1).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })), last: items.at(-1) });
 }
 
 /** The import's answer, in the panel. */
@@ -256,26 +261,45 @@ export function deepseekUsageImportSummaryText(summary = {}) {
   const rows = Number(summary.rows) || 0;
   const parts = [];
   if (!rows) {
-    parts.push('Nothing to import: the export has no period that has ended.');
+    parts.push(t('providers.deepseek.importNothing', 'Nothing to import: the export has no period that has ended.'));
   } else {
-    const span = days.length > 1 ? `${days[0]} to ${days.at(-1)}` : (days[0] || '');
-    parts.push(`Imported ${rows} row${rows === 1 ? '' : 's'}${span ? ` for ${span}` : ''}${models.length ? `: ${listText(models)}` : ''}.`);
+    const span = days.length > 1 ? t('providers.deepseek.importDaySpan', '{from} to {to}', { from: days[0], to: days.at(-1) }) : (days[0] || '');
+    const params = { count: rows, span, models: models.length ? listText(models) : '' };
+    if (span && models.length) {
+      parts.push(tp('providers.deepseek.importedSpanModels', { one: 'Imported {count} row for {span}: {models}.', other: 'Imported {count} rows for {span}: {models}.' }, params));
+    } else if (span) {
+      parts.push(tp('providers.deepseek.importedSpan', { one: 'Imported {count} row for {span}.', other: 'Imported {count} rows for {span}.' }, params));
+    } else if (models.length) {
+      parts.push(tp('providers.deepseek.importedModels', { one: 'Imported {count} row: {models}.', other: 'Imported {count} rows: {models}.' }, params));
+    } else {
+      parts.push(tp('providers.deepseek.imported', { one: 'Imported {count} row.', other: 'Imported {count} rows.' }, params));
+    }
   }
   const skipped = Array.isArray(summary.skippedPeriods) ? summary.skippedPeriods.length : 0;
-  if (skipped) parts.push(`${skipped} period${skipped === 1 ? '' : 's'} not ended yet left out.`);
+  if (skipped) {
+    parts.push(tp('providers.deepseek.importSkipped', { one: '{count} period not ended yet left out.', other: '{count} periods not ended yet left out.' }, { count: skipped }));
+  }
   const currencies = Array.isArray(summary.currencies) ? summary.currencies : [];
   const cardCurrency = summary.cardCurrency || '';
   const exportCurrency = currencies.length ? listText(currencies) : '';
   if (rows && summary.savedKeyMatched && summary.currencyMatched === false) {
-    parts.push(`The export is in ${exportCurrency || 'another currency'}, the usage card in ${cardCurrency} (the balance's): the card does not use these figures and stays estimated.`);
+    parts.push(exportCurrency
+      ? t('providers.deepseek.importCurrencyMismatch', 'The export is in {exportCurrency}, the usage card in {cardCurrency} (the balance\'s): the card does not use these figures and stays estimated.', { exportCurrency, cardCurrency })
+      : t('providers.deepseek.importOtherCurrency', 'The export is in another currency, the usage card in {cardCurrency} (the balance\'s): the card does not use these figures and stays estimated.', { cardCurrency }));
   } else if (rows && summary.savedKeyMatched) {
-    const inCurrency = exportCurrency ? ` (${exportCurrency})` : '';
-    const cardNote = !cardCurrency && exportCurrency ? ` It uses them while the balance is in ${exportCurrency}.` : '';
-    parts.push(`The usage card shows the saved key's figures${inCurrency} on the export's days through ${exportTimeLabel(summary.through)}, estimated on the others.${cardNote}`);
+    const through = exportTimeLabel(summary.through);
+    parts.push(exportCurrency
+      ? t('providers.deepseek.importUsedInCurrency', 'The usage card shows the saved key\'s figures ({currency}) on the export\'s days through {through}, estimated on the others.', { currency: exportCurrency, through })
+      : t('providers.deepseek.importUsed', 'The usage card shows the saved key\'s figures on the export\'s days through {through}, estimated on the others.', { through }));
+    if (!cardCurrency && exportCurrency) {
+      parts.push(t('providers.deepseek.importUsedWhileBalance', 'It uses them while the balance is in {currency}.', { currency: exportCurrency }));
+    }
   } else if (rows && summary.savedKeyFp) {
-    parts.push(`The saved key (${summary.savedKeyFp}) is not in this export${keys.length ? `, only ${listText(keys.map((key) => key.keyFp))}` : ''}; the usage card stays estimated.`);
+    parts.push(keys.length
+      ? t('providers.deepseek.importKeyNotInExportOnly', 'The saved key ({fingerprint}) is not in this export, only {keys}; the usage card stays estimated.', { fingerprint: summary.savedKeyFp, keys: listText(keys.map((key) => key.keyFp)) })
+      : t('providers.deepseek.importKeyNotInExport', 'The saved key ({fingerprint}) is not in this export; the usage card stays estimated.', { fingerprint: summary.savedKeyFp }));
   } else if (rows) {
-    parts.push('No DeepSeek key is saved: save the key this export belongs to and the usage card shows its figures.');
+    parts.push(t('providers.deepseek.importNoKey', 'No DeepSeek key is saved: save the key this export belongs to and the usage card shows its figures.'));
   }
   return parts.join(' ');
 }
@@ -294,22 +318,22 @@ export async function importDeepSeekUsageExport() {
   const amountFile = element('deepseek-usage-amount-input')?.files?.[0] || null;
   const costFile = element('deepseek-usage-cost-input')?.files?.[0] || null;
   if (!amountFile || !costFile) {
-    setImportStatus('Choose both files of the export: the amount file and the cost file.', 'error');
+    setImportStatus(t('providers.deepseek.importChooseFiles', 'Choose both files of the export: the amount file and the cost file.'), 'error');
     return null;
   }
   const button = element('deepseek-usage-import-btn');
   importInFlight = true;
   if (button) button.disabled = true;
-  setImportStatus('Importing…', 'saved');
+  setImportStatus(t('providers.deepseek.importing', 'Importing…'), 'saved');
   try {
     const [amount, cost] = await Promise.all([amountFile.text(), costFile.text()]);
     const result = await postDeepSeekUsageExport({ amount, cost });
-    if (!result?.ok) throw new Error('The relay could not be reached.');
+    if (!result?.ok) throw new Error(t('providers.deepseek.importUnreachable', 'The relay could not be reached.'));
     const used = result.summary?.savedKeyMatched && result.summary?.currencyMatched !== false;
     setImportStatus(deepseekUsageImportSummaryText(result.summary), used ? 'active' : 'saved');
     return result;
   } catch (error) {
-    setImportStatus(String(error?.message || 'The import failed.'), 'error');
+    setImportStatus(String(error?.message || t('providers.deepseek.importFailed', 'The import failed.')), 'error');
     return null;
   } finally {
     importInFlight = false;

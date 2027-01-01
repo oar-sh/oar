@@ -72,7 +72,7 @@ function makeRelay(w, name) {
       relay.checkArgs = args;
       await w.during?.(name);
       const next = w.results.length > 1 ? w.results.shift() : w.results[0];
-      return { result: next, ...(next === 'pending' ? { reason: w.reason || 'ref_missing' } : {}), remote: 'origin', ref: `refs/remotes/origin/${args?.repo?.branch || 'main'}`, checkedAt: new Date(w.clock.now).toISOString() };
+      return { result: next, ...(next === 'pending' ? { reason: w.reason || 'ref_missing' } : {}), remote: 'origin', ref: `refs/remotes/origin/${args?.repo?.branch || 'main'}`, ...(w.refTip ? { refTip: w.refTip } : {}), checkedAt: new Date(w.clock.now).toISOString() };
     },
   };
   relay.parts = createProjectParts({
@@ -905,6 +905,32 @@ test('verified again that is not stored leaves no job and no watch: pending, mis
   assert.equal(other.body.commitCheck, undefined);
   assert.deepEqual(w.oak.jobs().map((row) => row.state), ['queued'], 'only the first job, still live');
   assert.equal(w.stored().commit_check, 'pending');
+});
+
+test('a refused verify on a paired relay\'s project names the checkout read on the booker\'s relay, its ref\'s tip and the fetch; the home learns no path', async () => {
+  const workspace = '/home/dev/src/quince';
+  const tip = { commit: 'd'.repeat(40), committedAt: '2026-11-30T05:00:00.000Z' };
+  for (const result of ['not_on_target', 'missing']) {
+    const w = world({ workspace });
+    w.results = [result];
+    w.refTip = tip;
+    const before = w.tin.history();
+    const answer = await w.verify();
+    assert.equal(answer.status, 409, JSON.stringify(answer.body));
+    assert.equal(answer.body.code, E.commitCheckFailed, JSON.stringify(answer.body));
+    const { error } = answer.body;
+    assert.ok(error.includes(`The check read the checkout ${workspace} on this relay`), error);
+    assert.ok(error.includes(`its origin/main is at ${'d'.repeat(12)}, committed 2026-11-30T05:00:00.000Z (29 hours before the check)`), error);
+    assert.ok(error.includes(`run git -C ${workspace} fetch origin main and book again.`), error);
+    // What tin got and keeps: no path, no tip.
+    const sent = JSON.stringify(w.log.filter((row) => row.to === 'tin'));
+    assert.equal(sent.includes(workspace), false, sent);
+    assert.equal(sent.includes('refTip') || sent.includes('d'.repeat(12)), false, sent);
+    assert.equal(JSON.stringify(w.tin.logs).includes(workspace), false);
+    assert.equal(JSON.stringify(w.tin.db.prepare('SELECT * FROM project_slices').all()).includes(workspace), false);
+    assert.equal(w.tin.history(), before, 'nothing written on the home');
+    assert.equal(w.stored().state, 'implemented');
+  }
 });
 
 test('an old job whose check ran while a re-check stored ok sends nothing and makes no drift', async () => {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // A project's page against the real index.html, with the project routes
 // faked: what loads it, from where, and what its buttons send.
@@ -51,7 +52,7 @@ function pageBody(id) {
     links: [],
     groups: [],
     verifications: [{ id: 'ver_1', status: 'pending', projectId: id, projectKey: 'walnut', sliceId: 'slc_s1', sliceKey: 's1', sliceTitle: 'Dig', version: 3, evidence: { note: 'done' }, session: { id: 'c-soil', title: 'Soil' }, createdAt: NOW }],
-    activity: [{ id: 'self', self: true, reachable: true, sessions: [{ id: 'c-soil', title: 'Soil', sliceKey: 's1', working: true, lastActivityAt: NOW }], cards: [] }],
+    activity: [{ id: 'self', self: true, reachable: true, sessions: [{ id: 'c-soil', title: 'Soil', sliceKey: 's1', working: true, lastActivityAt: NOW }], cards: [], claimers: ['c-hinge', 'c-hinge-next'] }],
     history: { entries: [{ seq: pageSeq, at: NOW, action: 'slice.state', who: 'owner', sliceId: 'slc_s1', before: { state: 'implemented' }, after: { state: 'verified' } }], before: olderBefore, more: olderMore },
     moveStuck: null,
   };
@@ -71,6 +72,8 @@ let heldOlder = null;
 let heldImport = null;
 // A held page read, for the reopen-during-reload test.
 let heldPage = null;
+// A refusal the page's read with its usage (`?usage=1`, the 📈 modal) answers.
+let usageRefusal = null;
 globalThis.fetch = async (rawUrl, options = {}) => {
   const url = new URL(String(rawUrl), 'http://localhost/');
   requests.push({ method: options.method || 'GET', path: url.pathname, search: url.search, body: options.body ? JSON.parse(options.body) : null });
@@ -82,6 +85,9 @@ globalThis.fetch = async (rawUrl, options = {}) => {
   if (url.pathname === '/api/projects/p-gone') return new Response('Cannot GET', { status: 404 });
   const pageMatch = url.pathname.match(/^\/api\/projects\/([^/]+)$/);
   const draft = importDraft ? { readOnly: true, readOnlyReason: 'draft', importPending: true, importState: 'proposed' } : {};
+  if (pageMatch && usageRefusal && url.searchParams.get('usage') === '1') {
+    return new Response(JSON.stringify(usageRefusal.body), { status: usageRefusal.status, headers: { 'Content-Type': 'application/json' } });
+  }
   if (pageMatch) {
     const asked = decodeURIComponent(pageMatch[1]);
     body = { ...pageBody(keyIds[asked] || asked), ...draft };
@@ -154,6 +160,15 @@ test('a turn of a session the page lists starts or ends: it reloads, locally; on
   assert.equal(ui.noteProjectPageTurn('c-soil'), true);
   await wait(DEBOUNCE);
   assert.deepEqual(pageReads().map((request) => request.search), ['']);
+});
+
+test('a turn of a session that claimed a slice of the page, linked to it or not, a compaction of it too: it reloads, locally', async () => {
+  for (const id of ['c-hinge', 'c-hinge-next']) {
+    clear();
+    assert.equal(ui.noteProjectPageTurn(id), true);
+    await wait(DEBOUNCE);
+    assert.deepEqual(pageReads().map((request) => request.search), ['']);
+  }
 });
 
 test('Refresh asks the paired relays again', async () => {
@@ -293,7 +308,7 @@ const reopenButton = () => sliceMenuButton();
 async function openReopen() {
   await wait(DEBOUNCE);
   clear();
-  sliceAction('Reopen…');
+  sliceAction(tEn('project.sliceMenu.reopen'));
   const dialog = reopenDialog();
   assert.ok(dialog, 'the dialog is open');
   assert.equal(dialog.open || dialog.hasAttribute('open'), true);
@@ -302,11 +317,11 @@ async function openReopen() {
 const submitReopen = (dialog) => dialog.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
 
 test('Reopen: in the slice\'s "…" menu; a dialog asks back to which state and why; Cancel sends nothing and gives focus back to the "…"', async () => {
-  assert.deepEqual(sliceMenuLabels(), ['Edit…', 'Reopen…']);
+  assert.deepEqual(sliceMenuLabels(), [tEn('project.sliceMenu.edit'), tEn('project.sliceMenu.reopen')]);
   const dialog = await openReopen();
   assert.equal(document.querySelectorAll('dialog.project-reopen-dialog').length, 1);
   assert.equal(dialog.querySelector('#project-reopen-title').textContent, 'Reopen s1');
-  sliceAction('Reopen…');
+  sliceAction(tEn('project.sliceMenu.reopen'));
   assert.equal(document.querySelectorAll('dialog.project-reopen-dialog').length, 1, 'one at a time');
   dialog.querySelector('.project-reopen-cancel').click();
   await wait(20);
@@ -352,8 +367,8 @@ test('Reopen\'s notice says whom it told: here, on a paired relay, archived or g
     { relay: 'this', conversationId: 'c-d', outcome: 'skipped', reason: 'gone' },
     { relay: 'paired', conversationId: 'c-e', outcome: 'pending' },
   ]), 'Reopened: 2 sessions told; 1 session on a paired relay being told; 1 session archived or gone, not told.');
-  assert.equal(ui.reopenToldText([]), 'Reopened. No agent session worked on it, so none was told.');
-  assert.equal(ui.reopenToldText(undefined), 'Reopened. No agent session worked on it, so none was told.');
+  assert.equal(ui.reopenToldText([]), tEn('project.reopen.toldNone'));
+  assert.equal(ui.reopenToldText(undefined), tEn('project.reopen.toldNone'));
 });
 
 test('Reopen: a refusal of the reason stays in the dialog; a stale version closes it, says so and reloads', async () => {
@@ -382,12 +397,12 @@ test('Reopen: a refusal of the reason stays in the dialog; a stale version close
 
 // The Move dialog: the other open and parked milestones of the page as drawn.
 const moveDialog = () => document.querySelector('body > dialog.project-move-dialog');
-const hasMove = () => sliceMenuLabels().includes('Move to milestone…');
+const hasMove = () => sliceMenuLabels().includes(tEn('project.sliceMenu.move'));
 const BEDS = { id: 'mil_b', key: 'beds', title: 'Raised beds', state: 'open', version: 5, progress: { verified: 0, total: 1, dropped: 0, label: '0 of 1 verified' }, slices: [
   { id: 'slc_t1', key: 't1', title: 'Frame', state: 'planned', version: 1, commitCheck: 'none', claimed: null, awaitingOwner: false, verified: null },
 ] };
 const SHED = { id: 'mil_p', key: 'shed', title: 'Shed', state: 'parked', version: 2, progress: { verified: 0, total: 0, dropped: 0, label: '0 of 0 verified' }, slices: [] };
-const SHUT = { id: 'mil_c', key: 'shut', title: 'Done', state: 'closed', version: 9, progress: { verified: 0, total: 0, dropped: 0, label: '0 of 0 verified' }, slices: [] };
+const SHUT = { id: 'mil_c', key: 'shut', title: tEn('project.mark.done'), state: 'closed', version: 9, progress: { verified: 0, total: 0, dropped: 0, label: '0 of 0 verified' }, slices: [] };
 async function withTargets() {
   moreMilestones = [BEDS, SHED, SHUT];
   click('[data-page-action="refresh"]');
@@ -396,7 +411,7 @@ async function withTargets() {
 async function openMove() {
   await wait(DEBOUNCE);
   clear();
-  sliceAction('Move to milestone…');
+  sliceAction(tEn('project.sliceMenu.move'));
   const dialog = moveDialog();
   assert.ok(dialog, 'the dialog is open');
   assert.equal(dialog.open || dialog.hasAttribute('open'), true);
@@ -418,13 +433,13 @@ test('Move: not in the menu while every other milestone is closed; then a dialog
   assert.equal(hasMove(), true);
   const dialog = await openMove();
   assert.equal(dialog.querySelector('#project-move-title').textContent, 'Move s1 to milestone');
-  sliceAction('Move to milestone…');
+  sliceAction(tEn('project.sliceMenu.move'));
   assert.equal(document.querySelectorAll('dialog.project-move-dialog').length, 1, 'one at a time');
   const options = (name) => [...dialog.querySelectorAll(`select[name="${name}"] option`)].map((option) => option.textContent);
   assert.deepEqual(options('milestone'), ['Raised beds', 'Shed (parked: counts nowhere)']);
-  assert.deepEqual(options('after'), ['At the end', 'After t1']);
+  assert.deepEqual(options('after'), [tEn('project.move.atEnd'), 'After t1']);
   pick(dialog, 'milestone', 'mil_p');
-  assert.deepEqual(options('after'), ['At the end'], 'the places follow the milestone');
+  assert.deepEqual(options('after'), [tEn('project.move.atEnd')], 'the places follow the milestone');
   dialog.querySelector('.project-reopen-cancel').click();
   await wait(20);
   assert.equal(moveDialog(), null);
@@ -501,9 +516,33 @@ test('Move: a refusal stays in the dialog; a stale answer closes it, says so and
   await wait(50);
 });
 
-test('Back, Add milestone, the funnel and 🔄 stay pinned at the top; an edge once the page has scrolled under them, kept through a reload', async () => {
+test('📈 reads this relay\'s page with its usage (?usage=1) only when it opens; a refusal says so in the modal, and the page stays', async () => {
+  const usageDialog = () => document.querySelector('body > dialog.project-usage-dialog');
+  const open = async () => {
+    requests.length = 0;
+    click('[data-page-action="usage"]');
+    await wait(20);
+    return usageDialog();
+  };
+  let dialog = await open();
+  assert.deepEqual(pageReads().map((request) => request.search), ['?usage=1']);
+  assert.equal(dialog.querySelector('[data-usage-tab="totals"]').textContent, tEn('projects.usage.inAll'));
+  dialog.querySelector('.project-usage-close').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(usageDialog(), null);
+  assert.equal(document.activeElement, host.querySelector('[data-page-action="usage"]'), 'focus back on 📈');
+
+  usageRefusal = { status: 403, body: { ok: false, error: 'Usage is not shown to this person.', code: 'FORBIDDEN' } };
+  dialog = await open();
+  assert.equal(dialog.querySelector('[data-usage-tab]'), null);
+  assert.equal(dialog.querySelector('.project-usage-message').textContent, 'Usage is not shown to this person.');
+  dialog.querySelector('.project-usage-close').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  usageRefusal = null;
+  assert.ok(host.querySelector(':scope > .project-page'), 'the page stays');
+});
+
+test('Back, Add milestone, the funnel, 📈 and 🔄 stay pinned at the top; an edge once the page has scrolled under them, kept through a reload', async () => {
   const toolbar = () => host.querySelector(':scope > .project-page > .project-page-toolbar');
-  assert.deepEqual([...toolbar().querySelectorAll('button')].map((node) => node.dataset.pageAction), ['back', 'add-milestone', 'page-filter', 'refresh'], 'no ⚙ where the project has no settings here');
+  assert.deepEqual([...toolbar().querySelectorAll('button')].map((node) => node.dataset.pageAction), ['back', 'add-milestone', 'page-filter', 'usage', 'refresh'], 'no ⚙ where the project has no settings here');
   assert.equal(host.querySelector('.project-page .project-settings'), null, 'no settings fold on the page');
   const css = document.getElementById('project-page-style').textContent;
   assert.match(css, /\.project-page-toolbar \{[^}]*position: sticky;[^}]*background: var\(--bg\)/);
@@ -536,14 +575,14 @@ test('a path step for an id (`.`, `..`) is asked for nowhere and is no project h
       const result = await ui.openProjectPage(id, { repaint });
       assert.deepEqual([result.ok, result.code], [false, 'PROJECT_NOT_FOUND'], id);
       assert.deepEqual(requests, [], `${id}: no request`);
-      assert.match(host.textContent, /That project is not on this relay\./, id);
+      assert.match(host.textContent, new RegExp(escapeRe(tEn('project.page.notHere'))), id);
       ui.closeProjectPage();
     }
     clear();
     const gone = await ui.openProjectPage('p-gone', { repaint });
     assert.deepEqual([gone.ok, gone.code], [false, 'PROJECT_NOT_FOUND']);
     assert.deepEqual(requests.map((request) => request.path), ['/api/projects/p-gone']);
-    assert.match(host.textContent, /That project is not on this relay\./);
+    assert.match(host.textContent, new RegExp(escapeRe(tEn('project.page.notHere'))));
     assert.doesNotMatch(host.textContent, /HTTP 404/);
   } finally {
     console.error = quiet;
@@ -681,24 +720,24 @@ test('Fold all: unfolds every slice of its milestone while all are folded, folds
   try {
     await ui.openProjectPage('prj_walnut', { repaint });
     assert.deepEqual(slicesShown(), [['slc_s1', 'false', true], ['slc_s2', 'false', true]]);
-    assert.deepEqual(foldAllSays(), ['false', 'Unfold all']);
+    assert.deepEqual(foldAllSays(), ['false', tEn('project.milestone.unfoldAll')]);
     proto.setItem = function setItem(key, value) { writes.push(key); return saved.setItem.call(this, key, value); };
     proto.removeItem = function removeItem(key) { writes.push(key); return saved.removeItem.call(this, key); };
     clear();
 
     click(FOLD_ALL);
     assert.deepEqual(slicesShown(), [['slc_s1', 'true', false], ['slc_s2', 'true', false]]);
-    assert.deepEqual(foldAllSays(), ['true', 'Fold all']);
+    assert.deepEqual(foldAllSays(), ['true', tEn('project.milestone.foldAll')]);
     assert.deepEqual(writes, [foldKey('prj_walnut')], 'one write for both');
     assert.deepEqual(JSON.parse(window.localStorage.getItem(foldKey('prj_walnut'))).open, ['slc_s1', 'slc_s2']);
     assert.deepEqual(requests, [], 'nothing sent to the relay');
 
     click('button.project-slice-head[data-slice-fold="slc_s1"]');
-    assert.deepEqual(foldAllSays(), ['true', 'Fold all'], 'one still unfolded');
+    assert.deepEqual(foldAllSays(), ['true', tEn('project.milestone.foldAll')], 'one still unfolded');
     click('button.project-slice-head[data-slice-fold="slc_s2"]');
-    assert.deepEqual(foldAllSays(), ['false', 'Unfold all'], 'all folded by hand');
+    assert.deepEqual(foldAllSays(), ['false', tEn('project.milestone.unfoldAll')], 'all folded by hand');
     click('button.project-slice-head[data-slice-fold="slc_s1"]');
-    assert.deepEqual(foldAllSays(), ['true', 'Fold all']);
+    assert.deepEqual(foldAllSays(), ['true', tEn('project.milestone.foldAll')]);
 
     writes.length = 0;
     click(FOLD_ALL);
@@ -709,11 +748,11 @@ test('Fold all: unfolds every slice of its milestone while all are folded, folds
     click(FOLD_ALL);
     repaint();
     assert.deepEqual(slicesShown(), [['slc_s1', 'true', false], ['slc_s2', 'true', false]], 'a re-render keeps it');
-    assert.deepEqual(foldAllSays(), ['true', 'Fold all']);
+    assert.deepEqual(foldAllSays(), ['true', tEn('project.milestone.foldAll')]);
     ui.closeProjectPage();
     await ui.openProjectPage('prj_walnut', { repaint });
     assert.deepEqual(slicesShown(), [['slc_s1', 'true', false], ['slc_s2', 'true', false]], 'a later visit keeps it');
-    assert.deepEqual(foldAllSays(), ['true', 'Fold all']);
+    assert.deepEqual(foldAllSays(), ['true', tEn('project.milestone.foldAll')]);
     assert.deepEqual(requests.filter((request) => request.method !== 'GET'), [], 'still nothing posted');
     ui.closeProjectPage();
   } finally {
@@ -1168,7 +1207,7 @@ test('opened by its key (a link), then by its id: what the key kept moves to the
     host.replaceChildren();
     await ui.openProjectPage('prj_walnut', { repaint });
     assert.deepEqual([milestonesOpen(), isOpen()], [{ mil_1: true, mil_2: true }, ['true', false]], 'opened by the id: the same');
-    assert.equal(sinceText(), 'Nothing new since your last visit');
+    assert.equal(sinceText(), tEn('project.changes.nothingNew'));
     ui.closeProjectPage();
   } finally {
     moreMilestones = [];
@@ -1182,7 +1221,7 @@ test('opened by its key, which kept a last visit past the project\'s newest chan
     host.replaceChildren();
     window.localStorage.setItem(seenKey('walnut'), JSON.stringify({ seq: 7, at: 5 }));
     await ui.openProjectPage('walnut', { repaint });
-    assert.equal(sinceText(), 'Nothing new since your last visit');
+    assert.equal(sinceText(), tEn('project.changes.nothingNew'));
     assert.equal(JSON.parse(window.localStorage.getItem(seenKey('prj_walnut'))).seq, 4, 'capped at the answer\'s newest change');
     ui.closeProjectPage();
 
@@ -1210,7 +1249,7 @@ test('opened by its id, then by its key: the key\'s page shows and keeps what th
     host.replaceChildren();
     await ui.openProjectPage('walnut', { repaint });
     assert.deepEqual([milestonesOpen(), isOpen()], [{ mil_1: true, mil_2: true }, ['true', false]]);
-    assert.equal(sinceText(), 'Nothing new since your last visit');
+    assert.equal(sinceText(), tEn('project.changes.nothingNew'));
     clickMilestone('mil_1');
     assert.deepEqual(JSON.parse(window.localStorage.getItem(milestoneKey('prj_walnut'))).closed, ['mil_1']);
     assert.deepEqual(keptNames().filter((name) => name.endsWith('.walnut')), [], 'nothing under the key');
@@ -1492,7 +1531,7 @@ test('milestone funnel: only on a milestone with slices; its popover opens besid
     assert.deepEqual([...milestonePopover().querySelectorAll('input[name="project-milestone-filter-state"]')].map((input) => [input.value, input.checked]),
       [['planned', true], ['ready', true], ['in_progress', true], ['implemented', true], ['verified', true], ['dropped', true]]);
     assert.deepEqual([...milestonePopover().querySelectorAll('.project-filter-option-count')].map((node) => node.textContent), ['1', '0', '1', '1', '1', '0']);
-    assert.deepEqual([...milestonePopover().querySelectorAll('[data-filter-action]')].map((node) => node.textContent), ['All', 'None']);
+    assert.deepEqual([...milestonePopover().querySelectorAll('[data-filter-action]')].map((node) => node.textContent), [tEn('project.filter.all'), tEn('project.filter.none')]);
     press(milestoneSearch());
     assert.ok(milestonePopover(), 'a press inside keeps it');
     pressKey(milestoneSearch(), 'Escape');
@@ -1602,7 +1641,7 @@ test('milestone funnel: the states chosen filter its slices, light the funnel, l
     openMilestoneFunnel('mil_mix');
     milestoneAction('none');
     assert.deepEqual(sliceIdsIn('mil_mix'), []);
-    assert.equal(host.querySelector('.project-milestone-fold[data-milestone-id="mil_mix"] .project-milestone-no-match')?.textContent, 'No slice matches');
+    assert.equal(host.querySelector('.project-milestone-fold[data-milestone-id="mil_mix"] .project-milestone-no-match')?.textContent, tEn('project.slices.noMatch'));
     assert.equal(milestoneCount('mil_mix'), '4');
     milestoneAction('all');
     assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4']);
@@ -1885,7 +1924,7 @@ test('drag a slice: a 409 says the milestone changed and reloads; another refusa
     clear();
     dragO4OnO1();
     await wait(30);
-    assert.match(toast(), /The milestone changed meanwhile\./);
+    assert.match(toast(), new RegExp(escapeRe(tEn('project.notice.milestoneChanged'))));
     assert.deepEqual(requests.map((request) => [request.method, request.path]), [['POST', ORDER_PATH], ['GET', '/api/projects/prj_walnut']]);
     assert.deepEqual(sliceIdsIn('mil_mix'), ['slc_o1', 'slc_o2', 'slc_o3', 'slc_o4'], 'the reload shows the relay\'s order');
 

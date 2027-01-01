@@ -26,6 +26,8 @@
 // A drop onto the dragged row itself, or one that would leave a member where
 // it is, is none. A head dragged within its own group is none.
 
+import { t } from './i18n-core.mjs';
+
 const EDGE = 0.25;
 
 /** A drop that does nothing. */
@@ -188,14 +190,14 @@ export function autoScrollStep(pointerY, top, bottom, { zone = 48, maxStep = 18 
 }
 
 function quoted(text) {
-  return `“${toText(text) || 'Untitled'}”`;
+  return t('sidebar.drag.quoted', '“{title}”', { title: toText(text) || t('sidebar.drag.untitled', 'Untitled') });
 }
 
 /** What a screen reader hears after a drop. */
 export function dropAnnouncement(action, { title = '', groupName = '', otherTitle = '' } = {}) {
-  if (action === 'reorder') return `Moved ${quoted(title)} within ${quoted(groupName)}`;
-  if (action === 'join') return `Moved ${quoted(title)} to ${quoted(groupName)}`;
-  if (action === 'leave') return `Removed ${quoted(title)} from its group`;
-  if (action === 'new-group') return `New group with ${quoted(otherTitle)} and ${quoted(title)}`;
+  if (action === 'reorder') return t('sidebar.drag.reorder', 'Moved {title} within {group}', { title: quoted(title), group: quoted(groupName) });
+  if (action === 'join') return t('sidebar.drag.join', 'Moved {title} to {group}', { title: quoted(title), group: quoted(groupName) });
+  if (action === 'leave') return t('sidebar.drag.leave', 'Removed {title} from its group', { title: quoted(title) });
+  if (action === 'new-group') return t('sidebar.drag.newGroup', 'New group with {other} and {title}', { other: quoted(otherTitle), title: quoted(title) });
   return '';
 }

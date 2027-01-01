@@ -7,6 +7,7 @@ import { expect, test } from "@playwright/test";
 
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { attemptOf, completeTurn, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "../server/public/app/i18n-test-helper.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -225,7 +226,7 @@ test.describe.serial("the Inbox", () => {
     // Answer with the recommended option: it moves under the divider.
     await ownCard.locator(".inbox-choice.recommended").click();
     await expect(page.locator("#inbox-count")).toHaveText("2");
-    await expect(here.locator(".inbox-divider")).toHaveText("Answered in the last day");
+    await expect(here.locator(".inbox-divider")).toHaveText(tEn("inbox.divider.lastDay"));
     await expect(inbox.locator(`.inbox-item[data-item-id="${own.payload.question_id}"] .inbox-item-outcome`)).toHaveText("Answered: SQLite");
     await expectEvent(apiA, sessions.lead, /question_answered \(question_id ask_[0-9a-f]+\) "Which database for the cache\?" → the user answered "SQLite"/);
 
@@ -237,7 +238,7 @@ test.describe.serial("the Inbox", () => {
 
     // The card a turn waits on, answered from here like in its session.
     const waiting = inbox.locator(`.inbox-item[data-item-id="${sessions.cardId}"]`);
-    await expect(waiting.locator(".inbox-item-kind")).toHaveText("Question · the session waits");
+    await expect(waiting.locator(".inbox-item-kind")).toHaveText(tEn("inbox.card.sessionWaits", { kind: tEn("inbox.kind.question") }));
     await waiting.locator('.inbox-choice[data-choice="Dark"]').click();
     await expect(page.locator("#inbox-count")).toHaveText("");
     const answered = await apiA(`/api/relay-question/${encodeURIComponent(sessions.cardId)}`);
@@ -298,7 +299,7 @@ test.describe.serial("the Inbox", () => {
     await stub.click();
     const card = page.locator(`#questions-panel .inbox-item[data-item-id="${asked.payload.question_id}"]`);
     await expect(card).toBeVisible();
-    await expect(card.locator(".inbox-item-kind")).toHaveText("Question for you");
+    await expect(card.locator(".inbox-item-kind")).toHaveText(tEn("inbox.ask.labelPanel"));
     await card.locator(".inbox-answer-text").fill("Yes, until 2.0");
     await card.locator(".inbox-answer").click();
     await expect(card.locator(".inbox-item-outcome")).toHaveText("Answered: Yes, until 2.0");
@@ -315,7 +316,7 @@ test.describe.serial("the Inbox", () => {
     await openApp(page, PHONE);
     await openInbox(page);
     const item = page.locator(`.inbox-item[data-item-id="${asked.payload.question_id}"]`);
-    await expect(item.locator(".inbox-item-urgent")).toHaveText("urgent");
+    await expect(item.locator(".inbox-item-urgent")).toHaveText(tEn("inbox.card.urgent"));
     // Measured in one go: the Inbox draws its list anew when the load it
     // started on opening comes back, and a card found before that redraw has
     // no box any more (boundingBox() is null for a node no longer in the page).
@@ -392,7 +393,7 @@ test.describe.serial("the Inbox", () => {
     await expect(item.locator(".inbox-answer-there-hint")).toHaveText("answers on linux-test");
     await expect(item.locator(".inbox-answer-text")).toHaveCount(0);
     const open = item.locator(".inbox-open-there-button");
-    await expect(open).toHaveText("Open there");
+    await expect(open).toHaveText(tEn("common.action.openThere"));
     await expect(open).toHaveAttribute("href", `${relayB.baseUrl}/?conv=${sessions.far}`);
     await expect(open).toHaveAttribute("target", "_blank");
     await permissionOnBForA("full");
@@ -424,10 +425,10 @@ test.describe.serial("the Inbox", () => {
     await openApp(page, DESKTOP);
     await openInbox(page);
     const there = page.locator('.inbox-relay:has(.inbox-relay-name:text-is("linux-test"))');
-    await expect(there.locator(".inbox-relay-state")).toHaveText("online");
+    await expect(there.locator(".inbox-relay-state")).toHaveText(tEn("inbox.paired.online"));
     const item = there.locator(`.inbox-item[data-item-id="${id}"]`);
     await expect(item).toBeVisible();
-    await expect(item.locator(".inbox-item-relay-state")).toHaveText("online");
+    await expect(item.locator(".inbox-item-relay-state")).toHaveText(tEn("inbox.paired.online"));
     // Answered here: its own buttons and field, no popup buttons; "Open there" as a link beside.
     await expect(item.locator('button[data-inbox-action="answer-there"]')).toHaveCount(0);
     await expect(item.locator(".inbox-answer-text")).toHaveCount(1);
@@ -510,7 +511,7 @@ test.describe.serial("the Inbox", () => {
     const group = here.locator(`.inbox-group[data-group-id="${groupId}"]`);
     await expect(group.locator("h3 .inbox-group-name")).toHaveText("Harbour survey");
     await expect(group.locator(`.inbox-item[data-item-id="${inGroup.payload.question_id}"]`)).toBeVisible();
-    await expect(here.locator(".inbox-group.is-no-group h3 .inbox-group-name")).toHaveText("No group");
+    await expect(here.locator(".inbox-group.is-no-group h3 .inbox-group-name")).toHaveText(tEn("inbox.sections.noGroup"));
     await expect(here.locator(`.inbox-group.is-no-group .inbox-item[data-item-id="${done.payload.question_id}"]`)).toHaveAttribute("data-status", "answered");
     // B's items are all in one group: no sub-heading there.
     await expect(there.locator(`.inbox-item[data-item-id="${far.payload.question_id}"]`)).toBeVisible();
@@ -551,13 +552,13 @@ test.describe.serial("the Inbox", () => {
     await expect(here.locator(`.inbox-item[data-item-id="${done.payload.question_id}"]`)).toHaveCount(0);
     // B's waiting asks are filtered out, and its section says so instead of vanishing.
     await expect(there.locator(".inbox-item")).toHaveCount(0);
-    await expect(there.locator(".inbox-empty")).toHaveText("Nothing matches this filter.");
+    await expect(there.locator(".inbox-empty")).toHaveText(tEn("inbox.empty.noMatch"));
     // Escape closes the picker; unticked, everything is back.
     await page.keyboard.press("Escape");
     await expect(picker).not.toHaveAttribute("open", "");
     await picker.locator("summary").click();
     await picker.locator("label.inbox-groups-choice", { hasText: "Harbour survey" }).click();
-    await expect(picker.locator("summary")).toHaveText("Groups ▾");
+    await expect(picker.locator("summary")).toHaveText(tEn("inbox.filter.groups"));
     await expect(there).toBeVisible();
   });
 
@@ -569,14 +570,14 @@ test.describe.serial("the Inbox", () => {
     const inbox = page.locator(".inbox-view");
     const foldAll = inbox.locator(".inbox-fold-all");
     await expect(foldAll).toHaveText("➖");
-    await expect(foldAll).toHaveAttribute("aria-label", "Fold all questions");
+    await expect(foldAll).toHaveAttribute("aria-label", tEn("inbox.fold.all"));
     await foldAll.click();
     await expect(foldAll).toHaveText("➕");
-    await expect(foldAll).toHaveAttribute("aria-label", "Unfold all questions");
+    await expect(foldAll).toHaveAttribute("aria-label", tEn("inbox.fold.unfoldAll"));
     await expect(inbox.locator(".inbox-item:not(.is-folded)")).toHaveCount(0);
     const row = inbox.locator(`.inbox-item[data-item-id="${asked.payload.question_id}"] .inbox-item-unfold`);
     await expect(row).toHaveAttribute("aria-expanded", "false");
-    await expect(row.locator(".inbox-fold-part")).toHaveText(["Question", "urgent", /^(just now|\d+ min)$/, "Paint the bridge railings green?", /cache lead/]);
+    await expect(row.locator(".inbox-fold-part")).toHaveText([tEn("inbox.kind.question"), tEn("inbox.card.urgent"), /^(just now|\d+ min)$/, "Paint the bridge railings green?", /cache lead/]);
     await expect(inbox.locator(".inbox-answer-text")).toHaveCount(0);
 
     await page.reload();
@@ -675,7 +676,7 @@ test.describe.serial("the Inbox", () => {
     await openInbox(page);
     const item = page.locator(`.inbox-relay:has(.inbox-relay-name:text-is("linux-test")) .inbox-item[data-item-id="${card.id}"]`);
     await expect(item).toBeVisible();
-    await expect(item.locator(".inbox-item-kind")).toHaveText("New session · the session waits");
+    await expect(item.locator(".inbox-item-kind")).toHaveText(tEn("inbox.card.sessionWaits", { kind: tEn("inbox.approval.createSession") }));
     await expect(item.locator(".inbox-item-summary")).toHaveText(/^linux-test · New session requested by '.+': Docs pass$/);
     await expect(item.locator(".inbox-open-there-button")).toHaveAttribute("href", `${relayB.baseUrl}/?conv=${card.conversationId}`);
     // B's page takes ?answer= (capabilities.answerLink): the approval gets one
@@ -683,9 +684,9 @@ test.describe.serial("the Inbox", () => {
     // Its one answer button (the chevron beside its kind folds it).
     const answerThere = item.locator("button[data-inbox-action]");
     await expect(answerThere).toHaveCount(1);
-    await expect(answerThere).toHaveText("Answer there");
+    await expect(answerThere).toHaveText(tEn("inbox.remote.answerThere"));
     await expect(answerThere).toHaveClass(/inbox-answer-there-choice/);
-    await expect(answerThere).toHaveAttribute("aria-label", "Answer on linux-test, in a new window");
+    await expect(answerThere).toHaveAttribute("aria-label", tEn("inbox.remote.answerNewWindow", { relay: "linux-test" }));
     await expect(item.locator(".inbox-answer-there-hint")).toHaveText("answers on linux-test");
     await expect(page.locator(".inbox-view")).not.toContainText("Draft the release notes");
     await permissionOnBForA("full");
@@ -710,7 +711,7 @@ test.describe.serial("the Inbox", () => {
     const remote = () => pushesOfA().filter((payload) => payload.data?.remoteRelayId);
     await expect.poll(() => remote().length, { timeout: 40_000 }).toBe(1);
     const [payload] = remote();
-    expect(payload.title).toBe('Approval waiting on relay "linux-test"');
+    expect(payload.title).toBe(tEn('push.remote.approvalTitle', { relay: 'linux-test' }));
     expect(payload.body).toMatch(/^New session requested by '.+': Docs pass$/);
     expect(payload.data.url).toBe(`${relayB.baseUrl}/?conv=${card.conversationId}`);
     expect(payload.data.questionId).toBeUndefined();

@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { tEn } from './i18n-test-helper.mjs';
+
 import {
-  CODEX_BILLING_BUSY_TEXT,
   CODEX_BILLING_CLOSING_REFUSALS,
-  CODEX_BILLING_IN_FLIGHT_TEXT,
   CODEX_BILLING_KEY,
   CODEX_BILLING_PLAN,
   CODEX_BILLING_TOGGLE_OPTIONS,
+  codexBillingBusyText,
+  codexBillingInFlightText,
   codexBillingLabel,
   codexBillingSwitchedText,
   codexBillingToggleModel,
@@ -34,12 +36,11 @@ function side(model, value) {
 
 test('the two sides are "ChatGPT plan" and "API key", in that order, each with its cost', () => {
   assert.deepEqual(CODEX_BILLING_TOGGLE_OPTIONS.map((option) => [option.value, option.label]), [
-    ['codex-plan', 'ChatGPT plan'],
-    ['openai-codex', 'API key'],
+    ['codex-plan', tEn('providers.codexBilling.plan')],
+    ['openai-codex', tEn('providers.codexBilling.key')],
   ]);
-  assert.match(CODEX_BILLING_TOGGLE_OPTIONS[0].help, /ChatGPT plan limits/);
-  assert.match(CODEX_BILLING_TOGGLE_OPTIONS[0].help, /No API charges/);
-  assert.match(CODEX_BILLING_TOGGLE_OPTIONS[1].help, /Billed per call/);
+  assert.equal(CODEX_BILLING_TOGGLE_OPTIONS[0].help, tEn('providers.codexBilling.planHelp'));
+  assert.equal(CODEX_BILLING_TOGGLE_OPTIONS[1].help, tEn('providers.codexBilling.keyHelp'));
   assert.equal(CODEX_BILLING_PLAN, 'codex-plan');
   assert.equal(CODEX_BILLING_KEY, 'openai-codex');
 });
@@ -50,8 +51,8 @@ test('the two billings are known by their ids only', () => {
   for (const other of ['openai-api', 'claude', 'claude-api', 'codex', '', null, undefined, 7]) {
     assert.equal(normalizeCodexBilling(other), '', String(other));
   }
-  assert.equal(codexBillingLabel('codex-plan'), 'ChatGPT plan');
-  assert.equal(codexBillingLabel('openai-codex'), 'API key');
+  assert.equal(codexBillingLabel('codex-plan'), tEn('providers.codexBilling.plan'));
+  assert.equal(codexBillingLabel('openai-codex'), tEn('providers.codexBilling.key'));
   assert.equal(codexBillingLabel('claude-api'), '');
 });
 
@@ -60,7 +61,7 @@ test('shown only in a Codex chat whose relay said both sides ready', () => {
     const model = codexBillingToggleModel({ providerType: provider, billing: billing(provider) });
     assert.equal(model.visible, true, provider);
     assert.equal(model.current, provider);
-    assert.deepEqual(model.options.map((option) => option.label), ['ChatGPT plan', 'API key']);
+    assert.deepEqual(model.options.map((option) => option.label), [tEn('providers.codexBilling.plan'), tEn('providers.codexBilling.key')]);
   }
   const hidden = { visible: false, current: '', options: [], status: '', statusKind: '' };
   // One side not ready, in every way the relay may say it.
@@ -93,10 +94,10 @@ test('shown only in a Codex chat whose relay said both sides ready', () => {
 test('the pressed side is the chat\'s billing; the other is one press away; the status is the pressed side\'s cost', () => {
   const plan = codexBillingToggleModel({ providerType: 'codex-plan', billing: billing('codex-plan') });
   assert.deepEqual(side(plan, 'codex-plan'), {
-    value: 'codex-plan', label: 'ChatGPT plan', help: CODEX_BILLING_TOGGLE_OPTIONS[0].help, pressed: true, available: true, reason: '',
+    value: 'codex-plan', label: tEn('providers.codexBilling.plan'), help: CODEX_BILLING_TOGGLE_OPTIONS[0].help, pressed: true, available: true, reason: '',
   });
   assert.deepEqual(side(plan, 'openai-codex'), {
-    value: 'openai-codex', label: 'API key', help: CODEX_BILLING_TOGGLE_OPTIONS[1].help, pressed: false, available: true, reason: '',
+    value: 'openai-codex', label: tEn('providers.codexBilling.key'), help: CODEX_BILLING_TOGGLE_OPTIONS[1].help, pressed: false, available: true, reason: '',
   });
   assert.equal(plan.status, CODEX_BILLING_TOGGLE_OPTIONS[0].help);
   assert.equal(plan.statusKind, '');
@@ -123,10 +124,10 @@ test('while a turn or a background command runs the other side is closed and say
   assert.equal(side(model, 'codex-plan').pressed, true);
   assert.equal(side(model, 'codex-plan').available, true, 'the pressed side is never closed');
   assert.equal(side(model, 'openai-codex').available, false);
-  assert.equal(side(model, 'openai-codex').reason, CODEX_BILLING_BUSY_TEXT);
-  assert.equal(model.status, CODEX_BILLING_BUSY_TEXT);
+  assert.equal(side(model, 'openai-codex').reason, codexBillingBusyText());
+  assert.equal(model.status, codexBillingBusyText());
   assert.equal(model.statusKind, 'pending');
-  assert.match(CODEX_BILLING_BUSY_TEXT, /Switch when it has finished, or stop it first/);
+  assert.equal(codexBillingBusyText(), tEn('providers.codexBilling.busy'));
 });
 
 test('a switch on its way closes the other side: this page\'s press, or the relay\'s pending word', () => {
@@ -138,8 +139,9 @@ test('a switch on its way closes the other side: this page\'s press, or the rela
   ]) {
     const model = codexBillingToggleModel({ providerType: 'openai-codex', ...args });
     assert.equal(side(model, 'codex-plan').available, false);
-    assert.equal(side(model, 'codex-plan').reason, 'A switch is on its way.');
-    assert.equal(model.status, CODEX_BILLING_IN_FLIGHT_TEXT);
+    assert.equal(side(model, 'codex-plan').reason, tEn('providers.codexBilling.onItsWay'));
+    assert.equal(model.status, codexBillingInFlightText());
+    assert.equal(model.status, tEn('providers.codexBilling.switching'));
     assert.equal(model.statusKind, 'pending');
   }
 });
@@ -159,7 +161,7 @@ test('a refusal that names a state closes the other side with the relay\'s reaso
     providerType: 'openai-codex',
     billing: billing('openai-codex', { allowed: false, code: 'CODEX_BILLING_ARCHIVED' }),
   });
-  assert.equal(side(bare, 'codex-plan').reason, 'The relay does not allow this switch now.');
+  assert.equal(side(bare, 'codex-plan').reason, tEn('providers.codexBilling.notAllowed'));
 });
 
 test('the spend cap reached shows as a warning on the plan side\'s status', () => {
@@ -203,17 +205,17 @@ test('a side the relay names no switch to is closed', () => {
     billing: { ...billing('codex-plan'), switchable: { to: '', allowed: true } },
   });
   assert.equal(side(model, 'openai-codex').available, false);
-  assert.equal(side(model, 'openai-codex').reason, 'The relay does not allow this switch now.');
+  assert.equal(side(model, 'openai-codex').reason, tEn('providers.codexBilling.notAllowed'));
 });
 
 test('the notice after a switch names the side and its cost', () => {
   assert.equal(
     codexBillingSwitchedText('codex-plan'),
-    `This chat runs on the ChatGPT plan from the next turn. ${CODEX_BILLING_TOGGLE_OPTIONS[0].help}`,
+    tEn('providers.codexBilling.switched', { billing: tEn('providers.codexBilling.plan'), help: CODEX_BILLING_TOGGLE_OPTIONS[0].help }),
   );
   assert.equal(
     codexBillingSwitchedText('openai-codex'),
-    `This chat runs on the API key from the next turn. ${CODEX_BILLING_TOGGLE_OPTIONS[1].help}`,
+    tEn('providers.codexBilling.switched', { billing: tEn('providers.codexBilling.key'), help: CODEX_BILLING_TOGGLE_OPTIONS[1].help }),
   );
   assert.equal(codexBillingSwitchedText('claude'), '');
 });

@@ -6,6 +6,8 @@
 // conservative: it warns only about models known to be text-only and stays
 // silent whenever it does not recognise the id. The warning never blocks send.
 
+import { t, tp } from './i18n-core.mjs';
+
 const KNOWN_TEXT_ONLY_PATTERNS = [
   /^o1-mini/,
   /^o1-preview/,
@@ -52,7 +54,9 @@ export function shouldWarnAboutImageAttachments(modelId, attachments = []) {
 export function imageAttachmentWarningText(modelId, attachments = []) {
   if (!shouldWarnAboutImageAttachments(modelId, attachments)) return '';
   const count = countImageAttachments(attachments);
-  const noun = count === 1 ? 'image' : 'images';
-  const label = String(modelId || '').trim() || 'the selected model';
-  return `${label} may not read ${noun} — the ${noun} will be sent as a file reference instead.`;
+  const model = String(modelId || '').trim() || t('newChat.vision.selectedModel', 'the selected model');
+  return tp('newChat.vision.imageWarning', {
+    one: '{model} may not read image — the image will be sent as a file reference instead.',
+    other: '{model} may not read images — the images will be sent as a file reference instead.',
+  }, { count, model });
 }

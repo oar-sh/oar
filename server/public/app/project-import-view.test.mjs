@@ -18,6 +18,7 @@ import {
   withProjectImportOutcomes,
 } from './project-import-view.mjs';
 import { newChatProviderOptions } from './new-chat-providers.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 const HOSTILE = '<img src=x onerror=alert(1)>';
 const ZERO = { milestones: 0, slices: 0, verified: 0, implemented: 0, in_progress: 0, ready: 0, planned: 0, dropped: 0 };
@@ -80,7 +81,7 @@ test('the bootstrap\'s projectImport: trimmed, the key lowercase, repo and branc
     buildProjectImportRequest({ key: 'walnut', name: 'Walnut', repo: ' https://example.com/x.git ', branch: ' main ' }),
     { ok: true, projectImport: { key: 'walnut', name: 'Walnut', repo: 'https://example.com/x.git', branch: 'main' } },
   );
-  assert.deepEqual(buildProjectImportRequest({ key: 'walnut', name: '' }), { ok: false, field: 'name', error: 'Give the project a name.' });
+  assert.deepEqual(buildProjectImportRequest({ key: 'walnut', name: '' }), { ok: false, field: 'name', error: tEn('projects.import.nameMissing') });
   assert.equal(buildProjectImportRequest({ key: 'bad key', name: 'Walnut' }).field, 'key');
   assert.equal(buildProjectImportRequest({ key: 'walnut', name: 'n'.repeat(121) }).field, 'name');
   assert.equal(buildProjectImportRequest({ key: 'walnut', name: 'Walnut', repo: 'https://example.com/a b' }).field, 'repo');
@@ -91,7 +92,7 @@ test('a refused start shows the relay\'s words', () => {
   const error = Object.assign(new Error('fallback'), { payload: { error: 'Switch relay_tool on in Settings → Tools first.', code: 'IMPORT_NEEDS_RELAY_TOOL' } });
   assert.equal(projectImportStartError(error), 'Switch relay_tool on in Settings → Tools first.');
   assert.equal(projectImportStartError(new Error('No answer')), 'No answer');
-  assert.equal(projectImportStartError(null), 'The import could not start.');
+  assert.equal(projectImportStartError(null), tEn('projects.import.startFailed'));
 });
 
 test('the answer call: its URL and body, nothing for another decision', () => {
@@ -105,7 +106,7 @@ test('a refused answer: "already decided" for its code, else the relay\'s words'
   assert.equal(projectImportAnswerRefusal({ code: PROJECT_IMPORT_DECIDED, refusal: '' }), PROJECT_IMPORT_TEXT.decided);
   assert.equal(projectImportAnswerRefusal({ code: PROJECT_IMPORT_DECIDED, refusal: 'It was confirmed.' }), `${PROJECT_IMPORT_TEXT.decided} It was confirmed.`);
   assert.equal(projectImportAnswerRefusal({ code: 'PROJECT_OWNER_ONLY', refusal: 'Only the person answers.' }), 'Only the person answers.');
-  assert.equal(projectImportAnswerRefusal({}), 'The answer did not go through. Try again.');
+  assert.equal(projectImportAnswerRefusal({}), tEn('common.error.answerFailed'));
 });
 
 test('the Inbox with answered imports: still listed shows answered, gone is kept, no status is pending', () => {
@@ -155,11 +156,11 @@ const actions = (card) => [...card.querySelectorAll('.inbox-item-actions button'
 test('a pending import card: its line, Open, Open the session, Confirm, Discard', () => {
   const card = buildProjectImportItem(doc, importItem(), { relay: SELF, now: NOW });
   assert.equal(card.dataset.kind, PROJECT_IMPORT_KIND);
-  assert.equal(card.querySelector('.inbox-item-kind').textContent, 'Import · waits on you');
-  assert.equal(card.querySelector('.inbox-item-header').textContent, 'Project Walnut');
+  assert.equal(card.querySelector('.inbox-item-kind').textContent, tEn('inbox.import.label'));
+  assert.equal(card.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: 'Walnut' }));
   assert.equal(card.querySelector('.inbox-import-line').textContent, 'Import of walnut: 2 milestones, 3 slices (1 verified, 2 planned)');
   assert.equal(card.querySelector('.inbox-import-working'), null, 'proposed: no "still working"');
-  assert.deepEqual(actions(card), [['Open', 'import-open'], ['Open the session', 'open'], ['Confirm', 'import-confirm'], ['Discard', 'import-discard']]);
+  assert.deepEqual(actions(card), [[tEn('inbox.import.open'), 'import-open'], [tEn('inbox.import.openSession'), 'open'], [tEn('common.action.confirm'), 'import-confirm'], [tEn('common.action.discard'), 'import-discard']]);
   const confirm = card.querySelector('.inbox-import-confirm');
   assert.equal(confirm.dataset.projectId, 'prj_walnut');
   assert.equal(confirm.dataset.itemId, 'project-import:prj_walnut');
@@ -169,10 +170,10 @@ test('a pending import card: its line, Open, Open the session, Confirm, Discard'
 
 test('an import not proposed yet says where it stands and offers no Confirm; Discard stays', () => {
   const cases = [
-    [{ proposed: false, state: 'working' }, 'working', 'Import · working', 'The import session is still working.'],
-    [{ proposed: false }, 'working', 'Import · working', 'The import session is still working.'],
-    [{ proposed: false, state: 'asking' }, 'asking', 'Import · waits on you', 'The import session asks you a question: open the session to answer it.'],
-    [{ proposed: false, state: 'stopped' }, 'stopped', 'Import · waits on you', 'The import session stopped before it proposed the draft: open the session and tell it to go on, or discard the draft.'],
+    [{ proposed: false, state: 'working' }, 'working', tEn('inbox.import.labelWorking'), tEn('projects.import.stillWorking')],
+    [{ proposed: false }, 'working', tEn('inbox.import.labelWorking'), tEn('projects.import.stillWorking')],
+    [{ proposed: false, state: 'asking' }, 'asking', tEn('inbox.import.label'), tEn('projects.import.asking')],
+    [{ proposed: false, state: 'stopped' }, 'stopped', tEn('inbox.import.label'), tEn('projects.import.stopped')],
   ];
   for (const [extra, state, label, note] of cases) {
     const card = buildProjectImportItem(doc, importItem(extra), { relay: SELF, now: NOW });
@@ -180,7 +181,7 @@ test('an import not proposed yet says where it stands and offers no Confirm; Dis
     assert.equal(card.querySelector('.inbox-item-kind').textContent, label, state);
     assert.equal(card.querySelector(`.inbox-import-${state}`).textContent, note);
     assert.equal(card.querySelectorAll('.inbox-import-confirm').length, 0, `${state}: no Confirm`);
-    assert.deepEqual(actions(card), [['Open', 'import-open'], ['Open the session', 'open'], ['Discard', 'import-discard']]);
+    assert.deepEqual(actions(card), [[tEn('inbox.import.open'), 'import-open'], [tEn('inbox.import.openSession'), 'open'], [tEn('common.action.discard'), 'import-discard']]);
   }
   // Proposed: Confirm, and no line.
   const proposed = buildProjectImportItem(doc, importItem({ state: 'proposed' }), { relay: SELF, now: NOW });
@@ -192,7 +193,7 @@ test('a hostile key and name land as text, never as markup', () => {
   const card = buildProjectImportItem(doc, importItem({ key: HOSTILE, name: HOSTILE }), { relay: SELF, now: NOW });
   assert.equal(card.querySelector('img'), null);
   assert.equal(card.querySelector('.inbox-import-line').textContent, `Import of ${HOSTILE}: 2 milestones, 3 slices (1 verified, 2 planned)`);
-  assert.equal(card.querySelector('.inbox-item-header').textContent, `Project ${HOSTILE}`);
+  assert.equal(card.querySelector('.inbox-item-header').textContent, tEn('inbox.card.project', { name: HOSTILE }));
   assert.equal(card.querySelector('.inbox-import-discard').dataset.key, HOSTILE);
   const folded = buildFoldedItem(doc, importItem({ key: HOSTILE }), { relay: SELF, now: NOW });
   assert.equal(folded.querySelector('img'), null);
@@ -204,11 +205,11 @@ test('a hostile key and name land as text, never as markup', () => {
 test('after Confirm: the outcome, Open, Archive the import session; then the archived note', () => {
   const confirmed = buildProjectImportItem(doc, importItem({ status: 'answered', outcome: { decision: 'confirm', key: 'walnut', conversationId: 'conv-import' } }), { relay: SELF, now: NOW });
   assert.equal(confirmed.querySelector('.inbox-item-outcome').textContent, 'Confirmed: walnut is active.');
-  assert.deepEqual(actions(confirmed), [['Open', 'import-open'], ['Archive the import session', 'import-archive']]);
+  assert.deepEqual(actions(confirmed), [[tEn('inbox.import.open'), 'import-open'], [tEn('projects.import.archive'), 'import-archive']]);
   assert.equal(confirmed.querySelector('.inbox-import-archive').dataset.sessionId, 'conv-import');
   const discarded = buildProjectImportItem(doc, importItem({ status: 'answered', outcome: { decision: 'discard', key: 'walnut', archived: true } }), { relay: SELF, now: NOW });
   assert.deepEqual(actions(discarded), [], 'no Open for a deleted draft');
-  assert.equal(discarded.querySelector('.inbox-item-note').textContent, 'The import session is archived.');
+  assert.equal(discarded.querySelector('.inbox-item-note').textContent, tEn('projects.import.archived'));
 });
 
 test('a paired relay\'s import opens there, with nothing to answer here', () => {
@@ -222,7 +223,7 @@ test('a paired relay\'s import opens there, with nothing to answer here', () => 
 test('folded, the card says Import and its line; the Inbox lists it as waiting', () => {
   assert.equal(inboxItemLine(importItem()), 'Import of walnut: 2 milestones, 3 slices (1 verified, 2 planned)');
   const folded = buildFoldedItem(doc, importItem(), { relay: SELF, now: NOW });
-  assert.equal(folded.querySelector('.inbox-item-kind').textContent, 'Import');
+  assert.equal(folded.querySelector('.inbox-item-kind').textContent, tEn('inbox.kind.import'));
   const relays = withProjectImportOutcomes([{ ...SELF, items: [importItem({ status: undefined })] }], new Map());
   const sections = inboxSections(relays, { now: NOW });
   assert.ok(JSON.stringify(sections).includes('project-import:prj_walnut'));

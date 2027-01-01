@@ -1,5 +1,6 @@
 import { expect, test, devices } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // A turn paused at the Claude usage limit, as the phone shows it: the banner
 // above the composer with Resume now and Cancel. The isolated relay runs no
@@ -26,7 +27,7 @@ test("a paused turn shows when it carries on, and Resume now asks the relay to s
       conversationId,
       messageId: "held-follow-up-1",
       rateLimitType: "five_hour",
-      label: "5-hour limit",
+      label: "5-hour limit", // i18n-ignore: fixture data
       resetsAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       resumeAt,
       auto: true,
@@ -65,7 +66,7 @@ test("a paused turn shows when it carries on, and Resume now asks the relay to s
     const text = banner.locator(".usage-limit-text");
     await expect(text).toContainText("⏸ Paused at the Claude 5-hour limit — carries on at ");
     await expect(text).toContainText(clock);
-    await expect(banner.locator("button")).toHaveText(["Resume now", "Cancel"]);
+    await expect(banner.locator("button")).toHaveText([tEn("usage.limit.resumeNow"), tEn("common.action.cancel")]);
 
     // On a phone the banner stays inside the screen and leaves the composer on it.
     const layout = await page.evaluate(() => {
@@ -85,7 +86,7 @@ test("a paused turn shows when it carries on, and Resume now asks the relay to s
     expect(layout.bannerBottom).toBeLessThanOrEqual(layout.composerTop + 1);
     expect(layout.sendBottom).toBeLessThanOrEqual(layout.viewportHeight);
 
-    await banner.locator("button", { hasText: "Resume now" }).click();
+    await banner.locator("button", { hasText: tEn("usage.limit.resumeNow") }).click();
     await expect.poll(() => resumeRequests.length).toBe(1);
     expect(resumeRequests[0]).toEqual({ conversationId });
     await expect(banner).toBeHidden();

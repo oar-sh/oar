@@ -8,6 +8,17 @@ import { expect, test } from "@playwright/test";
 
 import { isDeepSeekPeakTime } from "../shared/deepseek-pricing.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
+
+// The DeepSeek peak bar's texts, each from the catalog.
+const WAIT_UNITS = { d: "providers.deepseek.waitDays", h: "providers.deepseek.waitHours", m: "providers.deepseek.waitMinutes" };
+const wait = (text) => text.split(" ").map((part) => tEn(WAIT_UNITS[part.slice(-1)], { count: Number(part.slice(0, -1)) })).join(" ");
+const offPeakIn = (text) => tEn("providers.deepseek.untilOffPeak", { wait: wait(text) });
+const peakIn = (text) => tEn("providers.deepseek.untilPeak", { wait: wait(text) });
+const peakNowAlt = (subtitle, list, last) => `${tEn("providers.deepseek.peakNowAlt", { subtitle })} ${tEn("providers.deepseek.peakHoursToday", { windows: tEn("providers.deepseek.listAnd", { list, last }) })}`;
+const offPeakNowNoHoursAlt = (subtitle) => `${tEn("providers.deepseek.offPeakNowAlt", { subtitle })} ${tEn("providers.deepseek.noPeakHoursToday")}`;
+// A catalog text up to one of its placeholders.
+const textBefore = (key, params, name) => tEn(key, { ...params, [name]: "\u0000" }).split("\u0000")[0];
 
 /**
  * The DeepSeek card in Check Usage, against a loopback fake of DeepSeek's
@@ -140,7 +151,7 @@ async function startDeepSeekRelay(conversationId) {
     db.prepare(`
       INSERT INTO conversations (id, title, archived, status, created_at, updated_at)
       VALUES (?, ?, 0, 'active', ?, ?)
-    `).run(conversationId, "DeepSeek usage", now, now);
+    `).run(conversationId, "DeepSeek usage", now, now); // i18n-ignore: fixture data
     db.prepare(`
       INSERT INTO runtime_sessions (id, conversation_id, runtime_key, provider_type, provider_model, created_at, last_used_at)
       VALUES (?, ?, ?, 'deepseek', 'deepseek-flash', ?, ?)
@@ -231,7 +242,7 @@ test.describe("DeepSeek usage card", () => {
     expect(sectionIds).toEqual(expect.arrayContaining(["deepseek-tokens-by-model", "deepseek-token-usage", "deepseek-token-usage-by-model"]));
     expect(card.details.find((section) => section.id === "deepseek-token-usage").rows[2].value).toBe("in 1M · out 1M · cache w 0 · cache r 1M");
     // The card's own section keeps its id under its new title; the new one names models as the card does.
-    expect(card.details.find((section) => section.id === "deepseek-tokens-by-model").label).toBe("Priced tokens by model");
+    expect(card.details.find((section) => section.id === "deepseek-tokens-by-model").label).toBe(tEn("planUsage.deepseek.tokensByModel.label"));
     expect(card.details.find((section) => section.id === "deepseek-token-usage-by-model").rows.map((row) => row.label)).toEqual(["DeepSeek Flash"]);
     const notes = Object.fromEntries(card.notes.map((note) => [note.id, note.text]));
     expect(notes["deepseek-balance-cny"]).toBe("Balance (CNY): ¥110.00 (topped up ¥100.00, granted ¥10.00)");
@@ -286,7 +297,7 @@ test.describe("DeepSeek usage card", () => {
     expect(await daily.locator(".plan-usage-chart-col").count()).toBe(30);
     expect(await daily.locator(".plan-usage-chart-col:not(.plan-usage-chart-col-empty)").count()).toBeGreaterThan(0);
     expect(await daily.locator(".plan-usage-chart-seg").count()).toBeGreaterThan(0);
-    await expect(daily.locator(".plan-usage-chart-table summary")).toHaveText("As a table");
+    await expect(daily.locator(".plan-usage-chart-table summary")).toHaveText(tEn("usage.chart.asTable"));
     const shares = panel.locator('[data-chart-id="deepseek-spend-shares"]');
     await expect(shares.locator(".plan-usage-chart-summary")).toHaveText("Cache saved about ¥1.96");
     expect(await shares.locator(".plan-usage-chart-legend li").count()).toBe(3);
@@ -303,14 +314,14 @@ test.describe("DeepSeek usage card", () => {
 
     // The picker switches the daily chart; "Where the money goes" stays, all time.
     await expect(panel.locator('.plan-usage-chart-window input[value="30"]')).toBeChecked();
-    await panel.locator(".plan-usage-chart-window label", { hasText: "90 days" }).click();
+    await panel.locator(".plan-usage-chart-window label", { hasText: tEn("usage.chart.days_other", { count: 90 }) }).click();
     await expect(daily).toBeHidden();
     await expect(panel.locator('[data-chart-id="deepseek-daily-spend-90d"]')).toBeVisible();
     expect(await panel.locator('[data-chart-id="deepseek-daily-spend-90d"] .plan-usage-chart-col').count()).toBe(90);
     await expect(shares).toBeVisible();
     await expect(shares).not.toHaveAttribute("hidden", /.*/);
     await expect(shares).not.toHaveAttribute("data-window", /.*/);
-    await panel.locator(".plan-usage-chart-window label", { hasText: "30 days" }).click();
+    await panel.locator(".plan-usage-chart-window label", { hasText: tEn("usage.chart.days_other", { count: 30 }) }).click();
     // The Cost / Tokens switch: each chart's token twin, the spend and the
     // spend by model in tokens, the bars and the balance still in money, marked.
     await expect(panel.locator('.plan-usage-chart-unit input[value="cost"]')).toBeChecked();
@@ -335,7 +346,7 @@ test.describe("DeepSeek usage card", () => {
     const costText = await figuresText();
     expect(costText).toContain("¥10.04");
     expect(costText).not.toContain("3M tokens");
-    await panel.locator(".plan-usage-chart-unit label", { hasText: "Tokens" }).click();
+    await panel.locator(".plan-usage-chart-unit label", { hasText: tEn("usage.chart.unitTokens") }).click();
     // Cache hits, cache misses and output of both sessions together: 3,001,000.
     await expect(spend.locator('[data-figure-unit="tokens"]')).toBeVisible();
     await expect(spend.locator('[data-figure-unit="tokens"]')).toHaveText("3M tokens");
@@ -346,7 +357,7 @@ test.describe("DeepSeek usage card", () => {
     await expect(flashRow.locator('[data-figure-unit="cost"]')).toBeHidden();
     for (const figure of marked) {
       await expect(figure.locator(".plan-usage-money-mark")).toBeVisible();
-      await expect(figure.locator(".plan-usage-money-mark")).toHaveText("money");
+      await expect(figure.locator(".plan-usage-money-mark")).toHaveText(tEn("usage.figure.money"));
     }
     await expect(marked[2]).toHaveText("¥110.00money");
     expect(await figuresText()).not.toContain("¥10.04");
@@ -381,7 +392,7 @@ test.describe("DeepSeek usage card", () => {
     }
     await page.evaluate(() => { document.documentElement.removeAttribute("data-theme"); });
     await page.setViewportSize(viewportBefore);
-    await panel.locator(".plan-usage-chart-unit label", { hasText: "Cost" }).click();
+    await panel.locator(".plan-usage-chart-unit label", { hasText: tEn("usage.chart.unitCost") }).click();
     await expect(daily).toBeVisible();
     await expect(dailyTokens).toBeHidden();
     await expect(daily).toBeVisible();
@@ -550,7 +561,7 @@ test.describe("DeepSeek usage card", () => {
         expect(label, `${viewport.name} ${theme}: the model's name`).toEqual({ text: "DeepSeek Flash", cut: false });
         // The window keeps its title beside its buttons, at every width.
         const usageTitle = await page.locator("#summary-modal-title").evaluate((node) => ({ text: node.textContent.trim(), width: node.getBoundingClientRect().width }));
-        expect(usageTitle.text, `${viewport.name} ${theme}`).toBe("Plan usage");
+        expect(usageTitle.text, `${viewport.name} ${theme}`).toBe(tEn("app.usage.planTitle"));
         expect(usageTitle.width, `${viewport.name} ${theme}: the window's title`).toBeGreaterThan(60);
         // Each table row's dividing line is one straight line: both cells
         // end at the same height, the Search row's too.
@@ -584,7 +595,7 @@ test.describe("DeepSeek usage card", () => {
         await restoreHeightCaps(page, panel, viewport);
         // At 90 days: the columns lose their gaps and keep 2.5px or more,
         // the card still fits, the split is unchanged.
-        await panel.locator(".plan-usage-chart-window label", { hasText: "90 days" }).click();
+        await panel.locator(".plan-usage-chart-window label", { hasText: tEn("usage.chart.days_other", { count: 90 }) }).click();
         const ninety = panel.locator('[data-chart-id="deepseek-daily-spend-90d"]');
         await expect(ninety).toBeVisible();
         const ninetyWidth = await ninety.locator(".plan-usage-chart-col").first().evaluate((node) => node.getBoundingClientRect().width);
@@ -593,7 +604,7 @@ test.describe("DeepSeek usage card", () => {
         await expect(shares).toBeVisible();
         await ninety.scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(shotDir, `deepseek-card-${viewport.name}-${theme}-90d-screen.png`) });
-        await panel.locator(".plan-usage-chart-window label", { hasText: "30 days" }).click();
+        await panel.locator(".plan-usage-chart-window label", { hasText: tEn("usage.chart.days_other", { count: 30 }) }).click();
       }
     }
     await page.evaluate(() => { document.documentElement.removeAttribute("data-theme"); });
@@ -978,9 +989,9 @@ test.describe("DeepSeek usage card", () => {
       const bar = panel.locator("[data-deepseek-peak-bar]");
       await expect(bar).toBeVisible();
       await settled();
-      await expect(bar.locator("[data-peak-subtitle]")).toHaveText("2h 16m until off-peak");
+      await expect(bar.locator("[data-peak-subtitle]")).toHaveText(offPeakIn("2h 16m"));
       await expect(bar).toHaveAttribute("data-peak-period", "peak");
-      await expect(bar.locator(".plan-usage-peak-track")).toHaveAttribute("aria-label", "Peak prices now, 2h 16m until off-peak. Peak hours today in your time zone: 10:00–13:00 and 15:00–19:00.");
+      await expect(bar.locator(".plan-usage-peak-track")).toHaveAttribute("aria-label", peakNowAlt(offPeakIn("2h 16m"), "10:00–13:00", "15:00–19:00"));
       // The note that names the peak hours keeps its text.
       await expect(panel.locator('[data-note-id="deepseek-estimate"]')).toContainText("Peak is 10:00–13:00 and 15:00–19:00 in your time zone on weekdays (Monday to Friday by UTC).");
       // The bar is between the balance and the spend, each a list of its own
@@ -1051,7 +1062,7 @@ test.describe("DeepSeek usage card", () => {
       // The minute tick: the clock passes 16:45 and the open modal follows,
       // with no new report.
       await page.clock.setFixedTime(new Date(`${wednesday}T07:45:00.000Z`));
-      await expect(bar.locator("[data-peak-subtitle]")).toHaveText("2h 15m until off-peak", { timeout: 15_000 });
+      await expect(bar.locator("[data-peak-subtitle]")).toHaveText(offPeakIn("2h 15m"), { timeout: 15_000 });
       // 16:45 of 24 hours, measured on the track; the segments under it are
       // the two windows, at 10/24 and 15/24 of its width.
       const geometry = () => bar.evaluate((node) => {
@@ -1102,9 +1113,9 @@ test.describe("DeepSeek usage card", () => {
       // day's last window (21:00 in Tokyo, 13 hours before Thursday 01:00
       // UTC), and on Saturday (21:00, with Monday 01:00 UTC 37 hours away).
       const states = [
-        { name: "peak", at: `${wednesday}T07:45:00.000Z`, period: "peak", subtitle: "2h 15m until off-peak", marker: 16.75 / 24, peaks: 2 },
-        { name: "off-peak", at: `${wednesday}T12:00:00.000Z`, period: "off-peak", subtitle: "13h until peak", marker: 21 / 24, peaks: 2 },
-        { name: "weekend", at: `${saturday}T12:00:00.000Z`, period: "off-peak", subtitle: "1d 13h until peak", marker: 21 / 24, peaks: 0 },
+        { name: "peak", at: `${wednesday}T07:45:00.000Z`, period: "peak", subtitle: offPeakIn("2h 15m"), marker: 16.75 / 24, peaks: 2 },
+        { name: "off-peak", at: `${wednesday}T12:00:00.000Z`, period: "off-peak", subtitle: peakIn("13h"), marker: 21 / 24, peaks: 2 },
+        { name: "weekend", at: `${saturday}T12:00:00.000Z`, period: "off-peak", subtitle: peakIn("1d 13h"), marker: 21 / 24, peaks: 0 },
       ];
       for (const state of states) {
         await page.clock.setFixedTime(new Date(state.at));
@@ -1116,7 +1127,7 @@ test.describe("DeepSeek usage card", () => {
         await settled();
         await expect(bar.locator("[data-peak-subtitle]")).toHaveText(state.subtitle);
         if (state.peaks === 0) {
-          await expect(bar.locator(".plan-usage-peak-track")).toHaveAttribute("aria-label", "Off-peak prices now, 1d 13h until peak. No peak hours today in your time zone.");
+          await expect(bar.locator(".plan-usage-peak-track")).toHaveAttribute("aria-label", offPeakNowNoHoursAlt(peakIn("1d 13h")));
         }
         for (const viewport of viewports) {
           await page.setViewportSize({ width: viewport.width, height: viewport.height });
@@ -1302,7 +1313,7 @@ test.describe("DeepSeek usage export import", () => {
     // One file only: refused before anything is sent.
     await page.locator("#deepseek-usage-amount-input").setInputFiles(amountFile);
     await page.locator("#deepseek-usage-import-btn").click();
-    await expect(status).toHaveText("Choose both files of the export: the amount file and the cost file.");
+    await expect(status).toHaveText(tEn("providers.deepseek.importChooseFiles"));
     await expect(status).toHaveAttribute("data-state", "error");
     // Swapped files: the relay's reason, inline.
     await page.locator("#deepseek-usage-amount-input").setInputFiles(costFile);
@@ -1324,8 +1335,8 @@ test.describe("DeepSeek usage export import", () => {
     await page.locator("#deepseek-usage-amount-input").setInputFiles(amountFile);
     await page.locator("#deepseek-usage-cost-input").setInputFiles(costFile);
     await page.locator("#deepseek-usage-import-btn").click();
-    await expect(status).toContainText(new RegExp(`^Imported \\d+ rows for ${exportDay}`));
-    await expect(status).toContainText("The usage card shows the saved key's figures (CNY) on the export's days through");
+    await expect(status).toContainText(new RegExp(`^${escapeRe(textBefore("providers.deepseek.importedSpanModels", { count: 7 }, "span")).replace("7", "\\d+")}${exportDay}`));
+    await expect(status).toContainText(textBefore("providers.deepseek.importUsedInCurrency", { currency: "CNY" }, "through").trimEnd());
     await expect(status).toHaveAttribute("data-state", "active");
     for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "phone", width: 390, height: 844 }]) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
@@ -1363,7 +1374,7 @@ test.describe("DeepSeek usage export import", () => {
     const panel = page.locator('[data-usage-panel="deepseek"]');
     await expect(panel.locator('[data-note-id="deepseek-actual"]')).toContainText("Actual figures from the DeepSeek export on the days it covers");
     await expect(panel.locator('[data-meter-id="deepseek-monthly-budget"] .plan-usage-flag:not(.plan-usage-money-mark)')).toHaveCount(exportInMonth ? 0 : 1);
-    await expect(panel.locator('[data-note-id="deepseek-spend"]')).toContainText("Spend, actual and estimated");
+    await expect(panel.locator('[data-note-id="deepseek-spend"]')).toContainText(tEn("planUsage.deepseek.spend.labelActual"));
     for (const viewport of [{ name: "desktop", width: 1280, height: 900 }, { name: "phone", width: 390, height: 844 }]) {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       for (const theme of ["dark", "light"]) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // A paired relay's card answered in this Inbox against the real index.html:
 // what is sent (kind, answer id, the card's question), an answer held while
@@ -30,7 +31,7 @@ const far = {
 };
 const board = {
   id: 'board-1', kind: 'plan', status: 'pending', session: { id: 'conv-p', title: 'Planner', startedBy: 'agent' },
-  title: 'Plan ready for review', body: '1. Split the parser', actions: [{ id: 'autopilot', label: 'Implement in autopilot' }],
+  title: 'Parser plan', body: '1. Split the parser', actions: [{ id: 'autopilot', label: 'Implement in autopilot' }],
   planOnly: true, createdAt: created, answerKind: 'plan', answerable: true,
 };
 let lab = { ...LAB, items: [far], held: [] };
@@ -67,6 +68,8 @@ globalThis.fetch = async (rawUrl, opts = {}) => {
 const { bindInboxActionHost, refreshInbox, toggleInboxView } = await import('./inbox-ui.js');
 bindInboxActionHost(document.getElementById('messages'));
 const settle = async () => { for (let i = 0; i < 12; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
+// The told notice up to its reason.
+const toldPrefix = tEn('inbox.paired.lostToldQuestion', { question: 'Run the migration tonight?', relay: 'lab-relay', reason: '\u0000' }).split('\u0000')[0];
 const notice = () => document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '';
 const clearNotice = () => {
   for (const id of ['relay-toast', 'model-banner']) {
@@ -107,7 +110,7 @@ test('a send that failed is sent again with the same answer id; a held answer sa
   await click('[data-item-id="far"] .inbox-choice[data-choice="Tomorrow"]');
   assert.equal(posts.length, 2);
   assert.equal(posts[1].body.answerId, posts[0].body.answerId, 'the same answer, not a second one');
-  assert.match(notice(), /^Held: lab-relay does not answer now\./);
+  assert.match(notice(), new RegExp(`^${escapeRe(tEn('inbox.paired.heldNotice', { relay: 'lab-relay' }))}`));
 });
 
 test('a card answered there meanwhile: the refusal shows and the Inbox reloads', async () => {
@@ -128,12 +131,12 @@ test('Withdraw on a held answer withdraws it here', async () => {
   await refreshInbox();
   await settle();
   assert.equal(document.querySelector('[data-item-id="far"] .inbox-choice'), null, 'no second answer while one is held');
-  assert.match(document.querySelector('[data-item-id="far"] .inbox-held-state').textContent, /^Waiting for lab-relay, held since /);
+  assert.match(document.querySelector('[data-item-id="far"] .inbox-held-state').textContent, new RegExp(`^${escapeRe(tEn('inbox.paired.waitingSince', { relay: 'lab-relay', since: '' }))}`));
   posts.length = 0;
   withdrawReply = { status: 200, body: { ok: true } };
   await click('[data-item-id="far"] .inbox-held-withdraw');
   assert.deepEqual(posts.map((entry) => entry.path), ['/api/inbox/held-answers/h1/withdraw']);
-  assert.match(notice(), /^Withdrawn/);
+  assert.match(notice(), new RegExp(`^${escapeRe(tEn('inbox.notice.withdrawn'))}`));
 });
 
 test('a plan-only plan card asks before an action that leaves plan mode', async () => {
@@ -171,10 +174,10 @@ test('a lost answer is told once: this page claims it on the relay, then the lis
   clearNotice();
   await refreshInbox();
   await settle();
-  assert.equal(notice(), 'Your answer to "Run the migration tonight?" did not reach lab-relay: That card is closed there.');
+  assert.equal(notice(), tEn('inbox.paired.lostToldQuestion', { question: 'Run the migration tonight?', relay: 'lab-relay', reason: 'That card is closed there' }));
   assert.deepEqual(toldPosts(), ['/api/inbox/held-answers/h9/told']);
   assert.equal(posts.at(-1).timed, true, 'the claim waits a bounded time');
-  assert.match(document.querySelector('[data-item-id="far"] .inbox-held-lost').textContent, /Lost: That card is closed there\./);
+  assert.match(document.querySelector('[data-item-id="far"] .inbox-held-lost').textContent, new RegExp(escapeRe(tEn('inbox.paired.lost', { reason: 'That card is closed there.' }))));
   clearNotice();
   await refreshInbox();
   await settle();
@@ -208,7 +211,7 @@ test('a hidden page claims nothing; shown, it looks again with the same list, on
   assert.deepEqual(toldPosts(), [], 'not claimed while hidden');
   await show('visible');
   assert.deepEqual(toldPosts(), ['/api/inbox/held-answers/h11/told']);
-  assert.match(notice(), /^Your answer to "Run the migration tonight\?" did not reach lab-relay/);
+  assert.match(notice(), new RegExp(`^${escapeRe(toldPrefix)}`));
   await show('hidden');
   await show('visible');
   assert.deepEqual(toldPosts(), ['/api/inbox/held-answers/h11/told'], 'one listener, no claim when nothing waits');
@@ -221,7 +224,7 @@ test('a relay without the route: told from the mark; an answer the relay no long
   clearNotice();
   await refreshInbox();
   await settle();
-  assert.match(notice(), /^Your answer to "Run the migration tonight\?"/);
+  assert.match(notice(), new RegExp(`^${escapeRe(toldPrefix)}`));
   assert.ok(JSON.parse(localStorage.getItem('oar_inbox_lost_told')).includes('h12'));
   clearNotice();
   await refreshInbox();

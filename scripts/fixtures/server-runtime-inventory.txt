@@ -220,12 +220,14 @@ keyset K1 getOpenAIProviderSettings
 keyset K1 getOrCreateConversation
 keyset K1 getProjectPlacement
 keyset K1 getPwaAppName
+keyset K1 getQwenImageSpendState
 keyset K1 getRestartResumeEnabled
 keyset K1 getSharePathPrivacyMode
 keyset K1 getSharedWatcherCount
 keyset K1 getSubagentRecordRetentionDays
 keyset K1 getTaskStallMinutes
 keyset K1 getTurnCeilingMinutes
+keyset K1 getUiLocaleLast
 keyset K1 getWorkerStopGraceMs
 keyset K1 gitChangesService
 keyset K1 gitRemoteService
@@ -296,6 +298,8 @@ keyset K1 protectedRelayFiles
 keyset K1 pushDispatchService
 keyset K1 questionExpiresAt
 keyset K1 queueCounts
+keyset K1 qwenImageSpend
+keyset K1 qwenSettingsService
 keyset K1 readContextFromSessionEvents
 keyset K1 readSessionTranscriptMessages
 keyset K1 readSessionUsageSummary
@@ -362,6 +366,7 @@ keyset K1 setSharePathPrivacyMode
 keyset K1 setSubagentRecordRetentionDays
 keyset K1 setTaskStallMinutes
 keyset K1 setTurnCeilingMinutes
+keyset K1 setUiLocaleLast
 keyset K1 setWorkerStopGraceMs
 keyset K1 setWorkspaceRoot
 keyset K1 sharePathKnownRoots
@@ -412,6 +417,7 @@ keyset K5 auth
 keyset K5 botNotify
 keyset K5 db
 keyset K5 dispatcher
+keyset K5 isTrulyLocalRequest
 keyset K5 pairing
 keyset K5 peerKeys
 keyset K5 pipelineFileCopy
@@ -432,6 +438,7 @@ keyset K8 remoteRelayInbound
 keyset K9 actOnBoard
 keyset K9 answerQuestion
 keyset K9 auth
+keyset K9 botForwarded
 keyset K9 conversationGroups
 keyset K9 db
 keyset K9 formatQuestionRow
@@ -585,6 +592,7 @@ route GET /api/generated-image/:conversationId/:messageId/partials/:fileName
 route GET /api/image-usage
 route POST /api/image-operations/:operationId/execute
 route POST /api/openai/images/generate
+route POST /api/images/generate
 route POST /api/response
 route POST /api/continuation-turn
 route POST /api/background-task-settled
@@ -677,6 +685,9 @@ route POST /api/gemini-plan/auth/login/code
 route POST /api/gemini-plan/auth/login/cancel
 route POST /api/gemini-plan/usage/check
 route POST /api/gemini-plan/auth/logout
+route GET /api/settings/qwen
+route POST /api/settings/qwen
+route POST /api/settings/qwen/test
 route GET /api/settings/openai-codex
 route POST /api/settings/openai-codex
 route GET /api/codex-plan/auth/status
@@ -710,6 +721,7 @@ route GET /api/settings/project-placement
 route POST /api/settings/project-placement
 route GET /api/settings/pwa-app-name
 route POST /api/settings/pwa-app-name
+route POST /api/settings/ui-locale
 route GET /api/settings/windows-autostart
 route POST /api/settings/windows-autostart
 route GET /api/settings/cursor-allowance
@@ -790,6 +802,7 @@ route PATCH /api/push/devices/:id
 route DELETE /api/push/devices/:id
 route GET /api/relay/identity
 route GET /api/remote-relays
+route GET /api/remote-relays/local-list
 route GET /api/remote-relays/summary
 route GET /api/remote-relays/inflight
 route POST /api/remote-relays
@@ -849,6 +862,7 @@ route POST /api/inbox/relays/:relayId/asks/:id/dismiss
 route POST /api/projects/:projectId/verifications/:verificationId/answer
 route POST /api/projects/:projectId/rule-proposals/:proposalId/answer
 route POST /api/projects/:projectId/repo-proposals/:proposalId/answer
+route POST /api/projects/:projectId/backfills/:backfillId/answer
 route POST /api/inbox/project-moves/:moveId/answer
 route POST /api/inbox/project-same-name/dismiss
 route POST /api/inbox/mcp-agent-changes/dismiss
@@ -868,6 +882,7 @@ route GET /api/projects/:projectId
 route GET /api/projects/:projectId/history
 route POST /api/projects/:projectId/slices/:sliceId/check-again
 route POST /api/projects/:projectId/slices/:sliceId/reopen
+route POST /api/projects/:projectId/slices/:sliceId/verify
 route POST /api/projects/:projectId/slices/:sliceId/warnings/dismiss
 route POST /api/projects/:projectId/slices/:sliceId/warnings/undismiss
 route POST /api/projects/:projectId/slices/:sliceId/move
@@ -953,6 +968,8 @@ route PUT /api/settings/pipeline-root
 route GET /api/pipelines/runs/:runId/files/:fileId
 route POST /api/remote-pipeline-script/call
 route POST /api/pipelines/hooks/:hookId
+route GET /api/pipelines/hooks/:hookId/runs/:runId
+route POST /api/pipelines/hooks/:hookId/runs/:runId/settle
 route POST /api/pipelines/:pipelineId/runs
 route POST /api/pipelines/:pipelineId/runs/:runId/start
 route GET /api/pipelines/:pipelineId/triggers

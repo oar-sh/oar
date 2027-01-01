@@ -4,7 +4,7 @@
 // press moves the open chat to the other side through the relay's billing
 // route; the relay answers once the chat continues there, or says why not.
 
-import { switchConversationBilling } from './api-client.js';
+import { errorText, switchConversationBilling } from './api-client.js';
 import {
   CODEX_BILLING_CLOSING_REFUSALS,
   CODEX_BILLING_KEY,
@@ -12,6 +12,7 @@ import {
   codexBillingToggleModel,
   normalizeCodexBilling,
 } from './codex-billing-toggle.mjs';
+import { t } from './i18n-core.mjs';
 import { noteTakenPreferences } from './conversation-preferences.mjs';
 import { conversations, currentConvId, showTransientRelayNotice } from './store.js';
 import { conversationBillingState, setConversationBilling } from './usage-limit-ui.js';
@@ -105,7 +106,7 @@ export function renderCodexBillingToggle(row, conversationId, { shared = false }
   const label = document.createElement('span');
   label.className = 'claude-billing-label';
   label.id = 'claude-billing-toggle-label';
-  label.textContent = 'Billing';
+  label.textContent = t('providers.codexBilling.label', 'Billing');
   const group = document.createElement('div');
   group.className = 'claude-billing-options';
   group.setAttribute('role', 'group');
@@ -149,7 +150,7 @@ export async function switchCodexBilling(conversationId, to) {
     inFlightConversationIds.delete(id);
   }
   if (!result?.ok) {
-    showTransientRelayNotice(`Not switched: ${result?.error || 'the relay refused it.'}`, 7000);
+    showTransientRelayNotice(t('providers.codexBilling.notSwitched', 'Not switched: {error}', { error: errorText(result) || t('providers.codexBilling.relayRefused', 'the relay refused it.') }), 7000);
     closeRefusedSide(id, to, result);
     redraw();
     return result;

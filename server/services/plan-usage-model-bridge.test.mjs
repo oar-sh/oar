@@ -8,6 +8,8 @@ import { applySchema } from '../db-schema.mjs';
 import { createTokenUsageService } from './token-usage-service.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { appendTokenSections } from './plan-usage-tokens.mjs';
+import { tServer } from '../i18n.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 const totals = (costUsd, tokens = 1000) => ({ rows: 1, turnCount: 1, inputTokens: tokens, outputTokens: 0, cacheWriteTokens: 0, cacheReadTokens: 0, costUsd, unknownCostTokens: 0, reported: { inputTokens: 1, outputTokens: 1, cacheWriteTokens: 1, cacheReadTokens: 1 } });
 
@@ -60,9 +62,12 @@ test('OpenAI card counts the bridge and Codex together, split per path', () => {
     'openai-api-spend-month-openai-codex': '$2.00',
   });
   const codex = card.notes.find((note) => note.id === 'openai-api-spend-month-openai-codex');
-  assert.equal(codex.label, 'OpenAI API · Codex engine, this month');
-  assert.equal(codex.hint, 'today $0.50');
-  assert.match(card.notes.at(-1).text, /on this relay: OpenAI API · Claude Code engine \(beta\) and OpenAI API · Codex engine\. OpenAI API's own billing/);
+  assert.equal(codex.label, tEn('planUsage.modelBridge.path.label', { path: 'OpenAI API · Codex engine' }));
+  assert.equal(codex.hint, tEn('planUsage.modelBridge.path.today', { amount: '$0.50' }));
+  assert.equal(card.notes.at(-1).text, tEn('planUsage.modelBridge.estimatePaths', {
+    provider: 'OpenAI API',
+    paths: tEn('planUsage.modelBridge.pathList', { first: 'OpenAI API · Claude Code engine (beta)', second: 'OpenAI API · Codex engine' }),
+  }));
   assert.deepEqual(card.meters, []);
   assert.equal(card.message ?? null, null);
 });
@@ -79,7 +84,7 @@ test('OpenAI card with Codex turns only: shown while switched off, the bridge at
     'openai-api-spend-month-openai-api': '$0.00',
     'openai-api-spend-month-openai-codex': '$0.75',
   });
-  assert.match(card.message, /switched off/);
+  assert.equal(card.message, tEn('planUsage.modelBridge.switchedOff', { provider: 'OpenAI API' }));
 });
 
 test('OpenAI card: a day and a month without turns read $0.00, not unknown', () => {
@@ -122,7 +127,7 @@ test('OpenAI card: shown once the key is set, before any turn; switched off only
   assert.equal(noteValues(card)['openai-api-spend-today'], '$0.00');
   assert.equal(noteValues(card)['openai-api-spend-month'], '$0.00');
   assert.equal(card.meters.length, 1, 'the cap shows before the first turn');
-  assert.match(card.message, /switched off/);
+  assert.equal(card.message, tEn('planUsage.modelBridge.switchedOff', { provider: 'OpenAI API' }));
   // The Codex engine on, the Claude Code engine off: on, no turns yet.
   card = openAICard({ getModelBridgeSettings: () => ({ configured: true, enabled: false, codexEnabled: true }), readPeriods: periodsBy({}) });
   assert.equal(card.message ?? null, null);
@@ -184,7 +189,7 @@ test('Tokens sections: one set per path with turns, named after the path', () =>
   assert.equal(cards[0].details.find((section) => section.id === 'openai-codex-token-usage').label, 'Tokens — OpenAI API · Codex engine');
   assert.equal(cards[0].details.find((section) => section.id === 'openai-api-token-usage').label, 'Tokens — OpenAI API · Claude Code engine (beta)');
   // A one-path card keeps its plain labels.
-  assert.equal(cards[1].details.find((section) => section.id === 'gemini-token-usage').label, 'Tokens');
+  assert.equal(cards[1].details.find((section) => section.id === 'gemini-token-usage').label, tEn('planUsage.tokens.section'));
 });
 
 test('the OpenAI API card leaves the ChatGPT plan (codex-plan) out of its paths, shares and cap', () => {
@@ -198,6 +203,21 @@ test('the OpenAI API card leaves the ChatGPT plan (codex-plan) out of its paths,
   });
   assert.equal(noteValues(card)['openai-api-spend-month'], '$2.00');
   assert.equal(JSON.stringify(card).includes('codex-plan'), false);
+});
+
+test('the cards follow the locale they are built for: en and no locale are the same cards, and a locale without a catalog falls back to English', () => {
+  const options = {
+    getModelBridgeSettings: (kind) => (kind === 'openai-api' ? { configured: true, enabled: false, monthlyCapUsd: 5 } : null),
+    readPeriods: periodsBy({
+      'openai-api': group('openai-api', { today: 0.25, month: 1.5 }),
+      'openai-codex': group('openai-codex', { today: 0.5, month: 2 }),
+    }),
+  };
+  const english = buildModelBridgePlanCards({ ...options, locale: 'en' });
+  assert.ok(english.length > 0);
+  assert.deepEqual(buildModelBridgePlanCards(options), english);
+  assert.equal(tServer('pt', 'planUsage.modelBridge.cap.label', tEn('planUsage.modelBridge.cap.label')), tEn('planUsage.modelBridge.cap.label'));
+  assert.deepEqual(buildModelBridgePlanCards({ ...options, locale: 'pt' }), english);
 });
 
 // The monthly spend cap's state (modelBridgeCapState): the relay side of the

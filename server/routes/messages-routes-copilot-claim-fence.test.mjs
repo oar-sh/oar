@@ -13,6 +13,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { relayErrorCtaActions } from '../public/app/relay-error-ctas.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // The claim fence of the Copilot switch: while Copilot is off, a Copilot
 // chat's row is failed at the claim with its note, against the REAL schema
@@ -137,7 +138,7 @@ test('GET /api/pending with Copilot off: the row fails with its note and button;
   assert.equal(JSON.parse(failed.response).code, 'COPILOT_SWITCHED_OFF');
   const note = app.db.prepare(`SELECT text FROM messages WHERE conversation_id = ? AND role = 'assistant'`).get(CONV).text;
   assert.equal(note, 'Copilot is switched off on this relay, so this turn did not run. Switch it on in Settings → Providers → Copilot, then send the message again. Error code: relay.copilot-switched-off.');
-  assert.deepEqual(relayErrorCtaActions(note), [{ action: 'open-copilot-settings', label: 'Copilot settings' }]);
+  assert.deepEqual(relayErrorCtaActions(note), [{ action: 'open-copilot-settings', label: tEn('relays.cta.copilotSettings') }]);
   assert.ok(events.some((entry) => entry.event === 'message_status' && entry.payload.status === 'failed'));
 });
 

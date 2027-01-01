@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createAskUserBridge } from './ask-user-bridge.mjs';
-import { QUESTION_TIMEOUT_CONTINUATION_TEXT } from './question-timeout.mjs';
+import { DEFAULT_QUESTION_TIMEOUT_MS, QUESTION_TIMEOUT_CONTINUATION_TEXT } from './question-timeout.mjs';
 
 function makeApiStub({ answers = [], statuses = [], structuredAnswers = [] } = {}) {
   const calls = [];
@@ -257,4 +257,28 @@ test('one ask may carry a card kind and the person-only flag; every other ask ca
   assert.equal(posts[0].body.context.personOnly, true);
   assert.equal('kind' in posts[1].body.context, false);
   assert.equal('personOnly' in posts[1].body.context, false, 'only a real boolean true');
+});
+
+test('one ask may carry its own timeout: the card and its wait use it, and the card expires when it passes', async () => {
+  const stub = makeApiStub({ statuses: ['pending', 'answered'], answers: ['', 'A'] });
+  const bridge = createAskUserBridge({
+    api: stub.api,
+    getActiveMessage: () => activeMessage,
+    questionPollMs: 1,
+  });
+  const question = { questions: [{ question: 'Go ahead?', options: [{ label: 'A' }, { label: 'B' }] }] };
+  const expired = await bridge.handleAskUserQuestion(question, { personOnly: true, timeoutMs: 5 });
+  assert.equal(expired.timedOut, true);
+  const posts = stub.calls.filter((call) => call.routePath === '/api/relay-question');
+  assert.equal(posts[0].body.timeout_ms, 5);
+  // platform-agnostic: '/api/relay-question/…' is an HTTP route, never a file path.
+  assert.equal(stub.calls.some((call) => call.method === 'POST' && call.routePath === '/api/relay-question/q-1/timeout'), true, 'the card is marked expired');
+
+  // Without its own timeout an ask keeps the bridge-wide 8 h.
+  const answered = await bridge.handleAskUserQuestion(question, {});
+  assert.equal(answered.timedOut, false);
+  const second = stub.calls.filter((call) => call.routePath === '/api/relay-question')[1];
+  assert.equal(second.body.timeout_ms, DEFAULT_QUESTION_TIMEOUT_MS);
+  // platform-agnostic: an HTTP route, as above.
+  assert.equal(stub.calls.some((call) => call.routePath === '/api/relay-question/q-2/timeout'), false);
 });

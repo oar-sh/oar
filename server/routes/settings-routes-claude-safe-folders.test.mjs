@@ -159,6 +159,27 @@ for (const [who, options] of [
   });
 }
 
+test('the Safety check timeout: the owner saves it, everyone reads it, an agent or a paired relay gets 403', async () => {
+  const fx = setup();
+  assert.equal((await fx.call('GET /api/settings/claude')).body.safetyCheckTimeoutMinutes, 10);
+  const saved = await fx.call('POST /api/settings/claude', { body: { safetyCheckTimeoutMinutes: 3 } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.safetyCheckTimeoutMinutes, 3);
+  assert.equal(fx.emitted.find((entry) => entry.event === 'claude_settings_updated').payload.safetyCheckTimeoutMinutes, 3);
+  assert.equal(fx.claude.getClaudeSafetyCheckTimeoutMinutes(), 3);
+  assert.equal((await fx.call('POST /api/settings/claude', { body: { safetyCheckTimeoutMinutes: 'soon' } })).status, 400);
+  for (const [who, options] of [
+    ['agent', { principal: (req) => asAgent(req, 'agent-conversation') }],
+    ['paired relay', { headers: PAIRED }],
+  ]) {
+    const refused = await fx.call('POST /api/settings/claude', { ...options, body: { safetyCheckTimeoutMinutes: 480 } });
+    assert.equal(refused.status, 403, who);
+    assert.match(refused.body.error, /owner/);
+    assert.equal((await fx.call('GET /api/settings/claude', options)).body.safetyCheckTimeoutMinutes, 3, who);
+  }
+  assert.equal(fx.claude.getClaudeSafetyCheckTimeoutMinutes(), 3);
+});
+
 test('parseClaudeSettingsUpdateRequest passes safeFolders on for the service to check', () => {
   assert.deepEqual(parseClaudeSettingsUpdateRequest({ safeFolders: [] }), { ok: true, safeFolders: [] });
   assert.equal('safeFolders' in parseClaudeSettingsUpdateRequest({ enabled: true }), false);

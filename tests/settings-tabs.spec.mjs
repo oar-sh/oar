@@ -3,6 +3,7 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 import { waitForApp } from "./helpers/browser-signin.mjs";
 import { repoRoot } from "./relay-server-harness.mjs";
 
@@ -289,6 +290,7 @@ test.describe("tabbed settings modal", () => {
       "gemini",
       "grok",
       "openai",
+      "qwen",
     ]);
     expect([...shownTabs].sort()).toEqual([...PROVIDER_TABS].sort());
 
@@ -341,12 +343,12 @@ test.describe("tabbed settings modal", () => {
     await loadApp(page);
     await openSettings(page);
     await expectActiveTab(page, "general");
-    await expect(page.locator("#settings-tab-appearance")).toHaveText("Appearance");
+    await expect(page.locator("#settings-tab-appearance")).toHaveText(tEn('shell.settings.tabs.appearance'));
 
     await page.locator("#settings-tab-appearance").click();
     await expectActiveTab(page, "appearance");
     await expect(page.locator("#appearance-browser-note")).toBeVisible();
-    for (const id of ["theme-select", "font-scale-select", "thoughts-expanded-toggle", "live-activity-cap-slider", "stream-view-toggle", "show-suspend-host-toggle"]) {
+    for (const id of ["language-select", "theme-select", "font-scale-select", "thoughts-expanded-toggle", "live-activity-cap-slider", "stream-view-toggle", "show-suspend-host-toggle"]) {
       await expect(page.locator(`#settings-panel-appearance #${id}`)).toBeVisible();
     }
     expect(await page.evaluate(() => localStorage.getItem("copilot_settings_tab"))).toBe("appearance");
@@ -511,7 +513,7 @@ test.describe("tabbed settings modal", () => {
       expect(saved.status()).toBe(200);
       expect((await saved.json()).maxLive).toBe(20);
       await expect(value).toHaveText("20");
-      await expect(page.locator("#relay-toast")).toContainText("Up to 20 previews can be live at once.");
+      await expect(page.locator("#relay-toast")).toContainText(tEn("settings.previews.maxLiveSet", { count: 20 }));
       await expect.poll(readMaxLive).toBe(20);
 
       await loadApp(page);
@@ -525,8 +527,8 @@ test.describe("tabbed settings modal", () => {
       const savedOff = await postedOff;
       expect(savedOff.request().postDataJSON()).toEqual({ maxLive: 0 });
       expect(savedOff.status()).toBe(200);
-      await expect(value).toHaveText("0: no new previews");
-      await expect(page.locator("#relay-toast")).toContainText("No new previews can be published.");
+      await expect(value).toHaveText(tEn("settings.previews.maxLiveNone"));
+      await expect(page.locator("#relay-toast")).toContainText(tEn("settings.previews.maxLiveZero"));
       await expect.poll(readMaxLive).toBe(0);
     } finally {
       await writeMaxLive(found);
@@ -760,5 +762,40 @@ test.describe("the tab strip on a phone", () => {
     const state = await readStrip(page, STRIP, "plan-usage-tab-github");
     expect(state.room).toBeGreaterThan(0);
     expect(state.mask).not.toBe("none");
+  });
+});
+
+// I18N-FMT-LOCALE: an English page formats dates and numbers in the browser's
+// own locale, as before RC4; words stay English.
+async function pageFormats(page) {
+  return page.evaluate(async () => {
+    const base = typeof __APP_BASE === "string" ? __APP_BASE : "";
+    const core = await import(`${base}/app/i18n-core.mjs`);
+    const at = new Date(Date.UTC(2026, 11, 31, 14, 5));
+    return {
+      locale: core.activeLocale(),
+      time: core.fmtDate(at, { timeZone: "UTC", timeStyle: "short" }).replace(/\u202f/g, " "),
+      number: core.fmtNumber(1234.5),
+      relative: core.fmtRelative(at.getTime() - 3 * 60_000, { now: at.getTime() }),
+    };
+  });
+}
+
+test.describe("English UI formats in the browser locale: en-US", () => {
+  test.use({ locale: "en-US" });
+  test("12-hour time and English digits", async ({ page }) => {
+    await loadApp(page);
+    expect(await pageFormats(page)).toEqual({ locale: "en", time: "2:05 PM", number: "1,234.5", relative: "3 minutes ago" });
+  });
+});
+
+test.describe("English UI formats in the browser locale: de-DE", () => {
+  test.use({ locale: "de-DE" });
+  test("24-hour time and German digits with English words", async ({ page }) => {
+    await loadApp(page);
+    await page.evaluate(() => { localStorage.setItem("oar_locale", "en"); });
+    await page.reload();
+    await waitForApp(page);
+    expect(await pageFormats(page)).toEqual({ locale: "en", time: "14:05", number: "1.234,5", relative: "3 minutes ago" });
   });
 });

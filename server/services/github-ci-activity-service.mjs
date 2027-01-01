@@ -144,7 +144,7 @@ export function createGitHubCiActivityService({
         const ignored = now() - since >= unknownGraceMs;
         unknown.push({ repo: slug, error: entry.error, since: new Date(since).toISOString(), ignored });
         if (!ignored) {
-          blockers.push({ kind: 'ci-unknown', detail: `CI state of ${slug} unknown (${entry.error})`, title: slug });
+          blockers.push({ kind: 'ci-unknown', detail: `CI state of ${slug} unknown (${entry.error})`, title: slug, error: entry.error });
         }
         continue;
       }
@@ -184,7 +184,7 @@ export function createGitHubCiActivityService({
         const since = entry.unknownSince === null ? now() : entry.unknownSince;
         const ignored = now() - since >= unknownGraceMs;
         unknown.push({ repo: slug, error: entry.error, since: new Date(since).toISOString(), ignored });
-        if (!ignored) blockers.push({ kind: 'ci-unknown', title: slug, detail: `CI state of ${slug} unknown (${entry.error})` });
+        if (!ignored) blockers.push({ kind: 'ci-unknown', title: slug, error: entry.error, detail: `CI state of ${slug} unknown (${entry.error})` });
         continue;
       }
       if (entry.runs.length) {

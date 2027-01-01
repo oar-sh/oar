@@ -12,6 +12,8 @@
 // Also here: the setting that decides whether the reader's own send jumps to
 // the end.
 
+import { t } from './i18n-core.mjs';
+
 /** The button fades in once the reader is this many screens above the end. */
 export const JUMP_BUTTON_SHOW_SCREENS = 1;
 /** Further than this many screens a click jumps at once instead of scrolling. */
@@ -123,8 +125,9 @@ export function baselineBeforeUpdate(previous, rowKeys = []) {
   };
 }
 
-export const JUMP_BUTTON_LABEL = 'Jump to the latest message';
-export const JUMP_BUTTON_QUESTION_LABEL = 'A question is waiting for your answer. Jump to it';
+export const JUMP_BUTTON_LABEL = t('tasks.jump.label', 'Jump to the latest message');
+export const JUMP_BUTTON_QUESTION_LABEL = t('tasks.jump.question', 'A question is waiting for your answer. Jump to it');
+const jumpLabel = () => t('tasks.jump.label', 'Jump to the latest message');
 export const JUMP_QUESTION_BADGE = '?';
 
 /**
@@ -143,14 +146,14 @@ export const HELD_BACK_ROWS_BADGE = 'count';
  * focused.
  */
 export function jumpButtonPresentation({ visible = false, count = 0, unseen = false, question = false, waiting = 0 } = {}, { heldBackRowsBadge = HELD_BACK_ROWS_BADGE } = {}) {
-  if (!visible) return { state: 'plain', label: JUMP_BUTTON_LABEL, badge: '', dot: false, announcement: '' };
+  if (!visible) return { state: 'plain', label: jumpLabel(), badge: '', dot: false, announcement: '' };
   if (question) {
     return {
       state: 'question',
-      label: JUMP_BUTTON_QUESTION_LABEL,
+      label: t('tasks.jump.question', 'A question is waiting for your answer. Jump to it'),
       badge: JUMP_QUESTION_BADGE,
       dot: false,
-      announcement: 'A question is waiting for your answer below.',
+      announcement: t('tasks.jump.questionBelow', 'A question is waiting for your answer below.'),
     };
   }
   const held = Math.max(0, Math.trunc(Number(waiting) || 0));
@@ -159,22 +162,22 @@ export function jumpButtonPresentation({ visible = false, count = 0, unseen = fa
   if (badge) {
     return {
       state: 'new',
-      label: `${JUMP_BUTTON_LABEL} (${counted} new)`,
+      label: t('tasks.jump.labelCount', 'Jump to the latest message ({count} new)', { count: counted }),
       badge,
       dot: false,
-      announcement: 'New messages below.',
+      announcement: t('tasks.jump.newBelow', 'New messages below.'),
     };
   }
   if (unseen || held > 0) {
     return {
       state: 'new',
-      label: `${JUMP_BUTTON_LABEL} (new below)`,
+      label: t('tasks.jump.labelNew', 'Jump to the latest message (new below)'),
       badge: '',
       dot: true,
-      announcement: 'New messages below.',
+      announcement: t('tasks.jump.newBelow', 'New messages below.'),
     };
   }
-  return { state: 'plain', label: JUMP_BUTTON_LABEL, badge: '', dot: false, announcement: '' };
+  return { state: 'plain', label: jumpLabel(), badge: '', dot: false, announcement: '' };
 }
 
 /** 'smooth' up to JUMP_SMOOTH_MAX_SCREENS above the end, else 'instant'. */

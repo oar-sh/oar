@@ -21,7 +21,18 @@ const {
   requestQueueEmpty,
   requestRelayRestart,
   sendMessage,
+  apiMutate,
+  errorText,
+  updateQwenImageSettings,
+  bootstrapConversationSession,
+  refreshConversationHistory,
 } = await import('./api-client.js');
+const { setActiveLocale } = await import('./i18n-core.mjs');
+const { tEn, escapeRe } = await import('./i18n-test-helper.mjs');
+
+const previewError = (labelKey, cause, status) => (status
+  ? tEn('api.preview.failedStatus', { label: tEn(labelKey), cause, status })
+  : tEn('api.preview.failed', { label: tEn(labelKey), cause }));
 
 function answer(status, body) {
   return async () => ({
@@ -55,17 +66,17 @@ test('a failed request throws the server\'s own reason', async () => {
 
 test('without a reason in the body the HTTP status is named', async () => {
   await withFetch(answer(502, new Error('not json')), async () => {
-    await assert.rejects(apiFetchOrThrow('/api/x'), /^Error: The relay answered HTTP 502\.$/);
+    await assert.rejects(apiFetchOrThrow('/api/x'), new RegExp(`^Error: ${escapeRe(tEn('api.answeredHttp', { status: 502 }))}$`));
   });
 });
 
 test('a request that never reaches the relay says so', async () => {
   const timeout = Object.assign(new Error('signal timed out'), { name: 'TimeoutError' });
   await withFetch(async () => { throw timeout; }, async () => {
-    await assert.rejects(apiFetchOrThrow('/api/x'), /did not answer in time/);
+    await assert.rejects(apiFetchOrThrow('/api/x'), new RegExp(`^Error: ${escapeRe(tEn('api.timeout'))}$`));
   });
   await withFetch(async () => { throw new TypeError('Failed to fetch'); }, async () => {
-    await assert.rejects(apiFetchOrThrow('/api/x'), /could not be reached \(Failed to fetch\)/);
+    await assert.rejects(apiFetchOrThrow('/api/x'), new RegExp(`^Error: ${escapeRe(tEn('api.unreachable.reason', { reason: 'Failed to fetch' }))}$`));
   });
 });
 
@@ -158,13 +169,13 @@ test('a compact the relay refuses throws its reason; a compact it makes is retur
 test('a file preview the relay refuses says what failed, why, and the HTTP status', async () => {
   await withFetch(answer(403, { error: 'Path is outside the allowed drives' }), async () => {
     assert.deepEqual(await loadDriveFilePreview('D:/notes/plan.md'), {
-      error: 'Failed to load drive file preview: Path is outside the allowed drives (HTTP 403)',
+      error: previewError('api.preview.driveFile', 'Path is outside the allowed drives', 403),
       status: 403,
     });
   });
   await withFetch(answer(403, new Error('not json')), async () => {
     assert.deepEqual(await loadDriveFilePreview('D:/notes/plan.md'), {
-      error: 'Failed to load drive file preview: The relay answered HTTP 403.',
+      error: previewError('api.preview.driveFile', tEn('api.answeredHttp', { status: 403 })),
       status: 403,
     });
   });
@@ -174,7 +185,7 @@ test('a file preview the relay refuses says what failed, why, and the HTTP statu
     return answer(404, { error: 'File not found' })();
   }, async () => {
     assert.deepEqual(await loadWorkspaceFilePreview('docs/a b.md', 'conv-1'), {
-      error: 'Failed to load file preview: File not found (HTTP 404)',
+      error: previewError('api.preview.file', 'File not found', 404),
       status: 404,
     });
   });
@@ -185,11 +196,76 @@ test('a file preview that never reaches the relay has status 0; a good one is re
   await withFetch(async () => { throw new TypeError('Failed to fetch'); }, async () => {
     const result = await loadDriveFilePreview('D:/notes/plan.md');
     assert.equal(result.status, 0);
-    assert.match(result.error, /^Failed to load drive file preview: .*could not be reached \(Failed to fetch\)/);
+    assert.equal(result.error, previewError('api.preview.driveFile', tEn('api.unreachable.reason', { reason: 'Failed to fetch' })));
+    // English as before: the status in brackets after a space.
+    assert.equal(previewError('api.preview.file', 'File not found', 404), 'Failed to load file preview: File not found (HTTP 404)');
     assert.doesNotMatch(result.error, /\(HTTP /);
   });
   await withFetch(answer(200, { path: 'docs/a.md', content: '# A' }), async () => {
     assert.deepEqual(await loadWorkspaceFilePreview('docs/a.md'), { path: 'docs/a.md', content: '# A' });
   });
   assert.equal(await loadDriveFilePreview('  '), null);
+});
+
+test('a refused settings save and a refused mutation keep the relay\'s code and reasonCode; the message stays its English', async () => {
+  const english = tEn('errors.qwenNotReady');
+  await withFetch(answer(409, { ok: false, code: 'qwen-not-ready', error: english }), async () => {
+    const error = await updateQwenImageSettings({ enabled: true }).catch((e) => e);
+    assert.equal(error.message, english);
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'qwen-not-ready');
+    assert.equal(error.reasonCode, null);
+    assert.equal(errorText(error), tEn('errors.qwenNotReady'));
+  });
+  await withFetch(answer(409, { error: 'That name is already taken', code: 'name-taken', reasonCode: 'exists' }), async () => {
+    const error = await apiMutate('/api/repo/rename', {}).catch((e) => e);
+    assert.equal(error.message, 'That name is already taken');
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'name-taken');
+    assert.equal(error.reasonCode, 'exists');
+  });
+  await withFetch(answer(500, new Error('not json')), async () => {
+    const error = await apiMutate('/api/repo/rename', {}).catch((e) => e);
+    assert.equal(error.message, tEn('api.requestFailedStatus', { status: 500 }));
+    assert.equal(error.code, null);
+    assert.equal(errorText(error), error.message);
+  });
+});
+
+test('the send, bootstrap and refresh refusals keep the relay\'s code; a catalog with the code\'s key translates them', async (t) => {
+  t.after(() => setActiveLocale('en'));
+  const modelRequired = { error: tEn('errors.conversationModelRequired'), code: 'CONVERSATION_MODEL_REQUIRED' };
+  const refusals = [];
+  await withFetch(answer(409, modelRequired), async () => {
+    await sendMessage({ text: 'hi' }, { onRefused: (reason) => refusals.push(reason) });
+    setActiveLocale('de', { 'errors.conversationModelRequired': 'Modell fehlt (Test)' });
+    await sendMessage({ text: 'hi' }, { onRefused: (reason) => refusals.push(reason) });
+    setActiveLocale('en');
+  });
+  assert.deepEqual(refusals, [modelRequired.error, 'Modell fehlt (Test)']);
+
+  const repoInvalid = { error: tEn('errors.claudeCloudRepoInvalid'), code: 'claude_cloud_repo_invalid' };
+  await withFetch(answer(400, repoInvalid), async () => {
+    const error = await bootstrapConversationSession({ provider: 'claude-cloud' }).catch((e) => e);
+    assert.equal(error.message, repoInvalid.error);
+    assert.equal(error.code, 'claude_cloud_repo_invalid');
+    assert.deepEqual(error.payload, repoInvalid);
+    assert.equal(errorText(error), tEn('errors.claudeCloudRepoInvalid'));
+  });
+  await withFetch(answer(500, new Error('not json')), async () => {
+    const error = await bootstrapConversationSession({}).catch((e) => e);
+    assert.equal(error.code, null);
+  });
+
+  const inProgress = { error: tEn('errors.refreshInProgress'), code: 'refresh-in-progress' };
+  const seen = [];
+  await withFetch(answer(409, inProgress), async () => {
+    assert.equal(await refreshConversationHistory('conv-1', { onRefused: (error) => seen.push(error) }), null);
+    assert.equal(await refreshConversationHistory('conv-1'), null, 'without onRefused nothing changes');
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].message, inProgress.error);
+  assert.equal(seen[0].status, 409);
+  assert.equal(seen[0].code, 'refresh-in-progress');
+  assert.equal(errorText(seen[0]), tEn('errors.refreshInProgress'));
 });

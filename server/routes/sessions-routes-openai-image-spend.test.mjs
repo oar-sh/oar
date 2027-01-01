@@ -19,6 +19,7 @@ import { OPENAI_IMAGE_PRESETS_PATH, OPENAI_IMAGE_SPEND_SETTING_KEYS } from '../.
 import { OPENAI_AUDIO_SPEND_SETTING_KEYS } from '../../shared/openai-audio-spend.mjs';
 import { OPENAI_IMAGE_PRESETS_SETTING_KEY, OPENAI_IMAGE_PRESET_LIMITS } from '../../shared/openai-image-presets.mjs';
 import { asOwner } from '../services/relay-principal-test-harness.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // The owner's settings of OpenAI image spend (the daily cap and "Allow for
 // today" on POST /api/settings/openai), the presets routes, and the OpenAI
@@ -36,7 +37,7 @@ function createMockApp() {
   return { routes, get: record('GET'), post: record('POST'), patch: record('PATCH'), put: record('PUT'), delete: record('DELETE'), use() {} };
 }
 
-function setup({ openAISettings = OPENAI_ON, spendState = null, spendThrows = null, day = TODAY, withSpend = true, periods = { groups: [] } } = {}) {
+function setup({ openAISettings = OPENAI_ON, spendState = null, spendThrows = null, day = TODAY, withSpend = true, periods = { groups: [] }, qwenState = undefined, qwenConfigured = false } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const stmts = { ...createSessionRepository(db), ...createMessageRepository(db) };
@@ -72,6 +73,10 @@ function setup({ openAISettings = OPENAI_ON, spendState = null, spendThrows = nu
         return spendState;
       },
       notifyOpenAIImageSpendChanged: () => notified.push(true),
+    } : {}),
+    ...(qwenState !== undefined ? {
+      getQwenImageSpendState: async () => qwenState,
+      qwenSettingsService: { getSettings: () => ({ configured: qwenConfigured }) },
     } : {}),
   });
 
@@ -259,7 +264,7 @@ test('presets: the built-ins and the owner\'s, one change per call', async () =>
   for (const [body, pattern] of [
     [{ preset: { name: 'Sticker', size: '1024x1024' } }, /built-in preset/],
     [{ preset: { name: 'Empty' } }, /needs at least one of/],
-    [{ preset: { name: 'Bad size', size: '1000x1000' } }, /multiples of 16/],
+    [{ preset: { name: 'Bad size', size: '1000x250' } }, /multiples of 16/],
     [{ preset: { name: 'x'.repeat(41), quality: 'low' } }, /at most 40 characters/],
     [{}, /a preset is an object/],
   ]) {
@@ -321,7 +326,7 @@ test('Check Usage gets an OpenAI images card from the spend state', async () => 
   const res = await fx.call('GET /api/usage', { query: { conversationId: 'conv-lantern' } });
   assert.equal(res.status, 200);
   assert.deepEqual(fx.spendAsks, [{ conversationId: 'conv-lantern' }]);
-  const card = res.body.providers.find((entry) => entry.label === 'OpenAI images');
+  const card = res.body.providers.find((entry) => entry.label === tEn('planUsage.openaiImage.cardLabel'));
   assert.ok(card, JSON.stringify(res.body.providers.map((entry) => entry.provider)));
   assert.equal(card.provider, 'openai');
   assert.equal(card.status, 'ok');
@@ -404,4 +409,64 @@ test('the settings answer carries today\'s audio spend and the key\'s last call'
   assert.equal(sent.length, 1);
   assert.equal(sent[0].payload.capUsd, 0.4);
   assert.equal(sent[0].payload.spentUsd, 0.42);
+});
+
+const QWEN_SPEND = Object.freeze({
+  ...SPEND,
+  capUsd: 5,
+  spentUsd: 4.5,
+  reservedUsd: 0.5,
+  estimatedUsd: 0,
+  monthUsd: 6.25,
+  ratio: 1,
+  warning: true,
+  reached: true,
+});
+
+test('Check Usage shows both lines: OpenAI images and Qwen images, each against its own cap', async () => {
+  const fx = setup({ spendState: SPEND, qwenState: QWEN_SPEND, qwenConfigured: true });
+  const res = await fx.call('GET /api/usage');
+  const cards = res.body.providers.filter((entry) => entry.provider === 'openai');
+  assert.equal(cards.length, 1, 'one image card');
+  const [card] = cards;
+  assert.equal(card.label, tEn('planUsage.openaiImage.cardLabel'));
+  assert.deepEqual(card.meters.map((meter) => meter.id), ['openai-images-daily-cap', 'qwen-images-daily-cap']);
+  const qwenMeter = card.meters[1];
+  assert.equal(qwenMeter.used, 5);
+  assert.equal(qwenMeter.allowance, 5);
+  assert.equal(qwenMeter.severity, 'reached');
+  assert.equal(card.meters[0].severity, 'warning', 'the OpenAI meter keeps its own figures');
+  const notes = Object.fromEntries(card.notes.filter((note) => note.label).map((note) => [note.id, note]));
+  assert.equal(notes['openai-images-today'].value, 'USD 4.30');
+  assert.equal(notes['qwen-images-today'].value, 'USD 5.00 of USD 5.00');
+  assert.equal(notes['qwen-images-month'].value, 'USD 6.25');
+  assert.match(card.message, /at 86 % of the daily cap of USD 5\.00/);
+  assert.match(card.message, /Qwen image spend has reached its daily cap of USD 5\.00: new Qwen image turns are refused/);
+  assert.equal(card.imageSpend.capUsd, 5);
+  assert.equal(card.imageSpend.qwen.spentUsd, 4.5, 'the Qwen state rides along for the browser');
+  assert.equal(JSON.stringify(card).includes('$'), false);
+});
+
+test('the Qwen row: none while Qwen is not set up and idle; alone when only Qwen has spend', async () => {
+  const idle = { ...QWEN_SPEND, spentUsd: 0, reservedUsd: 0, monthUsd: 0, reached: false, warning: false, ratio: 0 };
+  const off = buildOpenAIImagePlanCard({ state: SPEND, configured: true, qwen: { state: idle, configured: false } });
+  assert.deepEqual(off.meters.map((meter) => meter.id), ['openai-images-daily-cap']);
+  assert.equal('qwen' in off.imageSpend, false);
+  // OpenAI off and idle, Qwen with spend: the card shows the Qwen row.
+  const onlyQwen = buildOpenAIImagePlanCard({ state: { ...SPEND, spentUsd: 0, reservedUsd: 0, monthUsd: 0 }, configured: false, qwen: { state: QWEN_SPEND, configured: true } });
+  assert.ok(onlyQwen);
+  assert.ok(onlyQwen.meters.some((meter) => meter.id === 'qwen-images-daily-cap'));
+  // A Qwen-only relay's card is Qwen's: its label, no USD 0.00 OpenAI meter, the state still along.
+  assert.equal(onlyQwen.label, tEn('planUsage.qwenImage.rowLabel'));
+  assert.deepEqual(onlyQwen.meters.map((meter) => meter.id), ['qwen-images-daily-cap']);
+  assert.equal(onlyQwen.imageSpend.qwen.capUsd, QWEN_SPEND.capUsd);
+  // The OpenAI spend unreadable and OpenAI off: the Qwen row alone.
+  const alone = buildOpenAIImagePlanCard({ state: null, configured: false, qwen: { state: QWEN_SPEND, configured: true } });
+  assert.equal(alone.label, tEn('planUsage.qwenImage.rowLabel'));
+  assert.deepEqual(alone.meters.map((meter) => meter.id), ['qwen-images-daily-cap']);
+  // Neither: no card.
+  assert.equal(buildOpenAIImagePlanCard({ state: null, configured: false, qwen: { state: idle, configured: false } }), null);
+  // The Qwen spend unreadable while set up: said on the card.
+  const unread = buildOpenAIImagePlanCard({ state: SPEND, configured: true, qwen: { state: null, error: 'database is locked', configured: true } });
+  assert.match(unread.notes.find((note) => note.id === 'qwen-images-unavailable').text, /Qwen image spend could not be read: database is locked/);
 });

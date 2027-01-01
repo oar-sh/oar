@@ -1,6 +1,7 @@
 // Formatting shared by the background-task panel rows and the sub-agent rows
 // (reply bubble, viewer). Pure: no DOM, no store.
 
+import { t } from './i18n-core.mjs';
 import { humanizeModelLabel } from './model-selector-options.mjs';
 
 // "claude-opus-5-5" → "Opus 5.5". A bare alias ("opus") is what a spawn pin
@@ -18,12 +19,12 @@ export function formatTaskModelLabel(model) {
 export function formatTaskTokens(totalTokens) {
   const tokens = Number(totalTokens);
   if (!Number.isFinite(tokens) || tokens <= 0) return '';
-  if (tokens < 1000) return `${tokens} tok`;
+  if (tokens < 1000) return t('tasks.tokens', '{count} tok', { count: tokens });
   if (tokens < 1_000_000) {
     const thousands = tokens / 1000;
-    return `${thousands >= 100 ? Math.round(thousands) : thousands.toFixed(1)}k tok`;
+    return t('tasks.tokensK', '{count}k tok', { count: thousands >= 100 ? Math.round(thousands) : thousands.toFixed(1) });
   }
   const millions = tokens / 1_000_000;
-  return `${millions >= 100 ? Math.round(millions) : millions.toFixed(1)}M tok`;
+  return t('tasks.tokensM', '{count}M tok', { count: millions >= 100 ? Math.round(millions) : millions.toFixed(1) });
 }
 

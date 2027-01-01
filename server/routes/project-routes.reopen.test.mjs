@@ -377,3 +377,19 @@ test('Reopen: an archived session is skipped without an error; a failing paired 
   assert.equal(other.status, 200, JSON.stringify(other.body));
   assert.equal(fx2.slice('s3').state, 'implemented');
 });
+
+test('a slice verified with external evidence: the page shows it, the owner reopens it as any other, and an agent session\'s token is refused as today', async () => {
+  const fx = boot();
+  const external = { repo: 'https://example.com/acme/tool.git', branch: 'main', note: 'ran its tests' };
+  fx.service.setSliceState(owner, 'walnut', 's2', { state: 'verified', commit: COMMIT, checkNote: 'ran its tests', external });
+  const page = (await fx.call('GET', PAGE, { params: { projectId: 'walnut' } })).body;
+  const shown = page.milestones[0].slices.find((row) => row.key === 's2');
+  assert.deepEqual(shown.verified.external, { ...external, checked: 'unchecked' });
+  const before = snapshot(fx);
+  const agent = await fx.reopen({ state: 'implemented', note: NOTE, version: fx.slice('s2').version }, { key: 's2', principal: agentPrincipal('c-one') });
+  assert.equal(agent.body.code, CODES.forbidden);
+  unchanged(fx, before);
+  const answer = await fx.reopen({ state: 'implemented', note: NOTE, version: fx.slice('s2').version }, { key: 's2' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.deepEqual([fx.slice('s2').state, fx.slice('s2').verified], ['implemented', null]);
+});

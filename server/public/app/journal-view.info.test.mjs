@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn, escapeRe } from './i18n-test-helper.mjs';
 
 // The sidebar row's ⓘ, on the real index.html in JSDOM (harness as in
 // journal-view.groups.test.mjs): one button stands for "an agent started
@@ -76,8 +77,8 @@ test('a row an agent started shows the ⓘ in its meta line and no marker pill; 
   assert.equal(button.getAttribute('type'), 'button');
   assert.equal(button.parentElement.classList.contains('conv-meta'), true);
   assert.equal(button.textContent, 'ⓘ');
-  assert.equal(button.getAttribute('aria-label'), 'Details: started by an agent');
-  assert.equal(button.getAttribute('title'), 'Details: started by an agent');
+  assert.equal(button.getAttribute('aria-label'), tEn('journal.rowInfo.details', { items: tEn('journal.rowInfo.startedByAgent') }));
+  assert.equal(button.getAttribute('title'), tEn('journal.rowInfo.details', { items: tEn('journal.rowInfo.startedByAgent') }));
   assert.equal(button.getAttribute('aria-haspopup'), 'menu');
   for (const selector of ['.conv-origin-marker', '.conv-watched-badge', '.conv-scheduled-badge']) {
     assert.equal(document.querySelector(`#conv-list ${selector}`), null, selector);
@@ -98,7 +99,7 @@ test('the ⓘ opens its menu under itself and never the row; Escape closes it an
   const menu = openMenu();
   assert.ok(menu);
   assert.deepEqual([...menu.children].map((node) => [node.dataset.menuItem, node.tagName, node.textContent]), [
-    ['origin', 'BUTTON', 'Started by an agent in “Garden planner”'],
+    ['origin', 'BUTTON', tEn('relays.origin.menuStartedInTitle', { title: 'Garden planner' })],
   ]);
   escape();
   assert.equal(openMenu(), null);
@@ -123,16 +124,16 @@ test('watched and scheduled join the same ⓘ as lines of text, each named in it
     { id: 'sch_fixture', session: { id: 'conv-water', title: 'Watering log' }, title: 'Morning round', text: 'Check the beds.', everyMinutes: 1440, once: false, nextFireAt: next },
   ]);
   journal.renderConvList();
-  assert.equal(infoOf('conv-seeds').getAttribute('aria-label'), 'Details: started by an agent, watched');
+  assert.equal(infoOf('conv-seeds').getAttribute('aria-label'), tEn('journal.rowInfo.details', { items: tEn('common.sep.list', { a: tEn('journal.rowInfo.startedByAgent'), b: tEn('journal.rowInfo.watched') }) }));
   const water = infoOf('conv-water');
-  assert.equal(water.getAttribute('aria-label'), 'Details: watched, scheduled');
+  assert.equal(water.getAttribute('aria-label'), tEn('journal.rowInfo.details', { items: tEn('common.sep.list', { a: tEn('journal.rowInfo.watched'), b: tEn('journal.rowInfo.scheduled') }) }));
   water.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
   const items = [...openMenu().children].map((node) => [node.dataset.menuItem, node.className, node.textContent]);
   assert.equal(items.length, 2);
-  assert.deepEqual(items[0], ['watched', 'context-menu-note', 'Watched by Garden planner']);
+  assert.deepEqual(items[0], ['watched', 'context-menu-note', tEn('relays.watched.by', { names: 'Garden planner' })]);
   assert.equal(items[1][0], 'scheduled');
   assert.equal(items[1][1], 'context-menu-note');
-  assert.match(items[1][2], /^Scheduled · next .+/);
+  assert.match(items[1][2], new RegExp(`^${escapeRe(tEn('relays.schedule.whatNext', { what: tEn('relays.schedule.scheduled'), next: '@@' })).replace('@@', '.+')}`));
   escape();
   assert.equal(infoOf('conv-plain'), null);
   applyRelayEventSubscriptions([]);
@@ -151,11 +152,11 @@ test('a menu of lines only takes the focus and names every watcher', async () =>
   water.focus();
   water.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 }));
   const menu = openMenu();
-  assert.deepEqual([...menu.children].map((node) => node.textContent), ['Watched by 2 sessions: Garden planner, Compost notes']);
+  assert.deepEqual([...menu.children].map((node) => node.textContent), [tEn('relays.watched.bySessions', { count: 2, names: 'Garden planner, Compost notes' })]);
   await settle();
   assert.equal(document.activeElement, menu, 'focus on the menu, so it is read out');
   assert.equal(menu.getAttribute('tabindex'), '-1');
-  assert.equal(menu.getAttribute('aria-label'), 'Watched by 2 sessions: Garden planner, Compost notes');
+  assert.equal(menu.getAttribute('aria-label'), tEn('relays.watched.bySessions', { count: 2, names: 'Garden planner, Compost notes' }));
   escape();
   assert.equal(openMenu(), null);
   assert.equal(document.activeElement, infoOf('conv-water'), 'Escape gives the focus back to the ⓘ');

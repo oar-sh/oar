@@ -126,7 +126,8 @@ export function createRelaySettingAccessors({ readSetting, getStmts, nowIso = ()
     return { ok: true, ms: parsed.ms };
   }
 
-  // Where a new milestone or slice goes: { milestones, slices }, each bottom or top.
+  // Where a new milestone or slice goes: { milestones, slices }, each bottom or top;
+  // and releaseOrder, how a project's page shows its release groups.
   function getProjectPlacement() {
     return readProjectPlacement(readSetting(PROJECT_PLACEMENT_SETTING_KEY));
   }

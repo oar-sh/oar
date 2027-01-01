@@ -19,6 +19,8 @@ import { isReasoningOffUnsupported, reasoningEffortOptionLabel, reasoningEffortO
 import { GEMINI_PLAN_PROVIDER, geminiPlanPickerEfforts, geminiPlanPickerModels } from './gemini-plan-picker.mjs';
 import { MODEL_BRIDGE_KINDS, isModelBridgeKind } from './model-bridge-kinds.mjs';
 import { CODEX_PLAN_PROVIDER, OPENAI_CODEX_PROVIDER } from './openai-codex-picker.mjs';
+import { QWEN_IMAGE_NEW_CHAT_PROVIDER, isQwenProviderType, qwenImageModelIds, qwenModelSelectorOptions } from './image-provider-ui.mjs';
+import { t } from './i18n-core.mjs';
 
 // The settings payload key of each bridge kind (provider readiness's).
 const BRIDGE_SETTINGS_KEY = Object.freeze({ 'openai-api': 'openaiApi', gemini: 'geminiApi' });
@@ -42,6 +44,8 @@ export function normalizePickerProvider(value = '') {
   if (normalized === GEMINI_PLAN_PROVIDER) return GEMINI_PLAN_PROVIDER;
   if (normalized === OPENAI_CODEX_PROVIDER) return OPENAI_CODEX_PROVIDER;
   if (normalized === CODEX_PLAN_PROVIDER) return CODEX_PLAN_PROVIDER;
+  // A Qwen Image chat (the `qwen` provider), New Chat's `qwen-image`.
+  if (isQwenProviderType(normalized)) return QWEN_IMAGE_NEW_CHAT_PROVIDER;
   return 'github';
 }
 
@@ -155,6 +159,8 @@ export function pickerModelIds(source = {}, providerType = 'github') {
   if (provider === OPENAI_CODEX_PROVIDER) return (Array.isArray(source?.settings?.openaiCodex?.models) ? source.settings.openaiCodex.models : []).map((id) => String(id || '').trim()).filter(Boolean);
   // Codex on the plan: its account's models, as its state lists them (Select Models' on).
   if (provider === CODEX_PLAN_PROVIDER) return (Array.isArray(source?.settings?.codexPlan?.models) ? source.settings.codexPlan.models : []).map((id) => String(id || '').trim()).filter(Boolean);
+  // Qwen Image's own models; the catalog lists none of them.
+  if (provider === QWEN_IMAGE_NEW_CHAT_PROVIDER) return qwenImageModelIds();
   const catalog = source?.catalog || {};
   if (!Array.isArray(catalog.models)) return [];
   return catalog.models
@@ -171,6 +177,7 @@ export function pickerModelIds(source = {}, providerType = 'github') {
 export function pickerModelChoices(source = {}, providerType = 'github') {
   const provider = normalizePickerProvider(providerType);
   if (provider === GEMINI_PLAN_PROVIDER) return geminiPlanPickerModels(source?.settings?.geminiPlan);
+  if (provider === QWEN_IMAGE_NEW_CHAT_PROVIDER) return qwenModelSelectorOptions();
   const isCloud = provider === CLAUDE_CLOUD_PROVIDER;
   const eligibleModels = pickerModelIds(source, provider);
   const hasAuto = eligibleModels.some((modelId) => modelId.toLowerCase() === 'auto');
@@ -216,7 +223,7 @@ export function pickerEffortLabel(source = {}, providerType = 'github', modelId 
 // takes (create_session's providers, shared/remote-relay-contract.mjs
 // REMOTE_RELAY_PROVIDERS; the test compares). They are the same words today;
 // the table keeps it explicit. Not offered for a pipeline step:
-// 'openai-image' (a step is a text turn; an image session needs images) and
+// 'openai-image' and 'qwen-image' (a step is a text turn; an image session needs images) and
 // 'claude-cloud' (it clones a repo and takes no cwd; the executor has no repo).
 export const PIPELINE_PROVIDER_FOR_PICKER = Object.freeze({
   github: 'github',
@@ -251,8 +258,9 @@ export function pickerProviderForPipeline(value = '') {
   return found ? found[0] : '';
 }
 
-const NOT_SET = '(not set)';
-const NOT_AVAILABLE = 'not available';
+// The lists' own words; values (provider, model and effort ids) stay as they are.
+const notSet = () => t('settingsPickers.pipeline.notSet', '(not set)');
+const notSetInherited = (inherited) => t('settingsPickers.pipeline.notSetInherited', '(not set): {inherited}', { inherited });
 
 /** A value of the file the list lacks: kept, selected, marked. */
 function keepUnknown(entries, current, { sameAs = (a, b) => a === b } = {}) {
@@ -260,7 +268,7 @@ function keepUnknown(entries, current, { sameAs = (a, b) => a === b } = {}) {
   if (current === undefined || current === '') return entries;
   if (entries.some((entry) => entry.value !== undefined && sameAs(entry.value, current))) return entries;
   const shown = typeof current === 'string' ? current : JSON.stringify(current);
-  return [...entries, { value: current, label: `${shown} (${NOT_AVAILABLE})`, unavailable: true }];
+  return [...entries, { value: current, label: t('settingsPickers.pipeline.unavailable', '{value} (not available)', { value: shown }), unavailable: true }];
 }
 
 /** An entry's value as the file has it, when the list writes it in another case. */
@@ -300,7 +308,7 @@ export function pipelineExecutorChoices(source = {}, { value = {}, inherited = {
   // Compared as written (see pickerProviderForPipeline); models and efforts
   // below match in any case, as the runtime lowercases those.
   const providerEntries = keepUnknown([
-    { value: undefined, label: inheritedProvider ? `${NOT_SET}: ${labelOf(inheritedProvider)}` : NOT_SET },
+    { value: undefined, label: inheritedProvider ? notSetInherited(labelOf(inheritedProvider)) : notSet() },
     ...providerList,
   ], ownProvider);
 
@@ -313,15 +321,15 @@ export function pipelineExecutorChoices(source = {}, { value = {}, inherited = {
   let modelList = [];
   if (listed && pickerProvider) {
     modelList = pickerModelChoices(source, pickerProvider);
-    if (!named) modelNote = `No provider set: the models of ${labelOf(effective)}, the default.`;
-    else if (!modelList.length) modelNote = `${labelOf(effective)} lists no models on this relay.`;
+    if (!named) modelNote = t('settingsPickers.pipeline.defaultProviderModels', 'No provider set: the models of {provider}, the default.', { provider: labelOf(effective) });
+    else if (!modelList.length) modelNote = t('settingsPickers.pipeline.noModels', '{provider} lists no models on this relay.', { provider: labelOf(effective) });
   } else {
     modelNote = named
-      ? `${effective} is not a provider on this relay's list: no models to pick.`
-      : `No provider set and ${effective} (the default) is off on this relay: no models to pick.`;
+      ? t('settingsPickers.pipeline.unknownProvider', "{provider} is not a provider on this relay's list: no models to pick.", { provider: effective })
+      : t('settingsPickers.pipeline.defaultProviderOff', 'No provider set and {provider} (the default) is off on this relay: no models to pick.', { provider: effective });
   }
   const modelEntries = keepUnknown(asWritten([
-    { value: undefined, label: inheritedModel ? `${NOT_SET}: ${inheritedModel}` : NOT_SET },
+    { value: undefined, label: inheritedModel ? notSetInherited(inheritedModel) : notSet() },
     ...modelList.map((choice) => ({ value: choice.value, label: choice.label })),
   ], ownModel, sameModel), ownModel, { sameAs: sameModel });
 
@@ -329,10 +337,10 @@ export function pipelineExecutorChoices(source = {}, { value = {}, inherited = {
   const effectiveModel = text(ownModel) || inheritedModel;
   const efforts = listed && pickerProvider && effectiveModel ? pickerEffortChoices(source, pickerProvider, effectiveModel) : [];
   let effortNote = '';
-  if (!effectiveModel) effortNote = 'Pick a model to see its efforts.';
-  else if (listed && pickerProvider && !efforts.length) effortNote = 'This model lists no efforts.';
+  if (!effectiveModel) effortNote = t('settingsPickers.pipeline.pickModel', 'Pick a model to see its efforts.');
+  else if (listed && pickerProvider && !efforts.length) effortNote = t('settingsPickers.pipeline.noEfforts', 'This model lists no efforts.');
   const effortEntries = keepUnknown(asWritten([
-    { value: undefined, label: NOT_SET },
+    { value: undefined, label: notSet() },
     ...efforts.map((effort) => {
       const { label, title } = pickerEffortLabel(source, pickerProvider, effectiveModel, effort);
       return { value: effort, label: label || effort, ...(title ? { title } : {}) };
@@ -403,7 +411,7 @@ export function pipelineExecutorWithProvider(source = {}, { value = {}, inherite
  */
 export function wordChoices(words = [], current = undefined) {
   return keepUnknown([
-    { value: undefined, label: NOT_SET },
+    { value: undefined, label: notSet() },
     ...(Array.isArray(words) ? words : []).map((word) => ({ value: word, label: String(word) })),
   ], current);
 }

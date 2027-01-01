@@ -44,7 +44,8 @@ import {
   normalizeCursorAllowanceSettings,
   resolveCursorBillingCycle,
 } from './plan-usage-cursor.mjs';
-import { fetchPersonalBillingUsage } from './github-billing-usage.mjs';
+import { BILLING_ERROR_CODES, billingErrorText, fetchPersonalBillingUsage } from './github-billing-usage.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // ─── contract ────────────────────────────────────────────────────────────────
 
@@ -167,7 +168,7 @@ const copilotSummary = {
 test('the Copilot card renders quota meters with a UTC-anchored reset', () => {
   const card = buildCopilotPlanCard({ summary: copilotSummary, capturedAt: '2026-08-08T00:00:00.000Z' });
   const premium = card.meters.find((meter) => meter.id === 'copilot-premium');
-  assert.equal(premium.label, 'AI credits');
+  assert.equal(premium.label, tEn('planUsage.copilot.creditsLabel'));
   assert.equal(premium.remaining, 400);
   assert.equal(premium.allowance, 1500);
   assert.equal(premium.utilization, 73.33);
@@ -181,15 +182,15 @@ test('the Copilot card renders quota meters with a UTC-anchored reset', () => {
 test('the premium bucket is labelled from the payload, falling back to entitlement size', () => {
   assert.deepEqual(
     resolvePremiumBucketLabel({ premiumInteractions: { unit: 'premium_requests', entitlement: 300 } }),
-    { label: 'Premium requests', unit: 'requests' },
+    { label: tEn('planUsage.copilot.premiumRequestsLabel'), unit: 'requests' },
   );
   assert.deepEqual(
     resolvePremiumBucketLabel({ premiumInteractions: { entitlement: 300 } }),
-    { label: 'Premium requests', unit: 'requests' },
+    { label: tEn('planUsage.copilot.premiumRequestsLabel'), unit: 'requests' },
   );
   assert.deepEqual(
     resolvePremiumBucketLabel({ premiumInteractions: { entitlement: 7000 } }),
-    { label: 'AI credits', unit: 'credits' },
+    { label: tEn('planUsage.copilot.creditsLabel'), unit: 'credits' },
   );
 });
 
@@ -267,8 +268,8 @@ test('the worker snapshot renders as an additive detail section', () => {
   );
   const rows = Object.fromEntries(section.rows.map((row) => [row.label, row.value]));
   // A turn costs a fraction of a credit; 2-decimal rounding would report "0".
-  assert.equal(rows['AI credits'], '0.004500');
-  assert.equal(rows['Input tokens'], '1200');
+  assert.equal(rows[tEn('planUsage.copilot.creditsLabel')], '0.004500');
+  assert.equal(rows[tEn('planUsage.copilot.worker.inputTokens')], '1200');
   assert.equal(rows.Overage, '2');
   assert.match(section.note, /gpt-5\.4-mini/);
 });
@@ -742,8 +743,8 @@ function liveAccount(overrides = {}) {
 test('live account usage normalizes to windows with severity, the scoped weekly window and the breakdown', () => {
   const live = normalizeClaudeAccountUsage(accountUsageBody());
   assert.deepEqual(live.windows, [
-    { id: 'five_hour', label: 'Current session (5 h)', emphasis: 'primary', utilization: 7, resetsAt: '2026-10-02T15:00:00.000Z', severity: 'normal' },
-    { id: 'seven_day', label: 'Weekly limit', emphasis: 'primary', utilization: 44, resetsAt: '2026-10-06T09:00:00.000Z', severity: 'warning' },
+    { id: 'five_hour', label: tEn('planUsage.claude.window.fiveHour'), emphasis: 'primary', utilization: 7, resetsAt: '2026-10-02T15:00:00.000Z', severity: 'normal' },
+    { id: 'seven_day', label: tEn('planUsage.claude.window.sevenDay'), emphasis: 'primary', utilization: 44, resetsAt: '2026-10-06T09:00:00.000Z', severity: 'warning' },
     { id: 'model_scoped:fable', label: 'Weekly Fable', emphasis: 'secondary', utilization: 21, resetsAt: '2026-10-06T09:00:00.000Z', severity: 'normal' },
   ]);
   assert.deepEqual(live.breakdown, [
@@ -795,8 +796,8 @@ test('with live account usage the Claude card is live, and the snapshot only sup
   assert.equal(card.planName, 'Max');
   // The snapshot's windows (opus, its own extra usage) are gone: the live body has none.
   assert.deepEqual(card.meters.map((meter) => [meter.id, meter.label, meter.utilization, meter.severity]), [
-    ['claude-five_hour', 'Current session (5 h)', 7, 'normal'],
-    ['claude-seven_day', 'Weekly limit', 44, 'warning'],
+    ['claude-five_hour', tEn('planUsage.claude.window.fiveHour'), 7, 'normal'],
+    ['claude-seven_day', tEn('planUsage.claude.window.sevenDay'), 44, 'warning'],
     ['claude-model_scoped:fable', 'Weekly Fable', 21, 'normal'],
   ]);
   assert.equal(card.meters[1].resetAt, '2026-10-06T09:00:00.000Z');
@@ -809,7 +810,7 @@ test('with live account usage the Claude card is live, and the snapshot only sup
     'claude-agents-day',
   ]);
   const byProduct = card.details[0];
-  assert.equal(byProduct.label, 'This week by product');
+  assert.equal(byProduct.label, tEn('planUsage.claude.byProduct.label'));
   assert.deepEqual(byProduct.rows, [
     { label: 'Claude Code', value: '82.5%', hint: null },
     { label: 'Chats', value: '17.5%', hint: null },
@@ -818,8 +819,8 @@ test('with live account usage the Claude card is live, and the snapshot only sup
   ]);
   assert.deepEqual(card.notes, [{
     id: 'claude-limit-resets',
-    text: 'Limit resets (full / 5-hour) are shown on claude.ai only.',
-    link: { label: 'Open the usage page', url: 'https://claude.ai/settings/usage' },
+    text: tEn('planUsage.claude.limitResetsNote'),
+    link: { label: tEn('planUsage.claude.openUsagePage'), url: 'https://claude.ai/settings/usage' },
     hours: null,
   }]);
 });
@@ -836,7 +837,7 @@ test('live account usage makes a card without any SDK snapshot', () => {
 test('a non-zero prepaid balance gets a credits row, a zero one does not', () => {
   const withBalance = buildClaudePlanCard({ account: liveAccount({ prepaid: { amount: 1875, currency: 'USD' } }) });
   const credits = withBalance.details.find((section) => section.id === 'claude-credits');
-  assert.deepEqual(credits.rows, [{ label: 'Prepaid credits', value: '$18.75', hint: 'Balance of the organisation', money: true }]);
+  assert.deepEqual(credits.rows, [{ label: tEn('planUsage.claude.credits.prepaid'), value: '$18.75', hint: tEn('planUsage.claude.credits.prepaidHint'), money: true }]);
 
   const euro = buildClaudePlanCard({ account: liveAccount({ prepaid: { amount: 500, currency: 'eur' } }) });
   assert.equal(euro.details.find((section) => section.id === 'claude-credits').rows[0].value, '5.00 EUR');
@@ -914,7 +915,7 @@ test('the session sections can be issued under another id and wording', () => {
   });
   assert.deepEqual(sections.map((section) => [section.id, section.label]), [['sample-session', 'Totals'], ['sample-models', 'Models']]);
   assert.deepEqual(sections[0].rows, [{
-    label: 'Cost', value: '$0.04', hint: 'as reported', tokens: { value: '1.5k tokens', hint: 'All models of the session, the four token kinds together' },
+    label: 'Cost', value: '$0.04', hint: 'as reported', tokens: { value: '1.5k tokens', hint: tEn('planUsage.claude.session.tokensHint') },
   }]);
   assert.deepEqual(buildClaudeSessionSections(null), []);
 });
@@ -1158,6 +1159,33 @@ test('the first candidate that reports usage wins and reports no error', async (
   assert.equal(result.error, null);
   assert.equal(result.denied, false);
   assert.deepEqual(result.timePeriod, { year: 2026, month: 8 });
+});
+
+test('each failure OAR words itself carries its code, the error the same English; GitHub\'s own text has none', async () => {
+  const C = BILLING_ERROR_CODES;
+  const english = {
+    [C.FORBIDDEN]: tEn('planUsage.copilot.billing.errorForbidden'),
+    [C.NO_REPORT]: tEn('planUsage.copilot.billing.errorNoReport'),
+    [C.NOT_AUTHORIZED]: tEn('planUsage.copilot.billing.errorNotAuthorized'),
+    [C.NO_USERNAME]: tEn('planUsage.copilot.billing.errorNoUsername'),
+    [C.NO_USAGE]: tEn('planUsage.copilot.billing.errorNoUsage'),
+    [C.UNAVAILABLE]: tEn('planUsage.copilot.billing.errorUnavailable'),
+  };
+  assert.match(english[C.FORBIDDEN], /manage_billing/);
+  for (const [code, text] of Object.entries(english)) assert.equal(billingErrorText('en', code), text, code);
+  assert.equal(billingErrorText('en', 'SOMETHING_ELSE'), '');
+  const read = (fetchImpl, login = 'octocat') => fetchPersonalBillingUsage({ token: 't', login, fetchImpl });
+  for (const [status, code] of [[403, C.FORBIDDEN], [404, C.NO_REPORT], [401, C.NOT_AUTHORIZED]]) {
+    const result = await read(failWith(status));
+    assert.deepEqual([result.error, result.errorCode], [english[code], code], String(status));
+  }
+  const empty = await read(async () => ({ ok: true, status: 200, json: async () => ({ usageItems: [] }) }));
+  assert.deepEqual([empty.error, empty.errorCode], [english[C.NO_USAGE], C.NO_USAGE]);
+  const noLogin = await read(async () => ({ ok: true, status: 200, json: async () => ({}) }), '');
+  assert.deepEqual([noLogin.error, noLogin.errorCode], [english[C.NO_USERNAME], C.NO_USERNAME]);
+  const server = await read(failWith(500));
+  assert.equal(server.errorCode, null);
+  assert.match(server.error, /500/);
 });
 
 test('an agent resumed without a checkpoint seeds the baseline instead of booking its lifetime', () => {

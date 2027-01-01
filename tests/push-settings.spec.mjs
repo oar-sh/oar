@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { relayBaseUrl, relayToken } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // Subscribe flow and settings UI for Web Push. Real push delivery needs a
 // push service (FCM) and cannot run here, so PushManager is stubbed via
@@ -80,6 +81,11 @@ test.describe.serial("push notification settings", () => {
 
   test("enabling the toggle subscribes and persists a device row", async ({ page, request }) => {
     await installPushStubs(page);
+    // A user agent naming no known platform or browser: the row's default
+    // label is the two fallback words.
+    await page.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "userAgent", { configurable: true, get: () => "e2e-agent" });
+    });
     await page.goto(`/?token=${encodeURIComponent(relayToken())}`);
     await page.waitForLoadState("networkidle");
     await openSettings(page);
@@ -89,7 +95,7 @@ test.describe.serial("push notification settings", () => {
     await toggle.check();
 
     await expect(page.locator("#push-settings-status")).toContainText("enabled on this device");
-    await expect(page.locator("#push-device-list")).toContainText("(this device)");
+    await expect(page.locator("#push-device-list")).toContainText(tEn("core.push.thisDevice", { name: "" }).trim());
     expect(await page.evaluate(() => window.__permissionRequests)).toBe(1);
 
     const response = await request.get(`${relayBaseUrl()}/api/push/devices`, { headers: authHeaders() });
@@ -98,6 +104,7 @@ test.describe.serial("push notification settings", () => {
     const device = devices.find((entry) => entry.endpoint === FAKE_ENDPOINT);
     expect(device).toBeTruthy();
     expect(device.preferences.enabled).toBe(true);
+    expect(device.label).toBe(`${tEn("core.push.deviceFallback")} ${tEn("core.push.browserFallback")}`);
     expect(device.preferences.content.preview).toBe("none");
 
     // Content preference controls should now be live; switching the preview
@@ -124,7 +131,7 @@ test.describe.serial("push notification settings", () => {
     // management case the device list exists for.
     await expect(page.locator("#push-device-list .push-device-row")).toHaveCount(1);
     page.on("dialog", (dialog) => dialog.accept());
-    await page.locator("#push-device-list button", { hasText: "Revoke" }).first().click();
+    await page.locator("#push-device-list button", { hasText: tEn("common.action.revoke") }).first().click();
 
     await expect
       .poll(async () => {

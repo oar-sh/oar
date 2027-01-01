@@ -14,6 +14,8 @@ export function shouldIncludeInPwaVersion(relativePath) {
   if (normalized === 'index.html' || normalized === 'sw.js' || normalized === 'manifest.webmanifest') return true;
   if (/^app-icon(?:-light)?(?:-maskable)?(?:-\d+)?\.(?:png|svg)$/i.test(normalized)) return true;
   if (/^favicon\.ico$/i.test(normalized)) return true;
+  // The language bundles count: a deploy that only changes texts is a new shell.
+  if (/^app\/i18n\/dist\/[a-z-]+\.json$/.test(normalized)) return true;
   if (normalized.startsWith('app/')) {
     const ext = path.extname(normalized).toLowerCase();
     return ext === '.js' || ext === '.mjs' || ext === '.css' || ext === '.html';

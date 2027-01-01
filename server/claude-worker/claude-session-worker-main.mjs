@@ -25,6 +25,7 @@ import {
   resolveDeliveredClaudeBackgroundCommandLimitMs,
 } from '../../shared/claude-background-command-limit.mjs';
 import { resolveDeliveredSafeFolders } from '../../shared/claude-safe-folders.mjs';
+import { DEFAULT_SAFETY_CHECK_TIMEOUT_MS, resolveDeliveredSafetyCheckTimeoutMs } from '../../shared/question-timeout.mjs';
 import { installWorkerCrashGuard } from '../../shared/worker-crash-guard.mjs';
 import { createClaudeSessionRunner } from './claude-session-process.mjs';
 import { startClaudeSession } from './claude-sdk-adapter.mjs';
@@ -102,6 +103,8 @@ export async function runClaudeSessionWorker({
   // The relay's safe folders (Settings → Security); same piggyback, read at
   // each person-only ask. None until the first delivery.
   let safeFolders = null;
+  // How long its Safety check cards wait (ms); same piggyback, read at each ask.
+  let safetyCheckTimeoutMs = DEFAULT_SAFETY_CHECK_TIMEOUT_MS;
   // The session's tool selection: OAR_SESSION_TOOLS at launch, then the same
   // piggyback. A policy session ignores it (its launch path is stricter).
   let sessionTools = sessionToolsFromEnv(process.env);
@@ -163,6 +166,7 @@ export async function runClaudeSessionWorker({
     getAttribution: () => attribution,
     getBackgroundCommandLimitMs: () => backgroundCommandLimitMs,
     getSafeFolders: () => safeFolders,
+    getSafetyCheckTimeoutMs: () => safetyCheckTimeoutMs,
     // A readiness flip is a hold starting or ending (question card,
     // compaction, a turn-opening delivery): the steering snapshot changed
     // with it, so it goes out now rather than on the next 10 s heartbeat.
@@ -258,6 +262,7 @@ export async function runClaudeSessionWorker({
       attribution = resolveDeliveredAttribution(attribution, pending?.settings);
       backgroundCommandLimitMs = resolveDeliveredClaudeBackgroundCommandLimitMs(backgroundCommandLimitMs, pending?.settings);
       safeFolders = resolveDeliveredSafeFolders(safeFolders, pending?.settings);
+      safetyCheckTimeoutMs = resolveDeliveredSafetyCheckTimeoutMs(safetyCheckTimeoutMs, pending?.settings);
       sessionTools = resolveDeliveredSessionTools(sessionTools, pending?.settings);
       mcpGateway = resolveDeliveredMcpGateway(mcpGateway, pending?.settings);
       try {

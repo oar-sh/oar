@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { relayToken, relayDbPath } from "./e2e-env.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // Two browser contexts on one conversation stand in for two devices. Before
 // the fix an idle device re-saved its stale (usually empty) composer over the
@@ -204,7 +205,7 @@ test("a simultaneous edit keeps the newest keystroke and offers the other text b
     await expect.poll(() => readDraftText(conversationId), { timeout: 10_000 }).toBe("typed on device B");
     const restore = deviceB.page.locator("#relay-toast .relay-toast-action");
     await expect(restore).toBeVisible();
-    await expect(restore).toHaveText("Restore");
+    await expect(restore).toHaveText(tEn("transcript.draft.restore"));
     await expect(deviceB.page.locator("#relay-toast")).toContainText("another device");
     expect(deviceB.draftPatches.at(-1)?.draftText).toBe("typed on device B");
 

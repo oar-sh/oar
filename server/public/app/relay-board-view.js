@@ -18,6 +18,7 @@ import {
   submitRelayBoardAction as submitRelayBoardActionApi,
 } from './api-client.js';
 import { planBoardConfirmText } from './plan-board-shared.mjs';
+import { t } from './i18n-core.mjs';
 import { renderMarkdownPreview } from './router.js';
 import { attachCodeCopyButtons } from './code-copy.mjs';
 import { beginOwnSend, followsTranscriptEnd, refreshJumpButton, scrollAfterOwnSend } from './transcript-jump-bottom-view.mjs';
@@ -123,7 +124,7 @@ function buildBoardSection(board, { duplicate, standalone = false }) {
   section.dataset.boardId = board.id;
   section.dataset.boardKey = boardRenderKey(board, { duplicate });
 
-  const title = String(board.title || 'Plan ready for review').trim();
+  const title = String(board.title || t('relays.board.defaultTitle', 'Plan ready for review')).trim();
   const parts = [];
   if (!duplicate) {
     parts.push(`<div class="relay-board-head">${escHtml(title)}</div>`);
@@ -242,7 +243,7 @@ export async function actOnRelayBoard(boardId, actionId, { board: shown = null, 
     let settled = r?.board || null;
     // Settled by the other view (or another page) meanwhile: show what was chosen.
     if (!settled && status === 409) settled = (await loadRelayBoardApi(id))?.board || null;
-    if (!settled) throw new Error('Failed to submit board action');
+    if (!settled) throw new Error(t('relays.board.submitFailed', 'Failed to submit board action'));
     // Kept once it is settled: the reply goes on showing the plan and says
     // what was chosen.
     relayBoards.set(id, settled);
@@ -251,7 +252,7 @@ export async function actOnRelayBoard(boardId, actionId, { board: shown = null, 
     return settled;
   } catch (error) {
     controls.forEach((control) => { control.disabled = false; });
-    alert(error.message || 'Failed to submit board action');
+    alert(error.message || t('relays.board.submitFailed', 'Failed to submit board action'));
     return null;
   }
 }

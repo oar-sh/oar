@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { expect, test } from "@playwright/test";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { apiOf } from "./helpers/browser-signin.mjs";
@@ -21,7 +22,7 @@ import { telegramFakeOverrides } from "./telegram-fake-preload.mjs";
  * - Make a start code: the /start command, the t.me link, the expiry; the
  *   fake's user sends it and the chat links ("unlink first");
  * - a refused token stops the poll, with Restart polling;
- * - a flag, a token replacement, Unlink chat, Remove.
+ * - a flag (Approval cards too), a token replacement, Unlink chat, Remove.
  *
  * No screenshot, video or trace: a token must not end up in a test artefact.
  */
@@ -56,7 +57,7 @@ test("Settings → Bots: add, start code, chat link, poll state, flags, token, u
   await page.waitForFunction(() => typeof window.openSettingsModal === "function");
   await page.evaluate(() => window.openSettingsModal("bots"));
   await expect(page.locator("#settings-panel-bots")).toBeVisible();
-  await expect(page.locator("#bots-status")).toHaveText("No bot is added.");
+  await expect(page.locator("#bots-status")).toHaveText(tEn('bots.list.empty'));
 
   // Add: a password field, emptied on Add; the relay checks the token with the fake.
   const tokenField = page.locator("#bots-add-token");
@@ -68,7 +69,7 @@ test("Settings → Bots: add, start code, chat link, poll state, flags, token, u
   await expect(card).toHaveCount(1);
   await expect(tokenField).toHaveValue("");
   await expect(card.locator(".bots-bot-name")).toHaveText("Phone · @home_test_bot");
-  await expect(card.locator(".bots-poll-state")).toHaveText(/^Running/);
+  await expect(card.locator(".bots-poll-state")).toHaveText(new RegExp(`^${escapeRe(tEn('bots.poll.running'))}`));
   expect(telegram.calls("getMe").length).toBeGreaterThan(0);
   expect((await pageStorage(page)).includes("TEST-not-a-real")).toBe(false);
   expect((await page.content()).includes("TEST-not-a-real")).toBe(false);
@@ -87,7 +88,7 @@ test("Settings → Bots: add, start code, chat link, poll state, flags, token, u
   await expect(card.locator(".bots-code-input")).toHaveValue(/^\/start [A-HJ-NP-Z2-9]{8}$/);
   const code = (await card.locator(".bots-code-input").inputValue()).slice("/start ".length);
   await expect(card.locator(".bots-code-link")).toHaveAttribute("href", `https://t.me/home_test_bot?start=${code}`);
-  await expect(card.locator(".bots-code-expiry")).toHaveText(/^Works once/);
+  await expect(card.locator(".bots-code-expiry")).toHaveText(new RegExp(`^${escapeRe(tEn('bots.code.expiryMinutes', { minutes: 'X' }).split('X')[0])}`));
 
   // The user sends it; the relay links the chat and says so there.
   telegram.pushMessage(`/start ${code}`);
@@ -95,21 +96,44 @@ test("Settings → Bots: add, start code, chat link, poll state, flags, token, u
   // The page reads the list again while a code is up.
   await expect(card.locator(".bots-code")).toHaveCount(0, { timeout: 15_000 });
   await expect(card.locator('[data-bot-action="code"]')).toHaveCount(0);
-  await expect(card.locator(".bots-chat-state")).toHaveText(/unlink this one first/);
+  await expect(card.locator(".bots-chat-state")).toHaveText(tEn('bots.chat.linked'));
 
   // Telegram refuses the token: the poll stops and says why; Restart polling.
   telegram.refuse(true);
   await expect.poll(async () => (await api("/api/bots")).payload.bots[0].poll.state, { timeout: 15_000 }).toBe("unauthorized");
   await page.evaluate(() => window.dispatchEvent(new CustomEvent("oar:settings-tab-shown", { detail: { tab: "bots" } })));
-  await expect(card.locator(".bots-poll-state")).toHaveText(/does not accept the bot's token/);
+  await expect(card.locator(".bots-poll-state")).toContainText(tEn('bots.poll.unauthorized'));
   telegram.refuse(false);
   await card.locator('[data-bot-action="restart"]').click();
-  await expect(card.locator(".bots-poll-state")).toHaveText(/^Running/);
+  await expect(card.locator(".bots-poll-state")).toHaveText(new RegExp(`^${escapeRe(tEn('bots.poll.running'))}`));
 
   // A flag.
   await card.locator('input[data-flag="forwardErrors"]').check();
   await expect.poll(async () => (await api("/api/bots")).payload.bots[0].flags.forwardErrors).toBe(true);
   await expect(card.locator('input[data-flag="forwardUrgent"]')).toBeChecked();
+
+  // Approval cards: its row, off by default; checked, the relay keeps it.
+  const approvals = card.locator('input[data-flag="forwardApprovals"]');
+  await expect(approvals).not.toBeChecked();
+  await expect(card.locator("label", { hasText: tEn('bots.flag.forwardApprovals') })).toHaveAttribute("title", tEn('bots.flag.forwardApprovalsHelp'));
+  await approvals.check();
+  await expect.poll(async () => (await api("/api/bots")).payload.bots[0].flags.forwardApprovals).toBe(true);
+  expect((await api("/api/bots")).payload.bots[0].flags.forwardErrors).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("oar:settings-tab-shown", { detail: { tab: "bots" } })));
+  await expect(approvals).toBeChecked();
+
+  // Language: the last active device by default; a language chosen is kept
+  // with the bot's settings, the flags stay as they were.
+  const language = card.locator("select[data-bot-locale]");
+  await expect(language).toHaveValue("");
+  await expect(language.locator("option").first()).toHaveText(tEn('bots.locale.lastDevice'));
+  await language.selectOption("de");
+  await expect.poll(async () => (await api("/api/bots")).payload.bots[0].locale).toBe("de");
+  expect((await api("/api/bots")).payload.bots[0].flags.forwardApprovals).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("oar:settings-tab-shown", { detail: { tab: "bots" } })));
+  await expect(language).toHaveValue("de");
+  await language.selectOption("");
+  await expect.poll(async () => (await api("/api/bots")).payload.bots[0].locale).toBe("");
 
   // Replace the token: write only, the field emptied; the relay checks it with the fake.
   const replace = card.locator(".bots-replace-token input");
@@ -119,7 +143,7 @@ test("Settings → Bots: add, start code, chat link, poll state, flags, token, u
   await card.locator('[data-bot-action="token"]').click();
   await expect.poll(() => telegram.calls("getMe").length).toBeGreaterThan(getMeBefore);
   await expect(card.locator(".bots-replace-token input")).toHaveValue("");
-  await expect(card.locator(".bots-poll-state")).toHaveText(/^Running/);
+  await expect(card.locator(".bots-poll-state")).toHaveText(new RegExp(`^${escapeRe(tEn('bots.poll.running'))}`));
   expect((await pageStorage(page)).includes("TEST-not-a-real")).toBe(false);
 
   // Unlink, then a code can be made again.
@@ -130,6 +154,6 @@ test("Settings → Bots: add, start code, chat link, poll state, flags, token, u
   // Remove.
   await card.locator('[data-bot-action="remove"]').click();
   await expect(card).toHaveCount(0);
-  await expect(page.locator("#bots-status")).toHaveText("No bot is added.");
+  await expect(page.locator("#bots-status")).toHaveText(tEn('bots.list.empty'));
   expect((await api("/api/bots")).payload.bots).toEqual([]);
 });

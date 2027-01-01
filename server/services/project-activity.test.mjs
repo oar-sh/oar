@@ -24,6 +24,7 @@ import {
   PROJECT_ACTIVITY_WAITING_MAX,
   cleanActivity,
   createProjectActivityGather,
+  inProgressClaims,
 } from './project-activity.mjs';
 
 // What a paired relay answers of a project's sessions and cards, and how the
@@ -254,7 +255,7 @@ test('cleanActivity keeps the listed fields only, open cards only, 200 of each a
 
 // ─── The home side ───────────────────────────────────────────────────────────
 
-function home({ relays, answer, usage = () => null }) {
+function home({ relays, answer, usage = () => null, claims = undefined }) {
   const clock = { now: Date.parse('2026-12-01T10:00:00.000Z') };
   const calls = [];
   let running = 0;
@@ -272,7 +273,7 @@ function home({ relays, answer, usage = () => null }) {
       }
     },
   };
-  const gather = createProjectActivityGather({ registry: { list: () => relays }, client, selfRelayId: () => HOME, usage, now: () => clock.now });
+  const gather = createProjectActivityGather({ registry: { list: () => relays }, client, selfRelayId: () => HOME, usage, now: () => clock.now, ...(claims ? { claims } : {}) });
   return { clock, calls, gather, most: () => most };
 }
 
@@ -311,6 +312,30 @@ test('a live refresh asks no relay; the page opening asks each, once per 30 s, a
   assert.equal(late.error, 'The relay did not answer in 5 s.');
   assert.equal(late.seenAt, first.seenAt);
   assert.deepEqual(late.sessions, first.sessions);
+});
+
+test('lastState: a kept answer says the relay\'s last asking failed or that it is offline now; a live refresh still leaves it out', async () => {
+  let fail = null;
+  const relay = { ...lab };
+  const h = home({ relays: [relay], answer: async () => { if (fail) throw fail; return reply(); } });
+  const pick = ([row]) => ({ reachable: row.reachable, error: row.error });
+  assert.deepEqual(pick(await h.gather.gather('prj_walnut', { lastState: true })), { reachable: true, error: undefined }, 'never asked: nothing known against it');
+  await h.gather.gather('prj_walnut', { ask: true });
+  fail = Object.assign(new Error('The relay did not answer in 5 s.'), { code: 'REMOTE_RELAY_TIMEOUT' });
+  h.clock.now += PROJECT_ACTIVITY_ASK_EVERY_MS;
+  await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual(pick(await h.gather.gather('prj_walnut')), { reachable: true, error: undefined });
+  assert.deepEqual(pick(await h.gather.gather('prj_walnut', { lastState: true })), { reachable: false, error: 'The relay did not answer in 5 s.' });
+  assert.deepEqual(pick(await h.gather.gather('prj_walnut', { keptOnly: true, lastState: true })), { reachable: false, error: 'The relay did not answer in 5 s.' });
+  // It answers again: the failure is gone.
+  fail = null;
+  h.clock.now += PROJECT_ACTIVITY_ASK_EVERY_MS;
+  await h.gather.gather('prj_walnut', { ask: true });
+  assert.deepEqual(pick(await h.gather.gather('prj_walnut', { lastState: true })), { reachable: true, error: undefined });
+  // Offline in the registry now, before any asking.
+  relay.lastStatus = 'offline';
+  assert.equal((await h.gather.gather('prj_walnut', { lastState: true }))[0].reachable, false);
+  assert.equal((await h.gather.gather('prj_walnut'))[0].reachable, true);
 });
 
 test('a kept answer older than 24 h shows no sessions, cards or group names, only when it came (stale); its usage stays', async () => {
@@ -431,4 +456,59 @@ test('a relay\'s usage is kept with its time; after a restart a sleeping relay s
   const bare = home({ relays: [lab], answer: async () => reply({ usage }), usage: () => { throw new Error('no database'); } });
   const [plain] = await bare.gather.gather('prj_walnut', { ask: true });
   assert.equal(plain.usage.sliceTurns[0].turns, 2);
+});
+
+// ─── Claimers ────────────────────────────────────────────────────────────────
+
+test('the answer: the claimers the home names work by a turn or a background sub-agent, linked to another project or to none; an idle one does not; none is named by title, an unknown id is left out', async () => {
+  const r = pairedRelay({ tracker: (db) => createSessionActivityTracker({ db, now: () => Date.parse(AT), setTimer: () => ({}), clearTimer: () => {}, logger: quiet }) });
+  r.session('c-turn', { title: MARKER, ref: null });
+  r.session('c-agent', { title: MARKER, ref: { homeRelayId: OTHER, projectId: 'prj_hazel', setAt: AT } });
+  r.session('c-idle', { title: MARKER, ref: null });
+  r.db.prepare(`INSERT INTO queue (id, conversation_id, text, timestamp, status) VALUES ('q-turn', 'c-turn', ?, ?, 'processing')`).run(MARKER, AT);
+  r.db.prepare(`
+    INSERT INTO subagent_runs (id, queue_message_id, conversation_id, display_name, status, started_at, updated_at, background)
+    VALUES ('toolu_fixture_claim', 'q-fixture', 'c-agent', 'paint the rails', 'running', ?, ?, 1)`).run(AT, AT);
+  const { status, body } = await r.call(HOME_ENTRY, { projectId: 'prj_walnut', homeRelayId: HOME, claimers: ['c-turn', 'c-agent', 'c-idle', 'c-unknown', 7] });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(body.claimers, [
+    { id: 'c-turn', working: true },
+    { id: 'c-agent', working: true, waitingOn: 'paint the rails' },
+    { id: 'c-idle', working: false },
+  ]);
+  assert.deepEqual(body.sessions, [], 'a claimer is no session of the project');
+  assert.ok(!JSON.stringify(body).includes(MARKER));
+  // Not asked: no claimers.
+  assert.equal('claimers' in (await r.call(HOME_ENTRY, { projectId: 'prj_walnut', homeRelayId: HOME })).body, false);
+});
+
+test('inProgressClaims: the claims of in-progress slices only', () => {
+  const claimed = (conversationId, relayId) => ({ conversationId, relayId, at: AT });
+  const view = { milestones: [
+    { slices: [{ state: 'in_progress', claimed: claimed('c-a', SELF) }, { state: 'implemented', claimed: claimed('c-b', SELF) }] },
+    { slices: [{ state: 'in_progress', claimed: { conversationId: 'c-c' } }, { state: 'in_progress', claimed: null }] },
+  ] };
+  assert.deepEqual(inProgressClaims(view), [{ relayId: SELF, conversationId: 'c-a' }, { relayId: '', conversationId: 'c-c' }]);
+  assert.deepEqual(inProgressClaims(null), []);
+});
+
+test('the home names each relay its own claimers, keeps what it answers of them, and asks as before when there are none', async () => {
+  const shed = { ...OTHER_ENTRY, lastStatus: 'online' };
+  const h = home({
+    relays: [lab, shed],
+    claims: () => [{ relayId: SELF, conversationId: 'c-far' }, { relayId: HOME, conversationId: 'c-here' }],
+    answer: async (relay) => (relay.id === 'r-lab' ? reply({ claimers: [{ id: 'c-far', working: true, title: MARKER }] }) : reply({ sessions: [] })),
+  });
+  const rows = await h.gather.gather('prj_walnut', { ask: true });
+  const args = Object.fromEntries(h.calls.map((call) => [call.relay, call.body.args]));
+  assert.deepEqual(args['r-lab'].claimers, ['c-far']);
+  assert.equal('claimers' in args['r-shed'], false);
+  assert.deepEqual(rows.find((row) => row.id === 'r-lab').claimers, [{ id: 'c-far', working: true }]);
+  assert.equal('claimers' in rows.find((row) => row.id === 'r-shed'), false);
+  // A live refresh: the kept answer, claimers included.
+  assert.deepEqual((await h.gather.gather('prj_walnut')).find((row) => row.id === 'r-lab').claimers, [{ id: 'c-far', working: true }]);
+  // A claims read that throws: asked as before.
+  const broken = home({ relays: [lab], claims: () => { throw new Error('gone'); }, answer: async () => reply() });
+  await broken.gather.gather('prj_walnut', { ask: true });
+  assert.equal('claimers' in broken.calls[0].body.args, false);
 });

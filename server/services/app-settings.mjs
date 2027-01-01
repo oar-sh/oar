@@ -21,6 +21,7 @@ import {
 } from '../../shared/subagent-record-retention.mjs';
 import { normalizePwaAppName, readPwaAppNameSetting } from '../../shared/pwa-app-name.mjs';
 import { parseTurnCeilingUpdate, readTurnCeilingSetting } from '../../shared/turn-ceiling.mjs';
+import { UI_LOCALE_LAST_SETTING_KEY, normalizeUiLocale } from '../i18n.mjs';
 
 const TURN_CEILING_SETTING_KEY = 'turn_ceiling_minutes';
 const PWA_APP_NAME_SETTING_KEY = 'pwa_app_name';
@@ -108,6 +109,30 @@ export function createAppSettings(deps) {
     return { ok: true, appName: normalized.value };
   }
 
+  /** The last active device's locale, or '' when no device told one yet. */
+  function getUiLocaleLast() {
+    return normalizeUiLocale(deps.readAppSettingValue(UI_LOCALE_LAST_SETTING_KEY));
+  }
+
+  /**
+   * Stores the last active device's locale. With that device's `deviceId`,
+   * its push subscriptions take the locale too (deps.onDeviceUiLocale).
+   */
+  function setUiLocaleLast(rawValue, { deviceId = '' } = {}) {
+    const { stmts } = deps;
+    if (typeof stmts?.upsertAppSetting?.run !== 'function') {
+      return { ok: false, status: 500, error: 'Locale settings are unavailable' };
+    }
+    const locale = normalizeUiLocale(rawValue);
+    if (!locale) return { ok: false, status: 400, error: 'locale must be one of the supported locales' };
+    if (getUiLocaleLast() !== locale) stmts.upsertAppSetting.run(UI_LOCALE_LAST_SETTING_KEY, locale, new Date().toISOString());
+    const device = String(deviceId ?? '').trim().slice(0, 200);
+    if (device && typeof deps.onDeviceUiLocale === 'function') {
+      try { deps.onDeviceUiLocale(device, locale); } catch {}
+    }
+    return { ok: true, locale };
+  }
+
   return {
     getTurnCeilingMinutes,
     setTurnCeilingMinutes,
@@ -117,5 +142,7 @@ export function createAppSettings(deps) {
     setSharePathPrivacyMode,
     getPwaAppName,
     setPwaAppName,
+    getUiLocaleLast,
+    setUiLocaleLast,
   };
 }

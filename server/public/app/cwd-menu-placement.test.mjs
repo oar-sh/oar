@@ -126,8 +126,8 @@ test('resolveActiveOptionIndex clamps at both ends and handles an empty list', (
 // no path semantics are involved, so the win32 fixtures behave the same anywhere.
 test('resolveTypeaheadIndex matches label or path prefixes and wraps', () => {
   const entries = [
-    { label: 'Current session CWD', path: 'C:\\git\\copilot-remote' },
-    { label: 'Relay workspace', path: 'C:\\git\\other' },
+    { label: 'Current session CWD', path: 'C:\\git\\copilot-remote' }, // i18n-ignore: type-ahead fixture input
+    { label: 'Relay workspace', path: 'C:\\git\\other' }, // i18n-ignore: type-ahead fixture input
     { label: 'Recent CWD 1', path: 'D:\\work\\alpha' },
   ];
   assert.equal(resolveTypeaheadIndex(entries, 'relay'), 1);

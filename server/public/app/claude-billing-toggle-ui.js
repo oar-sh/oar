@@ -5,7 +5,7 @@
 // the relay's billing route; the relay's answer and its `conversation_billing`
 // events (usage-limit-ui.js keeps them per chat) redraw it.
 
-import { switchConversationBilling } from './api-client.js';
+import { errorText, switchConversationBilling } from './api-client.js';
 import { claudeApiSettingsState, onClaudeApiSettingsChange } from './claude-api-settings-ui.js';
 import {
   CLAUDE_BILLING_CACHE_WARNING,
@@ -20,6 +20,7 @@ import {
 } from './codex-billing-toggle-ui.js';
 import { noteTakenPreferences } from './conversation-preferences.mjs';
 import { conversations, currentConvId, showTransientRelayNotice } from './store.js';
+import { t } from './i18n-core.mjs';
 import { conversationBillingState, onConversationBillingChange, setConversationBilling } from './usage-limit-ui.js';
 
 const ROW_ID = 'claude-billing-toggle';
@@ -131,7 +132,7 @@ export function renderClaudeBillingToggle() {
   const label = document.createElement('span');
   label.className = 'claude-billing-label';
   label.id = 'claude-billing-toggle-label';
-  label.textContent = 'Billing';
+  label.textContent = t('claude.billing.label', 'Billing');
   const group = document.createElement('div');
   group.className = 'claude-billing-options';
   group.setAttribute('role', 'group');
@@ -193,7 +194,7 @@ export async function switchClaudeBilling(conversationId, to) {
     inFlightConversationIds.delete(id);
   }
   if (!result?.ok) {
-    showTransientRelayNotice(`Not switched: ${result?.error || 'the relay refused it.'}`, 7000);
+    showTransientRelayNotice(t('claude.billing.notSwitched', 'Not switched: {reason}', { reason: errorText(result) || t('claude.billing.refused', 'the relay refused it.') }), 7000);
     closeRefusedSide(id, to, result);
     renderClaudeBillingToggle();
     return result;

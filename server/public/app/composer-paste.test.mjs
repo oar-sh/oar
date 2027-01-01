@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 import {
   extractPastedFiles,
   extractDroppedFiles,
@@ -134,6 +136,16 @@ test('planAttachmentMerge accepts everything below the cap', () => {
 
 test('overCapNoticeText only speaks up when something was dropped', () => {
   assert.equal(overCapNoticeText(0, 6), '');
-  assert.equal(overCapNoticeText(1, 6), 'Only 6 attachments allowed — 1 file was dropped.');
-  assert.equal(overCapNoticeText(3, 6), 'Only 6 attachments allowed — 3 files were dropped.');
+  assert.equal(overCapNoticeText(1, 6), tEn('composer.overCap', { count: 1, max: '6' }));
+  assert.match(overCapNoticeText(1, 6), /\b6\b.*\b1\b/);
+  assert.equal(overCapNoticeText(3, 6), tEn('composer.overCap', { count: 3, max: '6' }));
+  assert.notEqual(overCapNoticeText(3, 6), overCapNoticeText(1, 6).replace('1', '3'), 'the plural form');
+});
+
+test('an English UI writes the cap ungrouped as RC3 did ("1200"); another UI groups it in its locale', (t) => {
+  t.after(() => setActiveLocale('en'));
+  setActiveLocale('en', {}, 'de-DE');
+  assert.equal(overCapNoticeText(2, 1200), tEn('composer.overCap', { count: 2, max: '1200' }));
+  setActiveLocale('de', {}, 'de-DE');
+  assert.match(overCapNoticeText(2, 1200), /1\.200/);
 });

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -61,7 +64,7 @@ test('a paused turn says when it carries on, with Resume now and Cancel', () => 
   assert.equal(banner().hidden, false);
   assert.equal(banner().dataset.state, 'paused');
   assert.equal(bannerText(), `⏸ Paused at the Claude 5-hour limit — carries on at ${ui.formatUsageLimitTime(pause.resumeAt)}`);
-  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('common.action.cancel')]);
 });
 
 test('a pause of another conversation does not show here', () => {
@@ -89,7 +92,7 @@ test('a pause that waits for the user stays after the reset', () => {
   assert.equal(bannerText(), `⏸ Paused at the Claude weekly limit — resets ${ui.formatUsageLimitTime(pause.resetsAt)}`);
   ui.setUsageLimitConversation(CONV, { pause: { ...pause, resetsAt: inMinutes(-5) }, providerType: 'claude' });
   assert.equal(bannerText(), '⏸ Paused at the Claude weekly limit — the limit has reset');
-  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('common.action.cancel')]);
 });
 
 test('a warning before the limit shows in a Claude conversation, on one line', () => {
@@ -102,7 +105,7 @@ test('a warning before the limit shows in a Claude conversation, on one line', (
   assert.equal(bannerText(), `⚠ Claude 96 % 5-hour · resets ${ui.formatUsageLimitShortTime(state.resetsAt)}`);
   assert.equal(banner().querySelector('.usage-limit-text').title, full);
   assert.deepEqual(buttons(), ['✕']);
-  assert.equal(banner().querySelector('.usage-limit-dismiss').getAttribute('aria-label'), 'Hide');
+  assert.equal(banner().querySelector('.usage-limit-dismiss').getAttribute('aria-label'), tEn('common.action.hide'));
 });
 
 test('a tap on the one-line warning opens the full sentence, and another closes it', () => {
@@ -148,8 +151,10 @@ test('the paused form is not the one-line form', () => {
 test('the short line names the window, the percentage and the reset', () => {
   const now = new Date(2026, 8, 28, 21, 0, 0).getTime();
   const tomorrow = new Date(2026, 8, 29, 4, 0, 0).toISOString();
-  const clock = new Date(tomorrow).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const day = new Date(tomorrow).toLocaleDateString([], { weekday: 'short' });
+  // An English UI formats in the browser's locale, as RC3's toLocale* did: en-US here, de-DE below.
+  setActiveLocale('en', {}, 'en-US');
+  const clock = '04:00 AM';
+  const day = 'Tue';
   const weekly = { ...warning(), rateLimitType: 'seven_day', label: 'weekly limit', utilization: 0.94, resetsAt: tomorrow };
   assert.equal(ui.usageLimitAccountShortText(weekly, now), `⚠ Claude 94 % weekly · resets ${day} ${clock}`);
   assert.equal(
@@ -158,7 +163,15 @@ test('the short line names the window, the percentage and the reset', () => {
   );
   assert.equal(ui.usageLimitAccountShortText({ ...weekly, utilization: 0.5 }, now), '');
   const today = new Date(2026, 8, 28, 22, 1, 0).toISOString();
-  assert.equal(ui.formatUsageLimitShortTime(today, now), new Date(today).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  assert.equal(ui.formatUsageLimitShortTime(today, now), '10:01 PM');
+  assert.equal(ui.formatUsageLimitShortTime(tomorrow, now), 'Tue 04:00 AM');
+  setActiveLocale('en', {}, 'de-DE');
+  try {
+    assert.equal(ui.formatUsageLimitShortTime(today, now), '22:01');
+    assert.equal(ui.formatUsageLimitShortTime(tomorrow, now), 'Di 04:00');
+  } finally {
+    setActiveLocale('en');
+  }
 });
 
 test('a warning does not show in a conversation of another provider', () => {
@@ -210,8 +223,17 @@ test('a time on another day names the day', () => {
   const now = new Date(2026, 8, 28, 21, 0, 0).getTime();
   const today = new Date(2026, 8, 28, 22, 1, 0).toISOString();
   const later = new Date(2026, 9, 1, 9, 0, 0).toISOString();
-  assert.equal(ui.formatUsageLimitTime(today, now), new Date(today).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-  assert.ok(ui.formatUsageLimitTime(later, now).endsWith(`, ${new Date(later).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`));
+  // What RC3's toLocale* printed in an en-US and a de-DE browser.
+  setActiveLocale('en', {}, 'en-US');
+  assert.equal(ui.formatUsageLimitTime(today, now), '10:01 PM');
+  assert.equal(ui.formatUsageLimitTime(later, now), 'Thu, Oct 1, 09:00 AM');
+  setActiveLocale('en', {}, 'de-DE');
+  try {
+    assert.equal(ui.formatUsageLimitTime(today, now), '22:01');
+    assert.equal(ui.formatUsageLimitTime(later, now), 'Do., 1. Okt., 09:00');
+  } finally {
+    setActiveLocale('en');
+  }
   assert.equal(ui.formatUsageLimitTime('', now), '');
 });
 
@@ -224,7 +246,7 @@ const billing = (overrides = {}) => ({
 
 test('a paused subscription chat that may move to the key offers Switch this chat to API key', () => {
   ui.setUsageLimitConversation(CONV, { pause: pauseFor(CONV), providerType: 'claude', billing: billing() });
-  assert.deepEqual(buttons(), ['Resume now', 'Switch this chat to API key', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('usage.limit.switchToKey'), tEn('common.action.cancel')]);
   assert.equal(ui.usageLimitSwitchOffered(CONV), true);
 });
 
@@ -234,19 +256,19 @@ test('no switch button when the relay says the switch is not allowed, or the cha
     providerType: 'claude',
     billing: billing({ switchable: { to: 'claude-api', allowed: false, code: 'CLAUDE_API_CAP_REACHED', reason: 'cap' } }),
   });
-  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('common.action.cancel')]);
   ui.setUsageLimitConversation(CONV, { pause: pauseFor(CONV), providerType: 'claude-cloud', billing: billing() });
-  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('common.action.cancel')]);
   // An older relay sends no billing: no button.
   ui.setUsageLimitConversation(OTHER, { pause: pauseFor(OTHER), providerType: 'claude' });
-  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('common.action.cancel')]);
 });
 
 test('the socket\'s billing turns the offer on and off; a refused send teaches the page the new billing', () => {
   ui.setUsageLimitConversation(CONV, { pause: pauseFor(CONV), providerType: 'claude', billing: null });
-  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('common.action.cancel')]);
   ui.applyConversationBilling({ conversationId: CONV, billing: billing() });
-  assert.deepEqual(buttons(), ['Resume now', 'Switch this chat to API key', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('usage.limit.switchToKey'), tEn('common.action.cancel')]);
   assert.equal(ui.knownConversationBilling(CONV), 'claude');
   ui.noteConversationBilling(CONV, 'claude-api');
   assert.equal(ui.knownConversationBilling(CONV), 'claude-api');
@@ -261,7 +283,7 @@ test('at the Claude API cap the paused chat says why it cannot move to the key',
     providerType: 'claude',
     billing: billing({ switchable: { to: 'claude-api', allowed: false, code: 'CLAUDE_API_CAP_REACHED', reason: 'cap' } }),
   });
-  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('common.action.cancel')]);
   assert.match(banner().querySelector('.usage-limit-switch-blocked').textContent, /monthly|cap is reached/);
   assert.match(ui.usageLimitSwitchBlockedText(CONV), /Claude API cap is reached/);
   // Claude API off or without a key: no line, as before.
@@ -275,11 +297,11 @@ test('at the Claude API cap the paused chat says why it cannot move to the key',
 });
 
 test('a gemini-plan pause asks rather than states, names a reset only when one is ahead, and offers Resume now', () => {
-  const pause = pauseFor(CONV, { provider: 'gemini-plan', providerLabel: 'Gemini plan', label: 'limit', rateLimitType: null, auto: false, resumeAt: null, resetsAt: null });
+  const pause = pauseFor(CONV, { provider: 'gemini-plan', providerLabel: 'Gemini plan', label: 'limit', rateLimitType: null, auto: false, resumeAt: null, resetsAt: null }); // i18n-ignore: protocol values, not shown
   ui.setUsageLimitConversation(CONV, { pause, providerType: 'gemini-plan' });
   assert.equal(banner().dataset.state, 'paused');
   assert.equal(bannerText(), '⏸ Gemini plan limit reached? — resume once it has reset');
-  assert.deepEqual(buttons(), ['Resume now', 'Cancel']);
+  assert.deepEqual(buttons(), [tEn('usage.limit.resumeNow'), tEn('common.action.cancel')]);
   const resetsAt = inMinutes(3 * 24 * 60);
   assert.equal(ui.usageLimitPauseText({ ...pause, resetsAt }), `⏸ Gemini plan limit reached? — the last quota check named the reset: ${ui.formatUsageLimitTime(resetsAt)}`);
   assert.doesNotMatch(ui.usageLimitPauseText({ ...pause, resetsAt }), /Claude/);
@@ -292,4 +314,24 @@ test('a codex-plan pause says Codex, the window and when it carries on', () => {
   const weekly = { ...pause, label: 'weekly limit', auto: false, resumeAt: null, resetsAt: inMinutes(3 * 24 * 60) };
   assert.equal(ui.usageLimitPauseText(weekly), `⏸ Paused at the Codex weekly limit — resets ${ui.formatUsageLimitTime(weekly.resetsAt)}`);
   assert.doesNotMatch(ui.usageLimitPauseText(weekly), /Claude|OpenAI/);
+});
+
+test('a refused Switch says why: the relay\'s text, or its errors.* translation by code', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; setActiveLocale('en', {}); });
+  const english = 'The billing switch is unavailable';
+  globalThis.fetch = async () => new Response(JSON.stringify({ ok: false, error: english, code: 'CLAUDE_BILLING_UNAVAILABLE' }), { status: 501, headers: { 'Content-Type': 'application/json' } });
+  const toast = () => document.getElementById('relay-toast')?.textContent || document.getElementById('model-banner')?.textContent || '';
+  const clickSwitch = async () => {
+    ui.setUsageLimitConversation(CONV, { pause: pauseFor(CONV), providerType: 'claude', billing: billing() });
+    [...banner().querySelectorAll('button')].find((btn) => btn.textContent === tEn('usage.limit.switchToKey')).click();
+    for (let i = 0; i < 20 && !toast().trim(); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+  await clickSwitch();
+  assert.ok(toast().includes(tEn('usage.limit.notSwitched', { reason: english })), toast());
+  ui.__resetUsageLimitUiForTests();
+  for (const id of ['relay-toast', 'model-banner']) { const el = document.getElementById(id); if (el) el.textContent = ''; }
+  setActiveLocale('de', { 'errors.claudeBillingUnavailable': 'fixture-de', 'usage.limit.notSwitched': 'Nicht gewechselt: {reason}' });
+  await clickSwitch();
+  assert.ok(toast().includes('Nicht gewechselt: fixture-de'), toast());
 });

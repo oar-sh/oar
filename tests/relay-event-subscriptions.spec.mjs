@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { sleep, startRelayServer } from "./relay-server-harness.mjs";
 import { attemptOf, relayPresence, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -142,7 +143,7 @@ test.describe.serial("relay event subscriptions", () => {
   test("a question on the watched session becomes an event row; chip, badge and Unsubscribe", async ({ page }) => {
     await openApp(page, watcher.conversationId);
     const chip = page.locator("#chat-title-relay-events .relay-watch-chip");
-    await expect(chip.locator(".chat-meta-long")).toHaveText("👁 watching 1 session");
+    await expect(chip.locator(".chat-meta-long")).toHaveText(`👁 ${tEn("relays.watch.sessions", { count: 1 })}`);
 
     // An urgent event: no 30 s wait.
     const asked = await api("/api/relay-question", {
@@ -164,8 +165,8 @@ test.describe.serial("relay event subscriptions", () => {
     const row = page.locator(".msg.relay-event").last();
     await expect(row).toBeVisible();
     await expect(row).not.toHaveClass(/\buser\b/);
-    await expect(row.locator(".relay-event-tag")).toHaveText("relay event");
-    await expect(row.locator(".relay-event-text")).toHaveText("1 event · question");
+    await expect(row.locator(".relay-event-tag")).toHaveText(tEn("relays.event.rowTag"));
+    await expect(row.locator(".relay-event-text")).toHaveText(`${tEn("relays.event.count", { count: 1 })} · ${tEn("relays.eventType.questionAsked")}`);
     // A question keeps its row open.
     await expect(row.locator(".relay-event-line").first()).toContainText("question_asked \"Merge the orbit camera branch now?\" options: [Merge] [Wait]");
     // Folding works like any details row.
@@ -179,11 +180,11 @@ test.describe.serial("relay event subscriptions", () => {
     const info = sidebarItem.locator(".conv-info-btn");
     await expect(info).toHaveAttribute("aria-label", /\bwatched\b/);
     await info.click();
-    await expect(page.locator('.context-menu [data-menu-item="watched"]')).toHaveText(/^Watched by /);
+    await expect(page.locator('.context-menu [data-menu-item="watched"]')).toHaveText(new RegExp(`^${escapeRe(tEn("relays.watched.by", { names: "" }))}`));
     await page.keyboard.press("Escape");
     await expect(page.locator(".context-menu")).toHaveCount(0);
     await page.evaluate((id) => window.openConversation(id), watched.conversationId);
-    await expect(page.locator("#chat-title-relay-events .conv-watched-badge")).toHaveText("watched");
+    await expect(page.locator("#chat-title-relay-events .conv-watched-badge")).toHaveText(tEn("relays.watched.badge"));
     await expect(page.locator("#chat-title-relay-events .relay-watch-chip")).toHaveCount(0);
 
     // Back on the watcher: the chip opens its list, Unsubscribe ends them.

@@ -21,6 +21,7 @@
 
 import { LAYOUT_ASPECT, LAYOUT_GAPS, NODE_GEOMETRY, layeredLayout } from './pipeline-layout.mjs';
 import { placeCards } from './pipeline-place.mjs';
+import { t } from './i18n-core.mjs';
 
 export const SEGMENT_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const RESERVED_SEGMENT_KEYS = Object.freeze(['inputs', 'run', 'secret', 'controls']);
@@ -144,9 +145,9 @@ export function edgesOf(model) {
       if (typeof target === 'string' && has(target)) out.push({ kind: 'route', from: { node: key }, to: { node: target }, label });
     };
     if (isMap(segment.on)) for (const [choice, target] of Object.entries(segment.on)) route(target, choice);
-    if (Array.isArray(segment.when)) segment.when.forEach((rule, index) => route(rule?.then, isMap(rule) && typeof rule.if === 'string' ? rule.if : `when ${index + 1}`));
+    if (Array.isArray(segment.when)) segment.when.forEach((rule, index) => route(rule?.then, isMap(rule) && typeof rule.if === 'string' ? rule.if : t('pipelineEditor.route.when', 'when {n}', { n: index + 1 })));
     route(segment.else, 'else');
-    if (isMap(segment.failure)) route(segment.failure.then, 'on failure');
+    if (isMap(segment.failure)) route(segment.failure.then, t('pipelineEditor.route.onFailure', 'on failure'));
   }
   return out;
 }
@@ -194,24 +195,32 @@ export function fanoutFrames(model) {
 export function checkWire(model, schema, from, to) {
   const segments = segmentsOf(model);
   const refuse = (reason) => ({ ok: false, reason });
-  if (!to?.node || to.node === INPUTS_NODE || !isMap(segments[to.node])) return refuse('Wires go into a segment.');
-  if (from?.node !== INPUTS_NODE && !isMap(segments[from?.node])) return refuse('The wire has no source.');
-  if (from.node === to.node) return refuse('A segment cannot feed itself.');
+  if (!to?.node || to.node === INPUTS_NODE || !isMap(segments[to.node])) return refuse(t('pipelineEditor.wire.intoSegment', 'Wires go into a segment.'));
+  if (from?.node !== INPUTS_NODE && !isMap(segments[from?.node])) return refuse(t('pipelineEditor.wire.noSource', 'The wire has no source.'));
+  if (from.node === to.node) return refuse(t('pipelineEditor.wire.selfFeed', 'A segment cannot feed itself.'));
   const port = outputPortOf(model, schema, from.node, from.port);
-  if (!port) return refuse(`${from.node === INPUTS_NODE ? 'The pipeline' : `Segment ${from.node}`} has no output ${from.port}.`);
+  if (!port) return refuse(from.node === INPUTS_NODE
+      ? t('pipelineEditor.wire.noPipelineOutput', 'The pipeline has no output {port}.', { port: from.port })
+      : t('pipelineEditor.wire.noSegmentOutput', 'Segment {segment} has no output {port}.', { segment: from.node, port: from.port }));
   const target = segments[to.node];
   let name = to.port || '';
   if (name) {
     const raw = isMap(target.inputs) ? target.inputs[name] : undefined;
     const { port: declared } = raw === undefined ? { port: null } : readInput(raw);
     if (declared?.type && port.type && !portTypesMatch(port, declared)) {
-      return refuse(`Input ${name} of ${to.node} takes ${portTypeText(declared)}, but ${from.node === INPUTS_NODE ? `inputs.${from.port}` : `${from.node}.${from.port}`} gives ${portTypeText(port)}.`);
+      return refuse(t('pipelineEditor.wire.typeMismatch', 'Input {input} of {segment} takes {wants}, but {source} gives {gives}.', {
+        input: name,
+        segment: to.node,
+        wants: portTypeText(declared),
+        source: from.node === INPUTS_NODE ? `inputs.${from.port}` : `${from.node}.${from.port}`,
+        gives: portTypeText(port),
+      }));
     }
   } else {
     name = freeName(Object.keys(isMap(target.inputs) ? target.inputs : {}), from.port);
   }
   if (from.node !== INPUTS_NODE && reaches(model, to.node, from.node)) {
-    return refuse(`That wire would close a cycle (${to.node} already feeds ${from.node}); a run goes back only through a route.`);
+    return refuse(t('pipelineEditor.wire.cycle', 'That wire would close a cycle ({target} already feeds {source}); a run goes back only through a route.', { target: to.node, source: from.node }));
   }
   return { ok: true, port, name };
 }
@@ -405,17 +414,17 @@ export function removeSegment(model, key) {
 /** Why `to` cannot be the new key of a segment ('' when it can). */
 export function segmentKeyProblem(model, from, to) {
   const key = String(to ?? '');
-  if (!SEGMENT_KEY_RE.test(key)) return 'Letters, digits, - and _ only, at most 64, starting with a letter or digit.';
-  if (RESERVED_SEGMENT_KEYS.includes(key)) return `${key} cannot name a segment (the placeholders use it).`;
-  if (key !== from && Object.hasOwn(segmentsOf(model), key)) return `A segment is named ${key} already.`;
+  if (!SEGMENT_KEY_RE.test(key)) return t('pipelineEditor.key.shape', 'Letters, digits, - and _ only, at most 64, starting with a letter or digit.');
+  if (RESERVED_SEGMENT_KEYS.includes(key)) return t('pipelineEditor.key.reserved', '{key} cannot name a segment (the placeholders use it).', { key });
+  if (key !== from && Object.hasOwn(segmentsOf(model), key)) return t('pipelineEditor.key.segmentTaken', 'A segment is named {key} already.', { key });
   return '';
 }
 
 /** Why `to` cannot name control `from` (the header's controls:), or ''. Keys follow the segment-key rules. */
 export function controlKeyProblem(model, from, to) {
   const key = String(to ?? '');
-  if (!SEGMENT_KEY_RE.test(key)) return 'Letters, digits, - and _ only, at most 64, starting with a letter or digit.';
-  if (key !== from && isMap(model?.controls) && Object.hasOwn(model.controls, key)) return `A control is named ${key} already.`;
+  if (!SEGMENT_KEY_RE.test(key)) return t('pipelineEditor.key.shape', 'Letters, digits, - and _ only, at most 64, starting with a letter or digit.');
+  if (key !== from && isMap(model?.controls) && Object.hasOwn(model.controls, key)) return t('pipelineEditor.key.controlTaken', 'A control is named {key} already.', { key });
   return '';
 }
 

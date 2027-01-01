@@ -182,13 +182,20 @@ test('PATCH sets the name and flags; POST token takes the same bot\'s new token 
     const answers = [];
     const call = async (...args) => { const answer = await request(app.port, ...args); answers.push(answer.text); return answer; };
     const id = (await call('POST', '/api/bots', { name: 'Home', token: TOKEN })).body.bot.id;
-    assert.deepEqual((await call('GET', '/api/bots')).body.bots[0].flags, { forwardUrgent: true, forwardAllAsks: false, forwardErrors: false, skipWhileUiOpen: false });
+    assert.deepEqual((await call('GET', '/api/bots')).body.bots[0].flags, { forwardUrgent: true, forwardAllAsks: false, forwardApprovals: false, forwardErrors: false, skipWhileUiOpen: false });
 
     const patched = await call('PATCH', `/api/bots/${id}`, { name: 'Phone', flags: { forwardErrors: true } });
     assert.equal(patched.status, 200);
     assert.equal(patched.body.bot.name, 'Phone');
     assert.equal(patched.body.bot.flags.forwardErrors, true);
     assert.equal((await call('PATCH', `/api/bots/${id}`, { flags: { nope: true } })).body.code, 'BOT_FLAGS_INVALID');
+    // The bot's Language: a supported locale, '' for the last active device.
+    const languaged = await call('PATCH', `/api/bots/${id}`, { locale: 'de' });
+    assert.equal(languaged.status, 200);
+    assert.equal(languaged.body.bot.locale, 'de');
+    assert.equal(languaged.body.bot.flags.forwardErrors, true);
+    assert.equal((await call('PATCH', `/api/bots/${id}`, { locale: 'xx' })).body.code, 'BOT_LOCALE_INVALID');
+    assert.equal((await call('PATCH', `/api/bots/${id}`, { locale: '' })).body.bot.locale, '');
     const unknownId = 'bot_000000000000';
     assert.equal((await call('PATCH', `/api/bots/${unknownId}`, { name: 'x' })).status, 404);
 

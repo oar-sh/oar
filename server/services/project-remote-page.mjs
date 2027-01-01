@@ -35,7 +35,7 @@ export const PROJECT_OWNER_WRITE_TIMEOUT_MS = 10_000;
 // Ops for which the home may call another relay itself (a verifier, the
 // group's relay).
 export const PROJECT_OWNER_SLOW_OP_TIMEOUT_MS = 30_000;
-const SLOW_OPS = new Set(['slice.check_again', 'group.attach']);
+const SLOW_OPS = new Set(['slice.check_again', 'slice.verify', 'group.attach']);
 // The identity read when the stored level is below the page's.
 const IDENTITY_TIMEOUT_MS = 5_000;
 const IDENTITY_PATH = '/api/relay/identity';
@@ -259,8 +259,11 @@ export function createProjectRemotePage({
     return { own: entry, groupNames };
   }
 
-  /** GET: the page, or `historyBefore` its older history. Resolves `{ status, body }`. */
-  async function read(relayId, projectId, { historyBefore = null } = {}) {
+  /**
+   * GET: the page, or `historyBefore` its older history; `usage`: with the
+   * whole usage block (an older home sends it always). Resolves `{ status, body }`.
+   */
+  async function read(relayId, projectId, { historyBefore = null, usage = false } = {}) {
     const ref = text(projectId);
     if (!ref) return refusal(400, PROJECT_ERRORS.invalid, 'The project is not named.');
     const older = historyBefore != null && historyBefore !== '';
@@ -271,7 +274,7 @@ export function createProjectRemotePage({
     const checked = await home(relayId);
     if (checked.out) return checked.out;
     const { entry } = checked;
-    const args = { projectId: ref, ...(older ? { historyBefore: before } : {}) };
+    const args = { projectId: ref, ...(older ? { historyBefore: before } : (usage === true ? { usage: true } : {})) };
     let body;
     try {
       body = await client.request(entry, 'POST', REMOTE_RELAY_PROJECT_PEER_PATHS.owner_page, { body: { args }, hops: 1, timeoutMs: PROJECT_OWNER_PAGE_TIMEOUT_MS });

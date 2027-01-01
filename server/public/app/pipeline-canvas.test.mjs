@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { parsePipelineText } from '../../../shared/pipeline-format.mjs';
 import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { withAutoLayout } from './pipeline-model-edit.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 import {
   bindCanvas,
   CANVAS_GEOMETRY,
@@ -86,7 +87,7 @@ test('selection, problems, the view transform, read-only and the remove-wire too
   const readOnly = renderCanvas(doc, { model: MODEL, schema, readOnly: true, readOnlyNote: 'Read-only.', selection: { wire: { node: 'review', port: 'board' } } });
   assert.ok(readOnly.classList.contains('is-read-only'));
   assert.equal(readOnly.querySelector('[data-canvas-action="remove-wire"]'), null);
-  assert.equal(readOnly.querySelector('.pipeline-canvas-note').textContent, 'Read-only.');
+  assert.equal(readOnly.querySelector('.pipeline-canvas-note').textContent, tEn('project.readOnly.plain'));
   assert.deepEqual([...readOnly.querySelectorAll('[data-canvas-action]')].map((b) => b.dataset.canvasAction), ['zoom-in', 'zoom-out', 'fit']);
   const empty = renderCanvas(doc, { model: { pipeline: 'x' }, schema });
   assert.match(empty.querySelector('.pipeline-canvas-empty').textContent, /add one from the palette/);
@@ -96,20 +97,20 @@ test('the run-viewer hook: step states mark the cards, active wires animate', ()
   const root = renderCanvas(doc, {
     model: MODEL,
     schema,
-    stepStates: new Map([['design', { state: 'running', attempt: 2 }], ['review', { state: 'bogus' }]]),
+    stepStates: new Map([['design', { state: 'running', attempt: 2 }], ['review', { state: 'bogus' }]]), // i18n-ignore: step state values
     activeWires: new Set(['design.board>review.board']),
   });
   const design = root.querySelector('.pipeline-node[data-node="design"]');
   assert.ok(design.classList.contains('is-state-running'));
-  assert.equal(design.querySelector('.pipeline-node-type').textContent, 'agent · running (attempt 2)');
+  assert.equal(design.querySelector('.pipeline-node-type').textContent, `${tEn('pipelineEditor.segmentType.agent')} · ${tEn('pipelineEditor.canvas.stepAttempt', { step: 'running', attempt: 2 })}`);
   assert.equal(design.querySelector('.pipeline-node-mark'), null, 'the state line says running: no mark');
-  const far = renderCanvas(doc, { model: MODEL, schema, view: { x: 0, y: 0, k: 0.3 }, stepStates: new Map([['design', { state: 'running', attempt: 1 }]]) });
+  const far = renderCanvas(doc, { model: MODEL, schema, view: { x: 0, y: 0, k: 0.3 }, stepStates: new Map([['design', { state: 'running', attempt: 1 }]]) }); // i18n-ignore: step state values
   const farDesign = far.querySelector('.pipeline-node[data-node="design"]');
   assert.equal(farDesign.querySelector('.pipeline-node-type'), null);
-  assert.equal(farDesign.querySelector('.pipeline-node-mark.is-running title').textContent, 'running', 'zoomed far out, a running card keeps a mark');
+  assert.equal(farDesign.querySelector('.pipeline-node-mark.is-running title').textContent, tEn('common.state.running'), 'zoomed far out, a running card keeps a mark');
   assert.equal([...root.querySelector('.pipeline-node[data-node="review"]').classList].some((name) => name.startsWith('is-state-')), false, 'an unknown state adds no class');
   assert.ok(root.querySelector('.pipeline-wire[data-wire="design.board>review.board"]').classList.contains('is-active'));
-  const cancelled = renderCanvas(doc, { model: MODEL, schema, stepStates: new Map([['design', { state: 'cancelled', attempt: 1, label: 'cancelled' }]]) });
+  const cancelled = renderCanvas(doc, { model: MODEL, schema, stepStates: new Map([['design', { state: 'cancelled', attempt: 1, label: 'cancelled' }]]) }); // i18n-ignore: step state value as data
   assert.ok(cancelled.querySelector('.pipeline-node[data-node="design"]').classList.contains('is-state-cancelled'));
   assert.match(PIPELINE_CANVAS_CSS, /\.type-owner_gate\.is-state-held[^{]*\{ animation: pipeline-gate-glow/);
 });
@@ -184,7 +185,7 @@ test('the palette: one entry per segment type, disabled on request', () => {
   const palette = renderPalette(doc, schema);
   assert.deepEqual([...palette.querySelectorAll('[data-segment-type]')].map((b) => b.dataset.segmentType), schema.segmentTypes);
   const ownerGate = palette.querySelector('[data-segment-type="owner_gate"]');
-  assert.equal(ownerGate.querySelector('.pipeline-palette-label').textContent, 'owner gate');
+  assert.equal(ownerGate.querySelector('.pipeline-palette-label').textContent, tEn('pipelineEditor.segmentType.ownerGate'));
   assert.equal(ownerGate.querySelector('.pipeline-palette-icon').getAttribute('aria-hidden'), 'true');
   for (const button of palette.querySelectorAll('[data-segment-type]')) {
     const icon = button.querySelector('.pipeline-palette-icon svg.pipeline-type-icon path');
@@ -290,7 +291,7 @@ test('the run view: the path taken is bright, failed and held carry a mark', () 
     model: MODEL,
     schema,
     readOnly: true,
-    stepStates: new Map([['design', { state: 'succeeded', attempt: 1 }], ['review', { state: 'failed', attempt: 1 }]]),
+    stepStates: new Map([['design', { state: 'succeeded', attempt: 1 }], ['review', { state: 'failed', attempt: 1 }]]), // i18n-ignore: step state values
     activePath: { nodes: new Set(['inputs', 'design', 'review']), wires: new Set(['inputs.id>design.id', 'design.board>review.board']), routes: new Set(['review>design']) },
   });
   assert.ok(root.classList.contains('is-run'));
@@ -299,7 +300,7 @@ test('the run view: the path taken is bright, failed and held carry a mark', () 
   assert.ok(root.querySelector('.pipeline-route[data-route="review>design"]').classList.contains('is-on-path'));
   assert.equal(root.querySelector('.pipeline-node[data-node="review"] .pipeline-node-mark.is-failed text').textContent, '✕');
   assert.equal(root.querySelector('.pipeline-node[data-node="design"] .pipeline-node-mark.is-succeeded text').textContent, '✓');
-  const held = renderCanvas(doc, { model: MODEL, schema, stepStates: new Map([['review', { state: 'held', attempt: 1 }]]), activePath: { nodes: new Set(['review']), wires: new Set(), routes: new Set() } });
+  const held = renderCanvas(doc, { model: MODEL, schema, stepStates: new Map([['review', { state: 'held', attempt: 1 }]]), activePath: { nodes: new Set(['review']), wires: new Set(), routes: new Set() } }); // i18n-ignore: step state values
   assert.equal(held.querySelector('.pipeline-node[data-node="review"] .pipeline-node-mark.is-held text').textContent, '⏸');
   assert.ok(!held.querySelector('.pipeline-node[data-node="design"]').classList.contains('is-on-path'));
   // The editor has no run: nothing pale, nothing marked.
@@ -311,6 +312,6 @@ test('the run view: the path taken is bright, failed and held carry a mark', () 
   assert.match(PIPELINE_CANVAS_CSS, /\.is-state-failed \.pipeline-node-box[^{]*\{ fill: color-mix\(in srgb, var\(--danger\)[^}]*stroke: var\(--danger\); stroke-width: max\(4px/);
   assert.match(PIPELINE_CANVAS_CSS, /\.is-state-held \.pipeline-node-box[^{]*\{ stroke: var\(--warn\);[^}]*stroke-dasharray/);
   // Far out (Fit on a big pipeline) the marks grow with the title.
-  const farRun = renderCanvas(doc, { model: MODEL, schema, readOnly: true, view: { x: 0, y: 0, k: 0.3 }, stepStates: new Map([['review', { state: 'failed', attempt: 1 }]]), activePath: { nodes: new Set(['review']), wires: new Set(), routes: new Set() } });
+  const farRun = renderCanvas(doc, { model: MODEL, schema, readOnly: true, view: { x: 0, y: 0, k: 0.3 }, stepStates: new Map([['review', { state: 'failed', attempt: 1 }]]), activePath: { nodes: new Set(['review']), wires: new Set(), routes: new Set() } }); // i18n-ignore: step state values
   assert.match(farRun.querySelector('.pipeline-node[data-node="review"] .pipeline-node-mark.is-failed').getAttribute('transform'), /scale\(2\)$/);
 });

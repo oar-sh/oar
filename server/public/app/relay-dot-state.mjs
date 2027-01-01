@@ -19,6 +19,8 @@
  * closed. Both indicators read the one tone so they cannot disagree.
  */
 
+import { t, tp } from './i18n-core.mjs';
+
 function normalizeTunnel(tunnel) {
   if (!tunnel || typeof tunnel !== 'object') return null;
   const mode = String(tunnel.mode || '').trim().toLowerCase();
@@ -32,10 +34,9 @@ function normalizeTunnel(tunnel) {
 }
 
 function describeWorkers({ processingCount = 0, errorCount = 0, questionCount = 0 } = {}) {
-  const plural = (count) => (count === 1 ? '' : 's');
-  if (processingCount > 0) return `${processingCount} session worker${plural(processingCount)} processing`;
-  if (errorCount > 0) return `${errorCount} session worker${plural(errorCount)} degraded`;
-  if (questionCount > 0) return `${questionCount} session worker${plural(questionCount)} waiting on a question`;
+  if (processingCount > 0) return tp('relays.dot.workersProcessing', { one: '{count} session worker processing', other: '{count} session workers processing' }, { count: processingCount });
+  if (errorCount > 0) return tp('relays.dot.workersDegraded', { one: '{count} session worker degraded', other: '{count} session workers degraded' }, { count: errorCount });
+  if (questionCount > 0) return tp('relays.dot.workersQuestion', { one: '{count} session worker waiting on a question', other: '{count} session workers waiting on a question' }, { count: questionCount });
   return '';
 }
 
@@ -48,7 +49,7 @@ export function resolveRelayDotState({
   questionCount = 0,
 } = {}) {
   if (!relayOnline) {
-    return { className: 'offline', tone: 'offline', title: 'Web relay unreachable' };
+    return { className: 'offline', tone: 'offline', title: t('relays.dot.unreachable', 'Web relay unreachable') };
   }
 
   const tunnel = normalizeTunnel(cloudflaredTunnel);
@@ -56,21 +57,21 @@ export function resolveRelayDotState({
   const tone = tunnelled ? 'tunnelled' : 'online';
   const className = tunnelled ? 'online tunnelled' : 'online';
 
-  let reach = 'Web relay reachable';
+  let reach = t('relays.dot.reachable', 'Web relay reachable');
   if (tunnelled) {
-    reach = 'Web relay reachable via Cloudflare Tunnel';
+    reach = t('relays.dot.reachableTunnel', 'Web relay reachable via Cloudflare Tunnel');
   } else if (tunnel?.binaryMissing) {
     reach = tunnel.lastError
-      ? `Web relay reachable; Cloudflare tunnel off: ${tunnel.lastError}`
-      : 'Web relay reachable; Cloudflare tunnel off: cloudflared is not installed';
+      ? t('relays.dot.tunnelOff', 'Web relay reachable; Cloudflare tunnel off: {error}', { error: tunnel.lastError })
+      : t('relays.dot.tunnelNotInstalled', 'Web relay reachable; Cloudflare tunnel off: cloudflared is not installed');
   } else if (tunnel) {
     reach = tunnel.lastError
-      ? `Web relay reachable; Cloudflare tunnel disconnected (${tunnel.lastError})`
-      : 'Web relay reachable; Cloudflare tunnel disconnected';
+      ? t('relays.dot.tunnelDisconnectedError', 'Web relay reachable; Cloudflare tunnel disconnected ({error})', { error: tunnel.lastError })
+      : t('relays.dot.tunnelDisconnected', 'Web relay reachable; Cloudflare tunnel disconnected');
   }
 
-  if (!cliOnline) return { className, tone, title: `${reach}; CLI offline` };
+  if (!cliOnline) return { className, tone, title: t('relays.dot.cliOffline', '{reach}; CLI offline', { reach }) };
 
   const workers = describeWorkers({ processingCount, errorCount, questionCount });
-  return { className, tone, title: workers ? `${reach}; ${workers}` : reach };
+  return { className, tone, title: workers ? t('relays.dot.withWorkers', '{reach}; {workers}', { reach, workers }) : reach };
 }

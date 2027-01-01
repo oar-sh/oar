@@ -4,6 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
+
 import {
   MODEL_REFRESH_INTERVAL_CHOICES,
   applyUnsavedModelTicks,
@@ -54,6 +57,13 @@ const CATALOG = {
   grokModels: { availableModels: ['grok-9'], enabledModels: [], ...modelRefreshBlockFields({}) },
 };
 
+const GEMINI_PLAN_LABEL = tEn('newChat.models.planLabel', { provider: 'Gemini', plan: 'Google AI' });
+const OPENAI_API_CLAUDE_LABEL = tEn('newChat.bridge.engineLabel', { provider: 'OpenAI API', engine: 'Claude Code' });
+const OPENAI_API_CODEX_LABEL = tEn('newChat.bridge.engineLabel', { provider: 'OpenAI API', engine: 'Codex' });
+const toastOn = (count, provider) => tEn('newChat.models.newModelsOn', { count, provider });
+const toastOff = (count, provider) => tEn('newChat.models.newModelsOff', { count, provider });
+const discoveryFailed = (provider, error) => tEn('newChat.models.discoveryFailed', { provider, error });
+
 test('a provider block\'s new-model fields are read defensively', () => {
   assert.deepEqual(modelRefreshBlockFields({ autoEnableNew: false, unseen: [' a ', '', null, 'b'], fallback: 'yes' }), {
     autoEnableNew: false,
@@ -84,16 +94,16 @@ test('the switch row carries its tab and state, and says what it does', () => {
   assert.equal(input.getAttribute('data-auto-enable-tab'), 'cursor');
   assert.equal(input.checked, true);
   assert.equal(input.classList.contains('model-variant-checkbox'), false, 'never counted as a model row by Save');
-  assert.match(on.textContent, /Turn new models on automatically/);
-  assert.match(on.textContent, /a Cursor model found from now on starts on/);
+  assert.match(on.textContent, new RegExp(escapeRe(tEn('newChat.models.autoEnableTitle'))));
+  assert.match(on.textContent, new RegExp(escapeRe(tEn('newChat.models.autoEnableHelp', { provider: 'Cursor' }))));
   const off = fragment(renderModelAutoEnableRowHtml('anthropic', false));
   assert.equal(off.querySelector('input').checked, false);
-  assert.match(off.textContent, /a Claude model/);
+  assert.match(off.textContent, new RegExp(escapeRe(tEn('newChat.models.autoEnableHelp', { provider: 'Claude' }))));
 });
 
 test('the fallback line asks for other models and names no default model; none while the tab has not fallen back', () => {
   const html = renderModelFallbackWarningHtml(true);
-  assert.equal(fragment(html).textContent, '⚠️ None of the models you turned on are offered any more. Turn on others.');
+  assert.equal(fragment(html).textContent, `⚠️ ${tEn('newChat.models.fallbackWarning')}`);
   assert.equal(renderModelFallbackWarningHtml(false), '');
   assert.equal(renderModelFallbackWarningHtml('composer-3'), '', 'a model id is not a verdict');
 });
@@ -108,7 +118,7 @@ test('"New" tags the unseen rows, by base model and case-insensitively', () => {
   assert.equal(isUnseenModelRow({ baseModelId: 'gpt-9-pro' }, held.get('openai')), true);
   assert.equal(held.has('grok'), false);
   assert.equal(isUnseenModelRow({ baseModelId: 'grok-9' }, undefined), false);
-  assert.match(fragment(renderNewModelChipHtml()).textContent, /^\s*New$/);
+  assert.match(fragment(renderNewModelChipHtml()).textContent, new RegExp(`^\\s*${escapeRe(tEn('newChat.models.newTag'))}$`));
 });
 
 test('tags already shown stay while the modal is open, after the relay marked them seen', () => {
@@ -123,15 +133,22 @@ test('tags already shown stay while the modal is open, after the relay marked th
   assert.deepEqual([...after.get('cursor')], ['cursor-fable-2']);
 });
 
+test('the toast joins its providers with the locale\'s list separator (common.sep.list)', (t) => {
+  setActiveLocale('ja', { 'common.sep.list': '{a}、{b}', 'common.sep.label': '{label}：{value}' });
+  t.after(() => setActiveLocale('en'));
+  const both = [{ provider: 'cursor', tab: 'cursor', label: 'Cursor', ids: ['a'], on: true }, { provider: 'grok', tab: 'grok', label: 'Grok', ids: ['b', 'c'], on: false }];
+  assert.equal(buildNewModelsToastText(both), `${toastOn(1, 'Cursor')}、${toastOff(2, 'Grok')}`);
+});
+
 test('the toast counts each provider\'s new models and says whether they start on', () => {
-  assert.equal(buildNewModelsToastText([{ provider: 'cursor', tab: 'cursor', label: 'Cursor', ids: ['a', 'b'], on: true }]), '2 new Cursor models (on)');
-  assert.equal(buildNewModelsToastText([{ provider: 'github', tab: 'copilot', label: 'Copilot', ids: ['a'], on: false }]), '1 new Copilot model (off)');
+  assert.equal(buildNewModelsToastText([{ provider: 'cursor', tab: 'cursor', label: 'Cursor', ids: ['a', 'b'], on: true }]), toastOn(2, 'Cursor'));
+  assert.equal(buildNewModelsToastText([{ provider: 'github', tab: 'copilot', label: 'Copilot', ids: ['a'], on: false }]), toastOff(1, 'Copilot'));
   const several = [
     { provider: 'claude', ids: ['a'], on: true },
     { provider: 'grok', tab: 'grok', label: 'Grok', ids: [], on: true },
     { provider: 'openai', tab: 'openai', label: 'OpenAI', ids: ['x', 'y', 'z'], on: false },
   ];
-  assert.equal(buildNewModelsToastText(several), '1 new Claude model (on), 3 new OpenAI models (off)');
+  assert.equal(buildNewModelsToastText(several), tEn('common.sep.list', { a: toastOn(1, 'Claude'), b: toastOff(3, 'OpenAI') }));
   assert.equal(newModelsToastTab(several), 'anthropic', 'Show opens the first provider\'s tab');
   assert.equal(newModelsToastTab([{ provider: 'github', ids: ['a'] }]), 'copilot');
   for (const none of [undefined, null, [], [{ provider: 'cursor', ids: [] }], 'cursor']) {
@@ -141,16 +158,17 @@ test('the toast counts each provider\'s new models and says whether they start o
 
 test('interval labels and the last-check line', () => {
   assert.deepEqual(MODEL_REFRESH_INTERVAL_CHOICES.map(formatModelRefreshIntervalLabel), [
-    'Every 6 h', 'Every 12 h', 'Every 24 h', 'Every 3 days', 'Every 7 days',
+    ...[6, 12, 24].map((count) => tEn('newChat.models.everyHours', { count })),
+    ...[3, 7].map((count) => tEn('newChat.models.everyDays', { count })),
   ]);
   const now = Date.parse('2026-03-01T12:00:00Z');
-  assert.equal(formatModelRefreshLastChecked(null, now), 'Not checked yet');
-  assert.equal(formatModelRefreshLastChecked({ at: null, ok: false }, now), 'Not checked yet');
-  assert.equal(formatModelRefreshLastChecked({ at: '2026-03-01T09:00:00Z', ok: true }, now), 'Last checked 3 h ago');
-  assert.equal(formatModelRefreshLastChecked({ at: '2026-03-01T11:59:40Z', ok: true }, now), 'Last checked just now');
+  assert.equal(formatModelRefreshLastChecked(null, now), tEn('newChat.models.notChecked'));
+  assert.equal(formatModelRefreshLastChecked({ at: null, ok: false }, now), tEn('newChat.models.notChecked'));
+  assert.equal(formatModelRefreshLastChecked({ at: '2026-03-01T09:00:00Z', ok: true }, now), tEn('newChat.models.lastChecked', { when: tEn('newChat.models.hoursAgo', { count: 3 }) }));
+  assert.equal(formatModelRefreshLastChecked({ at: '2026-03-01T11:59:40Z', ok: true }, now), tEn('newChat.models.lastChecked', { when: tEn('common.time.justNow') }));
   assert.equal(
     formatModelRefreshLastChecked({ at: '2026-02-26T12:00:00Z', ok: false, error: 'HTTP 401\n  key refused' }, now),
-    'Last check failed 3 d ago: HTTP 401 key refused',
+    tEn('newChat.models.lastCheckFailedWhy', { when: tEn('newChat.models.daysAgo', { count: 3 }), error: 'HTTP 401 key refused' }),
   );
   const long = formatModelRefreshLastChecked({ at: '2026-03-01T11:30:00Z', ok: false, error: 'x'.repeat(400) }, now);
   assert.ok(long.length < 200 && long.endsWith('…'), long);
@@ -318,7 +336,7 @@ test('a Copilot row reads the selection; a provider row its own flag and attribu
 
 test('one toast per models_updated that found models; none without, or on a shared view', () => {
   const payload = { unseenNewModelCount: 2, newModels: [{ provider: 'cursor', tab: 'cursor', label: 'Cursor', ids: ['a', 'b'], on: true }] };
-  assert.deepEqual(newModelsToastFor(payload), { text: '2 new Cursor models (on)', tab: 'cursor' });
+  assert.deepEqual(newModelsToastFor(payload), { text: toastOn(2, 'Cursor'), tab: 'cursor' });
   assert.equal(newModelsToastFor(payload, { sharedView: true }), null);
   for (const none of [undefined, null, {}, { unseenNewModelCount: 3 }, { newModels: [] }, { newModels: [{ provider: 'grok', ids: [] }] }]) {
     assert.equal(newModelsToastFor(none), null, JSON.stringify(none));
@@ -333,7 +351,7 @@ test('one toast per models_updated that found models; none without, or on a shar
   onModelsUpdated({ newModels: [] });
   onModelsUpdated({ unseenNewModelCount: 0 });
   onModelsUpdated({ newModels: [{ provider: 'github', ids: ['gpt-9-nova'], on: false }] });
-  assert.deepEqual(toasts, ['2 new Cursor models (on)', '1 new Copilot model (off)']);
+  assert.deepEqual(toasts, [toastOn(2, 'Cursor'), toastOff(1, 'Copilot')]);
 });
 
 // The modal itself lives in bootstrap.js, which cannot load outside the page:
@@ -402,13 +420,13 @@ test('a models_updated re-renders an open modal only when what it shows changed,
   assert.ok(body.indexOf('collectUnsavedModelTicks(') > 0 && body.indexOf('collectUnsavedModelTicks(') < render);
   assert.ok(body.indexOf('applyUnsavedModelTicks(') > render);
   // The signature of each render is what the next update compares with.
-  assert.match(bootstrapSource, /selectModelsRenderedSignature = modelSelectionSignature\(modelVariantCatalogState\);\n\s*renderSummaryModalContent\(\{\n\s*title: '🤗 Select Models',\n\s*subtitle: "Choose model variants/);
+  assert.match(bootstrapSource, /selectModelsRenderedSignature = modelSelectionSignature\(modelVariantCatalogState\);\n\s*renderSummaryModalContent\(\{\n\s*title: `🤗 \$\{t\('app\.selectModels\.title', /);
 });
 
 test('the 0.9.49 providers\' tabs: blocks read defensively, rows of their own, checkboxes with their own attribute', async () => {
   const { NEW_PROVIDER_MODEL_TABS, normalizeNewProviderModelBlock, buildNewProviderModelRows, modelTabLabel } = await import('./model-refresh-ui.mjs');
   assert.deepEqual(NEW_PROVIDER_MODEL_TABS.map((entry) => entry.tab), ['gemini-plan', 'gemini', 'openai-api', 'openai-codex', 'codex-plan']);
-  assert.deepEqual(NEW_PROVIDER_MODEL_TABS.map((entry) => modelTabLabel(entry.tab)), ['Gemini (Google AI plan)', 'Gemini API', 'OpenAI API (Claude Code engine)', 'OpenAI API (Codex engine)', 'Codex']);
+  assert.deepEqual(NEW_PROVIDER_MODEL_TABS.map((entry) => modelTabLabel(entry.tab)), [GEMINI_PLAN_LABEL, 'Gemini API', OPENAI_API_CLAUDE_LABEL, OPENAI_API_CODEX_LABEL, 'Codex']);
   assert.equal(normalizeNewProviderModelBlock(null), null, 'off: no block, the tab is disabled');
   const block = normalizeNewProviderModelBlock({ availableModels: ['m-a', ' m-b ', ''], enabledModels: ['m-b'], modelNames: { 'm-a': 'Model A', 'm-b': '' } });
   assert.deepEqual(block, { availableModels: ['m-a', 'm-b'], enabledModels: ['m-b'], modelNames: { 'm-a': 'Model A' }, autoEnableNew: null, unseen: [], fallback: false });
@@ -448,8 +466,8 @@ test('Select Models\' provider tabs go A to Z by caption; a tab without models i
   const tabs = modelProviderTabs();
   assert.deepEqual(tabs, sortTabsByLabel(tabs));
   assert.deepEqual(tabs.map((entry) => entry.label), [
-    'Claude API', 'Claude SDK', 'Codex', 'Copilot', 'Cursor SDK', 'DeepSeek', 'Gemini (Google AI plan)', 'Gemini API', 'Grok',
-    'OpenAI', 'OpenAI API (Claude Code engine)', 'OpenAI API (Codex engine)',
+    'Claude API', 'Claude SDK', 'Codex', 'Copilot', 'Cursor SDK', 'DeepSeek', GEMINI_PLAN_LABEL, 'Gemini API', 'Grok',
+    'OpenAI', OPENAI_API_CLAUDE_LABEL, OPENAI_API_CODEX_LABEL,
   ]);
   const html = renderModelProviderTabsHtml({ grok: true, 'openai-codex': true }, 'grok');
   const buttons = [...html.matchAll(/<button [^>]*data-model-provider-tab="([^"]+)"([^>]*)>([^<]*)</g)];
@@ -481,12 +499,12 @@ test('modelDiscoveryFailureNotices: one notice per failed refresh, the 0.9.49 pr
     geminiApiModelDiscovery: { ok: false, error: null },
     openaiApiModelDiscovery: { ok: false, error: 'HTTP 401' },
   }), [
-    'GitHub models refreshed, but OpenAI model discovery failed. Cached OpenAI models were kept: HTTP 500',
-    'Gemini (Google AI plan) model discovery failed. Cached Gemini (Google AI plan) models were kept: agy did not start',
-    'Gemini API model discovery failed. Cached Gemini API models were kept: unknown error',
-    'OpenAI API model discovery failed. Cached OpenAI API models were kept: HTTP 401',
+    tEn('newChat.models.openaiDiscoveryFailed', { error: 'HTTP 500' }),
+    discoveryFailed(GEMINI_PLAN_LABEL, 'agy did not start'),
+    discoveryFailed('Gemini API', tEn('common.error.unknown')),
+    discoveryFailed('OpenAI API', 'HTTP 401'),
   ]);
   assert.deepEqual(modelDiscoveryFailureNotices(null), []);
-  assert.deepEqual(modelDiscoveryFailureNotices({ claudeApiModelDiscovery: { ok: false, error: 'x' } }), ['Claude API model discovery failed. Cached Claude API models were kept: x']);
+  assert.deepEqual(modelDiscoveryFailureNotices({ claudeApiModelDiscovery: { ok: false, error: 'x' } }), [discoveryFailed('Claude API', 'x')]);
   assert.match(bootstrapSource, /for \(const notice of modelDiscoveryFailureNotices\(payload\)\) showTransientRelayNotice\(notice, 8000\);/);
 });

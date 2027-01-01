@@ -40,6 +40,7 @@ import {
 import { CLAUDE_API_PROVIDER_LABEL, CLAUDE_API_PROVIDER_TYPE } from './claude-api-settings-service.mjs';
 import { claudeAttributionModelLabel } from '../../shared/claude-attribution.mjs';
 import { tokenTwin } from './plan-usage-tokens.mjs';
+import { fmtMoneyServer, fmtThousandsServer, fmtUtcDateServer, sepListServer, tServer } from '../i18n.mjs';
 
 export const CLAUDE_API_CONSOLE_BILLING_URL = 'https://platform.claude.com/settings/billing';
 export const CLAUDE_API_CONSOLE_LIMITS_URL = 'https://platform.claude.com/settings/limits';
@@ -59,24 +60,23 @@ function money(value) {
 }
 
 /** "$1.23"; an amount under one cent keeps four decimals ("$0.0042"). */
-export function formatClaudeApiUsd(value) {
+export function formatClaudeApiUsd(value, locale = 'en') {
   const number = money(value);
   const digits = number !== 0 && number < 0.01 ? 4 : 2;
-  return `$${number.toFixed(digits)}`;
+  return fmtMoneyServer(locale, number, 'USD', digits) ?? `$${number.toFixed(digits)}`;
 }
 
-function formatTokens(value) {
+function formatTokens(value, locale = 'en') {
   const number = count(value);
   if (number < 1000) return String(number);
-  if (number < 1_000_000) return `${(number / 1000).toFixed(1)}k`;
-  return `${(number / 1_000_000).toFixed(1)}M`;
+  return fmtThousandsServer(locale, number);
 }
 
 /** "Oct 1" for a `YYYY-MM-DD` day (a calendar date, no zone). */
-function dayLabel(day) {
+function dayLabel(day, locale = 'en') {
   const date = new Date(`${day}T00:00:00.000Z`);
   if (Number.isNaN(date.getTime())) return day;
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return fmtUtcDateServer(locale, date);
 }
 
 /**
@@ -203,8 +203,8 @@ export function claudeApiCapStateFrom({ capUsd = null, spend = null } = {}) {
     // `reason` without the place, for a message that names it in its remedy.
     ...(reached
       ? {
-        error: `This month's estimated Claude API spend, ${formatClaudeApiUsd(spentUsd)}, has reached the monthly cap of ${formatClaudeApiUsd(cap)} set in Settings → Providers → Claude API.`,
-        reason: `This month's estimated Claude API spend, ${formatClaudeApiUsd(spentUsd)}, has reached the monthly cap of ${formatClaudeApiUsd(cap)}.`,
+        error: `This month's estimated Claude API spend, ${formatClaudeApiUsd(spentUsd)}, has reached the monthly cap of ${formatClaudeApiUsd(cap)} set in Settings → Providers → Claude API.`, // i18n-ignore: a refusal error routes and agent notes carry (SRV-ERRORS)
+        reason: `This month's estimated Claude API spend, ${formatClaudeApiUsd(spentUsd)}, has reached the monthly cap of ${formatClaudeApiUsd(cap)}.`, // i18n-ignore: a refusal error routes and agent notes carry (SRV-ERRORS)
       }
       : {}),
   };
@@ -215,10 +215,11 @@ function modelLabel(model, settings) {
   return String(detail?.displayName || '').trim() || claudeAttributionModelLabel(model);
 }
 
-/** "$1.23", "$1.23 + unpriced tokens" or "no price known". */
-function spendValue({ costUsd, unknownCostTokens }) {
-  if (unknownCostTokens > 0 && costUsd <= 0) return 'no price known';
-  return `${formatClaudeApiUsd(costUsd)}${unknownCostTokens > 0 ? ' (estimate incomplete)' : ''}`;
+/** "$1.23", "$1.23 (estimate incomplete)" or "no price known". */
+function spendValue({ costUsd, unknownCostTokens }, locale = 'en') {
+  if (unknownCostTokens > 0 && costUsd <= 0) return tServer(locale, 'planUsage.claudeApi.noPriceKnown', 'no price known');
+  const cost = formatClaudeApiUsd(costUsd, locale);
+  return unknownCostTokens > 0 ? tServer(locale, 'planUsage.claudeApi.costIncomplete', '{cost} (estimate incomplete)', { cost }) : cost;
 }
 
 /** The tokens a model's totals (or several models') count: cache hits, cache misses and output. */
@@ -226,8 +227,8 @@ function tokensOf(models) {
   return [].concat(models).reduce((sum, entry) => sum + count(entry?.hitTokens) + count(entry?.missTokens) + count(entry?.outputTokens), 0);
 }
 
-function incompleteText(unknownCostTokens) {
-  return `${formatTokens(unknownCostTokens)} tokens had no known price and are not in this figure`;
+function incompleteText(unknownCostTokens, locale = 'en') {
+  return tServer(locale, 'planUsage.claudeApi.unpricedTokens', '{tokens} tokens had no known price and are not in this figure', { tokens: formatTokens(unknownCostTokens, locale) });
 }
 
 /**
@@ -238,6 +239,7 @@ function incompleteText(unknownCostTokens) {
  * @param {string|null} [options.resetAt]  when the local month starts over (ISO)
  * @param {string|null} [options.timeZone]  the relay's zone name, for the note
  * @param {string|null} [options.error]  why the spend could not be read
+ * @param {string} [options.locale]  the reader's UI locale
  */
 export function buildClaudeApiPlanCard({
   settings = null,
@@ -245,18 +247,25 @@ export function buildClaudeApiPlanCard({
   resetAt = null,
   timeZone = null,
   error = null,
+  locale = 'en',
 } = {}) {
   if (settings?.configured !== true && settings?.enabled !== true) return null;
   const links = [
-    { label: 'Console billing', url: CLAUDE_API_CONSOLE_BILLING_URL },
-    { label: 'Console limits', url: CLAUDE_API_CONSOLE_LIMITS_URL },
+    { label: tServer(locale, 'planUsage.claudeApi.consoleBillingLink', 'Console billing'), url: CLAUDE_API_CONSOLE_BILLING_URL },
+    { label: tServer(locale, 'planUsage.claudeApi.consoleLimitsLink', 'Console limits'), url: CLAUDE_API_CONSOLE_LIMITS_URL },
   ];
   if (!spend) {
+    const unread = error
+      ? tServer(locale, 'planUsage.claudeApi.spendUnreadError', 'This relay\'s Claude API spend could not be read: {error}.', { error })
+      : tServer(locale, 'planUsage.claudeApi.spendUnread', 'This relay\'s Claude API spend could not be read.');
+    const capNote = capOf(settings?.monthlyCapUsd) !== null
+      ? tServer(locale, 'planUsage.claudeApi.spendUnreadCap', 'While a monthly cap is set, new turns on the key are refused until it can be read.')
+      : '';
     return buildProviderCard({
       provider: CLAUDE_API_PROVIDER_TYPE,
       label: CLAUDE_API_PROVIDER_LABEL,
       status: STATUS_UNAVAILABLE,
-      message: `This relay's Claude API spend could not be read${error ? `: ${error}` : ''}.${capOf(settings?.monthlyCapUsd) !== null ? ' While a monthly cap is set, new turns on the key are refused until it can be read.' : ''}`,
+      message: capNote ? `${unread} ${capNote}` : unread,
       source: SOURCE_WORKER,
       links,
     });
@@ -264,20 +273,20 @@ export function buildClaudeApiPlanCard({
   const { bounds, today, month } = spend;
   const cap = claudeApiCapStateFrom({ capUsd: settings?.monthlyCapUsd, spend });
   const zone = String(timeZone || '').trim();
-  const since = dayLabel(bounds.monthStart);
+  const since = dayLabel(bounds.monthStart, locale);
 
   const messages = [];
-  if (settings?.enabled !== true) messages.push('Claude API is switched off; these are the turns it ran this month.');
+  if (settings?.enabled !== true) messages.push(tServer(locale, 'planUsage.claudeApi.switchedOff', 'Claude API is switched off; these are the turns it ran this month.'));
   if (cap.reached) {
-    messages.push(`This month's estimate has reached the cap: new Claude API turns, agents' new Claude API sessions and switches to the API key are refused until ${dayLabel(bounds.nextMonthStart)} or until the cap is raised. Turns already running finish, and their cost is added when they end.`);
+    messages.push(tServer(locale, 'planUsage.claudeApi.capReached', 'This month\'s estimate has reached the cap: new Claude API turns, agents\' new Claude API sessions and switches to the API key are refused until {date} or until the cap is raised. Turns already running finish, and their cost is added when they end.', { date: dayLabel(bounds.nextMonthStart, locale) }));
   }
-  if (!month.models.length) messages.push('No turns on the Claude API key this month yet.');
+  if (!month.models.length) messages.push(tServer(locale, 'planUsage.claudeApi.noTurnsYet', 'No turns on the Claude API key this month yet.'));
 
   const meters = [];
   if (cap.capUsd !== null) {
     meters.push(buildMeter({
       id: 'claude-api-monthly-cap',
-      label: 'Monthly cap',
+      label: tServer(locale, 'planUsage.claudeApi.monthlyCap', 'Monthly cap'),
       unit: 'usd',
       used: cap.spentUsd,
       allowance: cap.capUsd,
@@ -285,35 +294,46 @@ export function buildClaudeApiPlanCard({
       resetAt,
       estimated: true,
       note: [
-        `This relay's estimated spend since ${since}${zone ? ` (${zone})` : ''}; starts over on the 1st. At the cap, new Claude API turns are refused. A turn's cost is booked when it ends, so turns already running finish and can take the month past the cap.`,
-        cap.incomplete ? `Estimate incomplete: ${incompleteText(month.unknownCostTokens)}.` : '',
+        zone
+          ? tServer(locale, 'planUsage.claudeApi.capNoteZone', 'This relay\'s estimated spend since {since} ({zone}); starts over on the 1st. At the cap, new Claude API turns are refused. A turn\'s cost is booked when it ends, so turns already running finish and can take the month past the cap.', { since, zone })
+          : tServer(locale, 'planUsage.claudeApi.capNote', 'This relay\'s estimated spend since {since}; starts over on the 1st. At the cap, new Claude API turns are refused. A turn\'s cost is booked when it ends, so turns already running finish and can take the month past the cap.', { since }),
+        cap.incomplete ? tServer(locale, 'planUsage.claudeApi.estimateIncomplete', 'Estimate incomplete: {detail}.', { detail: incompleteText(month.unknownCostTokens, locale) }) : '',
       ].filter(Boolean).join(' '),
     }));
   }
 
+  const todayValue = spendValue(today, locale);
+  const monthValue = spendValue(month, locale);
+  const sinceText = tServer(locale, 'planUsage.claudeApi.since', 'since {since}', { since });
   const notes = [
     {
       id: 'claude-api-spend-today',
-      label: 'Estimated today',
-      value: spendValue(today),
-      hint: today.unknownCostTokens > 0 ? incompleteText(today.unknownCostTokens) : null,
+      label: tServer(locale, 'planUsage.claudeApi.today.label', 'Estimated today'),
+      value: todayValue,
+      hint: today.unknownCostTokens > 0 ? incompleteText(today.unknownCostTokens, locale) : null,
       // The twin counts the unpriced tokens, so its hint says they are in.
-      tokens: tokenTwin(tokensOf(today.models), today.unknownCostTokens > 0 ? `${formatTokens(today.unknownCostTokens)} tokens without a known price included` : null),
-      text: `Estimated spend today: ${spendValue(today)}${today.unknownCostTokens > 0 ? ` (${incompleteText(today.unknownCostTokens)})` : ''}`,
+      tokens: tokenTwin(tokensOf(today.models), today.unknownCostTokens > 0 ? tServer(locale, 'planUsage.claudeApi.today.tokensHint', '{tokens} tokens without a known price included', { tokens: formatTokens(today.unknownCostTokens, locale) }) : null, locale),
+      text: today.unknownCostTokens > 0
+        ? tServer(locale, 'planUsage.claudeApi.today.textIncomplete', 'Estimated spend today: {value} ({detail})', { value: todayValue, detail: incompleteText(today.unknownCostTokens, locale) })
+        : tServer(locale, 'planUsage.claudeApi.today.text', 'Estimated spend today: {value}', { value: todayValue }),
     },
     {
       id: 'claude-api-spend-month',
-      label: 'Estimated this month',
-      value: spendValue(month),
-      hint: [`since ${since}`, month.unknownCostTokens > 0 ? incompleteText(month.unknownCostTokens) : ''].filter(Boolean).join(', '),
+      label: tServer(locale, 'planUsage.claudeApi.month.label', 'Estimated this month'),
+      value: monthValue,
+      hint: sepListServer(locale, [sinceText, month.unknownCostTokens > 0 ? incompleteText(month.unknownCostTokens, locale) : ''].filter(Boolean)),
       // The unpriced tokens are counted here, so the hint's caveat goes.
-      tokens: tokenTwin(tokensOf(month.models), `since ${since}`),
-      text: `Estimated spend this month: ${spendValue(month)} since ${since}${month.unknownCostTokens > 0 ? ` (${incompleteText(month.unknownCostTokens)})` : ''}`,
+      tokens: tokenTwin(tokensOf(month.models), sinceText, locale),
+      text: month.unknownCostTokens > 0
+        ? tServer(locale, 'planUsage.claudeApi.month.textIncomplete', 'Estimated spend this month: {value} since {since} ({detail})', { value: monthValue, since, detail: incompleteText(month.unknownCostTokens, locale) })
+        : tServer(locale, 'planUsage.claudeApi.month.text', 'Estimated spend this month: {value} since {since}', { value: monthValue, since }),
     },
     {
       id: 'claude-api-estimate',
       // The card's links already name Console billing: not twice.
-      text: `Estimated by Claude Code from its own price table, for the turns on the saved key on this relay (sub-agents, compaction and web search included). Days and the month follow the relay's clock${zone ? ` (${zone})` : ''}. Turns paid from the subscriber API credit of a Max or Team plan are counted too; OAR cannot see that credit or the Console balance, and Console spend limits apply on top of the cap.`,
+      text: zone
+        ? tServer(locale, 'planUsage.claudeApi.estimateNoteZone', 'Estimated by Claude Code from its own price table, for the turns on the saved key on this relay (sub-agents, compaction and web search included). Days and the month follow the relay\'s clock ({zone}). Turns paid from the subscriber API credit of a Max or Team plan are counted too; OAR cannot see that credit or the Console balance, and Console spend limits apply on top of the cap.', { zone })
+        : tServer(locale, 'planUsage.claudeApi.estimateNote', 'Estimated by Claude Code from its own price table, for the turns on the saved key on this relay (sub-agents, compaction and web search included). Days and the month follow the relay\'s clock. Turns paid from the subscriber API credit of a Max or Team plan are counted too; OAR cannot see that credit or the Console balance, and Console spend limits apply on top of the cap.'),
     },
   ];
 
@@ -321,20 +341,21 @@ export function buildClaudeApiPlanCard({
   if (month.models.length) {
     details.push(buildDetailSection({
       id: 'claude-api-spend-by-model',
-      label: 'Estimated spend by model, this month',
+      label: tServer(locale, 'planUsage.claudeApi.byModel.label', 'Estimated spend by model, this month'),
       rows: month.models.map((entry) => {
         const todayEntry = today.models.find((candidate) => candidate.model === entry.model);
+        const nothingToday = tServer(locale, 'planUsage.claudeApi.byModel.nothingToday', 'nothing today');
         return {
           label: modelLabel(entry.model, settings),
-          value: spendValue(entry),
+          value: spendValue(entry, locale),
           hint: [
-            todayEntry ? `today ${spendValue(todayEntry)}` : 'nothing today',
-            entry.unknownCostTokens > 0 ? incompleteText(entry.unknownCostTokens) : '',
+            todayEntry ? tServer(locale, 'planUsage.claudeApi.byModel.today', 'today {value}', { value: spendValue(todayEntry, locale) }) : nothingToday,
+            entry.unknownCostTokens > 0 ? incompleteText(entry.unknownCostTokens, locale) : '',
           ].filter(Boolean).join(' · '),
-          tokens: tokenTwin(tokensOf(entry), todayEntry ? `today ${tokenTwin(tokensOf(todayEntry)).value}` : 'nothing today'),
+          tokens: tokenTwin(tokensOf(entry), todayEntry ? tServer(locale, 'planUsage.claudeApi.byModel.today', 'today {value}', { value: tokenTwin(tokensOf(todayEntry), null, locale).value }) : nothingToday, locale),
         };
       }),
-      note: 'Claude API turns on this relay only; the Console has every request on the key.',
+      note: tServer(locale, 'planUsage.claudeApi.byModel.note', 'Claude API turns on this relay only; the Console has every request on the key.'),
       open: true,
     }));
     // Tokens by model: the Tokens sections every tab gets (plan-usage-tokens.mjs).
@@ -379,7 +400,7 @@ export function createClaudeApiPlanUsage({
   }
 
   /** The Check Usage card, or null while Claude API has no key and is off. */
-  function buildCard() {
+  function buildCard({ locale = 'en' } = {}) {
     const settings = getSettings();
     if (settings?.configured !== true && settings?.enabled !== true) return null;
     let spend = null;
@@ -390,7 +411,7 @@ export function createClaudeApiPlanUsage({
       error = String(readError?.message || readError);
     }
     const resetAt = spend ? claudeApiLocalDayStart(usageService.localDay, spend.bounds.nextMonthStart) : null;
-    return buildClaudeApiPlanCard({ settings, spend, resetAt, timeZone: zoneName, error });
+    return buildClaudeApiPlanCard({ settings, spend, resetAt, timeZone: zoneName, error, locale });
   }
 
   /**

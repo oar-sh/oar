@@ -10,61 +10,91 @@
 // Pure and DOM-free on purpose: the table is the contract, the caller owns the
 // markup and the escaping.
 
+import { t } from './i18n-core.mjs';
+
+// The buttons' labels, read when a button is drawn (so in the page's locale).
+const LABELS = Object.freeze({
+  claudeSettings: () => t('relays.cta.claudeSettings', 'Claude settings'),
+  claudeAPISettings: () => t('relays.cta.claudeAPISettings', 'Claude API settings'),
+  switchToSubscription: () => t('relays.cta.switchToSubscription', 'Switch to subscription'),
+  openaiAPISettings: () => t('relays.cta.openaiAPISettings', 'OpenAI API settings'),
+  openaiAPIBilling: () => t('relays.cta.openaiAPIBilling', 'OpenAI API billing'),
+  geminiAPISettings: () => t('relays.cta.geminiAPISettings', 'Gemini API settings'),
+  geminiUsageAndBilling: () => t('relays.cta.geminiUsageAndBilling', 'Gemini usage and billing'),
+  codexSettings: () => t('relays.cta.codexSettings', 'Codex settings'),
+  geminiSettings: () => t('relays.cta.geminiSettings', 'Gemini settings'),
+  installGrokCLI: () => t('relays.cta.installGrokCLI', 'Install Grok CLI'),
+  grokSettings: () => t('relays.cta.grokSettings', 'Grok settings'),
+  signInToGrok: () => t('relays.cta.signInToGrok', 'Sign in to Grok'),
+  deepseekSettings: () => t('relays.cta.deepseekSettings', 'DeepSeek settings'),
+  topUpDeepSeek: () => t('relays.cta.topUpDeepSeek', 'Top up DeepSeek'),
+  copilotSettings: () => t('relays.cta.copilotSettings', 'Copilot settings'),
+  openaiImageCap: () => t('relays.cta.openaiImageCap', 'OpenAI image cap'),
+  addFunds: () => t('relays.cta.addFunds', 'Add funds'),
+  consoleBilling: () => t('relays.cta.consoleBilling', 'Console billing'),
+  consoleLimits: () => t('relays.cta.consoleLimits', 'Console limits'),
+  openaiAPILimits: () => t('relays.cta.openaiAPILimits', 'OpenAI API limits'),
+});
+
+function cta(action, label) {
+  return Object.freeze({ action, get label() { return label(); } });
+}
+
 // Codes are matched post-normalisation: normalizeTerminalErrorCode() lowercases
 // and rewrites every non-alphanumeric run to a dash, so `grok.cli_missing`
 // reaches the transcript as `relay.grok-cli-missing`.
 const CLAUDE_SETTINGS_CTA = Object.freeze([
-  Object.freeze({ action: 'open-claude-settings', label: 'Claude settings' }),
+  cta('open-claude-settings', LABELS.claudeSettings),
 ]);
 const CLAUDE_API_SETTINGS_CTA = Object.freeze([
-  Object.freeze({ action: 'open-claude-api-settings', label: 'Claude API settings' }),
+  cta('open-claude-api-settings', LABELS.claudeAPISettings),
 ]);
-const SWITCH_TO_SUBSCRIPTION_CTA = Object.freeze({ action: 'switch-claude-billing-to-subscription', label: 'Switch to subscription' });
+const SWITCH_TO_SUBSCRIPTION_CTA = cta('switch-claude-billing-to-subscription', LABELS.switchToSubscription);
 const CLAUDE_API_UNAVAILABLE_CTA = Object.freeze([
-  Object.freeze({ action: 'open-claude-api-settings', label: 'Claude API settings' }),
+  cta('open-claude-api-settings', LABELS.claudeAPISettings),
   SWITCH_TO_SUBSCRIPTION_CTA,
 ]);
 
 // OpenAI API (`openai-api`): its section is in Settings → Providers →
 // OpenAI API, beside the key it uses.
 const OPENAI_API_SETTINGS_CTA = Object.freeze([
-  Object.freeze({ action: 'open-openai-api-settings', label: 'OpenAI API settings' }),
+  cta('open-openai-api-settings', LABELS.openaiAPISettings),
 ]);
 const OPENAI_API_BILLING_CTA = Object.freeze([
-  Object.freeze({ action: 'open-openai-api-billing', label: 'OpenAI API billing' }),
-  Object.freeze({ action: 'open-openai-api-settings', label: 'OpenAI API settings' }),
+  cta('open-openai-api-billing', LABELS.openaiAPIBilling),
+  cta('open-openai-api-settings', LABELS.openaiAPISettings),
 ]);
 
 // The Gemini API (`gemini`): its section is the API key one of the Gemini tab.
 const GEMINI_API_SETTINGS_CTA = Object.freeze([
-  Object.freeze({ action: 'open-gemini-api-settings', label: 'Gemini API settings' }),
+  cta('open-gemini-api-settings', LABELS.geminiAPISettings),
 ]);
 const GEMINI_API_BILLING_CTA = Object.freeze([
-  Object.freeze({ action: 'open-gemini-api-billing', label: 'Gemini usage and billing' }),
-  Object.freeze({ action: 'open-gemini-api-settings', label: 'Gemini API settings' }),
+  cta('open-gemini-api-billing', LABELS.geminiUsageAndBilling),
+  cta('open-gemini-api-settings', LABELS.geminiAPISettings),
 ]);
 
 // Gemini on the Google AI plan: agy missing or refused, signed out, or the
 // provider off. The way out is the Google AI plan section of the Gemini tab.
 const OPENAI_CODEX_SETTINGS_CTA = Object.freeze([
-  Object.freeze({ action: 'open-openai-settings', label: 'OpenAI API settings' }),
+  cta('open-openai-settings', LABELS.openaiAPISettings),
 ]);
 // Codex on the ChatGPT plan: signed out, switched off. Its own tab.
 const CODEX_PLAN_SETTINGS_CTA = Object.freeze([
-  Object.freeze({ action: 'open-codex-plan-settings', label: 'Codex settings' }),
+  cta('open-codex-plan-settings', LABELS.codexSettings),
 ]);
 const GEMINI_PLAN_SETTINGS_CTA = Object.freeze([
-  Object.freeze({ action: 'open-gemini-plan-settings', label: 'Gemini settings' }),
+  cta('open-gemini-plan-settings', LABELS.geminiSettings),
 ]);
 
 const RELAY_ERROR_CTAS = Object.freeze({
   'grok-cli-missing': Object.freeze([
-    Object.freeze({ action: 'install-grok-cli', label: 'Install Grok CLI' }),
-    Object.freeze({ action: 'open-grok-settings', label: 'Grok settings' }),
+    cta('install-grok-cli', LABELS.installGrokCLI),
+    cta('open-grok-settings', LABELS.grokSettings),
   ]),
   'grok-authentication-failed': Object.freeze([
-    Object.freeze({ action: 'sign-in-to-grok', label: 'Sign in to Grok' }),
-    Object.freeze({ action: 'open-grok-settings', label: 'Grok settings' }),
+    cta('sign-in-to-grok', LABELS.signInToGrok),
+    cta('open-grok-settings', LABELS.grokSettings),
   ]),
   // Shipped with the Claude relogin plan (§4.3 there) as the deep link its
   // reworded message points at.
@@ -78,11 +108,11 @@ const RELAY_ERROR_CTAS = Object.freeze({
   'claude-account-access': CLAUDE_SETTINGS_CTA,
   // A DeepSeek turn refused for its key or its balance (deepseek-claude-backend.mjs).
   'deepseek-api-key': Object.freeze([
-    Object.freeze({ action: 'open-deepseek-settings', label: 'DeepSeek settings' }),
+    cta('open-deepseek-settings', LABELS.deepseekSettings),
   ]),
   'deepseek-balance': Object.freeze([
-    Object.freeze({ action: 'open-deepseek-top-up', label: 'Top up DeepSeek' }),
-    Object.freeze({ action: 'open-deepseek-settings', label: 'DeepSeek settings' }),
+    cta('open-deepseek-top-up', LABELS.topUpDeepSeek),
+    cta('open-deepseek-settings', LABELS.deepseekSettings),
   ]),
   // A Claude API row failed closed at the claim (server-runtime.mjs,
   // claudeApiClaimCheck): no key or the provider switched off, or this
@@ -90,35 +120,35 @@ const RELAY_ERROR_CTAS = Object.freeze({
   // cap), or the subscription, which the cap never blocks.
   'claude-api-not-configured': CLAUDE_API_UNAVAILABLE_CTA,
   'claude-api-cap-reached': Object.freeze([
-    Object.freeze({ action: 'open-claude-api-cap', label: 'Claude API settings' }),
+    cta('open-claude-api-cap', LABELS.claudeAPISettings),
     SWITCH_TO_SUBSCRIPTION_CTA,
   ]),
   // A Copilot row failed at the claim while Copilot is switched off
   // (messages-worker-claim-routes.mjs, copilotSwitchFence): the switch is on
   // the Copilot tab.
   'copilot-switched-off': Object.freeze([
-    Object.freeze({ action: 'open-copilot-settings', label: 'Copilot settings' }),
+    cta('open-copilot-settings', LABELS.copilotSettings),
   ]),
   // An image turn the daily OpenAI image cap stopped before its try: the
   // cap field and "Allow for today" are on the OpenAI tab.
   'openai-image-daily-cap-reached': Object.freeze([
-    Object.freeze({ action: 'open-openai-image-cap', label: 'OpenAI image cap' }),
+    cta('open-openai-image-cap', LABELS.openaiImageCap),
   ]),
   // A turn the Claude API refused (claude-api-backend.mjs, describeClaudeApiFailure).
   'claude-api-key': CLAUDE_API_SETTINGS_CTA,
   'claude-api-key-source': CLAUDE_API_SETTINGS_CTA,
   'claude-api-credit': Object.freeze([
-    Object.freeze({ action: 'open-claude-api-billing', label: 'Add funds' }),
-    Object.freeze({ action: 'open-claude-api-settings', label: 'Claude API settings' }),
+    cta('open-claude-api-billing', LABELS.addFunds),
+    cta('open-claude-api-settings', LABELS.claudeAPISettings),
   ]),
   'claude-api-billing': Object.freeze([
-    Object.freeze({ action: 'open-claude-api-billing', label: 'Console billing' }),
+    cta('open-claude-api-billing', LABELS.consoleBilling),
   ]),
   'claude-api-spend-limit': Object.freeze([
-    Object.freeze({ action: 'open-claude-api-limits', label: 'Console limits' }),
+    cta('open-claude-api-limits', LABELS.consoleLimits),
   ]),
   'claude-api-rate-limit': Object.freeze([
-    Object.freeze({ action: 'open-claude-api-limits', label: 'Console limits' }),
+    cta('open-claude-api-limits', LABELS.consoleLimits),
   ]),
   // A native OpenAI chat the relay could not start (no key, the provider
   // switched off) or a turn OpenAI refused (the bridge's describeFailure,
@@ -128,7 +158,7 @@ const RELAY_ERROR_CTAS = Object.freeze({
   'openai-api-disabled': OPENAI_API_SETTINGS_CTA,
   // Both OpenAI providers' launch says this without a key: the tab, not the section.
   'openai-api-key-not-configured': Object.freeze([
-    Object.freeze({ action: 'open-openai-settings', label: 'OpenAI API settings' }),
+    cta('open-openai-settings', LABELS.openaiAPISettings),
   ]),
   'openai-api-api-key-not-configured': OPENAI_API_SETTINGS_CTA,
   'openai-api-model-unavailable': OPENAI_API_SETTINGS_CTA,
@@ -136,7 +166,7 @@ const RELAY_ERROR_CTAS = Object.freeze({
   'openai-quota': OPENAI_API_BILLING_CTA,
   'openai-billing': OPENAI_API_BILLING_CTA,
   'openai-rate-limit': Object.freeze([
-    Object.freeze({ action: 'open-openai-api-limits', label: 'OpenAI API limits' }),
+    cta('open-openai-api-limits', LABELS.openaiAPILimits),
   ]),
   // A Gemini API chat the relay could not start or a turn Google refused
   // (the bridge's describeFailure, codes gemini-*).
@@ -234,6 +264,6 @@ export function newChatClaudeApiRefusalActions(code, { subscriptionOffered = fal
   const normalized = String(code || '').trim().toLowerCase().replace(/_/g, '-');
   return relayErrorCtaActionsForCode(normalized).flatMap((item) => {
     if (item.action !== 'switch-claude-billing-to-subscription') return [item];
-    return subscriptionOffered ? [{ action: START_ON_SUBSCRIPTION_ACTION, label: 'Start on subscription' }] : [];
+    return subscriptionOffered ? [{ action: START_ON_SUBSCRIPTION_ACTION, label: t('relays.cta.startOnSubscription', 'Start on subscription') }] : [];
   });
 }

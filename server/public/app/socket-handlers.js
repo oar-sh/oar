@@ -33,10 +33,12 @@ import {
   IS_SHARED_VIEW,
   showTransientRelayNotice,
 } from './store.js';
+import { t } from './i18n-core.mjs';
 import { newModelsToastFor } from './model-refresh-ui.mjs';
 import { applyModelBridgeSettingsEvent, refreshOpenAIApiSettingsState } from './openai-api-settings-ui.js';
 import { applyGeminiApiSettingsEvent } from './gemini-api-settings-ui.js';
 import { refreshOpenAICodexSettingsState } from './openai-codex-settings-ui.js';
+import { applyQwenImageSettingsState } from './qwen-image-settings-ui.js';
 import { reportSignedOut, scheduleContextUsageRefresh, tradeOldCookie } from './api-client.js';
 import { getSessionProof } from './session-proof.mjs';
 import { capFinishedActivityEntries, capLiveActivityEntries, normalizeTurnSeq } from './activity-replay-state.mjs';
@@ -87,8 +89,8 @@ import { applyHostSuspendState, applyRelayShutdownState } from './host-suspend-u
 import { STORAGE_HOLD_SOCKET_EVENT, applyStorageHoldEvent } from './storage-hold-ui.js';
 import { MAINTENANCE_HOLD_SOCKET_EVENT, applyMaintenanceHoldEvent } from './maintenance-hold-ui.js';
 import { applyClaudeUsageLimit, applyConversationBilling, applyUsageLimitPause } from './usage-limit-ui.js';
-import { applyOpenAIImagePresets, applyOpenAIImageSpendState } from './openai-image-cost-ui.js';
-import { OPENAI_IMAGE_PRESETS_EVENT, OPENAI_IMAGE_USAGE_EVENT } from './openai-image-spend.mjs';
+import { applyOpenAIImagePresets, applyOpenAIImageSpendState, applyQwenImageSpendState } from './openai-image-cost-ui.js';
+import { OPENAI_IMAGE_PRESETS_EVENT, OPENAI_IMAGE_USAGE_EVENT, QWEN_IMAGE_USAGE_EVENT } from './openai-image-spend.mjs';
 import { applyOpenAIAudioSpendState } from './openai-audio-cap-ui.js';
 import {
   showThinking,
@@ -514,7 +516,7 @@ export async function connectSocket(overrideDeps) {
     if (toast) {
       const { tab } = toast;
       showTransientRelayNotice(toast.text, 10000, {
-        actionLabel: 'Show',
+        actionLabel: t('core.models.showAction', 'Show'),
         onAction: () => {
           void Promise.resolve(deps?.openSelectModelsModal?.(tab)).catch(() => {});
         },
@@ -547,6 +549,10 @@ export async function connectSocket(overrideDeps) {
   // presets after every change (the composer's select, Settings).
   socket.on(OPENAI_IMAGE_USAGE_EVENT, (payload) => {
     applyOpenAIImageSpendState(payload);
+  });
+  // Today's Qwen image spend, against its own cap (the Check Usage row).
+  socket.on(QWEN_IMAGE_USAGE_EVENT, (payload) => {
+    applyQwenImageSpendState(payload);
   });
   // Today's audio spend (the pipelines' audio steps): the audio cap's line.
   socket.on('audio_usage_updated', (payload) => {
@@ -655,6 +661,8 @@ export async function connectSocket(overrideDeps) {
     const state = deps?.applyClaudeApiSettingsState?.(payload || {});
     updateProviderReadinessInputs({ claudeApi: state || payload || null });
   });
+  // Settings → Providers → Qwen Image saved in another tab: this tab's section follows (New Chat reads it on open).
+  socket.on('qwen_settings_updated', (payload) => { applyQwenImageSettingsState(payload || {}); });
   socket.on('cursor_settings_updated', (payload) => {
     const state = deps?.applyCursorSettingsState?.(payload || {});
     updateProviderReadinessInputs({ cursor: state || payload || null });

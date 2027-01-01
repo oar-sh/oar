@@ -7,6 +7,7 @@ import path from 'path';
 import { resolveCopilotSdkLaunchPath } from '../copilot-sdk-runtime.mjs';
 import {
   CLI_LONG_PROBE_TIMEOUT_MS,
+  CLI_SPAWN_DISABLED_CODE,
   CLI_SPAWN_DISABLED_ERROR,
   MAX_CAPTURED_OUTPUT_CHARS,
   isBatchLauncher as isBatchLauncherImpl,
@@ -17,6 +18,7 @@ import {
   tailOf,
 } from './cli-process-runner.mjs';
 import { restoreSqliteTempEnv } from './database-file.mjs';
+import { tServer } from '../i18n.mjs';
 
 /**
  * Install / update a provider CLI on the relay host, from the web UI.
@@ -246,9 +248,10 @@ const CLI_DESCRIPTORS = Object.freeze({
     // package first (CLI_LONG_PROBE_TIMEOUT_MS).
     longProbe: true,
     firstRun: Object.freeze({ args: Object.freeze(['--version']), requiresCopilotSdk: true }),
+    // English for agents and logs; the settings row shows each by its code.
     hints: Object.freeze({
-      notInstalled: 'Install it here, then run copilot once in a terminal on the relay host and log in.',
-      installed: 'To log in, run copilot once in a terminal on the relay host.',
+      notInstalled: Object.freeze({ code: 'COPILOT_CLI_INSTALL_THEN_LOGIN', text: tServer('en', 'errors.copilotCliInstallThenLogin', 'Install it here, then run copilot once in a terminal on the relay host and log in.') }),
+      installed: Object.freeze({ code: 'COPILOT_CLI_LOGIN_IN_TERMINAL', text: tServer('en', 'errors.copilotCliLoginInTerminal', 'To log in, run copilot once in a terminal on the relay host.') }),
     }),
     // Not on Windows, where npm is the relay's own install route.
     managedReason: Object.freeze({
@@ -308,6 +311,11 @@ const CLI_DESCRIPTORS = Object.freeze({
 });
 
 export const CLI_PROVIDER_IDS = Object.freeze(Object.keys(CLI_DESCRIPTORS));
+/** Every code a row can send as hintCode or blockedReasonCode; each has its errors.* key. */
+export const CLI_ROW_NOTE_CODES = Object.freeze([
+  CLI_SPAWN_DISABLED_CODE,
+  ...Object.values(CLI_DESCRIPTORS).flatMap((descriptor) => Object.values(descriptor.hints || {}).map((hint) => hint.code)),
+]);
 
 function normalizeText(value) {
   return String(value == null ? '' : value).trim();
@@ -717,6 +725,21 @@ export function createCliInstallService({
     return (installed ? descriptor.hints?.installed : descriptor.hints?.notInstalled) || null;
   }
 
+  // The row's hint and blocked reason: the English, and the code a screen
+  // shows it by (null for the texts that have none).
+  function rowNotes(descriptor, { installed, spawnsDisabled, managedReason = null }) {
+    const hint = hintFor(descriptor, { installed });
+    const spawnsOff = !descriptor.detectOnly && spawnsDisabled;
+    return {
+      blockedReason: descriptor.detectOnly
+        ? descriptor.blockedReason
+        : (spawnsDisabled ? CLI_SPAWN_DISABLED_ERROR : managedReason),
+      blockedReasonCode: spawnsOff ? CLI_SPAWN_DISABLED_CODE : null,
+      hint: hint?.text || null,
+      hintCode: hint?.code || null,
+    };
+  }
+
   function notInstalledStatus(descriptor, { error = null } = {}) {
     const spawnsDisabled = cliSpawnsDisabled();
     const commands = spawnsDisabled ? {} : commandsFor(descriptor, { installed: false });
@@ -733,10 +756,7 @@ export function createCliInstallService({
       latestVersion: null,
       canInstall: Boolean(commands.install),
       canUpdate: false,
-      blockedReason: descriptor.detectOnly
-        ? descriptor.blockedReason
-        : (spawnsDisabled ? CLI_SPAWN_DISABLED_ERROR : null),
-      hint: hintFor(descriptor, { installed: false }),
+      ...rowNotes(descriptor, { installed: false, spawnsDisabled }),
       commands,
       doctor: null,
       bound: boundBinaries[descriptor.id] || null,
@@ -804,10 +824,7 @@ export function createCliInstallService({
       latestVersion,
       canInstall: false,
       canUpdate: Boolean(commands.update),
-      blockedReason: descriptor.detectOnly
-        ? descriptor.blockedReason
-        : (spawnsDisabled ? CLI_SPAWN_DISABLED_ERROR : managedReason),
-      hint: hintFor(descriptor, { installed: true }),
+      ...rowNotes(descriptor, { installed: true, spawnsDisabled, managedReason }),
       commands,
       doctor,
       bound: boundBinaries[descriptor.id] || null,

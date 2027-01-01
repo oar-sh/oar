@@ -489,6 +489,38 @@ test('update_session that sets a project or slice files the session\'s earlier t
   assert.equal(filed().length, 4);
 });
 
+test('a step that fails after the project write still answers the turns it filed', async () => {
+  const fx = setup();
+  const ids = withProjects(fx.db);
+  const { child } = await fx.agentMade();
+  const tokens = createTokenUsageService({ db: fx.db, now: () => fx.clock.now, timeZone: 'UTC', logger: { log() {}, warn() {} } });
+  for (const turnId of ['turn-1', 'turn-2']) {
+    const parsed = normalizeTurnTokenUsageReport({ conversationId: child, turnId, runId: 'run-1', models: [{ model: 'composer-2', inputTokens: 10 }] });
+    assert.equal(parsed.ok, true, parsed.error);
+    tokens.recordTurn({ conversationId: child, provider: 'cursor', billing: '', report: parsed.report });
+  }
+  const lead = await fx.owned();
+  const group = fx.conversationGroups.createGroup({ name: 'Crew', conversationIds: [lead] }, new Date().toISOString());
+  // The group join after the project write fails.
+  const place = fx.conversationGroups.setMembership;
+  fx.conversationGroups.setMembership = () => ({ ok: false });
+  const failed = await fx.asLocalAgent(child, { settings: { project: 'alpha', slice: 's1', group: group.id } });
+  fx.conversationGroups.setMembership = place;
+  assert.equal(failed.status, 400, JSON.stringify(failed.body));
+  assert.equal(failed.body.code, 'SESSION_GROUP_NOT_FOUND');
+  assert.deepEqual(failed.body.changed, ['project', 'slice']);
+  assert.equal(failed.body.filedTurns, 2);
+  assert.equal(storedRef(fx, child).projectId, ids.alpha);
+  assert.equal(fx.db.prepare('SELECT COUNT(*) AS n FROM project_usage_turns').get().n, 2);
+
+  // A cleared link files nothing: the failure names no count.
+  fx.conversationGroups.setMembership = () => ({ ok: false });
+  const cleared = await fx.asLocalAgent(child, { settings: { project: null, group: group.id } });
+  fx.conversationGroups.setMembership = place;
+  assert.equal(cleared.status, 400, JSON.stringify(cleared.body));
+  assert.equal('filedTurns' in cleared.body, false);
+});
+
 test('update_session with a project that cannot take the session changes nothing, not even the other settings', async () => {
   const fx = setup();
   const ids = withProjects(fx.db);

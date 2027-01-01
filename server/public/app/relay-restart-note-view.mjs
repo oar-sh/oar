@@ -5,8 +5,10 @@
 //
 // DOM-free, like relay-event-view.mjs: the caller owns the element.
 
+import { t } from './i18n-core.mjs';
+
 export const RESTART_RESUME_KIND = 'relay-restart-resume';
-export const RESTART_RESUME_LEAD = 'Automatic message from OAR, not from the user:';
+export const RESTART_RESUME_LEAD = 'Automatic message from OAR, not from the user:'; // i18n-ignore: the relay's note lead, compared as text
 
 function defaultEscape(value) {
   return String(value ?? '')
@@ -27,8 +29,8 @@ export function renderRestartResumeNoteHtml(message, { escHtml = defaultEscape, 
   const body = text.startsWith(RESTART_RESUME_LEAD) ? text.slice(RESTART_RESUME_LEAD.length).trim() : text;
   return '<details class="relay-event-row relay-restart-note">'
     + '<summary class="relay-event-summary">'
-    + '<span class="relay-event-tag" title="An automated message of the relay, not from you.">relay</span>'
-    + '<span class="relay-event-text">Relay restarted · the interrupted turn was asked to carry on</span>'
+    + `<span class="relay-event-tag" title="${escHtml(t('relays.event.tagTitle', 'An automated message of the relay, not from you.'))}">${escHtml(t('relays.event.tag', 'relay'))}</span>`
+    + `<span class="relay-event-text">${escHtml(t('relays.restartNote.summary', 'Relay restarted · the interrupted turn was asked to carry on'))}</span>`
     + (timeText ? `<span class="relay-event-time">${escHtml(timeText)}</span>` : '')
     + '</summary>'
     + `<div class="relay-event-lines relay-restart-note-text">${escHtml(body)}</div>`

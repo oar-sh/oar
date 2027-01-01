@@ -9,6 +9,7 @@ import { createPushDispatchService } from './push-dispatch-service.mjs';
 import { createRemoteInboxWatchService } from './remote-inbox-watch-service.mjs';
 import { createRemoteRelayCallerContext } from './remote-relay-caller-context.mjs';
 import { asPeer } from './relay-principal-test-harness.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // Three-relay check, in process: relays A, B and C, each with its
 // own database, push service (web-push stubbed: what each one sends is
@@ -148,7 +149,7 @@ test('push on A only: A pushes the card on B once, and the tap opens B\'s sessio
   assert.equal(b.sent.length, 0);
   assert.equal(a.sent.length, 1);
   const [payload] = a.sent;
-  assert.equal(payload.title, 'Approval waiting on relay "relay-b"');
+  assert.equal(payload.title, tEn('push.remote.approvalTitle', { relay: 'relay-b' }));
   assert.equal(payload.body, 'New session requested by \'Lead\': Docs pass, claude-sonnet-5');
   assert.deepEqual(payload.data, { url: 'https://relay-b.example.test/?conv=conv-lead', remoteRelayId: 'pair-relay-b', tag: 'remote-pair-relay-b-card-1', type: 'question' });
   assert.ok(!JSON.stringify(payload).includes('A PROMPT THAT STAYS ON B'));
@@ -200,6 +201,6 @@ test('A restarts after it pushed: no second push; a card nobody claimed yet is p
   `).run(JSON.stringify({ request: null, context: null, allowFreeform: true }));
   await restarted.sweep();
   assert.equal(a.sent.length, 2);
-  assert.equal(a.sent[1].title, 'A question waits on relay "relay-b"');
+  assert.equal(a.sent[1].title, tEn('push.remote.questionTitle', { relay: 'relay-b' }));
   assert.equal(a.sent[1].body, 'Which theme?');
 });

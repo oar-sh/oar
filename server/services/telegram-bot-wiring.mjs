@@ -13,10 +13,14 @@
 // object and look notify* up on it at each call; no one destructures them
 // (a destructured copy would miss the bots). `hasActiveDevice` is the push's
 // own "a browser has the app open", for the "skip while UI is open" flag.
+// `relayName` is this relay's name, shown on an approval card's message.
 //
 // Inbound (telegram-bot-inbound.mjs): what the linked chat sends. `loopback`
 // (remote-relay-loopback.mjs) carries a prompt to this relay's own API;
-// `relayAsks` (relay-ask-service.mjs) takes a button's or a reply's answer.
+// `relayAsks` (relay-ask-service.mjs) takes a button's or a reply's answer;
+// `answerQuestion` (ask-user-routes.mjs) a button's answer of an approval;
+// `pairedCards` (relay-ask-routes.mjs) a button's answer of a paired relay's
+// approval, sent through the paired Inbox answer.
 // Without them the bots still poll and link; prompts and answers are refused.
 //
 // Cards that close: `io`, the runtime's socket server, has its emit watched
@@ -77,16 +81,20 @@ export function watchCardCloses(io, onEvent) {
   return io;
 }
 
-export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null, hasActiveDevice = () => false, logger = console, fetchImpl = globalThis.fetch, publicBaseUrl = null, loopback = null, relayAsks = null, hook = TELEGRAM_TEST_HOOK, isHeld = () => false, noteStorageError = () => {}, io = null, relayEvents = null } = {}) {
+export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null, hasActiveDevice = () => false, logger = console, fetchImpl = globalThis.fetch, publicBaseUrl = null, loopback = null, relayAsks = null, hook = TELEGRAM_TEST_HOOK, isHeld = () => false, noteStorageError = () => {}, io = null, relayEvents = null, relayName = () => '', answerQuestion = null, pairedCards = null, uiLocaleLast = () => '' } = {}) {
   // Inbound: built first, so the poll hands it each update of a linked chat.
   // `relayEvents` hears each message too (bot_message_received).
   const ledger = createBotMessageLedger();
-  const inbound = createBotInbound({ db, messages: createBotMessageRepository(db), relayAsks, loopback, logger, ledger, events: relayEvents });
+  // A bot's texts are in its own Language, else the last active device's
+  // (`uiLocaleLast`, app-settings.mjs), else English.
+  let botService = null;
+  const localeOf = (bot) => botService?.localeOf?.(bot) || 'en';
+  const inbound = createBotInbound({ db, messages: createBotMessageRepository(db), relayAsks, loopback, logger, ledger, events: relayEvents, answerQuestion, pairedCards, localeOf });
   const onLinkedUpdate = (event) => inbound.handleUpdate(event);
 
   const repository = createBotRepository(db);
   const baseUrl = testTelegramBaseUrl(hook) || undefined;
-  const botService = createTelegramBotService({
+  botService = createTelegramBotService({
     repository,
     links: createBotSessionLinkRepository(db),
     secrets: ownerSecretStore,
@@ -96,10 +104,11 @@ export function wireTelegramBots(app, { auth, db, ownerSecretStore, push = null,
     onLinkedUpdate,
     isHeld,
     noteStorageError,
+    uiLocaleLast,
   });
   registerBotRoutes(app, { auth, botService });
   const replyMarks = createBotReplyMarks();
-  const outbound = createBotOutbound({ db, repository, botService, messages: createBotMessageRepository(db), hasActiveDevice, replyMarks, logger, ledger });
+  const outbound = createBotOutbound({ db, repository, botService, messages: createBotMessageRepository(db), hasActiveDevice, replyMarks, logger, ledger, relayName });
   const notify = createBotNotify({ db, repository, botService, messages: createBotMessageRepository(db), replyMarks, logger });
   if (push) decorateBotNotices(push, outbound);
   if (io) watchCardCloses(io, outbound.socketEvent);

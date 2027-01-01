@@ -1,6 +1,11 @@
 import fs from "fs";
 
 import { expect, test } from "@playwright/test";
+import { escapeRe, tEn } from "./i18n-en.mjs";
+
+// A catalog text with its {count} as any number.
+const anyCount = (key, count) => escapeRe(tEn(key, { count })).replace(String(count), "\\d+");
+const textBefore = (key, name) => tEn(key, { [name]: "\u0000" }).split("\u0000")[0];
 import {
   relayBaseUrl,
   relayGrokAuthFile,
@@ -110,7 +115,7 @@ test.describe.serial("Grok account auth", () => {
     await loadApp(page);
     await openGrokSettings(page);
 
-    await expectAccountText(page, /Not signed in/i);
+    await expectAccountText(page, new RegExp(escapeRe(tEn("providers.grok.notSignedIn"))));
     await expect(account(page)).toHaveAttribute("data-state", "unconfigured");
     await expect(signInBtn(page)).toBeEnabled();
     // Nothing to sign out of yet.
@@ -137,7 +142,7 @@ test.describe.serial("Grok account auth", () => {
     await expect(userCode(page)).toHaveText(STUB_DEVICE_CODE);
     await expect(page.locator("#grok-auth-copy-btn")).toBeVisible();
     await expect(page.locator("#grok-auth-code-input")).toHaveCount(0);
-    await expect(loginStatus(page)).toContainText(/a phone works/i);
+    await expect(loginStatus(page)).toContainText(tEn("providers.grok.loginAwaiting"));
 
     // A login session owns the CLI: no second sign-in, no sign-out underneath it.
     await expect(signInBtn(page)).toBeDisabled();
@@ -158,11 +163,11 @@ test.describe.serial("Grok account auth", () => {
     // it exits 0. Nothing is submitted through the relay.
     fs.writeFileSync(relayGrokLoginAuthorizedFile(), "");
 
-    await expect(loginStatus(page)).toContainText(/Signed in to Grok/i, { timeout: 20_000 });
+    await expect(loginStatus(page)).toContainText(new RegExp(`${escapeRe(tEn("providers.grok.loginSuccess"))}|${escapeRe(textBefore("providers.grok.loginSuccessPlan", "plan"))}`), { timeout: 20_000 });
     await expect(loginStatus(page)).toHaveAttribute("data-state", "active");
     // The account row re-reads the host status after a successful sign-in.
     await expect(account(page)).toHaveAttribute("data-state", "active");
-    await expect(account(page)).toContainText(/Signed in/i);
+    await expect(account(page)).toContainText(tEn("providers.grok.signedIn"));
     await expect(logoutBtn(page)).toBeEnabled();
     // The CLI really wrote the (fake) host credentials.
     expect(fs.existsSync(relayGrokAuthFile())).toBe(true);
@@ -174,25 +179,22 @@ test.describe.serial("Grok account auth", () => {
   test("Sign out confirms with the running-worker warning before clearing the account", async ({ page }) => {
     await loadApp(page);
     await openGrokSettings(page);
-    await expectAccountText(page, /Signed in/i);
+    await expectAccountText(page, new RegExp(escapeRe(tEn("providers.grok.signedIn"))));
 
     await logoutBtn(page).click();
     const dialog = page.locator("#summary-modal");
     await expect(dialog).toHaveClass(/visible/);
-    await expect(page.locator("#summary-modal-title")).toHaveText(/Sign out of Grok/i);
+    await expect(page.locator("#summary-modal-title")).toHaveText(tEn("providers.grok.logoutTitle"));
     // Worker count sentence: no Grok workers run in the e2e server, but the
     // assertion also accepts the populated wording.
     await expect(page.locator("#summary-modal-body")).toContainText(
-      /No Grok workers are running|Grok workers? (is|are) currently running/,
-    );
-    await expect(page.locator("#summary-modal-body")).toContainText(
-      /new Grok turns will fail until you sign in again/,
+      new RegExp([escapeRe(tEn("providers.grok.logoutNoWorkers")), anyCount("providers.grok.logoutWorkers", 1), anyCount("providers.grok.logoutWorkers", 7)].join("|")),
     );
 
-    await page.locator("#summary-modal-body button", { hasText: "Sign out" }).click();
+    await page.locator("#summary-modal-body button", { hasText: tEn("providers.grok.logoutConfirm") }).click();
     await expect(dialog).not.toHaveClass(/visible/);
 
-    await expect(account(page)).toContainText(/Not signed in/i);
+    await expect(account(page)).toContainText(tEn("providers.grok.notSignedIn"));
     await expect(logoutBtn(page)).toBeDisabled();
     await expect(signInBtn(page)).toBeEnabled();
     // `grok logout` really ran: the host auth store is gone.
@@ -215,7 +217,7 @@ test.describe.serial("Grok account auth", () => {
     expect(fs.existsSync(relayGrokAuthFile())).toBe(false);
 
     // The failed session is dismissed through the same route a cancel uses.
-    await expect(cancelBtn(page)).toHaveText("Dismiss");
+    await expect(cancelBtn(page)).toHaveText(tEn("common.action.dismiss"));
     await cancelSignIn(page);
   });
 

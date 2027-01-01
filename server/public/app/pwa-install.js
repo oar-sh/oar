@@ -1,6 +1,7 @@
 import { BASE, IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
 import { loadPwaAppNameSetting, updatePwaAppNameSetting } from './api-client.js';
 import { notifyHeaderActionsChanged } from './header-priority-actions.mjs';
+import { t } from './i18n-core.mjs';
 
 const THEME_COLOR_BASE = '#0d1117';
 const THEME_COLOR_IMMERSIVE = '#161b22';
@@ -31,8 +32,11 @@ export function isInstalledAppMode() {
   const standalone = matchesDisplayMode('(display-mode: standalone)');
   const minimalUi = matchesDisplayMode('(display-mode: minimal-ui)');
   const launchedFromAndroidApp = String(document.referrer || '').startsWith('android-app://');
+  // The OAR Tray window adds " OARTray/<version>" to its user agent.
+  const trayWindow = /\bOARTray\//.test(String(window.navigator.userAgent || ''));
   return (
     window.navigator.standalone === true
+    || trayWindow
     || launchedFromAndroidApp
     || standalone
     || minimalUi
@@ -133,12 +137,12 @@ function initInstalledFullscreenGestureBridge() {
 function getInstallHelpMessage() {
   const ua = String(navigator.userAgent || '').toLowerCase();
   if (/iphone|ipad|ipod/.test(ua)) {
-    return 'To install on iPhone/iPad: open this page in Safari, tap Share, then choose "Add to Home Screen".';
+    return t('core.install.helpIos', 'To install on iPhone/iPad: open this page in Safari, tap Share, then choose "Add to Home Screen".');
   }
   if (/android/.test(ua)) {
-    return 'To install on Android: open the browser menu (⋮) and choose "Install app" or "Add to Home screen". If Chrome says the app is already installed, open it from your launcher or uninstall the old copy first.';
+    return t('core.install.helpAndroid', 'To install on Android: open the browser menu (⋮) and choose "Install app" or "Add to Home screen". If Chrome says the app is already installed, open it from your launcher or uninstall the old copy first.');
   }
-  return 'To install: open your browser menu and choose "Install app" or "Add to Home screen".';
+  return t('core.install.helpOther', 'To install: open your browser menu and choose "Install app" or "Add to Home screen".');
 }
 
 export function updateInstallButton() {
@@ -148,7 +152,7 @@ export function updateInstallButton() {
     btn.disabled = true;
     btn.hidden = true;
     btn.setAttribute('aria-disabled', 'true');
-    btn.title = 'PWA install is unavailable for shared conversations';
+    btn.title = t('core.install.sharedUnavailable', 'PWA install is unavailable for shared conversations');
     return;
   }
   syncInstalledAppUiState();
@@ -158,7 +162,7 @@ export function updateInstallButton() {
     return;
   }
 
-  const title = deferredInstallPrompt ? 'Install app to home screen' : 'Show install instructions';
+  const title = deferredInstallPrompt ? t('core.install.installTitle', 'Install app to home screen') : t('core.install.instructionsTitle', 'Show install instructions');
   btn.textContent = '⬇';
   btn.style.display = 'inline-flex';
   btn.title = title;
@@ -174,7 +178,7 @@ export async function promptInstallApp() {
       deferredInstallPrompt.prompt();
       const choice = await deferredInstallPrompt.userChoice.catch(() => null);
       if (choice?.outcome === 'accepted') {
-        showTransientRelayNotice('Install accepted. The app will appear on your home screen.');
+        showTransientRelayNotice(t('core.install.accepted', 'Install accepted. The app will appear on your home screen.'));
       }
     } finally {
       deferredInstallPrompt = null;
@@ -214,7 +218,7 @@ export function initInstallButton() {
     updateFullscreenButton();
     queueInstalledFullscreenGesture();
     ensureInstalledAppFullscreen().catch(() => {});
-    showTransientRelayNotice('App installed.');
+    showTransientRelayNotice(t('core.install.installed', 'App installed.'));
   });
 
   window.addEventListener('resize', () => {
@@ -297,19 +301,20 @@ export function updateFullscreenButton() {
   btn.disabled = !supported;
   // The ︙ twin is disabled with the button (chat-actions-menu-state.mjs reads
   // btn.disabled) and says why.
-  if (twin) twin.title = supported ? '' : 'Fullscreen not supported on this browser';
+  const notSupported = t('core.fullscreen.notSupported', 'Fullscreen not supported on this browser');
+  if (twin) twin.title = supported ? '' : notSupported;
   if (wasDisabled !== btn.disabled) notifyHeaderActionsChanged();
 
   if (full) {
     btn.textContent = '⤢';
-    btn.title = 'Exit fullscreen';
-    if (twin) twin.textContent = '⤢ Exit fullscreen';
+    btn.title = t('core.fullscreen.exit', 'Exit fullscreen');
+    if (twin) twin.textContent = `⤢ ${t('core.fullscreen.exit', 'Exit fullscreen')}`;
   } else {
     btn.textContent = '⛶';
     btn.title = isInstalledAppMode()
-      ? (supported ? 'Enter fullscreen (recommended for installed app)' : 'Fullscreen not supported on this browser')
-      : (supported ? 'Enter fullscreen' : 'Fullscreen not supported on this browser');
-    if (twin) twin.textContent = '⛶ Fullscreen';
+      ? (supported ? t('core.fullscreen.enterInstalled', 'Enter fullscreen (recommended for installed app)') : notSupported)
+      : (supported ? t('core.fullscreen.enter', 'Enter fullscreen') : notSupported);
+    if (twin) twin.textContent = `⛶ ${t('core.fullscreen.menu', 'Fullscreen')}`;
   }
   offer(true);
 }
@@ -375,7 +380,7 @@ export async function updatePwaAppName(rawValue) {
     pwaAppNameSavesInFlight -= 1;
   }
   if (!result || typeof result.appName !== 'string') {
-    alert('Failed to update the relay name.');
+    alert(t('core.relayName.updateFailed', 'Failed to update the relay name.'));
     if (seq === pwaAppNameRequestSeq) paintPwaAppNameInput();
     return;
   }
@@ -387,8 +392,8 @@ export async function updatePwaAppName(rawValue) {
     paintPwaAppNameInput();
   }
   showTransientRelayNotice(result.appName
-    ? `Relay name updated to "${result.appName}".`
-    : 'Relay name reset to default.');
+    ? t('core.relayName.updated', 'Relay name updated to "{name}".', { name: result.appName })
+    : t('core.relayName.reset', 'Relay name reset to default.'));
   // The same name is what paired relays see (GET /api/relay/identity); the
   // Relays tab re-reads it, including the host-name fallback for an empty one.
   window.dispatchEvent(new CustomEvent('oar:relay-name-changed', { detail: { name: result.appName } }));
@@ -426,11 +431,47 @@ export async function adoptLegacyPwaAppName() {
   paintPwaAppNameInput();
 }
 
+// The service worker's own notifications ("Sign it out", "Signed out, open
+// OAR") in this page's language: the worker cannot read the Language setting,
+// so the page posts it these texts, and sw.js keeps them for its next start.
+export const SW_TEXTS_MESSAGE = 'oar-sw-texts';
+
+export function serviceWorkerTexts() {
+  return {
+    signOutAction: t('core.sw.signOutAction', 'Sign it out'),
+    newBrowserSignedOut: t('core.sw.newBrowserSignedOut', 'The new browser was signed out. Open Settings → Security to check the others.'),
+    alreadySignedOut: t('core.sw.alreadySignedOut', 'That browser was already signed out.'),
+    signedOut: t('core.sw.signedOut', 'Signed out, open OAR'),
+  };
+}
+
+let serviceWorkerTextsBound = false;
+
+/** Posts serviceWorkerTexts() to the active worker, and again to a new one that takes over. */
+export function postServiceWorkerTexts(container = navigator.serviceWorker) {
+  if (!container?.ready) return;
+  const post = () => {
+    void Promise.resolve(container.ready).then((registration) => {
+      registration?.active?.postMessage({ type: SW_TEXTS_MESSAGE, texts: serviceWorkerTexts() });
+    }).catch(() => {});
+  };
+  post();
+  if (!serviceWorkerTextsBound && typeof container.addEventListener === 'function') {
+    serviceWorkerTextsBound = true;
+    container.addEventListener('controllerchange', post);
+  }
+}
+
 export function registerPwaShell() {
   if (IS_SHARED_VIEW) return;
   if (!('serviceWorker' in navigator)) return;
   const scopeBase = BASE;
   const scopeRoot = `${scopeBase}/`;
   const pwaVersion = String(window.__COPILOT_PWA_VERSION || '0').trim() || '0';
-  return navigator.serviceWorker.register(`${scopeBase}/sw.js?v=${encodeURIComponent(pwaVersion)}`, { scope: scopeRoot, updateViaCache: 'none' }).catch(() => {});
+  return navigator.serviceWorker.register(`${scopeBase}/sw.js?v=${encodeURIComponent(pwaVersion)}`, { scope: scopeRoot, updateViaCache: 'none' })
+    .then((registration) => {
+      postServiceWorkerTexts();
+      return registration;
+    })
+    .catch(() => {});
 }

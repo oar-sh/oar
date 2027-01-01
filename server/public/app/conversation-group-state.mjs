@@ -1,6 +1,8 @@
 // The combined state of a session group, from what each member row already
 // knows, and the fold rule of a group in the sidebar. DOM-free.
 
+import { t, tp } from './i18n-core.mjs';
+
 export const MEMBER_STATE_ORDER = Object.freeze(['waiting', 'running', 'error', 'idle']);
 
 /**
@@ -50,16 +52,16 @@ export function groupSummaryText(summary) {
 /** "1 waiting for you, 2 running", or "" while nothing waits, runs or failed. */
 export function groupActivityText(summary) {
   const parts = [];
-  if (Number(summary?.waiting) > 0) parts.push(`${summary.waiting} waiting for you`);
-  if (Number(summary?.running) > 0) parts.push(`${summary.running} running`);
-  if (Number(summary?.error) > 0) parts.push(`${summary.error} failed`);
-  return parts.join(', ');
+  if (Number(summary?.waiting) > 0) parts.push(tp('sidebar.groupSummary.waiting', { other: '{count} waiting for you' }, { count: summary.waiting }));
+  if (Number(summary?.running) > 0) parts.push(tp('sidebar.groupSummary.running', { other: '{count} running' }, { count: summary.running }));
+  if (Number(summary?.error) > 0) parts.push(tp('sidebar.groupSummary.failed', { other: '{count} failed' }, { count: summary.error }));
+  return parts.length ? parts.reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '';
 }
 
 /** "1 session", "4 sessions". */
 export function groupSessionCountText(count) {
   const n = Number(count) || 0;
-  return `${n} session${n === 1 ? '' : 's'}`;
+  return tp('sidebar.groupSummary.sessions', { one: '{count} session', other: '{count} sessions' }, { count: n });
 }
 
 /** Whether a group has something going on: a member runs or waits. */

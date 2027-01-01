@@ -3,6 +3,9 @@ const DB_VERSION = 1;
 const STORE_NAME = 'events';
 const MAX_EVENTS = 300;
 export const STATUS_EVENT_PAGE_SIZE = 40;
+// How the status view prints an event's time: the fields RC3's toLocaleString() printed,
+// a numeric date and the time with seconds.
+export const STATUS_EVENT_TIME = Object.freeze({ year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
 
 let dbPromise = null;
 let memoryEvents = [];
@@ -48,7 +51,7 @@ function openDatabase() {
   if (!globalThis.indexedDB) return Promise.resolve(null);
   dbPromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onerror = () => reject(request.error || new Error('Could not open client status storage'));
+    request.onerror = () => reject(request.error || new Error('Could not open client status storage')); // i18n-ignore: an internal error (logged)
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains(STORE_NAME)) {
@@ -84,7 +87,7 @@ async function persistEvent(event) {
       cursor.continue();
     };
     transaction.oncomplete = resolve;
-    transaction.onerror = () => reject(transaction.error || new Error('Could not persist client status event'));
+    transaction.onerror = () => reject(transaction.error || new Error('Could not persist client status event')); // i18n-ignore: an internal error (logged)
   }).catch(() => {});
 }
 

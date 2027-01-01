@@ -1,5 +1,6 @@
 import { nearestSupportedReasoningEffort } from './conversation-preferences.mjs';
 import { buildContextTierOptions, UNKNOWN_WINDOW_LABEL } from './context-tier-options.mjs';
+import { t } from './i18n-core.mjs';
 import { modelMetadataFor } from './model-selector-options.mjs';
 
 export function shouldPromptForNewConversationModel({ provider = '' } = {}) {
@@ -39,7 +40,7 @@ export function preselectNewConversationModel(values = [], { storedModel = '' } 
 }
 
 /** What a picker of a provider with no models yet shows: no default model stands in. */
-export const NO_MODELS_TEXT = 'No models — Refresh models';
+export const NO_MODELS_TEXT = t('newChat.modelChoice.noModels', 'No models — Refresh models');
 
 /** The browser storage key of the last model a New Chat of `provider` started on. */
 export function newChatModelStorageKey(provider = '') {

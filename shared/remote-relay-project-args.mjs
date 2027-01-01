@@ -26,6 +26,8 @@ const PROJECT_ITEM_FIELDS = Object.freeze({
   releaseItems: Object.freeze(['release', 'milestones', 'slices', 'version']),
   releaseClose: Object.freeze(['release', 'release_version', 'commit', 'tag', 'notes', 'version']),
   releaseNotes: Object.freeze(['release', 'notes', 'version']),
+  backfill: Object.freeze(['slices']),
+  backfillSlice: Object.freeze(['milestone', 'key', 'title', 'state', 'commit', 'branch', 'note', 'target_branch']),
 });
 
 function isPlainObject(value) {
@@ -248,12 +250,34 @@ export function validateProjectArgs(action, input, args, { invalid, isEmptyArgum
       }
       if (Object.keys(out).length) args.releases = out;
     }
-    const changes = ['create', 'name', 'goal', 'repo', 'milestones', 'slices', 'close_milestone', 'releases', 'propose'].filter((key) => args[key] !== undefined);
-    if (!changes.length) return invalid('update_project needs something to do: create, name, goal, repo and branch, milestones, slices, close_milestone, releases or propose');
+    // A backfill of shipped slices, for the owner's one card: at most addMax a call.
+    const backfill = input?.backfill;
+    if (backfill !== undefined && backfill !== null && !isEmptyArgument(backfill)) {
+      if (!isPlainObject(backfill)) return invalid('backfill must be an object: {slices}');
+      unknownKeys(backfill, PROJECT_ITEM_FIELDS.backfill, 'backfill.', ignoredInside);
+      const read = projectItems(backfill, 'slices', {
+        itemFields: PROJECT_ITEM_FIELDS.backfillSlice,
+        kinds: [['milestone', 'text'], ['key', 'text'], ['title', 'text'], ['state', 'text'], ['commit', 'text'], ['branch', 'text'], ['note', 'text'], ['target_branch', 'text']],
+        required: ['milestone', 'key', 'title', 'commit'],
+        max: limits.addMax,
+        ignored: ignoredInside,
+        label: 'backfill.slices',
+      });
+      if (!read.ok) return invalid(read.error);
+      for (const [index, item] of (read.value || []).entries()) {
+        item.state = (item.state || 'implemented').toLowerCase();
+        if (item.state === 'verified') return invalid(`backfill.slices[${index}].state: a backfill never sets verified (implemented or merged)`);
+        if (!['implemented', 'merged'].includes(item.state)) return invalid(`backfill.slices[${index}].state is implemented or merged`);
+      }
+      if (!read.value) return invalid('backfill.slices lists the slices to book');
+      args.backfill = { slices: read.value };
+    }
+    const changes = ['create', 'name', 'goal', 'repo', 'milestones', 'slices', 'close_milestone', 'releases', 'backfill', 'propose'].filter((key) => args[key] !== undefined);
+    if (!changes.length) return invalid('update_project needs something to do: create, name, goal, repo and branch, milestones, slices, close_milestone, releases, backfill or propose');
     return done();
   }
   // update_slice
-  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['append_note', 'text'], ['milestone', 'text'], ['after', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text'], ['version', 'version']]);
+  error = own([['slice', 'text'], ['state', 'text'], ['note', 'text'], ['notes', 'text'], ['append_note', 'text'], ['milestone', 'text'], ['after', 'text'], ['commit', 'text'], ['branch', 'text'], ['check_note', 'text'], ['repo', 'text'], ['version', 'version']]);
   if (error) return invalid(error);
   if (!args.slice) return invalid('update_slice needs slice (its key or id)');
   if (args.after !== undefined && args.milestone === undefined) return invalid('update_slice: after goes with milestone (the milestone the slice moves to). Nothing was changed.');
@@ -261,7 +285,9 @@ export function validateProjectArgs(action, input, args, { invalid, isEmptyArgum
     args.state = args.state.toLowerCase();
     if (!sliceStates.includes(args.state)) return invalid(`state must be one of: ${sliceStates.join(', ')}`);
   } else {
-    const loose = ['note', 'commit', 'branch', 'check_note'].filter((key) => args[key] !== undefined);
+    // External evidence of a merged mark takes its branch and check_note.
+    const external = args.repo !== undefined && isPlainObject(input?.merged) ? ['branch', 'check_note'] : [];
+    const loose = ['note', 'commit', 'branch', 'check_note'].filter((key) => args[key] !== undefined && !external.includes(key));
     if (loose.length) return invalid(`update_slice: ${loose.join(', ')} ${loose.length > 1 ? 'go' : 'goes'} with state (the move ${loose.length > 1 ? 'they belong' : 'it belongs'} to). Nothing was changed.`);
   }
   const link = input?.link;
@@ -287,6 +313,11 @@ export function validateProjectArgs(action, input, args, { invalid, isEmptyArgum
     if (args.state) return invalid('merged goes without state: a verified commit whose check answers ok is marked by itself. Nothing was changed.');
     args.merged = out;
   }
+  // repo: external evidence, the commit lives in that repository (not the project's).
+  if (args.repo !== undefined && !(['implemented', 'verified'].includes(args.state) || args.merged)) {
+    return invalid('update_slice: repo (external evidence) goes with state implemented or verified and commit, or with merged. Nothing was changed.');
+  }
+  if (args.repo !== undefined && args.state && !args.commit) return invalid('update_slice: repo (external evidence) needs commit, the full commit id in that repository. Nothing was changed.');
   // The slice's own target branch: text sets it, "" or null clears it (the project's target again).
   if (input?.target_branch !== undefined) {
     if (input.target_branch !== null && typeof input.target_branch !== 'string') return invalid('target_branch must be text: a branch name, or "" or null to clear it');

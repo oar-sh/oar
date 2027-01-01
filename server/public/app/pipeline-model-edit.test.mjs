@@ -6,6 +6,7 @@ import { fanoutPlan } from '../../../shared/pipeline-fanout.mjs';
 import { PORT_NAME_RE as SHARED_PORT_NAME_RE, listItemPort as sharedListItemPort, portTypesMatch as sharedPortTypesMatch, readSegmentInput } from '../../../shared/pipeline-ports.mjs';
 import { checkPipelineDraft, pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { hasPermanentExecutor as engineHasPermanentExecutor } from '../../services/pipeline-engine.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 import {
   INPUTS_NODE,
   PORT_NAME_RE,
@@ -147,14 +148,14 @@ test('edges: wires from inputs and segments, routes from on: and failure.then', 
     'wire design.board>review.board',
     'wire design.board>gate.board',
     'route gate>design redo',
-    'route gate>design on failure',
+    `route gate>design ${tEn('pipelineEditor.route.onFailure')}`,
   ]);
 });
 
 test('checkWire refuses a wrong type with the reason, a self wire, a cycle and an unknown port', () => {
   const wrong = checkWire(MODEL, schema, { node: 'design', port: 'facts' }, { node: 'review', port: 'board' });
   assert.equal(wrong.ok, false);
-  assert.equal(wrong.reason, 'Input board of review takes image, but design.facts gives json.');
+  assert.equal(wrong.reason, tEn('pipelineEditor.wire.typeMismatch', { input: 'board', segment: 'review', wants: 'image', source: 'design.facts', gives: 'json' }));
   assert.match(checkWire(MODEL, schema, { node: 'design', port: 'board' }, { node: 'design' }).reason, /cannot feed itself/);
   assert.match(checkWire(MODEL, schema, { node: 'review', port: 'verdict' }, { node: 'design' }).reason, /cycle/);
   assert.match(checkWire(MODEL, schema, { node: 'design', port: 'nope' }, { node: 'gate' }).reason, /has no output nope/);
@@ -254,7 +255,7 @@ test('renameSegment: wires, routes and layout follow; the order of segments stay
   assert.deepEqual(problems, []);
   assert.match(text, /^## draw$/m);
   assert.equal(model.segments.draw.prompt, 'Draw {{inputs.id}}.');
-  assert.equal(segmentKeyProblem(MODEL, 'design', 'gate'), 'A segment is named gate already.');
+  assert.equal(segmentKeyProblem(MODEL, 'design', 'gate'), tEn('pipelineEditor.key.segmentTaken', { key: 'gate' }));
   assert.match(segmentKeyProblem(MODEL, 'design', 'inputs'), /cannot name a segment/);
   assert.match(segmentKeyProblem(MODEL, 'design', 'bad key'), /Letters, digits/);
   assert.throws(() => renameSegment(MODEL, 'design', 'gate'), /named gate already/);
@@ -285,7 +286,7 @@ test('setAt and getAt: set, remove, and empty maps above it go (not a segment)',
   assert.equal(model.segments.gate.on, undefined);
   assert.ok(model.segments.gate, 'the segment stays');
   assert.equal(getAt(MODEL, ['executor', 'kind']), undefined);
-  assert.deepEqual(setAt(MODEL, ['nothing', 'here'], undefined), MODEL);
+  assert.deepEqual(setAt(MODEL, ['nothing', 'here'], undefined), MODEL); // i18n-ignore: a path in the model
 });
 
 test('layout: with no positions the pipeline is arranged; given positions are kept', () => {
@@ -345,7 +346,7 @@ test('renameControl: the key keeps its place; the gate and the wires follow; a t
       work: { type: 'script', command: ['python', 'a.py'], inputs: { open: 'controls.window', long: { from: 'controls.window', required: false }, keep: 'controls.reviewer' } },
     },
   };
-  assert.equal(controlKeyProblem(model, 'window', 'reviewer'), 'A control is named reviewer already.');
+  assert.equal(controlKeyProblem(model, 'window', 'reviewer'), tEn('pipelineEditor.key.controlTaken', { key: 'reviewer' }));
   assert.match(controlKeyProblem(model, 'window', 'bad key'), /Letters, digits/);
   assert.equal(controlKeyProblem(model, 'window', 'window'), '');
   assert.equal(controlKeyProblem(model, '', 'fresh'), '');

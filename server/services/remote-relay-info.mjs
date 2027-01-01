@@ -10,6 +10,8 @@ import {
 } from '../../shared/remote-relay-contract.mjs';
 import { MODEL_BRIDGE_PROVIDER_TYPES } from '../../shared/model-bridge-providers.mjs';
 import { isOpenAIImageModelId } from '../../shared/openai-image-options.mjs';
+import { QWEN_IMAGE_LIMITS, QWEN_IMAGE_MODELS } from '../../shared/qwen-image-options.mjs';
+import { REMOTE_RELAY_QWEN_PROVIDER, remoteRelayImagesMax } from '../../shared/remote-relay-image-contract.mjs';
 import { OPENAI_IMAGE_PRESETS_PATH } from '../../shared/openai-image-spend.mjs';
 import { publicStorageHold } from './storage-hold-signals.mjs';
 import { publicMaintenanceHold } from './relay-maintenance-hold.mjs';
@@ -21,7 +23,7 @@ import { publicMaintenanceHold } from './relay-maintenance-hold.mjs';
 
 // The provider settings routes a relay serves; github (Copilot) has none with
 // models — its catalogue is /api/models.
-const SETTINGS_PROVIDERS = Object.freeze(['claude', 'cursor', 'grok', 'openai', 'claude-cloud', 'deepseek', 'claude-api', ...MODEL_BRIDGE_PROVIDER_TYPES, 'gemini-plan', 'openai-codex', 'codex-plan']);
+const SETTINGS_PROVIDERS = Object.freeze(['claude', 'cursor', 'grok', 'openai', 'claude-cloud', 'deepseek', 'claude-api', ...MODEL_BRIDGE_PROVIDER_TYPES, 'gemini-plan', 'openai-codex', 'codex-plan', 'qwen']);
 const CLOUD_PROVIDER = REMOTE_RELAY_CLOUD_PROVIDER;
 // What relay_info tells an agent about a Claude Cloud session.
 const CLOUD_CREATE_NOTE = 'create_session needs repo (https://github.com/owner/repo or owner/repo) and takes branch instead of cwd. The session works on a fresh clone in a sandbox at Anthropic: write a self-contained prompt and name the branch to work on and to push.';
@@ -334,6 +336,27 @@ export function buildProviders(catalog) {
   });
 }
 
+/**
+ * relay_info's Qwen Image entry: on when the target's settings say so (its
+ * key and workspace saved, the switch on), with the models, how many images
+ * a turn takes and its limits; an OAR without Qwen answers 404 (not set up).
+ */
+function qwenProviderEntry(settings) {
+  const configured = settings?.enabled === true;
+  return {
+    provider: REMOTE_RELAY_QWEN_PROVIDER,
+    configured,
+    models: configured ? [...QWEN_IMAGE_MODELS] : [],
+    imagesMax: remoteRelayImagesMax(REMOTE_RELAY_QWEN_PROVIDER),
+    limits: {
+      countMax: QWEN_IMAGE_LIMITS.countMax,
+      inputImageMb: QWEN_IMAGE_LIMITS.inputImageBytesMax / (1024 * 1024),
+      outputSize: '512x512 to 2048x2048 pixels in area, aspect 1:8 to 8:1',
+      options: 'size, count, background, prompt_extend_mode (direct, agent), seed; no quality, PNG only',
+    },
+  };
+}
+
 export function listProviders(catalog) {
   return REMOTE_RELAY_PROVIDERS.map((provider) => {
     if (provider === 'github') {
@@ -360,6 +383,8 @@ export function listProviders(catalog) {
         ...(enabled ? { note: CLOUD_CREATE_NOTE } : {}),
       };
     }
+    // Qwen Image (GET /api/settings/qwen): on with its key and workspace; its models, images and limits are the contract's.
+    if (provider === REMOTE_RELAY_QWEN_PROVIDER) return qwenProviderEntry(settings);
     // What POST /api/conversation/bootstrap requires, plus "not switched off".
     // openai-codex's state has `enabled` only with the key set and switched
     // on; a new openai-api chat also needs the Features flag in that state

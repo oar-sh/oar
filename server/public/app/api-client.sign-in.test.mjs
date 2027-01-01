@@ -29,13 +29,16 @@ const {
   resolveAuthErrorMessage,
   revokeRemoteRelayKey,
   SESSION_NOT_KEPT,
-  SESSION_NOT_KEPT_MESSAGE,
+  sessionNotKeptMessage,
   setNetworkRequestsEnabled,
   updateConversationPreferences,
   uploadAttachment,
   verifyExistingSession,
   verifyToken,
 } = await import('./api-client.js');
+const { tEn } = await import('./i18n-test-helper.mjs');
+const SESSION_NOT_KEPT_MESSAGE = tEn('api.auth.sessionNotKept');
+const INVALID_TOKEN = tEn('api.auth.invalidToken');
 const { DEVICE_ID, authHeaders } = await import('./store.js');
 const { SESSION_PROOF_STORAGE_KEY, getSessionProof, isOwnImageUrl, sessionProofHeaders } = await import('./session-proof.mjs');
 
@@ -100,7 +103,7 @@ test('verifyToken exchanges the token at POST /api/auth/session, keeps the sessi
 
 test('a wrong token stops at the exchange with its status', async () => {
   setKey('');
-  const { calls, impl } = recordingFetch([{ status: 401, body: { error: 'Invalid token' } }]);
+  const { calls, impl } = recordingFetch([{ status: 401, body: { error: 'Invalid token' } }]); // i18n-ignore: the relay's own answer in a fake fetch
   const result = await withFetch(impl, () => verifyToken(PLACEHOLDER));
   assert.deepEqual({ ok: result.ok, status: result.status }, { ok: false, status: 401 });
   assert.equal(calls.length, 1);
@@ -118,8 +121,8 @@ test('a 200 exchange followed by a 401 status is SESSION_NOT_KEPT with its own m
   assert.deepEqual({ ok: result.ok, status: result.status, code: result.code }, { ok: false, status: 401, code: SESSION_NOT_KEPT });
   assert.equal(result.error, SESSION_NOT_KEPT_MESSAGE);
   assert.equal(resolveAuthErrorMessage(result), SESSION_NOT_KEPT_MESSAGE);
-  assert.match(SESSION_NOT_KEPT_MESSAGE, /^Signed in, but this browser did not keep the session\. Cookies may be blocked, or this page was opened through a preview or proxy link: open the relay's own address\.$/);
-  assert.notEqual(resolveAuthErrorMessage(result), 'Invalid token');
+  assert.equal(sessionNotKeptMessage(), SESSION_NOT_KEPT_MESSAGE);
+  assert.notEqual(resolveAuthErrorMessage(result), INVALID_TOKEN);
 
   // A sign-in link's code at start: the same after its exchange.
   setKey('');
@@ -135,23 +138,23 @@ test('a 200 exchange followed by a 401 status is SESSION_NOT_KEPT with its own m
 
 test('the sign-in form\'s messages: a 401 at the exchange stays "Invalid token"; 429, 403, other statuses and no answer keep theirs', async () => {
   setKey('');
-  const { impl } = recordingFetch([{ status: 401, body: { error: 'Invalid token' } }]);
+  const { impl } = recordingFetch([{ status: 401, body: { error: 'Invalid token' } }]); // i18n-ignore: the relay's own answer in a fake fetch
   const wrong = await withFetch(impl, () => verifyToken(PLACEHOLDER));
   assert.equal(wrong.code, undefined);
-  assert.equal(resolveAuthErrorMessage(wrong), 'Invalid token');
-  assert.equal(resolveAuthErrorMessage({ status: 401 }), 'Invalid token');
-  assert.equal(resolveAuthErrorMessage({ status: 429, payload: { retryAfterSeconds: 41.2 } }), 'Too many failed sign-in attempts. Try again in 42 seconds.');
-  assert.equal(resolveAuthErrorMessage({ status: 429 }), 'Too many failed sign-in attempts. Try again in a minute.');
-  assert.equal(resolveAuthErrorMessage({ status: 403 }), 'Access denied');
-  assert.equal(resolveAuthErrorMessage({ status: 500 }), 'Authentication failed (500)');
-  assert.equal(resolveAuthErrorMessage({ status: 0, error: 'Network error' }), 'Network error');
-  assert.equal(resolveAuthErrorMessage(null), 'Could not reach the relay');
+  assert.equal(resolveAuthErrorMessage(wrong), INVALID_TOKEN);
+  assert.equal(resolveAuthErrorMessage({ status: 401 }), INVALID_TOKEN);
+  assert.equal(resolveAuthErrorMessage({ status: 429, payload: { retryAfterSeconds: 41.2 } }), tEn('api.auth.tooManySeconds', { count: 42 }));
+  assert.equal(resolveAuthErrorMessage({ status: 429 }), tEn('api.auth.tooManyMinute'));
+  assert.equal(resolveAuthErrorMessage({ status: 403 }), tEn('api.auth.accessDenied'));
+  assert.equal(resolveAuthErrorMessage({ status: 500 }), tEn('api.auth.failed', { status: 500 }));
+  assert.equal(resolveAuthErrorMessage({ status: 0, error: tEn('api.networkError') }), tEn('api.networkError'));
+  assert.equal(resolveAuthErrorMessage(null), tEn('api.auth.unreachable'));
   // A status read that is not a 401 after the exchange keeps its own status.
   setKey('');
   const busy = recordingFetch([{ status: 200, body: { proof: KEY_A } }, { status: 503, body: { error: 'Starting' } }]);
   const starting = await withFetch(busy.impl, () => verifyToken(PLACEHOLDER));
   assert.equal(starting.code, undefined);
-  assert.equal(resolveAuthErrorMessage(starting), 'Authentication failed (503)');
+  assert.equal(resolveAuthErrorMessage(starting), tEn('api.auth.failed', { status: 503 }));
 });
 
 test('the sign-in form takes its error text from api-client: bootstrap keeps no copy of the mapping', async () => {

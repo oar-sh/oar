@@ -70,6 +70,13 @@ function isApplicationModuleRequest(url) {
   return /\.(?:m?js)$/i.test(url.pathname);
 }
 
+// The language bundles (app/i18n/dist/<lang>.json): network first like the
+// modules, so a deploy that only changes texts is not served stale.
+function isLocaleBundleRequest(url) {
+  if (!url.pathname.startsWith(`${REGISTRATION_SCOPE_PATH}app/i18n/dist/`)) return false;
+  return /\.json$/i.test(url.pathname);
+}
+
 async function cacheShell() {
   const cache = await caches.open(CACHE_NAME);
   const assets = STATIC_ASSETS.map((asset) => new URL(asset, self.registration.scope).href);
@@ -134,7 +141,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (isApplicationModuleRequest(url)) {
+  if (isApplicationModuleRequest(url) || isLocaleBundleRequest(url)) {
     event.respondWith(networkFirst(request, request.url));
     return;
   }
@@ -146,6 +153,58 @@ self.addEventListener('fetch', (event) => {
 
 function scopeUrl(relative) {
   return new URL(relative, self.registration.scope).href;
+}
+
+// ─── The worker's own notification texts ────────────────────────────────────
+// The worker cannot read the page's Language setting: the page posts these
+// texts in its language when it starts (app/pwa-install.js,
+// postServiceWorkerTexts), and the worker keeps them in its cache for its next
+// start. English until a page has posted them.
+const SW_TEXTS_MESSAGE = 'oar-sw-texts';
+const SW_TEXTS_PATH = '__oar-sw-texts.json';
+const SW_TEXT_DEFAULTS = Object.freeze({
+  signOutAction: 'Sign it out', // i18n-ignore: English fallback of core.sw.signOutAction, which the page posts
+  newBrowserSignedOut: 'The new browser was signed out. Open Settings → Security to check the others.', // i18n-ignore: English fallback of core.sw.newBrowserSignedOut
+  alreadySignedOut: 'That browser was already signed out.', // i18n-ignore: English fallback of core.sw.alreadySignedOut
+  signedOut: 'Signed out, open OAR', // i18n-ignore: English fallback of core.sw.signedOut
+});
+const SW_TEXT_MAX_LENGTH = 300;
+let swTexts = null;
+
+function cleanSwTexts(value) {
+  const texts = {};
+  if (!value || typeof value !== 'object') return texts;
+  for (const name of Object.keys(SW_TEXT_DEFAULTS)) {
+    const text = value[name];
+    if (typeof text === 'string' && text.trim() && text.length <= SW_TEXT_MAX_LENGTH) texts[name] = text;
+  }
+  return texts;
+}
+
+async function readSwTexts() {
+  if (swTexts) return swTexts;
+  if (typeof caches === 'undefined') return {};
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    const stored = await cache.match(scopeUrl(SW_TEXTS_PATH));
+    if (stored) swTexts = cleanSwTexts(await stored.json());
+  } catch {}
+  return swTexts || {};
+}
+
+async function storeSwTexts(value) {
+  swTexts = cleanSwTexts(value);
+  if (typeof caches === 'undefined' || typeof Response === 'undefined') return;
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.put(scopeUrl(SW_TEXTS_PATH), new Response(JSON.stringify(swTexts), { headers: { 'Content-Type': 'application/json' } }));
+  } catch {}
+}
+
+/** The posted text `name`, else its English. */
+async function swText(name) {
+  const texts = await readSwTexts();
+  return texts[name] || SW_TEXT_DEFAULTS[name];
 }
 
 async function handlePushEvent(event) {
@@ -174,7 +233,7 @@ async function handlePushEvent(event) {
   if (data.type === NEW_SIGNIN_TYPE) {
     // One new browser: "Sign it out" from the lock screen (it only ever
     // removes access). Several in the window: the tap opens Security.
-    actions = data.signOutSessionId && maxActions > 0 ? [{ action: SIGNOUT_SESSION_ACTION, title: 'Sign it out' }] : [];
+    actions = data.signOutSessionId && maxActions > 0 ? [{ action: SIGNOUT_SESSION_ACTION, title: await swText('signOutAction') }] : [];
     // The first push of a coalescing window is the security signal: it always
     // alerts, even over an older one under the same tag. A later sign-in in
     // the window replaces it without ringing again.
@@ -182,7 +241,7 @@ async function handlePushEvent(event) {
     if (options.tag) options.renotify = data.quiet !== true;
   }
   options.actions = actions;
-  await self.registration.showNotification(payload?.title || 'OAR', options);
+  await self.registration.showNotification(payload?.title || 'OAR', options); // i18n-ignore: the product name
 }
 
 self.addEventListener('push', (event) => {
@@ -290,7 +349,7 @@ async function signOutSessionFromNotification(sessionId) {
 }
 
 async function showSignInOutcomeNotification(body) {
-  await self.registration.showNotification('OAR', {
+  await self.registration.showNotification('OAR', { // i18n-ignore: the product name
     body,
     tag: 'oar-new-signin',
     data: { type: NEW_SIGNIN_TYPE, open: '?settings=security' },
@@ -335,11 +394,11 @@ async function handleNewSignInClick(event, data) {
       return;
     }
     if (result?.ok) {
-      await showSignInOutcomeNotification('The new browser was signed out. Open Settings → Security to check the others.');
+      await showSignInOutcomeNotification(await swText('newBrowserSignedOut'));
       return;
     }
     if (result?.status === 404) {
-      await showSignInOutcomeNotification('That browser was already signed out.');
+      await showSignInOutcomeNotification(await swText('alreadySignedOut'));
       return;
     }
     // 401, or 403 AUTH_SESSION_PROOF (this browser's key is gone): signed out.
@@ -372,8 +431,8 @@ async function answerQuestionFromNotification(questionId, answer, sdkSessionId =
 // signed in with was replaced). Say so; tapping it opens OAR, which shows
 // the sign-in.
 async function showSignedOutNotification(conversationId) {
-  await self.registration.showNotification('OAR', {
-    body: 'Signed out, open OAR',
+  await self.registration.showNotification('OAR', { // i18n-ignore: the product name
+    body: await swText('signedOut'),
     tag: 'oar-signed-out',
     data: { conversationId: String(conversationId || ''), signedOut: true },
     icon: scopeUrl('app-icon-192.png'),
@@ -463,14 +522,14 @@ function openSyncDb() {
       }
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('IndexedDB unavailable'));
+    request.onerror = () => reject(request.error || new Error('IndexedDB unavailable')); // i18n-ignore: internal reject reason, never shown
   });
 }
 
 function syncRequestAsPromise(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('IndexedDB request failed'));
+    request.onerror = () => reject(request.error || new Error('IndexedDB request failed')); // i18n-ignore: internal reject reason, never shown
   });
 }
 
@@ -605,6 +664,11 @@ async function clearSyncOutbox() {
 }
 
 self.addEventListener('message', (event) => {
+  if (event?.data?.type === SW_TEXTS_MESSAGE) {
+    const stored = storeSwTexts(event.data.texts);
+    if (typeof event.waitUntil === 'function') event.waitUntil(stored);
+    return;
+  }
   if (event?.data?.type !== SYNC_CLEAR_MESSAGE) return;
   const cleared = clearSyncOutbox().catch(() => {});
   if (typeof event.waitUntil === 'function') event.waitUntil(cleared);

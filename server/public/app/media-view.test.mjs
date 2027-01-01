@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The global Media view takes the transcript's place in the real page, as
 // the Inbox does; jsdom runs no page scripts, the API is injected.
@@ -38,7 +39,7 @@ test('the view opens in the transcript place, hides the composer, and goes back 
   assert.equal(othersLeft, 1, 'the Inbox and Status give way');
   assert.ok(document.body.classList.contains('media-view-active'));
   assert.equal(document.getElementById('input-area').hasAttribute('hidden'), true);
-  assert.equal(document.getElementById('chat-title').textContent, '🖼️ Media');
+  assert.equal(document.getElementById('chat-title').textContent, tEn('shell.menu.media'));
   assert.ok(document.querySelector('#messages .media-gallery[data-scope="global"] .media-gallery-filters'));
   assert.equal(store.currentConvId, null);
 
@@ -62,7 +63,7 @@ test('🖼️ Media is a menu entry next to Settings, shown with or without a se
   const menu = document.getElementById('chat-actions-menu');
   const ids = [...menu.querySelectorAll('.chat-actions-menu-item')].map((node) => node.id);
   assert.equal(ids[ids.indexOf('chat-menu-settings') - 1], 'chat-menu-media');
-  assert.equal(document.getElementById('chat-menu-media').textContent, '🖼️ Media');
+  assert.equal(document.getElementById('chat-menu-media').textContent, tEn('shell.menu.media'));
   const index = CHAT_ACTIONS_MENU_ENTRY_IDS.indexOf('chat-menu-media');
   assert.equal(CHAT_ACTIONS_MENU_ENTRY_IDS[index + 1], 'chat-menu-settings');
   assert.equal(resolveChatActionsMenuState({ conversationId: '' }).entries['chat-menu-media'].hidden, false);

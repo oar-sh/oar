@@ -120,7 +120,7 @@ function openProofDb() {
   return new Promise((resolve, reject) => {
     const factory = globalThis.indexedDB;
     if (!factory?.open) {
-      reject(new Error('IndexedDB unavailable'));
+      reject(new Error('IndexedDB unavailable')); // i18n-ignore: caught inside, never shown
       return;
     }
     const request = factory.open(SESSION_PROOF_DB_NAME, 1);
@@ -129,7 +129,7 @@ function openProofDb() {
       if (!db.objectStoreNames.contains(SESSION_PROOF_DB_STORE)) db.createObjectStore(SESSION_PROOF_DB_STORE);
     };
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error || new Error('IndexedDB unavailable'));
+    request.onerror = () => reject(request.error || new Error('IndexedDB unavailable')); // i18n-ignore: caught inside, never shown
   });
 }
 

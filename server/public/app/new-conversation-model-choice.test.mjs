@@ -62,12 +62,12 @@ test('prompts for a new model while OpenAI is enabled', () => {
 
 test('new conversation choices exclude temporary runtime-locked models', () => {
   assert.deepEqual(buildNewConversationModelChoices([
-    { value: 'auto', label: 'Auto' },
+    { value: 'auto', label: 'Auto' }, // i18n-ignore: fixture label
     { value: 'gpt-4o', label: 'GPT-4o' },
     { value: 'retired-model', label: 'Locked retired model', runtimeModelLock: true },
     { value: 'gpt-4o', label: 'Duplicate' },
   ]), [
-    { value: 'auto', label: 'Auto' },
+    { value: 'auto', label: 'Auto' }, // i18n-ignore: fixture label
     { value: 'gpt-4o', label: 'GPT-4o' },
   ]);
 });

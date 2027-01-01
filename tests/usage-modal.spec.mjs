@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
+import { waitForApp } from "./helpers/browser-signin.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { completeTurn, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
 import { buildClaudePlanCard, claudePlanUsageFromResult, normalizeClaudePlanUsage } from "../server/services/plan-usage-claude.mjs";
@@ -10,6 +11,7 @@ import { buildClaudeCloudPlanCard } from "../server/services/plan-usage-claude-c
 import { buildGeminiPlanCard } from "../server/services/plan-usage-gemini-plan.mjs";
 import { buildGrokPlanCard } from "../server/services/plan-usage-grok.mjs";
 import { buildModelBridgePlanCards } from "../server/services/plan-usage-model-bridge.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -32,7 +34,7 @@ const COPILOT_CARD = {
   source: "live",
   planName: "Sample plan",
   capturedAt: "2031-01-01T10:00:00.000Z",
-  meters: [{ id: "premium", label: "Premium requests", used: 300, limit: 1500, unit: "requests", utilization: 20 }],
+  meters: [{ id: "premium", label: "Premium requests", used: 300, limit: 1500, unit: "requests", utilization: 20 }], // i18n-ignore: fixture meter label, data
   details: [],
   notes: [],
   links: [],
@@ -54,71 +56,96 @@ const forgetKeptUsage = (page) => page.evaluate(() => {
   for (const key of Object.keys(localStorage)) if (/^oar\.usage\.(report|relay)\./.test(key)) localStorage.removeItem(key);
 });
 
-test("Check Usage opens from the kept cards and reads the open tab live only when it is older than five minutes", async ({ page, request }) => {
-  const token = relayToken();
-  const headers = { Authorization: `Bearer ${token}` };
-  const stamp = Date.now();
-  // What the page asked for: "cached" (no provider), or the providers named.
-  const asked = [];
-  // The stand-in relay: when it last read each provider, and what it read.
-  const readAt = { github: null, claude: null };
-  const readNo = { github: 0, claude: 0 };
-  let delayMs = 0;
-  let failLive = false;
-  let conversationId = "";
-
+/**
+ * The stand-in relay of the two Check Usage tests below, on `page`: what the
+ * page asked for ("cached" for no provider, else the providers named), when
+ * it last read each provider and on which call. `delayMs` holds each answer
+ * back, `failLive` makes a live read answer 500.
+ */
+async function routeUsageStandIn(page) {
+  const relay = { asked: [], readAt: { github: null, claude: null }, readNo: { github: 0, claude: 0 }, delayMs: 0, failLive: false };
   await page.route(/\/api\/usage(\?.*)?$/, async (route) => {
     const url = new URL(route.request().url());
     const named = String(url.searchParams.get("providers") || "").split(",").filter(Boolean);
     const cacheOnly = url.searchParams.get("cached") === "1";
     const live = named.length ? named : (cacheOnly ? [] : ["github", "claude"]);
-    asked.push(live.length ? live.join(",") : "cached");
-    if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    if (failLive && live.length) {
+    relay.asked.push(live.length ? live.join(",") : "cached");
+    if (relay.delayMs) await new Promise((resolve) => setTimeout(resolve, relay.delayMs));
+    if (relay.failLive && live.length) {
       await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "Provider did not answer" }) });
       return;
     }
     for (const id of live) {
-      if (!(id in readAt)) continue;
-      readAt[id] = new Date().toISOString();
-      readNo[id] = asked.length;
+      if (!(id in relay.readAt)) continue;
+      relay.readAt[id] = new Date().toISOString();
+      relay.readNo[id] = relay.asked.length;
     }
     const providers = [
-      readAt.github
-        ? { ...COPILOT_CARD, meters: [{ ...COPILOT_CARD.meters[0], used: 1000 + readNo.github }] }
-        : { ...COPILOT_CARD, status: "error", message: "Not read yet.", meters: [] },
-      readAt.claude
-        ? { ...CLAUDE_CARD, planName: `Live ${readNo.claude}` }
+      relay.readAt.github
+        ? { ...COPILOT_CARD, meters: [{ ...COPILOT_CARD.meters[0], used: 1000 + relay.readNo.github }] }
+        : { ...COPILOT_CARD, status: "error", message: tEn("planUsage.copilot.notReadYet"), meters: [] },
+      relay.readAt.claude
+        ? { ...CLAUDE_CARD, planName: `Live ${relay.readNo.claude}` }
         : { ...CLAUDE_CARD, status: "unavailable", meters: [] },
     ];
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ version: 1, generatedAt: new Date().toISOString(), providers, live, relayId: "relay-a", fetchedAt: { ...readAt } }),
+      body: JSON.stringify({ version: 1, generatedAt: new Date().toISOString(), providers, live, relayId: "relay-a", fetchedAt: { ...relay.readAt } }),
     });
   });
+  return relay;
+}
 
-  const copilotPanel = page.locator('[data-usage-panel="github"]');
-  const claudePanel = page.locator('[data-usage-panel="claude"]');
-  const errorPage = page.locator("#summary-modal .summary-error");
+/**
+ * A chat made as the web client makes one (bound to its session and its
+ * provider from the start), the page signed in with nothing kept, and the
+ * page's steps the tests share. Each page start costs seconds on a loaded
+ * machine, so a test holds no more than two of them.
+ */
+async function openUsageChat(page, stamp) {
+  const token = relayToken();
+  const started = await startConversation({ text: `usage-cache-seed-${stamp}` });
+  const conversationId = String(started.conversationId || "").trim();
+  expect(conversationId).toBeTruthy();
+  const responded = await completeTurn(started, { text: "usage cache reply", model: "gpt-5.4-mini", mode: "agent" });
+  expect(responded.ok).toBeTruthy();
+  // The page is ready when its start is over (<html data-app-start="done">),
+  // not when the network is idle: the start's polls can keep it busy for
+  // seconds on a loaded machine.
   const openPage = async () => {
-    await page.waitForLoadState("networkidle");
+    await waitForApp(page);
     await page.waitForFunction(() => typeof window.openConversation === "function" && typeof window.showUsage === "function");
     await page.evaluate(async (id) => { await window.openConversation(id); }, conversationId);
   };
+  // Closing the modal takes its history entry out with a step back. A reload
+  // sent before that step has landed races it and can be aborted.
+  const closeUsage = async () => {
+    await page.evaluate(() => window.closeSummaryModal());
+    await page.waitForFunction(() => !history.state?.oarOverlay);
+  };
+  await page.goto(`/?token=${encodeURIComponent(token)}`);
+  await openPage();
+  await forgetKeptUsage(page);
+  return { conversationId, openPage, closeUsage };
+}
+
+const deleteChat = (request, conversationId) => (conversationId
+  ? request.delete(`/api/conversation/${conversationId}`, { headers: { Authorization: `Bearer ${relayToken()}` } }).catch(() => {})
+  : null);
+
+test("Check Usage opens from the kept cards and reads the open tab live only when it is older than five minutes", async ({ page, request }) => {
+  const relay = await routeUsageStandIn(page);
+  const { asked } = relay;
+  const copilotPanel = page.locator('[data-usage-panel="github"]');
+  const claudePanel = page.locator('[data-usage-panel="claude"]');
+  const errorPage = page.locator("#summary-modal .summary-error");
+  let conversationId = "";
 
   try {
-    // Made as the web client makes a chat: bound to its session (and its
-    // provider) from the start.
-    const started = await startConversation({ text: `usage-cache-seed-${stamp}` });
-    conversationId = String(started.conversationId || "").trim();
-    expect(conversationId).toBeTruthy();
-    const responded = await completeTurn(started, { text: "usage cache reply", model: "gpt-5.4-mini", mode: "agent" });
-    expect(responded.ok).toBeTruthy();
-
-    await page.goto(`/?token=${encodeURIComponent(token)}`);
-    await openPage();
-    await forgetKeptUsage(page);
+    const chat = await openUsageChat(page, Date.now());
+    ({ conversationId } = chat);
+    const { openPage, closeUsage } = chat;
 
     // First open, nothing kept: the relay's cache is asked (it holds
     // nothing), then the session's provider is read live, alone.
@@ -131,12 +158,12 @@ test("Check Usage opens from the kept cards and reads the open tab live only whe
     await expect(copilotPanel).not.toHaveAttribute("data-stale", "");
     await expect(page.locator("#summary-modal-subtitle")).not.toContainText("updating");
     // The card nobody read says so.
-    await expect(claudePanel.locator("[data-usage-age]")).toHaveText("not read yet");
-    await page.evaluate(() => window.closeSummaryModal());
+    await expect(claudePanel.locator("[data-usage-age]")).toHaveText(tEn("usage.age.notRead"));
+    await closeUsage();
 
     // Second open: the kept card and its age are on screen before the relay
     // answers, and nothing is read live (the card is under five minutes old).
-    delayMs = 1500;
+    relay.delayMs = 1500;
     const opened = page.evaluate(() => window.showUsage());
     await expect(copilotPanel).toBeVisible({ timeout: 1000 });
     await expect(copilotPanel).toContainText("1002", { timeout: 1000 });
@@ -148,32 +175,52 @@ test("Check Usage opens from the kept cards and reads the open tab live only whe
     await expect(page.locator("#summary-modal [data-updating]")).toHaveCount(0);
     await expect(copilotPanel).toContainText("1002");
     await expect(errorPage).toHaveCount(0);
-    delayMs = 0;
+    relay.delayMs = 0;
 
     // Opened twice in a row: no error page, still nothing read live.
     await Promise.all([page.evaluate(() => window.showUsage()), page.evaluate(() => window.showUsage())]);
     await expect(copilotPanel).toBeVisible();
     await expect(errorPage).toHaveCount(0);
     expect(asked.slice(3).every((entry) => entry === "cached")).toBe(true);
-    await page.evaluate(() => window.closeSummaryModal());
+    await closeUsage();
 
     // A reload keeps the cards: shown before the relay answers, with their age.
     await page.reload();
     await openPage();
-    let before = asked.length;
-    delayMs = 1500;
+    const before = asked.length;
+    relay.delayMs = 1500;
     const afterReload = page.evaluate(() => window.showUsage());
     await expect(copilotPanel).toContainText("1002", { timeout: 1000 });
     await expect(copilotPanel.locator("[data-usage-age]")).toHaveText(/^read (just now|1 min ago)$/, { timeout: 1000 });
     await afterReload;
     expect(asked.slice(before)).toEqual(["cached"]);
-    delayMs = 0;
-    await page.evaluate(() => window.closeSummaryModal());
+  } finally {
+    await deleteChat(request, conversationId);
+  }
+});
+
+test("Check Usage reads a card older than five minutes live, then a tab never read, Refresh, and a failed live read", async ({ page, request }) => {
+  const relay = await routeUsageStandIn(page);
+  const { asked } = relay;
+  const copilotPanel = page.locator('[data-usage-panel="github"]');
+  const claudePanel = page.locator('[data-usage-panel="claude"]');
+  const errorPage = page.locator("#summary-modal .summary-error");
+  let conversationId = "";
+
+  try {
+    const chat = await openUsageChat(page, Date.now());
+    ({ conversationId } = chat);
+    const { openPage, closeUsage } = chat;
+    // A card kept by a first open.
+    await page.evaluate(() => window.showUsage());
+    expect(asked).toEqual(["cached", "github"]);
+    await expect(copilotPanel).toContainText("1002");
+    await closeUsage();
 
     // The same card ten minutes old, for the page and for the relay: shown
     // muted with its age, and the open tab (it alone) is read live.
     const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString();
-    readAt.github = tenMinutesAgo;
+    relay.readAt.github = tenMinutesAgo;
     await page.evaluate((at) => {
       const key = Object.keys(localStorage).find((name) => name.startsWith("oar.usage.report."));
       const entry = JSON.parse(localStorage.getItem(key));
@@ -182,8 +229,8 @@ test("Check Usage opens from the kept cards and reads the open tab live only whe
     }, tenMinutesAgo);
     await page.reload();
     await openPage();
-    before = asked.length;
-    delayMs = 1500;
+    let before = asked.length;
+    relay.delayMs = 1500;
     const staleOpen = page.evaluate(() => window.showUsage());
     await expect(copilotPanel).toContainText("1002", { timeout: 1000 });
     await expect(copilotPanel).toHaveAttribute("data-stale", "", { timeout: 1000 });
@@ -192,10 +239,12 @@ test("Check Usage opens from the kept cards and reads the open tab live only whe
     await staleOpen;
     expect(asked.slice(before)).toEqual(["cached", "github"]);
     await expect(copilotPanel).not.toHaveAttribute("data-updating", "");
+    // A live read that failed leaves the card muted, with its note: named here.
+    await expect(copilotPanel.locator("[data-usage-read-note]")).toHaveCount(0);
     await expect(copilotPanel).not.toHaveAttribute("data-stale", "");
     await expect(copilotPanel.locator("[data-usage-age]")).toHaveText("read just now");
     await expect(copilotPanel).toContainText(String(1000 + asked.length));
-    delayMs = 0;
+    relay.delayMs = 0;
 
     // The Claude card was never read: showing its tab reads it live.
     await page.locator('[data-usage-tab="claude"]').click();
@@ -219,7 +268,7 @@ test("Check Usage opens from the kept cards and reads the open tab live only whe
     await expect(copilotPanel).toBeHidden();
 
     // A live read that fails: the card stays, with a note; no error page.
-    failLive = true;
+    relay.failLive = true;
     await page.locator("#summary-modal-refresh").click();
     await expect.poll(() => asked.length).toBe(before + 2);
     const note = claudePanel.locator("[data-usage-read-note]");
@@ -228,15 +277,13 @@ test("Check Usage opens from the kept cards and reads the open tab live only whe
     await expect(errorPage).toHaveCount(0);
     await expect(copilotPanel.locator("[data-usage-read-note]")).toHaveCount(0);
     // Refresh retries, and a good answer takes the note away.
-    failLive = false;
+    relay.failLive = false;
     await page.locator("#summary-modal-refresh").click();
     await expect.poll(() => asked.length).toBe(before + 3);
     await expect(claudePanel).toContainText(`Live ${before + 3}`);
     await expect(note).toHaveCount(0);
   } finally {
-    if (conversationId) {
-      await request.delete(`/api/conversation/${conversationId}`, { headers }).catch(() => {});
-    }
+    await deleteChat(request, conversationId);
   }
 });
 
@@ -350,7 +397,7 @@ test.describe("Claude API usage card", () => {
     await expect(page.locator('[data-usage-tab="claude-api"]')).toHaveText("Claude API");
     await expect(panel.locator('[data-meter-id="claude-api-monthly-cap"]')).toBeVisible();
     await expect(panel).toContainText("estimate incomplete");
-    await expect(panel).toContainText("no price known");
+    await expect(panel).toContainText(tEn("planUsage.claudeApi.noPriceKnown"));
     await expect(panel).not.toContainText("$9.");
 
     // For the rendered check: phone widths, both themes. The screenshots go
@@ -466,7 +513,7 @@ test.describe("Claude API usage card", () => {
     expect(ids).not.toContain("claude-api-tokens-by-model");
     expect(ids).toEqual(expect.arrayContaining(["claude-api-token-usage", "claude-api-token-usage-by-model"]));
     const tokens = card.details.find((section) => section.id === "claude-api-token-usage");
-    expect(tokens.rows.map((row) => row.label)).toEqual(["Today", "This month", "All time"]);
+    expect(tokens.rows.map((row) => row.label)).toEqual(["Today", "This month", "All time"]); // i18n-ignore: the relay's own usage rows
     expect(tokens.rows[0].value).toBe("in 1.2k · out 300 · cache w 4k · cache r 45k");
     expect(tokens.rows[2].value).toBe("in 101.2k · out 20.3k · cache w 4k · cache r 945k");
     expect(tokens.note).toMatch(/input includes cache writes\./);
@@ -844,11 +891,11 @@ test.describe("Usage charts on every tab", () => {
     await expect(radio(claude, 7)).toBeChecked();
     await expect(shownDaily(claude).locator(".plan-usage-chart-col")).toHaveCount(7);
     // 90 days: 90 columns, Grok's charts back.
-    await claude.locator(".plan-usage-chart-window label", { hasText: "90 days" }).first().click();
+    await claude.locator(".plan-usage-chart-window label", { hasText: tEn("usage.chart.days_other", { count: 90 }) }).first().click();
     await expect(shownDaily(claude).locator(".plan-usage-chart-col")).toHaveCount(90);
     await expect(shownDaily(await tabPanel(page, "grok")).locator(".plan-usage-chart-col")).toHaveCount(90);
     // Back to the default, for whoever comes next in this browser.
-    await (await tabPanel(page, "claude")).locator(".plan-usage-chart-window label", { hasText: "30 days" }).first().click();
+    await (await tabPanel(page, "claude")).locator(".plan-usage-chart-window label", { hasText: tEn("usage.chart.days_other", { count: 30 }) }).first().click();
     expect(await page.evaluate(() => localStorage.getItem("oar.usage.chartWindow.v1"))).toBe("30");
   });
 
@@ -863,7 +910,7 @@ test.describe("Usage charts on every tab", () => {
     // A tab whose charts are tokens already has no switch.
     await expect((await tabPanel(page, "github")).locator(".plan-usage-chart-unit")).toHaveCount(0);
     claude = await tabPanel(page, "claude");
-    await claude.locator(".plan-usage-chart-unit label", { hasText: "Tokens" }).first().click();
+    await claude.locator(".plan-usage-chart-unit label", { hasText: tEn("usage.chart.unitTokens") }).first().click();
     await expect(unitRadio(claude, "tokens")).toBeChecked();
     expect(await page.evaluate(() => localStorage.getItem("oar.usage.chartUnit.v1"))).toBe("tokens");
     expect(await page.evaluate(() => localStorage.getItem("oar.usage.chartWindow.v1")) || "30").toBe("30");
@@ -877,10 +924,10 @@ test.describe("Usage charts on every tab", () => {
     await expect(twin.locator(`.plan-usage-chart-col[data-item="${today}"]`)).toHaveAttribute("aria-label", `${shortDay(today)}: 44.2k tokens (Claude Opus 5.5 44.2k tokens (100%))`);
     await expect(twin.locator(".plan-usage-chart-legend li")).toHaveText([/^Claude Opus 5\.5\s*56\.6k tokens$/, /^Claude Haiku 4\.5\s*2\.[56]k tokens$/]);
     // The window picker still works in Tokens mode, and leaves the switch alone.
-    await claude.locator(".plan-usage-chart-window label", { hasText: "7 days" }).first().click();
+    await claude.locator(".plan-usage-chart-window label", { hasText: tEn("usage.chart.days_other", { count: 7 }) }).first().click();
     await expect(shownDaily(claude)).toHaveAttribute("data-chart-id", "claude-daily-tokens-7d");
     await expect(unitRadio(claude, "tokens")).toBeChecked();
-    await claude.locator(".plan-usage-chart-window label", { hasText: "30 days" }).first().click();
+    await claude.locator(".plan-usage-chart-window label", { hasText: tEn("usage.chart.days_other", { count: 30 }) }).first().click();
     // Every money tab follows; the spend outside the charts is in tokens too,
     // the cap meter still in money, marked.
     const api = await tabPanel(page, "claude-api");
@@ -896,7 +943,7 @@ test.describe("Usage charts on every tab", () => {
     const images = await tabPanel(page, "openai");
     await expect(unitRadio(images, "tokens")).toBeChecked();
     await expect(images.locator(".plan-usage-chart-unit-note")).toBeVisible();
-    await expect(images.locator(".plan-usage-chart-unit-note")).toHaveText("Image calls are priced per image and have no token count: these figures stay in money.");
+    await expect(images.locator(".plan-usage-chart-unit-note")).toHaveText(tEn("planUsage.tokenCharts.imageTokensNote"));
     await expect(shownDaily(images)).toHaveAttribute("data-chart-id", "openai-daily-spend-image-30d");
     // Through a reload: still Tokens.
     await page.unroute(/\/api\/usage(\?.*)?$/);
@@ -1036,7 +1083,7 @@ test.describe("Usage charts on every tab", () => {
     const api = await tabPanel(page, "claude-api");
     await setTheme("dark");
     await shot(api, "usage-figures-claude-api-cost-1280-dark.png");
-    await api.locator(".plan-usage-chart-unit label", { hasText: "Tokens" }).first().click();
+    await api.locator(".plan-usage-chart-unit label", { hasText: tEn("usage.chart.unitTokens") }).first().click();
 
     for (const width of [1280, 375]) {
       await page.setViewportSize({ width, height: width === 375 ? 812 : 900 });
@@ -1066,11 +1113,11 @@ test.describe("Usage charts on every tab", () => {
       await expect(grokPanel.locator('[data-section-id="grok-cycle"] tr', { hasText: "Cycle spend" }).locator('.plan-usage-detail-value [data-figure-unit="tokens"]')).toHaveText("1.1k tokens");
       await expect(grokPanel.locator('[data-meter-id="grok-monthly-spend"] .plan-usage-money-mark')).toBeVisible();
       const cloud = await tabPanel(page, "claude-cloud");
-      await expect(cloud.locator('[data-section-id="claude-cloud-session"] tr', { hasText: "Reported cost" }).locator('.plan-usage-detail-value [data-figure-unit="tokens"]')).toHaveText("47k tokens");
-      await expect(cloud.locator('[data-section-id="claude-cloud-spend"] tr', { hasText: "This conversation" }).locator(".plan-usage-detail-value")).toHaveText("$0.18money");
+      await expect(cloud.locator('[data-section-id="claude-cloud-session"] tr', { hasText: tEn("planUsage.claudeCloud.session.costLabel") }).locator('.plan-usage-detail-value [data-figure-unit="tokens"]')).toHaveText("47k tokens");
+      await expect(cloud.locator('[data-section-id="claude-cloud-spend"] tr', { hasText: tEn("planUsage.claudeCloud.spend.thisConversation") }).locator(".plan-usage-detail-value")).toHaveText("$0.18money");
       const claudeApi = await tabPanel(page, "claude-api");
       await expect(claudeApi.locator('[data-note-id="claude-api-spend-today"] dd [data-figure-unit="tokens"]')).toHaveText("50.5k tokens");
-      await expect(claudeApi.locator('[data-meter-id="claude-api-monthly-cap"] .plan-usage-money-mark')).toHaveText("money");
+      await expect(claudeApi.locator('[data-meter-id="claude-api-monthly-cap"] .plan-usage-money-mark')).toHaveText(tEn("usage.figure.money"));
       if (width === 1280) {
         await shot(claudeApi, "usage-figures-claude-api-tokens-1280-dark.png");
         await setTheme("light");
@@ -1083,7 +1130,7 @@ test.describe("Usage charts on every tab", () => {
 
     // Back to Cost: every tab reads as it did, the marks gone.
     await page.setViewportSize({ width: 1280, height: 900 });
-    await (await tabPanel(page, "claude-api")).locator(".plan-usage-chart-unit label", { hasText: "Cost" }).first().click();
+    await (await tabPanel(page, "claude-api")).locator(".plan-usage-chart-unit label", { hasText: tEn("usage.chart.unitCost") }).first().click();
     for (const [tab] of tabs) {
       const state = await figureState(await tabPanel(page, tab));
       expect({ tokensShown: state.flipped, marks: state.marks }, `cost again ${tab}`).toEqual({ tokensShown: 0, marks: 0 });

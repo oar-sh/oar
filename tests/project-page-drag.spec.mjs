@@ -4,6 +4,7 @@ import { devices, expect, test } from "@playwright/test";
 
 import { apiOf, seeded } from "./project-seed-helpers.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 /**
  * Slices and milestones reorder by drag and drop on a project's page, on a
@@ -48,6 +49,10 @@ import { startRelayServer } from "./relay-server-harness.mjs";
  * 17. three moves of release groups made in a row (Move up) queue: each
  *     goes with the version the one before answered, all land in order and
  *     nothing is said.
+ * 18. with Settings → General → Projects → Release groups on Newest first,
+ *     a mixed stored order shows newest first, the heads do not drag (a line
+ *     says why), the ⋮ has no Move up; Manual shows the stored order again
+ *     and the drag is back.
  *
  * The projects are made in the relay's database while it is stopped
  * (project-seed-helpers.mjs); the change meanwhile goes through the relay's
@@ -56,6 +61,10 @@ import { startRelayServer } from "./relay-server-harness.mjs";
 
 const owner = { kind: "person" };
 const DESKTOP = { viewport: { width: 1280, height: 800 } };
+// The app's service worker is not registered: its first install caches the
+// whole shell and takes the page over in the background, in the middle of a
+// test. No test here uses the worker.
+const NO_WORKER = { serviceWorkers: "block" };
 const HEDGE_ROWS = Array.from({ length: 24 }, (_, index) => `row${String(index + 1).padStart(2, "0")}`);
 
 test.describe.serial("slices and milestones reorder by drag on a project's page", () => {
@@ -63,7 +72,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
   // the first test with it 25-48 s, the others 5-20 s, and 69 s once when the
   // host stalled both workers. The config's 60 s is too tight for that; this is not.
   test.describe.configure({ timeout: 120_000 });
-  test.use(DESKTOP);
+  test.use({ ...DESKTOP, ...NO_WORKER });
 
   let relay = null;
   const suffix = Date.now();
@@ -113,7 +122,9 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
   }
 
   async function openPage(page, name = "Orchard") {
-    await page.goto(`${relay.baseUrl}/?token=${encodeURIComponent(relay.token)}`);
+    // Loaded anew (also when the page is open, which is the tests' reload);
+    // what the tests need is waited for below, not the "load" event.
+    await page.goto(`${relay.baseUrl}/?token=${encodeURIComponent(relay.token)}`, { waitUntil: "domcontentloaded" });
     await page.waitForFunction(() => typeof window.toggleProjectsView === "function");
     await expect(page.locator("#startup-loading")).toHaveCount(0);
     const view = page.locator(".projects-view");
@@ -296,7 +307,6 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     // The click that ends the drag unfolds nothing.
     await expect(sliceHead(page, apple)).toHaveAttribute("aria-expanded", "false");
     await expect.poll(async () => (await orchard()).milestones.get("trees").order).toEqual([apple, pear, plum, quince]);
-    await page.reload();
     await openPage(page);
     await unfold(page, trees.id);
     expect(await shownSlices(page, trees.id)).toEqual([apple, pear, plum, quince]);
@@ -533,7 +543,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
   });
 
   test("8. touch: a long press lifts the row and a move drags it, also on a list its funnel or the page search filters; a short swipe scrolls", async ({ browser }) => {
-    const context = await browser.newContext({ ...devices["Pixel 7"] });
+    const context = await browser.newContext({ ...devices["Pixel 7"], ...NO_WORKER });
     try {
       const page = await context.newPage();
       const sent = watchOrders(page);
@@ -688,7 +698,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     expect(response.status()).toBe(409);
     expect(sent.length).toBe(1);
     expect(sent[0].body.version).toBe(trees.version);
-    await expect(toast(page)).toContainText("The milestone changed meanwhile.");
+    await expect(toast(page)).toContainText(tEn("project.notice.milestoneChanged"));
     await expect.poll(() => shownSlices(page, trees.id)).toEqual(theirs);
     expect((await orchard()).milestones.get("trees").order).toEqual(theirs);
   });
@@ -787,7 +797,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
   });
 
   test("14. touch: a second long press while the first drop's reload is on its way keeps its row, lifts it and drags it", async ({ browser }) => {
-    const context = await browser.newContext({ ...devices["Pixel 7"] });
+    const context = await browser.newContext({ ...devices["Pixel 7"], ...NO_WORKER });
     try {
       const page = await context.newPage();
       const sent = watchOrders(page);
@@ -958,7 +968,6 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
     expect(sent.length).toBe(2);
     expect(orders, "no slice or milestone order went out").toEqual([]);
     // A reload: the order and every fold as left.
-    await page.reload();
     await openPage(page, "Vineyard");
     expect(await shownGroups(page)).toEqual([cellar.id, labels.id, planting.id]);
     expect(await foldOpen(page, cellar.id)).toBe(false);
@@ -972,7 +981,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
   test("16. touch: a long press lifts a release group and a move drags it; a folded group stays folded", async ({ browser }) => {
     const before = await seededGroupOrder();
     const [planting, cellar, labels] = ["1.0.0", "1.1.0", "1.2.0"].map((key) => before.groups.get(key));
-    const context = await browser.newContext({ ...devices["Pixel 7"] });
+    const context = await browser.newContext({ ...devices["Pixel 7"], ...NO_WORKER });
     try {
       const page = await context.newPage();
       const sent = watchReleaseMoves(page);
@@ -1032,7 +1041,7 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       expect(await shownGroups(page)).toEqual([planting.id, cellar.id, labels.id]);
       const moveUp = async (id) => {
         await groupRow(page, id).locator('[data-page-action="release-menu"]').click();
-        await page.locator("body > .context-menu button", { hasText: "Move up" }).click();
+        await page.locator("body > .context-menu button", { hasText: tEn("common.action.moveUp") }).click();
       };
       await moveUp(labels.id);
       await expect.poll(() => shownGroups(page)).toEqual([planting.id, labels.id, cellar.id]);
@@ -1055,6 +1064,47 @@ test.describe.serial("slices and milestones reorder by drag on a project's page"
       await expect(toast(page)).toBeHidden();
     } finally {
       letGo();
+    }
+  });
+  test("18. Release groups on Newest first: a mixed stored order shows by version, no head drags, the ⋮ has no Move up; Manual brings back the stored order and the drag", async ({ page }) => {
+    const seededOrder = await seededGroupOrder();
+    const [planting, cellar, labels] = ["1.0.0", "1.1.0", "1.2.0"].map((key) => seededOrder.groups.get(key));
+    // Stored order mixed: 1.1.0, 1.0.0, 1.2.0.
+    const moved = await api(`/api/projects/${encodeURIComponent(seededOrder.id)}/releases/${encodeURIComponent(cellar.id)}`, { method: "PATCH", body: { after: "", version: cellar.version } });
+    expect(moved.status, JSON.stringify(moved.payload)).toBe(200);
+    const sent = watchReleaseMoves(page);
+    try {
+      const set = await api("/api/settings/project-placement", { method: "POST", body: { releaseOrder: "newest" } });
+      expect(set.status, JSON.stringify(set.payload)).toBe(200);
+      expect(set.payload.releaseOrder).toBe("newest");
+      await openPage(page, "Vineyard");
+      await expect.poll(() => shownGroups(page)).toEqual([labels.id, cellar.id, planting.id]);
+      await expect(page.locator(".project-page .project-releases-order-hint")).toContainText("newest first by version");
+      for (const id of [planting.id, cellar.id, labels.id]) await expect(groupHead(page, id)).not.toHaveAttribute("data-release-drag", "on");
+      await mouseDrag(page, groupHead(page, planting.id), groupRow(page, labels.id));
+      await settled(page);
+      expect(sent, "a drag sends nothing").toEqual([]);
+      expect(await shownGroups(page)).toEqual([labels.id, cellar.id, planting.id]);
+      await groupRow(page, cellar.id).locator('[data-page-action="release-menu"]').click();
+      await expect(page.locator("body > .context-menu")).toBeVisible();
+      await expect(page.locator("body > .context-menu button", { hasText: new RegExp(escapeRe(tEn("common.action.moveUp")) + "|" + escapeRe(tEn("common.action.moveDown"))) })).toHaveCount(0);
+      // The ⋮ menu holds a history entry of its own (session-history.mjs): its
+      // close pops it with history.go(-1) a moment later, and a navigation
+      // started before that pop lands is aborted by it (net::ERR_ABORTED).
+      const menuEntry = await page.evaluate(() => history.state?.oarOverlay ?? null);
+      await page.keyboard.press("Escape");
+      await expect(page.locator("body > .context-menu")).toHaveCount(0);
+      if (menuEntry) await expect.poll(() => page.evaluate(() => history.state?.oarOverlay ?? null), { message: "the menu's history entry is popped" }).not.toBe(menuEntry);
+      // Manual: the stored order (unchanged by the sort), and the drag is back.
+      const manual = await api("/api/settings/project-placement", { method: "POST", body: { releaseOrder: "manual" } });
+      expect(manual.status, JSON.stringify(manual.payload)).toBe(200);
+      await openPage(page, "Vineyard");
+      await expect.poll(() => shownGroups(page)).toEqual([cellar.id, planting.id, labels.id]);
+      expect((await vineyard()).order).toEqual([cellar.id, planting.id, labels.id]);
+      await expect(page.locator(".project-page .project-releases-order-hint")).toHaveCount(0);
+      await expect(groupHead(page, planting.id)).toHaveAttribute("data-release-drag", "on");
+    } finally {
+      await api("/api/settings/project-placement", { method: "POST", body: { releaseOrder: "manual" } });
     }
   });
 });

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
+import { PIPELINE_GRANT_ANSWERS } from '../../shared/remote-relay-contract.mjs';
 import { createPipelineGrants } from './pipeline-grants.mjs';
+import { BOT_PRESS_RELAY, createBotPressHarness, pressLabel } from './telegram-bot-press-test-harness.mjs';
 
 test('a session whose lookup fails holds no grant until it reads again, and keeps its grant; an archived one loses it', () => {
   const db = new Database(':memory:');
@@ -129,4 +131,31 @@ test('the card lists a relay_hold gate with a busy_command beside the script seg
     write: { type: 'agent' },
   };
   assert.deepEqual(pipelineScriptSegments({ segments }), ['hold', 'render']);
+});
+
+test('a bot press on the grant\'s card: "Allow for this session" stores the session\'s grant, "Allow once" none, "No" refuses', async () => {
+  const lead = 'conv-fixture-lead';
+  const pipeline = { id: 'pip-1', key: 'chain', scripts: [] };
+  const pressed = async (label, action = 'run_pipeline') => {
+    const harness = createBotPressHarness({ press: pressLabel(label) });
+    const grants = createPipelineGrants({ db: harness.db, requestApproval: harness.requestApproval });
+    const answer = await grants.ensure({ pipeline, action, conversationId: lead, callerContext: harness.callerContext(), relay: BOT_PRESS_RELAY });
+    assert.equal(harness.cards()[0].answer, label);
+    assert.deepEqual(harness.toasts, [`Answered: ${label}`]);
+    return { answer, grants };
+  };
+
+  const once = await pressed(PIPELINE_GRANT_ANSWERS.once);
+  assert.equal(once.answer.allowed, true);
+  assert.deepEqual(once.grants.levels('pip-1', lead), [], 'once stores nothing');
+
+  const session = await pressed(PIPELINE_GRANT_ANSWERS.session);
+  assert.equal(session.answer.allowed, true);
+  assert.equal(session.answer.scope, 'session');
+  assert.deepEqual(session.grants.levels('pip-1', lead), ['run'], 'the level asked for, no wider');
+  assert.equal(session.grants.isAllowed({ pipelineId: 'pip-1', conversationId: lead, action: 'update_pipeline' }), false);
+
+  const no = await pressed(PIPELINE_GRANT_ANSWERS.no, 'update_pipeline');
+  assert.equal(no.answer.allowed, false);
+  assert.deepEqual(no.grants.levels('pip-1', lead), []);
 });

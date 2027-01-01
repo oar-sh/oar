@@ -106,6 +106,15 @@ export async function waitForApp(page) {
 }
 
 /**
+ * The page's Socket.IO connection is up: the relay dot turns `online` in the
+ * socket's connect handler only. A live event the relay sends before that
+ * (a sign-in notice, a task list) never reaches the page.
+ */
+export async function waitForLiveSocket(page) {
+  await expect(page.locator("#cli-dot"), "the page's socket is connected").toHaveClass(/\bonline\b/, { timeout: APP_START_TIMEOUT_MS });
+}
+
+/**
  * Signs `page` in to `relay` at `origin` (its base URL, or another name for
  * it such as `http://localhost:<port>`) with a sign-in code. `extra`: more
  * query parameters, kept in the address after the code leaves it.

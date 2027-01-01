@@ -5,6 +5,12 @@
 // by 100 and has one more step at the far end, no limit. The document and
 // the storage are passed in by the tests.
 
+import { t, tp, fmtNumber, activeLocale, SOURCE_LOCALE, PSEUDO_LOCALE } from './i18n-core.mjs';
+
+// An English UI keeps RC3's en-US grouping whatever the browser's locale; a
+// translated UI groups its own way.
+const countText = (n) => ([SOURCE_LOCALE, PSEUDO_LOCALE].includes(activeLocale()) ? n.toLocaleString('en-US') : fmtNumber(n));
+
 export const WINDOW_RETENTION_STORAGE_KEY = 'copilot_conversation_window_retention';
 export const WINDOW_RETENTION_SLIDER_ID = 'conversation-window-retention-slider';
 export const WINDOW_RETENTION_VALUE_ID = 'conversation-window-retention-value';
@@ -48,8 +54,9 @@ export function sliderPositionForWindowRetention(cap) {
 }
 
 export function formatWindowRetention(cap) {
-  if (!Number.isFinite(Number(cap))) return 'No limit';
-  return `${clampToStep(Number(cap)).toLocaleString('en-US')} messages`;
+  if (!Number.isFinite(Number(cap))) return t('transcript.retention.none', 'No limit');
+  const count = clampToStep(Number(cap));
+  return tp('transcript.retention.messages', { one: '{n} message', other: '{n} messages' }, { count, n: countText(count) });
 }
 
 function storage() {

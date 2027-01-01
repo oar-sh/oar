@@ -10,6 +10,7 @@ import {
   usageSnapshotFromSummary,
 } from '../services/usage-snapshot-helpers.mjs';
 import { isUsageLimitTerminalError } from '../services/usage-limit-pause-service.mjs';
+import { agentMayAct, refuseOtherSession } from '../services/relay-principal.mjs';
 import { sanitizeSubagentRunId } from '../../shared/subagent-run-id.mjs';
 import {
   TASK_OUTPUT_LIMITS,
@@ -19,7 +20,7 @@ import {
   normalizeTaskOutputPath,
 } from '../../shared/task-output-text.mjs';
 import { ANSWERED_ELSEWHERE_KIND, STEER_FOLDED_TEXT } from '../../shared/steer-settle-markers.mjs';
-import { formatOpenAIImageSummary, isOpenAIImageModelId } from '../../shared/openai-image-options.mjs';
+import { IMAGE_OPTION_PROVIDERS, formatOpenAIImageSummary, isImageModelForProvider } from '../../shared/openai-image-options.mjs';
 import { formatOpenAIImageUsd } from '../../shared/openai-image-spend.mjs';
 import { readImageHeader } from '../../shared/image-header.mjs';
 import { sanitizeRunHeaderPatch } from '../services/subagent-timeline-service.mjs';
@@ -621,6 +622,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     sanitizeActivityText,
     sessionWorkerRegistry,
     sessionWorkerSupervisor,
+    sameConversation,
   } = deps;
   const {
     taskOutputSnapshots,
@@ -648,7 +650,10 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     staleAttemptLog,
     subagentTimeline,
     imageSpend,
+    // Qwen Image's spend (its own cap): a Qwen turn's cost and today's figures.
+    qwenImageSpend = null,
     imagePreviews,
+    bind,
   } = shared;
 
   // A conversation's sub-agent run by its task id. A Claude agent resumed by
@@ -790,12 +795,13 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
    * one, "(price unknown, estimated)" for the stand-in); from 80 % of the
    * daily cap on, today's spend against it.
    */
-  function openAIImageReplyLine({ images, model, turnId }) {
+  function imageReplyLine({ images, model, turnId, provider = 'openai' }) {
     let cost = null;
     let state = null;
+    const spend = provider === 'qwen' && qwenImageSpend ? qwenImageSpend : imageSpend;
     try {
-      cost = imageSpend.turnCost(turnId);
-      state = imageSpend.buildState();
+      cost = spend.turnCost(turnId);
+      state = spend.buildState();
     } catch (error) {
       console.warn(`[${ts()}] IMAGE     the cost of ${String(turnId || '').slice(0, 8)} could not be read: ${error?.message || error}`);
     }
@@ -889,6 +895,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     const q = stmts.findQById.get(messageId);
     const targetConversationId = q?.conversation_id || conversationId;
     if (!targetConversationId) return res.status(400).json({ error: 'Missing conversationId' });
+    if (!agentMayAct(req, targetConversationId, sameConversation)) return refuseOtherSession(res);
     const responseBridgeIdentity = readBridgeIdentity(req);
 
     // Attempt fencing: a writer that names its processing attempt may only
@@ -1118,13 +1125,23 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     // An image turn whose model wrote no text: the reply line says what came
     // back ("1 image · 1536x1024 · gpt-image-2"), so the chat and an agent
     // that reads text only see the same.
-    const imageTurnModel = [resolvedAssistantModel, requestedModel].find((candidate) => isOpenAIImageModelId(candidate)) || '';
+    // The provider is the image operation's, else the one whose image model
+    // the turn names (OpenAI's gpt-image / dall-e, Qwen's qwen-image-3.5).
+    const operationProvider = q?.image_operation_id
+      ? String(stmts.getOperation?.get(q.image_operation_id)?.provider || '').trim().toLowerCase()
+      : '';
+    const imageTurnProviders = operationProvider ? [operationProvider] : IMAGE_OPTION_PROVIDERS;
+    const imageTurnModel = [resolvedAssistantModel, requestedModel]
+      .find((candidate) => imageTurnProviders.some((provider) => isImageModelForProvider(provider, candidate))) || '';
+    const imageTurnProvider = operationProvider
+      || imageTurnProviders.find((provider) => isImageModelForProvider(provider, imageTurnModel)) || 'openai';
     const imageSummaryLine = Boolean(!resolvedText && generatedImageAttachments.length && (q?.image_operation_id || imageTurnModel));
     if (imageSummaryLine) {
-      resolvedText = openAIImageReplyLine({
+      resolvedText = imageReplyLine({
         images: generatedImageAttachments,
         model: imageTurnModel || resolvedAssistantModel || '',
         turnId: messageId,
+        provider: imageTurnProvider,
       });
     }
     // The image request came through on its second try, and the first may
@@ -1320,6 +1337,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
           status: 'ready',
         });
         const pendingDepth = Number(queueCounts?.().pendingCount || 0);
+        sessionWorkerSupervisor?.noteTurnCompleted?.(ownerSessionId);
         sessionWorkerSupervisor?.markIdle?.(ownerSessionId, pendingDepth);
         // The turn's end, before anything is awaited: a stale worker with a
         // prompt queued is fenced here, before it can claim it, until its
@@ -1468,6 +1486,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });
+    if (!agentMayAct(req, conversationId, sameConversation)) return refuseOtherSession(res);
     const conversation = stmts.getConvAnyStatus?.get?.(conversationId) || null;
     if (!conversation) return res.status(404).json({ error: 'Conversation not found' });
     const runtimeSession = stmts.getRuntimeSessionByConversation?.get?.(conversationId) || null;
@@ -1489,6 +1508,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     const ownerSessionId = normalizeSessionWorkerId(requester?.sessionId)
       || normalizeSessionWorkerId(req.body?.sdkSessionId)
       || String(conversation.sdk_session_id || conversationId);
+    if (!agentMayAct(req, ownerSessionId, sameConversation)) return refuseOtherSession(res);
     const relayMode = normalizeRelayMode(req.body?.relayMode) || DEFAULT_RELAY_MODE;
     // Idempotent registration: the worker mints one operation id before its
     // first attempt and repeats it on every retry, so a retry whose previous
@@ -1633,7 +1653,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
   // the worker learns it (the Claude worker's task_notification): status,
   // summary, and the reason for an unusual end. The task leaves the live set
   // on its own; this only says how it ended.
-  app.post('/api/background-task-settled', auth, (req, res) => {
+  app.post('/api/background-task-settled', auth, bind, (req, res) => {
     touchCli();
     const conversationId = resolveTaskConversationId(req.body?.conversationId);
     const taskId = String(req.body?.taskId || '').trim();
@@ -1690,7 +1710,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
   // it again (`resyncBackgroundTasks`): the same replace, and the pages get
   // the set again, but a task the relay had forgotten is not a new start.
   // `order` lets the relay drop a set that a newer one overtook.
-  app.post('/api/background-tasks', auth, (req, res) => {
+  app.post('/api/background-tasks', auth, bind, (req, res) => {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     if (!conversationId) return res.status(400).json({ error: 'Missing conversationId' });
@@ -1810,7 +1830,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
   // POST /api/background-tasks/:taskId/output-snapshot — a worker's answer
   // to `task_output_snapshot`: the task's latest output where it has no
   // file (Claude's getTaskOutput, its last 8 KiB).
-  app.post('/api/background-tasks/:taskId/output-snapshot', auth, (req, res) => {
+  app.post('/api/background-tasks/:taskId/output-snapshot', auth, bind, (req, res) => {
     touchCli();
     const key = String(req.body?.conversationId || '').trim();
     const taskId = String(req.params.taskId || '').trim();
@@ -1831,8 +1851,17 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
   // after this writer started, and its output belongs to a superseded turn.
   // Same-attempt writes pass regardless of row status (trailing writes right
   // after finalization are legitimate), and writers without an attemptId
-  // (older workers) keep legacy behavior.
+  // (older workers) keep legacy behavior. First, a session's agent token
+  // writes into its own conversation's rows only, with or without an attempt.
   function rejectStaleAttemptWrite({ req, res, queueRow, route }) {
+    if (queueRow && !agentMayAct(req, queueRow.conversation_id, sameConversation)) {
+      refuseOtherSession(res);
+      return true;
+    }
+    // A sub-agent run the body names must be of the row's conversation.
+    const run = queueRow && req.body?.subagentRunId && stmts.getSubagentRun?.get?.(String(req.body.subagentRunId).trim());
+    const bound = run ? validateSubagentRunBinding({ queueRow, existingRun: run }) : { ok: true };
+    if (!bound.ok) return res.status(409).json({ error: bound.error }), true;
     const claimed = String(req.body?.attemptId || '').trim();
     if (!claimed || !queueRow) return false;
     const current = String(queueRow.attempt_id || '');
@@ -1851,9 +1880,15 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
     }
 
     const q = stmts.findQById.get(messageId);
+    // No queue row (unknown or pruned): no turn shows the line, nothing is stored.
+    if (!q) return res.status(404).json({ error: 'unknown_message' });
     if (rejectStaleAttemptWrite({ req, res, queueRow: q, route: 'activity' })) return;
-    try { sessionActivityTracker?.touch?.(q?.conversation_id || conversationId); } catch {}
-    const responseMessageId = q?.response_message_id || null;
+    // The fence bound the row; the body names the token's conversation too.
+    // Every line is stored under the row's conversation, never the body's.
+    if (!agentMayAct(req, conversationId, sameConversation)) return refuseOtherSession(res);
+    const rowConversationId = String(q.conversation_id || '') || String(conversationId);
+    try { sessionActivityTracker?.touch?.(rowConversationId); } catch {}
+    const responseMessageId = q.response_message_id || null;
     const normalizedSubagentRunId = subagentRunId ? String(subagentRunId).trim() : null;
     const normalizedMetadata = sanitizeActivityMetadata(metadata);
     // The row's place in the turn's order (thoughts and tool lines share
@@ -1865,7 +1900,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
       return stmts.insertActivity.run(
         messageId,
         responseMessageId,
-        conversationId,
+        rowConversationId,
         normalizeRelayMode(mode) || DEFAULT_RELAY_MODE,
         activityText,
         new Date().toISOString(),
@@ -1889,7 +1924,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
 
     io.emit('relay_activity', {
       messageId,
-      conversationId,
+      conversationId: rowConversationId,
       mode: normalizeRelayMode(mode) || DEFAULT_RELAY_MODE,
       text: activityText,
       timestamp: new Date().toISOString(),
@@ -1901,7 +1936,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
   });
 
   // POST /api/stream — relay sends in-flight assistant text stream updates
-  app.post('/api/stream', auth, (req, res) => {
+  app.post('/api/stream', auth, bind, (req, res) => {
     touchCli();
     const { messageId, conversationId, text, mode, done, subagentRunId } = req.body || {};
     const streamText = String(text || '');
@@ -2028,7 +2063,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
   // Mirrors /api/stream but preserves full text (no 200-char cap). Events with reasoningId
   // are persisted as coalesced snapshots (done false/true). Events without reasoningId are
   // persisted only for terminal blocks (done:true). All updates are emitted live.
-  app.post('/api/thought', auth, (req, res) => {
+  app.post('/api/thought', auth, bind, (req, res) => {
     touchCli();
     const { messageId, conversationId, text, mode, reasoningId, done, subagentRunId } = req.body || {};
     const thoughtText = String(text || '');
@@ -2170,7 +2205,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
   // end (or its header) arrives between turns or during a later turn; the run
   // row names its own turn. Header fields (model, type, task id, background,
   // who writes the timeline) are patched onto the run.
-  app.post('/api/subagent-run', auth, (req, res) => {
+  app.post('/api/subagent-run', auth, bind, (req, res) => {
     touchCli();
     const { messageId, conversationId, subagentRunId, parentSubagentId, displayName, status } = req.body || {};
     // Provider call ids become row ids verbatim; malformed ones (embedded
@@ -2209,6 +2244,9 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
         return res.status(409).json({ error: 'Subagent run conversation mismatch' });
       }
     }
+    // A new run goes under a parent of its own conversation only.
+    const parent = !existingRun && normalizedParentSubagentId && stmts.getSubagentRun?.get?.(normalizedParentSubagentId);
+    if (parent && String(parent.conversation_id) !== authoritativeConversationId) return res.status(409).json({ error: 'Subagent run conversation mismatch' });
 
     const now = new Date().toISOString();
 
@@ -2273,7 +2311,7 @@ export function registerMessagesWorkerOutputRoutes(app, deps, shared) {
   // relay knows by its task id (a resumed agent: same task, new tool use) is
   // that task's run; anything else is a 404 the worker retries once the spawn
   // has landed.
-  app.post('/api/subagent-timeline', auth, (req, res) => {
+  app.post('/api/subagent-timeline', auth, bind, (req, res) => {
     touchCli();
     const conversationId = String(req.body?.conversationId || '').trim();
     let runId = sanitizeSubagentRunId(req.body?.subagentRunId);

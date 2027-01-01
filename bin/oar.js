@@ -5,7 +5,6 @@ import path from 'path';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import { spawn, spawnSync } from 'child_process';
-import net from 'net';
 
 import {
   migrateStateToOarRoot,
@@ -33,11 +32,13 @@ import {
   buildDefaultConfig, buildServicePath, buildSystemdUnit, classifySystemdUnit, cliAgentToken, copilotWrapperIsGenerated, copilotWrapperPath,
   describeAgentSdks, describeRelayAddress, DOCTOR_PROBE_TIMEOUT_MS, DOCTOR_PROBES,
   listSystemdDropIns, ownerTokenState, parseCliArgs, parseSystemdVersion, primaryLanAddress, removeGeneratedCopilotWrapper, renderAgentSdkLines,
-  renderDoctorReport,
+  renderDoctorReport, readRelayStatus, waitForRelay, isPortFree, findFreePort,
+  JSON_RELAY_STATE, RELAY_DOWN_LINES, fetchPairedRelays, jsonOutput, linuxAutostartMode, pairedRelayLines, reportRelayStart, takeoverLine,
   npmSpawnSpec, resolveNpmInvocation, selfUpdateInstallArgs, systemdUnitMarkerRoot, systemdUnitRunsCheckout, usageText,
 } from '../server/services/oar-cli-helpers.mjs';
 import { describeConfiguredTunnel, describeTunnelState } from '../server/services/cloudflared-tunnel-service.mjs';
 import { createPrompter, PromptAborted, runMenu } from '../server/services/oar-cli-menu.mjs';
+import { bindUrlCommands, runOpen, runUrl } from '../server/services/oar-cli-url.mjs';
 import { createWindowsPortCheck, isWsl, isWslNat, windowsPortWarning } from '../server/services/oar-cli-wsl.mjs';
 import {
   STATUS_EXIT_CODES, compareVersions, describeSide, holdLine, readStorageHold, relayStateLine, silentLockHolder, versionRefusal, versionWarning, versionsLine,
@@ -104,16 +105,6 @@ function heldLock(lockPath, isProcessAliveImpl = isProcessAlive) {
   const pid = Number.parseInt(String(lock?.pid ?? ''), 10);
   if (!Number.isInteger(pid) || !lockHolderMayRun({ lock, isProcessAlive: isProcessAliveImpl })) return null;
   return { pid, path: lockPath, startedAt: lock.startedAt || 'unknown', known: !!lock.holder && !!processIdentity(pid) };
-}
-
-function takeoverLine(takeover, logDir) {
-  const what = takeover ? ` (${takeover.from}, ${Math.max(1, Math.round(Number(takeover.bytes || 0) / 1048576))} MB)` : '';
-  const doing = {
-    backup: `is backing up its database${what} before this version's migrations`,
-    compare: `is comparing its two database files${what}`,
-    'wait-backup': `is waiting for \`oar backup\` (process ${takeover?.waitingFor}) to finish before its own backup`,
-  }[takeover?.task] || `is bringing over the database it ran on until now${what}`;
-  return `[oar] The relay${takeover ? ` (process ${takeover.pid})` : ''} ${doing} and is still running; it answers once that is done. Its log: ${path.join(String(logDir || ''), 'server.log')}`;
 }
 
 // As the server tells it: a process this user may not signal (EPERM) lives.
@@ -227,62 +218,6 @@ function readPackageVersion(packageRoot = resolvePackageRoot()) {
   }
 }
 
-function canBind(port, host) {
-  return new Promise((resolve) => {
-    const probe = net.createServer();
-    probe.once('error', (error) => {
-      // A host this machine does not have (no IPv6) says nothing about the port.
-      resolve(error?.code === 'EADDRNOTAVAIL' || error?.code === 'EAFNOSUPPORT');
-    });
-    probe.once('listening', () => probe.close(() => resolve(true)));
-    if (host) probe.listen(port, host);
-    else probe.listen(port);
-  });
-}
-
-function acceptsConnection(port, host, timeoutMs = 400) {
-  return new Promise((resolve) => {
-    const socket = net.connect({ port, host });
-    let settled = false;
-    const finish = (accepted) => {
-      if (settled) return;
-      settled = true;
-      // An accepted connection is closed politely: destroying it reaches the
-      // listener as a reset, which a program without an error handler on its
-      // sockets would take as a fault.
-      if (accepted) socket.end();
-      else socket.destroy();
-      resolve(accepted);
-    };
-    socket.setTimeout(timeoutMs, () => finish(false));
-    socket.once('connect', () => finish(true));
-    socket.on('error', () => finish(false));
-  });
-}
-
-/**
- * A port is free when nothing accepts a connection on it and it can be bound
- * on the loopback addresses and on all interfaces. One wildcard bind is not
- * enough: Windows allows it beside a listener on 127.0.0.1 alone.
- */
-export async function isPortFree(port) {
-  for (const host of ['127.0.0.1', '::1']) {
-    if (await acceptsConnection(port, host)) return false;
-  }
-  for (const host of ['127.0.0.1', '::1', '']) {
-    if (!(await canBind(port, host))) return false;
-  }
-  return true;
-}
-
-/** The first free port from `start` on, so a fresh config does not name a port something else holds. */
-export async function findFreePort(start = 3333, { attempts = 20, isPortFreeImpl = isPortFree } = {}) {
-  for (let port = start; port < start + attempts && port <= 65535; port += 1) {
-    if (await isPortFreeImpl(port)) return port;
-  }
-  return start;
-}
-
 function runQuiet(command, args, { spawnSyncImpl = spawnSync } = {}) {
   try {
     const result = spawnSyncImpl(command, args, { stdio: 'ignore', timeout: 15_000 });
@@ -300,51 +235,6 @@ function systemdUserAvailable({ platform = process.platform, spawnSyncImpl } = {
 
 function systemdUnitPath(homeDir = os.homedir()) {
   return path.join(homeDir, '.config', 'systemd', 'user', 'oar.service');
-}
-
-// `token` may be a function: a relay that starts for the first time makes
-// the agent key the token is derived from.
-async function waitForRelay({ statusUrl, token, fetchImpl = globalThis.fetch, deadlineMs = 20_000, stillStarting = () => true } = {}) {
-  const deadline = Date.now() + deadlineMs;
-  for (;;) {
-    try {
-      const value = typeof token === 'function' ? token() : token;
-      const res = await fetchImpl(statusUrl, { headers: { Authorization: `Bearer ${value}` } });
-      if (res && res.ok) return true;
-    } catch {
-      // retry
-    }
-    if (Date.now() >= deadline || !stillStarting()) return false;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  }
-}
-
-/**
- * What answers on the relay's port: 'oar' (this relay: its status call accepts
- * the configured token and has the relay's shape; `status` is its answer),
- * 'taken' (something else answers, or holds the port without answering), or
- * 'none'.
- */
-async function readRelayStatus({ statusUrl, token = '', fetchImpl = globalThis.fetch, timeoutMs = 2500 } = {}) {
-  if (typeof fetchImpl !== 'function' || !statusUrl) return { answer: 'none', status: null };
-  try {
-    const response = await fetchImpl(statusUrl, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response) return { answer: 'none', status: null };
-    if (!response.ok) return { answer: 'taken', status: null };
-    const body = await Promise.resolve(response.json?.()).catch(() => null);
-    return body && typeof body === 'object' && 'cliOnline' in body
-      ? { answer: 'oar', status: body }
-      : { answer: 'taken', status: null };
-  } catch (error) {
-    // A port that accepts the connection and then stays silent is held too
-    // (`silent`: by a relay that is not answering yet, if it holds the lock).
-    const silent = error?.name === 'TimeoutError' || error?.name === 'AbortError';
-    return silent ? { answer: 'taken', status: null, silent: true } : { answer: 'none', status: null };
-  }
 }
 
 export async function probeRelayPort(options = {}) {
@@ -860,13 +750,28 @@ async function switchWindowsAutostart(ctx, paths, target, { replace = false } = 
 /**
  * `oar autostart boot|signin|off|status`. On Windows the sign-in entry or the
  * boot task; on Linux the systemd user service (`oar service`), which starts
- * at boot with lingering; elsewhere not supported.
+ * at boot with lingering; elsewhere not supported. `status --json`:
+ * `{ mode }` (null when the boot task cannot be read); a refusal is
+ * `{ error }`, with the same exit code.
  */
 export async function runAutostart(options = {}) {
   const ctx = cliContext(options);
+  const target = ctx.argv.find((arg) => [...AUTOSTART_MODES, 'status'].includes(arg)) || 'status';
+  if (ctx.argv.includes('--json') && target !== 'status') {
+    ctx.logger.error('[oar] --json goes with oar autostart status only.');
+    return { code: 2, reason: 'usage' };
+  }
+  const json = jsonOutput(ctx);
   const paths = installPaths(ctx);
   const { logger } = ctx;
-  const target = ctx.argv.find((arg) => [...AUTOSTART_MODES, 'status'].includes(arg)) || 'status';
+  if (json) {
+    const refusal = ctx.platform === 'linux' ? null
+      : paths.layout.checkout ? 'git-checkout'
+        : ctx.platform !== 'win32' ? 'unsupported' : null;
+    if (refusal) logger.error(refusal === 'git-checkout' ? '[oar] This is a git checkout — autostart is for global installs.' : `[oar] Autostart is not supported on ${ctx.platform === 'darwin' ? 'macOS' : ctx.platform} yet.`);
+    json.print(refusal ? { error: refusal } : { mode: await autostartModeOf(ctx, paths) });
+    return refusal ? { code: 1, reason: refusal } : { code: 0, reason: 'autostart-status' };
+  }
   if (ctx.platform === 'linux') {
     const replace = ctx.argv.includes('--replace') ? ['--replace'] : [];
     return runService({ ...options, argv: [{ status: 'status', off: 'remove' }[target] || 'install', ...replace] });
@@ -1095,32 +1000,6 @@ async function showAddress(ctx, paths, { qr = false, tunnelBase = '', token = ''
 function warnWindowsPort(ctx, port, windowsHolder = createWindowsPortCheck(ctx)) {
   const holder = windowsHolder(port);
   if (holder) ctx.logger.log(`[oar] ${windowsPortWarning(port, holder)}`);
-}
-
-function reportRelayStart(result, logger) {
-  // A port held by something else was already explained.
-  if (result.how === 'port-taken') return;
-  if (result.how === 'bringing-over') {
-    logger.log(takeoverLine(result.takeover, result.logDir));
-    return;
-  }
-  if (!result.ok && result.stoppedOnPurpose) {
-    logger.error?.(`[oar] The relay stopped on purpose; the reason is the last line of ${path.join(result.logDir, 'server-err.log')}. Fix that, then run: oar start`);
-    return;
-  }
-  if (!result.ok) {
-    logger.error?.(`[oar] The relay did not come up — see ${result.how === 'service' ? 'journalctl --user -u oar' : path.join(result.logDir, 'server-err.log')}`);
-    if (result.lock?.known) logger.error?.(`[oar] The lock ${result.lock.path} is held by relay process ${result.lock.pid} (started ${result.lock.startedAt}): oar stop, or end process ${result.lock.pid}.`);
-    else if (result.lock) logger.error?.(`[oar] The lock ${result.lock.path} names process ${result.lock.pid}, which cannot be told to be a relay: if no relay is running, end process ${result.lock.pid} or delete the lock.`);
-    return;
-  }
-  if (result.how === 'already') {
-    logger.log('[oar] The relay is already running. It keeps the version and settings it started with until you restart it: oar restart');
-  } else if (result.how === 'service') {
-    logger.log('[oar] The relay is running as a systemd user service (systemctl --user status oar).');
-  } else {
-    logger.log(`[oar] The relay is running in the background (log: ${path.join(result.logDir, 'server.log')}). After a reboot, start it again with: oar start`);
-  }
 }
 
 function requireConfig(ctx, paths) {
@@ -1704,16 +1583,53 @@ async function collectStatus(ctx, paths = installPaths(ctx)) {
   return status;
 }
 
+// `loginctl`'s Linger of this user ('yes', 'no', or '' when it cannot be read).
+function lingerOf(ctx) {
+  try {
+    const result = ctx.spawnSyncImpl('loginctl', ['show-user', ctx.userName || os.userInfo().username, '-p', 'Linger', '--value'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 });
+    return String(result?.stdout ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/** How the relay starts by itself: 'signin', 'boot', 'off'; null in a git checkout or when the boot task cannot be read. */
+async function autostartModeOf(ctx, paths) {
+  if (paths.layout.checkout) return null;
+  if (ctx.platform === 'linux') {
+    const state = await serviceState(ctx, paths);
+    return linuxAutostartMode(state, ['active', 'installed'].includes(state) ? lingerOf(ctx) : '');
+  }
+  if (ctx.platform !== 'win32') return 'off';
+  try {
+    const { mode } = await readWindowsAutostart(ctx, paths);
+    return AUTOSTART_MODES.includes(mode) ? mode : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * `oar status` — exit code 0 when the relay runs (on hold too), 4 when a live
  * relay process holds the lock but does not answer, 3 when it is stopped,
- * its port is taken or nothing is set up.
+ * its port is taken or nothing is set up. `--json`: `{ state, url, version,
+ * pid, autostart, warnings }`, with the same exit codes.
  */
 export async function runStatus(options = {}) {
   const ctx = cliContext(options);
+  const json = jsonOutput(ctx);
   const { logger } = ctx;
-  const status = await collectStatus(ctx);
+  const paths = installPaths(ctx);
+  const status = await collectStatus(ctx, paths);
+  if (json) {
+    const pid = ['running', 'not answering'].includes(status.relay) ? Number(readJsonFile(relayLockPath(ctx, paths))?.pid) : 0;
+    json.print({
+      state: JSON_RELAY_STATE[status.relay], url: status.url || null, version: status.version || null,
+      pid: Number.isInteger(pid) && pid > 0 ? pid : null, autostart: await autostartModeOf(ctx, paths), warnings: status.warnings,
+    });
+  }
   if (status.relay === 'unconfigured') {
+    if (json) return { code: 3, reason: 'no-config' };
     logger.log(`[oar] OAR ${status.version}`);
     logger.log('[oar] Not set up yet — run: oar setup');
     return { code: 3, reason: 'no-config' };
@@ -1748,106 +1664,37 @@ export async function runAgentToken(options = {}) {
   return { code: 0, reason: 'agent-token' };
 }
 
-/** `HH:MM` of an ISO time, in local time. */
-function clockTime(iso) {
-  const at = new Date(iso);
-  if (!Number.isFinite(at.getTime())) return '';
-  return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
-}
+// `oar url` and `oar open --sign-in` live in server/services/oar-cli-url.mjs.
+bindUrlCommands({ cliContext, installPaths, findRelay, showAddress, requireConfig });
+export { runOpen, runUrl };
 
 /**
- * `oar url --sign-in` (agent auth §13.2, 2c): a single-use sign-in link for
- * one more browser, printed once with its QR code. Only in a terminal (stdin
- * and stdout; `--yes` does not stand in for one), never with OAR_AGENT_TOKEN
- * in the environment (an agent's shell), and only from a running relay of
- * this install, which makes the code for the cli agent token straight over
- * loopback (POST /api/auth/signin-codes/terminal, 3 per 10 minutes).
- *
- * Friction, not a boundary: a process of the user's can call the route with
- * `oar agent-token` (docs/security.md). Every other browser is told of the
- * new sign-in, by notice and push, "via the terminal".
+ * `oar relays [--json]` — the paired relays (name, URL, online, last seen),
+ * from the running relay (GET /api/remote-relays/local-list: the cli token
+ * straight over loopback only; no relay's token). A relay that does not
+ * answer exits as `oar status`, with `{ state, relays: [] }` for `--json`.
  */
-async function printSignInLink(ctx, paths) {
-  const { logger } = ctx;
-  if (!ctx.stdin?.isTTY || !ctx.stdout?.isTTY) {
-    logger.error('[oar] oar url --sign-in prints a sign-in link only in a terminal (stdin and stdout); --yes does not change that. In the web UI: Settings → Security → Sign in another device.');
-    return { code: 1, reason: 'needs-terminal' };
-  }
-  if (String(ctx.env?.OAR_AGENT_TOKEN || '').trim()) {
-    logger.error('[oar] OAR_AGENT_TOKEN is set: this looks like an agent\'s shell. Run oar url --sign-in in a terminal of your own, or use Settings → Security → Sign in another device.');
-    return { code: 1, reason: 'agent-env' };
-  }
-  const relay = await findRelay(ctx, paths);
-  if (relay.answer !== 'oar') {
-    logger.error(relay.answer === 'taken'
-      ? `[oar] Port ${relay.endpoint.port} is in use by another program, or by a relay with another token; no sign-in link.`
-      : '[oar] The relay is not running, so it cannot make a sign-in link. Start it with: oar start');
-    return { code: 1, reason: relay.answer === 'taken' ? 'port-taken' : 'not-running' };
-  }
-  if (relay.stale) {
-    logger.error('[oar] The relay runs with its earlier settings; restart it first (oar restart), then ask for the link again.');
-    return { code: 1, reason: 'relay-stale' };
-  }
-  let response = null;
-  try {
-    response = await ctx.fetchImpl(`http://localhost:${relay.endpoint.port}/api/auth/signin-codes/terminal`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${relay.endpoint.token}` },
-      body: '{}',
-      signal: AbortSignal.timeout(5000),
-    });
-  } catch {
-    response = null;
-  }
-  const answer = response ? await Promise.resolve(response.json?.()).catch(() => null) : null;
-  if (!response?.ok || !answer?.code) {
-    const why = response?.status === 429
-      ? `at most 3 sign-in links in 10 minutes${Number(answer?.retryAfterSeconds) > 0 ? `; try again in ${Math.ceil(Number(answer.retryAfterSeconds) / 60)} min` : ''}`
-      : response?.status === 403 || response?.status === 404
-        ? 'this relay does not make sign-in links for the oar command (an older version, or a proxy in between); use Settings → Security → Sign in another device'
-        : 'no answer';
-    logger.error(`[oar] The relay made no sign-in link: ${why}.`);
-    return { code: 1, reason: response?.status === 429 ? 'rate-limited' : 'refused' };
-  }
-  // The address a phone reaches: the tunnel, else the LAN address, else
-  // this machine's (said so).
-  const lan = paths.config.localhostOnly === false;
-  const remoteUrl = String(relay.status?.readyBanner?.remoteUrl || '').replace(/\/+$/, '');
-  const address = describeRelayAddress({
-    config: paths.config,
-    lanAddress: primaryLanAddress(ctx.interfaces),
-    wslNat: lan && isWslNat(ctx),
-    tunnelBase: remoteUrl ? `${remoteUrl}${relay.status.remotePath || ''}` : '',
-  });
-  const reachable = address.tunnelUrl || address.qrUrl;
-  const base = String(reachable || address.url).replace(/\/+$/, '');
-  const link = `${base}/?signin=${encodeURIComponent(answer.code)}`;
-  logger.log('');
-  logger.log(`[oar] Sign-in link: ${link}`);
-  const qr = reachable ? await ctx.qrImpl(link) : null;
-  if (qr) logger.log(qr);
-  if (!reachable) logger.log('[oar] That address is this machine\'s only; a phone needs LAN access (oar setup --lan) or a tunnel.');
-  logger.log(`[oar] Works once, until ${clockTime(answer.expiresAt)}; a new code replaces this one. Anyone who sees this can sign in as you.`);
-  return { code: 0, reason: 'sign-in-link' };
-}
-
-/**
- * `oar url` — the relay URL, a QR code where a phone can reach it, and the
- * tunnel address a running relay reports. Never a token link (no file holds
- * the token); `--sign-in` prints a single-use sign-in link instead.
- */
-export async function runUrl(options = {}) {
+export async function runRelays(options = {}) {
   const ctx = cliContext(options);
+  const json = jsonOutput(ctx);
   const paths = installPaths(ctx);
-  const missing = requireConfig(ctx, paths);
-  if (missing) return missing;
-  if (ctx.argv.includes('--sign-in')) return printSignInLink(ctx, paths);
-  const relay = await findRelay(ctx, paths);
-  const remoteUrl = String(relay.status?.readyBanner?.remoteUrl || '').replace(/\/+$/, '');
-  await showAddress(ctx, paths, { qr: true, tunnelBase: remoteUrl ? `${remoteUrl}${relay.status.remotePath || ''}` : '' });
-  if (relay.stale) ctx.logger.log('[oar] The relay runs with its earlier settings until it restarts: oar restart');
-  else if (relay.answer !== 'oar') ctx.logger.log('[oar] The relay is not running. Start it with: oar start');
-  return { code: 0, reason: 'url' };
+  const down = (state, code = 3) => {
+    ctx.logger.error(RELAY_DOWN_LINES[state]);
+    json?.print({ state, relays: [] });
+    return { code, reason: `relay-${state}` };
+  };
+  if (!paths.config) return down('not_set_up');
+  const relay = await findRelay(ctx, paths, { readOnly: true });
+  if (relay.answer !== 'oar') {
+    const lock = (relay.answer === 'none' || relay.silent) && readJsonFile(relayLockPath(ctx, paths));
+    if (lock && silentLockHolder({ lock, isProcessAlive: ctx.isProcessAliveImpl, logDir: paths.logDir })) return down('not_answering', 4);
+    return down(relay.answer === 'taken' ? 'port_taken' : 'stopped');
+  }
+  const { relays, error } = await fetchPairedRelays({ ...relay.endpoint, fetchImpl: ctx.fetchImpl });
+  if (error) ctx.logger.error(RELAY_DOWN_LINES[error]);
+  json?.print(error ? { state: 'running', relays: [], error } : { relays });
+  if (!json && !error) for (const line of pairedRelayLines(relays)) ctx.logger.log(line);
+  return error ? { code: 1, reason: error } : { code: 0, reason: 'relays' };
 }
 
 async function runWindowsService(ctx, paths, action) {
@@ -1894,13 +1741,7 @@ function reportSystemdService(ctx, paths, state) {
     logger.log(`[oar] OAR leaves it as it is. To replace it with this install's, keeping a copy: ${command} service install --replace`);
   }
   for (const dropIn of listSystemdDropIns(ctx.homeDir)) logger.log(`[oar] Drop-in: ${dropIn} (your own settings, kept)`);
-  const user = ctx.userName || os.userInfo().username;
-  let linger = '';
-  try {
-    const result = ctx.spawnSyncImpl('loginctl', ['show-user', user, '-p', 'Linger', '--value'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 });
-    linger = String(result?.stdout ?? '').trim();
-  } catch {}
-  if (linger === 'no') logger.log('[oar] Lingering is off: the relay stops when you log out. Switch it on with: loginctl enable-linger "$USER"');
+  if (lingerOf(ctx) === 'no') logger.log('[oar] Lingering is off: the relay stops when you log out. Switch it on with: loginctl enable-linger "$USER"');
 }
 
 /** `oar service install|remove|status` — the systemd user service on Linux, the autostart entry on Windows. */
@@ -2704,7 +2545,7 @@ async function runUpdate({
   platform = process.platform, arch = process.arch, nodeBin = process.execPath, existsImpl = fs.existsSync,
   selfUpdateNative = { prepare: prepareSelfUpdateBuild, finish: finishSelfUpdateBuild, discard: discardSavedSqliteBinding },
 } = {}) {
-  const { channelForVersion, compareSemverIsh, parseSemverIsh } = await import('../shared/update-semver.mjs');
+  const { channelForVersion, compareSemverIsh, manifestEntryFor, parseSemverIsh } = await import('../shared/update-semver.mjs');
   const runningVersion = readPackageVersion(packageRoot);
 
   if (isGitCheckout(packageRoot)) {
@@ -2741,7 +2582,7 @@ async function runUpdate({
       return { code: 1, reason: 'manifest-unsupported' };
     }
     const channel = argv.includes('--beta') ? 'beta' : channelForVersion(runningVersion);
-    target = String(manifest.channels?.[channel]?.version || manifest.channels?.stable?.version || '').trim();
+    target = String(manifestEntryFor(manifest, channel)?.version || '').trim();
     if (!parseSemverIsh(target)) {
       logger.error('[oar] The update manifest carries no usable version.');
       return { code: 1, reason: 'manifest-empty' };
@@ -2917,6 +2758,8 @@ const COMMANDS = {
   restart: runRestart,
   status: runStatus,
   url: runUrl,
+  relays: runRelays,
+  open: runOpen,
   'agent-token': runAgentToken,
   setup: runSetup,
   service: runService,
@@ -2997,4 +2840,4 @@ if (invokedPath === selfPath || invokedName === 'oar.js' || invokedName === 'oar
   });
 }
 
-export { main, readRelayLock, resolvePackageRoot };
+export { findFreePort, isPortFree, main, readRelayLock, resolvePackageRoot };

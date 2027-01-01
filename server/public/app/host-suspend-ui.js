@@ -10,6 +10,8 @@ import { showTransientRelayNotice } from './store.js';
 import { applyStorageHoldFromStatus } from './storage-hold-ui.js';
 import { applyMaintenanceHoldFromStatus, maintenanceHoldRow, setMaintenanceHoldRender } from './maintenance-hold-ui.js';
 import { cancelHostSuspend } from './api-client.js';
+import { t, tp } from './i18n-core.mjs';
+import { formatUsageLimitTime } from './usage-limit-ui.js';
 import {
   cancelQueuedRelayRestart,
   isRelayRestartRequestInFlight,
@@ -25,10 +27,10 @@ import {
 const BANNER_ID = 'pending-action-banner';
 const SUSPEND_MENU_ID = 'chat-menu-suspend-host';
 const RESTART_MENU_ID = 'chat-menu-restart-relay';
-const SUSPEND_MENU_LABEL = '💤 Suspend host';
-const SUSPEND_MENU_PENDING_LABEL = '💤 Suspend pending…';
-const RESTART_MENU_LABEL = '🌄 Restart web relay';
-const RESTART_MENU_PENDING_LABEL = '🌄 Restart pending…';
+const SUSPEND_MENU_LABEL = () => `💤 ${t('bots.suspend.menu', 'Suspend host')}`;
+const SUSPEND_MENU_PENDING_LABEL = () => `💤 ${t('bots.suspend.menuPending', 'Suspend pending…')}`;
+const RESTART_MENU_LABEL = () => `🌄 ${t('bots.restart.menu', 'Restart web relay')}`;
+const RESTART_MENU_PENDING_LABEL = () => `🌄 ${t('bots.restart.menuPending', 'Restart pending…')}`;
 
 let hostSuspendState = null;
 let relayShutdownState = null;
@@ -64,24 +66,67 @@ export function formatCountdown(fireAt, nowMs = Date.now()) {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-/** One human line per blocker, e.g. "sidebar polish — 2 background agents: …". */
+/** A blocker's count, when the relay sent one (an older relay sends detail alone). */
+function blockerCount(blocker) {
+  const count = blocker.count;
+  return Number.isInteger(count) && count >= 0 ? count : null;
+}
+
+/** A turn blocker's words: from its fields, else the relay's detail. */
+function turnBlockerText(blocker, detail) {
+  const count = blockerCount(blocker);
+  const label = String(blocker.pauseLabel || '').trim();
+  const resumeAt = formatUsageLimitTime(blocker.resumeAt);
+  // The relay's label of the limit ("5-hour limit") stays as sent, as in the pause note.
+  if (label && resumeAt) return t('bots.suspend.turnPaused', 'turn paused at the Claude {label} until {time}', { label, time: resumeAt });
+  // Only a detail that says no more than the count is worded here; any other
+  // (an older relay's paused turn, a time this page cannot read) stays as sent.
+  const running = detail === 'turn running' || (count !== null && detail === `${count} turns running`); // i18n-ignore: the relay's English detail, compared
+  if (detail && !running) return detail;
+  if (count !== null && count > 1) return tp('bots.suspend.turnsRunning', { one: '{count} turn running', other: '{count} turns running' }, { count });
+  return t('bots.suspend.turnRunning', 'turn running');
+}
+
+/**
+ * One human line per blocker, e.g. "sidebar polish — 2 background agents: …",
+ * worded here from the blocker's fields. The relay's detail is English for
+ * agents: it is shown only for a blocker without those fields (an older
+ * relay) or of a kind this page does not know.
+ */
 export function describeHostSuspendBlocker(blocker) {
   if (!blocker || typeof blocker !== 'object') return '';
   const title = String(blocker.title || '').trim();
   const detail = String(blocker.detail || '').trim();
+  const count = blockerCount(blocker);
+  // The session or repository title, task texts and errors stay as sent.
+  const aSession = () => t('bots.suspend.aSession', 'a session');
   switch (String(blocker.kind || '')) {
     case 'turn':
-      return `${title || 'a session'} — ${detail || 'turn running'}`;
-    case 'background':
-      return `${title || 'a session'} — ${detail || 'background agents running'}`;
-    case 'ci':
-      return `CI ${title ? `in ${title}` : ''} — ${detail || 'runs open'}`.replace(/\s+—/, ' —');
-    case 'ci-unknown':
-      return detail || `CI state of ${title || 'a repository'} unknown`;
+      return `${title || aSession()} — ${turnBlockerText(blocker, detail)}`;
+    case 'background': {
+      const what = typeof blocker.what === 'string' ? blocker.what : null;
+      const text = count !== null && what !== null
+        ? tp('bots.suspend.backgroundAgents', { one: '{count} background agent: {what}', other: '{count} background agents: {what}' }, { count, what })
+        : detail || t('bots.suspend.backgroundRunning', 'background agents running');
+      return `${title || aSession()} — ${text}`;
+    }
+    case 'boot':
+      return t('bots.suspend.booting', 'the relay just started, sessions are still reporting');
+    case 'ci': {
+      const where = title ? t('bots.suspend.ciIn', 'CI in {repo}', { repo: title }) : 'CI';
+      return `${where} — ${detail || t('bots.suspend.ciRunsOpen', 'runs open')}`;
+    }
+    case 'ci-unknown': {
+      // As sent, like the detail it stands for.
+      const error = String(blocker.error || '');
+      if (title && error.trim()) return t('bots.suspend.ciUnknownWhy', 'CI state of {repo} unknown ({error})', { repo: title, error });
+      return detail || t('bots.suspend.ciUnknown', 'CI state of {repo} unknown', { repo: title || t('bots.suspend.aRepository', 'a repository') });
+    }
     case 'ci-checking':
-      return detail || 'Checking CI state';
+      if (count !== null && count > 0) return tp('bots.suspend.ciCheckingCount', { one: 'Checking CI state of {count} workspace', other: 'Checking CI state of {count} workspaces' }, { count });
+      return detail || t('bots.suspend.ciChecking', 'Checking CI state');
     case 'error':
-      return detail || 'Activity check failed';
+      return detail || t('bots.suspend.checkFailed', 'Activity check failed');
     default:
       return [title, detail].filter(Boolean).join(' — ');
   }
@@ -93,21 +138,23 @@ export function summarizeHostSuspendBlockers(blockers) {
   if (!list.length) return '';
   const shown = list.slice(0, 2);
   const rest = list.length - shown.length;
-  return shown.join('; ') + (rest > 0 ? `; +${rest} more` : '');
+  return shown.join('; ') + (rest > 0 ? `; ${t('bots.suspend.more', '+{count} more', { count: rest })}` : '');
 }
 
 export function hostSuspendBannerText(state, nowMs = Date.now()) {
   if (!isHostSuspendPending(state)) return '';
   const status = String(state.status || '');
-  if (status === 'suspending') return '💤 Suspending host now…';
+  if (status === 'suspending') return `💤 ${t('bots.suspend.now', 'Suspending host now…')}`;
   if (status === 'countdown') {
     const countdown = formatCountdown(state.fireAt, nowMs);
-    return countdown ? `💤 Everything is idle — suspending host in ${countdown}` : '💤 Everything is idle — suspending host shortly';
+    return `💤 ${countdown
+      ? t('bots.suspend.countdown', 'Everything is idle — suspending host in {countdown}', { countdown })
+      : t('bots.suspend.shortly', 'Everything is idle — suspending host shortly')}`;
   }
   const summary = summarizeHostSuspendBlockers(state.blockers);
-  return summary
-    ? `💤 Suspend queued — waiting for: ${summary}`
-    : '💤 Suspend queued — waiting for running agents to finish';
+  return `💤 ${summary
+    ? t('bots.suspend.queuedFor', 'Suspend queued — waiting for: {summary}', { summary })
+    : t('bots.suspend.queued', 'Suspend queued — waiting for running agents to finish')}`;
 }
 
 /** The restart row's headline (relay-restart-ui.js renders the whole row). */
@@ -158,11 +205,11 @@ async function runCancelHostSuspend() {
   try {
     const result = await cancelHostSuspend();
     if (!result?.ok) {
-      showTransientRelayNotice('Failed to cancel the queued suspend.', 5000);
+      showTransientRelayNotice(t('bots.suspend.cancelFailed', 'Failed to cancel the queued suspend.'), 5000);
       return;
     }
     if (result.state) applyHostSuspendState(result.state);
-    showTransientRelayNotice(result.cancelled ? 'Queued host suspend cancelled.' : 'No host suspend was pending.', 4000);
+    showTransientRelayNotice(result.cancelled ? t('bots.suspend.cancelled', 'Queued host suspend cancelled.') : t('bots.suspend.nonePending', 'No host suspend was pending.'), 4000);
   } finally {
     cancelInFlight = false;
     renderPendingActionBanner();
@@ -207,7 +254,7 @@ export function renderPendingActionBanner() {
     rows.push(bannerRow({
       key: 'host-suspend',
       text: hostSuspendBannerText(hostSuspendState),
-      cancelLabel: String(hostSuspendState?.status || '') === 'suspending' ? '' : 'Cancel',
+      cancelLabel: String(hostSuspendState?.status || '') === 'suspending' ? '' : t('common.action.cancel', 'Cancel'),
       onCancel: runCancelHostSuspend,
     }));
   }
@@ -228,16 +275,16 @@ export function renderPendingActionBanner() {
 
 function syncMenuLabels() {
   const suspendBtn = document.getElementById(SUSPEND_MENU_ID);
-  if (suspendBtn) suspendBtn.textContent = isHostSuspendPending() ? SUSPEND_MENU_PENDING_LABEL : SUSPEND_MENU_LABEL;
+  if (suspendBtn) suspendBtn.textContent = isHostSuspendPending() ? SUSPEND_MENU_PENDING_LABEL() : SUSPEND_MENU_LABEL();
   const restartBtn = document.getElementById(RESTART_MENU_ID);
-  if (restartBtn) restartBtn.textContent = isRelayShutdownPending() ? RESTART_MENU_PENDING_LABEL : RESTART_MENU_LABEL;
+  if (restartBtn) restartBtn.textContent = isRelayShutdownPending() ? RESTART_MENU_PENDING_LABEL() : RESTART_MENU_LABEL();
 }
 
 export function applyHostSuspendState(state) {
   const previous = hostSuspendState;
   hostSuspendState = state && typeof state === 'object' ? state : null;
   if (isHostSuspendPending(previous) && !isHostSuspendPending(hostSuspendState) && hostSuspendState?.lastError) {
-    showTransientRelayNotice(`Host suspend failed: ${hostSuspendState.lastError}`, 8000);
+    showTransientRelayNotice(t('bots.suspend.failed', 'Host suspend failed: {error}', { error: hostSuspendState.lastError }), 8000);
   }
   renderPendingActionBanner();
 }

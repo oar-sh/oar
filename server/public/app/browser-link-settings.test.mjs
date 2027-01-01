@@ -3,9 +3,17 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 // Settings → Browser link renders into markup that lives in index.html, so
 // this runs against the real file: a renamed or dropped id fails here.
+// A link's line as describeBrowserLink joins it, its times in fmtAgo's round style.
+const ago = (unit, count) => tEn(`common.ago.round.${unit}_other`, { count });
+const metaLine = (...parts) => parts.map((part) => (part instanceof RegExp ? part.source : escapeRe(part))).join(escapeRe(' · '));
+const linked = (when) => tEn('general.browserLink.linked', { when });
+const replacedWhen = (when) => tEn('general.browserLink.replaced', { when });
+
 const indexHtml = await readFile(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8');
 const dom = new JSDOM(indexHtml, { url: 'http://localhost/' });
 globalThis.window = dom.window;
@@ -96,11 +104,11 @@ test('pure helpers: expiry, a shared tab, a link', () => {
   assert.equal(settings.describeSharedTab(LINK.tabs[1]), '127.0.0.1:5173 · Dev (debug, paused)');
   const described = settings.describeBrowserLink(LINK);
   assert.equal(described.name, 'Chrome on Linux');
-  assert.match(described.meta, /^Connected · linked 2 h ago · last seen 2 min ago · 2 shared tabs$/);
+  assert.match(described.meta, new RegExp(`^${metaLine(tEn('general.browserLink.connected'), linked(ago('h', 2)), tEn('general.browserLink.lastSeen', { when: ago('min', 2) }), tEn('general.browserLink.sharedTabs_other', { count: 2 }))}$`));
   assert.equal(described.extension, EXT);
   assert.equal(described.tabs.length, 2);
   const offline = settings.describeBrowserLink({ ...LINK, connected: false, lastSeenAt: null });
-  assert.match(offline.meta, /^Not connected · linked .* · never connected$/);
+  assert.match(offline.meta, new RegExp(`^${metaLine(tEn('general.browserLink.notConnected'), new RegExp(escapeRe(linked('{when}')).replace(escapeRe('{when}'), '.*')), tEn('general.browserLink.neverConnected'))}$`));
   assert.deepEqual(offline.tabs, []);
 });
 
@@ -126,8 +134,8 @@ test('a pairing code shows with its expiry; Settings closing clears it', async (
   await settings.makePairingCode();
   assert.equal(el('browser-link-code').hidden, false);
   assert.equal(el('browser-link-code-input').value, 'oarbc1_FAKE-pairing-code');
-  assert.match(el('browser-link-expiry').textContent, /^Works once/);
-  assert.equal(el('browser-link-code-btn').textContent, 'Make a new pairing code');
+  assert.match(el('browser-link-expiry').textContent, new RegExp(`^${tEn('general.browserLink.codeExpiry').split('{')[0]}`));
+  assert.equal(el('browser-link-code-btn').textContent, tEn('general.browserLink.newCode'));
   settings.clearPairingCode();
   assert.equal(el('browser-link-code').hidden, true);
   assert.equal(el('browser-link-code-input').value, '');
@@ -154,13 +162,13 @@ test('pure helpers: a later pairing under the same browser name marks the older 
   assert.deepEqual([...replaced], [['bl_a', newer.createdAt]]);
 
   const old = settings.describeBrowserLink({ ...older, connected: false, lastSeenAt: null }, now, { replacedAt: replaced.get('bl_a') });
-  assert.match(old.meta, /^Not connected · linked 3 h ago · replaced 1 h ago · never connected$/);
+  assert.match(old.meta, new RegExp(`^${metaLine(tEn('general.browserLink.notConnected'), linked(ago('h', 3)), replacedWhen(ago('h', 1)), tEn('general.browserLink.neverConnected'))}$`));
   assert.equal(old.replaced, true);
   assert.equal(old.hint, '', 'the replaced entry carries no hint');
   const current = settings.describeBrowserLink({ ...newer, connected: true, lastSeenAt: newer.createdAt, tabs: [] }, now);
   assert.equal(current.replaced, false);
   assert.doesNotMatch(current.meta, /replaced/);
-  assert.equal(current.hint, 'Share from the copy with this ID. Another copy of the extension cannot reach agents.');
+  assert.equal(current.hint, tEn('general.browserLink.secondCopyHint'));
 });
 
 test('pure helpers: two connected browsers with the same name are both working; neither is marked replaced', () => {
@@ -172,7 +180,7 @@ test('pure helpers: two connected browsers with the same name are both working; 
   for (const link of [first, second]) {
     const described = settings.describeBrowserLink({ ...link, lastSeenAt: link.createdAt, tabs: [] }, Date.parse('2026-12-01T10:00:00.000Z'), { replacedAt: settings.replacedLinks([first, second]).get(link.id) });
     assert.equal(described.replaced, false, link.id);
-    assert.equal(described.hint, settings.SECOND_COPY_HINT, link.id);
+    assert.equal(described.hint, tEn('general.browserLink.secondCopyHint'), link.id);
   }
 });
 
@@ -187,7 +195,7 @@ test('the list: two connected rows with the same name, both with the hint, neith
     for (const row of rows()) {
       assert.equal(row.dataset.replaced, undefined, row.dataset.linkId);
       assert.doesNotMatch(row.querySelector('.security-session-meta').textContent, /replaced/);
-      assert.equal(row.querySelector('.browser-link-hint').textContent, settings.SECOND_COPY_HINT);
+      assert.equal(row.querySelector('.browser-link-hint').textContent, tEn('general.browserLink.secondCopyHint'));
     }
   } finally {
     payload = saved;
@@ -205,11 +213,11 @@ test('the list: the hint on a row that is not replaced; "replaced" on the older,
     const [oldRow, newRow] = rows();
     assert.equal(oldRow.dataset.linkId, 'bl_old');
     assert.equal(oldRow.dataset.replaced, 'true');
-    assert.match(oldRow.querySelector('.security-session-meta').textContent, / · replaced 2 h ago · /);
+    assert.match(oldRow.querySelector('.security-session-meta').textContent, new RegExp(escapeRe(` · ${replacedWhen(ago('h', 2))} · `)));
     assert.equal(oldRow.querySelector('.browser-link-hint'), null);
     assert.equal(newRow.dataset.replaced, undefined);
     assert.doesNotMatch(newRow.textContent, /replaced/);
-    assert.equal(newRow.querySelector('.browser-link-hint').textContent, settings.SECOND_COPY_HINT);
+    assert.equal(newRow.querySelector('.browser-link-hint').textContent, tEn('general.browserLink.secondCopyHint'));
     assert.equal(newRow.querySelector('.browser-link-extension').textContent, `Extension ${EXT}`);
 
     // Revoked: the marker goes with the entry; the remaining one keeps its hint.
@@ -230,5 +238,25 @@ test('the toggle saves the setting; Revoke deletes the link', async () => {
   assert.equal(await settings.revokeBrowserLink(LINK), true);
   assert.deepEqual(requests.at(-1), { method: 'DELETE', path: '/api/browser-link/bl_one', body: null });
   assert.equal(rows().length, 0);
-  assert.equal(el('browser-link-status').textContent, 'No browser is linked.');
+  assert.equal(el('browser-link-status').textContent, tEn('general.browserLink.none'));
+});
+
+test('an English UI keeps the RC3 countdown digits in en-US, de-DE and ar-EG browsers', (t) => {
+  t.after(() => setActiveLocale('en'));
+  const now = Date.parse('2026-12-01T10:00:00.000Z');
+  for (const browser of ['en-US', 'de-DE', 'ar-EG']) {
+    setActiveLocale('en', {}, browser);
+    assert.match(settings.describePairingExpiry('2026-12-01T10:09:30.000Z', now), /\(10 min left\)\.$/, browser);
+    assert.match(settings.describePairingExpiry('2026-12-01T10:00:30.000Z', now), /\(30 s left\)/, browser);
+  }
+});
+
+// The common.sep.* separators as the ja catalog has them, nothing else translated.
+const SEP_JA = { 'common.sep.list': '{a}、{b}', 'common.sep.clauses': '{a}；{b}', 'common.sep.label': '{label}：{value}' };
+
+test('a shared tab\'s flags join through common.sep.list, RC3\'s \', \' in en', (t) => {
+  t.after(() => setActiveLocale('en'));
+  setActiveLocale('ja', SEP_JA);
+  assert.equal(settings.describeSharedTab(LINK.tabs[1]), `127.0.0.1:5173 · Dev (debug、${tEn('general.browserLink.paused')})`);
+  assert.equal(settings.describeSharedTab(LINK.tabs[0]), 'example.com · Example A (look)');
 });

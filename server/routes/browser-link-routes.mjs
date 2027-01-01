@@ -18,6 +18,7 @@
 
 import { BROWSER_LINK_PAIR_PATH, extensionIdFromOrigin } from '../../shared/browser-link-protocol.mjs';
 import { isStrictlyLocal } from '../services/request-boundary.mjs';
+import { tServer } from '../i18n.mjs';
 
 export const BROWSER_LINK_AGENTS_SETTING_KEY = 'browser_link_agents';
 
@@ -72,12 +73,12 @@ export function registerBrowserLinkRoutes(app, {
 
   app.post(BROWSER_LINK_PAIR_PATH, (req, res) => {
     if (!isStrictlyLocal(req, localOptions)) {
-      return res.status(403).json({ error: 'A browser pairs over loopback only, on the relay\'s own machine.', code: 'BROWSER_LINK_NOT_LOCAL' });
+      return res.status(403).json({ error: tServer('en', 'errors.browserLinkNotLocal', 'A browser pairs over loopback only, on the relay\'s own machine.'), code: 'BROWSER_LINK_NOT_LOCAL' });
     }
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const extensionId = String(body.extensionId ?? '').trim();
     if (!extensionId || extensionIdFromOrigin(firstHeader(req.headers?.origin)) !== extensionId) {
-      return res.status(403).json({ error: 'The request must come from the extension it pairs (its Origin).', code: 'BROWSER_LINK_ORIGIN' });
+      return res.status(403).json({ error: tServer('en', 'errors.browserLinkOrigin', 'The request must come from the extension it pairs (its Origin).'), code: 'BROWSER_LINK_ORIGIN' });
     }
     const result = service.pair({ code: body.code, extensionId, userAgent: body.userAgent, label: body.label });
     if (!result?.ok) {

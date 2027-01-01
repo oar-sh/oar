@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 // The project settings dialog (behind the page's ⚙) against the real index.html,
 // with the project routes faked: what each button sends, and what the page does
@@ -109,13 +110,13 @@ test('the ⚙ in the page\'s toolbar opens the settings in a dialog beside the p
   assert.equal(host.querySelector('.project-page .project-settings'), null, 'no settings inline');
   assert.equal(dialogOf(), null, 'closed until the gear is pressed');
   assert.ok(gear().closest('.project-page-toolbar'));
-  assert.equal(gear().getAttribute('aria-label'), 'Project settings');
+  assert.equal(gear().getAttribute('aria-label'), tEn('project.toolbar.settings'));
   assert.equal(gear().getAttribute('aria-haspopup'), 'dialog');
-  assert.deepEqual([...host.querySelectorAll('.project-page-toolbar [data-page-action]')].map((node) => node.dataset.pageAction).slice(-3), ['page-filter', 'settings', 'refresh']);
+  assert.deepEqual([...host.querySelectorAll('.project-page-toolbar [data-page-action]')].map((node) => node.dataset.pageAction).slice(-4), ['page-filter', 'settings', 'usage', 'refresh']);
   openGear();
   assert.equal(dialogOf().parentElement, host, 'a sibling of the page');
   assert.ok(dialogOf().hasAttribute('open'));
-  assert.equal(dialogOf().querySelector('h2').textContent, 'Project settings');
+  assert.equal(dialogOf().querySelector('h2').textContent, tEn('projects.settings.title'));
   const node = fold();
   assert.ok(node);
   assert.equal(node.dataset.mode, 'edit');
@@ -133,7 +134,7 @@ test('Save sends only what changed, with the version shown, and keeps typed valu
   click('[data-page-action="settings-save"]');
   await settle();
   assert.deepEqual(writes(), [{ method: 'PATCH', path: '/api/projects/prj_walnut', body: { name: 'Walnut two', version: 4 } }]);
-  assert.match(notice(), /Saved\./);
+  assert.match(notice(), new RegExp(escapeRe(tEn('projects.settings.saved'))));
 });
 
 test('Save with nothing changed sends nothing', async () => {
@@ -289,7 +290,7 @@ test('the picker asks the relays only when opened; Move asks first and sends the
   click('[data-page-action="settings-resolve"]');
   await settle();
   assert.deepEqual(writes(), [{ method: 'POST', path: '/api/projects/prj_walnut/move/resolve', body: {} }]);
-  assert.match(notice(), /Cancelled: the project stays here\./);
+  assert.match(notice(), new RegExp(escapeRe(tEn('projects.move.cancelled'))));
   assert.equal(host.querySelector('.project-move-status'), null);
   assert.equal(gear().querySelector('.project-page-gear-dot'), null);
   openGear();
@@ -314,7 +315,7 @@ test('Cancel move while the other relay cannot be asked: one withdraw, no questi
   move = { toRelayId: 'relay-elm', toRelayName: 'elm', since: new Date().toISOString(), stuck: { since: new Date().toISOString(), case: 'unpaired' } };
   await ui.openProjectPage('prj_walnut', { repaint });
   await settle();
-  assert.match(host.querySelector('.project-move-status').textContent, /It stays moving until the relays are paired again and that relay answers\./);
+  assert.match(host.querySelector('.project-move-status').textContent, new RegExp(escapeRe(tEn('projects.move.endsUnpaired'))));
   requests.length = 0;
   const words = 'The other relay is not paired with this one now, so it can\'t be asked. The project stays moving until the relays are paired again and that relay answers.';
   answers.set('POST /api/projects/prj_walnut/move/resolve', [409, { ok: false, error: words, code: 'PROJECT_MOVE_UNRESOLVED', details: { case: 'unpaired' } }]);

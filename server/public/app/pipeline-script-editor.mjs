@@ -19,7 +19,12 @@
 // at once; Rename waits for the pipeline's text to be saved, since it
 // rewrites the steps that name the script.
 
+import { t, tp } from './i18n-core.mjs';
 import { renderHistory } from './pipelines-view.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
 
 // The twin of SCRIPT_PROGRAMS and SCRIPT_PROGRAM_ENDINGS of
 // shared/pipeline-local-segments.mjs, which the browser cannot import
@@ -32,14 +37,15 @@ export const SCRIPT_PROGRAM_ENDINGS = Object.freeze({
   powershell: Object.freeze(['.ps1']),
   cmd: Object.freeze(['.cmd', '.bat']),
 });
+// Getters: the words are read in the page's locale; the program names stay.
 export const SCRIPT_PROGRAM_LABELS = Object.freeze({
-  auto: 'Automatic',
+  get auto() { return t('pipelineEditor.program.auto', 'Automatic'); },
   python: 'Python',
   bash: 'Bash',
   node: 'Node.js',
   powershell: 'PowerShell',
-  cmd: 'Windows batch',
-  own: 'Own',
+  get cmd() { return t('pipelineEditor.program.cmd', 'Windows batch'); },
+  get own() { return t('pipelineEditor.program.own', 'Own'); },
 });
 // Above this many bytes the code is plain text: highlighting it on every key would lag.
 export const SCRIPT_COLOUR_LIMIT = 100 * 1024;
@@ -54,11 +60,15 @@ const LANGUAGE_BY_ENDING = Object.freeze({
 });
 
 const toText = (value) => (typeof value === 'string' ? value.trim() : '');
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const lineCount = (n) => tp('pipelineEditor.scripts.lines', { one: '{count} line', other: '{count} lines' }, { count: n });
 const endingOf = (name) => {
   const match = /\.([A-Za-z0-9]+)$/.exec(String(name || ''));
   return match ? match[1].toLowerCase() : '';
 };
+
+const unsavedMark = () => t('pipelineEditor.scripts.unsaved', 'unsaved');
+const unsavedCodeMark = () => t('pipelineEditor.scripts.unsavedCode', 'unsaved code');
+const savePipelineFirst = () => t('pipelineEditor.scripts.savePipelineFirst', 'Save the pipeline first: a rename also changes the steps that use the script.');
 
 function el(doc, tag, className, text = null) {
   const node = doc.createElement(tag);
@@ -92,11 +102,11 @@ export function autoProgramOf(name) {
  */
 export function automaticLabel(name, programs, platform = '') {
   const program = autoProgramOf(name);
-  if (program === 'bash' && platform === 'win32') return `${SCRIPT_PROGRAM_LABELS.auto} (never bash on Windows: choose a program)`;
-  if (program === 'cmd' && platform && platform !== 'win32') return `${SCRIPT_PROGRAM_LABELS.auto} (cmd is on Windows only: choose a program)`;
+  if (program === 'bash' && platform === 'win32') return t('pipelineEditor.program.noBashOnWindows', '{auto} (never bash on Windows: choose a program)', { auto: SCRIPT_PROGRAM_LABELS.auto });
+  if (program === 'cmd' && platform && platform !== 'win32') return t('pipelineEditor.program.cmdWindowsOnly', '{auto} (cmd is on Windows only: choose a program)', { auto: SCRIPT_PROGRAM_LABELS.auto });
   if (!program || !programs || typeof programs !== 'object' || !Object.hasOwn(programs, program)) return SCRIPT_PROGRAM_LABELS.auto;
   const found = toText(programs[program]?.found);
-  return `${SCRIPT_PROGRAM_LABELS.auto} (${found || `no ${SCRIPT_PROGRAM_LABELS[program]} found`})`;
+  return `${SCRIPT_PROGRAM_LABELS.auto} (${found || t('pipelineEditor.program.notFound', 'no {program} found', { program: SCRIPT_PROGRAM_LABELS[program] })})`;
 }
 
 /** The highlight.js language for a script's name, or '' (plain text). */
@@ -296,31 +306,41 @@ export function scriptFieldKey(event, area, { name = '', doc = area?.ownerDocume
 
 function actorWho(by) {
   if (!by || typeof by !== 'object') return '';
-  if (by.kind === 'person') return 'you (another tab)';
+  if (by.kind === 'person') return t('pipelineEditor.who.you', 'you (another tab)');
   const session = toText(by.conversationId);
   const relay = toText(by.relayName);
-  if (!session) return relay ? `an agent on ${relay}` : 'an agent';
-  return `session ${session.slice(0, 8)}${relay ? ` on ${relay}` : ''}`;
+  if (!session) return relay ? t('pipelineEditor.who.agentOn', 'an agent on {relay}', { relay }) : t('pipelineEditor.who.agent', 'an agent');
+  return relay
+    ? t('pipelineEditor.who.sessionOn', 'session {session} on {relay}', { session: session.slice(0, 8), relay })
+    : t('pipelineEditor.who.session', 'session {session}', { session: session.slice(0, 8) });
 }
 
 /** The script's conflict banner from PIPELINE_CONFLICT's details (or a socket event's version). */
 export function scriptConflictText(name, details) {
   const version = Number(details?.version);
   const who = actorWho(details?.by);
-  return `The script ${toText(name) || 'here'} was changed elsewhere${who ? ` by ${who}` : ''}${Number.isFinite(version) ? `; it is at revision ${version} now` : ''}.`;
+  const script = toText(name) || t('pipelineEditor.conflict.here', 'here');
+  const known = Number.isFinite(version);
+  if (who && known) return t('pipelineEditor.conflict.byAt', 'The script {script} was changed elsewhere by {who}; it is at revision {version} now.', { script, who, version });
+  if (who) return t('pipelineEditor.conflict.by', 'The script {script} was changed elsewhere by {who}.', { script, who });
+  if (known) return t('pipelineEditor.conflict.at', 'The script {script} was changed elsewhere; it is at revision {version} now.', { script, version });
+  return t('pipelineEditor.conflict.plain', 'The script {script} was changed elsewhere.', { script });
 }
 
 /** The segments that use a script, for its row: "used by a, b" or "not used". */
 export function usedByText(summary) {
   const segments = Array.isArray(summary?.usedBy) ? summary.usedBy.filter((key) => toText(key)) : [];
-  return segments.length ? `used by ${segments.join(', ')}` : 'not used';
+  return segments.length ? t('pipelineEditor.scripts.usedBy', 'used by {segments}', { segments: sepList(segments) }) : t('pipelineEditor.scripts.unused', 'not used');
 }
 
 /** Why a script cannot be deleted now ('' when it can): the segments that run it. */
 export function deleteRefusal(summary) {
   const segments = Array.isArray(summary?.usedBy) ? summary.usedBy.filter((key) => toText(key)) : [];
   if (!segments.length) return '';
-  return `${toText(summary.name)} is used by segment${segments.length > 1 ? 's' : ''} ${segments.join(', ')}: point ${segments.length > 1 ? 'them' : 'it'} at another script or a program first.`;
+  return tp('pipelineEditor.scripts.inUse', {
+    one: '{name} is used by segment {segments}: point it at another script or a program first.',
+    other: '{name} is used by segments {segments}: point them at another script or a program first.',
+  }, { count: segments.length, name: toText(summary.name), segments: sepList(segments) });
 }
 
 /**
@@ -343,12 +363,12 @@ function nameForm(doc, { kind, value = '', error = '' }) {
   input.name = 'name';
   input.required = true;
   input.maxLength = 64;
-  input.placeholder = 'name, e.g. build.py';
+  input.placeholder = t('pipelineEditor.scripts.namePlaceholder', 'name, e.g. {example}', { example: 'build.py' });
   input.value = value;
-  input.setAttribute('aria-label', kind === 'new' ? 'New script name' : 'New name');
-  const go = el(doc, 'button', 'chat-title-action-btn', kind === 'new' ? 'Create' : 'Rename');
+  input.setAttribute('aria-label', kind === 'new' ? t('pipelineEditor.scripts.newNameLabel', 'New script name') : t('pipelineEditor.scripts.renameLabel', 'New name'));
+  const go = el(doc, 'button', 'chat-title-action-btn', kind === 'new' ? t('common.action.create', 'Create') : t('common.action.rename', 'Rename'));
   go.type = 'submit';
-  form.append(input, go, button(doc, 'chat-title-action-btn', 'Cancel', kind === 'new' ? { scriptNewCancel: '1' } : { scriptRenameCancel: '1' }));
+  form.append(input, go, button(doc, 'chat-title-action-btn', t('common.action.cancel', 'Cancel'), kind === 'new' ? { scriptNewCancel: '1' } : { scriptRenameCancel: '1' }));
   if (error) form.append(el(doc, 'p', 'pipelines-problem', error));
   return form;
 }
@@ -357,13 +377,13 @@ function renderList(doc, state, { readOnly }) {
   const side = el(doc, 'div', 'pipeline-scripts-list');
   if (!readOnly) {
     const bar = el(doc, 'div', 'pipelines-toolbar');
-    bar.append(button(doc, 'chat-title-action-btn', '+ New script', { scriptNew: '1' }));
+    bar.append(button(doc, 'chat-title-action-btn', `+ ${t('pipelineEditor.script.new', 'New script')}`, { scriptNew: '1' }));
     side.append(bar);
     if (state.creating) side.append(nameForm(doc, { kind: 'new', value: state.creating.name, error: state.creating.error }));
   }
-  if (state.failed) side.append(el(doc, 'p', 'pipelines-problem', `The scripts could not be loaded: ${state.failed}`));
-  else if (state.loading && !state.list.length) side.append(el(doc, 'p', 'pipelines-empty', 'Loading…'));
-  else if (!state.list.length) side.append(el(doc, 'p', 'pipelines-empty', 'No scripts yet.'));
+  if (state.failed) side.append(el(doc, 'p', 'pipelines-problem', t('pipelineEditor.scripts.loadFailed', 'The scripts could not be loaded: {error}', { error: state.failed })));
+  else if (state.loading && !state.list.length) side.append(el(doc, 'p', 'pipelines-empty', t('common.status.loading', 'Loading…')));
+  else if (!state.list.length) side.append(el(doc, 'p', 'pipelines-empty', t('pipelineEditor.scripts.none', 'No scripts yet.')));
   if (state.list.length) {
     const list = el(doc, 'ul', 'pipeline-scripts-items');
     for (const entry of state.list) {
@@ -372,9 +392,9 @@ function renderList(doc, state, { readOnly }) {
       const pick = button(doc, `pipeline-script-item${open ? ' is-open' : ''}`, '', { scriptPick: toText(entry.id) });
       if (open) pick.setAttribute('aria-current', 'true');
       pick.append(el(doc, 'span', 'pipeline-name', toText(entry.name)));
-      if (open && state.current.dirty) pick.append(el(doc, 'span', 'pipeline-dirty', 'unsaved'));
+      if (open && state.current.dirty) pick.append(el(doc, 'span', 'pipeline-dirty', unsavedMark()));
       const facts = el(doc, 'span', 'pipeline-row-facts');
-      facts.append(el(doc, 'span', '', plural(Number(entry.lines) || 0, 'line', 'lines')));
+      facts.append(el(doc, 'span', '', lineCount(Number(entry.lines) || 0)));
       facts.append(el(doc, 'span', Array.isArray(entry.usedBy) && entry.usedBy.length ? '' : 'pipeline-script-unused', usedByText(entry)));
       pick.append(facts);
       item.append(pick);
@@ -389,7 +409,7 @@ function renderList(doc, state, { readOnly }) {
 /** The deleted scripts, folded at the list's end: each opens with its history and Restore. */
 function renderDeleted(doc, state) {
   const box = el(doc, 'div', 'pipeline-scripts-deleted');
-  const toggle = button(doc, 'pipeline-scripts-deleted-toggle', `${state.deletedOpen ? '▾' : '▸'} Deleted (${state.deleted.length})`, { scriptDeletedToggle: '1' });
+  const toggle = button(doc, 'pipeline-scripts-deleted-toggle', `${state.deletedOpen ? '▾' : '▸'} ${t('pipelineEditor.scripts.deletedCount', 'Deleted ({count})', { count: state.deleted.length })}`, { scriptDeletedToggle: '1' });
   toggle.setAttribute('aria-expanded', state.deletedOpen ? 'true' : 'false');
   box.append(toggle);
   if (!state.deletedOpen) return box;
@@ -401,9 +421,9 @@ function renderDeleted(doc, state) {
     if (open) pick.setAttribute('aria-current', 'true');
     pick.append(el(doc, 'span', 'pipeline-name', toText(entry.name)));
     const facts = el(doc, 'span', 'pipeline-row-facts');
-    facts.append(el(doc, 'span', '', plural(Number(entry.lines) || 0, 'line', 'lines')));
+    facts.append(el(doc, 'span', '', lineCount(Number(entry.lines) || 0)));
     const day = String(entry.deletedAt || '').slice(0, 10);
-    if (day) facts.append(el(doc, 'span', '', `deleted ${day}`));
+    if (day) facts.append(el(doc, 'span', '', t('pipelineEditor.scripts.deletedOn', 'deleted {day}', { day })));
     pick.append(facts);
     item.append(pick);
     list.append(item);
@@ -435,10 +455,10 @@ function renderCodeField(doc, current, { readOnly, hljs }) {
   area.setAttribute('autocapitalize', 'off');
   area.setAttribute('autocomplete', 'off');
   area.rows = Math.max(12, code.split('\n').length + 1);
-  area.title = 'Tab indents, Shift+Tab takes the indent away; press Escape, then Tab, to leave the field.';
+  area.title = t('pipelineEditor.code.keys', 'Tab indents, Shift+Tab takes the indent away; press Escape, then Tab, to leave the field.');
   stack.append(pre, area);
   frame.append(gutter, stack);
-  const label = el(doc, 'label', 'pipelines-field-text pipeline-text-label', `Code of ${toText(current.name)}`);
+  const label = el(doc, 'label', 'pipelines-field-text pipeline-text-label', t('pipelineEditor.code.label', 'Code of {name}', { name: toText(current.name) }));
   label.htmlFor = area.id;
   return { label, frame };
 }
@@ -448,11 +468,13 @@ function renderCurrent(doc, state, { readOnly, pipelineDirty, hljs }) {
   const current = state.current;
   if (state.notice) main.append(el(doc, 'p', 'pipeline-banner is-notice', state.notice));
   if (!current) {
-    main.append(el(doc, 'p', 'pipelines-empty', state.list.length ? 'Pick a script to edit it.' : 'A script step runs one of these by name.'));
+    main.append(el(doc, 'p', 'pipelines-empty', state.list.length
+      ? t('pipelineEditor.scripts.pick', 'Pick a script to edit it.')
+      : t('pipelineEditor.scripts.intro', 'A script step runs one of these by name.')));
     return main;
   }
   if (current.loading) {
-    main.append(el(doc, 'p', 'pipelines-empty', 'Loading…'));
+    main.append(el(doc, 'p', 'pipelines-empty', t('common.status.loading', 'Loading…')));
     return main;
   }
   if (current.failed) {
@@ -464,36 +486,38 @@ function renderCurrent(doc, state, { readOnly, pipelineDirty, hljs }) {
   const head = el(doc, 'div', 'pipeline-editor-head');
   const title = el(doc, 'div', 'pipeline-editor-title');
   title.append(el(doc, 'span', 'pipeline-name', toText(current.name)));
-  title.append(el(doc, 'span', 'pipeline-version', `revision ${Number(current.version) || 1}`));
-  if (deleted) title.append(el(doc, 'span', 'pipeline-warn-badge', 'deleted'));
-  if (current.dirty) title.append(el(doc, 'span', 'pipeline-dirty', 'unsaved code'));
+  title.append(el(doc, 'span', 'pipeline-version', t('pipelineEditor.scripts.revision', 'revision {version}', { version: Number(current.version) || 1 })));
+  if (deleted) title.append(el(doc, 'span', 'pipeline-warn-badge', t('pipelineEditor.scripts.deleted', 'deleted')));
+  if (current.dirty) title.append(el(doc, 'span', 'pipeline-dirty', unsavedCodeMark()));
   head.append(title);
   const actions = el(doc, 'div', 'pipeline-editor-actions');
   actions.append(state.view === 'history'
-    ? button(doc, 'chat-title-action-btn', 'Code', { scriptCodeView: '1' })
-    : button(doc, 'chat-title-action-btn', 'History', { scriptHistory: '1' }));
+    ? button(doc, 'chat-title-action-btn', t('pipelineEditor.scripts.code', 'Code'), { scriptCodeView: '1' })
+    : button(doc, 'chat-title-action-btn', t('pipelineEditor.scripts.history', 'History'), { scriptHistory: '1' }));
   if (!fixed) {
-    const rename = button(doc, 'chat-title-action-btn', 'Rename…', { scriptRename: '1' });
+    const rename = button(doc, 'chat-title-action-btn', t('pipelineEditor.scripts.renameOpen', 'Rename…'), { scriptRename: '1' });
     rename.disabled = !!state.renaming || current.saving;
     if (pipelineDirty) {
       rename.disabled = true;
-      rename.title = 'Save the pipeline first: a rename also changes the steps that use the script.';
+      rename.title = savePipelineFirst();
     }
-    actions.append(rename, button(doc, 'chat-title-action-btn is-danger', 'Delete…', { scriptDelete: '1' }));
+    actions.append(rename, button(doc, 'chat-title-action-btn is-danger', t('common.action.deleteOpen', 'Delete…'), { scriptDelete: '1' }));
   }
-  if (deleted && !readOnly) actions.append(button(doc, 'chat-title-action-btn', 'Restore', { scriptRestore: '1' }));
+  if (deleted && !readOnly) actions.append(button(doc, 'chat-title-action-btn', t('pipelineEditor.scripts.restore', 'Restore'), { scriptRestore: '1' }));
   head.append(actions);
   main.append(head);
   if (state.renaming && !fixed) main.append(nameForm(doc, { kind: 'rename', value: state.renaming.name, error: state.renaming.error }));
-  if (deleted) main.append(el(doc, 'p', 'pipeline-banner is-warn', `This script was deleted. Its history stays${readOnly ? '' : '; Restore brings it back under its name while that is free'}.`));
+  if (deleted) main.append(el(doc, 'p', 'pipeline-banner is-warn', readOnly
+    ? t('pipelineEditor.scripts.deletedNote', 'This script was deleted. Its history stays.')
+    : t('pipelineEditor.scripts.deletedRestore', 'This script was deleted. Its history stays; Restore brings it back under its name while that is free.')));
   if (current.notice) main.append(el(doc, 'p', 'pipeline-banner is-notice', current.notice));
   if (current.conflict) {
     const banner = el(doc, 'div', 'pipeline-banner is-warn pipeline-script-conflict');
     // Said at once by a screen reader: it came from elsewhere, not from a key.
     banner.setAttribute('role', 'alert');
     banner.append(el(doc, 'span', '', current.conflict.text));
-    banner.append(button(doc, 'chat-title-action-btn', 'Load theirs (drop mine)', { scriptReload: '1' }));
-    banner.append(button(doc, 'chat-title-action-btn', 'Keep mine', { scriptKeepMine: '1' }));
+    banner.append(button(doc, 'chat-title-action-btn', t('pipelineEditor.conflict.loadTheirs', 'Load theirs (drop mine)'), { scriptReload: '1' }));
+    banner.append(button(doc, 'chat-title-action-btn', t('pipelineEditor.conflict.keepMine', 'Keep mine'), { scriptKeepMine: '1' }));
     main.append(banner);
   }
   if (state.view === 'history') {
@@ -502,7 +526,7 @@ function renderCurrent(doc, state, { readOnly, pipelineDirty, hljs }) {
       version: Number(current.version) || 0,
       readOnly: fixed || current.dirty,
       data: { rev: 'scriptRev', revert: 'scriptRevert', older: 'scriptOlder' },
-      noChange: '(no change in the code)',
+      noChange: t('pipelineEditor.scripts.noChange', '(no change in the code)'),
     }));
     return main;
   }
@@ -512,12 +536,12 @@ function renderCurrent(doc, state, { readOnly, pipelineDirty, hljs }) {
     const row = el(doc, 'div', 'pipeline-script-save');
     const note = el(doc, 'input', 'pipelines-input');
     note.type = 'text';
-    note.placeholder = 'Note (optional)';
+    note.placeholder = t('pipelineEditor.scripts.notePlaceholder', 'Note (optional)');
     note.value = current.note || '';
     note.maxLength = 500;
     note.dataset.scriptNote = '1';
-    note.setAttribute('aria-label', 'Note for this revision');
-    const save = button(doc, 'chat-title-action-btn is-primary', current.saving ? 'Saving…' : 'Save script', { scriptSave: '1' });
+    note.setAttribute('aria-label', t('pipelineEditor.scripts.noteLabel', 'Note for this revision'));
+    const save = button(doc, 'chat-title-action-btn is-primary', current.saving ? t('common.status.saving', 'Saving…') : t('pipelineEditor.scripts.save', 'Save script'), { scriptSave: '1' });
     save.disabled = !!current.saving || !current.dirty;
     row.append(note, save);
     main.append(row);
@@ -531,8 +555,8 @@ export function paintScriptDirty(root, current, doc) {
   const save = root.querySelector('[data-script-save]');
   if (save) save.disabled = !!current.saving || !current.dirty;
   const marks = [
-    [root.querySelector('.pipeline-script-item.is-open'), 'unsaved'],
-    [root.querySelector('.pipeline-scripts-main .pipeline-editor-title'), 'unsaved code'],
+    [root.querySelector('.pipeline-script-item.is-open'), unsavedMark()],
+    [root.querySelector('.pipeline-scripts-main .pipeline-editor-title'), unsavedCodeMark()],
   ];
   for (const [host, text] of marks) {
     if (!host) continue;
@@ -556,7 +580,7 @@ export function renderScriptsTab(doc, state, { readOnly = false, pipelineDirty =
 
 // ─── The actions ─────────────────────────────────────────────────────────────
 
-const LEAVE_SCRIPT = (name) => `Leave ${name}? Its unsaved code is lost.`;
+const LEAVE_SCRIPT = (name) => t('pipelineEditor.scripts.leave', 'Leave {name}? Its unsaved code is lost.', { name });
 
 export function freshScriptsState() {
   return {
@@ -677,7 +701,9 @@ export function createScriptEditor({
     const answer = await request('GET', scriptUrl(open, id));
     if (editor() !== open || scripts.current?.id !== id) return false;
     if (!answer.ok) {
-      scripts.current = { id, name: scripts.current.name, failed: answer.code === 'script_not_found' ? 'That script is not in this pipeline.' : `The script could not be read: ${answer.error}` };
+      scripts.current = { id, name: scripts.current.name, failed: answer.code === 'script_not_found'
+        ? t('pipelineEditor.scripts.notInPipeline', 'That script is not in this pipeline.')
+        : t('pipelineEditor.scripts.readFailed', 'The script could not be read: {error}', { error: answer.error }) };
       renderNow();
       settle();
       return false;
@@ -718,7 +744,7 @@ export function createScriptEditor({
     current.saving = false;
     if (!answer.ok) {
       if (answer.code === 'PIPELINE_CONFLICT') current.conflict = { text: scriptConflictText(current.name, answer.details) };
-      else current.notice = `Not saved: ${answer.error}`;
+      else current.notice = t('pipelineEditor.scripts.notSaved', 'Not saved: {error}', { error: answer.error });
       renderNow();
       settle();
       return;
@@ -728,7 +754,9 @@ export function createScriptEditor({
     current.dirty = current.draft !== sent;
     current.note = '';
     current.conflict = null;
-    current.notice = answer.body.unchanged ? 'Nothing to save.' : `Saved as revision ${answer.body.version}.`;
+    current.notice = answer.body.unchanged
+      ? t('pipelineEditor.scripts.nothingToSave', 'Nothing to save.')
+      : t('pipelineEditor.scripts.saved', 'Saved as revision {version}.', { version: answer.body.version });
     renderNow();
     settle();
     await load();
@@ -753,7 +781,7 @@ export function createScriptEditor({
     current.code = String(answer.body.script.code ?? '');
     current.dirty = current.draft !== current.code;
     current.conflict = null;
-    current.notice = `Saving now replaces revision ${current.version}; it stays in the history.`;
+    current.notice = t('pipelineEditor.scripts.replaces', 'Saving now replaces revision {version}; it stays in the history.', { version: current.version });
     renderNow();
   }
 
@@ -795,14 +823,14 @@ export function createScriptEditor({
       return renderNow();
     }
     if (open.dirty) {
-      scripts.renaming = { name: wanted, error: 'Save the pipeline first: a rename also changes the steps that use the script.' };
+      scripts.renaming = { name: wanted, error: savePipelineFirst() };
       return renderNow();
     }
     const answer = await write(() => request('POST', scriptUrl(open, current.id, '/rename'), { name: wanted, version: current.version, pipelineVersion: open.pipeline.version }));
     if (editor() !== open || scripts.current !== current) return settle();
     if (!answer.ok) {
       const error = answer.code === 'PIPELINE_CONFLICT'
-        ? (answer.details?.scriptId ? scriptConflictText(current.name, answer.details) : 'The pipeline was changed elsewhere; load it again first.')
+        ? (answer.details?.scriptId ? scriptConflictText(current.name, answer.details) : t('pipelineEditor.scripts.pipelineChanged', 'The pipeline was changed elsewhere; load it again first.'))
         : answer.error;
       scripts.renaming = { name: wanted, error };
       renderNow();
@@ -812,7 +840,9 @@ export function createScriptEditor({
     scripts.renaming = null;
     current.name = answer.body.name;
     current.version = answer.body.version;
-    current.notice = answer.body.pipelineRev ? `Renamed; the steps that use it now name ${answer.body.name}.` : `Renamed to ${answer.body.name}.`;
+    current.notice = answer.body.pipelineRev
+      ? t('pipelineEditor.scripts.renamedSteps', 'Renamed; the steps that use it now name {name}.', { name: answer.body.name })
+      : t('pipelineEditor.scripts.renamed', 'Renamed to {name}.', { name: answer.body.name });
     renderNow();
     settle();
     // The pipeline's new revision is known before the list is read: its event, coming meanwhile, is ours.
@@ -832,20 +862,22 @@ export function createScriptEditor({
       current.notice = refusal;
       return renderNow();
     }
-    const lost = current.dirty ? ' Its unsaved code is lost.' : '';
-    if (!confirm(`Delete script ${current.name}? It is kept with its history and can be restored.${lost}`)) return;
+    const question = current.dirty
+      ? t('pipelineEditor.scripts.deleteDirty', 'Delete script {name}? It is kept with its history and can be restored. Its unsaved code is lost.', { name: current.name })
+      : t('pipelineEditor.scripts.deleteConfirm', 'Delete script {name}? It is kept with its history and can be restored.', { name: current.name });
+    if (!confirm(question)) return;
     const answer = await write(() => request('DELETE', scriptUrl(open, current.id, `?version=${encodeURIComponent(current.version)}`)));
     if (editor() !== open || scripts.current !== current) return settle();
     if (!answer.ok) {
       if (answer.code === 'script_in_use') current.notice = deleteRefusal({ name: current.name, usedBy: answer.details?.segments || [] }) || answer.error;
       else if (answer.code === 'PIPELINE_CONFLICT') current.conflict = { text: scriptConflictText(current.name, answer.details) };
-      else current.notice = `Not deleted: ${answer.error}`;
+      else current.notice = t('pipelineEditor.scripts.notDeleted', 'Not deleted: {error}', { error: answer.error });
       renderNow();
       settle();
       return;
     }
     scripts.current = null;
-    scripts.notice = `Script ${current.name} was deleted.`;
+    scripts.notice = t('pipelineEditor.scripts.wasDeleted', 'Script {name} was deleted.', { name: current.name });
     settle();
     await load();
     scriptsChanged({ renamed: false });
@@ -859,14 +891,14 @@ export function createScriptEditor({
     const answer = await write(() => request('POST', scriptUrl(open, current.id, '/restore'), { version: current.version }));
     if (editor() !== open || scripts.current !== current) return settle();
     if (!answer.ok) {
-      current.notice = `Not restored: ${answer.error}`;
+      current.notice = t('pipelineEditor.scripts.notRestored', 'Not restored: {error}', { error: answer.error });
       renderNow();
       settle();
       return;
     }
     await load();
     await select(current.id, { force: true });
-    if (state().current) state().current.notice = `Restored as revision ${answer.body.version}.`;
+    if (state().current) state().current.notice = t('pipelineEditor.scripts.restored', 'Restored as revision {version}.', { version: answer.body.version });
     renderNow();
     scriptsChanged({ renamed: false });
   }
@@ -911,12 +943,12 @@ export function createScriptEditor({
     const open = editor();
     const scripts = state();
     const current = scripts?.current;
-    if (!current?.id || current.dirty || !confirm(`Revert ${current.name} to revision ${rev}? This makes a new revision with its code.`)) return;
+    if (!current?.id || current.dirty || !confirm(t('pipelineEditor.scripts.revertConfirm', 'Revert {name} to revision {rev}? This makes a new revision with its code.', { name: current.name, rev }))) return;
     const answer = await write(() => request('POST', scriptUrl(open, current.id, '/revert'), { rev, version: current.version }));
     if (editor() !== open || scripts.current !== current) return settle();
     if (!answer.ok) {
       if (answer.code === 'PIPELINE_CONFLICT') current.conflict = { text: scriptConflictText(current.name, answer.details) };
-      else current.notice = `Not reverted: ${answer.error}`;
+      else current.notice = t('pipelineEditor.scripts.notReverted', 'Not reverted: {error}', { error: answer.error });
       renderNow();
       settle();
       return;
@@ -925,7 +957,7 @@ export function createScriptEditor({
     await select(current.id, { force: true });
     const now = state().current;
     if (now) {
-      now.notice = `Reverted to revision ${rev} (now revision ${answer.body.version}).`;
+      now.notice = t('pipelineEditor.scripts.reverted', 'Reverted to revision {rev} (now revision {version}).', { rev, version: answer.body.version });
       state().view = 'history';
       await loadHistory();
     }
@@ -956,7 +988,7 @@ export function createScriptEditor({
     if (!scripts.loaded) await load();
     const entry = state()?.list.find((item) => item.name === name);
     if (!entry) {
-      state().notice = `There is no script ${name} in this pipeline.`;
+      state().notice = t('pipelineEditor.scripts.noSuchScript', 'There is no script {name} in this pipeline.', { name });
       renderNow();
       return false;
     }

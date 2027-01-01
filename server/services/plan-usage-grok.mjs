@@ -36,6 +36,7 @@ import {
   toTrimmedString,
 } from './plan-usage-contract.mjs';
 import { tokenTwin } from './plan-usage-tokens.mjs';
+import { fmtMoneyServer, fmtThousandsServer, tServer } from '../i18n.mjs';
 // Reuse Cursor's cycle calendar (same monthly reset-day semantics).
 import {
   DEFAULT_CURSOR_RESET_DAY,
@@ -240,17 +241,16 @@ export function extractGrokUsageFromPromptResult(promptResult = null) {
   });
 }
 
-function formatUsd(value) {
+function formatUsd(value, locale = 'en') {
   const numeric = roundCurrency(value);
-  return numeric === null ? null : `$${numeric.toFixed(2)}`;
+  return numeric === null ? null : fmtMoneyServer(locale, numeric, 'USD') ?? `$${numeric.toFixed(2)}`;
 }
 
-function formatTokens(value) {
+function formatTokens(value, locale = 'en') {
   const numeric = toFiniteNumber(value);
   if (numeric === null || numeric < 0) return null;
   if (numeric < 1000) return String(Math.round(numeric));
-  if (numeric < 1_000_000) return `${(numeric / 1000).toFixed(1)}k`;
-  return `${(numeric / 1_000_000).toFixed(1)}M`;
+  return fmtThousandsServer(locale, numeric);
 }
 
 /**
@@ -265,14 +265,16 @@ function tokensOf(entry) {
   return parts.length ? parts.reduce((sum, value) => sum + value, 0) : null;
 }
 
-function formatDuration(ms) {
+function formatDuration(ms, locale = 'en') {
   const value = toFiniteNumber(ms);
   if (value === null || value < 0) return null;
   const totalSeconds = Math.round(value / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 60) return tServer(locale, 'planUsage.grok.duration.seconds', '{count}s', { count: totalSeconds });
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  return seconds ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  return seconds
+    ? tServer(locale, 'planUsage.grok.duration.minutesSeconds', '{minutes}m {seconds}s', { minutes, seconds })
+    : tServer(locale, 'planUsage.grok.duration.minutes', '{count}m', { count: minutes });
 }
 
 /**
@@ -280,36 +282,38 @@ function formatDuration(ms) {
  * reason code grok-billing-usage.mjs records, with the time of that read when
  * known. Null without a reason, so callers fall back to the general wording.
  */
-export function describeGrokBillingFailure(failure = null) {
+export function describeGrokBillingFailure(failure = null, { locale = 'en' } = {}) {
   const reason = toTrimmedString(failure?.reason);
   if (!reason) return null;
   let sentence;
   if (reason === 'no-login') {
-    sentence = 'Grok is not logged in on this relay, so there is no plan quota to read.';
+    sentence = tServer(locale, 'planUsage.grok.failure.noLogin', 'Grok is not logged in on this relay, so there is no plan quota to read.');
   } else if (reason === 'login-expired') {
-    sentence = 'xAI refused the plan-quota request because the Grok login on this relay has expired; log in again.';
+    sentence = tServer(locale, 'planUsage.grok.failure.loginExpired', 'xAI refused the plan-quota request because the Grok login on this relay has expired; log in again.');
   } else if (reason === 'not-authorized') {
     const status = toFiniteNumber(failure?.httpStatus);
-    sentence = `xAI refused the plan-quota request for this login (HTTP ${status || '401/403'}): the login most likely has no subscription, or it has expired.`;
+    sentence = tServer(locale, 'planUsage.grok.failure.notAuthorized', 'xAI refused the plan-quota request for this login (HTTP {status}): the login most likely has no subscription, or it has expired.', { status: status || '401/403' });
   } else if (reason === 'timeout') {
-    sentence = "xAI's plan-quota request did not answer in time.";
+    sentence = tServer(locale, 'planUsage.grok.failure.timeout', "xAI's plan-quota request did not answer in time.");
   } else if (reason === 'network') {
-    sentence = "xAI's plan-quota request could not be reached.";
+    sentence = tServer(locale, 'planUsage.grok.failure.network', "xAI's plan-quota request could not be reached.");
   } else if (reason === 'unknown-format') {
     const keys = (Array.isArray(failure?.keys) ? failure.keys : [])
       .map((key) => toTrimmedString(key))
       .filter(Boolean)
       .slice(0, 12);
     sentence = keys.length
-      ? `xAI answered the plan-quota request in a format OAR does not know (fields: ${keys.join(', ')}).`
-      : 'xAI answered the plan-quota request in a format OAR does not know.';
+      ? tServer(locale, 'planUsage.grok.failure.unknownFormatFields', 'xAI answered the plan-quota request in a format OAR does not know (fields: {fields}).', { fields: keys.join(', ') })
+      : tServer(locale, 'planUsage.grok.failure.unknownFormat', 'xAI answered the plan-quota request in a format OAR does not know.');
   } else if (/^http-\d{3}$/.test(reason)) {
-    sentence = `xAI's plan-quota request failed (HTTP ${reason.slice(5)}).`;
+    sentence = tServer(locale, 'planUsage.grok.failure.httpStatus', "xAI's plan-quota request failed (HTTP {status}).", { status: reason.slice(5) });
   } else {
-    sentence = "xAI's plan-quota request failed.";
+    sentence = tServer(locale, 'planUsage.grok.failure.other', "xAI's plan-quota request failed.");
   }
   const checkedAt = toIsoTimestamp(failure?.checkedAt);
-  return checkedAt ? `${sentence} (Checked ${checkedAt.slice(11, 16)} UTC.)` : sentence;
+  return checkedAt
+    ? tServer(locale, 'planUsage.grok.failure.checkedAt', '{sentence} (Checked {time} UTC.)', { sentence, time: checkedAt.slice(11, 16) })
+    : sentence;
 }
 
 /**
@@ -336,6 +340,8 @@ export function buildGrokPlanCard({
   configured = true,
   message = null,
   stale = false,
+  // The device's UI locale for the card's own text.
+  locale = 'en',
 } = {}) {
   if (!configured) {
     // Caller usually filters Grok out when disabled; this is a defensive path.
@@ -356,8 +362,9 @@ export function buildGrokPlanCard({
 
   const liveQuotaPercent = toFiniteNumber(billing?.usagePercent);
   const hasLiveQuota = liveQuotaPercent !== null;
-  const failureSentence = hasLiveQuota ? null : describeGrokBillingFailure(billingFailure);
+  const failureSentence = hasLiveQuota ? null : describeGrokBillingFailure(billingFailure, { locale });
 
+  const consoleLink = { label: tServer(locale, 'planUsage.grok.consoleLink', 'xAI console / billing'), url: GROK_BILLING_URL };
   if (!hasLiveQuota && !usage && totals.turnCount <= 0 && totals.costUsd <= 0) {
     return buildUnavailableCard({
       provider: GROK_PROVIDER_ID,
@@ -365,17 +372,18 @@ export function buildGrokPlanCard({
       status: STATUS_UNAVAILABLE,
       message: toTrimmedString(message)
         || (failureSentence
-          ? `${failureSentence} No Grok turn has been recorded yet either; run one to see per-prompt tokens and cost.`
-          : 'No Grok usage captured yet. Run a Grok turn — per-prompt tokens and cost come from the agent result (there is no live plan-quota API).'),
-      links: [{ label: 'xAI console / billing', url: GROK_BILLING_URL }],
+          ? tServer(locale, 'planUsage.grok.noTurnYet', '{reason} No Grok turn has been recorded yet either; run one to see per-prompt tokens and cost.', { reason: failureSentence })
+          : tServer(locale, 'planUsage.grok.noUsageYet', 'No Grok usage captured yet. Run a Grok turn — per-prompt tokens and cost come from the agent result (there is no live plan-quota API).')),
+      links: [consoleLink],
     });
   }
 
   const meters = [];
   if (hasLiveQuota) {
-    const periodLabel = billing.periodType === 'weekly'
-      ? 'Weekly plan usage'
-      : `Plan usage${billing.periodType ? ` (${billing.periodType})` : ''}`;
+    let periodLabel;
+    if (billing.periodType === 'weekly') periodLabel = tServer(locale, 'planUsage.grok.weeklyPlanUsage', 'Weekly plan usage');
+    else if (billing.periodType) periodLabel = tServer(locale, 'planUsage.grok.planUsagePeriod', 'Plan usage ({period})', { period: billing.periodType });
+    else periodLabel = tServer(locale, 'planUsage.grok.planUsage', 'Plan usage');
     const productBits = (billing.products || [])
       .map((entry) => `${entry.product} ${entry.usagePercent}%`)
       .join(' · ');
@@ -388,62 +396,72 @@ export function buildGrokPlanCard({
       estimated: false,
       emphasis: 'primary',
       note: productBits
-        ? `Live from the Grok subscription (${productBits}).`
-        : 'Live from the Grok subscription.',
+        ? tServer(locale, 'planUsage.grok.liveNoteProducts', 'Live from the Grok subscription ({products}).', { products: productBits })
+        : tServer(locale, 'planUsage.grok.liveNote', 'Live from the Grok subscription.'),
     }));
   }
   if (settings.monthlyUsd !== null) {
     meters.push(buildMeter({
       id: 'grok-monthly-spend',
-      label: 'Estimated monthly spend',
+      label: tServer(locale, 'planUsage.grok.monthlySpend', 'Estimated monthly spend'),
       unit: 'usd',
       used: totals.costUsd,
       allowance: settings.monthlyUsd,
       resetAt: resolvedCycle.endsAt,
       estimated: true,
       emphasis: hasLiveQuota ? 'secondary' : 'primary',
-      note: 'Local estimate from relay turns. xAI does not expose remaining plan credits over ACP.',
+      note: tServer(locale, 'planUsage.grok.monthlySpendNote', 'Local estimate from relay turns. xAI does not expose remaining plan credits over ACP.'),
     }));
   }
 
   const details = [];
+  // "in 1.2k" and the like: a token count with its short kind, or null.
+  const bit = (kind, value) => {
+    const tokens = formatTokens(value, locale);
+    if (!tokens) return null;
+    if (kind === 'in') return tServer(locale, 'planUsage.grok.bit.in', 'in {tokens}', { tokens });
+    if (kind === 'out') return tServer(locale, 'planUsage.grok.bit.out', 'out {tokens}', { tokens });
+    if (kind === 'cacheRead') return tServer(locale, 'planUsage.grok.bit.cacheRead', 'cache r {tokens}', { tokens });
+    if (kind === 'reasoning') return tServer(locale, 'planUsage.grok.bit.reasoning', 'reason {tokens}', { tokens });
+    return tServer(locale, 'planUsage.grok.bit.total', 'total {tokens}', { tokens });
+  };
   if (usage) {
     const rows = [];
-    const cost = formatUsd(usage.costUsd);
-    if (cost) rows.push({ label: 'Last turn cost (estimate)', value: cost, tokens: tokenTwin(tokensOf(usage)) });
-    if (usage.modelId) rows.push({ label: 'Model', value: usage.modelId });
+    const cost = formatUsd(usage.costUsd, locale);
+    if (cost) rows.push({ label: tServer(locale, 'planUsage.grok.last.cost', 'Last turn cost (estimate)'), value: cost, tokens: tokenTwin(tokensOf(usage), null, locale) });
+    if (usage.modelId) rows.push({ label: tServer(locale, 'planUsage.grok.last.model', 'Model'), value: usage.modelId });
     const tokenBits = [
-      formatTokens(usage.inputTokens) ? `in ${formatTokens(usage.inputTokens)}` : null,
-      formatTokens(usage.outputTokens) ? `out ${formatTokens(usage.outputTokens)}` : null,
-      formatTokens(usage.cachedReadTokens) ? `cache r ${formatTokens(usage.cachedReadTokens)}` : null,
-      formatTokens(usage.reasoningTokens) ? `reason ${formatTokens(usage.reasoningTokens)}` : null,
-      formatTokens(usage.totalTokens) ? `total ${formatTokens(usage.totalTokens)}` : null,
+      bit('in', usage.inputTokens),
+      bit('out', usage.outputTokens),
+      bit('cacheRead', usage.cachedReadTokens),
+      bit('reasoning', usage.reasoningTokens),
+      bit('total', usage.totalTokens),
     ].filter(Boolean);
-    if (tokenBits.length) rows.push({ label: 'Tokens', value: tokenBits.join(' · ') });
-    const apiDuration = formatDuration(usage.apiDurationMs);
-    if (apiDuration) rows.push({ label: 'API time', value: apiDuration });
-    if (usage.numTurns !== null) rows.push({ label: 'Agent turns', value: String(usage.numTurns) });
+    if (tokenBits.length) rows.push({ label: tServer(locale, 'planUsage.grok.last.tokens', 'Tokens'), value: tokenBits.join(' · ') });
+    const apiDuration = formatDuration(usage.apiDurationMs, locale);
+    if (apiDuration) rows.push({ label: tServer(locale, 'planUsage.grok.last.apiTime', 'API time'), value: apiDuration });
+    if (usage.numTurns !== null) rows.push({ label: tServer(locale, 'planUsage.grok.last.agentTurns', 'Agent turns'), value: String(usage.numTurns) });
     const lastSection = buildDetailSection({
       id: 'grok-last-turn',
-      label: 'Latest turn',
+      label: tServer(locale, 'planUsage.grok.last.title', 'Latest turn'),
       rows,
-      note: 'From the last Grok agent prompt result on this relay host.',
+      note: tServer(locale, 'planUsage.grok.last.note', 'From the last Grok agent prompt result on this relay host.'),
     });
     if (lastSection) details.push(lastSection);
 
     const modelRows = (usage.modelUsage || []).map((entry) => ({
       label: entry.model,
-      value: formatUsd(entry.costUsd) ?? '—',
+      value: formatUsd(entry.costUsd, locale) ?? '—',
       hint: [
-        formatTokens(entry.inputTokens) ? `in ${formatTokens(entry.inputTokens)}` : null,
-        formatTokens(entry.outputTokens) ? `out ${formatTokens(entry.outputTokens)}` : null,
-        formatTokens(entry.cachedReadTokens) ? `cache r ${formatTokens(entry.cachedReadTokens)}` : null,
+        bit('in', entry.inputTokens),
+        bit('out', entry.outputTokens),
+        bit('cacheRead', entry.cachedReadTokens),
       ].filter(Boolean).join(' · ') || null,
-      tokens: tokenTwin(tokensOf(entry)),
+      tokens: tokenTwin(tokensOf(entry), null, locale),
     }));
     const modelSection = buildDetailSection({
       id: 'grok-models',
-      label: 'By model (last turn)',
+      label: tServer(locale, 'planUsage.grok.byModel', 'By model (last turn)'),
       rows: modelRows,
     });
     if (modelSection) details.push(modelSection);
@@ -451,25 +469,25 @@ export function buildGrokPlanCard({
 
   if (totals.turnCount > 0 || totals.costUsd > 0) {
     const cycleRows = [];
-    const cycleCost = formatUsd(totals.costUsd);
+    const cycleCost = formatUsd(totals.costUsd, locale);
     // A cycle whose turns reported no tokens has a sum of 0: no twin then.
-    if (cycleCost) cycleRows.push({ label: 'Cycle spend (estimate)', value: cycleCost, tokens: totals.totalTokens > 0 ? tokenTwin(totals.totalTokens) : null });
-    if (totals.turnCount > 0) cycleRows.push({ label: 'Turns tracked', value: String(Math.round(totals.turnCount)) });
-    const cycleTokens = formatTokens(totals.totalTokens);
-    if (cycleTokens) cycleRows.push({ label: 'Tokens (sum)', value: cycleTokens });
+    if (cycleCost) cycleRows.push({ label: tServer(locale, 'planUsage.grok.cycle.spend', 'Cycle spend (estimate)'), value: cycleCost, tokens: totals.totalTokens > 0 ? tokenTwin(totals.totalTokens, null, locale) : null });
+    if (totals.turnCount > 0) cycleRows.push({ label: tServer(locale, 'planUsage.grok.cycle.turns', 'Turns tracked'), value: String(Math.round(totals.turnCount)) });
+    const cycleTokens = formatTokens(totals.totalTokens, locale);
+    if (cycleTokens) cycleRows.push({ label: tServer(locale, 'planUsage.grok.cycle.tokens', 'Tokens (sum)'), value: cycleTokens });
     if (resolvedCycle.startsAt && resolvedCycle.endsAt) {
       cycleRows.push({
-        label: 'Billing cycle',
+        label: tServer(locale, 'planUsage.grok.cycle.billingCycle', 'Billing cycle'),
         value: `${resolvedCycle.startsAt.slice(0, 10)} → ${resolvedCycle.endsAt.slice(0, 10)}`,
       });
     }
     const cycleSection = buildDetailSection({
       id: 'grok-cycle',
-      label: 'Current cycle (local)',
+      label: tServer(locale, 'planUsage.grok.cycle.title', 'Current cycle (local)'),
       rows: cycleRows,
       note: settings.monthlyUsd === null
-        ? 'Set a monthly allowance in Settings to show a remaining-budget meter.'
-        : 'Accumulated from Grok turns on this relay. Not an xAI statement.',
+        ? tServer(locale, 'planUsage.grok.cycle.setAllowance', 'Set a monthly allowance in Settings to show a remaining-budget meter.')
+        : tServer(locale, 'planUsage.grok.cycle.accumulated', 'Accumulated from Grok turns on this relay. Not an xAI statement.'),
     });
     if (cycleSection) details.push(cycleSection);
   }
@@ -481,10 +499,10 @@ export function buildGrokPlanCard({
     status: hasMeter ? STATUS_OK : STATUS_PARTIAL,
     message: hasMeter
       // Only the estimated budget meter is here: say why the live one is not.
-      ? (failureSentence ? `${failureSentence} The budget meter is a local estimate from relay turns.` : null)
+      ? (failureSentence ? tServer(locale, 'planUsage.grok.budgetLocal', '{reason} The budget meter is a local estimate from relay turns.', { reason: failureSentence }) : null)
       : (failureSentence
-        ? `${failureSentence} Showing last-turn cost/tokens; set a monthly allowance in Settings for an estimated budget meter.`
-        : 'No live plan-quota data for Grok right now. Showing last-turn cost/tokens; set a monthly allowance in Settings for an estimated budget meter.'),
+        ? tServer(locale, 'planUsage.grok.showingLastTurnReason', '{reason} Showing last-turn cost/tokens; set a monthly allowance in Settings for an estimated budget meter.', { reason: failureSentence })
+        : tServer(locale, 'planUsage.grok.showingLastTurn', 'No live plan-quota data for Grok right now. Showing last-turn cost/tokens; set a monthly allowance in Settings for an estimated budget meter.')),
     source: hasLiveQuota
       ? SOURCE_LIVE
       : (settings.monthlyUsd !== null ? SOURCE_MANUAL : (stale ? SOURCE_CACHE : SOURCE_WORKER)),
@@ -492,6 +510,6 @@ export function buildGrokPlanCard({
     capturedAt: capturedAt || usage?.capturedAt || null,
     meters: meters.filter(Boolean),
     details,
-    links: [{ label: 'xAI console / billing', url: GROK_BILLING_URL }],
+    links: [consoleLink],
   });
 }

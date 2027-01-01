@@ -24,12 +24,16 @@ function parseFlags(raw) {
 
 function rowToBot(row) {
   if (!row) return null;
+  const flags = parseFlags(row.flags_json);
   return {
     id: row.id,
     name: row.name || '',
     username: row.username || '',
     chatId: row.chat_id === null || row.chat_id === undefined ? null : String(row.chat_id),
-    flags: parseFlags(row.flags_json),
+    flags,
+    // The bot's Language setting, kept beside its flags (no migration): ''
+    // follows the last active device (server/i18n.mjs resolveBotLocale).
+    locale: typeof flags.locale === 'string' ? flags.locale : '',
     pollingOffset: Number(row.polling_offset) || 0,
     mode: row.mode || 'polling',
     createdAt: row.created_at,
@@ -96,7 +100,7 @@ export function createBotRepository(db, { now = () => new Date() } = {}) {
       return db.prepare(`UPDATE ${BOTS_TABLE} SET name = ?, updated_at = ? WHERE id = ?`).run(toText(name).slice(0, BOT_NAME_MAX), stamp(), toText(id)).changes > 0;
     },
 
-    /** Stores the flags object as it is given (the service checks the keys). */
+    /** Stores the flags object as it is given (the service checks the keys; `locale` rides along). */
     setFlags(id, flags) {
       requireTables();
       return db.prepare(`UPDATE ${BOTS_TABLE} SET flags_json = ?, updated_at = ? WHERE id = ?`).run(JSON.stringify(flags || {}), stamp(), toText(id)).changes > 0;

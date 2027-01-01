@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The Projects view, the sidebar's project lines and the group menu's
 // project items against the real index.html, with GET /api/projects faked.
@@ -100,7 +101,7 @@ test('a click on the line opens the Projects view at that project, not the row\'
 
 test('the group menu: attach while a project can take the group, detach per attached project', () => {
   assert.deepEqual(ui.projectGroupMenuItems('g-beds').map((item) => [item.id, item.label]), [
-    ['project-attach', 'Attach to project…'],
+    ['project-attach', tEn('projects.group.attach')],
     ['project-detach-p-walnut', `Detach from ${HOSTILE}`],
     ['project-detach-p-sketch', 'Detach from sketch'],
   ]);
@@ -135,7 +136,7 @@ test('the view: every relay, the name as text, the composer hidden; archived rel
   assert.deepEqual([...messages.querySelectorAll('.projects-section')].map((node) => node.dataset.relayId), ['self', 'r-lab']);
   assert.equal(messages.querySelector('img'), null);
   assert.equal(messages.querySelector('.project-name').textContent, HOSTILE);
-  assert.equal(document.getElementById('chat-title').textContent, 'Projects');
+  assert.equal(document.getElementById('chat-title').textContent, tEn('projects.view.title'));
   const box = messages.querySelector('[data-projects-archived]');
   box.checked = true;
   box.dispatchEvent(new window.Event('change', { bubbles: true }));

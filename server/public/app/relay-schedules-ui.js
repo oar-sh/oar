@@ -5,6 +5,7 @@
 // (socket `relay_schedules`); the page loads it once at start.
 
 import { apiFetch } from './api-client.js';
+import { fmtDate, t } from './i18n-core.mjs';
 import { FONT_SCALE_CHANGE_EVENT, getUiScale } from './font-scaling.js';
 import { isOpeningGestureClick } from './tap-actions.js';
 import { conversations, currentConvId, escHtml, IS_SHARED_VIEW, showTransientRelayNotice } from './store.js';
@@ -83,7 +84,7 @@ async function cancelSchedule(scheduleId, button) {
   const response = await apiFetch(`/api/relay-schedules/${encodeURIComponent(scheduleId)}`, { method: 'DELETE' });
   if (!response?.ok) {
     if (button) button.disabled = false;
-    showTransientRelayNotice?.('The schedule could not be cancelled. Try again in a moment.');
+    showTransientRelayNotice?.(t('relays.schedule.cancelFailed', 'The schedule could not be cancelled. Try again in a moment.'));
     return;
   }
   // The socket brings the new list; this page does not wait for it.
@@ -212,7 +213,7 @@ export function syncRelayScheduleHeader() {
     return;
   }
   const next = nextScheduledAt(mine);
-  const nextText = next ? new Date(next).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  const nextText = next ? fmtDate(next, { hour: '2-digit', minute: '2-digit' }) : '';
   line.innerHTML = renderScheduleChipHtml(mine, { panelOpen, nextText, escHtml });
   line.hidden = false;
   panel.innerHTML = panelOpen ? renderSchedulePanelHtml(schedules, id, { conversations, escHtml }) : '';

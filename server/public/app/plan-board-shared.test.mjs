@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 
 import * as mirror from './plan-board-shared.mjs';
 import * as shared from '../../../shared/plan-board-actions.mjs';
@@ -19,7 +20,7 @@ test('on a plan-only session only the actions that leave plan mode ask first', (
   }
   assert.equal(
     mirror.planBoardConfirmText({ planOnly: true, actionId: 'autopilot', label: 'Implement in autopilot' }),
-    'This session is plan-only. Implement in autopilot leaves plan mode. Go on?',
+    tEn('pipelines.board.confirmLeavePlan', { action: 'Implement in autopilot' }),
   );
   for (const actionId of ['approve_only', 'exit_only', 'keep_planning', '']) {
     assert.equal(mirror.planBoardConfirmText({ planOnly: true, actionId }), '', actionId);
@@ -27,8 +28,8 @@ test('on a plan-only session only the actions that leave plan mode ask first', (
 });
 
 test('the mode select\'s hint, and a broadcast without the flag keeps the known one', () => {
-  assert.deepEqual(mirror.planOnlyModeHint(true), { title: 'Mode · plan-only: agents can\'t take this session out of plan mode', planLabel: 'Plan 🔒' });
-  assert.deepEqual(mirror.planOnlyModeHint(false), { title: 'Mode', planLabel: 'Plan' });
+  assert.deepEqual(mirror.planOnlyModeHint(true), { title: tEn('pipelines.board.modePlanOnly'), planLabel: tEn('pipelines.board.planLocked') });
+  assert.deepEqual(mirror.planOnlyModeHint(false), { title: tEn('pipelines.board.mode'), planLabel: tEn('pipelines.board.plan') });
   assert.equal(mirror.planOnlyAfterBroadcast(undefined, true), true);
   assert.equal(mirror.planOnlyAfterBroadcast(null, true), true);
   assert.equal(mirror.planOnlyAfterBroadcast(false, true), false);

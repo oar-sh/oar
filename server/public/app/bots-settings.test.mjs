@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
@@ -43,6 +44,7 @@ const baseBot = () => ({
 });
 
 let bots = [];
+let refuseLocale = false;
 const requests = [];
 const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
 
@@ -75,7 +77,12 @@ globalThis.fetch = async (rawUrl, opts = {}) => {
     bot.sessions = bot.sessions.map((link) => (link.conversationId === decodeURIComponent(modeMatch[1]) ? { ...link, mode: body.mode } : link));
     return reply(200, { bot });
   }
-  if (url.pathname === base && method === 'PATCH') { bot.flags = { ...bot.flags, ...body.flags }; return reply(200, { bot }); }
+  if (url.pathname === base && method === 'PATCH') {
+    if ('locale' in body && refuseLocale) return reply(400, { error: 'Unknown language', code: 'BOT_LOCALE_INVALID' });
+    if (body.flags) bot.flags = { ...bot.flags, ...body.flags };
+    if ('locale' in body) bot.locale = body.locale;
+    return reply(200, { bot });
+  }
   if (url.pathname === base && method === 'DELETE') { bots = []; return reply(200, { ok: true }); }
   return reply(404, {});
 };
@@ -100,7 +107,7 @@ test('add: the token field is a password field, emptied at once, never in storag
   settings.resetBotsSettingsForTest();
   bots = [];
   await settings.refreshBotsSection();
-  assert.equal(el('bots-status').textContent, 'No bot is added.');
+  assert.equal(el('bots-status').textContent, tEn('bots.list.empty'));
   const token = el('bots-add-token');
   assert.equal(token.type, 'password');
   assert.equal(token.getAttribute('autocomplete'), 'new-password');
@@ -146,8 +153,8 @@ test('a stopped poll shows why and since when, with a Restart that calls restart
   bots = [baseBot()];
   await settings.refreshBotsSection();
   const state = card().querySelector('.bots-poll-state').textContent;
-  assert.match(state, /does not accept the bot's token/);
-  assert.match(state, /3 min ago/);
+  assert.ok(state.startsWith(tEn('bots.poll.unauthorized')));
+  assert.match(state, new RegExp(escapeRe(tEn('bots.poll.since', { ago: tEn('bots.ago.minutes', { count: 3 }) }))));
   action('restart').click();
   await settle();
   await settle();
@@ -163,7 +170,7 @@ test('start code: the command, the t.me link and the expiry; a linked bot says "
   const link = card().querySelector('.bots-code-link');
   assert.equal(link.getAttribute('href'), 'https://t.me/home_test_bot?start=ABCD2345');
   assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
-  assert.match(card().querySelector('.bots-code-expiry').textContent, /Works once/);
+  assert.match(card().querySelector('.bots-code-expiry').textContent, new RegExp(`^${escapeRe(tEn('bots.code.expiryMinutes', { minutes: 'X' }).split('X')[0])}`));
 
   // The chat links: the next read takes the code away.
   bots[0].chatLinked = true;
@@ -188,13 +195,13 @@ test('Settings closing takes the start code away', async () => {
   assert.equal(card().querySelector('.bots-code'), null);
 });
 
-test('flags: four checkboxes, urgent on; a change sends one flag', async () => {
+test('flags: five checkboxes, urgent on; a change sends one flag', async () => {
   settings.resetBotsSettingsForTest();
   bots = [baseBot()];
   await settings.refreshBotsSection();
   const boxes = [...card().querySelectorAll('input[type="checkbox"][data-flag]')];
   assert.deepEqual(boxes.map((box) => [box.dataset.flag, box.checked]), [
-    ['forwardUrgent', true], ['forwardAllAsks', false], ['forwardErrors', false], ['skipWhileUiOpen', false],
+    ['forwardUrgent', true], ['forwardAllAsks', false], ['forwardApprovals', false], ['forwardErrors', false], ['skipWhileUiOpen', false],
   ]);
   boxes[1].checked = true;
   boxes[1].dispatchEvent(new window.Event('change'));
@@ -204,13 +211,54 @@ test('flags: four checkboxes, urgent on; a change sends one flag', async () => {
   assert.equal(card().querySelector('[data-flag="forwardAllAsks"]').checked, true);
 });
 
+test('language: last active device by default, then the seven languages by their own names; a change sends the locale', async () => {
+  settings.resetBotsSettingsForTest();
+  bots = [baseBot()];
+  await settings.refreshBotsSection();
+  const select = card().querySelector('select[data-bot-locale]');
+  assert.equal(select.value, '');
+  assert.equal(card().querySelector(`label[for="${select.id}"]`).textContent, tEn('bots.locale.label'));
+  assert.deepEqual([...select.options].map((option) => [option.value, option.textContent]), [
+    ['', tEn('bots.locale.lastDevice')],
+    ['en', 'English'], ['de', 'Deutsch'], ['es', 'Español'], ['fr', 'Français'], ['ja', '日本語'], ['zh-CN', '简体中文'], ['zh-TW', '繁體中文'],
+  ]);
+  assert.equal(select.options[5].lang, 'ja');
+  select.value = 'ja';
+  select.dispatchEvent(new window.Event('change'));
+  await settle();
+  await settle();
+  assert.deepEqual(requests.at(-1), { method: 'PATCH', path: '/api/bots/bot_aaaaaaaaaaaa', body: { locale: 'ja' } });
+  assert.equal(card().querySelector('select[data-bot-locale]').value, 'ja');
+  await settings.setLocale(bots[0], '');
+  assert.deepEqual(requests.at(-1).body, { locale: '' });
+  assert.equal(card().querySelector('select[data-bot-locale]').value, '');
+});
+
+test('language: a choice that is not offered sends nothing; a refused one shows the stored value again', async () => {
+  settings.resetBotsSettingsForTest();
+  bots = [{ ...baseBot(), locale: 'de' }];
+  await settings.refreshBotsSection();
+  assert.equal(card().querySelector('select[data-bot-locale]').value, 'de');
+  const before = requests.length;
+  assert.equal(await settings.setLocale(bots[0], 'xx'), null);
+  assert.equal(requests.length, before);
+  refuseLocale = true;
+  try {
+    assert.equal(await settings.setLocale(bots[0], 'fr'), null);
+  } finally {
+    refuseLocale = false;
+  }
+  assert.deepEqual(requests.at(-1).body, { locale: 'fr' });
+  assert.equal(card().querySelector('select[data-bot-locale]').value, 'de');
+});
+
 test('linked sessions: each with its mode, every reply or agent decides; a change sends the owner\'s mode', async () => {
   settings.resetBotsSettingsForTest();
   bots = [{ ...baseBot(), sessions: [{ conversationId: 'conv-1', isDefault: true, archived: false, mode: 'all' }, { conversationId: 'conv-2', isDefault: false, archived: false, mode: 'agent' }] }];
   await settings.refreshBotsSection();
   const selects = [...card().querySelectorAll('fieldset.bots-sessions select[data-session-mode]')];
   assert.deepEqual(selects.map((select) => [select.dataset.sessionMode, select.value]), [['conv-1', 'all'], ['conv-2', 'agent']]);
-  assert.deepEqual([...selects[0].options].map((option) => option.textContent), ['Every reply', 'Agent decides']);
+  assert.deepEqual([...selects[0].options].map((option) => option.textContent), [tEn('bots.linkMode.all'), tEn('bots.linkMode.agent')]);
   selects[0].value = 'agent';
   selects[0].dispatchEvent(new window.Event('change'));
   await settle();
@@ -255,7 +303,7 @@ test('remove asks first, then deletes', async () => {
   globalThis.confirm = () => true;
   assert.equal(await settings.removeBot(bots[0]), true);
   assert.equal(card(), null);
-  assert.equal(el('bots-status').textContent, 'No bot is added.');
+  assert.equal(el('bots-status').textContent, tEn('bots.list.empty'));
 });
 
 test('opened before the sign-in is done: the refused read is made again once the relay is connected', async () => {
@@ -270,14 +318,14 @@ test('opened before the sign-in is done: the refused read is made again once the
   };
   try {
     await settings.refreshBotsSection();
-    assert.match(el('bots-status').textContent, /^Could not load the bots: /);
+    assert.match(el('bots-status').textContent, new RegExp(`^${escapeRe(tEn('bots.list.loadFailed', { error: '' }))}`));
   } finally {
     globalThis.fetch = signedIn;
   }
   const before = requests.length;
   window.dispatchEvent(new window.CustomEvent('oar:relay-connected'));
-  for (let i = 0; i < 5 && el('bots-status').textContent !== 'No bot is added.'; i += 1) await settle();
-  assert.equal(el('bots-status').textContent, 'No bot is added.');
+  for (let i = 0; i < 5 && el('bots-status').textContent !== tEn('bots.list.empty'); i += 1) await settle();
+  assert.equal(el('bots-status').textContent, tEn('bots.list.empty'));
   assert.equal(requests.slice(before).filter((request) => request.path === '/api/bots').length, 1);
 
   // Read once and fine: a later connect reads nothing more.

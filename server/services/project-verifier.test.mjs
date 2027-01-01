@@ -729,6 +729,12 @@ test('real git, end to end: a pushed commit verifies, a local-only one and an ab
   for (const [commit, expected] of [[local, 'not_on_target'], [absent, 'missing']]) {
     const commitCheck = await verifier.checkForVerify({ conversationId: 'conv-check', repo, commit });
     assert.equal(commitCheck.result, expected);
+    // The refusal's words for this relay's caller name the checkout and the ref's tip; the answer does not.
+    const hint = verifier.refusalHint(commitCheck);
+    assert.ok(hint.startsWith(`The check read the checkout ${work} on this relay: its origin/main is at ${pushed.slice(0, 12)}, committed `), hint);
+    assert.ok(hint.includes(' fetch origin main and book again.'), hint);
+    assert.equal(verifier.refusalHint({ ...commitCheck }), '', 'only the answer it gave');
+    assert.equal('refTip' in commitCheck, false);
     assert.throws(() => service.setSliceState(actorOf(verifier, 'conv-check'), 'alpha', 's1',
       { state: 'verified', checkNote: 'ran it', commit }, { commitCheck }), (error) => {
       errors.push(error);
@@ -739,6 +745,7 @@ test('real git, end to end: a pushed commit verifies, a local-only one and an ab
 
   const commitCheck = await verifier.checkForVerify({ conversationId: 'conv-check', repo, commit: pushed });
   assert.equal(commitCheck.result, 'ok', JSON.stringify(commitCheck));
+  assert.equal(verifier.refusalHint(commitCheck), '');
   const answer = service.setSliceState(actorOf(verifier, 'conv-check'), 'alpha', 's1',
     { state: 'verified', checkNote: 'ran it', commit: pushed }, { commitCheck });
   assert.equal(answer.state, 'verified');

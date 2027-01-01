@@ -5,6 +5,15 @@
 // SDK-free and side-effect free: imported by the server, the session workers
 // and the browser.
 
+import {
+  QWEN_IMAGE_FAMILIES,
+  QWEN_IMAGE_LIMITS,
+  QWEN_IMAGE_OPTION_KEYS,
+  isQwenImageModelId,
+  normalizeQwenImageOptions,
+  qwenImageModelFamily,
+} from './qwen-image-options.mjs';
+
 // An image session asked for without a model on a relay whose OpenAI list
 // has no gpt-image model at all.
 export const OPENAI_IMAGE_NO_MODEL_CODE = 'OPENAI_IMAGE_NO_MODEL';
@@ -266,6 +275,53 @@ export function formatOpenAIImageSummary({ images = [], model = '', costUsd = nu
   if (id) parts.push(id);
   if (Number.isFinite(costUsd) && costUsd >= 0) parts.push(`~USD ${costUsd < 0.01 && costUsd > 0 ? costUsd.toFixed(3) : costUsd.toFixed(2)}`);
   return parts.join(' · ');
+}
+
+// What each image provider takes, so callers look the rules up instead of
+// branching on OpenAI. `validate(input, { model, field })` answers
+// `{ ok: true, values, ... }` or `{ ok: false, error }` for both.
+const IMAGE_OPTIONS_BY_PROVIDER = Object.freeze({
+  openai: Object.freeze({
+    provider: 'openai',
+    families: OPENAI_IMAGE_FAMILIES,
+    limits: OPENAI_IMAGE_LIMITS,
+    optionKeys: OPENAI_IMAGE_OPTION_KEYS,
+    isModel: isOpenAIImageModelId,
+    modelFamily: openAIImageModelFamily,
+    validate: validateOpenAIImageOptions,
+  }),
+  qwen: Object.freeze({
+    provider: 'qwen',
+    families: QWEN_IMAGE_FAMILIES,
+    limits: QWEN_IMAGE_LIMITS,
+    optionKeys: QWEN_IMAGE_OPTION_KEYS,
+    isModel: isQwenImageModelId,
+    modelFamily: qwenImageModelFamily,
+    validate: normalizeQwenImageOptions,
+  }),
+});
+
+export const IMAGE_OPTION_PROVIDERS = Object.freeze(Object.keys(IMAGE_OPTIONS_BY_PROVIDER));
+
+/** The image option rules of `provider` ('openai', 'qwen'), or null for one that makes no images here. */
+export function imageOptionsForProvider(provider = '') {
+  const id = String(provider || '').trim().toLowerCase();
+  return Object.hasOwn(IMAGE_OPTIONS_BY_PROVIDER, id) ? IMAGE_OPTIONS_BY_PROVIDER[id] : null;
+}
+
+/** Whether `model` makes images on `provider` ('openai': gpt-image / dall-e; 'qwen': qwen-image-3.5). */
+export function isImageModelForProvider(provider = '', model = '') {
+  return !!imageOptionsForProvider(provider)?.isModel(model);
+}
+
+/**
+ * Whether a session of `provider` with `model` is an image session: an OpenAI
+ * session on an image model, and every Qwen Image session (it makes nothing
+ * else; a missing or wrong model is refused where it is chosen).
+ */
+export function isImageSession(provider = '', model = '') {
+  if (String(provider || '').trim().toLowerCase() === 'qwen') return true;
+  return isImageModelForProvider(provider, model);
 }
 
 function isEmpty(value) {

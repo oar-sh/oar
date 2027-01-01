@@ -13,6 +13,7 @@
 // conversation close it.
 
 import { apiFetchOrThrow } from './api-client.js';
+import { fmtFixed, sourceFormats, t, tp } from './i18n-core.mjs';
 import { IS_SHARED_VIEW, currentConvId, onCurrentConvChange } from './store.js';
 import { createViewerHistory } from './viewer-history.mjs';
 import { getSocket } from './socket-handlers.js';
@@ -91,20 +92,22 @@ function isAtBottom(scroll) {
 
 function formatBytes(bytes) {
   const value = Number(bytes) || 0;
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  // RC3's digits ("1.5 KB") in English, the UI locale's in another language.
+  if (value < 1024) return `${sourceFormats().fmtNumber(value, { useGrouping: false })} B`;
+  if (value < 1024 * 1024) return `${fmtFixed(value / 1024, 1)} KB`;
+  return `${fmtFixed(value / (1024 * 1024), 1)} MB`;
 }
 
 function formatAge(mtime) {
   const at = Number(mtime);
   if (!Number.isFinite(at) || at <= 0) return '';
   const seconds = Math.max(0, Math.floor((Date.now() - at) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 60) return tp('usage.ago.secondsShort', { other: '{count}s ago' }, { count: seconds });
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return tp('usage.ago.minutesShort', { other: '{count}m ago' }, { count: minutes });
   const hours = Math.floor(minutes / 60);
-  return hours < 48 ? `${hours}h ago` : `${Math.floor(hours / 24)}d ago`;
+  return hours < 48 ? tp('usage.ago.hoursShort', { other: '{count}h ago' }, { count: hours })
+    : tp('usage.ago.daysShort', { other: '{count}d ago' }, { count: Math.floor(hours / 24) });
 }
 
 // ─── Header ──────────────────────────────────────────────────────────────────
@@ -115,17 +118,17 @@ function renderHeader() {
   if (meta) {
     const parts = [];
     if (provider) parts.push(provider);
-    if (sdkSessionId) parts.push(`session ${sdkSessionId}`);
+    if (sdkSessionId) parts.push(t('usage.log.session', 'session {id}', { id: sdkSessionId }));
     if (wl.kind === 'file') {
       parts.push(formatBytes(wl.size));
       const age = formatAge(wl.mtime);
-      if (age) parts.push(`last write ${age}`);
+      if (age) parts.push(t('usage.log.lastWrite', 'last write {age}', { age }));
     }
-    if (previous.length) parts.push(`earlier: ${previous.map((file) => file.name).join(', ')}`);
+    if (previous.length) parts.push(t('usage.log.earlier', 'earlier: {files}', { files: previous.map((file) => file.name).join(', ') }));
     meta.textContent = parts.join(' · ');
   }
   if (path) {
-    path.textContent = wl.info.path ? wl.info.path : (dir ? `Folder: ${dir}` : '');
+    path.textContent = wl.info.path ? wl.info.path : (dir ? t('usage.log.folder', 'Folder: {dir}', { dir }) : '');
     path.title = wl.info.path || dir || '';
   }
   syncLayout();
@@ -159,9 +162,9 @@ function renderStatus() {
   const hasLines = wl.earlierNodes.length || wl.folded.lines.length || wl.folded.partial;
   let text = '';
   if (wl.error) text = wl.error;
-  else if (wl.kind === 'none') text = wl.message || 'No worker log yet.';
-  else if (wl.loading && !hasLines) text = 'Loading…';
-  else if (!hasLines) text = 'The worker log is empty. Lines appear as the worker writes them.';
+  else if (wl.kind === 'none') text = wl.message || t('usage.log.none', 'No worker log yet.');
+  else if (wl.loading && !hasLines) text = t('usage.log.loading', 'Loading…');
+  else if (!hasLines) text = t('usage.log.empty', 'The worker log is empty. Lines appear as the worker writes them.');
   if (wl.note) text = text ? `${text} ${wl.note}` : wl.note;
   status.textContent = text;
   status.hidden = !text;
@@ -255,9 +258,9 @@ function logUrl(params = '') {
 }
 
 function errorText(error) {
-  if (error?.status === 404) return 'This conversation is no longer available.';
-  if (error?.status === 403) return 'Only the person signed in to this relay reads the worker log.';
-  return error?.message || 'The worker log could not be loaded.';
+  if (error?.status === 404) return t('usage.log.gone', 'This conversation is no longer available.');
+  if (error?.status === 403) return t('usage.log.forbidden', 'Only the person signed in to this relay reads the worker log.');
+  return error?.message || t('usage.log.loadFailed', 'The worker log could not be loaded.');
 }
 
 function applyInfo(data) {

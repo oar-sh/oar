@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tEn } from './i18n-test-helper.mjs';
 import {
   modelLikelySupportsVision,
   shouldWarnAboutImageAttachments,
@@ -42,9 +43,9 @@ test('countImageAttachments falls back to the mime type', () => {
 
 test('warning text is singular or plural and names the model', () => {
   assert.equal(imageAttachmentWarningText('o1-mini', [image]),
-    'o1-mini may not read image — the image will be sent as a file reference instead.');
+    tEn('newChat.vision.imageWarning', { count: 1, model: 'o1-mini' }));
   assert.equal(imageAttachmentWarningText('o1-mini', [image, image]),
-    'o1-mini may not read images — the images will be sent as a file reference instead.');
+    tEn('newChat.vision.imageWarning', { count: 2, model: 'o1-mini' }));
 });
 
 test('warning text is empty when there is nothing to warn about', () => {

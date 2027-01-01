@@ -1,5 +1,6 @@
-// Minimal version comparison for OAR's update check: releases are X.Y.Z or
-// X.Y.Z-beta.N, nothing else. Not a general semver implementation on purpose —
+// Minimal version comparison for OAR's update check: releases are X.Y.Z,
+// X.Y.Z-beta.N or a release candidate (X.Y.Z-rc.N, the preferred form; older
+// ones are named X.Y.Z-RCN). Not a general semver implementation on purpose —
 // anything unparseable compares as "no update" instead of guessing.
 
 export function parseSemverIsh(value) {
@@ -15,6 +16,19 @@ export function parseSemverIsh(value) {
     patch: Number(match[3]),
     prerelease,
   };
+}
+
+// "RC10" → ['rc', 10], so RC10 sorts above RC2 instead of below it as text.
+function splitTrailingNumber(id) {
+  const match = /^([A-Za-z-]+)(\d+)$/.exec(id);
+  return match ? [match[1].toLowerCase(), Number(match[2])] : null;
+}
+
+function compareIdentifiers(l, r) {
+  const left = splitTrailingNumber(l);
+  const right = splitTrailingNumber(r);
+  if (left && right && left[0] === right[0] && left[1] !== right[1]) return left[1] < right[1] ? -1 : 1;
+  return l < r ? -1 : 1;
 }
 
 /** -1 | 0 | 1; a prerelease sorts below the release with the same triple. */
@@ -38,13 +52,35 @@ export function compareSemverIsh(a, b) {
     if (typeof l === 'number' && typeof r === 'number') return l < r ? -1 : 1;
     if (typeof l === 'number') return -1; // numeric identifiers sort first
     if (typeof r === 'number') return 1;
-    return l < r ? -1 : 1;
+    return compareIdentifiers(l, r);
   }
   return 0;
 }
 
+/** 'stable' | 'beta' | 'rc': the manifest channel a relay of this version follows. */
 export function channelForVersion(version) {
   const parsed = parseSemverIsh(version);
   const first = parsed?.prerelease?.[0];
-  return typeof first === 'string' && first.toLowerCase().startsWith('beta') ? 'beta' : 'stable';
+  if (typeof first !== 'string') return 'stable';
+  const id = first.toLowerCase();
+  if (id.startsWith('beta')) return 'beta';
+  if (/^rc\d*$/.test(id)) return 'rc';
+  return 'stable';
+}
+
+/** A stable relay is offered releases only, never a prerelease (beta or rc). */
+export function versionFitsChannel(version, channel) {
+  const parsed = parseSemverIsh(version);
+  if (!parsed) return false;
+  return channel !== 'stable' || !parsed.prerelease;
+}
+
+/**
+ * The latest.json entry a relay on `channel` is offered: its own channel's,
+ * else the stable one; null when that names no usable version for the channel
+ * (a prerelease in the stable entry is never offered to a stable relay).
+ */
+export function manifestEntryFor(manifest, channel) {
+  const entry = manifest?.channels?.[channel] || manifest?.channels?.stable;
+  return entry && versionFitsChannel(entry.version, channel) ? entry : null;
 }

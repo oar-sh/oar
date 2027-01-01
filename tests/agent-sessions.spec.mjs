@@ -148,7 +148,7 @@ test.describe.serial("agent sessions on this relay", () => {
       const refused = await tool(orchestrator, "create_session", { relay: name, text: "collect the numbers", wait_seconds: 0 });
       expect(refused.status, name).toBe(403);
       expect(refused.payload.code).toBe("REMOTE_RELAY_LOCAL_DISABLED");
-      expect(refused.payload.error).toContain("Agents may start and use sessions on this relay");
+      expect(refused.payload.error).toContain("Agents may start and use sessions on this relay"); // i18n-ignore: a server error for agents, English
       const read = await tool(orchestrator, "list_sessions", { relay: name });
       expect(read.status, name).toBe(403);
       expect(read.payload.code).toBe("REMOTE_RELAY_LOCAL_DISABLED");
@@ -233,7 +233,7 @@ test.describe.serial("agent sessions on this relay", () => {
     expect(card.prompt).toContain("This agent wants to start sessions on this relay (github, the default folder). Sessions it starts use this relay's accounts.");
     expect(card.prompt).toContain(prompt);
     expect(card.choices).toEqual(["Allow", "Deny"]);
-    expect(card.context.header).toBe("Agent sessions");
+    expect(card.context.header).toBe("Agent sessions"); // i18n-ignore: card data from the server, English
     // Nothing exists yet, and no agent can see or answer the card: not the one
     // that raised it, through the very tool it is waiting in.
     expect((await api("/api/conversations")).payload.conversations).toHaveLength(1);

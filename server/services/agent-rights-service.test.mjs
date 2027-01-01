@@ -11,6 +11,7 @@ import {
 import { applySchema } from '../db-schema.mjs';
 import { createRemoteRelayRepository } from '../repositories/remote-relay-repository.mjs';
 import { ONCE_TICKET_TTL_MS, agentRightGrantKey, createAgentRightsService } from './agent-rights-service.mjs';
+import { BOT_PRESS_RELAY, BOT_PRESS_T0, createBotPressHarness, pressLabel } from './telegram-bot-press-test-harness.mjs';
 
 const T0 = '2026-11-20T10:00:00.000Z';
 const RELAY = Object.freeze({ id: 'rr_a', name: 'relay A' });
@@ -446,4 +447,46 @@ test('a ticket expires; a session or always answer, a refusal and the level leav
   always.service.setLevel('groups', 'always');
   assert.deepEqual(await always.allowOnce('Docs'), { allowed: true, asked: false, scope: 'always' });
   assert.equal(always.service.consumeOnceTicket({ conversationId: 'c-1', right: 'groups', subject: 'Docs' }), false);
+});
+
+// ─── The card answered by a press in the bot's linked chat ───────────────────
+
+test('a bot press on the right\'s card grants exactly what the same choice grants in the Inbox', async () => {
+  const lead = 'conv-fixture-lead';
+  const pressed = async (label) => {
+    const harness = createBotPressHarness({ press: pressLabel(label) });
+    const repository = createRemoteRelayRepository(harness.db);
+    let stored = '{}';
+    const service = createAgentRightsService({
+      readLevels: () => JSON.parse(stored),
+      writeLevels: (value) => { stored = JSON.stringify(value); },
+      repository,
+      describeConversation: (id) => (id === lead ? { live: true, title: 'Lead' } : null),
+      requestApproval: harness.requestApproval,
+      now: () => new Date(BOT_PRESS_T0),
+    });
+    const result = await service.ensureRight({ right: 'groups', conversationId: lead, callerContext: harness.callerContext(), relay: BOT_PRESS_RELAY, detail: 'group "Docs"' });
+    assert.equal(harness.cards()[0].answer, label);
+    assert.deepEqual(harness.toasts, [`Answered: ${label}`]);
+    return { result, service, repository };
+  };
+
+  const once = await pressed(AGENT_RIGHT_ANSWERS.once);
+  assert.deepEqual(once.result, { allowed: true, asked: true, scope: 'once' });
+  assert.equal(once.service.isAllowed({ right: 'groups', conversationId: lead }), false, 'once grants nothing');
+  assert.equal(once.repository.hasUnlock(lead, 'right:groups'), false);
+
+  const session = await pressed(AGENT_RIGHT_ANSWERS.session);
+  assert.deepEqual(session.result, { allowed: true, asked: true, scope: 'session' });
+  assert.equal(session.repository.hasUnlock(lead, 'right:groups'), true, 'the session grant');
+  assert.equal(session.service.levelOf('groups'), 'ask', 'the level stays');
+
+  const always = await pressed(AGENT_RIGHT_ANSWERS.always);
+  assert.deepEqual(always.result, { allowed: true, asked: true, scope: 'always' });
+  assert.equal(always.service.levelOf('groups'), 'always');
+
+  const no = await pressed(AGENT_RIGHT_ANSWERS.no);
+  assert.equal(no.result.allowed, false);
+  assert.equal(no.result.code, CODES.agentRightRequired);
+  assert.equal(no.service.isAllowed({ right: 'groups', conversationId: lead }), false);
 });

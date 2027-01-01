@@ -124,7 +124,7 @@ test('selfIdentity reports the injected platform and version, the protocol and t
     version: '0.9.4',
     platform: 'win32',
     publicUrl: 'https://relay-a.example.test',
-    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, peerKeys: true, inboundKeys: true, projects: 7, browser: 1, pipelineScripts: 1 },
+    remoteRelays: { protocol: 2, inbound: true, imageInputs: true, qwenImages: 1, peerKeys: true, inboundKeys: true, projects: 9, browser: 1, pipelineScripts: 1 },
     capabilities: { answerLink: true },
     storageHold: null,
   });

@@ -13,6 +13,7 @@
 
 import { conversations, currentConvId, IS_SHARED_VIEW } from './store.js';
 import { openExternalNavigation } from './external-link-policy.mjs';
+import { t } from './i18n-core.mjs';
 import {
   CLAUDE_CLOUD_ATTACH_ACCEPT,
   CLAUDE_CLOUD_ATTACH_HINT,
@@ -22,7 +23,7 @@ import {
   renderCloudLineHtml,
 } from './claude-cloud-ui.mjs';
 
-const DEFAULT_ATTACH_TITLE = 'Attach file';
+const defaultAttachTitle = () => t('claude.cloud.attachFile', 'Attach file');
 
 let renderedLineHtml = '';
 
@@ -68,7 +69,7 @@ export function syncClaudeCloudConversationUi() {
   }
   const attachButton = document.getElementById('attach-btn');
   if (attachButton) {
-    const title = isCloud ? CLAUDE_CLOUD_ATTACH_HINT : DEFAULT_ATTACH_TITLE;
+    const title = isCloud ? CLAUDE_CLOUD_ATTACH_HINT : defaultAttachTitle();
     if (attachButton.title !== title) attachButton.title = title;
   }
 }

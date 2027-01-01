@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 42 files, 350 assertions: 257 presence, 29 absence (3 without an anchor), 64 other.
+Readers: 43 files, 351 assertions: 257 presence, 29 absence (3 without an anchor), 65 other.
 
 ## Absence assertions without a positive anchor
 
@@ -56,7 +56,7 @@ Readers: 42 files, 350 assertions: 257 presence, 29 absence (3 without an anchor
 | SSH Reverse Tunnel | 1 | 1 | 0 | 0 |
 | Preview Lane | 5 | 10 | 0 | 2 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 24 | 10 | 26 | 20 |
+| (whole file) | 25 | 10 | 26 | 21 |
 
 ## Every assertion, by file
 
@@ -550,8 +550,8 @@ Reads the file; no assertion on its text was recognised.
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 83 | other | runtimeSource (file) | `createAppSettings(` | Prepared Statements |  |
-| 84 | presence | runtimeSource (file) | `\nconst \{ getTurnCeilingMinutes, setTurnCeilingMinutes, getSubagentR…` | Prepared Statements |  |
+| 96 | other | runtimeSource (file) | `createAppSettings(` | Prepared Statements |  |
+| 97 | presence | runtimeSource (file) | `\nconst \{ getTurnCeilingMinutes, setTurnCeilingMinutes, getSubagentR…` | Prepared Statements |  |
 
 ### server/services/app-shell-csp.test.mjs
 
@@ -570,6 +570,12 @@ Reads the file; no assertion on its text was recognised.
 | 1679 | other | line (slice) | `the runtime wires onSystemAnswer` | (whole file) |  |
 | 1712 | presence | call (slice) | `[{,]\s*resolveSessionStateRoot\s*[,}]` | Web Push |  |
 | 1721 | presence | call (slice) | `config: () => config, configPath: CONFIG_PATH` | Remote Relays |  |
+
+### server/services/plan-usage-service.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 861 | other | constant (slice) |  | (whole file) |  |
 
 ### server/services/project-session-hint.test.mjs
 
@@ -600,8 +606,8 @@ Reads the file; no assertion on its text was recognised.
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 417 | other | call (slice) | `the wireTelegramBots call is on one line` | (whole file) |  |
-| 418 | presence | call (slice) | `(?:^\|[\s,{])io(?:\s*:\s*io)?\s*(?:,\|$)` | Express + Socket.io Setup |  |
+| 496 | other | call (slice) | `the wireTelegramBots call is on one line` | (whole file) |  |
+| 497 | presence | call (slice) | `(?:^\|[\s,{])io(?:\s*:\s*io)?\s*(?:,\|$)` | Express + Socket.io Setup |  |
 
 ### server/services/worker-secret-redaction.test.mjs
 

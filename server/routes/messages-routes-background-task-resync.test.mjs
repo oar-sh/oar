@@ -251,7 +251,7 @@ test('a worker whose session id is not the conversation id: resync, placeholder 
   assert.deepEqual(fx.tracker.describe(RENDER).tasks.map((task) => task.id), ['task_fixture_shell']);
   assert.deepEqual(fx.view.panelTasks(RENDER, RENDER_SESSION).map((task) => task.taskId), ['task_fixture_shell']);
   assert.deepEqual(fx.view.blockers(), [{
-    kind: 'background', conversationId: RENDER, title: 'Render queue', count: 1, detail: '1 background agent: npm run soak',
+    kind: 'background', conversationId: RENDER, title: 'Render queue', count: 1, what: 'npm run soak', detail: '1 background agent: npm run soak',
   }]);
   assert.deepEqual(fx.edges, []);
 });

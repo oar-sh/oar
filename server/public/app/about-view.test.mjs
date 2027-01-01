@@ -4,13 +4,24 @@ import assert from 'node:assert/strict';
 import {
   OAR_REPO_URL,
   OAR_SITE_URL,
+  aboutDayLabel,
   aboutMenuLabel,
   buildAboutModalHtml,
   formatAmount,
   formatBytes,
+  formatCount,
   formatUptime,
+  formatUsd,
   workersBuildText,
 } from './about-view.mjs';
+import { fmtBytes, setActiveLocale } from './i18n-core.mjs';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
+
+// Sizes and amounts as the library writes them (en-US in tests).
+const MB = 1024 * 1024;
+// An English UI writes amounts as RC3 did: "USD 3.50", a plain space.
+const usd = (amount) => `USD ${amount.toFixed(2)}`;
+const escRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const fixedDates = {
   formatDateTime: (iso) => `at ${iso}`,
@@ -49,20 +60,28 @@ function aboutPayload(overrides = {}) {
 
 test('the menu label carries the running version when it is known', () => {
   assert.equal(aboutMenuLabel('0.9.10'), 'ℹ️ About OAR · 0.9.10');
-  assert.equal(aboutMenuLabel(''), 'ℹ️ About OAR');
-  assert.equal(aboutMenuLabel('0.0.0'), 'ℹ️ About OAR', 'the unknown-version placeholder is not shown');
+  assert.equal(aboutMenuLabel(''), tEn('shell.menu.about'));
+  assert.equal(aboutMenuLabel('0.0.0'), tEn('shell.menu.about'), 'the unknown-version placeholder is not shown');
 });
 
 test('formatters', () => {
   assert.equal(formatUptime(42), '42 s');
   assert.equal(formatUptime(3_700), '1 h 1 min');
   assert.equal(formatUptime(3 * 86_400 + 4 * 3_600), '3 d 4 h');
-  assert.equal(formatBytes(512), '512 B');
-  assert.equal(formatBytes(300 * 1024 * 1024), '300 MB');
-  assert.equal(formatBytes(1.5 * 1024 ** 3), '1.5 GB');
+  assert.equal(formatUptime(1_200 * 86_400), '1200 d 0 h', 'no thousands separator, as RC3 wrote it');
+  assert.equal(formatBytes(512), fmtBytes(512));
+  assert.match(formatBytes(512), /^512\sB$/, 'English sizes keep the symbol B');
+  assert.match(formatBytes(1536), /^1\.5\sKB$/);
+  assert.equal(formatBytes(300 * MB), fmtBytes(300 * MB));
+  assert.match(formatBytes(300 * MB), /^300\sMB$/);
+  assert.match(formatBytes(1.5 * 1024 ** 3), /^1\.5\sGB$/);
   assert.equal(formatAmount(1234), '1,234');
   assert.equal(formatAmount(155000), '155.0 k');
   assert.equal(formatAmount(4_560_000), '4.56 M');
+  // English as RC3 wrote it with toFixed: fixed digits, no grouping in fractions.
+  assert.match(formatBytes(10 * MB), /^10\.0\sMB$/);
+  assert.equal(formatAmount(1234.567), '1234.57');
+  assert.equal(formatUsd(1234.5), usd(1234.5));
 });
 
 test('the modal shows every section, the short commit and the links', () => {
@@ -78,9 +97,9 @@ test('the modal shows every section, the short commit and the links', () => {
   assert.match(html, /Turns on Claude Code/);
   assert.match(html, /CLI 2\.1\.251 · SDK 0\.3\.292/);
   assert.match(html, /data-state="online">online<\/span> · 2 workers/);
-  assert.match(html, /Premium requests/);
-  assert.match(html, /USD 3\.50/);
-  assert.match(html, /300 MB/);
+  assert.match(html, new RegExp(escapeRe(tEn('general.usage.premiumRequests'))));
+  assert.ok(html.includes(usd(3.5)), 'the cost in USD');
+  assert.ok(html.includes(fmtBytes(300 * MB)));
   for (const href of [OAR_REPO_URL, OAR_SITE_URL]) {
     assert.match(html, new RegExp(`href="${href.replace(/[.]/g, '\\.')}" target="_blank" rel="noopener"`));
   }
@@ -123,10 +142,10 @@ test('provider and version text is escaped', () => {
 test('the Database row shows the file the relay runs on with its size', () => {
   for (const dbPath of ['/home/dev/oar/server/data/oar.db', '/home/dev/.oar/data/copilot.db']) {
     const html = buildAboutModalHtml(aboutPayload({ relay: { ...aboutPayload().relay, dbPath } }), fixedDates);
-    assert.match(html, new RegExp(`${dbPath.replace(/[.]/g, '\\.')} · 300 MB`), dbPath);
-    assert.match(html, /290 MB \+ 10\.0 MB WAL/);
+    assert.ok(html.includes(`${dbPath} · ${fmtBytes(300 * MB)}`), dbPath);
+    assert.match(html, new RegExp(escRe(`${fmtBytes(290 * MB)} + ${fmtBytes(10 * MB)} WAL`)));
   }
-  assert.match(buildAboutModalHtml(aboutPayload(), fixedDates), />300 MB</, 'no path known: the size alone');
+  assert.ok(buildAboutModalHtml(aboutPayload(), fixedDates).includes(`>${fmtBytes(300 * MB)}<`), 'no path known: the size alone');
 });
 
 test('the Backups row: the last one with its time and size, or why there was none; kept of N and the folder', () => {
@@ -140,7 +159,7 @@ test('the Backups row: the last one with its time and size, or why there was non
   assert.match(html({ ...base, lastResult: null }), /none yet/);
   assert.match(html({ ...base, enabled: false, lastResult: null }), /at start: off \(dbBackups\.enabled\); 1 kept of 2/);
   assert.match(html({ ...base, problem: 'dbBackups.dir in config.json must be an absolute path (it is "x")', lastResult: null }), /1 kept of 2 · dbBackups\.dir in config\.json must be an absolute path \(it is &quot;x&quot;\)/);
-  assert.doesNotMatch(buildAboutModalHtml(aboutPayload(), fixedDates), /Backups/, 'no backups known: no row');
+  assert.doesNotMatch(buildAboutModalHtml(aboutPayload(), fixedDates), new RegExp(escapeRe(tEn('general.backups.label'))), 'no backups known: no row');
 });
 
 test('the Backups hint has no dangling separator when there is no folder', () => {
@@ -175,7 +194,9 @@ test('the usage section names every provider\'s tokens of all time, "—" where 
   // Nothing known at all: the total is unknown too, not 0.
   assert.match(usage, /Grok<\/div>.*cache w — · cache r —<\/span><\/div><\/td><td class="plan-usage-detail-value"><span class="plan-usage-detail-part">—<\/span><\/td>/s);
   assert.doesNotMatch(usage, /keep no usage here|where the provider does not report one/);
-  assert.match(usage, /"—" where no turn reported one\. On Claude API and DeepSeek the days from before the upgrade have cache writes inside input\./);
+  // The explainer is translated text, so it is escaped like every other.
+  const explainer = tEn('general.usage.explainer').replace(/'/g, '&#39;').replace(/"/g, '&quot;');
+  assert.ok(usage.includes(explainer), 'the explainer, escaped');
 });
 
 test('the Workers line under the version says how many run this build, and is left out with no worker', () => {
@@ -191,4 +212,42 @@ test('the Workers line under the version says how many run this build, and is le
   assert.ok(html.indexOf('>Version<') < html.indexOf('>Workers<') && html.indexOf('>Workers<') < html.indexOf('>Commit<'), 'right under the version');
   assert.doesNotMatch(buildAboutModalHtml(aboutPayload({ workers: { total: 0, onThisBuild: 0, onOtherBuild: 0 } }), fixedDates), />Workers</);
   assert.doesNotMatch(buildAboutModalHtml(aboutPayload(), fixedDates), />Workers</, 'an older relay without the field shows nothing');
+});
+
+test('an English UI keeps the en-US counts, amounts, sizes and usage day in a de-DE browser; German formats as German', (t) => {
+  t.after(() => setActiveLocale('en'));
+  setActiveLocale('en', {}, 'de-DE');
+  assert.equal(formatCount(1234), '1,234');
+  assert.equal(formatAmount(1234.567), '1234.57');
+  assert.equal(formatAmount(12_345), tEn('general.amount.thousands', { amount: '12.3' }));
+  assert.match(formatBytes(10 * MB), /^10\.0\sMB$/);
+  assert.equal(formatUsd(3.5), usd(3.5));
+  assert.equal(aboutDayLabel('2026-10-29'), 'Oct\u00a029,\u00a02026');
+  setActiveLocale('de', {}, 'de-DE');
+  assert.equal(formatCount(1234), '1.234');
+  assert.match(formatUsd(3.5), /^3,50\sUSD$/);
+  assert.match(formatBytes(10 * MB), /^10,0\sMB$/);
+});
+
+test('an English UI rounds amounts as RC3\'s toFixed did (the binary value), not half-up like Intl', (t) => {
+  t.after(() => setActiveLocale('en'));
+  setActiveLocale('en', {}, 'de-DE');
+  assert.equal(formatAmount(1.005), '1.00');
+  assert.equal(formatAmount(2.675), '2.67');
+  assert.equal(formatAmount(12_350), tEn('general.amount.thousands', { amount: '12.3' }));
+  assert.equal(formatAmount(1_005_000), tEn('general.amount.millions', { amount: '1.00' }));
+  assert.equal(formatAmount(2_675_000_000), tEn('general.amount.billions', { amount: '2.67' }));
+});
+
+test('an English UI keeps the RC3 uptime digits in en-US, de-DE and ar-EG browsers', (t) => {
+  t.after(() => setActiveLocale('en'));
+  for (const browser of ['en-US', 'de-DE', 'ar-EG']) {
+    setActiveLocale('en', {}, browser);
+    assert.equal(formatCount(1234), '1,234', browser);
+    assert.equal(formatUptime(90_061), tEn('general.uptime.daysHours', { days: '1', hours: '1' }), browser);
+    assert.equal(formatUptime(1234 * 86_400), tEn('general.uptime.daysHours', { days: '1234', hours: '0' }), browser);
+    assert.equal(formatUptime(3_725), tEn('general.uptime.hoursMinutes', { hours: '1', minutes: '2' }), browser);
+    assert.equal(formatUptime(125), tEn('general.uptime.minutes', { minutes: '2' }), browser);
+    assert.equal(formatUptime(42), tEn('general.uptime.seconds', { seconds: '42' }), browser);
+  }
 });

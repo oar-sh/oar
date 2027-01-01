@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 import {
   DEFAULT_TASK_STALL_MINUTES,
@@ -26,6 +27,7 @@ globalThis.sessionStorage = dom.window.sessionStorage;
 Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true });
 
 const {
+  formatTaskStallMinutesLabel,
   refreshTaskStallMinutesSetting,
   updateTaskStallMinutesSetting,
   previewTaskStallMinutesSetting,
@@ -33,6 +35,8 @@ const {
 
 const slider = () => document.getElementById('task-stall-minutes-slider');
 const label = () => document.getElementById('task-stall-minutes-value');
+// The label the modal writes, in English: "{count} min".
+const minutesLabel = (count) => tEn('settings.duration.minutes', { count });
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -44,7 +48,7 @@ test('the slider sits in Settings › General and its markup starts at the relay
   assert.equal(slider().min, String(TASK_STALL_MINUTES_MIN));
   assert.equal(slider().max, String(TASK_STALL_MINUTES_MAX));
   assert.equal(label().textContent, `${DEFAULT_TASK_STALL_MINUTES} min`);
-  assert.match(document.querySelector('label[for="task-stall-minutes-slider"]').textContent, /Mark a background task as quiet after/);
+  assert.match(document.querySelector('label[for="task-stall-minutes-slider"]').textContent, new RegExp(escapeRe(tEn('shell.settings.general.markBackgroundTaskQuiet'))));
 });
 
 test('the slider shows the default while the setting loads and after the load fails', async (t) => {
@@ -57,7 +61,7 @@ test('the slider shows the default while the setting loads and after the load fa
   failLoad(new Error('relay unreachable'));
   await refreshed;
   assert.equal(slider().value, String(DEFAULT_TASK_STALL_MINUTES));
-  assert.equal(label().textContent, `${DEFAULT_TASK_STALL_MINUTES} min`);
+  assert.equal(label().textContent, formatTaskStallMinutesLabel(DEFAULT_TASK_STALL_MINUTES));
 });
 
 test('a loaded value lands on the slider, and a change posts the minutes', async (t) => {
@@ -69,10 +73,11 @@ test('a loaded value lands on the slider, and a change posts the minutes', async
   });
   await refreshTaskStallMinutesSetting();
   assert.equal(slider().value, '15');
-  assert.equal(label().textContent, '15 min');
+  assert.equal(formatTaskStallMinutesLabel(15), minutesLabel(15));
+  assert.equal(label().textContent, formatTaskStallMinutesLabel(15));
 
   previewTaskStallMinutesSetting('40');
-  assert.equal(label().textContent, '40 min', 'dragging only moves the label');
+  assert.equal(label().textContent, formatTaskStallMinutesLabel(40), 'dragging only moves the label');
   await updateTaskStallMinutesSetting('25');
   const post = calls.find((call) => call.method === 'POST');
   assert.match(post.url, /\/api\/settings\/task-stall-minutes$/);

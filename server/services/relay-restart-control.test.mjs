@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createRelayRestartControl } from './relay-restart-control.mjs';
+import { createRelayRestartControl, relayRestartActionText } from './relay-restart-control.mjs';
+import { tServer } from '../i18n.mjs';
+import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // The control over fakes: the statements, the relay events, the worker
 // socket and a shutdown that only flags itself, as the runtime's does first.
@@ -104,4 +106,12 @@ test('a request during the shutdown notes nothing', () => {
   const result = control.requestRelayShutdown({ restart: true });
   assert.equal(result.accepted, false);
   assert.deepEqual(calls, []);
+});
+
+test('the waited push names the queued action in ja by a key (push.relayRestart.action.*); English keeps the queue word', () => {
+  assert.equal(relayRestartActionText('restart', 'en'), 'restart');
+  assert.equal(relayRestartActionText('shutdown', 'en'), 'shutdown');
+  assert.equal(relayRestartActionText('restart', 'ja'), tServer('ja', 'push.relayRestart.action.restart', tEn('push.relayRestart.action.restart')));
+  assert.equal(relayRestartActionText('shutdown', 'ja'), tServer('ja', 'push.relayRestart.action.shutdown', tEn('push.relayRestart.action.shutdown')));
+  assert.equal(relayRestartActionText('other', 'ja'), 'other', 'another word as it comes');
 });

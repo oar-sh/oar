@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { openComposerSettings } from "./composer-settings-helpers.mjs";
 import { attemptOf, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -264,7 +265,7 @@ test.describe("back and forward through sessions on a desktop", () => {
     }, last.id);
     await page.goto(`/?token=${encodeURIComponent(relayToken())}&conv=${UNKNOWN_ID}`);
     await expect(page.locator("#relay-toast")).toContainText("not on this relay");
-    await expect(page.locator("#chat-title")).toHaveText("Select or start a conversation");
+    await expect(page.locator("#chat-title")).toHaveText(tEn("journal.header.none"));
     await expect.poll(() => convParam(page)).toBe(null);
     await expect.poll(() => page.title()).not.toContain(UNKNOWN_ID);
     expect(await page.evaluate(() => localStorage.getItem("copilot_last_conv"))).toBe(last.id);
@@ -293,7 +294,7 @@ test.describe("back and forward through sessions on a desktop", () => {
       for (let round = 0; round < 2; round += 1) {
         await page.waitForResponse((response) => response.url().includes("/api/relay-questions"), { timeout: 10_000 });
         await sleep(800);
-        await expect(page.locator("#chat-title")).toHaveText("Select or start a conversation");
+        await expect(page.locator("#chat-title")).toHaveText(tEn("journal.header.none"));
       }
       expect(convParam(page)).toBe(null);
       expect(await page.evaluate(() => localStorage.getItem("copilot_last_conv"))).toBe(last.id);

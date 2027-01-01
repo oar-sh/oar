@@ -26,33 +26,51 @@ import {
   setSummaryModalLoading,
   showTransientRelayNotice,
 } from './store.js';
-import { getCliStatus, startCliInstall, cancelCliInstall } from './api-client.js';
+import { getCliStatus, startCliInstall, cancelCliInstall, errorText } from './api-client.js';
 import { isCopilotEnabled, subscribeCopilotSettings } from './copilot-settings-ui.js';
+import { t, tHtml } from './i18n-core.mjs';
 
 // The panels that carry a row. Copilot is detect-only (npm-global on this host),
 // so its payload arrives with an empty `commands` and the buttons stay hidden.
 export const CLI_PROVIDER_IDS = ['grok', 'claude', 'copilot'];
 const INSTALL_STATES = ['idle', 'running', 'success', 'error', 'cancelled'];
 const INSTALL_ACTIONS = ['install', 'update', 'migrate'];
+// Getters: the labels are read when shown, in the active language.
 const ACTION_BUTTON_LABELS = {
-  install: 'Install',
-  update: 'Update',
-  migrate: 'Switch to native installer',
+  get install() { return t('common.action.install', 'Install'); },
+  get update() { return t('common.action.update', 'Update'); },
+  get migrate() { return t('providers.cliInstall.migrateButton', 'Switch to native installer'); },
 };
+// The rows this UI names itself (index.html's data-i18n on their labels), by
+// provider id; the server's label (English, for agents and the API) names only
+// a row the UI does not know.
+const KEYED_CLI_LABELS = {
+  get copilot() { return t('shell.settings.copilot.githubCopilotCli', 'GitHub Copilot CLI'); },
+  get claude() { return t('shell.settings.claude.claudeCodeCli', 'Claude Code CLI'); },
+};
+function cliLabelOf(providerId, row) {
+  return (Object.hasOwn(KEYED_CLI_LABELS, providerId) ? KEYED_CLI_LABELS[providerId] : '') || String(row?.label || '').trim();
+}
 const ACTION_TITLES = {
-  install: 'Install',
-  update: 'Update',
-  migrate: 'Switch to the native installer',
+  get install() { return t('common.action.install', 'Install'); },
+  get update() { return t('common.action.update', 'Update'); },
+  get migrate() { return t('providers.cliInstall.migrate', 'Switch to the native installer'); },
+};
+// The confirm sheet's title: the action with the CLI's name.
+const ACTION_SHEET_TITLES = {
+  install: (cli) => t('providers.cliInstall.titleInstall', 'Install {cli}', { cli }),
+  update: (cli) => t('providers.cliInstall.titleUpdate', 'Update {cli}', { cli }),
+  migrate: (cli) => t('providers.cliInstall.titleMigrate', 'Switch to the native installer {cli}', { cli }),
 };
 const STATE_WORDS = {
-  running: 'Running',
-  success: 'Finished',
-  error: 'Failed',
-  cancelled: 'Cancelled',
+  get running() { return t('providers.cliInstall.stateRunning', 'Running'); },
+  get success() { return t('providers.cliInstall.stateFinished', 'Finished'); },
+  get error() { return t('providers.cliInstall.stateFailed', 'Failed'); },
+  get cancelled() { return t('providers.cliInstall.stateCancelled', 'Cancelled'); },
 };
 // Anthropic's own prescribed fix for an unwritable npm global folder, quoted
 // with its consequence rather than paraphrased.
-const MIGRATE_NOTE = 'The npm copy stays where it is; the native build takes PATH precedence.';
+const migrateNote = () => t('providers.cliInstall.migrateNote', 'The npm copy stays where it is; the native build takes PATH precedence.');
 
 const EMPTY_INSTALL = Object.freeze({
   state: 'idle',
@@ -107,23 +125,23 @@ function normalizeAction(raw) {
  * install, and `updateAvailable: null` (unknown) simply drops that segment.
  */
 export function cliRowText(row) {
-  if (!row) return 'CLI status unavailable.';
+  if (!row) return t('providers.cliInstall.statusUnavailable', 'CLI status unavailable.');
   // `checkedAt: null` is "never probed", which is not the same as "not there".
-  if (!row.checkedAt) return 'Checking…';
+  if (!row.checkedAt) return t('providers.cliInstall.checking', 'Checking…');
   if (row.installed !== true) {
     const error = String(row.error || '').trim();
-    return error ? `Not installed — ${error}` : 'Not installed';
+    return error ? t('providers.cliInstall.notInstalledError', 'Not installed — {error}', { error }) : t('providers.cliInstall.notInstalled', 'Not installed');
   }
-  const parts = [String(row.version || '').trim() || 'installed (version unknown)'];
+  const parts = [String(row.version || '').trim() || t('providers.cliInstall.versionUnknown', 'installed (version unknown)')];
   const path = String(row.path || '').trim();
   if (path) parts.push(path);
   const method = String(row.installMethod || '').trim();
   if (method) parts.push(method);
   if (row.updateAvailable === true) {
     const latest = String(row.latestVersion || '').trim();
-    parts.push(latest ? `update available (${latest})` : 'update available');
+    parts.push(latest ? t('providers.cliInstall.updateAvailableVersion', 'update available ({version})', { version: latest }) : t('providers.cliInstall.updateAvailable', 'update available'));
   } else if (row.updateAvailable === false) {
-    parts.push('up to date');
+    parts.push(t('providers.cliInstall.upToDate', 'up to date'));
   }
   return parts.join(' · ');
 }
@@ -135,6 +153,12 @@ export function cliRowState(row) {
   return String(row.error || '').trim() ? 'error' : 'unconfigured';
 }
 
+/** A row's server text, in the UI's language when its code has a key (SRV-ERRORS-UI). */
+function rowText(text, code) {
+  const english = String(text || '').trim();
+  return english ? errorText({ code, message: english }).trim() : '';
+}
+
 /**
  * The line under the row: why a provider cannot be installed from here, the
  * doctor warnings verbatim (they are the CLI's own words, not a paraphrase),
@@ -144,17 +168,17 @@ export function cliRowState(row) {
 export function cliRowNote(row, { switchedOff = false } = {}) {
   if (!row) return '';
   const parts = [];
-  if (switchedOff && row.installed === true) parts.push('Switch Copilot on above to use it.');
-  const blocked = String(row.blockedReason || '').trim();
+  if (switchedOff && row.installed === true) parts.push(t('providers.cliInstall.copilotSwitchedOff', 'Switch Copilot on above to use it.'));
+  const blocked = rowText(row.blockedReason, row.blockedReasonCode);
   if (blocked) parts.push(blocked);
-  const hint = String(row.hint || '').trim();
+  const hint = rowText(row.hint, row.hintCode);
   if (hint) parts.push(hint);
   const warnings = Array.isArray(row.doctor?.warnings) ? row.doctor.warnings : [];
   for (const warning of warnings) {
     const text = String(warning || '').trim();
     if (text) parts.push(text);
   }
-  if (row.doctor?.npmGlobalNotWritable === true && row.commands?.migrate) parts.push(MIGRATE_NOTE);
+  if (row.doctor?.npmGlobalNotWritable === true && row.commands?.migrate) parts.push(migrateNote());
   return parts.join(' ');
 }
 
@@ -173,9 +197,9 @@ export function cliRowActions(row) {
 
 export function installLogSummary(install) {
   const state = normalizeInstallState(install?.state);
-  const word = STATE_WORDS[state] || 'Install';
+  const word = STATE_WORDS[state] || t('common.action.install', 'Install');
   const command = String(install?.command || '').trim();
-  return command ? `${word} · ${command}` : `${word} · install log`;
+  return command ? `${word} · ${command}` : `${word} · ${t('providers.cliInstall.installLog', 'install log')}`;
 }
 
 function setHidden(element, hidden) {
@@ -209,7 +233,8 @@ function renderCliInstallRow(providerId) {
   const busy = state === 'running';
 
   const label = el(providerId, 'label');
-  if (label && String(row?.label || '').trim()) label.textContent = String(row.label).trim();
+  const labelText = row ? cliLabelOf(providerId, row) : '';
+  if (label && labelText) label.textContent = labelText;
 
   const status = el(providerId, 'status');
   if (status) {
@@ -382,7 +407,7 @@ export function refreshCliInstallSections({ force = false } = {}) {
         for (const providerId of CLI_PROVIDER_IDS) {
           const status = el(providerId, 'status');
           if (!status) continue;
-          status.textContent = 'Unable to load the CLI status.';
+          status.textContent = t('providers.cliInstall.loadFailed', 'Unable to load the CLI status.');
           status.dataset.state = 'error';
         }
         return null;
@@ -408,7 +433,7 @@ export async function confirmCliInstall(providerId, action) {
   const wanted = normalizeAction(action);
   if (!id || !wanted) return;
   if (isCliInstallBusy()) {
-    showTransientRelayNotice('Another CLI install is already running on the relay host.');
+    showTransientRelayNotice(t('providers.cliInstall.busy', 'Another CLI install is already running on the relay host.'));
     return;
   }
   // The chat-error CTA can fire before the settings panel has ever loaded, so
@@ -417,29 +442,31 @@ export async function confirmCliInstall(providerId, action) {
   const row = cliState.providers?.[id] || null;
   const command = row?.commands?.[wanted] || null;
   if (!command) {
-    const blocked = String(row?.blockedReason || '').trim();
-    showTransientRelayNotice(blocked || `${row?.label || 'That CLI'} has no ${wanted} command on this host.`);
+    const blocked = rowText(row?.blockedReason, row?.blockedReasonCode);
+    showTransientRelayNotice(blocked || (row?.label
+      ? t('providers.cliInstall.noCommandNamed', '{cli} has no {action} command on this host.', { cli: cliLabelOf(id, row), action: wanted })
+      : t('providers.cliInstall.noCommand', 'That CLI has no {action} command on this host.', { action: wanted })));
     return;
   }
-  const label = String(row?.label || 'the CLI').trim();
+  const label = (row?.label && cliLabelOf(id, row)) || t('providers.cliInstall.theCli', 'the CLI');
   const display = String(command.display || '').trim();
   const targetDir = String(command.targetDir || '').trim();
   const detail = String(command.detail || '').trim();
-  const migrateNote = wanted === 'migrate' ? `<p>${escHtml(MIGRATE_NOTE)}</p>` : '';
+  const migrateHtml = wanted === 'migrate' ? `<p>${escHtml(migrateNote())}</p>` : '';
   openSummaryModal({
-    title: `${ACTION_TITLES[wanted]} ${label}`,
+    title: ACTION_SHEET_TITLES[wanted](label),
     subtitle: label,
     kind: 'cli-install',
     bodyHtml: `
-      <p>Run this on the relay host, as the relay user and without sudo?</p>
+      <p>${escHtml(t('providers.cliInstall.confirmQuestion', 'Run this on the relay host, as the relay user and without sudo?'))}</p>
       <pre class="cli-install-command">${escHtml(display)}</pre>
-      ${targetDir ? `<p>Installs into <code>${escHtml(targetDir)}</code>.</p>` : ''}
+      ${targetDir ? `<p>${tHtml('providers.cliInstall.targetDir', 'Installs into <code>{dir}</code>.', { dir: targetDir })}</p>` : ''}
       ${detail ? `<p>${escHtml(detail)}</p>` : ''}
-      ${migrateNote}
-      <p>Sessions already running keep the binary they launched with.</p>
+      ${migrateHtml}
+      <p>${escHtml(t('providers.cliInstall.runningSessions', 'Sessions already running keep the binary they launched with.'))}</p>
       <div class="summary-modal-actions">
         <button class="chat-title-action-btn" type="button" onclick="runCliInstall('${escHtml(id)}', '${escHtml(wanted)}')">${escHtml(ACTION_TITLES[wanted])}</button>
-        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">Cancel</button>
+        <button class="chat-title-action-btn" type="button" onclick="closeSummaryModal()">${escHtml(t('common.action.cancel', 'Cancel'))}</button>
       </div>
     `,
   });
@@ -458,7 +485,7 @@ export async function runCliInstall(providerId, action) {
     applyCliInstallState(payload);
   } catch (error) {
     closeSummaryModal();
-    localErrors = { [id]: String(error?.message || 'Failed to start the CLI install.') };
+    localErrors = { [id]: String(error?.message || t('providers.cliInstall.startFailed', 'Failed to start the CLI install.')) };
     // The refusal body carries the current rows too, but it arrived as a
     // throw; re-read so the row is not left describing a state that changed.
     await refreshCliInstallSections().catch(() => {});
@@ -477,7 +504,7 @@ export async function cancelCliInstallRun() {
   try {
     applyCliInstallState(await cancelCliInstall());
   } catch (error) {
-    showTransientRelayNotice(String(error?.message || 'Failed to cancel the CLI install.'));
+    showTransientRelayNotice(String(error?.message || t('providers.cliInstall.cancelFailed', 'Failed to cancel the CLI install.')));
     await refreshCliInstallSections().catch(() => {});
   } finally {
     cancelInFlight = false;

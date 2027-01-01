@@ -41,6 +41,8 @@ import { createOwnerWrites } from './project-owner-writes.mjs';
 import { createProjectActors } from './project-actors.mjs';
 import { createSystemGroupDetach, historyWho } from './project-group-system.mjs';
 import { createWarningDismiss } from './project-warning-dismiss.mjs';
+import { createOwnerVerify } from './project-owner-verify.mjs';
+import { createProjectBackfill } from './project-backfill.mjs';
 import { RELEASE_PROJECT_ERRORS, createReleaseGroups, mergedMarkCurrent, mergedMarkEvidence } from './project-release-groups.mjs';
 import {
   COMMIT_CHECK_LIMIT,
@@ -55,10 +57,13 @@ import { notPerson, principalOf } from './relay-principal.mjs';
 import { newOnTop, placeOnTop } from './project-placement.mjs';
 import { PROJECT_ERROR_STATUS } from './project-error-status.mjs';
 import { checkOnSliceBranch, checkRefBranch, sliceCheckRepo } from './project-slice-target.mjs';
+import { externalRecord, isProjectRepo, readExternalEvidence } from './project-external-evidence.mjs';
 
 export const PROJECT_ID_PREFIX = 'prj_';
 export const MILESTONE_ID_PREFIX = 'mst_';
 export const SLICE_ID_PREFIX = 'slc_';
+// addSlice's in-process option (a backfill's Confirm): its slice.add row is the proposer's, with `after` added. No input can carry a Symbol key.
+const SLICE_ADDED_AS = Symbol('slice added as');
 export const VERIFICATION_ID_PREFIX = 'vrf_';
 const ID_PREFIXES = [PROJECT_ID_PREFIX, MILESTONE_ID_PREFIX, SLICE_ID_PREFIX];
 
@@ -883,11 +888,11 @@ export function createProjectService({
         project,
         at,
         record: actorRecord(writer),
-        log({ action, milestoneId = null, sliceId = null, before = null, after = null }) {
+        log({ action, milestoneId = null, sliceId = null, before = null, after = null, actor = null }) {
           const seq = repo.insertHistory({
             project_id: project.id,
             at,
-            actor_json: json(ctx.record),
+            actor_json: json(actor || ctx.record),
             action,
             milestone_id: milestoneId,
             slice_id: sliceId,
@@ -951,6 +956,10 @@ export function createProjectService({
   const { dismissWarning } = createWarningDismiss({ db, write, findSlice, needPerson, invalid: (message, field) => new ProjectError(PROJECT_ERRORS.invalid, message, { field }), conflict: (message, details) => new ProjectError(PROJECT_ERRORS.conflict, message, details) });
   const releases = createReleaseGroups({ repo, write, fail, errors: PROJECT_ERRORS, needRight, needPerson, rights: PROJECT_RIGHTS, findMilestone, findSlice, newId, // migration 0084
     checkVersion, limited, normalizeItemKey, normalizeCommit, isValidBranchName, placeAfter, progressOf, clipValue, json, limits: PROJECT_LIMITS });
+  const { verifyByOwner } = createOwnerVerify({ repo, self, fail, errors: PROJECT_ERRORS, limits: PROJECT_LIMITS, normalizeActor, needPerson, write, findSlice, checkVersion, limited, normalizeCommit, parseJson, json, clipValue,
+    readCommitCheck, checkOnSliceBranch, sliceCheckRepo, applySliceState, autoMerged, openDependencies, verifiedBeforeDependencyNote }); // the owner's "Mark verified…"
+  const backfills = createProjectBackfill({ db, self, fail, errors: PROJECT_ERRORS, limits: PROJECT_LIMITS, rights: PROJECT_RIGHTS, write, needRight, needPerson, isPersonActor, findMilestone, // migration 0094
+    normalizeItemKey, limited, normalizeCommit, normalizeBranch, normalizeTargetBranch, addSlice, addedAs: SLICE_ADDED_AS, applySliceState, readCommitCheck, mergedCheck, checkOnSliceBranch, sliceCheckRepo, mergedMarkEvidence, repo, newId, parseJson, json, clipValue });
 
   // -- positions --------------------------------------------------------------
 
@@ -1074,6 +1083,14 @@ export function createProjectService({
     const slice = sliceRef == null || sliceRef === '' ? null : findSlice(row.id, sliceRef);
     const paused = row.state === 'paused' ? { key: row.key, pausedUntil: row.paused_until || null } : null;
     return { projectId: row.id, sliceId: slice ? slice.id : null, paused };
+  }
+
+  /** The keys of a project of this relay and its slice, by their ids, for a person to read; null when it is not here. */
+  function sessionRefKeys(projectId, sliceId = null) {
+    const row = repo.projectById(text(projectId));
+    if (!row) return null;
+    const slice = sliceId ? repo.sliceById(row.id, text(sliceId)) : null;
+    return { project: row.key, slice: slice ? slice.key : null };
   }
 
   function listProjects({ includeArchived = false } = {}) {
@@ -1690,11 +1707,13 @@ export function createProjectService({
       if (targetBranch) repo.updateSlice(id, { target_branch: targetBranch });
       renumberSlices(milestone.id, placeAfter([...existing, id], id, afterId, 'slice', newOnTop(newItemsAt, 'slices', ctx.actor, opts, milestone.id)));
       repo.updateMilestone(milestone.id, { version: milestone.version + 1, updated_at: ctx.at });
+      const as = opts?.[SLICE_ADDED_AS] || null;
       ctx.log({
         action: 'slice.add',
         milestoneId: milestone.id,
         sliceId: id,
-        after: clipValue({ key, title, state, ownerVerifies: !!input.ownerVerifies, dependsOn, notes, specRef, ...(targetBranch ? { targetBranch } : {}) }),
+        after: clipValue({ key, title, state, ownerVerifies: !!input.ownerVerifies, dependsOn, notes, specRef, ...(targetBranch ? { targetBranch } : {}), ...(as?.after || {}) }),
+        ...(as?.by ? { actor: as.by } : {}),
       });
       return { sliceId: id, milestoneId: milestone.id, state, version: 1, milestoneVersion: milestone.version + 1 };
     });
@@ -1940,6 +1959,22 @@ export function createProjectService({
     return check;
   }
 
+  // External evidence (project-external-evidence.mjs): its record, or null
+  // without one. Its check (opts.externalCheck) never is the project's.
+  function externalOf(project, input, commit, check, relayId) {
+    if (input == null) return null;
+    const read = readExternalEvidence(input, { noteMax: PROJECT_LIMITS.checkNote });
+    if (read.error) fail(PROJECT_ERRORS.invalid, read.error, { field: read.field });
+    // The project's own repository is never external: its commits take its own check.
+    if (isProjectRepo(read.value.repo, parseJson(project.repo_json)?.url)) {
+      fail(PROJECT_ERRORS.invalid, 'repo is this project\'s own repository: book the commit without repo, so the project\'s own check runs', { field: 'repo' });
+    }
+    if (!commit) fail(PROJECT_ERRORS.evidenceRequired, 'external evidence names the full commit id', { fields: ['commit'] });
+    const out = externalRecord(read.value, readCommitCheck(check, { relayId, commit }), now());
+    if (out.failed) fail(PROJECT_ERRORS.commitCheckFailed, `the commit check in ${read.value.repo} failed: ${out.failed.evidence}`, { check: out.failed });
+    return out.record;
+  }
+
   // A check made against another branch than the slice's target (an older
   // caller, or the target changed since) proves nothing for this slice.
   function needSliceBranch(check, repoValue, slice) {
@@ -1951,11 +1986,14 @@ export function createProjectService({
   // The merged mark a commit check sets by itself: one that answered ok
   // (the commit is on the slice's target branch) on a verified slice.
   // Undefined (no change) when the check is not ok or the slice already
-  // has an ok mark of that commit. The mark stays when the slice moves on.
+  // has an ok mark of that commit, current or stale: a stale mark of the
+  // same commit is set anew only by markMerged, the explicit way, so a
+  // verify of rework with the old marked commit does not count the rework
+  // merged. The mark stays when the slice moves on.
   function autoMerged(slice, check, repoValue, at) {
     if (check?.result !== 'ok' || !repoValue || !checkOnSliceBranch(check, repoValue, slice)) return undefined;
     const current = parseJson(slice.merged_json);
-    if (current?.check?.result === 'ok' && current.commit === check.commit && mergedMarkCurrent(current, slice)) return undefined;
+    if (current?.check?.result === 'ok' && current.commit === check.commit) return undefined;
     return json({ commit: check.commit, implemented: mergedMarkEvidence(slice), branch: text(sliceCheckRepo(repoValue, slice).branch) || null, at, by: { kind: 'relay', relayId: self }, check: mergedCheck(check) });
   }
 
@@ -1979,11 +2017,13 @@ export function createProjectService({
         fail(PROJECT_ERRORS.transition, `only an implemented or verified slice is marked merged, not a ${slice.state} one`, { sliceId: slice.id, state: slice.state, version: slice.version });
       }
       const repoValue = parseJson(project.repo_json);
-      if (!repoValue) fail(PROJECT_ERRORS.evidenceRequired, 'the project has no repo: a merged mark names a commit on its target branch', { fields: ['repo'] });
       const commit = normalizeCommit(input.commit);
+      // External: live in its own repo, so no project repo is needed.
+      const external = externalOf(project, input.external, commit, opts.externalCheck, actor.relayId);
+      if (!repoValue && !external) fail(PROJECT_ERRORS.evidenceRequired, 'the project has no repo: a merged mark names a commit on its target branch', { fields: ['repo'] });
       if (!commit) fail(PROJECT_ERRORS.evidenceRequired, 'marking merged needs the full commit id', { fields: ['commit'] });
       let check = null;
-      if (!isPersonActor(actor)) {
+      if (!isPersonActor(actor) && !external) {
         check = readCommitCheck(opts.commitCheck, { relayId: actor.relayId, commit });
         if (!check) fail(PROJECT_ERRORS.evidenceRequired, 'the commit check of the calling session\'s relay is missing', { fields: ['commitCheck'] });
         if (Date.parse(check.checkedAt) > now() + COMMIT_CHECK_FUTURE_MS) {
@@ -2000,10 +2040,11 @@ export function createProjectService({
       }
       const merged = {
         commit, implemented: mergedMarkEvidence(slice),
-        branch: text(sliceCheckRepo(repoValue, slice).branch) || null,
+        branch: external ? external.branch : text(sliceCheckRepo(repoValue, slice).branch) || null,
         at: ctx.at,
         by: { ...ctx.record },
         ...(check ? { check: mergedCheck(check) } : {}),
+        ...(external ? { external } : {}),
       };
       const version = slice.version + 1;
       repo.updateSlice(slice.id, { merged_json: json(merged), version, updated_at: ctx.at });
@@ -2013,6 +2054,7 @@ export function createProjectService({
         state: slice.state,
         version,
         merged,
+        ...(external ? { external: external.checked } : {}),
         ...(check?.result === 'pending' ? { note: `The merge check is pending (${check.reason}): fetch the checkout and mark it again to check it now.` } : {}),
       };
     });
@@ -2142,6 +2184,8 @@ export function createProjectService({
       const slice = findSlice(project.id, sliceRef);
       checkVersion(opts.version, slice, 'slice', ctx);
       const from = slice.state;
+      if (input.external != null && !['implemented', 'verified'].includes(to)) fail(PROJECT_ERRORS.invalid, 'external evidence goes with implemented or verified', { field: 'repo' });
+      const external = externalOf(project, input.external, commit, opts.externalCheck, actor.relayId);
       const answerOf = (row, extra = {}) => ({ sliceId: row.id, state: row.state, version: row.version, ...extra });
 
       if (from === 'verified' && to === 'dropped') {
@@ -2150,7 +2194,7 @@ export function createProjectService({
       const implementedBefore = parseJson(slice.implemented_json);
       const evidenceUpdate = from === 'implemented' && to === 'implemented'
         && ((commit && commit !== implementedBefore?.commit) || (branch && branch !== implementedBefore?.branch));
-      if (from === 'verified' && to === 'verified' && !isPersonActor(actor)) {
+      if (from === 'verified' && to === 'verified' && !isPersonActor(actor) && !external) {
         const rechecked = recheckVerified(ctx, slice, { commit, implementedBefore, commitCheck: opts.commitCheck, recheckOf: opts.recheckOf });
         if (rechecked) return rechecked;
       }
@@ -2198,6 +2242,7 @@ export function createProjectService({
           ...implementedBefore,
           commit: commit || implementedBefore?.commit || null,
           branch: branch || implementedBefore?.branch || null,
+          external: external || (commit ? undefined : implementedBefore?.external),
           correctedBy: { ...ctx.record },
           correctedAt: ctx.at,
           correctors: correctorsOf({ correctors: [...correctorsOf(implementedBefore), { ...ctx.record }] }),
@@ -2214,7 +2259,7 @@ export function createProjectService({
         // The implementer's own evidence update keeps the correctors on record.
         const kept = evidenceUpdate ? correctorsOf(implementedBefore) : [];
         next.implemented_json = json({ ...record, commit: commit || (evidenceUpdate ? implementedBefore?.commit || null : null),
-          branch: branch || (evidenceUpdate ? implementedBefore?.branch || null : null), at: ctx.at, ...(kept.length ? { correctors: kept } : {}) });
+          branch: branch || (evidenceUpdate ? implementedBefore?.branch || null : null), at: ctx.at, ...(kept.length ? { correctors: kept } : {}), ...(external ? { external } : {}) });
         if (!isPersonActor(actor) && !implementers.some((item) => sameLineage(item, actor))) {
           implementers = [...implementers, { relayId: actor.relayId, conversationId: actor.conversationId }];
         }
@@ -2224,15 +2269,15 @@ export function createProjectService({
         if (isPersonActor(actor)) {
           const ownerNote = checkNote || note;
           if (!ownerNote) fail(PROJECT_ERRORS.noteRequired, 'verifying needs a check note', { field: 'checkNote' });
-          next.verified_json = json({ by: ctx.record, commit: commit || null, note: ownerNote, at: ctx.at });
+          next.verified_json = json({ by: ctx.record, commit: commit || null, note: ownerNote, ...(external ? { external } : {}), at: ctx.at });
           next.commit_check = 'none';
           next.commit_checked_at = null;
         } else {
           const check = verifyEvidence(actor, slice, {
-            implementers, implementedBefore, checkNote, commit, repoValue, commitCheck: opts.commitCheck,
+            implementers, implementedBefore, checkNote, commit, repoValue: external ? null : repoValue, commitCheck: external ? null : opts.commitCheck,
           });
-          if (slice.owner_verifies) return requestOwnerVerify(ctx, slice, { checkNote, commit, check });
-          next.verified_json = json({ by: ctx.record, commit: commit || null, note: checkNote, ...(check ? { check } : {}), at: ctx.at });
+          if (slice.owner_verifies) return requestOwnerVerify(ctx, slice, { checkNote, commit, check, external });
+          next.verified_json = json({ by: ctx.record, commit: commit || null, note: checkNote, ...(check ? { check } : {}), ...(external ? { external } : {}), at: ctx.at });
           next.commit_check = check ? check.result : 'none';
           next.commit_checked_at = check ? check.checkedAt : null;
           const merged = autoMerged(slice, check, repoValue, ctx.at);
@@ -2260,6 +2305,7 @@ export function createProjectService({
       const kept = correction ? repo.pendingVerificationsOfProject(project.id).find((row) => row.slice_id === slice.id) : null;
       const answer = applySliceState(ctx, slice, milestone, next, { ...(note ? { note: clipValue(note) } : {}), ...(correction ? { corrected: true } : {}) },
         'slice.state', { keepVerifications: correction });
+      if (external) answer.external = external.checked;
       if (correction) return { ...answer, corrected: true, ...(kept ? { verificationKept: kept.id } : {}) };
       if (to !== 'verified') return answer;
       // Verified before its dependencies: answered with a note, never refused
@@ -2329,13 +2375,13 @@ export function createProjectService({
   // An agent's `verified` on an "owner verifies" slice, its evidence checked:
   // a pending verification for the owner. The slice keeps its state and
   // version; one history row tells it.
-  function requestOwnerVerify(ctx, slice, { checkNote, commit, check }) {
+  function requestOwnerVerify(ctx, slice, { checkNote, commit, check, external = null }) {
     const waiting = repo.pendingVerificationsOfProject(ctx.project.id).find((row) => row.slice_id === slice.id);
     if (waiting) {
       fail(PROJECT_ERRORS.awaitingOwner, 'a verification of this slice already waits on the owner', { sliceId: slice.id, verificationId: waiting.id });
     }
     const id = newId(VERIFICATION_ID_PREFIX, verificationIdTaken);
-    const evidence = { note: checkNote, commit: commit || null, check: check || null };
+    const evidence = { note: checkNote, commit: commit || null, check: check || null, ...(external ? { external } : {}) };
     repo.insertVerification({
       id,
       project_id: ctx.project.id,
@@ -2351,7 +2397,7 @@ export function createProjectService({
       sliceId: slice.id,
       after: clipValue({ verificationId: id, commit: evidence.commit, checkNote, commitCheck: check ? check.result : 'none' }),
     });
-    return { sliceId: slice.id, state: slice.state, version: slice.version, status: 'awaiting_owner', verificationId: id };
+    return { sliceId: slice.id, state: slice.state, version: slice.version, status: 'awaiting_owner', verificationId: id, ...(external ? { external: external.checked } : {}) };
   }
 
   /**
@@ -2397,6 +2443,7 @@ export function createProjectService({
             note: evidence.note || '',
             ...(note ? { ownerNote: note } : {}),
             ...(check ? { check } : {}),
+            ...(evidence.external ? { external: evidence.external } : {}),
             verificationId: row.id,
             at: ctx.at,
           }),
@@ -2877,6 +2924,7 @@ export function createProjectService({
     // reads
     readProject,
     resolveSessionRef,
+    sessionRefKeys,
     listProjects,
     readHistory,
     nextSlice,
@@ -2908,6 +2956,7 @@ export function createProjectService({
     answerStub,
     stubAnswerBlock,
     decideVerification,
+    verifyByOwner,
     applyCommitRecheck,
     dismissWarning, // the owner's, of a commit-check warning (project-warning-dismiss.mjs)
     ...releases.serviceOps, // release groups and the release step (project-release-groups.mjs)
@@ -2921,6 +2970,9 @@ export function createProjectService({
     decideRuleProposal,
     proposeRepo,
     decideRepoProposal,
+    // an agent's backfill of shipped slices, for the owner's one card (project-backfill.mjs)
+    proposeBackfill: backfills.proposeBackfill, decideBackfill: backfills.decideBackfill, inboxBackfills: backfills.inboxBackfills,
+    backfillCheckJobs: backfills.checkJobs, pendingBackfill: backfills.pendingBackfill,
     // the write-outcome store's retention (its caller schedules it)
     pruneWriteResults: (olderThanMs, nowMs = now()) => repo.pruneWriteResults(olderThanMs, nowMs),
     // one transaction whose notifications wait for the outermost commit

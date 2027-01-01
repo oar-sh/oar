@@ -8,14 +8,15 @@
 // A readiness answer that is unknown counts as ready, as everywhere else.
 
 import { blockingReadinessReasons, isSetupRequired } from './provider-readiness.mjs';
+import { t } from './i18n-core.mjs';
 
-export const SETUP_HEADING = 'Set up a provider';
-export const SETUP_TEXT = 'Turn on a provider in Settings → Providers: Copilot, Claude, Cursor, OpenAI, Grok or DeepSeek.';
+export const SETUP_HEADING = t('sidebar.empty.setupHeading', 'Set up a provider');
+export const SETUP_TEXT = t('sidebar.empty.setupText', 'Turn on a provider in Settings → Providers: Copilot, Claude, Cursor, OpenAI, Grok or DeepSeek.');
 
 const ACTIONS = Object.freeze({
-  openSettings: (primary) => ({ id: 'empty-state-open-settings', action: 'open-settings', label: primary ? 'Open Settings' : 'Settings', primary, link: !primary }),
-  newChat: (primary) => ({ id: 'empty-state-new-chat', action: 'new-chat', label: '+ New chat', primary, link: false }),
-  showConversations: () => ({ id: 'empty-state-show-conversations', action: 'show-conversations', label: 'Show conversations', primary: false, link: false }),
+  openSettings: (primary) => ({ id: 'empty-state-open-settings', action: 'open-settings', label: primary ? t('sidebar.empty.openSettings', 'Open Settings') : t('sidebar.empty.settings', 'Settings'), primary, link: !primary }),
+  newChat: (primary) => ({ id: 'empty-state-new-chat', action: 'new-chat', label: `+ ${t('sidebar.empty.newChat', 'New chat')}`, primary, link: false }),
+  showConversations: () => ({ id: 'empty-state-show-conversations', action: 'show-conversations', label: t('sidebar.empty.showConversations', 'Show conversations'), primary: false, link: false }),
 });
 
 /**
@@ -43,8 +44,8 @@ export function resolveNoConversationState({ readiness = null, conversationCount
     return {
       variant: 'first-chat',
       icon: '🚀',
-      heading: 'Start your first chat',
-      text: 'Pick a model and a folder, and go.',
+      heading: t('sidebar.empty.firstChatHeading', 'Start your first chat'),
+      text: t('sidebar.empty.firstChatText', 'Pick a model and a folder, and go.'),
       actions: [ACTIONS.newChat(true), ACTIONS.openSettings(false)],
     };
   }
@@ -54,8 +55,8 @@ export function resolveNoConversationState({ readiness = null, conversationCount
   return {
     variant: 'pick',
     icon: '💬',
-    heading: 'No conversation open',
-    text: 'Pick one from the list or start a new one.',
+    heading: t('sidebar.empty.pickHeading', 'No conversation open'),
+    text: t('sidebar.empty.pickText', 'Pick one from the list or start a new one.'),
     actions,
   };
 }

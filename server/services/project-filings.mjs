@@ -20,6 +20,9 @@
  *   the kind is (`shell task`), so no command reaches this page or a paired
  *   relay's. Work a worker has not reported since a relay restart is
  *   `background work`.
+ * - claimActivity(ids): whether given sessions of this relay work now, by
+ *   the same rule, whatever their link (a slice's claimer need not be
+ *   linked to it).
  * - verifications: the owner's Verify / Reject cards of the project, for a
  *   project whose home is this relay.
  *
@@ -190,11 +193,73 @@ export function createProjectFilings({ db, selfRelayId = () => '', tracker = () 
         WHERE project_id = ? AND (? IS NULL OR slice_id = ?)
         ORDER BY created_at DESC LIMIT ${PROJECT_FILINGS_LIST_MAX}`) : null,
       activity: tableExists(db, 'queue') ? db.prepare(`
-        SELECT updated_at, EXISTS (SELECT 1 FROM queue WHERE conversation_id = conversations.id
+        SELECT status, updated_at, EXISTS (SELECT 1 FROM queue WHERE conversation_id = conversations.id
           AND status IN ('pending', 'processing', 'parked')) AS working
         FROM conversations WHERE id = ?`) : null,
     };
     return sql;
+  }
+
+  // A queued or running turn, else a running background task (named).
+  function workingOf(id, row) {
+    const waiting = Number(row?.working) === 1 ? '' : waitingOn(id);
+    return { working: Number(row?.working) === 1 || !!waiting, ...(waiting ? { waitingOn: waiting } : {}) };
+  }
+
+  // A session and its later compactions, oldest first (a claim is kept
+  // under the chain's root; its turns and tasks run under the latest).
+  let nextSql;
+  function chainOf(id) {
+    const out = [id];
+    try {
+      if (nextSql === undefined) nextSql = hasColumn(db, 'conversations', 'compacted_into') ? db.prepare('SELECT compacted_into FROM conversations WHERE id = ?') : null;
+      for (let at = id; nextSql && out.length < ROOT_CHAIN_MAX;) {
+        const after = text(nextSql.get(at)?.compacted_into);
+        if (!after || out.includes(after)) break;
+        out.push(after);
+        at = after;
+      }
+    } catch {}
+    return out;
+  }
+
+  /**
+   * Whether the sessions `ids` of this relay work now, by the rule of
+   * `withActivity`, whatever project or slice they are linked to (the
+   * claimers of in-progress slices), a compacted one by any link of its
+   * chain: `[{ id, working, waitingOn?, chain? }]`, one row per id that is a
+   * session here and not deleted; `chain` (the id and its later
+   * compactions, oldest first) only for a compacted one.
+   */
+  function claimActivity(ids) {
+    const out = [];
+    if (!db) return out;
+    const q = prepare();
+    const seen = new Set();
+    for (const value of Array.isArray(ids) ? ids : []) {
+      const id = text(value);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      if (seen.size > PROJECT_FILINGS_LIST_MAX) break;
+      const row = q.activity?.get(id);
+      if (!row || text(row.status) === 'deleted') continue;
+      const chain = chainOf(id);
+      let turn = false;
+      let waiting = '';
+      for (const link of chain) {
+        const linkRow = link === id ? row : q.activity?.get(link);
+        if (!linkRow || text(linkRow.status) === 'deleted') continue;
+        if (Number(linkRow.working) === 1) turn = true;
+        else if (!waiting) waiting = waitingOn(link);
+      }
+      out.push({
+        id,
+        working: turn || !!waiting,
+        ...(!turn && waiting ? { waitingOn: waiting } : {}),
+        ...(chain.length > 1 ? { chain } : {}),
+      });
+    }
+    return out;
   }
 
   /**
@@ -245,9 +310,7 @@ export function createProjectFilings({ db, selfRelayId = () => '', tracker = () 
     if (withActivity) {
       for (const session of sessions) {
         const row = q.activity?.get(session.id);
-        const waiting = Number(row?.working) === 1 ? '' : waitingOn(session.id);
-        session.working = Number(row?.working) === 1 || !!waiting;
-        if (waiting) session.waitingOn = waiting;
+        Object.assign(session, workingOf(session.id, row));
         session.lastActivityAt = text(row?.updated_at) || null;
         // The root of its compaction chain, where it is not the session itself.
         const rootId = rootOf(session.id);
@@ -292,5 +355,5 @@ export function createProjectFilings({ db, selfRelayId = () => '', tracker = () 
     return db.prepare('UPDATE project_filings SET home_relay_id = ? WHERE home_relay_id = ? AND project_id = ?').run(to, from, project).changes;
   }
 
-  return { ofProject, repoint };
+  return { ofProject, claimActivity, repoint };
 }

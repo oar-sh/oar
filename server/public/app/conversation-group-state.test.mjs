@@ -13,6 +13,7 @@ import {
   summarizeGroupMembers,
   toggledGroupFoldChoice,
 } from './conversation-group-state.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 test('a member is waiting before running before error before idle', () => {
   assert.equal(memberStateClass({ pendingCount: 1, processing: true }), 'waiting');
@@ -33,6 +34,14 @@ test('the summary counts the classes and names the strongest', () => {
   assert.equal(groupSummaryText(summarizeGroupMembers(['idle', 'idle', 'idle'])), '3 sessions');
   assert.equal(groupSummaryText(summarizeGroupMembers(['idle'])), '1 session');
   assert.equal(groupSummaryText(summarizeGroupMembers(['running'])), '1 · 1 running');
+  // The same texts, from the catalog.
+  assert.equal(groupSummaryText(summary), `5 · ${[
+    tEn('sidebar.groupSummary.waiting', { count: 1 }),
+    tEn('sidebar.groupSummary.running', { count: 2 }),
+    tEn('sidebar.groupSummary.failed', { count: 1 }),
+  ].reduce((a, b) => tEn('common.sep.list', { a, b }))}`);
+  assert.equal(groupSummaryText(summarizeGroupMembers(['idle', 'idle', 'idle'])), tEn('sidebar.groupSummary.sessions', { count: 3 }));
+  assert.equal(groupSummaryText(summarizeGroupMembers(['idle'])), tEn('sidebar.groupSummary.sessions', { count: 1 }));
   assert.equal(groupSummaryText(summarizeGroupMembers([])), '');
   assert.equal(summarizeGroupMembers(['running', 'error']).strongest, 'running');
   assert.equal(groupIsActive(summarizeGroupMembers(['error', 'idle'])), false);

@@ -4,6 +4,8 @@
 // edge rather than clipped. The entries are buttons, so keyboard users get
 // focus on the first one; a menu of text lines only takes the focus itself.
 
+import { t } from './i18n-core.mjs';
+
 const LONG_PRESS_MS = 500;
 /** How far a finger may wander during a long press, in px on either axis. */
 export const LONG_PRESS_SLOP_PX = 10;
@@ -125,7 +127,7 @@ export function openContextMenu(x, y, items, { documentRef = document, windowRef
     menu.tabIndex = -1;
     if (!label) {
       const lines = [...menu.querySelectorAll('.context-menu-note')].map((line) => line.textContent.trim()).filter(Boolean);
-      menu.setAttribute('aria-label', lines.join('. ') || 'Details');
+      menu.setAttribute('aria-label', lines.join('. ') || t('common.action.details', 'Details'));
     }
   }
   queueMicrotask(() => {

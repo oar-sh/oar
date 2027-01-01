@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { attemptOf, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -121,7 +122,7 @@ test.describe("live tool lines", () => {
       expect(pollBytes).toBeLessThan(POLL_BYTES_BOUND);
       await expectCounts(MAIN_LINES - 1, 50);
       // A sub-agent bubble at the cap says it holds the newest of more.
-      await expect(page.locator(`.subagent-bubble[data-subagent-run-id="${runIds[1]}"] .subagent-bubble-summary`)).toContainText("50+ steps");
+      await expect(page.locator(`.subagent-bubble[data-subagent-run-id="${runIds[1]}"] .subagent-bubble-summary`)).toContainText(tEn("tasks.fold.stepsCapped", { count: 50 }));
       await expect(mainRows.first()).toContainText("widget-main-1.js");
       await expect(subRows(runIds[1]).first()).toContainText(`widget-1-part-${SUB_LINES - 49}`);
       await expect(subRows(runIds[1]).last()).toContainText(`widget-1-part-${SUB_LINES}`);
@@ -169,14 +170,14 @@ test.describe("live tool lines", () => {
       const slider = page.locator("#live-activity-cap-slider");
       await expect(slider).toBeVisible();
       await expect(slider).toHaveValue("50");
-      await expect(page.locator("#live-activity-cap-value")).toHaveText("50 lines");
+      await expect(page.locator("#live-activity-cap-value")).toHaveText(tEn("transcript.liveCap.lines", { count: 50 }));
       await expect(page.locator("#settings-panel-appearance").locator("#live-activity-cap-slider")).toHaveCount(1);
       await shoot(page, `settings-appearance-${name}`, page.locator("#appearance-browser-note"));
     }
     // The far end is no limit, and it is stored.
     const slider = page.locator("#live-activity-cap-slider");
     await slider.fill("510");
-    await expect(page.locator("#live-activity-cap-value")).toHaveText("No limit");
+    await expect(page.locator("#live-activity-cap-value")).toHaveText(tEn("transcript.liveCap.noLimit"));
     expect(await page.evaluate(() => window.localStorage.getItem("copilot_live_activity_cap"))).toBe("0");
     await page.evaluate(() => window.localStorage.removeItem("copilot_live_activity_cap"));
   });

@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { escapeRe, tEn } from './i18n-test-helper.mjs';
 
 import { parsePipelineText } from '../../../shared/pipeline-format.mjs';
 import { generatedPipelineText } from '../../../scripts/pipeline-routing-bench.mjs';
@@ -37,7 +38,7 @@ const hear = (message) => link().onmessage({ data: message });
 const schema = JSON.parse(JSON.stringify(pipelineSchema()));
 const saved = parsePipelineText(generatedPipelineText(3)).model;
 const draftOf = (count) => parsePipelineText(generatedPipelineText(count)).model;
-const savedPipeline = { id: 'ppl_1', key: 'demo', title: 'Demo', version: 1, text: generatedPipelineText(3), model: saved, errors: [], problems: [], state: 'draft', scripts: [] };
+const savedPipeline = { id: 'ppl_1', key: 'demo', title: 'Demo', version: 1, text: generatedPipelineText(3), model: saved, errors: [], problems: [], state: 'draft', scripts: [] }; // i18n-ignore: pipeline state value as data
 
 // The pipeline's read: answered at once, or held until let go.
 let held = null;
@@ -100,7 +101,7 @@ test('a tab that is read-only (narrow) makes the pop-out read-only too', async (
   hear(state('main-b', draftOf(5), { draft: 10, readOnly: true, ack: { [link().posted[0].from]: 99 } }));
   await ticks();
   assert.equal(document.querySelector('[data-canvas-action="arrange"]'), null);
-  assert.match(document.getElementById('messages').textContent, /main window is too narrow/);
+  assert.match(document.getElementById('messages').textContent, new RegExp(escapeRe(tEn('pipelines.editor.readOnlyMainNarrow'))));
 });
 
 // After an edit of its own: the editor loaded again, opened again in the same

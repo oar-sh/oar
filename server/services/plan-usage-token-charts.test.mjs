@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildTokenCharts } from './plan-usage-token-charts.mjs';
+import { escapeRe, tEn } from '../public/app/i18n-test-helper.mjs';
 
 // Counts and costs are made up. Today is Nov 15: the 7 days start Nov 9, the
 // 30 Oct 17, the 90 Aug 18.
@@ -29,6 +30,28 @@ const itemTotal = (item) => Object.values(item.values).reduce((sum, value) => su
 const chartTotal = (chart) => chart.items.reduce((sum, item) => sum + itemTotal(item), 0);
 const round = (value) => Math.round(value * 1e9) / 1e9;
 
+// The catalog's texts the charts are named and noted with.
+const ESTIMATE = { estimate: tEn('planUsage.tokenCharts.geminiEstimate') };
+const NAME = {
+  dailySpend: tEn('planUsage.tokenCharts.name.dailySpend'),
+  moneyShares: tEn('planUsage.tokenCharts.name.moneyShares'),
+  dailyTokens: tEn('planUsage.tokenCharts.name.dailyTokens'),
+  tokenShares: tEn('planUsage.tokenCharts.name.tokenShares'),
+  dailyApi: tEn('planUsage.tokenCharts.name.dailyApi'),
+  sharesApi: tEn('planUsage.tokenCharts.name.sharesApi'),
+  dailyApiEstimate: tEn('planUsage.tokenCharts.name.dailyApiEstimate', ESTIMATE),
+  sharesApiEstimate: tEn('planUsage.tokenCharts.name.sharesApiEstimate', ESTIMATE),
+};
+const win = (name, days) => tEn('planUsage.tokenCharts.windowLabel', { name: NAME[name], days });
+const winOwn = (name, days, key) => tEn('planUsage.tokenCharts.windowLabelOwnKey', { name: NAME[name], days, key });
+const windowItem = (days) => tEn('planUsage.tokenCharts.windowItem', { days });
+const since = (day) => tEn('planUsage.tokenCharts.countingSince', { day });
+const unpricedTokens = (tokens) => tEn('planUsage.tokenCharts.unpricedTokens', { tokens });
+const unpricedModels = (model, tokens) => tEn('planUsage.tokenCharts.unpricedModels', { models: tEn('planUsage.tokenCharts.unpricedModel', { model, tokens }) });
+const oneUnpricedModel = tEn('planUsage.tokenCharts.unpricedModelCount', { count: 1 });
+const TWIN_NOTE = tEn('planUsage.tokenCharts.twinNote');
+const BACKFILL_NOTE = tEn('planUsage.tokenCharts.backfillNote');
+
 // One day in each window's own stretch: Nov 12 (7), Oct 20 (30), Sep 1 (90).
 const SPREAD = [
   row('2026-11-12', 'm', { input: 100, output: 10, cost: 1 }),
@@ -38,14 +61,14 @@ const SPREAD = [
 
 test('per provider: money on the tabs whose turns carry a cost, tokens on Copilot and Cursor', () => {
   const cases = [
-    ['claude-api', 'usd', 'claude-api-daily-spend-30d', 'Daily spend, last 30 days', 'claude-api-spend-shares-30d', 'Where the money goes, last 30 days'],
-    ['grok', 'usd', 'grok-daily-spend-30d', 'Daily spend, last 30 days', 'grok-spend-shares-30d', 'Where the money goes, last 30 days'],
-    ['openai', 'usd', 'openai-daily-spend-30d', 'Daily spend, last 30 days', 'openai-spend-shares-30d', 'Where the money goes, last 30 days'],
-    ['claude', 'usd', 'claude-daily-spend-30d', 'Daily use at API prices, last 30 days', 'claude-spend-shares-30d', 'Where it would go at API prices, last 30 days'],
-    ['claude-cloud', 'usd', 'claude-cloud-daily-spend-30d', 'Daily use at API prices, last 30 days', 'claude-cloud-spend-shares-30d', 'Where it would go at API prices, last 30 days'],
-    ['gemini-plan', 'usd', 'gemini-plan-daily-spend-30d', 'Daily use at API prices (estimate, unconfirmed), last 30 days', 'gemini-plan-spend-shares-30d', 'Where it would go at API prices (estimate, unconfirmed), last 30 days'],
-    ['github', 'tokens', 'github-daily-tokens-30d', 'Daily tokens, last 30 days', 'github-token-shares-30d', 'Where the tokens go, last 30 days'],
-    ['cursor', 'tokens', 'cursor-daily-tokens-30d', 'Daily tokens, last 30 days', 'cursor-token-shares-30d', 'Where the tokens go, last 30 days'],
+    ['claude-api', 'usd', 'claude-api-daily-spend-30d', win('dailySpend', 30), 'claude-api-spend-shares-30d', win('moneyShares', 30)],
+    ['grok', 'usd', 'grok-daily-spend-30d', win('dailySpend', 30), 'grok-spend-shares-30d', win('moneyShares', 30)],
+    ['openai', 'usd', 'openai-daily-spend-30d', win('dailySpend', 30), 'openai-spend-shares-30d', win('moneyShares', 30)],
+    ['claude', 'usd', 'claude-daily-spend-30d', win('dailyApi', 30), 'claude-spend-shares-30d', win('sharesApi', 30)],
+    ['claude-cloud', 'usd', 'claude-cloud-daily-spend-30d', win('dailyApi', 30), 'claude-cloud-spend-shares-30d', win('sharesApi', 30)],
+    ['gemini-plan', 'usd', 'gemini-plan-daily-spend-30d', win('dailyApiEstimate', 30), 'gemini-plan-spend-shares-30d', win('sharesApiEstimate', 30)],
+    ['github', 'tokens', 'github-daily-tokens-30d', win('dailyTokens', 30), 'github-token-shares-30d', win('tokenShares', 30)],
+    ['cursor', 'tokens', 'cursor-daily-tokens-30d', win('dailyTokens', 30), 'cursor-token-shares-30d', win('tokenShares', 30)],
   ];
   for (const [provider, unit, dailyId, dailyLabel, splitId, splitLabel] of cases) {
     const charts = byId(buildTokenCharts(groupOf(provider, SPREAD), { today: TODAY }));
@@ -55,9 +78,9 @@ test('per provider: money on the tabs whose turns carry a cost, tokens on Copilo
     assert.deepEqual([daily.kind, daily.unit, daily.label, split.kind, split.unit, split.label], ['columns', unit, dailyLabel, 'share', unit, splitLabel], provider);
   }
   const claude = byId(buildTokenCharts(groupOf('claude', SPREAD), { today: TODAY }));
-  assert.match(claude['claude-daily-spend-30d'].note, /^Claude Code's figure at API prices; the subscription is billed flat, this is not charged\./);
-  assert.match(byId(buildTokenCharts(groupOf('claude-api', SPREAD), { today: TODAY }))['claude-api-daily-spend-30d'].note, /^Claude Code's estimate of the turns on this key\./);
-  assert.match(byId(buildTokenCharts(groupOf('github', SPREAD), { today: TODAY }))['github-daily-tokens-30d'].note, /^Copilot reports no cost per turn; tokens are what the turns ran\./);
+  assert.match(claude['claude-daily-spend-30d'].note, new RegExp(`^${escapeRe(tEn('planUsage.tokenCharts.figure.apiPrices'))}`));
+  assert.match(byId(buildTokenCharts(groupOf('claude-api', SPREAD), { today: TODAY }))['claude-api-daily-spend-30d'].note, new RegExp(`^${escapeRe(tEn('planUsage.tokenCharts.figure.claudeApi'))}`));
+  assert.match(byId(buildTokenCharts(groupOf('github', SPREAD), { today: TODAY }))['github-daily-tokens-30d'].note, new RegExp(`^${escapeRe(tEn('planUsage.tokenCharts.figure.noCostPerTurn', { who: 'Copilot' }))}`));
   // Tokens: all four kinds summed, cache reads included.
   const cursor = byId(buildTokenCharts(groupOf('cursor', [row('2026-11-15', 'm', { input: 1, output: 2, cacheWrite: 3, cacheRead: 4, cost: 9 })]), { today: TODAY }));
   assert.deepEqual(cursor['cursor-daily-tokens-7d'].items.at(-1).values, { 'model:m': 10 });
@@ -123,7 +146,7 @@ test('series: every model of the 90 days, largest first, the same in every windo
   // The split is one line cut into the same series, so in the same colours.
   assert.equal(charts[1].kind, 'share');
   assert.deepEqual(charts[1].series, dailies[0].series);
-  assert.deepEqual(charts[1].items, [{ key: 'last-7d', label: 'Last 7 days', values: { 'model:e': 0, 'model:d': 6, 'model:b': 5, 'model:c': 2, 'model:a': 1 } }]);
+  assert.deepEqual(charts[1].items, [{ key: 'last-7d', label: windowItem(7), values: { 'model:e': 0, 'model:d': 6, 'model:b': 5, 'model:c': 2, 'model:a': 1 } }]);
   // A dated and an undated id with one name are one series and one bar.
   const label = (model) => (model.startsWith('claude-opus-5-5') ? 'Opus 5.5' : model);
   const merged = buildTokenCharts(groupOf('claude', [
@@ -132,7 +155,7 @@ test('series: every model of the 90 days, largest first, the same in every windo
   ]), { today: TODAY, modelLabel: label });
   assert.deepEqual(merged[0].series, [{ key: 'model:Opus 5.5', label: 'Opus 5.5' }]);
   assert.deepEqual(merged[0].items.at(-1).values, { 'model:Opus 5.5': 3 });
-  assert.deepEqual(merged[1].items, [{ key: 'last-7d', label: 'Last 7 days', values: { 'model:Opus 5.5': 3 } }]);
+  assert.deepEqual(merged[1].items, [{ key: 'last-7d', label: windowItem(7), values: { 'model:Opus 5.5': 3 } }]);
 });
 
 test('the split adds up to the daily chart over the same window, money and tokens', () => {
@@ -158,7 +181,7 @@ test('cost: NULL counts 0 and the unpriced tokens are named; a cost tab without 
   const claude = byId(buildTokenCharts(groupOf('claude', [
     row('2026-11-15', 'opus', { input: 1000, output: 200, cost: 0.5, unknown: 12_300 }),
   ]), { today: TODAY }));
-  assert.match(claude['claude-daily-spend-7d'].note, /12\.3k tokens without a price are not in the chart\.$/);
+  assert.match(claude['claude-daily-spend-7d'].note, new RegExp(`${escapeRe(unpricedTokens('12.3k'))}$`));
   // Grok: a day with tokens and no cost counts 0, and its tokens are named.
   const grok = byId(buildTokenCharts(groupOf('grok', [
     row('2026-11-14', 'grok-5', { input: 900, output: 100, cost: 0.2 }),
@@ -167,15 +190,15 @@ test('cost: NULL counts 0 and the unpriced tokens are named; a cost tab without 
   ]), { today: TODAY }));
   const daily = grok['grok-daily-spend-7d'];
   assert.deepEqual(daily.items.at(-1).values, { 'model:grok-5': 0 });
-  assert.equal(daily.note, "The cost Grok's agent reports per turn. Counting since Nov 14. 4.7k tokens without a price are not in the chart.");
+  assert.equal(daily.note, `${tEn('planUsage.tokenCharts.figure.grok')} ${since('Nov 14')} ${unpricedTokens('4.7k')}`);
   // The split gives the model without a cost no part and counts it.
   const split = grok['grok-spend-shares-7d'];
   assert.deepEqual(split.items.map((item) => item.values), [{ 'model:grok-5': 0.2 }]);
-  assert.equal(split.note, '1 model without a cost is not in the chart.');
+  assert.equal(split.note, oneUnpricedModel);
   // No cost in the 90 days at all: tokens, with a note saying why.
   const fallback = byId(buildTokenCharts(groupOf('grok', [row('2026-11-15', 'grok-5', { input: 10, output: 2 })]), { today: TODAY }));
   assert.equal(fallback['grok-daily-tokens-7d'].unit, 'tokens');
-  assert.match(fallback['grok-daily-tokens-7d'].note, /^Grok reported no cost for these turns; tokens are what they ran\./);
+  assert.match(fallback['grok-daily-tokens-7d'].note, new RegExp(`^${escapeRe(tEn('planUsage.tokenCharts.figure.noCostReported', { who: 'Grok' }))}`));
   assert.ok(fallback['grok-token-shares-7d']);
 });
 
@@ -186,29 +209,37 @@ test('Gemini plan: the estimate at API prices with its note; each model without 
     row('2026-11-15', 'gemini-9-ultra-high', { input: 1200, output: 34, unknown: 1234 }),
   ]), { today: TODAY }));
   const daily = charts['gemini-plan-daily-spend-7d'];
-  assert.deepEqual([daily.unit, daily.label], ['usd', 'Daily use at API prices (estimate, unconfirmed), last 7 days']);
-  assert.equal(daily.note, "OAR's estimate, unconfirmed, of each turn at Gemini API prices; the plan is billed flat, this is not charged."
-    + ' Counting since Nov 14. 1.2k tokens without a price are not in the chart. Without a price: gemini-9-ultra-high (1.2k tokens).');
+  assert.deepEqual([daily.unit, daily.label], ['usd', win('dailyApiEstimate', 7)]);
+  assert.equal(daily.note, [
+    tEn('planUsage.tokenCharts.figure.geminiPlan', ESTIMATE),
+    since('Nov 14'),
+    unpricedTokens('1.2k'),
+    unpricedModels('gemini-9-ultra-high', '1.2k'),
+  ].join(' '));
   assert.deepEqual(daily.items.at(-1).values, { 'model:gemini-4-neon-high': 0.0075 });
   const split = charts['gemini-plan-spend-shares-7d'];
-  assert.equal(split.label, 'Where it would go at API prices (estimate, unconfirmed), last 7 days');
-  assert.equal(split.note, '1 model without a cost is not in the chart. Without a price: gemini-9-ultra-high (1.2k tokens).');
+  assert.equal(split.label, win('sharesApiEstimate', 7));
+  assert.equal(split.note, `${oneUnpricedModel} ${unpricedModels('gemini-9-ultra-high', '1.2k')}`);
   // The token twin is the Claude tabs' own, the unpriced model in it too.
   assert.deepEqual(daily.tokens.series.map((entry) => entry.key), ['model:gemini-4-neon-high', 'model:gemini-9-ultra-high']);
-  assert.equal(daily.tokens.note, 'Input, output, cache reads and cache writes together. Counting since Nov 14.');
+  assert.equal(daily.tokens.note, `${TWIN_NOTE} ${since('Nov 14')}`);
   // A day before the estimates began has no cost and is not named.
   const early = byId(buildTokenCharts(groupOf('gemini-plan', [
     row('2026-11-14', 'gemini-4-neon-high', { input: 500 }),
     row('2026-11-15', 'gemini-4-neon-high', { input: 1000, cost: 0.003 }),
   ]), { today: TODAY }));
   assert.equal(early['gemini-plan-spend-shares-7d'].note, null);
-  assert.doesNotMatch(early['gemini-plan-daily-spend-7d'].note, /Without a price/);
+  assert.doesNotMatch(early['gemini-plan-daily-spend-7d'].note, new RegExp(escapeRe(tEn('planUsage.tokenCharts.unpricedModels', { models: '' }).replace(/\.$/, '').trim())));
   // Only unpriced models in the 90 days: tokens, each model named.
   const none = byId(buildTokenCharts(groupOf('gemini-plan', [row('2026-11-15', 'gemini-9-ultra-high', { input: 80, output: 20, unknown: 100 })]), { today: TODAY }));
   const tokens = none['gemini-plan-daily-tokens-7d'];
   assert.equal(tokens.unit, 'tokens');
-  assert.equal(tokens.note, 'Gemini (Google AI plan) turns here have no estimate at API prices; tokens are what they ran. Counting since Nov 15. Without a price: gemini-9-ultra-high (100 tokens).');
-  assert.equal(none['gemini-plan-token-shares-7d'].note, 'Without a price: gemini-9-ultra-high (100 tokens).');
+  assert.equal(tokens.note, [
+    tEn('planUsage.tokenCharts.figure.noEstimate', { who: tEn('planUsage.tokenCharts.provider.geminiPlan') }),
+    since('Nov 15'),
+    unpricedModels('gemini-9-ultra-high', '100'),
+  ].join(' '));
+  assert.equal(none['gemini-plan-token-shares-7d'].note, unpricedModels('gemini-9-ultra-high', '100'));
 });
 
 test('the tokens split: one line by model, all four kinds of tokens; copied days say their input holds cache writes', () => {
@@ -217,7 +248,7 @@ test('the tokens split: one line by model, all four kinds of tokens; copied days
   ]), { today: TODAY }));
   const split = charts['cursor-token-shares-7d'];
   assert.deepEqual(split.series, [{ key: 'model:composer-2', label: 'composer-2' }]);
-  assert.deepEqual(split.items, [{ key: 'last-7d', label: 'Last 7 days', values: { 'model:composer-2': 42 } }]);
+  assert.deepEqual(split.items, [{ key: 'last-7d', label: windowItem(7), values: { 'model:composer-2': 42 } }]);
   assert.equal(split.note, null);
   // Claude API copied days without any cost fall back to tokens, and the
   // split names the copied days; a window without them does not.
@@ -225,7 +256,7 @@ test('the tokens split: one line by model, all four kinds of tokens; copied days
     row('2026-10-20', 'sonnet', { input: 500, output: 10, backfill: true }),
     row('2026-11-15', 'sonnet', { input: 5, output: 1, cacheWrite: 4 }),
   ]), { today: TODAY }));
-  assert.equal(copied['claude-api-token-shares-30d'].note, 'On the days copied from before the upgrade, input includes cache writes.');
+  assert.equal(copied['claude-api-token-shares-30d'].note, BACKFILL_NOTE);
   assert.equal(copied['claude-api-token-shares-7d'].note, null);
 });
 
@@ -239,24 +270,24 @@ test('an own key: its own ids and label, none of the plan\'s figures', () => {
     'github-daily-tokens-byok-openai-90d', 'github-token-shares-byok-openai-90d',
   ]);
   const daily = charts['github-daily-tokens-byok-openai-30d'];
-  assert.equal(daily.label, 'Daily tokens, last 30 days — own OpenAI key');
-  assert.equal(charts['github-token-shares-byok-openai-30d'].label, 'Where the tokens go, last 30 days — own OpenAI key');
-  assert.match(daily.note, /^The own OpenAI key reports no cost per turn/);
+  assert.equal(daily.label, winOwn('dailyTokens', 30, 'OpenAI'));
+  assert.equal(charts['github-token-shares-byok-openai-30d'].label, winOwn('tokenShares', 30, 'OpenAI'));
+  assert.match(daily.note, new RegExp(`^${escapeRe(tEn('planUsage.tokenCharts.figure.noCostPerTurn', { who: tEn('planUsage.tokenCharts.ownKeyWho', { key: 'OpenAI' }) }))}`));
   assert.equal(chartTotal(daily), 8);
   assert.equal(chartTotal(byId(buildTokenCharts(plan, { today: TODAY }))['github-daily-tokens-30d']), 110);
   // OpenAI images book under billing "image": not an own key, so no "own" label.
   const images = buildTokenCharts(groupOf('openai', [row('2026-11-15', 'gpt-image-2', { cost: 0.04 })], { billing: 'image' }), { today: TODAY });
-  assert.deepEqual([images[0].id, images[0].label], ['openai-daily-spend-image-7d', 'Daily spend, last 7 days']);
+  assert.deepEqual([images[0].id, images[0].label], ['openai-daily-spend-image-7d', win('dailySpend', 7)]);
 });
 
 test('"Counting since" only when the first day is inside that window', () => {
   const charts = byId(buildTokenCharts(groupOf('grok', [row('2026-11-12', 'm', { cost: 1 })], { since: '2026-10-29' }), { today: TODAY }));
-  assert.doesNotMatch(charts['grok-daily-spend-7d'].note, /Counting since/);
-  assert.match(charts['grok-daily-spend-30d'].note, /Counting since Oct 29\./);
-  assert.match(charts['grok-daily-spend-90d'].note, /Counting since Oct 29\./);
+  assert.doesNotMatch(charts['grok-daily-spend-7d'].note, new RegExp(escapeRe(since('Oct 29'))));
+  assert.match(charts['grok-daily-spend-30d'].note, new RegExp(escapeRe(since('Oct 29'))));
+  assert.match(charts['grok-daily-spend-90d'].note, new RegExp(escapeRe(since('Oct 29'))));
   // The first day on the window's first day: the window is full.
   const full = byId(buildTokenCharts(groupOf('grok', [row('2026-11-12', 'm', { cost: 1 })], { since: '2026-11-09' }), { today: TODAY }));
-  assert.doesNotMatch(full['grok-daily-spend-7d'].note, /Counting since/);
+  assert.doesNotMatch(full['grok-daily-spend-7d'].note, new RegExp(escapeRe(since('Nov 9'))));
 });
 
 // Two models over two days of the 7 days, one day before them, and a model
@@ -273,14 +304,14 @@ const TWIN_ROWS = [
 test('token twin: every kind of money tab carries one per money chart, the four kinds summed by model over the same days', () => {
   const cases = [
     // A subscription at API prices, an API key, the model-bridge tabs, Codex.
-    ['claude', 'Daily use at API prices'],
-    ['claude-cloud', 'Daily use at API prices'],
-    ['gemini-plan', 'Daily use at API prices (estimate, unconfirmed)'],
-    ['claude-api', 'Daily spend'],
-    ['grok', 'Daily spend'],
-    ['openai-api', 'Daily spend'],
-    ['gemini', 'Daily spend'],
-    ['openai-codex', 'Daily spend'],
+    ['claude', 'dailyApi'],
+    ['claude-cloud', 'dailyApi'],
+    ['gemini-plan', 'dailyApiEstimate'],
+    ['claude-api', 'dailySpend'],
+    ['grok', 'dailySpend'],
+    ['openai-api', 'dailySpend'],
+    ['gemini', 'dailySpend'],
+    ['openai-codex', 'dailySpend'],
   ];
   for (const [provider, moneyName] of cases) {
     const charts = buildTokenCharts(groupOf(provider, TWIN_ROWS), { today: TODAY });
@@ -300,21 +331,21 @@ test('token twin: every kind of money tab carries one per money chart, the four 
     }
     const byChart = byId(charts);
     const daily = byChart[`${provider}-daily-spend-7d`];
-    assert.equal(daily.label, `${moneyName}, last 7 days`, provider);
-    assert.deepEqual([daily.tokens.id, daily.tokens.label], [`${provider}-daily-tokens-7d`, 'Daily tokens, last 7 days'], provider);
+    assert.equal(daily.label, win(moneyName, 7), provider);
+    assert.deepEqual([daily.tokens.id, daily.tokens.label], [`${provider}-daily-tokens-7d`, win('dailyTokens', 7)], provider);
     assert.deepEqual(daily.tokens.items.slice(-2), [
       { key: '2026-11-14', label: 'Nov 14', values: { 'model:big': 550, 'model:small': 55, 'model:free': 0 } },
       { key: '2026-11-15', label: 'Nov 15', values: { 'model:big': 5500, 'model:small': 0, 'model:free': 10 } },
     ], provider);
-    assert.equal(daily.tokens.note, 'Input, output, cache reads and cache writes together.', provider);
+    assert.equal(daily.tokens.note, TWIN_NOTE, provider);
     const split = byChart[`${provider}-spend-shares-7d`];
     assert.deepEqual(split.tokens, {
       id: `${provider}-token-shares-7d`,
-      label: 'Where the tokens go, last 7 days',
+      label: win('tokenShares', 7),
       kind: 'share',
       unit: 'tokens',
       series: [{ key: 'model:big', label: 'big' }, { key: 'model:small', label: 'small' }, { key: 'model:free', label: 'free' }],
-      items: [{ key: 'last-7d', label: 'Last 7 days', values: { 'model:big': 6050, 'model:small': 55, 'model:free': 10 } }],
+      items: [{ key: 'last-7d', label: windowItem(7), values: { 'model:big': 6050, 'model:small': 55, 'model:free': 10 } }],
       note: null,
       summary: null,
       windowDays: 7,
@@ -332,7 +363,7 @@ test('token twin: the money charts themselves are what they were without it', ()
   assert.ok(dailyTwin);
   assert.deepEqual(daily, {
     id: 'claude-api-daily-spend-7d',
-    label: 'Daily spend, last 7 days',
+    label: win('dailySpend', 7),
     kind: 'columns',
     unit: 'usd',
     series: [{ key: 'model:big', label: 'big' }, { key: 'model:small', label: 'small' }],
@@ -341,7 +372,7 @@ test('token twin: the money charts themselves are what they were without it', ()
       { key: '2026-11-14', label: 'Nov 14', values: { 'model:big': 2, 'model:small': 0.5 } },
       { key: '2026-11-15', label: 'Nov 15', values: { 'model:big': 3, 'model:small': 0 } },
     ],
-    note: "Claude Code's estimate of the turns on this key. 10 tokens without a price are not in the chart.",
+    note: `${tEn('planUsage.tokenCharts.figure.claudeApi')} ${unpricedTokens('10')}`,
     summary: null,
     windowDays: 7,
   });
@@ -349,12 +380,12 @@ test('token twin: the money charts themselves are what they were without it', ()
   assert.ok(splitTwin);
   assert.deepEqual(split, {
     id: 'claude-api-spend-shares-7d',
-    label: 'Where the money goes, last 7 days',
+    label: win('moneyShares', 7),
     kind: 'share',
     unit: 'usd',
     series: [{ key: 'model:big', label: 'big' }, { key: 'model:small', label: 'small' }],
-    items: [{ key: 'last-7d', label: 'Last 7 days', values: { 'model:big': 5, 'model:small': 0.5 } }],
-    note: '1 model without a cost is not in the chart.',
+    items: [{ key: 'last-7d', label: windowItem(7), values: { 'model:big': 5, 'model:small': 0.5 } }],
+    note: oneUnpricedModel,
     summary: null,
     windowDays: 7,
   });
@@ -366,18 +397,18 @@ test('token twin: its notes say since when and name the copied days; an own key 
     row('2026-10-20', 'sonnet', { input: 500, output: 10, cost: 1, backfill: true }),
     row('2026-11-15', 'sonnet', { input: 5, output: 1, cacheWrite: 4, cost: 0.1 }),
   ]), { today: TODAY }));
-  assert.equal(charts['claude-api-daily-spend-7d'].tokens.note, 'Input, output, cache reads and cache writes together.');
-  assert.equal(charts['claude-api-daily-spend-30d'].tokens.note, 'Input, output, cache reads and cache writes together. Counting since Oct 20.');
+  assert.equal(charts['claude-api-daily-spend-7d'].tokens.note, TWIN_NOTE);
+  assert.equal(charts['claude-api-daily-spend-30d'].tokens.note, `${TWIN_NOTE} ${since('Oct 20')}`);
   assert.equal(charts['claude-api-spend-shares-7d'].tokens.note, null);
-  assert.equal(charts['claude-api-spend-shares-30d'].tokens.note, 'On the days copied from before the upgrade, input includes cache writes.');
+  assert.equal(charts['claude-api-spend-shares-30d'].tokens.note, BACKFILL_NOTE);
   const own = byId(buildTokenCharts(groupOf('grok', [row('2026-11-15', 'm', { input: 7, output: 1, cost: 0.2 })], { billing: 'byok-openai' }), { today: TODAY }));
   assert.deepEqual(
     [own['grok-daily-spend-byok-openai-7d'].tokens.id, own['grok-daily-spend-byok-openai-7d'].tokens.label],
-    ['grok-daily-tokens-byok-openai-7d', 'Daily tokens, last 7 days — own OpenAI key'],
+    ['grok-daily-tokens-byok-openai-7d', winOwn('dailyTokens', 7, 'OpenAI')],
   );
   assert.deepEqual(
     [own['grok-spend-shares-byok-openai-7d'].tokens.id, own['grok-spend-shares-byok-openai-7d'].tokens.label],
-    ['grok-token-shares-byok-openai-7d', 'Where the tokens go, last 7 days — own OpenAI key'],
+    ['grok-token-shares-byok-openai-7d', winOwn('tokenShares', 7, 'OpenAI')],
   );
 });
 
@@ -408,6 +439,19 @@ test('token twin: none on a tab whose charts are tokens, none for a window witho
   assert.equal(images.length, 6);
   for (const chart of images) {
     assert.equal('tokens' in chart, false, chart.id);
-    assert.equal(chart.tokensNote, 'Image calls are priced per image and have no token count: these figures stay in money.', chart.id);
+    assert.equal(chart.tokensNote, tEn('planUsage.tokenCharts.imageTokensNote'), chart.id);
+  }
+});
+
+test('buildTokenCharts threads the locale: en and no locale agree, pt falls back to English', () => {
+  for (const group of [
+    groupOf('gemini-plan', [row('2026-11-14', 'a', { input: 10, output: 1, cost: 0.5 }), row('2026-11-15', 'b', { input: 5, output: 1, unknown: 6 })]),
+    groupOf('github', SPREAD, { billing: 'byok-openai', since: '2026-10-01' }),
+    groupOf('openai', [row('2026-11-15', 'gpt-image-2', { cost: 0.04 })], { billing: 'image' }),
+  ]) {
+    const plain = buildTokenCharts(group, { today: TODAY });
+    assert.ok(plain.length, group.provider);
+    assert.deepEqual(buildTokenCharts(group, { today: TODAY, locale: 'en' }), plain, group.provider);
+    assert.deepEqual(buildTokenCharts(group, { today: TODAY, locale: 'pt' }), plain, group.provider);
   }
 });

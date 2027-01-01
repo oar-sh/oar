@@ -13,8 +13,16 @@
 //   `claimed: 'now'`). One push per card: the card's relay pushes first,
 //   and only one paired relay ever holds the claim.
 //
-// A sweep with neither question subscribers nor a connected browser does
-// nothing. Everything here is in memory: after a restart, a card this relay
+// A bot with "Approval cards" on counts as one that can push
+// (push.botsTakeRemoteCards, set by telegram-bot-outbound.mjs
+// decorateBotNotices): the read then asks `&answer=1` too, so an approval
+// comes with its choices, and notifyRemoteCard hands the card to the bots.
+// A card pushed from here that is no longer pending there is handed to
+// push.remoteCardClosed (`answered`, or `closed` once it is gone), which
+// edits the bots' messages about it.
+//
+// A sweep with neither question subscribers, such a bot nor a connected
+// browser does nothing. Everything here is in memory: after a restart, a card this relay
 // claimed before comes back `claimed: 'before'` and is not pushed again.
 
 import { INBOX_REMOTE_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
@@ -86,9 +94,9 @@ export function createRemoteInboxWatchService({
     }
   }
 
-  async function readRelay(relay, withPush) {
+  async function readRelay(relay, withPush, withAnswer) {
     // The same items the Inbox lists, verifications and pending commit checks too (the badge counts them).
-    const path = `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=${OWNER_VERIFY_KIND},${COMMIT_PENDING_KIND}${withPush ? '&push=1' : ''}`;
+    const path = `${RELAY_ASK_REMOTE_PATHS.inbox}?kinds=${OWNER_VERIFY_KIND},${COMMIT_PENDING_KIND}${withPush ? '&push=1' : ''}${withAnswer ? '&answer=1' : ''}`;
     try {
       const response = await client.request(relay, 'GET', path, { timeoutMs: REQUEST_TIMEOUT_MS });
       return Array.isArray(response?.items) ? response.items : [];
@@ -132,7 +140,8 @@ export function createRemoteInboxWatchService({
 
   /** One sweep; resolves `{ skipped }` or `{ changed, relays }`. */
   async function sweep() {
-    const withPush = safe(() => push?.hasQuestionSubscribers?.() === true, false);
+    const withBots = safe(() => push?.botsTakeRemoteCards?.() === true, false);
+    const withPush = withBots || safe(() => push?.hasQuestionSubscribers?.() === true, false);
     if (!withPush && !safe(() => hasSockets() === true, false)) return { skipped: true };
     const relays = safe(() => registry.list() || [], [])
       .filter((relay) => relay?.id && !UNREACHABLE_STATES.has(toText(relay.lastStatus).toLowerCase()));
@@ -144,14 +153,20 @@ export function createRemoteInboxWatchService({
     async function worker() {
       while (queue.length) {
         const relay = queue.shift();
-        const items = await readRelay(relay, withPush);
+        const items = await readRelay(relay, withPush, withBots);
         // A relay that did not answer keeps what it listed last.
         if (!items) continue;
         const pending = items.filter((item) => toText(item?.status) === 'pending' && toText(item?.id));
         const keys = new Set(pending.map((item) => `${relay.id}:${toText(item.id)}`));
         pendingByRelay.set(relay.id, keys);
+        const prefix = `${relay.id}:`;
         for (const key of [...pushed, ...deferred]) {
-          if (key.startsWith(`${relay.id}:`) && !keys.has(key)) {
+          if (key.startsWith(prefix) && !keys.has(key)) {
+            if (pushed.has(key)) {
+              const id = key.slice(prefix.length);
+              const answered = items.some((item) => toText(item?.id) === id && toText(item?.status) === 'answered');
+              safe(() => push?.remoteCardClosed?.({ relay, id, status: answered ? 'answered' : 'closed' }), null);
+            }
             pushed.delete(key);
             deferred.delete(key);
           }

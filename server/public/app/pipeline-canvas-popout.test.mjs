@@ -7,6 +7,7 @@ import { pipelineSchema } from '../../routes/pipeline-routes.mjs';
 import { withAutoLayout } from './pipeline-model-edit.mjs';
 import { bindCanvas, renderCanvas } from './pipeline-canvas.mjs';
 import { canvasWindowName, createCanvasLink, pipelineCanvasLink, popoutHears, readPipelineDeepLink } from './pipelines-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 const schema = JSON.parse(JSON.stringify(pipelineSchema()));
 const MODEL = withAutoLayout(parsePipelineText([
@@ -103,7 +104,7 @@ test('the window button: pop-out, full screen or close after the zoom buttons; a
   const host = window.document.createElement('div');
   host.append(renderCanvas(window.document, { model: MODEL, schema, windowTool: 'popout', readOnly: true }));
   window.document.body.append(host);
-  assert.equal(host.querySelector('[data-canvas-action="popout"]').getAttribute('aria-label'), 'Open the canvas in a window of its own');
+  assert.equal(host.querySelector('[data-canvas-action="popout"]').getAttribute('aria-label'), tEn('pipelineEditor.canvas.popout'));
   const calls = [];
   const was = globalThis.Element;
   globalThis.Element = window.Element;

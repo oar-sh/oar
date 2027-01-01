@@ -1,3 +1,4 @@
+import { t, tp } from './i18n-core.mjs';
 import { sortTabsByLabel } from './tab-strip-fade.mjs';
 
 // New models and the background model check, the browser side: the Select
@@ -35,10 +36,10 @@ const MODEL_TAB_LABELS = Object.freeze({
   cursor: 'Cursor',
   grok: 'Grok',
   deepseek: 'DeepSeek',
-  'gemini-plan': 'Gemini (Google AI plan)',
+  'gemini-plan': t('newChat.models.planLabel', '{provider} ({plan} plan)', { provider: 'Gemini', plan: 'Google AI' }),
   gemini: 'Gemini API',
-  'openai-api': 'OpenAI API (Claude Code engine)',
-  'openai-codex': 'OpenAI API (Codex engine)',
+  'openai-api': t('newChat.bridge.engineLabel', '{provider} ({engine} engine)', { provider: 'OpenAI API', engine: 'Claude Code' }),
+  'openai-codex': t('newChat.bridge.engineLabel', '{provider} ({engine} engine)', { provider: 'OpenAI API', engine: 'Codex' }),
   'codex-plan': 'Codex',
 });
 
@@ -191,7 +192,7 @@ export function isUnseenModelRow(row, unseenIds) {
 }
 
 export function renderNewModelChipHtml() {
-  return ' <span class="model-reasoning-chip model-reasoning-chip-new">New</span>';
+  return ` <span class="model-reasoning-chip model-reasoning-chip-new">${escapeHtml(t('newChat.models.newTag', 'New'))}</span>`;
 }
 
 /** The switch row at the top of a provider tab; Save sends its state. */
@@ -202,8 +203,8 @@ export function renderModelAutoEnableRowHtml(tab, checked) {
     <label class="model-auto-enable-row">
       <input class="model-auto-enable-toggle" type="checkbox" data-auto-enable-tab="${escapeHtml(key)}" ${checked ? 'checked' : ''}>
       <span class="model-auto-enable-copy">
-        <span class="model-auto-enable-title">Turn new models on automatically</span>
-        <span class="model-auto-enable-help">While this is on, a ${escapeHtml(label)} model found from now on starts on. A model you turned off stays off either way.</span>
+        <span class="model-auto-enable-title">${escapeHtml(t('newChat.models.autoEnableTitle', 'Turn new models on automatically'))}</span>
+        <span class="model-auto-enable-help">${escapeHtml(t('newChat.models.autoEnableHelp', 'While this is on, a {provider} model found from now on starts on. A model you turned off stays off either way.', { provider: label }))}</span>
       </span>
     </label>
   `;
@@ -353,7 +354,7 @@ const MODEL_DISCOVERY_FAILURES = Object.freeze([
   ['grokModelDiscovery', 'Grok'],
   ['deepseekModelDiscovery', 'DeepSeek'],
   ['claudeApiModelDiscovery', 'Claude API'],
-  ['geminiPlanModelDiscovery', 'Gemini (Google AI plan)'],
+  ['geminiPlanModelDiscovery', MODEL_TAB_LABELS['gemini-plan']],
   ['geminiApiModelDiscovery', 'Gemini API'],
   ['openaiApiModelDiscovery', 'OpenAI API'],
 ]);
@@ -366,12 +367,12 @@ export function modelDiscoveryFailureNotices(payload) {
   const notices = [];
   const openai = payload?.openAIModelDiscovery;
   if (openai && openai.ok === false) {
-    notices.push(`GitHub models refreshed, but OpenAI model discovery failed. Cached OpenAI models were kept: ${openai.error || 'unknown error'}`);
+    notices.push(t('newChat.models.openaiDiscoveryFailed', 'GitHub models refreshed, but OpenAI model discovery failed. Cached OpenAI models were kept: {error}', { error: openai.error || t('common.error.unknown', 'unknown error') }));
   }
   for (const [field, label] of MODEL_DISCOVERY_FAILURES) {
     const discovery = payload?.[field];
     if (discovery && discovery.ok === false && !discovery.skipped) {
-      notices.push(`${label} model discovery failed. Cached ${label} models were kept: ${discovery.error || 'unknown error'}`);
+      notices.push(t('newChat.models.discoveryFailed', '{provider} model discovery failed. Cached {provider} models were kept: {error}', { provider: label, error: discovery.error || t('common.error.unknown', 'unknown error') }));
     }
   }
   return notices;
@@ -416,7 +417,7 @@ export function renderModelVariantCheckboxHtml(row, selectedVariantIds) {
 /** The tab's warning while every model the user had on has vanished. */
 export function renderModelFallbackWarningHtml(fellBack) {
   if (fellBack !== true) return '';
-  return '<div class="model-fallback-warning" style="font-size:0.78rem;color:var(--warn,#f7c873)">⚠️ None of the models you turned on are offered any more. Turn on others.</div>';
+  return `<div class="model-fallback-warning" style="font-size:0.78rem;color:var(--warn,#f7c873)">⚠️ ${escapeHtml(t('newChat.models.fallbackWarning', 'None of the models you turned on are offered any more. Turn on others.'))}</div>`;
 }
 
 // The tab of a provider id whose tab is named differently; the others share it.
@@ -444,8 +445,10 @@ function newModelsEntries(newModels) {
  */
 export function buildNewModelsToastText(newModels) {
   return newModelsEntries(newModels)
-    .map(({ count, label, on }) => `${count} new ${label} ${count === 1 ? 'model' : 'models'} (${on ? 'on' : 'off'})`)
-    .join(', ');
+    .map(({ count, label, on }) => (on
+      ? tp('newChat.models.newModelsOn', { one: '{count} new {provider} model (on)', other: '{count} new {provider} models (on)' }, { count, provider: label })
+      : tp('newChat.models.newModelsOff', { one: '{count} new {provider} model (off)', other: '{count} new {provider} models (off)' }, { count, provider: label })))
+    .reduce((a, b) => (a ? t('common.sep.list', '{a}, {b}', { a, b }) : b), '');
 }
 
 /** The Select Models tab the toast's Show opens: the first provider listed. */
@@ -467,8 +470,8 @@ export function newModelsToastFor(payload, { sharedView = false } = {}) {
 /** "Every 6 h" … "Every 7 days", for the interval select. */
 export function formatModelRefreshIntervalLabel(hours) {
   const value = Math.max(1, Math.round(Number(hours) || DEFAULT_MODEL_REFRESH_INTERVAL_HOURS));
-  if (value >= 48 && value % 24 === 0) return `Every ${value / 24} days`;
-  return `Every ${value} h`;
+  if (value >= 48 && value % 24 === 0) return tp('newChat.models.everyDays', { one: 'Every {count} day', other: 'Every {count} days' }, { count: value / 24 });
+  return t('newChat.models.everyHours', 'Every {count} h', { count: value });
 }
 
 // The same steps as a share's age (share-format.mjs).
@@ -476,11 +479,11 @@ function age(iso, now) {
   const at = Date.parse(String(iso || ''));
   if (!Number.isFinite(at) || at <= 0) return '';
   const minutes = Math.floor(Math.max(0, now - at) / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1) return t('common.time.justNow', 'just now');
+  if (minutes < 60) return t('newChat.models.minutesAgo', '{count} min ago', { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours} h ago`;
-  return `${Math.floor(hours / 24)} d ago`;
+  if (hours < 48) return t('newChat.models.hoursAgo', '{count} h ago', { count: hours });
+  return t('newChat.models.daysAgo', '{count} d ago', { count: Math.floor(hours / 24) });
 }
 
 const LAST_ERROR_MAX_CHARS = 120;
@@ -488,13 +491,15 @@ const LAST_ERROR_MAX_CHARS = 120;
 /** A provider's last check, beside its checkbox: when, or why it failed. */
 export function formatModelRefreshLastChecked(last, now = Date.now()) {
   const when = age(last?.at, now);
-  if (!when) return 'Not checked yet';
+  if (!when) return t('newChat.models.notChecked', 'Not checked yet');
   if (last?.ok === false) {
     const raw = String(last?.error || '').replace(/\s+/g, ' ').trim();
     const error = raw.length > LAST_ERROR_MAX_CHARS ? `${raw.slice(0, LAST_ERROR_MAX_CHARS - 1)}…` : raw;
-    return error ? `Last check failed ${when}: ${error}` : `Last check failed ${when}`;
+    return error
+      ? t('newChat.models.lastCheckFailedWhy', 'Last check failed {when}: {error}', { when, error })
+      : t('newChat.models.lastCheckFailed', 'Last check failed {when}', { when });
   }
-  return `Last checked ${when}`;
+  return t('newChat.models.lastChecked', 'Last checked {when}', { when });
 }
 
 /**

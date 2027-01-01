@@ -110,6 +110,9 @@ async function openPage(page, token, conversationId) {
   // Only the socket's connect handler turns the dot green: from here on the
   // page receives the turn's status and stream.
   await expect(page.locator("#cli-dot")).toHaveClass("online");
+  // The start opens the last conversation, which closes a phone's list: a
+  // list opened before that open would close again under the test's tap.
+  await expect(page.locator("html")).toHaveAttribute("data-app-start", "done");
 }
 
 for (const profile of [
@@ -249,6 +252,10 @@ for (const profile of [
         const draftSaves = await holdDraftSaves(page, open.conversationId);
         await page.fill("#msg-input", "half-written note about the returns");
         await pick(page, other.conversationId);
+        // A list read lands meanwhile (the socket's connect asks for one), with
+        // the draft the relay holds before the held save gets through.
+        await expect.poll(() => draftSaves.held.length).toBeGreaterThan(0);
+        await page.evaluate(() => window.refreshConversations({ preservePagination: false }));
         await pick(page, open.conversationId);
         await expect(page.locator("#chat-title")).toHaveText(open.title);
         await expect(page.locator("#msg-input")).toHaveValue("half-written note about the returns");

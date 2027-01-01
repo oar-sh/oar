@@ -15,14 +15,17 @@ import { BOOTSTRAP_WINDOW_PROVIDERS } from './conversation-bootstrap-routes.mjs'
 import { PIPELINE_WINDOW_PROVIDERS } from '../services/pipeline-executors.mjs';
 import { relayInfoProviderLists } from '../services/remote-relay-info.mjs';
 import { costChartProviders } from '../services/plan-usage-token-charts.mjs';
+import { SELF_BINDING_PROVIDER_TYPES } from '../../shared/provider-routing.mjs';
 
-// Every agent provider type: what relay_tool offers, and the model bridge's kinds.
-const PROVIDERS = [...new Set([...REMOTE_RELAY_PROVIDERS, ...MODEL_BRIDGE_PROVIDER_TYPES])];
+// Every provider type: what relay_tool offers, the model bridge's kinds, and
+// every type a session binds as (Qwen Image before relay_tool offers it).
+const PROVIDERS = [...new Set([...REMOTE_RELAY_PROVIDERS, ...MODEL_BRIDGE_PROVIDER_TYPES, ...SELF_BINDING_PROVIDER_TYPES])];
 
 const NOT_CONTINUED = Object.freeze({
   cursor: 'the Cursor worker posts no continuation turn: it starts no turn of its own',
   grok: 'the Grok worker posts no continuation turn: its background tasks report inside the turn that started them',
   deepseek: 'until S4: its Claude worker is not wired for continuation turns yet',
+  qwen: 'Qwen Image is image-only: its turns start no background work that could report back',
 });
 
 const NOT_RUN_LISTING = Object.freeze({
@@ -32,6 +35,7 @@ const NOT_RUN_LISTING = Object.freeze({
   cursor: 'the Cursor worker reports no sub-agent runs in a task set',
   grok: 'the Grok worker\'s sets do not list every background sub-agent run',
   deepseek: 'until S4: its Claude worker\'s run listing is not wired yet',
+  qwen: 'Qwen Image is image-only: its worker runs no sub-agents and no background tasks',
 });
 
 function checkList(name, list, exempt) {

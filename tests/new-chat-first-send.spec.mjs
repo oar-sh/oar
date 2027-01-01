@@ -8,6 +8,7 @@ import Database from "better-sqlite3";
 
 import { resolveDatabaseFile } from "../server/services/database-file.mjs";
 import { repoRoot, startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * New Chat on a slow relay: a person types and sends at once.
@@ -175,7 +176,7 @@ test.describe("New Chat on a slow relay: typed and sent at once", () => {
     await page.locator("#new-conversation-model-select").selectOption(model);
     if (effort) await page.locator("#new-conversation-reasoning-select").selectOption(effort);
     if (cwd) {
-      await page.locator("#new-conversation-cwd-select").selectOption({ label: "Custom path…" });
+      await page.locator("#new-conversation-cwd-select").selectOption({ label: tEn("journal.newChat.cwdCustom") });
       await page.locator("#new-conversation-cwd-manual").fill(cwd);
     }
     const bootstrapped = page.waitForResponse((response) => response.url().endsWith("/api/conversation/bootstrap")
@@ -283,7 +284,7 @@ test.describe("New Chat on a slow relay: typed and sent at once", () => {
       await startNewChat(page);
       const typed = "Typed while the new chat would not load.";
       await page.fill("#msg-input", typed);
-      await expect(page.locator("#relay-toast.visible")).toContainText("The new chat could not be loaded: The conversation store is busy.");
+      await expect(page.locator("#relay-toast.visible")).toContainText(tEn("journal.open.newChatFailedReason", { reason: "The conversation store is busy" }).replace(/ Open it again from the list\.$/, ""));
       await page.waitForTimeout(LIST_DELAY_MS + 1_000);
       await expect(page.locator("#msg-input")).toHaveValue(typed);
     } finally {

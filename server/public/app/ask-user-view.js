@@ -19,6 +19,19 @@ import { questionAcceptsFreeText } from './question-answer-rule.mjs';
 import { beginOwnSend, followsTranscriptEnd, refreshJumpButton, scrollAfterOwnSend } from './transcript-jump-bottom-view.mjs';
 import { renderQuestionStubs } from './questions-panel-ui.js';
 import { isConversationAutoOpenHeld } from './session-history-ui.js';
+import { t, tp, activeLocale, SOURCE_LOCALE } from './i18n-core.mjs';
+
+/** The mode word of a message or question label: raw in English, else the mode picker's word; an unknown mode stays raw. */
+export function messageModeText(mode) {
+  const raw = String(mode ?? '');
+  if (activeLocale() === SOURCE_LOCALE) return raw;
+  return ({
+    agent: t('app.mode.agent', 'Agent'),
+    ask: t('app.mode.ask', 'Ask'),
+    plan: t('app.mode.plan', 'Plan'),
+    autopilot: t('app.mode.autopilot', 'Autopilot'),
+  })[raw] || raw;
+}
 
 let relayQuestionRenderHash = '';
 let renderedRelayQuestionIds = new Set();
@@ -29,6 +42,8 @@ const relayQuestionMultiDrafts = new Map();
 // The "Select several" switch position per card (question id → boolean) on
 // cards that offer it (Copilot); absent = the provider's flag decides.
 const relayQuestionMultiMode = new Map();
+// Views read with no session open: a waiting question does not open over them.
+const READ_VIEW_CLASSES = ['inbox-view-active', 'status-view-active', 'media-view-active', 'projects-view-active', 'pipelines-view-active'];
 
 function multiModeFor(question) {
   return question ? relayQuestionMultiMode.get(question.id) : undefined;
@@ -127,14 +142,13 @@ export async function loadRelayQuestions(conversationId) {
   window.syncComposerButtonState?.();
 
   // Nothing open: the latest question's conversation opens. Not from the
-  // Inbox or Status, which show nothing open too: they are being read. And
-  // in place of the empty screen, not as a step of its own in history. Nor
-  // after a link the relay did not know: its notice keeps the screen empty
-  // until the reader opens something. Not the person's open (`automatic`):
-  // the start's link, if still to come, opens over it.
-  const readingAView = document.body?.classList?.contains('inbox-view-active')
-    || document.body?.classList?.contains('status-view-active')
-    || document.body?.classList?.contains('media-view-active');
+  // Inbox, Status, Media, Projects or Pipelines, which show nothing open too:
+  // they are being read. And in place of the empty screen, not as a step of
+  // its own in history. Nor after a link the relay did not know: its notice
+  // keeps the screen empty until the reader opens something. Not the
+  // person's open (`automatic`): the start's link, if still to come, opens
+  // over it.
+  const readingAView = READ_VIEW_CLASSES.some((name) => document.body?.classList?.contains(name));
   if (!conversationId && pending.length && !readingAView && !isConversationAutoOpenHeld()) {
     const latest = pending
       .slice()
@@ -182,9 +196,9 @@ export function updatePendingQuestionBanner() {
   banner.dataset.targetQuestionId = String(latest?.id || '').trim();
   const count = pending.length;
   const currentCount = currentConvId ? pending.filter((q) => q?.conversationId === currentConvId).length : 0;
-  const rawTitle = String(conversations[targetConversationId]?.title || targetConversationId || 'conversation');
-  const countText = `❓ ${count} open question${count === 1 ? '' : 's'}`;
-  const tailText = currentCount > 0 ? '' : ` · latest in ${rawTitle}`;
+  const rawTitle = String(conversations[targetConversationId]?.title || targetConversationId || t('inbox.askUser.conversation', 'conversation'));
+  const countText = tp('inbox.askUser.openQuestions', { one: '❓ {count} open question', other: '❓ {count} open questions' }, { count });
+  const tailText = currentCount > 0 ? '' : ` ${t('inbox.askUser.latestIn', '· latest in {title}', { title: rawTitle })}`;
   // The full text, and the compact chip "❓ N" the header fit switches to
   // (data-compact) where the row is short. Either way the button's name and
   // tooltip are the full text.
@@ -210,7 +224,7 @@ export async function openPendingQuestionFromBanner() {
     }
     await window.openConversation?.(nextConversationId);
     if (String(currentConvId || '').trim() !== nextConversationId) {
-      window.showTransientRelayNotice?.('Could not open the latest question conversation yet. Try again in a moment.');
+      window.showTransientRelayNotice?.(t('inbox.askUser.openFailed', 'Could not open the latest question conversation yet. Try again in a moment.'));
     }
     return;
   }
@@ -284,7 +298,7 @@ export function renderRelayQuestions() {
     wrapper.className = 'msg relay-question-container';
     wrapper.dataset.questionId = question.id;
 
-    const modeTag = question.mode ? ` <span class="msg-mode">${escHtml(question.mode)}</span>` : '';
+    const modeTag = question.mode ? ` <span class="msg-mode">${escHtml(messageModeText(question.mode))}</span>` : '';
     const contextText = String(question?.context?.rationale || '').trim();
     // The card's http(s) URLs: a slot each in the HTML, the link put in after it (linkify.mjs).
     const cardLinks = [];
@@ -308,7 +322,7 @@ export function renderRelayQuestions() {
       // Copilot cards: a switch between one-click answers and checkmarks,
       // pre-set from the model's flag or the question's wording.
       const toggleHtml = question.status === 'pending' && offersMultiSelectToggle(question)
-        ? `<label class="relay-question-multi-toggle"><input type="checkbox" data-relay-focus-key="multi-toggle"${multiSelect ? ' checked' : ''} onchange="setRelayQuestionMultiMode('${question.id}', this.checked)"> Select several</label>`
+        ? `<label class="relay-question-multi-toggle"><input type="checkbox" data-relay-focus-key="multi-toggle"${multiSelect ? ' checked' : ''} onchange="setRelayQuestionMultiMode('${question.id}', this.checked)"> ${escHtml(t('inbox.askUser.selectSeveral', 'Select several'))}</label>`
         : '';
       let choiceHtml = '';
       if (choices.length && question.status === 'pending' && multiSelect) {
@@ -331,26 +345,28 @@ export function renderRelayQuestions() {
       const showReplyControls = question.status === 'pending' && (freeText || multiSelect);
       const draftText = String(relayQuestionDrafts.get(question.id) || '');
       const replyPlaceholder = multiSelect
-        ? 'Add another answer or a note (optional)… (Ctrl/Cmd+Enter to send)'
-        : 'Type a reply… (Ctrl/Cmd+Enter to send)';
+        ? t('inbox.askUser.placeholderMulti', 'Add another answer or a note (optional)… (Ctrl/Cmd+Enter to send)')
+        : t('inbox.askUser.placeholder', 'Type a reply… (Ctrl/Cmd+Enter to send)');
       const replyInputHtml = freeText
-        ? `<textarea id="relay-question-input-${question.id}" placeholder="${replyPlaceholder}" onkeydown="handleRelayQuestionKey(event, '${question.id}')" oninput="onRelayQuestionDraftInput('${question.id}', this.value)">${escHtml(draftText)}</textarea>`
+        ? `<textarea id="relay-question-input-${question.id}" placeholder="${escHtml(replyPlaceholder)}" onkeydown="handleRelayQuestionKey(event, '${question.id}')" oninput="onRelayQuestionDraftInput('${question.id}', this.value)">${escHtml(draftText)}</textarea>`
         : '';
       const replyHtml = showReplyControls
         ? `<div class="relay-question-reply">
             ${replyInputHtml}
-            <button class="relay-question-submit" onclick="${multiSelect ? 'submitRelayQuestionMultiSelect' : 'submitRelayQuestionAnswer'}('${question.id}')">${multiSelect ? 'Reply with selection' : 'Reply'}</button>
+            <button class="relay-question-submit" onclick="${multiSelect ? 'submitRelayQuestionMultiSelect' : 'submitRelayQuestionAnswer'}('${question.id}')">${escHtml(multiSelect ? t('inbox.askUser.replySelection', 'Reply with selection') : t('inbox.askUser.reply', 'Reply'))}</button>
           </div>`
         : '';
       interactiveHtml = `${choiceHtml}${toggleHtml}${replyHtml}`;
     }
 
     const answeredHtml = question.status === 'answered' && question.answer
-      ? `<div class="relay-question-context"><strong>Your answer:</strong> ${escHtml(question.answer)}</div>`
+      ? `<div class="relay-question-context"><strong>${escHtml(t('inbox.askUser.yourAnswer', 'Your answer:'))}</strong> ${escHtml(question.answer)}</div>`
       : '';
-    const statusText = question.status === 'answered'
-      ? `Answered${question.answeredAt ? ` · ${fmtDate(question.answeredAt)}` : ''}`
-      : `${question.expiresAt ? `Expires ${fmtDate(question.expiresAt)} · ` : ''}Waiting for your answer`;
+    const statusText = escHtml(question.status === 'answered'
+      ? (question.answeredAt ? t('inbox.askUser.answeredAt', 'Answered · {when}', { when: fmtDate(question.answeredAt) }) : t('inbox.askUser.answered', 'Answered'))
+      : (question.expiresAt
+        ? t('inbox.askUser.waitingExpires', 'Expires {when} · Waiting for your answer', { when: fmtDate(question.expiresAt) })
+        : t('inbox.askUser.waiting', 'Waiting for your answer')));
 
     wrapper.innerHTML = `
       <div class="relay-question-card${question.status === 'timed_out' ? ' relay-question-timed-out' : ''}">
@@ -418,7 +434,7 @@ function renderMultiFieldForm(question, cardLinks) {
     ? ''
     : `<div class="relay-question-reply">
         <div class="relay-field-error" id="relay-form-error-${question.id}"></div>
-        <button class="relay-question-submit" onclick="submitRelayStructuredAnswer('${question.id}')">Submit</button>
+        <button class="relay-question-submit" onclick="submitRelayStructuredAnswer('${question.id}')">${escHtml(t('inbox.askUser.submit', 'Submit'))}</button>
       </div>`;
 
   return `<form class="relay-question-form" data-question-id="${question.id}" onsubmit="return false;">${fieldHtml}${submitHtml}</form>`;
@@ -428,7 +444,7 @@ function renderFieldControl(field, id, current, disabled) {
   const dis = disabled ? ' disabled' : '';
   if (field.type === 'boolean') {
     const checked = current === true || String(current).toLowerCase() === 'true' ? ' checked' : '';
-    return `<label class="relay-field-check"><input type="checkbox" id="${id}"${checked}${dis}> Yes</label>`;
+    return `<label class="relay-field-check"><input type="checkbox" id="${id}"${checked}${dis}> ${escHtml(t('inbox.askUser.yes', 'Yes'))}</label>`;
   }
   if (field.isMultiSelect && field.choices.length) {
     const selected = Array.isArray(current) ? current.map(String) : [];
@@ -442,7 +458,7 @@ function renderFieldControl(field, id, current, disabled) {
   }
   if (field.choices.length) {
     const currentStr = current === undefined || current === null ? '' : String(current);
-    const options = [`<option value=""${currentStr === '' ? ' selected' : ''}>${field.required ? 'Select…' : '(none)'}</option>`]
+    const options = [`<option value=""${currentStr === '' ? ' selected' : ''}>${escHtml(field.required ? t('inbox.askUser.select', 'Select…') : t('inbox.askUser.none', '(none)'))}</option>`]
       .concat(field.choices.map((choice) => {
         const value = String(choice.value);
         const sel = value === currentStr ? ' selected' : '';
@@ -537,7 +553,7 @@ export async function submitRelayStructuredAnswer(questionId) {
       if (queued) return;
       controls.forEach((el) => { el.disabled = false; });
       const fieldErrors = Array.isArray(r?.fields) ? r.fields.map((f) => f.message).join('; ') : '';
-      const message = fieldErrors || r?.error || 'Failed to submit answer';
+      const message = fieldErrors || r?.error || t('inbox.askUser.submitFailed', 'Failed to submit answer');
       if (errorEl) errorEl.textContent = message;
       else alert(message);
       return;
@@ -550,11 +566,11 @@ export async function submitRelayStructuredAnswer(questionId) {
     window.syncComposerButtonState?.();
     renderRelayQuestions();
     scrollAfterOwnSend(send);
-    window.showTransientRelayNotice?.(`✅ Answer received · Agent continuing…`, 7000);
+    window.showTransientRelayNotice?.(t('inbox.askUser.received', '✅ Answer received · Agent continuing…'), 7000);
   } catch (e) {
     controls.forEach((el) => { el.disabled = false; });
-    if (errorEl) errorEl.textContent = e.message || 'Failed to submit answer';
-    else alert(e.message || 'Failed to submit answer');
+    if (errorEl) errorEl.textContent = e.message || t('inbox.askUser.submitFailed', 'Failed to submit answer');
+    else alert(e.message || t('inbox.askUser.submitFailed', 'Failed to submit answer'));
   }
 }
 
@@ -612,7 +628,7 @@ async function enqueueRelayAnswerForSync(questionId, body) {
   });
   if (queued) {
     void registerOutboxSync();
-    window.showTransientRelayNotice?.('You are offline. Answer queued — it will send when the connection returns.', 7000);
+    window.showTransientRelayNotice?.(t('inbox.askUser.queued', 'You are offline. Answer queued — it will send when the connection returns.'), 7000);
   }
   return queued;
 }
@@ -623,7 +639,7 @@ function relayAnswerRefusalText(refusal) {
   const reason = String(refusal?.error || '').trim();
   if (!reason) return '';
   const choices = Array.isArray(refusal?.choices) ? refusal.choices.map((choice) => String(choice)).filter(Boolean) : [];
-  return choices.length ? `${reason}. Choices: ${choices.join(', ')}.` : reason;
+  return choices.length ? t('inbox.askUser.refusalChoices', '{reason}. Choices: {choices}.', { reason, choices: choices.reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) }) : reason;
 }
 
 export async function submitRelayQuestionAnswer(questionId, presetAnswer = null) {
@@ -657,7 +673,7 @@ export async function submitRelayQuestionAnswer(questionId, presetAnswer = null)
         ? { structuredAnswer: singleFieldStructuredAnswer, sdk_session_id: sdkSessionId || undefined }
         : { answer, sdk_session_id: sdkSessionId || undefined });
       if (queued) return;
-      throw new Error(relayAnswerRefusalText(refusal) || 'Failed to submit relay question answer');
+      throw new Error(relayAnswerRefusalText(refusal) || t('inbox.askUser.relaySubmitFailed', 'Failed to submit relay question answer'));
     }
     relayQuestionDrafts.delete(questionId);
     relayQuestionStructuredDrafts.delete(questionId);
@@ -669,10 +685,10 @@ export async function submitRelayQuestionAnswer(questionId, presetAnswer = null)
     window.syncComposerButtonState?.();
     renderRelayQuestions();
     scrollAfterOwnSend(send);
-    window.showTransientRelayNotice?.(`✅ Answer received: ${answer} · Agent continuing…`, 7000);
+    window.showTransientRelayNotice?.(t('inbox.askUser.receivedAnswer', '✅ Answer received: {answer} · Agent continuing…', { answer }), 7000);
   } catch (e) {
     controls.forEach((el) => { el.disabled = false; });
-    alert(e.message || 'Failed to submit relay question answer');
+    alert(e.message || t('inbox.askUser.relaySubmitFailed', 'Failed to submit relay question answer'));
   }
 }
 

@@ -21,45 +21,61 @@
  */
 
 import { buildDetailSection } from './plan-usage-contract.mjs';
+import { fmtThousandsServer, fmtUtcDateServer, isSourceLocaleServer, tServer, tpServer } from '../i18n.mjs';
 import { buildTokenCharts } from './plan-usage-token-charts.mjs';
 import { partlyReportedFields } from './token-usage-service.mjs';
 import { MODEL_BRIDGE_PROVIDER_TYPES, modelBridgeProvider } from '../../shared/model-bridge-providers.mjs';
 
 export const TOKEN_SHOWN_FIELDS = Object.freeze(['inputTokens', 'outputTokens', 'cacheWriteTokens', 'cacheReadTokens']);
 
-const FIELD_SHORT = Object.freeze({
-  inputTokens: 'in',
-  outputTokens: 'out',
-  cacheWriteTokens: 'cache w',
-  cacheReadTokens: 'cache r',
-});
+// "in 1.2M": a field's count with its short name.
+function fieldShort(field, count, locale) {
+  if (field === 'inputTokens') return tServer(locale, 'planUsage.tokens.short.input', 'in {count}', { count });
+  if (field === 'outputTokens') return tServer(locale, 'planUsage.tokens.short.output', 'out {count}', { count });
+  if (field === 'cacheWriteTokens') return tServer(locale, 'planUsage.tokens.short.cacheWrite', 'cache w {count}', { count });
+  return tServer(locale, 'planUsage.tokens.short.cacheRead', 'cache r {count}', { count });
+}
 
-const FIELD_NAME = Object.freeze({
-  inputTokens: 'fresh input',
-  outputTokens: 'output',
-  cacheWriteTokens: 'cache writes',
-  cacheReadTokens: 'cache reads',
-});
+// "<who> does not report <field>." for a field nobody reported.
+function fieldNotReported(field, who, locale) {
+  if (field === 'inputTokens') return tServer(locale, 'planUsage.tokens.notReported.input', '{who} does not report fresh input.', { who });
+  if (field === 'outputTokens') return tServer(locale, 'planUsage.tokens.notReported.output', '{who} does not report output.', { who });
+  if (field === 'cacheWriteTokens') return tServer(locale, 'planUsage.tokens.notReported.cacheWrite', '{who} does not report cache writes.', { who });
+  return tServer(locale, 'planUsage.tokens.notReported.cacheRead', '{who} does not report cache reads.', { who });
+}
 
+// "<Field> not reported for some turns." for a field some turns left out.
+function fieldPartlyReported(field, locale) {
+  if (field === 'inputTokens') return tServer(locale, 'planUsage.tokens.partly.input', 'Fresh input not reported for some turns.');
+  if (field === 'outputTokens') return tServer(locale, 'planUsage.tokens.partly.output', 'Output not reported for some turns.');
+  if (field === 'cacheWriteTokens') return tServer(locale, 'planUsage.tokens.partly.cacheWrite', 'Cache writes not reported for some turns.');
+  return tServer(locale, 'planUsage.tokens.partly.cacheRead', 'Cache reads not reported for some turns.');
+}
+
+// Product names stay as they are; the names with words in them are texts.
 const PROVIDER_NAME = Object.freeze({
   github: 'Copilot',
   claude: 'Claude',
-  'claude-api': 'The Claude API',
-  'claude-cloud': 'Claude cloud',
   deepseek: 'DeepSeek',
   cursor: 'Cursor',
   grok: 'Grok',
   ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, modelBridgeProvider(kind).label])),
-  'openai-api': 'OpenAI API (Claude Code engine)',
-  'gemini-plan': 'Gemini (Google AI plan)',
   'openai-codex': 'OpenAI API',
   'codex-plan': 'Codex',
 });
 
+function providerName(provider, locale) {
+  if (provider === 'claude-api') return tServer(locale, 'planUsage.tokens.provider.claudeApi', 'The Claude API');
+  if (provider === 'claude-cloud') return tServer(locale, 'planUsage.tokens.provider.claudeCloud', 'Claude cloud');
+  if (provider === 'openai-api') return tServer(locale, 'planUsage.tokens.provider.openaiApi', 'OpenAI API (Claude Code engine)');
+  if (provider === 'gemini-plan') return tServer(locale, 'planUsage.tokens.provider.geminiPlan', 'Gemini (Google AI plan)');
+  return PROVIDER_NAME[provider] || provider;
+}
+
 const KEY_NAME = Object.freeze({
   openai: 'OpenAI',
   anthropic: 'Anthropic',
-  azure: 'Azure OpenAI',
+  azure: 'Azure OpenAI', // i18n-ignore: product name
 });
 
 // Only these tabs carry days copied at the upgrade (migration 0036).
@@ -70,10 +86,11 @@ const BACKFILLED_PROVIDERS = Object.freeze(['claude-api', 'deepseek']);
  * 5.6B. Unlike the older card formatters it does not stop at millions and
  * never shows an unknown count as 0.
  */
-export function formatTokenCount(value) {
+export function formatTokenCount(value, locale = 'en') {
   if (value === null || value === undefined) return '—';
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0) return '—';
+  if (number >= 1000 && !isSourceLocaleServer(locale)) return fmtThousandsServer(locale, number);
   const scaled = (divisor, unit) => `${(number / divisor).toFixed(1).replace(/\.0$/, '')}${unit}`;
   if (number < 1000) return String(Math.round(number));
   if (number < 999_950) return scaled(1000, 'k');
@@ -82,8 +99,8 @@ export function formatTokenCount(value) {
 }
 
 /** "in 1.2M · out 340k · cache w 1.1M · cache r 45.3M". */
-export function formatTokenSplit(totals) {
-  return TOKEN_SHOWN_FIELDS.map((field) => `${FIELD_SHORT[field]} ${formatTokenCount(totals?.[field])}`).join(' · ');
+export function formatTokenSplit(totals, locale = 'en') {
+  return TOKEN_SHOWN_FIELDS.map((field) => fieldShort(field, formatTokenCount(totals?.[field], locale), locale)).join(' · ');
 }
 
 /** The four token kinds of `totals` together; null when none was reported. */
@@ -102,42 +119,39 @@ export function totalTokens(totals) {
  * `hint` when the hint changes too. Null for an unknown count: the figure
  * then stays in money, and no count is made up.
  */
-export function tokenTwin(count, hint = null) {
+export function tokenTwin(count, hint = null, locale = 'en') {
   if (count === null || count === undefined || !Number.isFinite(Number(count)) || Number(count) < 0) return null;
-  return { value: `${formatTokenCount(count)} tokens`, ...(hint ? { hint } : {}) };
+  const shown = formatTokenCount(count, locale);
+  return { value: tpServer(locale, 'planUsage.tokens.twinCount', { other: '{shown} tokens' }, { count: Number(count), shown }), ...(hint ? { hint } : {}) };
 }
 
 /** "45% of input from the cache", or null when there is nothing to say. */
-function cacheShareHint(totals) {
+function cacheShareHint(totals, locale = 'en') {
   if (totals?.cacheReadTokens === null || totals?.cacheReadTokens === undefined) return null;
   const input = (totals.inputTokens || 0) + (totals.cacheReadTokens || 0) + (totals.cacheWriteTokens || 0);
   if (input <= 0) return null;
-  return `${Math.round((totals.cacheReadTokens / input) * 100)}% of input from the cache`;
+  return tServer(locale, 'planUsage.tokens.cacheShare', '{percent}% of input from the cache', { percent: Math.round((totals.cacheReadTokens / input) * 100) });
 }
 
 /** "Oct 1, 2026" for a `YYYY-MM-DD` day (a calendar date, no zone). */
-export function tokenDayLabel(day) {
+export function tokenDayLabel(day, locale = 'en') {
   const date = new Date(`${day}T00:00:00.000Z`);
   if (Number.isNaN(date.getTime())) return String(day || '');
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+  return fmtUtcDateServer(locale, date, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 /** "OpenAI" for an own key's billing (`byok-openai`), as the tab names it. */
-export function ownKeyName(billing) {
+export function ownKeyName(billing, locale = 'en') {
   const type = String(billing || '').replace(/^byok-/, '');
-  return KEY_NAME[type] || (type ? type.charAt(0).toUpperCase() + type.slice(1) : 'Own key');
-}
-
-function capitalize(text) {
-  return text.charAt(0).toUpperCase() + text.slice(1);
+  return KEY_NAME[type] || (type ? type.charAt(0).toUpperCase() + type.slice(1) : tServer(locale, 'planUsage.tokens.ownKey', 'Own key'));
 }
 
 /**
  * The note under a group's "Tokens" section: why a field is "—", which
  * fields some turns left out, the copied days, since when it counts.
  */
-export function tokenSectionNote(group) {
-  const who = group.billing ? ownKeyName(group.billing) : (PROVIDER_NAME[group.provider] || group.provider);
+export function tokenSectionNote(group, { locale = 'en' } = {}) {
+  const who = group.billing ? ownKeyName(group.billing, locale) : providerName(group.provider, locale);
   const backfill = BACKFILLED_PROVIDERS.includes(group.provider) && group.backfilled?.allTime === true;
   const allTime = group.periods.allTime;
   const partly = new Set(partlyReportedFields(allTime));
@@ -146,17 +160,17 @@ export function tokenSectionNote(group) {
     // The copied days never split cache writes out; the backfill line says so.
     const explainedByBackfill = backfill && field === 'cacheWriteTokens';
     if (allTime[field] === null && !explainedByBackfill) {
-      lines.push(`${who} does not report ${FIELD_NAME[field]}.`);
+      lines.push(fieldNotReported(field, who, locale));
     } else if (partly.has(field) && !explainedByBackfill) {
-      lines.push(`${capitalize(FIELD_NAME[field])} not reported for some turns.`);
+      lines.push(fieldPartlyReported(field, locale));
     }
   }
   if (backfill) {
     lines.push(group.firstTurnsDay
-      ? `Before ${tokenDayLabel(group.firstTurnsDay)}, input includes cache writes.`
-      : 'On the days copied from before the upgrade, input includes cache writes.');
+      ? tServer(locale, 'planUsage.tokens.backfillBefore', 'Before {day}, input includes cache writes.', { day: tokenDayLabel(group.firstTurnsDay, locale) })
+      : tServer(locale, 'planUsage.tokens.backfillDays', 'On the days copied from before the upgrade, input includes cache writes.'));
   }
-  if (group.since) lines.push(`Counting since ${tokenDayLabel(group.since)}.`);
+  if (group.since) lines.push(tServer(locale, 'planUsage.tokens.countingSince', 'Counting since {day}.', { day: tokenDayLabel(group.since, locale) }));
   return lines.join(' ');
 }
 
@@ -203,37 +217,44 @@ export function mergeModelsByLabel(models, modelLabel = null) {
  * name); the raw id where it has none. Ids with one name are one row, the ids
  * in its title.
  */
-export function buildTokenSections(group, { modelLabel = null } = {}) {
+export function buildTokenSections(group, { modelLabel = null, locale = 'en' } = {}) {
   if (!group || !group.periods) return [];
   const suffix = group.billing ? `-${group.billing}` : '';
-  const labelSuffix = group.billing ? ` — own ${ownKeyName(group.billing)} key` : '';
+  const key = group.billing ? ownKeyName(group.billing, locale) : '';
   const periodRow = (label, totals) => ({
     label,
-    value: totals.rows ? formatTokenSplit(totals) : 'no turns',
-    hint: totals.rows ? cacheShareHint(totals) : null,
+    value: totals.rows ? formatTokenSplit(totals, locale) : tServer(locale, 'planUsage.tokens.noTurns', 'no turns'),
+    hint: totals.rows ? cacheShareHint(totals, locale) : null,
   });
   const sections = [
     buildDetailSection({
       id: `${group.provider}-token-usage${suffix}`,
-      label: `Tokens${labelSuffix}`,
+      label: key
+        ? tServer(locale, 'planUsage.tokens.sectionOwnKey', 'Tokens — own {key} key', { key })
+        : tServer(locale, 'planUsage.tokens.section', 'Tokens'),
       rows: [
-        periodRow('Today', group.periods.today),
-        periodRow('This month', group.periods.month),
-        periodRow('All time', group.periods.allTime),
+        periodRow(tServer(locale, 'planUsage.tokens.period.today', 'Today'), group.periods.today),
+        periodRow(tServer(locale, 'planUsage.tokens.period.month', 'This month'), group.periods.month),
+        periodRow(tServer(locale, 'planUsage.tokens.period.allTime', 'All time'), group.periods.allTime),
       ],
-      note: tokenSectionNote(group),
+      note: tokenSectionNote(group, { locale }),
       open: true,
     }),
     buildDetailSection({
       id: `${group.provider}-token-usage-by-model${suffix}`,
-      label: `Tokens by model, this month${labelSuffix}`,
+      label: key
+        ? tServer(locale, 'planUsage.tokens.byModelOwnKey', 'Tokens by model, this month — own {key} key', { key })
+        : tServer(locale, 'planUsage.tokens.byModel', 'Tokens by model, this month'),
       rows: mergeModelsByLabel(group.models, modelLabel)
         .filter((entry) => entry.month.rows > 0)
         .map((entry) => ({
           label: entry.label,
-          value: formatTokenSplit(entry.month),
-          hint: `today ${entry.today.rows ? formatTokenCount(totalTokens(entry.today)) : 'none'} · all time ${formatTokenCount(totalTokens(entry.allTime))}`,
-          ...(entry.models.length > 1 ? { title: `Model ids: ${entry.models.join(', ')}` } : {}),
+          value: formatTokenSplit(entry.month, locale),
+          hint: tServer(locale, 'planUsage.tokens.modelHint', 'today {today} · all time {allTime}', {
+            today: entry.today.rows ? formatTokenCount(totalTokens(entry.today), locale) : tServer(locale, 'planUsage.tokens.none', 'none'),
+            allTime: formatTokenCount(totalTokens(entry.allTime), locale),
+          }),
+          ...(entry.models.length > 1 ? { title: tServer(locale, 'planUsage.tokens.modelIds', 'Model ids: {ids}', { ids: entry.models.join(', ') }) } : {}),
         })),
       open: true,
     }),
@@ -250,7 +271,7 @@ export function buildTokenSections(group, { modelLabel = null } = {}) {
  * (plan-usage-token-charts.mjs) after its own. Cards are changed in
  * place; a failing read leaves them as they were.
  */
-export function appendTokenSections(cards, readPeriods, { modelLabelFor = null, pathsFor = null } = {}) {
+export function appendTokenSections(cards, readPeriods, { modelLabelFor = null, pathsFor = null, locale = 'en' } = {}) {
   if (!Array.isArray(cards) || typeof readPeriods !== 'function') return cards;
   for (const card of cards) {
     if (!card || !card.provider) continue;
@@ -272,10 +293,10 @@ export function appendTokenSections(cards, readPeriods, { modelLabelFor = null, 
         ? { ...item, label: `${item.label} — ${source.label}`, ...(item.tokens ? { tokens: tag(item.tokens) } : {}) }
         : item);
       const modelLabel = typeof modelLabelFor === 'function' ? modelLabelFor(card.provider) : null;
-      const sections = groups.flatMap((group) => buildTokenSections(group, { modelLabel })).map(tag);
+      const sections = groups.flatMap((group) => buildTokenSections(group, { modelLabel, locale })).map(tag);
       if (sections.length) card.details = [...(Array.isArray(card.details) ? card.details : []), ...sections];
       if (card.provider === 'deepseek') continue;
-      const charts = groups.flatMap((group) => buildTokenCharts(group, { today: periods.today, modelLabel })).map(tag);
+      const charts = groups.flatMap((group) => buildTokenCharts(group, { today: periods.today, modelLabel, locale })).map(tag);
       if (charts.length) card.charts = [...(Array.isArray(card.charts) ? card.charts : []), ...charts];
     }
   }

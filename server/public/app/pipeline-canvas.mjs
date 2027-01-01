@@ -26,7 +26,8 @@
 // its ports and where they are wired from, its problems and, in a run, its
 // step. segmentCardFacts gathers that; the caller adds the step.
 
-import { segmentHelp } from './pipeline-help.mjs';
+import { t } from './i18n-core.mjs';
+import { segmentHelp, segmentTypeLabel } from './pipeline-help.mjs';
 import {
   INPUTS_NODE,
   arrangeModel,
@@ -40,6 +41,11 @@ import {
   problemsByNode,
 } from './pipeline-model-edit.mjs';
 import { NODE_GEOMETRY, blockedCurves, labelBox, lineHitsBox, orthogonalPath, placeLabels, routeEdges } from './pipeline-layout.mjs';
+
+// common.sep.*: a language sets its own list, clause and label punctuation
+// ('{a}、{b}'); the English stays RC3's ', ', '; ' and ': '.
+const sepList = (items) => (items.length ? items.map((item) => String(item ?? '')).reduce((a, b) => t('common.sep.list', '{a}, {b}', { a, b })) : '');
+const sepLabel = (label, value) => t('common.sep.label', '{label}: {value}', { label, value });
 
 export { nodePorts, nodeSize };
 
@@ -170,15 +176,18 @@ const round = (value) => Math.round(value * 1000) / 1000;
 export const RUN_STATE_CLASSES = Object.freeze(['waiting', 'ready', 'running', 'succeeded', 'failed', 'skipped', 'held', 'cancelled', 'superseded']);
 // The marks of a step's state on its card: failed, held and done.
 const STATE_MARKS = Object.freeze({
-  failed: { glyph: '✕', text: 'failed' },
-  held: { glyph: '⏸', text: 'held' },
-  succeeded: { glyph: '✓', text: 'done' },
+  failed: { glyph: '✕', text: () => t('pipelineEditor.mark.failed', 'failed') },
+  held: { glyph: '⏸', text: () => t('common.state.held', 'held') },
+  succeeded: { glyph: '✓', text: () => t('pipelineEditor.mark.done', 'done') },
 });
-const RUNNING_MARK = Object.freeze({ glyph: '▶', text: 'running' });
+const RUNNING_MARK = Object.freeze({ glyph: '▶', text: () => t('common.state.running', 'running') });
 // A pointer that moved less than this between down and up is a click.
 const CLICK_SLOP = 4;
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const problemLine = (problem) => (problem.line
+  ? t('pipelineEditor.problem.atLine', 'line {line}: {message}', { line: problem.line, message: problem.message })
+  : problem.message);
 
 function svg(doc, tag, attrs = {}, text = null) {
   const node = doc.createElementNS(SVG_NS, tag);
@@ -331,7 +340,8 @@ function portDot(doc, { node, port, side, at, index }) {
   const [cx, cy] = portPosition(at, side, index);
   const type = String(port.type || 'untyped').replace(/[^a-z0-9]/gi, '');
   const group = svg(doc, 'g', { class: `pipeline-port-group is-${side}`, 'data-node': node });
-  const title = `${port.name}${port.type ? `: ${portTypeText(port)}` : ''}${port.required === false ? ' (optional)' : ''}`;
+  const typedName = `${port.name}${port.type ? `: ${portTypeText(port)}` : ''}`;
+  const title = port.required === false ? t('pipelineEditor.port.nameOptional', '{name} (optional)', { name: typedName }) : typedName;
   const dot = svg(doc, 'circle', {
     class: `pipeline-port is-${side} type-${type}`,
     cx, cy, r: CANVAS_GEOMETRY.port,
@@ -352,11 +362,11 @@ function portDot(doc, { node, port, side, at, index }) {
   return group;
 }
 
-// The canvas's window button: [action, text, label] by `windowTool`.
+// The canvas's window button: [action, text, label()] by `windowTool`.
 const WINDOW_TOOLS = Object.freeze({
-  popout: ['popout', '⧉', 'Open the canvas in a window of its own'],
-  full: ['full-screen', '⛶', 'Full screen'],
-  close: ['close-full-screen', '✕', 'Close the full screen'],
+  popout: ['popout', '⧉', () => t('pipelineEditor.canvas.popout', 'Open the canvas in a window of its own')],
+  full: ['full-screen', '⛶', () => t('pipelineEditor.canvas.fullScreen', 'Full screen')],
+  close: ['close-full-screen', '✕', () => t('pipelineEditor.canvas.closeFullScreen', 'Close the full screen')],
 });
 
 /**
@@ -393,7 +403,7 @@ export function renderCanvas(doc, {
   const titleSize = TITLE_PX * scaleTitle;
   // Lines and titles follow the zoom: every zoom paints the canvas again.
   root.setAttribute('style', `--line-w: ${round(lineWidth(k))}px; --line-s: ${round(lineWidth(k) / 2)}; --title-size: ${round(titleSize)}px`);
-  const surface = svg(doc, 'svg', { class: 'pipeline-canvas-svg', role: 'img', 'aria-label': 'Pipeline canvas' });
+  const surface = svg(doc, 'svg', { class: 'pipeline-canvas-svg', role: 'img', 'aria-label': t('pipelineEditor.canvas.label', 'Pipeline canvas') });
   const viewport = svg(doc, 'g', { class: 'pipeline-viewport', transform: `translate(${view.x} ${view.y}) scale(${view.k})` });
   surface.append(viewport);
   root.append(surface);
@@ -415,10 +425,10 @@ export function renderCanvas(doc, {
     const right = Math.max(...boxes.map(({ at, size }) => at[0] + size.width)) + 16;
     const bottom = Math.max(...boxes.map(({ at, size }) => at[1] + size.height)) + 16;
     const progress = typeof fanoutProgress?.get === 'function' ? String(fanoutProgress.get(fanout) || '') : '';
-    const text = `fan-out ${fanout}${progress ? ` · ${progress}` : ''}`;
+    const text = `${t('pipelineEditor.canvas.fanout', 'fan-out {fanout}', { fanout })}${progress ? ` · ${progress}` : ''}`;
     const frame = svg(doc, 'g', { class: 'pipeline-fanout', 'data-fanout': fanout });
     const rect = svg(doc, 'rect', { class: 'pipeline-fanout-frame', x: left, y: top, width: right - left, height: bottom - top, rx: 12 });
-    rect.append(svg(doc, 'title', {}, `${text}: ${members.join(', ')}`));
+    rect.append(svg(doc, 'title', {}, sepLabel(text, sepList(members))));
     frame.append(rect, svg(doc, 'text', { class: 'pipeline-fanout-label', x: left + 10, y: top + 18 }, text));
     frames.append(frame);
   }
@@ -490,12 +500,13 @@ export function renderCanvas(doc, {
     // Badges grow with the title, so a ✕ still shows at Fit.
     const badgeScale = round(Math.min(scaleTitle, 2));
     const badgeStep = 22 * badgeScale;
-    const titleText = isInputs ? 'Pipeline inputs' : node;
+    const titleText = isInputs ? t('pipelineEditor.canvas.inputs', 'Pipeline inputs') : node;
     const title = svg(doc, 'text', { class: 'pipeline-node-title', x: titleX, y: titleY }, fitTitle(titleText, w - titleX - 8 - badges * badgeStep, titleSize));
     if (title.textContent !== titleText) title.append(svg(doc, 'title', {}, titleText));
     group.append(title);
-    const sub = isInputs ? '' : String(segment?.type || '?').replace('_', ' ');
-    const stepLine = step ? ` · ${step.label || step.state}${step.attempt > 1 ? ` (attempt ${step.attempt})` : ''}` : '';
+    const sub = isInputs ? '' : segmentTypeLabel(String(segment?.type || '?'));
+    const stepName = step ? String(step.label || step.state) : '';
+    const stepLine = step ? ` · ${step.attempt > 1 ? t('pipelineEditor.canvas.stepAttempt', '{step} (attempt {attempt})', { step: stepName, attempt: step.attempt }) : stepName}` : '';
     // The type, state and attempt line, down to the zoom where port labels hide.
     if ((sub || stepLine) && k >= ZOOM_FAR) group.append(svg(doc, 'text', { class: 'pipeline-node-type', x: titleX, y: Math.max(35, Math.round(titleY + 13)) }, `${sub}${stepLine}`));
     let badgeX = round(size.width - 5 - 9 * badgeScale);
@@ -503,7 +514,7 @@ export function renderCanvas(doc, {
     if (!isInputs && found.length) {
       const badge = svg(doc, 'g', { class: 'pipeline-node-problems', transform: badgeAt });
       badge.append(svg(doc, 'circle', { r: 9 }), svg(doc, 'text', { 'text-anchor': 'middle', y: 4 }, String(found.length)));
-      badge.append(svg(doc, 'title', {}, found.map((problem) => `${problem.line ? `line ${problem.line}: ` : ''}${problem.message}`).join('\n')));
+      badge.append(svg(doc, 'title', {}, found.map(problemLine).join('\n')));
       group.append(badge);
       badgeX = round(badgeX - badgeStep);
     }
@@ -511,7 +522,7 @@ export function renderCanvas(doc, {
     if (mark) {
       const badge = svg(doc, 'g', { class: `pipeline-node-mark is-${step.state}`, transform: `translate(${badgeX} ${round(7 + 9 * badgeScale)}) scale(${badgeScale})` });
       badge.append(svg(doc, 'circle', { r: 9 }), svg(doc, 'text', { 'text-anchor': 'middle', y: 4 }, mark.glyph));
-      badge.append(svg(doc, 'title', {}, mark.text));
+      badge.append(svg(doc, 'title', {}, mark.text()));
       group.append(badge);
     }
     nodes.append(group);
@@ -528,7 +539,12 @@ export function renderCanvas(doc, {
   viewport.append(svg(doc, 'path', { class: 'pipeline-wire is-drawing', d: '', display: 'none' }));
 
   const tools = el(doc, 'div', 'pipeline-canvas-tools');
-  for (const [action, text, label] of [['zoom-in', '+', 'Zoom in'], ['zoom-out', '−', 'Zoom out'], ['fit', '⤢', 'Fit to the screen']]) {
+  const zoomTools = [
+    ['zoom-in', '+', t('pipelineEditor.canvas.zoomIn', 'Zoom in')],
+    ['zoom-out', '−', t('pipelineEditor.canvas.zoomOut', 'Zoom out')],
+    ['fit', '⤢', t('pipelineEditor.canvas.fit', 'Fit to the screen')],
+  ];
+  for (const [action, text, label] of zoomTools) {
     const button = el(doc, 'button', 'pipeline-canvas-tool', text);
     button.type = 'button';
     button.dataset.canvasAction = action;
@@ -538,7 +554,8 @@ export function renderCanvas(doc, {
   }
   const windowButton = WINDOW_TOOLS[windowTool];
   if (windowButton) {
-    const [action, text, label] = windowButton;
+    const [action, text, labelOf] = windowButton;
+    const label = labelOf();
     const button = el(doc, 'button', 'pipeline-canvas-tool', text);
     button.type = 'button';
     button.dataset.canvasAction = action;
@@ -547,25 +564,27 @@ export function renderCanvas(doc, {
     tools.append(button);
   }
   if (arrange && !readOnly && positions.size) {
-    const button = el(doc, 'button', 'pipeline-canvas-tool is-wide', 'Arrange');
+    const button = el(doc, 'button', 'pipeline-canvas-tool is-wide', t('pipelineEditor.canvas.arrange', 'Arrange'));
     button.type = 'button';
     button.dataset.canvasAction = 'arrange';
-    button.title = 'Arrange the segments in columns, close together (each press tries another order)';
-    const again = el(doc, 'button', 'pipeline-canvas-tool is-wide', 'Arrange+');
+    button.title = t('pipelineEditor.canvas.arrangeHint', 'Arrange the segments in columns, close together (each press tries another order)');
+    const again = el(doc, 'button', 'pipeline-canvas-tool is-wide', t('pipelineEditor.canvas.arrangePlus', 'Arrange+'));
     again.type = 'button';
     again.dataset.canvasAction = 'arrange-plus';
-    again.title = 'Arrange the segments so that the lines run clear of them (each press tries another placement)';
+    again.title = t('pipelineEditor.canvas.arrangePlusHint', 'Arrange the segments so that the lines run clear of them (each press tries another placement)');
     tools.append(button, again);
   }
   if (!readOnly && selection?.wire) {
-    const remove = el(doc, 'button', 'pipeline-canvas-tool is-wide', 'Remove wire');
+    const remove = el(doc, 'button', 'pipeline-canvas-tool is-wide', t('pipelineEditor.canvas.removeWire', 'Remove wire'));
     remove.type = 'button';
     remove.dataset.canvasAction = 'remove-wire';
     tools.append(remove);
   }
   root.append(tools);
   if (readOnlyNote) root.append(el(doc, 'p', 'pipeline-canvas-note', readOnlyNote));
-  if (!positions.size) root.append(el(doc, 'p', 'pipeline-canvas-empty', readOnly ? 'No segments yet.' : 'No segments yet: add one from the palette.'));
+  if (!positions.size) root.append(el(doc, 'p', 'pipeline-canvas-empty', readOnly
+    ? t('pipelineEditor.canvas.empty', 'No segments yet.')
+    : t('pipelineEditor.canvas.emptyEdit', 'No segments yet: add one from the palette.')));
   return root;
 }
 
@@ -573,17 +592,17 @@ export function renderCanvas(doc, {
 export function renderPalette(doc, schema, { disabled = false } = {}) {
   const root = el(doc, 'div', 'pipeline-palette');
   root.setAttribute('role', 'toolbar');
-  root.setAttribute('aria-label', 'Add a segment');
+  root.setAttribute('aria-label', t('pipelineEditor.palette.label', 'Add a segment'));
   for (const type of schema?.segmentTypes || []) {
     const button = el(doc, 'button', `pipeline-palette-item type-${type}`);
     const icon = el(doc, 'span', 'pipeline-palette-icon');
     icon.setAttribute('aria-hidden', 'true');
     icon.append(segmentIcon(doc, type, { size: 16, standalone: true }));
-    button.append(icon, el(doc, 'span', 'pipeline-palette-label', type.replace('_', ' ')));
+    button.append(icon, el(doc, 'span', 'pipeline-palette-label', segmentTypeLabel(type)));
     button.type = 'button';
     button.dataset.segmentType = type;
     const help = segmentHelp(type);
-    button.title = `${help ? `${help}\n` : ''}Add a ${type.replace('_', ' ')} segment (tap, or drag onto the canvas)`;
+    button.title = `${help ? `${help}\n` : ''}${t('pipelineEditor.palette.add', 'Add a {type} segment (tap, or drag onto the canvas)', { type: segmentTypeLabel(type) })}`;
     button.disabled = disabled;
     root.append(button);
   }
@@ -759,16 +778,17 @@ function runsOn(model, segment) {
     const own = isMap(segment.executor) ? segment.executor : {};
     const top = isMap(model?.executor) ? model.executor : {};
     const parts = ['provider', 'model', 'effort'].map((key) => words(own[key] ?? top[key])).filter(Boolean);
-    if (!parts.length) return 'the default executor';
+    if (!parts.length) return t('pipelineEditor.hover.defaultExecutor', 'the default executor');
     const inherited = ['provider', 'model', 'effort'].every((key) => own[key] === undefined);
-    return `${parts.join(' · ')}${inherited ? " (the pipeline's)" : ''}`;
+    const value = parts.join(' · ');
+    return inherited ? t('pipelineEditor.hover.inheritedValue', "{value} (the pipeline's)", { value }) : value;
   }
   if (type === 'script') {
-    const what = segment.script ? `script ${words(segment.script)}` : clip(words(segment.command));
-    return `${what}${segment.relay ? ` on ${words(segment.relay)}` : ''}`;
+    const what = segment.script ? t('pipelineEditor.hover.script', 'script {name}', { name: words(segment.script) }) : clip(words(segment.command));
+    return segment.relay ? t('pipelineEditor.hover.onRelay', '{what} on {relay}', { what, relay: words(segment.relay) }) : what;
   }
-  if (type === 'pipeline') return segment.pipeline ? `calls ${words(segment.pipeline)}` : '';
-  if (type === 'audio') return `${words(segment.model) || 'gpt-realtime-2.1-mini'} · voice ${words(segment.voice) || 'marin'}`;
+  if (type === 'pipeline') return segment.pipeline ? t('pipelineEditor.hover.calls', 'calls {pipeline}', { pipeline: words(segment.pipeline) }) : '';
+  if (type === 'audio') return `${words(segment.model) || 'gpt-realtime-2.1-mini'} · ${t('pipelineEditor.hover.voice', 'voice {voice}', { voice: words(segment.voice) || 'marin' })}`;
   return '';
 }
 
@@ -792,12 +812,12 @@ export function segmentCardFacts({ model, schema, node, problems = [], step = nu
   return {
     node,
     type,
-    title: isInputs ? 'Pipeline inputs' : node,
-    typeLabel: isInputs ? 'what a run starts with' : (type.replace('_', ' ') || 'no type'),
+    title: isInputs ? t('pipelineEditor.canvas.inputs', 'Pipeline inputs') : node,
+    typeLabel: isInputs ? t('pipelineEditor.hover.inputsType', 'what a run starts with') : ((type && segmentTypeLabel(type)) || t('pipelineEditor.hover.noType', 'no type')),
     runs: isInputs ? '' : runsOn(model, segment),
     inputs: inputs.map((port) => ({ ...portFacts(port), from: sources.get(port.name) || '' })),
     outputs: outputs.map(portFacts),
-    problems: (problemsByNode(problems).get(isInputs ? '' : node) || []).map((problem) => `${problem.line ? `line ${problem.line}: ` : ''}${problem.message}`),
+    problems: (problemsByNode(problems).get(isInputs ? '' : node) || []).map(problemLine),
     step: step && typeof step === 'object' ? step : null,
   };
 }
@@ -817,7 +837,7 @@ export function renderHoverCard(doc, facts) {
   if (facts.runs) card.append(el(doc, 'p', 'pipeline-hover-card-runs', facts.runs));
   if (facts.step) {
     const step = el(doc, 'div', `pipeline-hover-card-step${facts.step.state ? ` is-state-${String(facts.step.state).replace(/[^a-z_]/g, '')}` : ''}`);
-    step.append(el(doc, 'strong', '', `${facts.step.label || facts.step.state || ''}${Number(facts.step.attempt) > 1 ? ` · attempt ${facts.step.attempt}` : ''}`));
+    step.append(el(doc, 'strong', '', `${facts.step.label || facts.step.state || ''}${Number(facts.step.attempt) > 1 ? ` · ${t('pipelineEditor.hover.attempt', 'attempt {attempt}', { attempt: facts.step.attempt })}` : ''}`));
     if (facts.step.times) step.append(el(doc, 'div', 'pipeline-hover-card-times', facts.step.times));
     if (facts.step.wait) step.append(el(doc, 'div', 'pipeline-hover-card-wait', facts.step.wait));
     card.append(step);
@@ -831,9 +851,12 @@ export function renderHoverCard(doc, facts) {
     section.append(items);
     card.append(section);
   };
-  const typed = (port) => `${port.name}${port.type ? `: ${port.type}` : ''}${port.optional ? ' (optional)' : ''}`;
-  list('Inputs', facts.inputs, (port) => `${typed(port)}${port.from ? ` ← ${port.from}` : ' ← not wired'}`);
-  list('Outputs', facts.outputs, typed);
+  const typed = (port) => {
+    const name = `${port.name}${port.type ? `: ${port.type}` : ''}`;
+    return port.optional ? t('pipelineEditor.port.nameOptional', '{name} (optional)', { name }) : name;
+  };
+  list(t('pipelineEditor.hover.inputs', 'Inputs'), facts.inputs, (port) => `${typed(port)} ← ${port.from || t('pipelineEditor.hover.notWired', 'not wired')}`);
+  list(t('pipelineEditor.hover.outputs', 'Outputs'), facts.outputs, typed);
   if (facts.problems.length) {
     const problems = el(doc, 'ul', 'pipeline-hover-card-problems');
     for (const text of facts.problems) problems.append(el(doc, 'li', '', text));

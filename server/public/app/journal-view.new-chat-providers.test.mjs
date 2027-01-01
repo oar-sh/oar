@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // New Chat's provider list with the Copilot switch, on the real index.html in
 // JSDOM (harness as in journal-view.claude-cloud.test.mjs): Copilot is listed
@@ -66,7 +67,7 @@ const routes = {
   '/api/settings/cursor': () => OFF,
   '/api/settings/grok': () => OFF,
   '/api/conversation/bootstrap': () => ({ conversationId: 'conv-new', preferredModel: 'claude-sonnet-5', preferredReasoningEffort: 'none' }),
-  '/api/conversation/conv-new': () => ({ id: 'conv-new', title: 'New Conversation', messages: [], runtimeSession: { providerType: 'claude', providerModel: 'claude-sonnet-5' } }),
+  '/api/conversation/conv-new': () => ({ id: 'conv-new', title: 'New Conversation', messages: [], runtimeSession: { providerType: 'claude', providerModel: 'claude-sonnet-5' } }), // i18n-ignore: the relay's placeholder title, data
 };
 globalThis.fetch = async (url, opts = {}) => {
   const parsed = new URL(String(url), 'http://localhost');
@@ -141,7 +142,7 @@ test('a provider with no models says "No models — Refresh models" and offers n
   for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   const modelSelect = el('new-conversation-model-select');
   assert.deepEqual(optionValues('new-conversation-model-select'), ['']);
-  assert.equal(modelSelect.options[0].textContent, 'No models — Refresh models');
+  assert.equal(modelSelect.options[0].textContent, tEn('newChat.modelChoice.noModels'));
   assert.equal(modelSelect.options[0].disabled, true);
   requests.length = 0;
   await journal.confirmNewConversationModel();

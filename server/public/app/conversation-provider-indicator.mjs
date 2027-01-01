@@ -1,3 +1,5 @@
+import { t } from './i18n-core.mjs';
+
 export function resolveConversationProviderType(conversation = null) {
   const providerType = String(
     conversation?.runtimeProviderType
@@ -58,16 +60,18 @@ const PROVIDER_NAMES = Object.freeze({
   openai: 'OpenAI',
   claude: 'Claude',
   'claude-api': 'Claude API',
-  'claude-cloud': 'Claude Cloud',
+  'claude-cloud': 'Claude Cloud', // i18n-ignore: a product name
   cursor: 'Cursor',
   grok: 'Grok',
   deepseek: 'DeepSeek',
-  'openai-api': 'OpenAI API (Claude Code engine)',
+  'openai-api': 'OpenAI API (Claude Code engine)', // i18n-ignore: a product name
   gemini: 'Gemini API',
   // OpenAI over Codex: New Chat's "OpenAI API".
   'openai-codex': 'OpenAI API',
   // Codex on the ChatGPT plan.
   'codex-plan': 'Codex',
+  // Qwen Image (Alibaba Cloud Model Studio): image chats only.
+  qwen: 'Qwen Image', // i18n-ignore: a product name
   github: 'Copilot',
   'github-copilot': 'Copilot',
 });
@@ -84,7 +88,7 @@ export function providerDisplayName(providerType = '') {
 // unknown. All three used to say "Copilot session" for every provider.
 export function providerSessionLabel(providerType = '') {
   const name = providerDisplayName(providerType);
-  return name ? `${name} session` : 'Session';
+  return name ? t('sidebar.provider.session', '{name} session', { name }) : t('common.label.session', 'Session');
 }
 
 function conversationProviderName(conversation = null) {
@@ -103,13 +107,13 @@ export function conversationProviderIndicatorLabel(conversation = null) {
 // Claude's and Cursor's included.
 export function questionCardHeadLabel(conversation = null) {
   const provider = conversationProviderName(conversation);
-  return provider ? `${provider} question` : 'Question';
+  return provider ? t('sidebar.provider.question', '{name} question', { name: provider }) : t('sidebar.provider.questionPlain', 'Question');
 }
 
 const SESSION_LOCK_LABELS = {
-  github: 'GitHub Copilot',
+  github: 'GitHub Copilot', // i18n-ignore: a product name
   openai: 'OpenAI',
-  'openai-image': 'OpenAI Image',
+  'openai-image': 'OpenAI Image', // i18n-ignore: a product name
   claude: 'Claude SDK',
   // The same Claude SDK models as `claude`, named for the bill, as the pill
   // and New Chat name it.
@@ -117,12 +121,13 @@ const SESSION_LOCK_LABELS = {
   cursor: 'Cursor SDK',
   grok: 'Grok',
   deepseek: 'DeepSeek',
-  'openai-api': 'OpenAI API (Claude Code engine)',
+  'openai-api': 'OpenAI API (Claude Code engine)', // i18n-ignore: a product name
   gemini: 'Gemini API',
-  'claude-cloud': `${CLAUDE_CLOUD_MARKER} Claude Cloud`,
-  'gemini-plan': 'Gemini (Google AI plan)',
+  'claude-cloud': `${CLAUDE_CLOUD_MARKER} Claude Cloud`, // i18n-ignore: a product name
+  'gemini-plan': 'Gemini (Google AI plan)', // i18n-ignore: a product name
   'openai-codex': 'OpenAI API',
   'codex-plan': 'Codex',
+  qwen: 'Qwen Image', // i18n-ignore: a product name
 };
 
 export function isOpenAIImageModelId(modelId = '') {
@@ -148,6 +153,7 @@ export function sessionLockProviderKey({ providerType = '', model = '' } = {}) {
   if (normalized === 'gemini-plan') return 'gemini-plan';
   if (normalized === 'openai-codex') return 'openai-codex';
   if (normalized === 'codex-plan') return 'codex-plan';
+  if (normalized === 'qwen' || normalized === 'qwen-image') return 'qwen';
   if (normalized === 'github' || normalized === 'github-copilot') return 'github';
   return '';
 }
@@ -172,5 +178,7 @@ export function sessionLockNoteText({ providerType = '', model = '', pinnedModel
   const label = sessionLockProviderLabel({ providerType, model });
   if (!label) return '';
   const pinned = String(pinnedModel || '').trim();
-  return `🔒 Session locked to ${label} models${pinned ? ` (${pinned})` : ''}.`;
+  return `🔒 ${pinned
+    ? t('sidebar.provider.lockedPinned', 'Session locked to {provider} models ({model}).', { provider: label, model: pinned })
+    : t('sidebar.provider.locked', 'Session locked to {provider} models.', { provider: label })}`;
 }

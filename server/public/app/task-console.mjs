@@ -13,6 +13,7 @@
 // back close it.
 
 import { apiFetchOrThrow } from './api-client.js';
+import { t } from './i18n-core.mjs';
 import { currentConvId } from './store.js';
 import { createViewerHistory } from './viewer-history.mjs';
 import { getSocket } from './socket-handlers.js';
@@ -29,6 +30,7 @@ import {
 } from './background-tasks-view.mjs';
 import {
   TASK_OUTPUT_NONE_MESSAGES,
+  taskOutputNoneText,
   buildLineNode,
   chunkAction,
   chunkEndOffset,
@@ -143,7 +145,7 @@ function renderHeader() {
   const ended = tc.ended || !!found?.ended;
   const status = found?.ended ? (found.task.status ?? tc.status) : tc.status;
   const exitCode = found?.ended ? (found.task.exitCode ?? tc.exitCode) : tc.exitCode;
-  if (title) title.textContent = String(task.description || tc.taskId || 'Task');
+  if (title) title.textContent = String(task.description || tc.taskId || t('tasks.console.task', 'Task'));
   const started = toMillis(task.startedAt);
   const endedAt = ended ? toMillis(task.endedAt) : Date.now();
   if (meta) {
@@ -178,7 +180,7 @@ function renderHeader() {
     const stopping = isBackgroundTaskStopping(tc.conversationId, tc.taskId);
     stop.hidden = !stoppable;
     stop.disabled = stopping;
-    stop.textContent = stopping ? 'Stopping…' : 'Stop';
+    stop.textContent = stopping ? t('tasks.stopping', 'Stopping…') : t('common.action.stop', 'Stop');
   }
   renderHold();
   syncLayout();
@@ -238,9 +240,11 @@ function renderStatus() {
   const hasLines = tc.earlierLines.length || tc.folded.lines.length || tc.folded.partial;
   let text = '';
   if (tc.error) text = tc.error;
-  else if (tc.kind === 'none') text = tc.message || TASK_OUTPUT_NONE_MESSAGES.provider;
-  else if (tc.loading && !hasLines) text = 'Loading…';
-  else if (!hasLines && !tc.note) text = tc.ended ? 'This task wrote no output.' : 'No output yet. Lines appear as the task writes them.';
+  else if (tc.kind === 'none') text = taskOutputNoneText(tc.message || TASK_OUTPUT_NONE_MESSAGES.provider);
+  else if (tc.loading && !hasLines) text = t('common.status.loading', 'Loading…');
+  else if (!hasLines && !tc.note) text = tc.ended
+    ? t('tasks.console.noOutput', 'This task wrote no output.')
+    : t('tasks.console.noOutputYet', 'No output yet. Lines appear as the task writes them.');
   if (tc.note) text = text ? `${text} ${tc.note}` : tc.note;
   status.textContent = text;
   status.hidden = !text;
@@ -348,9 +352,9 @@ function outputUrl(params = '') {
 }
 
 function errorText(error) {
-  if (error?.status === 404) return 'This task\'s output is no longer available.';
-  if (error?.status === 409) return 'The session\'s worker is not connected, so the output cannot be read now.';
-  return error?.message || 'The output could not be loaded.';
+  if (error?.status === 404) return t('tasks.console.gone', "This task's output is no longer available.");
+  if (error?.status === 409) return t('tasks.console.workerOffline', "The session's worker is not connected, so the output cannot be read now.");
+  return error?.message || t('tasks.console.loadFailed', 'The output could not be loaded.');
 }
 
 function applyAnswerMeta(data) {
@@ -409,8 +413,8 @@ async function fetchTail({ before = null } = {}) {
     return;
   }
   tc.note = data.unavailable
-    ? 'The output file can no longer be read.'
-    : data.pending ? 'Waiting for the worker to send the output…' : '';
+    ? t('tasks.console.fileGone', 'The output file can no longer be read.')
+    : data.pending ? t('tasks.console.waiting', 'Waiting for the worker to send the output…') : '';
   tc.startOffset = Number(data.startOffset) || 0;
   tc.nextOffset = Number.isFinite(Number(data.endOffset)) ? Number(data.endOffset) : Number(data.size) || 0;
   tc.size = Number(data.size) || tc.nextOffset;
@@ -608,8 +612,8 @@ function jumpToFirstFailure() {
   const node = index >= 0 ? allLineNodes()[index] : null;
   if (!node) {
     tc.note = tc.hasMoreBefore
-      ? 'The first failure is in older output: load earlier lines to reach it.'
-      : 'No failing test line found in the loaded output.';
+      ? t('tasks.console.failureOlder', 'The first failure is in older output: load earlier lines to reach it.')
+      : t('tasks.console.noFailure', 'No failing test line found in the loaded output.');
     renderStatus();
     return;
   }

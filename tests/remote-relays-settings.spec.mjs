@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 
 import { relayBaseUrl, relayToken } from "./e2e-env.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 /**
  * Settings → Relays against a real second relay (docs/plans/2026-09-27-remote-relays.md §10).
@@ -127,7 +128,7 @@ test.describe.serial("Settings → Relays with a second relay", () => {
     await tokenInput.fill("not-the-token");
     await page.click("#remote-relays-add-btn");
     await expect(status).toHaveAttribute("data-state", "needs-token");
-    await expect(status).toContainText("did not accept that token either");
+    await expect(status).toContainText(tEn("relays.add.tokenRefusedAgain"));
     await expect(tokenInput).toHaveValue("");
 
     await tokenInput.fill(relayB.token);
@@ -135,7 +136,7 @@ test.describe.serial("Settings → Relays with a second relay", () => {
     // Both ways: B added A back, and both hold a key of the other's.
     await expect(status).toHaveAttribute("data-state", "paired");
     await expect(status).toContainText("linux-test");
-    await expect(status).toContainText("keys of their own");
+    await expect(status).toContainText(tEn("relays.add.keysBothWays"));
     await expect(tokenRow).toBeHidden();
     await expect(tokenInput).toHaveValue("");
     await expect(page.locator("#remote-relays-add-url-input")).toHaveValue("");
@@ -151,8 +152,8 @@ test.describe.serial("Settings → Relays with a second relay", () => {
 
     // Keyed both ways: A's row says so, B lists A as paired automatically,
     // and no token or key is in either list.
-    await expect(row.locator(".remote-relay-key-tag")).toHaveText("Keyed");
-    await expect(row.locator(".remote-relay-peer-key")).toContainText("this relay holds its key");
+    await expect(row.locator(".remote-relay-key-tag")).toHaveText(tEn("relays.peer.keyedLabel"));
+    await expect(row.locator(".remote-relay-peer-key")).toContainText(tEn("relays.peer.holdsKey"));
     const onB = await listRelays(relayB.baseUrl, relayB.token);
     const aOnB = (onB.relays || []).find((relay) => relay.name === "win-test");
     expect(aOnB).toBeTruthy();
@@ -172,8 +173,8 @@ test.describe.serial("Settings → Relays with a second relay", () => {
       await openRelaysTab(pageB);
       const rowOnB = pageB.locator("#remote-relays-list .remote-relay-row").filter({ hasText: "win-test" });
       await expect(rowOnB).toHaveCount(1);
-      await expect(rowOnB.locator(".remote-relay-tag")).toHaveText("Paired automatically");
-      await expect(rowOnB.locator(".remote-relay-key-tag")).toHaveText("Keyed");
+      await expect(rowOnB.locator(".remote-relay-tag")).toHaveText(tEn("relays.row.pairedAuto"));
+      await expect(rowOnB.locator(".remote-relay-key-tag")).toHaveText(tEn("relays.peer.keyedLabel"));
     } finally {
       await pageB.close();
     }
@@ -190,7 +191,7 @@ test.describe.serial("Settings → Relays with a second relay", () => {
       expect((await claimed.json()).code).toBe("REMOTE_RELAY_PEER_KEY_REQUIRED");
     }
     await row.locator(".remote-relay-check").click();
-    await expect(row.locator(".remote-relay-refused")).toContainText("2 refused claims since start");
+    await expect(row.locator(".remote-relay-refused")).toContainText(tEn("relays.refusedClaims", { count: 2 }));
     const inbox = await api(relayBaseUrl(), relayToken(), "/api/inbox");
     const notices = (inbox.payload?.relays?.[0]?.items || []).filter((item) => item.kind === "relay_notice");
     expect(notices).toHaveLength(1);
@@ -199,11 +200,11 @@ test.describe.serial("Settings → Relays with a second relay", () => {
 
     // One-click Re-pair with keys in place: keys both ways again.
     await row.locator(".remote-relay-repair").click();
-    await expect(row.locator(".remote-relay-repair-status")).toContainText("Re-paired with linux-test");
+    await expect(row.locator(".remote-relay-repair-status")).toContainText(tEn("relays.repair.bothWays", { name: "linux-test" }));
 
     // Check re-probes; the relay is still up.
     await row.locator(".remote-relay-check").click();
-    await expect(row.locator(".remote-relay-check")).toHaveText("Check");
+    await expect(row.locator(".remote-relay-check")).toHaveText(tEn("relays.row.check"));
     await expect(row.locator(".remote-relay-dot")).toHaveAttribute("data-status", "online");
 
     // "Agents may" is stored on A.
@@ -226,7 +227,7 @@ test.describe.serial("Settings → Relays with a second relay", () => {
     // "run pipeline scripts for it": off by default, says what it lets in, stored on A.
     const pipelineScripts = row.locator("input.remote-relay-pipeline-scripts-toggle");
     await expect(pipelineScripts).not.toBeChecked();
-    await expect(row.locator("label.remote-relay-pipeline-scripts")).toHaveAttribute("title", /runs any command as this relay's user/);
+    await expect(row.locator("label.remote-relay-pipeline-scripts")).toHaveAttribute("title", tEn("relays.row.scriptsTitle", { name: "linux-test" }));
     await pipelineScripts.check();
     await expect.poll(async () => {
       const list = await listRelays(relayBaseUrl(), relayToken());
@@ -267,16 +268,16 @@ test.describe.serial("Settings → Relays with a second relay", () => {
     await loadApp(page);
     await openRelaysTab(page);
     const row = page.locator("#remote-relays-list .remote-relay-row").filter({ hasText: "linux-test" });
-    await expect(row.locator(".remote-relay-key-tag")).toHaveText("One way");
-    await expect(row.locator(".remote-relay-peer-key")).toContainText("lists this relay as inbound only");
+    await expect(row.locator(".remote-relay-key-tag")).toHaveText(tEn("relays.peer.oneWayLabel"));
+    await expect(row.locator(".remote-relay-peer-key")).toContainText(tEn("relays.peer.oneWayInbound", { name: "linux-test" }));
     await row.locator(".remote-relay-repair").click();
     await expect(page.locator("#remote-relays-add-token-row")).toBeVisible();
     await expect(page.locator("#remote-relays-add-url-input")).toHaveValue(relayB.baseUrl);
-    await expect(page.locator("#remote-relays-add-status")).toContainText("Paste its pairing link");
+    await expect(page.locator("#remote-relays-add-status")).toContainText(tEn("relays.repair.pasteHint"));
     // The link updates the entry in place.
     await page.fill("#remote-relays-add-token-input", relayB.token);
     await page.click("#remote-relays-add-btn");
-    await expect(page.locator("#remote-relays-add-status")).toContainText("Updated linux-test");
+    await expect(page.locator("#remote-relays-add-status")).toContainText(tEn("relays.add.updated", { name: "linux-test" }));
     await expect(page.locator("#remote-relays-list .remote-relay-row")).toHaveCount(1);
     await removeAllRemotes(relayBaseUrl(), relayToken());
     await removeAllRemotes(relayB.baseUrl, relayB.token);
@@ -289,7 +290,7 @@ test.describe.serial("Settings → Relays with a second relay", () => {
     await page.click("#remote-relays-add-btn");
     const status = page.locator("#remote-relays-add-status");
     await expect(status).toHaveAttribute("data-state", "self");
-    await expect(status).toContainText("That address is this relay");
+    await expect(status).toContainText(tEn("relays.add.self"));
     // The address stays so it can be corrected; nothing was added.
     await expect(page.locator("#remote-relays-add-url-input")).toHaveValue(relayBaseUrl());
     const list = await listRelays(relayBaseUrl(), relayToken());

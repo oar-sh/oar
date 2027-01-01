@@ -25,6 +25,8 @@ import {
   syncRulesCount,
   targetsModel,
 } from './project-settings-view.mjs';
+import { tEn } from './i18n-test-helper.mjs';
+import { setActiveLocale } from './i18n-core.mjs';
 
 const { window } = new JSDOM('<!doctype html><body></body>');
 const doc = window.document;
@@ -152,8 +154,8 @@ test('a stuck move says why and what ends it, for each case', () => {
     const text = moveText({ toRelayName: 'elm', stuck: { since: '2026-12-01T00:00:00.000Z', case: stuckCase === 'null' ? null : stuckCase } }, { formatDate }).stuckText;
     assert.equal(text, `Stuck since [2026-12-01]: ${MOVE_STUCK_TEXT[key]}. ${MOVE_STUCK_ENDS_TEXT[key]}`);
   }
-  assert.equal(MOVE_STUCK_ENDS_TEXT.unpaired, 'It stays moving until the relays are paired again and that relay answers.');
-  assert.equal(MOVE_STUCK_ENDS_TEXT.too_old, 'It stays moving until that relay is updated and answers.');
+  assert.equal(MOVE_STUCK_ENDS_TEXT.unpaired, tEn('projects.move.endsUnpaired'));
+  assert.equal(MOVE_STUCK_ENDS_TEXT.too_old, tEn('projects.move.endsTooOld'));
   const fold = renderMoveStatus(doc, page({ moving: true }, { readOnlyReason: 'moving', move: { toRelayName: 'elm', stuck: { case: 'no_answer' } } }), { formatDate });
   assert.equal(fold.querySelector('.project-settings-stuck').textContent, `Stuck: ${MOVE_STUCK_TEXT.no_answer}. ${MOVE_STUCK_ENDS_TEXT.no_answer}`);
 });
@@ -161,14 +163,14 @@ test('a stuck move says why and what ends it, for each case', () => {
 test('the move answers in words: moved, cancelled, still moving, refused, unresolved', () => {
   assert.equal(moveOutcomeText({ ok: true, response: { state: 'moved', relay: { name: 'elm' } } }), 'Moved to elm.');
   assert.equal(moveOutcomeText({ ok: true, response: { state: 'moved', homeRelayId: 'relay-elm-123456' } }), 'Moved to relay-el.');
-  assert.equal(moveOutcomeText({ ok: true, response: { ok: true, state: 'cancelled', code: 'PROJECT_MOVE_UNRESOLVED' } }), 'Cancelled: the project stays here.');
+  assert.equal(moveOutcomeText({ ok: true, response: { ok: true, state: 'cancelled', code: 'PROJECT_MOVE_UNRESOLVED' } }), tEn('projects.move.cancelled'));
   assert.match(moveOutcomeText({ ok: true, response: { state: 'moving', unresolved: true } }), /has not answered yet/);
   assert.equal(moveOutcomeText({ ok: false, code: 'PROJECT_MOVE_REFUSED', details: { reason: 'not_paired' } }), 'Not moved: that relay is not paired with this one now. The project stays here.');
   assert.equal(moveOutcomeText({ ok: false, code: 'PROJECT_MOVE_REFUSED', details: { reason: 'target_refused', code: 'PROJECT_KEY_TAKEN' } }), 'Not moved: that relay already has a project with this key. The project stays here.');
   assert.equal(moveOutcomeText({ ok: false, code: 'PROJECT_MOVE_REFUSED', details: { reason: 'target_refused', code: 'PROJECT_MOVE_REFUSED', targetReason: 'too_many_offers' } }), 'Not moved: that relay holds too many moves its owner has not answered yet; try again later. The project stays here.');
-  assert.equal(moveOutcomeText({ ok: false, code: 'PROJECT_MOVE_REFUSED', details: { reason: 'not_moving' } }), 'The project is not moving any more.');
+  assert.equal(moveOutcomeText({ ok: false, code: 'PROJECT_MOVE_REFUSED', details: { reason: 'not_moving' } }), tEn('projects.move.notMoving'));
   assert.equal(moveOutcomeText({ ok: false, code: 'PROJECT_MOVE_UNRESOLVED', refusal: 'The other relay still has not answered.' }), 'The other relay still has not answered.');
-  assert.equal(moveOutcomeText({ ok: false }), 'No answer from this relay.');
+  assert.equal(moveOutcomeText({ ok: false }), tEn('projects.move.noAnswer'));
 });
 
 test('the picker offers the relays that can take it, and says why the others cannot', () => {
@@ -184,12 +186,12 @@ test('the picker offers the relays that can take it, and says why the others can
     offered: [{ relayId: 'relay-elm', label: 'elm' }],
     others: [
       { relayId: 'relay-fig-123456', label: 'relay-fi', reason: 'it does not answer' },
-      { relayId: 'relay-yew', label: HOSTILE, reason: 'not offered' },
+      { relayId: 'relay-yew', label: HOSTILE, reason: tEn('projects.move.notOffered') },
     ],
     emptyText: '',
   });
-  assert.equal(targetsModel({ targets: [] }).emptyText, 'No paired relay to move it to.');
-  assert.equal(targetsModel(null).emptyText, 'No paired relay to move it to.');
+  assert.equal(targetsModel({ targets: [] }).emptyText, tEn('projects.move.noTargets'));
+  assert.equal(targetsModel(null).emptyText, tEn('projects.move.noTargets'));
 
   const fold = renderProjectSettings(doc, page(), { targets: { answer } });
   assert.equal(fold.querySelector('img'), null);
@@ -211,7 +213,7 @@ test('a move that waits for the other relay\'s owner says so, not that it is stu
 
 test('a refusal by the other relay\'s owner reads with its reason, clipped; a move that still waits reads with the relay\'s reason', () => {
   assert.equal(moveOutcomeText({ ok: true, response: { state: 'cancelled', by: 'owner', note: 'Not now' } }), 'Refused by the other relay\'s owner: Not now The project stays here.');
-  assert.equal(moveOutcomeText({ ok: true, response: { state: 'cancelled', by: 'owner', note: '' } }), 'Refused by the other relay\'s owner. The project stays here.');
+  assert.equal(moveOutcomeText({ ok: true, response: { state: 'cancelled', by: 'owner', note: '' } }), tEn('projects.move.ownerRefused'));
   assert.equal(moveOutcomeText({ ok: true, response: { state: 'cancelled', by: 'owner', note: 'y'.repeat(900) } }).length, 'Refused by the other relay\'s owner: '.length + 500 + ' The project stays here.'.length);
   // The relay's words for why it waits and what ends it: nothing to confirm, no cancel here alone.
   assert.equal(moveOutcomeText({ ok: false, code: 'PROJECT_MOVE_UNRESOLVED', refusal: 'It stays moving until the relays are paired again.', details: { case: 'unpaired' } }), 'It stays moving until the relays are paired again.');
@@ -233,7 +235,7 @@ test('the standing rules: a box of at most the server\'s 4,000 characters, the o
   assert.equal(fold.querySelector('img'), null);
   assert.equal(readSettingsForm(fold).rules, box.value);
   const row = box.closest('.project-settings-rules-field');
-  assert.equal(row.querySelector('.project-settings-label').textContent, 'Standing rules');
+  assert.equal(row.querySelector('.project-settings-label').textContent, tEn('projects.settings.rules'));
   assert.equal(row.querySelector('.project-settings-hint').textContent, RULES_HELP_TEXT);
   assert.match(RULES_HELP_TEXT, /first prompt/);
   assert.match(RULES_HELP_TEXT, /read_project/);
@@ -318,9 +320,9 @@ test('a waiting repository proposal: who proposed it, the line as text, Confirm,
   assert.match(node.textContent, /Not in use until you confirm it: commit checks use the repository below/);
   assert.equal(node.querySelector('a'), null, 'never a link');
   assert.deepEqual([...node.querySelectorAll('button')].map((b) => [b.textContent, b.dataset.pageAction, b.dataset.projectId, b.dataset.proposalId]), [
-    ['Confirm', 'settings-repo-confirm', 'p-quince-0001', 'rpo_quince01'],
-    ['Edit', 'settings-repo-edit', 'p-quince-0001', 'rpo_quince01'],
-    ['Dismiss', 'settings-repo-dismiss', 'p-quince-0001', 'rpo_quince01'],
+    [tEn('common.action.confirm'), 'settings-repo-confirm', 'p-quince-0001', 'rpo_quince01'],
+    [tEn('common.action.edit'), 'settings-repo-edit', 'p-quince-0001', 'rpo_quince01'],
+    [tEn('projects.settings.dismiss'), 'settings-repo-dismiss', 'p-quince-0001', 'rpo_quince01'],
   ]);
   // It comes before the confirmed line's fields, which stay as they are.
   assert.ok(node.compareDocumentPosition(fold.querySelector('[name="repoUrl"]')) & window.Node.DOCUMENT_POSITION_FOLLOWING);
@@ -343,7 +345,7 @@ test('the settings dialog: a titled native dialog with a ✕ and a body; the CSS
   assert.equal(dialog.getAttribute('aria-labelledby'), title.id);
   const close = dialog.querySelector('[data-settings-close]');
   assert.equal(close.type, 'button');
-  assert.equal(close.getAttribute('aria-label'), 'Close');
+  assert.equal(close.getAttribute('aria-label'), tEn('common.action.close'));
   assert.ok(dialog.querySelector('.project-settings-dialog-body'));
   assert.equal(dialog.open, false, 'closed until the gear opens it');
   assert.match(PROJECT_SETTINGS_CSS, /\.project-settings-dialog\[open\] \{ display: flex; \}/);
@@ -351,4 +353,22 @@ test('the settings dialog: a titled native dialog with a ✕ and a body; the CSS
   assert.match(PROJECT_SETTINGS_CSS, /\.project-settings-form > \.project-settings-actions \{\s*position: sticky;/);
   assert.match(PROJECT_SETTINGS_CSS, /@media \(max-width: 680px\)[^]*\.project-settings-dialog-close \{ min-height: 44px; min-width: 44px; \}/);
   assert.doesNotMatch(PROJECT_SETTINGS_CSS, /\.project-settings-head\b/, 'no fold summary any more');
+});
+
+test('the rules counter keeps en-US digits on an English page and takes the page language otherwise', () => {
+  assert.equal(rulesCount(1234).text, '1,234 / 4,000 characters');
+  setActiveLocale('fr', {});
+  try {
+    const n = new Intl.NumberFormat('fr');
+    assert.equal(rulesCount(1234).text, `${n.format(1234)} / ${n.format(4000)} characters`);
+  } finally {
+    setActiveLocale('en');
+  }
+  // An English page in a de-DE browser formats in de-DE elsewhere, yet keeps en-US digits here.
+  setActiveLocale('en', {}, 'de-DE');
+  try {
+    assert.equal(rulesCount(1234).text, '1,234 / 4,000 characters');
+  } finally {
+    setActiveLocale('en');
+  }
 });

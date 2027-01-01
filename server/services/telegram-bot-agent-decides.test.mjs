@@ -9,6 +9,7 @@ import { createBotInbound } from './telegram-bot-inbound.mjs';
 import { BOT_NOTIFY_CODES, NOTIFY_PER_HOUR, createBotNotify, createBotReplyMarks } from './telegram-bot-notify.mjs';
 import { BOT_NOTICE_KINDS, createBotOutbound, shouldForward } from './telegram-bot-outbound.mjs';
 import { createTelegramBotService } from './telegram-bot-service.mjs';
+import { escapeRe, tEn } from '../public/app/i18n-test-helper.mjs';
 
 // Link mode 'agent' and relay_tool notify. Every Telegram call goes to a
 // fake fetch; the tokens are fake.
@@ -142,7 +143,7 @@ test('mode agent: a Telegram-started turn sends its reply and its error; another
   ctx.outbound.turnComplete({ conversationId: LINKED, sourceMessageId: 'm-web', text: 'Done in OAR.' });
   ctx.outbound.turnFailed({ conversationId: LINKED, sourceMessageId: 'm-web', text: 'Boom in OAR.' });
   await ctx.settle();
-  assert.deepEqual(ctx.sends().map((call) => call.body.text), ['Night build\n\nDone from Telegram.', 'Night build: the turn failed.\n\nBoom.']);
+  assert.deepEqual(ctx.sends().map((call) => call.body.text), ['Night build\n\nDone from Telegram.', `${tEn('telegram.notice.turnFailed', { title: 'Night build' })}\n\nBoom.`]);
   ctx.botService.stop();
 });
 
@@ -157,7 +158,7 @@ test('mode agent: urgent cards always go; normal ask and bare cards by "forward 
   ctx.outbound.turnFailed({ conversationId: LINKED, sourceMessageId: 'm-web', text: 'Boom.' });
   await ctx.settle();
   assert.equal(ctx.sends().length, 1);
-  assert.match(ctx.sends()[0].body.text, /^Urgent · Night build asks:/);
+  assert.match(ctx.sends()[0].body.text, new RegExp(`^${escapeRe(tEn('telegram.notice.urgent', { title: tEn('telegram.notice.asks', { title: 'Night build' }) }))}`));
 
   ctx.telegram.calls.length = 0;
   ctx.repository.setFlags('bot_a', { forwardUrgent: false, forwardAllAsks: true, forwardErrors: true });
@@ -200,7 +201,7 @@ test('notify: one plain message through each linked bot, either mode; kept with 
   const kept = ctx.messages.find('bot_a', String(CHAT_A), 101);
   assert.deepEqual({ conversationId: kept.conversationId, kind: kept.kind, askId: kept.askId }, { conversationId: LINKED, kind: 'reply', askId: null });
   await ctx.notify.call({ conversationId: LINKED, args: { text: 'Now!', urgency: 'now' } });
-  assert.equal(ctx.sends().at(-1).body.text, 'Urgent · Night build\n\nNow!');
+  assert.equal(ctx.sends().at(-1).body.text, `${tEn('telegram.notify.urgent', { title: 'Night build' })}\n\nNow!`);
   ctx.botService.stop();
 });
 
@@ -539,7 +540,7 @@ test('notify: Markdown goes as Telegram formatting after the plain heading; refu
   const sends = ctx.sends();
   assert.equal(sends.length, 2);
   assert.ok(sends[0].body.entities, 'first formatted');
-  assert.equal(sends[1].body.text, 'Urgent · Night build\n\nSee the log (https://example.com/log).');
+  assert.equal(sends[1].body.text, `${tEn('telegram.notify.urgent', { title: 'Night build' })}\n\nSee the log (https://example.com/log).`);
   assert.equal(sends[1].body.entities, undefined);
   ctx.botService.stop();
 });

@@ -35,7 +35,7 @@ test('the provider strip goes A to Z by label, hidden tabs in their place; Copil
   selectSettingsTab('providers');
   const order = buttons().map((button) => button.dataset.settingsProviderTab);
   assert.deepEqual(order, sorted);
-  assert.deepEqual(order, ['claude', 'claude-api', 'claude-cloud', 'codex', 'copilot', 'cursor', 'deepseek', 'gemini', 'grok', 'openai']);
+  assert.deepEqual(order, ['claude', 'claude-api', 'claude-cloud', 'codex', 'copilot', 'cursor', 'deepseek', 'gemini', 'grok', 'openai', 'qwen']);
   assert.equal(el('settings-provider-tab-copilot').getAttribute('aria-selected'), 'true');
   // The arrow keys pass the hidden Codex tab by.
   el('settings-provider-tab-claude-cloud').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));

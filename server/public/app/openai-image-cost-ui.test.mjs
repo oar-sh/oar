@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The image presets in the composer, the image cap section of Settings →
 // Providers → OpenAI, the image chat's banner and the chat menu's cost line,
@@ -53,6 +54,8 @@ const { OPENAI_IMAGE_BUILTIN_PRESETS } = await import('./openai-image-spend.mjs'
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const el = (id) => document.getElementById(id);
 const BUILT_INS = OPENAI_IMAGE_BUILTIN_PRESETS.map((preset) => ({ ...preset, builtIn: true }));
+// The built-in preset names are identifiers here.
+const [, PHOTO, , WALLPAPER, STICKER] = OPENAI_IMAGE_BUILTIN_PRESETS.map((preset) => preset.name);
 const OWN = { name: 'Night', size: '2048x1152', quality: 'high', count: 2, builtIn: false };
 
 function setEfforts(values, value) {
@@ -85,24 +88,24 @@ test('the composer lists the presets; a pick fills the selects and the send name
   const names = [...el('image-preset-select').options].map((option) => option.value);
   assert.deepEqual(names, ['', ...BUILT_INS.map((preset) => preset.name), 'Night']);
 
-  el('image-preset-select').value = 'Wallpaper 4K';
+  el('image-preset-select').value = WALLPAPER;
   el('image-preset-select').dispatchEvent(new window.Event('change', { bubbles: true }));
   assert.equal(el('context-tier-select').value, '3840x2160');
   assert.equal(el('reasoning-effort-select').value, 'high');
-  assert.match(el('image-preset-note').textContent, /^Wallpaper 4K: 3840x2160 · high$/);
+  assert.equal(el('image-preset-note').textContent, tEn('images.composer.presetPicked', { name: tEn('images.preset.builtin.wallpaper4k'), details: `3840x2160 · ${tEn('images.preset.quality.high')}` }));
 
   // A field changed afterwards stays explicit; the preset still goes along.
   el('image-count-select').value = '3';
   const input = composer.readImageComposerSendInput();
-  assert.equal(input.preset, 'Wallpaper 4K');
+  assert.equal(input.preset, WALLPAPER);
   const built = buildImageSendOptions({ model: 'gpt-image-2', ...input });
-  assert.deepEqual(built.image, { size: '3840x2160', quality: 'high', count: 3, output_format: 'png', background: 'auto', preset: 'Wallpaper 4K' });
+  assert.deepEqual(built.image, { size: '3840x2160', quality: 'high', count: 3, output_format: 'png', background: 'auto', preset: WALLPAPER });
 
   // The pick is the conversation's: another chat starts at None, this one gets it back.
   composer.syncImageComposerControls('gpt-image-2', 'conv-other');
   assert.equal(el('image-preset-select').value, '');
   composer.syncImageComposerControls('gpt-image-2', conv);
-  assert.equal(el('image-preset-select').value, 'Wallpaper 4K');
+  assert.equal(el('image-preset-select').value, WALLPAPER);
 
   composer.hideImageComposerControls();
   assert.equal(el('image-preset-field').hidden, true);
@@ -115,7 +118,7 @@ test('a preset the model cannot take says what it skipped', async () => {
   setEfforts(['auto', 'standard', 'hd'], 'hd');
   composer.syncImageComposerControls('dall-e-3', conv);
   await settle();
-  el('image-preset-select').value = 'Photo landscape';
+  el('image-preset-select').value = PHOTO;
   el('image-preset-select').dispatchEvent(new window.Event('change', { bubbles: true }));
   assert.equal(el('reasoning-effort-select').value, 'hd');
   assert.match(el('image-preset-note').textContent, /^Not for dall-e-3: size 1536x1024, quality medium\./);
@@ -162,7 +165,7 @@ test('Save as preset: a name asked for, a replace asked before, refusals inline'
 
   // A built-in's name never leaves the page.
   const before = puts.length;
-  prompts.answer = 'Sticker';
+  prompts.answer = STICKER;
   await composer.saveImageComposerPreset();
   assert.equal(puts.length, before);
   assert.equal(el('image-preset-note').dataset.state, 'error');
@@ -191,6 +194,26 @@ test('the banner shows in image chats only, live from the state', () => {
   assert.match(banner.textContent, /^Daily image cap reached/);
   cost.syncOpenAIImageSpendBanner({ imageChat: false });
   assert.equal(banner.hidden, true);
+});
+
+test('the Qwen state: its own event lands as `qwen`, and the OpenAI event keeps it', () => {
+  reset();
+  const seen = [];
+  const stop = cost.onOpenAIImageSpendChange((state) => seen.push(state));
+  // Before any state is known it waits for the GET.
+  assert.equal(cost.applyQwenImageSpendState({ ...STATE, spentUsd: 1 }), null);
+  cost.applyOpenAIImageSpendState(STATE);
+  cost.applyQwenImageSpendState({ ...STATE, capUsd: 2, spentUsd: 1, conversation: { costUsd: 1, images: 1, tries: 1 } });
+  assert.equal(cost.currentOpenAIImageSpendState().qwen.capUsd, 2);
+  assert.equal('conversation' in cost.currentOpenAIImageSpendState().qwen, false);
+  assert.equal(cost.currentOpenAIImageSpendState().spentUsd, STATE.spentUsd, 'the OpenAI figures stay');
+  // An OpenAI event (no `qwen`) keeps the last Qwen state; a GET with one replaces it.
+  cost.applyOpenAIImageSpendState({ ...STATE, spentUsd: 4.5 });
+  assert.equal(cost.currentOpenAIImageSpendState().qwen.spentUsd, 1);
+  cost.applyOpenAIImageSpendState({ ...STATE, qwen: { ...STATE, capUsd: 2, spentUsd: 1.5 } });
+  assert.equal(cost.currentOpenAIImageSpendState().qwen.spentUsd, 1.5);
+  assert.equal(seen.at(-1).qwen.spentUsd, 1.5);
+  stop();
 });
 
 test('the chat menu line asks the relay for this chat', async () => {
@@ -225,7 +248,7 @@ test('Settings: the cap, the spend line, Allow and Stop allowing, a refusal show
   await cost.syncOpenAIImageSpendSettings();
   assert.equal(el('openai-image-spend-line').textContent, 'Today USD 5.10 of 5.00 · USD 0.10 of it in flight · this month USD 7.80 · cap reached');
   assert.equal(el('openai-image-allow-today-btn').hidden, false);
-  assert.equal(el('openai-image-allow-today-btn').textContent, 'Allow for today');
+  assert.equal(el('openai-image-allow-today-btn').textContent, tEn('images.cap.allowToday'));
   assert.equal(el('openai-image-stop-allowing-btn').hidden, true);
 
   const rows = [...el('openai-image-presets-list').querySelectorAll('li')];
@@ -261,4 +284,66 @@ test('Settings: the cap, the spend line, Allow and Stop allowing, a refusal show
   // platform-agnostic: a route URL, never a file path.
   assert.ok(fetchLog.some((entry) => entry.method === 'DELETE' && entry.url.endsWith('/api/openai-image-presets/Night')));
   assert.equal(el('openai-image-presets-list').querySelectorAll('[data-testid="openai-image-preset-delete"]').length, 0);
+});
+
+test('a Qwen chat\'s banner shows the Qwen spend against Qwen\'s own cap, never OpenAI\'s', () => {
+  reset();
+  cost.syncOpenAIImageSpendBanner({ imageChat: true, provider: 'qwen' });
+  // OpenAI at its warning mark, Qwen below its own: no banner in the Qwen chat.
+  cost.applyOpenAIImageSpendState({ ...STATE, qwen: { ...STATE, capUsd: 10, spentUsd: 1, warning: false, reached: false } });
+  const banner = el('openai-image-spend-banner');
+  assert.equal(banner.hidden, true);
+  cost.applyQwenImageSpendState({ ...STATE, capUsd: 2, spentUsd: 1.8, warning: true });
+  assert.equal(banner.hidden, false);
+  assert.equal(banner.textContent, "Today's Qwen image spend: USD 1.90 of 2.00");
+  cost.applyQwenImageSpendState({ ...STATE, capUsd: 2, spentUsd: 2, warning: true, reached: true });
+  assert.equal(banner.dataset.kind, 'reached');
+  assert.match(banner.textContent, /^Daily Qwen image cap reached: .*Settings → Providers → Qwen Image$/);
+  // The OpenAI chat beside it reads OpenAI's figures.
+  cost.syncOpenAIImageSpendBanner({ imageChat: true, provider: 'openai' });
+  assert.equal(banner.textContent, "Today's OpenAI image spend: USD 4.10 of 5.00");
+});
+
+test('the chat menu line of a Qwen chat names the Qwen cost of this chat', async () => {
+  reset();
+  fetchHandler = async ({ url }) => (url.includes('/api/image-usage?conversationId=conv-q')
+    ? { body: { ...STATE, conversation: { costUsd: 9, images: 9, tries: 9 }, qwen: { ...STATE, capUsd: 2, conversation: { costUsd: 0.07, estimatedUsd: 0, images: 2, tries: 2 } } } }
+    : { status: 404 });
+  await cost.syncChatMenuImageCost({ conversationId: 'conv-q', imageChat: true, provider: 'qwen' });
+  assert.equal(el('chat-menu-image-cost-value').textContent, 'Qwen images: USD 0.07 in this chat (2 images)');
+  // The day's state is kept without the chat's cost.
+  assert.equal('conversation' in cost.currentOpenAIImageSpendState().qwen, false);
+});
+
+test('a GET answer read before a newer socket event keeps that event\'s figures; a Qwen event before any state joins the first one', async () => {
+  reset();
+  assert.equal(cost.applyQwenImageSpendState({ ...STATE, capUsd: 2, spentUsd: 0.5 }), null);
+  cost.applyOpenAIImageSpendState(STATE);
+  assert.equal(cost.currentOpenAIImageSpendState().qwen.spentUsd, 0.5, 'the held Qwen state joins the first state');
+  let answer;
+  const answered = new Promise((resolve) => { answer = resolve; });
+  fetchHandler = async ({ url }) => (url.startsWith('/api/image-usage')
+    ? answered.then(() => ({ body: { ...STATE, spentUsd: 1, qwen: { ...STATE, capUsd: 2, spentUsd: 0.6 } } }))
+    : { status: 404 });
+  const refresh = cost.refreshOpenAIImageSpendState();
+  await settle();
+  // While the GET is out: a Qwen event with newer figures.
+  cost.applyQwenImageSpendState({ ...STATE, capUsd: 2, spentUsd: 0.9 });
+  answer();
+  await refresh;
+  assert.equal(cost.currentOpenAIImageSpendState().qwen.spentUsd, 0.9, 'the older Qwen copy of the answer does not overlay the event');
+  assert.equal(cost.currentOpenAIImageSpendState().spentUsd, 1, 'the OpenAI figures of the answer are taken');
+  // And the other way round: an OpenAI event while a GET is out.
+  let answer2;
+  const answered2 = new Promise((resolve) => { answer2 = resolve; });
+  fetchHandler = async ({ url }) => (url.startsWith('/api/image-usage')
+    ? answered2.then(() => ({ body: { ...STATE, spentUsd: 1.1, qwen: { ...STATE, capUsd: 2, spentUsd: 1.2 } } }))
+    : { status: 404 });
+  const refresh2 = cost.refreshOpenAIImageSpendState();
+  await settle();
+  cost.applyOpenAIImageSpendState({ ...STATE, spentUsd: 3 });
+  answer2();
+  await refresh2;
+  assert.equal(cost.currentOpenAIImageSpendState().spentUsd, 3);
+  assert.equal(cost.currentOpenAIImageSpendState().qwen.spentUsd, 1.2);
 });

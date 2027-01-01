@@ -2,7 +2,7 @@
 
 The runtimes OAR drives, what each needs, and what each conversation can do with it. This is the detail behind the [README](../README.md#runtimes); the most complete guide is [Providers on oar.sh](https://oar.sh/docs/providers/overview/).
 
-The runtime (called the *provider* in the UI) is chosen in **New Chat** and then fixed for that conversation, also before its first message: the composer offers only that provider's models, its label starts with **🔒**, and the note under **Model** in its **⚙** settings states this — `🔒 Session locked to GitHub Copilot / OpenAI / OpenAI Image / Claude SDK / ☁ Claude Cloud / Cursor SDK / Grok / DeepSeek models.`, colour-coded per provider; a Claude API chat reads `🔒 Session locked to Claude API models.` For another provider, start a new chat. The one change a chat can make is a Claude chat's billing, between your subscription and the Claude API key (see [Claude API](#claude-api)). OpenAI and Grok sessions also pin one exact model once the first message is sent, which the note names in parentheses and the **Model** field shows as a disabled `🔒` entry.
+The runtime (called the *provider* in the UI) is chosen in **New Chat** and then fixed for that conversation, also before its first message: the composer offers only that provider's models, its label starts with **🔒**, and the note under **Model** in its **⚙** settings states this — `🔒 Session locked to GitHub Copilot / OpenAI / OpenAI Image / Claude SDK / ☁ Claude Cloud / Cursor SDK / Grok / DeepSeek / Qwen Image models.`, colour-coded per provider; a Claude API chat reads `🔒 Session locked to Claude API models.` For another provider, start a new chat. The one change a chat can make is a Claude chat's billing, between your subscription and the Claude API key (see [Claude API](#claude-api)). OpenAI and Grok sessions also pin one exact model once the first message is sent, which the note names in parentheses and the **Model** field shows as a disabled `🔒` entry.
 
 No conversation moves to another provider when a provider is switched off or loses its key: switching a provider off takes it out of **New Chat**, and a conversation that has no message yet keeps its provider. Its first message then goes as in a started chat of that provider: a Copilot chat refuses it while Copilot is off, a Claude API chat fails it with its note, and the others fail at the worker once their key is gone. Removing the OpenAI, Cursor, DeepSeek or Claude API key is refused as long as any conversation of that provider, archived ones and OpenAI Image chats included, has a message or a queued one; switch the provider off instead.
 
@@ -21,6 +21,7 @@ No conversation moves to another provider when a provider is switched off or los
 | **DeepSeek** | ⚙️ Settings → Providers → DeepSeek | your DeepSeek API key, stored in the relay database | Runs Claude Code (bundled with the Agent SDK) on the relay host against DeepSeek's Anthropic-compatible API; billed to the DeepSeek account |
 | **Gemini (Google AI plan)** | ⚙️ Settings → Providers → Gemini → Google AI plan (agy) | your Google account, **signed in from the panel**; agy keeps the login | Drives Google's `agy` CLI, which you install yourself, over ACP; OAR checks its exact version and checksum before every start. Billed to your Google AI plan (see [Gemini (Google AI plan)](#gemini-google-ai-plan)) |
 | **Gemini API** | ⚙️ Settings → Providers → Gemini → API key | your Gemini API key from Google AI Studio, stored in the relay database | Runs Claude Code (bundled with the Agent SDK) on the relay host on Gemini models, through a bridge in the worker; billed to the key's Google account (see [Gemini API](#gemini-api)) |
+| **Qwen Image** | ⚙️ Settings → Providers → Qwen Image | your Alibaba Cloud Model Studio API key and workspace id, stored in the relay database | The relay calls Model Studio's image API itself; a chat whose replies are images. Its worker runs no agent SDK and needs no CLI (see [Qwen Image](#qwen-image)) |
 
 ## What the agent SDKs contact
 
@@ -420,7 +421,7 @@ In practice: agy keeps its sign-in, settings and conversations in a private fold
 - A command agy runs in the background is agy's own: OAR's task panel does not show it and **Stop** does not reach it. When agy reports back by itself after the turn, the report appears as a reply of its own.
 - No question cards: ACP has no ask-user call.
 
-**Usage.** Each turn's tokens are booked for the chat; the plan is billed flat, so nothing is charged. The **Gemini plan** tab in **Check Usage** shows them for today, this month and all time, with charts by day, and, when Check Usage was opened from a Gemini chat, that chat's context fill. The charts show what the turns would cost at Gemini API prices, marked "estimate, unconfirmed" and not charged, the same way the Claude subscription tabs show theirs; **Tokens** mode shows the tokens as before. A model without a price is named with its tokens, never guessed. Turns since 2026-12-26 are priced once when the relay starts. On a project's page the figure counts as an estimate, with a note. agy reports no quota over ACP, so the card has no percent meter; it says *Quota left is not reported over ACP; Plus has a weekly limit.*
+**Usage.** Each turn's tokens are booked for the chat; the plan is billed flat, so nothing is charged. The **Gemini plan** tab in **Check Usage** shows them for today, this month and all time, with charts by day, and, when Check Usage was opened from a Gemini chat, that chat's context fill. The charts show what the turns would cost at Gemini API prices, marked "estimate, unconfirmed" and not charged, the same way the Claude subscription tabs show theirs, with **Tokens** mode as before (see [Usage and context](web-ui.md#usage-and-context)). A model without a price is named with its tokens, never guessed. Turns since 2026-12-26 are priced once when the relay starts. On a project's page the figure counts as an estimate, with a note. agy reports no quota over ACP, so the card has no percent meter; it says *Quota left is not reported over ACP; Plus has a weekly limit.*
 
 - **Check quota now** runs `agy usage --json` once on the relay host, only when you click it; nothing polls. That call sends Google telemetry, and agy has no switch to turn it off (the line beside the button says so). The card then shows each quota bucket's share left (or, for a count-based bucket, the count left), its reset time and when it was checked, until the next click.
 - When a turn fails with what looks like the plan limit (a 429, `RESOURCE_EXHAUSTED`, "quota"), the chat pauses with *⏸ Gemini plan limit reached?* and waits for **Resume now** (or **Cancel**). If the last quota check showed a reset time, the note names it.
@@ -454,6 +455,55 @@ Claude Code on Google's Gemini models, billed to a Gemini API key from [Google A
 - A model Google lists that OAR's table does not know runs without a thinking level and without image input.
 - Gemini's `minimal` thinking level has no Claude Code effort and is never sent.
 - Claude Code's other server tools (besides web search) are left out, and token counting is Claude Code's estimate (the bridge offers no `count_tokens`).
+
+## Qwen Image
+
+Qwen Image chats make and edit images with Alibaba Cloud Model Studio's `qwen-image-3.5`, billed to your own Model Studio API key. Like an OpenAI Image chat, every reply is an image; a text-only question gets the note `This is a Qwen Image chat; it only makes images. Send what the image should show.` The relay calls Model Studio itself. The chat's worker is an image-only worker that loads no agent SDK, so no Copilot CLI, Claude Code or other CLI is needed on the relay host, and the worker never sees the key.
+
+**Setting it up.** In the Model Studio console, pick the region you want to use, create an API key there and note the id of the workspace it belongs to. The key, the workspace and the model must come from the same region: Model Studio sends each workspace's calls to its own host, `https://{workspace id}.{region}.maas.aliyuncs.com`. Then, in **⚙️ Settings → Providers → Qwen Image**:
+
+1. Paste the key into **Model Studio API key** (for example `sk-0000example`) and the workspace id into **Workspace id** (for example `ws-example0001`).
+2. Pick the **Region** (default **Singapore**, `ap-southeast-1`) and the **Scope** your account bills under (Singapore offers **International**, the default, and **Global**; US (Virginia), Hong Kong, Germany (Frankfurt) and Japan (Tokyo) run under Global; China (Beijing) under the China Elastic Zone). The scope only picks the price table OAR estimates with: Model Studio does not document which scope a Singapore key bills, so check it against your first bill. Frankfurt runs under the Global scope; it is not an EU-only option.
+3. Press **Save**, then switch **Enable Qwen Image** on. **Test key** asks Model Studio for a task that cannot exist; that costs nothing. A key it refuses reads `InvalidApiKey`; no answer at all usually means a wrong workspace id or region. Whether this check tells every bad key from a good one is not documented by Alibaba yet, so the first real image is the sure test.
+
+The key is kept in the relay database (`app_settings`), like the other provider keys, and is never sent to browsers, agents or workers; the settings only say whether one is saved. **Remove key** deletes it and switches Qwen Image off. With Qwen Image on, **New Chat** offers **Qwen Image** with its model; a relay where Qwen Image is the only provider that is on is not "setup required".
+
+**Prompt rewriting.** Model Studio can rewrite a prompt before it makes the image. OAR sends `prompt_extend: true` with `prompt_extend_mode: "direct"` by default; **Prompt rewriting: agent** in the composer, or `prompt_extend_mode: "agent"` from an agent, asks for Alibaba's agentic rewriting instead, which is slower. Whether agent mode searches the web is not stated on Alibaba's own pages.
+
+**Edits.** **Edit this image** under a result sends it back as the base of the next turn, with `consistent_edit: true`, so the model keeps what you did not ask to change. A transparent background is `force_rgba`, which Model Studio does not combine with consistent edit: when an edit asks for transparency, consistent edit is left out and the reply says so (`Transparency asked: consistent edit is off for this turn.`). The result is always PNG.
+
+**What a turn takes.** In the composer's **⚙** settings a Qwen chat has **Image size**, **Count**, **Background** (Auto, Transparent) and **Prompt rewriting**; there is no **Quality** and no **Format**.
+
+| | qwen-image-3.5 |
+|---|---|
+| Size | `auto` (Model Studio picks), the listed sizes (1024×1024, 1536×1024, 1024×1536, 2048×2048, 2688×1536, 1536×2688) or any W×H from 512×512 to 2048×2048 pixels of area, aspect between 1:8 and 8:1 |
+| Images per turn | 1 to 4 (Model Studio allows 6) |
+| Input images | up to 10 per turn, the edit's base first; JPEG, PNG, BMP, TIFF, WebP or GIF (its first frame), each at most 10 MB, each side at most 8,000 pixels, the long side at most 10 times the short |
+| Background | auto, or transparent (`force_rgba`) |
+| Seed | an integer from 0 to 2,147,483,647 (agents only) |
+
+A size that is not valid for Qwen (one kept from an OpenAI chat, say) goes out as `auto`, as in an OpenAI Image chat; an agent that names one is refused. Quality and a format other than PNG are refused for an agent, and a preset's fields Qwen does not take are left out, with a note in the reply.
+
+**How a turn runs.** The relay uses Model Studio's asynchronous task API: it creates the task, polls it every 3 s for the first 30 s and every 10 s after that, and downloads the result as soon as the task has succeeded (Model Studio keeps result links for 24 hours). The whole wait is limited by `qwenImageTaskTimeoutMs` in [config.json](configuration.md) (600000, ten minutes). The task id is stored with the turn, so a relay that restarts while a task runs goes on polling it instead of sending a second one. A rate limit (HTTP 429, or a `Throttling` error) before a task exists is tried once more after 2 s; Model Studio says such requests are not billed and the limit usually clears within a minute, so a second refusal ends the turn with `Qwen Image is rate limited (…); nothing was billed for it; retry in a minute.` A moderation refusal (`DataInspectionFailed`) ends the turn with a note and nothing billed; a key Model Studio refuses points to the settings. A task that fails, is cancelled or is unknown is not billed. A task still running when the wait ends is booked at its estimate, as an OpenAI request that timed out.
+
+**What it costs, and the daily cap.** Model Studio bills each input image and each image it made; failed requests are free. OAR books every turn from the usage Model Studio reports (`output_image_count`, `output_image_type`, `input_image_count`), at these prices for qwen-image-3.5 (USD per image, from Alibaba Cloud's [Model Studio pricing page](https://www.alibabacloud.com/help/en/model-studio/model-pricing), read 2026-12-31):
+
+| Region | Scope | Input image | Output, 1K | Output, 2K |
+|---|---|---|---|---|
+| Singapore | International | 0.008 | 0.012 | 0.024 |
+| Singapore | Global | 0.007067 | 0.011307 | 0.022613 |
+| China (Beijing) | China Elastic Zone | 0.007067 | 0.011307 | 0.022613 |
+| Hong Kong, Frankfurt, Virginia, Tokyo | Global | 0.007067 | 0.011307 | 0.022613 |
+
+An output of up to 2,250,000 pixels is 1K, a larger one 2K; an input image costs the same in either. Every edit sends its base image back, so a 1K edit in Singapore International costs USD 0.020 (0.012 + 0.008). The page lists the prices without discounts. New Singapore accounts get a free quota of 10 images (inputs and outputs together) for 90 days; OAR does not track it and books those images at the full price. A turn whose size is `auto` or unknown is estimated at the 2K price until Model Studio reports what it made.
+
+Qwen Image has its own daily cap, **USD 5** unless you change it in **Daily Qwen image cap (USD)** under **⚙️ Settings → Providers → Qwen Image**. It works as the OpenAI image cap does (see [OpenAI (BYOK) and OpenAI Image](#openai-byok-and-openai-image)), with its own **Allow for today**: Qwen spend never stops an OpenAI image turn, nor the other way round. At the cap a new message to a Qwen chat is refused before it is queued (`QWEN_IMAGE_DAILY_CAP_REACHED`). **Check Usage** shows a **Qwen images** line on the same image card as OpenAI's.
+
+**Limits.** Model Studio allows 60 task submissions a minute and 10 tasks at a time for qwen-image-3.5, counted for the whole Alibaba Cloud account (every workspace and key of it together, and anything else on the account). OAR does not queue behind those limits: a turn refused twice ends with the note above.
+
+**What goes to Alibaba.** The prompt and every input image of a turn (the edit's base included) go to the workspace's host as part of the request. Result links and task data are kept by Model Studio for 24 hours; how long it keeps input images is not stated. What the Global scope means for where a request is processed is not stated on Alibaba's pages either, which is why the settings say no more about Frankfurt than the sentence above.
+
+Agents start and drive Qwen Image sessions through `relay_tool` with provider `qwen` (`prompt_extend_mode`, `seed` and up to 10 `images`); a paired relay older than 0.9.53-RC3 refuses them with a note naming that version (see [Agents working together](agents-together.md#images-in-prompts-and-replies)). Pipeline image steps stay OpenAI-only for now.
 
 ## Tool selection per provider
 

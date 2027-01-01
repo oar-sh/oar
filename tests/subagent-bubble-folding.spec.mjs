@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { relayToken } from "./e2e-env.mjs";
 import { attemptOf, respondAsWorker, settleFakeWorkers, startConversation } from "./helpers/fake-worker.mjs";
+import { tEn } from "./i18n-en.mjs";
 
 // No turn a fake worker still holds outlives this file.
 test.afterAll(() => settleFakeWorkers());
@@ -58,12 +59,12 @@ test.describe("live subagent bubbles", () => {
         await expect(bubble.locator(".subagent-bubble-header")).toHaveAttribute("aria-expanded", "false");
         await expect(bubble.locator(".subagent-stop-btn")).toBeVisible();
       }
-      await expect(running.locator(".subagent-bubble-summary")).toContainText("1 step");
+      await expect(running.locator(".subagent-bubble-summary")).toContainText(tEn("tasks.fold.steps", { count: 1 }));
       await expect(running.locator(".subagent-bubble-summary")).toContainText("Check the tests.md");
 
       // The line follows the run while the bubble stays folded.
       expect((await publish("/api/activity", { subagentRunId: runningRun, text: "Tool (view): more.md", mode: "agent" })).ok()).toBeTruthy();
-      await expect(running.locator(".subagent-bubble-summary")).toContainText("2 steps");
+      await expect(running.locator(".subagent-bubble-summary")).toContainText(tEn("tasks.fold.steps", { count: 2 }));
       await expect(running.locator(".subagent-bubble-summary")).toContainText("more.md");
       await expect(running).toHaveClass(/folded/);
 
@@ -76,7 +77,7 @@ test.describe("live subagent bubbles", () => {
 
       // A finished one loses its Stop and keeps its name and status.
       expect((await publish("/api/subagent-run", { subagentRunId: finishedRun, displayName: "Check the imports", status: "completed" })).ok()).toBeTruthy();
-      await expect(finished.locator(".subagent-bubble-status")).toHaveText("Completed");
+      await expect(finished.locator(".subagent-bubble-status")).toHaveText(tEn("transcript.subagent.completed"));
       await expect(finished.locator(".subagent-stop-btn")).toBeHidden();
       await expect(finished).toHaveClass(/folded/);
 
@@ -89,12 +90,12 @@ test.describe("live subagent bubbles", () => {
       await expect(running.locator(".subagent-activity-item")).toHaveCount(3);
       await expect(running).not.toHaveClass(/folded/);
       // Its status is still the run's own.
-      await expect(running.locator(".subagent-bubble-status")).toHaveText("● Running");
+      await expect(running.locator(".subagent-bubble-status")).toHaveText(tEn("transcript.subagent.running"));
 
       // A second tap folds it again.
       await running.locator(".subagent-bubble-header").click();
       await expect(running).toHaveClass(/folded/);
-      await expect(running.locator(".subagent-bubble-summary")).toContainText("3 steps");
+      await expect(running.locator(".subagent-bubble-summary")).toContainText(tEn("tasks.fold.steps", { count: 3 }));
     } finally {
       if (messageId && conversationId) {
         await respondAsWorker(messageId, { conversationId, text: "cleanup", model: "gpt-5.4-mini", mode: "agent" }).catch(() => {});

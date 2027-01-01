@@ -298,6 +298,7 @@ export function createSubagentTimelineService({ db, stmts, now = () => new Date(
     const pageLimit = Math.max(1, Math.min(TIMELINE_READ_MAX_LIMIT, Number(limit) || TIMELINE_READ_DEFAULT_LIMIT));
     const after = Math.max(0, Number(afterSeq) || 0);
     const children = (stmts.listChildSubagentRuns?.all?.(runId) || [])
+      .filter((row) => String(row.conversation_id) === String(run.conversation_id))
       .map((row) => mapSubagentRunHeader(row, { stoppable: isStoppable(row) }))
       .filter(Boolean);
     let entries = [];

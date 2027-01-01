@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
+import { tEn } from './i18n-test-helper.mjs';
 
 // The wiring on the real index.html: the floating buttons, the body classes,
 // the ⚙ panel keeping the message box's focus, the task overlay, and the
@@ -169,11 +170,11 @@ test('the 🤖 shows only while the task panel would, and opens it as an overlay
   await keyboard(true);
   const robot = el('background-tasks-float');
   assert.equal(robot.hidden, true, 'no tasks, no 🤖');
-  el('background-tasks-summary').textContent = '2 background tasks running';
+  el('background-tasks-summary').textContent = tEn('bots.panel.running', { count: 2 });
   el('background-tasks-panel').hidden = false;
   await flush();
   assert.equal(robot.hidden, false);
-  assert.equal(robot.getAttribute('aria-label'), 'Background tasks: 2 background tasks running');
+  assert.equal(robot.getAttribute('aria-label'), tEn('bots.panel.chipLabel', { summary: tEn('bots.panel.running', { count: 2 }) }));
   assert.equal(press(robot).defaultPrevented, true);
   robot.click();
   assert.equal(body().classList.contains('tasks-overlay-open'), true);
@@ -214,7 +215,7 @@ test('the keyboard going down brings the task line and the label row back', asyn
 const overlayOpen = () => body().classList.contains('tasks-overlay-open');
 
 function showTaskPanel() {
-  el('background-tasks-summary').textContent = '1 background task running · 2 previews';
+  el('background-tasks-summary').textContent = `${tEn('bots.panel.running', { count: 1 })} · ${tEn('bots.panel.previews', { count: 2 })}`;
   el('background-tasks-panel').hidden = false;
   el('background-tasks-chip').hidden = false;
 }

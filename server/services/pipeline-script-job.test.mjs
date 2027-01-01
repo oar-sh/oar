@@ -33,7 +33,8 @@ const gone = (pid) => until(() => !alive(pid));
 
 function place(t) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'oar-script-job-')));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  // Retried: on Windows a handle in the folder (a step log, a process that just ended) can close a moment after the step.
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }));
   const root = path.join(base, 'root');
   const work = path.join(root, 'work');
   const data = path.join(base, 'data');

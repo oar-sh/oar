@@ -6,6 +6,7 @@ import { expect, test } from "@playwright/test";
 import { relayBaseUrl, relayDbPath, relayToken } from "./e2e-env.mjs";
 import { startRelayServer } from "./relay-server-harness.mjs";
 import { buildCopilotPlanCard } from "../server/services/plan-usage-copilot.mjs";
+import { escapeRe, tEn } from "./i18n-en.mjs";
 
 /**
  * What is left of the Copilot settings, and the SDK worker's usage snapshot.
@@ -49,7 +50,7 @@ test.describe("Copilot settings", () => {
     await expect(panel.locator("#cli-copilot-section")).toBeVisible();
     // On, as on a relay in use, with the line under the switch.
     await expect(panel.locator("#copilot-enabled-toggle")).toBeChecked();
-    await expect(panel.locator("#copilot-settings-status")).toHaveText(/^Copilot is on: its models are in New Chat\./);
+    await expect(panel.locator("#copilot-settings-status")).toHaveText(new RegExp(`^${escapeRe(tEn("providers.copilot.statusOn"))}`));
     await expect(panel.locator("select")).toHaveCount(0);
     await expect(page.locator("#copilot-engine-select, #copilot-save-btn")).toHaveCount(0);
 
@@ -81,7 +82,7 @@ test.describe("Copilot switched off", () => {
   test("the panel shows the switch off, the GET says off, and no Copilot chat is started", async ({ page }) => {
     const panel = await openCopilotPanel(page, relay.baseUrl, relay.token);
     await expect(panel.locator("#copilot-enabled-toggle")).not.toBeChecked();
-    await expect(panel.locator("#copilot-settings-status")).toHaveText(/^Copilot is off: its models are not in New Chat/);
+    await expect(panel.locator("#copilot-settings-status")).toHaveText(new RegExp(`^${escapeRe(tEn("providers.copilot.statusOff"))}`));
 
     const call = async (route, init = {}) => {
       const response = await fetch(`${relay.baseUrl}${route}`, {
@@ -224,13 +225,13 @@ test.describe.serial("Copilot SDK worker usage snapshot", () => {
 
     const section = page.locator('#summary-modal-body [data-section-id="copilot-sdk-last-turn"]');
     await expect(section).toBeVisible();
-    await expect(section.locator("summary")).toHaveText("Last SDK worker turn");
+    await expect(section.locator("summary")).toHaveText(tEn("planUsage.copilot.worker.title"));
     await section.locator("summary").click();
     // Which turn, and how long ago — an undated row of counts under live meters
     // reads as though it were live too.
     await expect(section.locator(".plan-usage-detail-note")).toHaveText("Model gpt-5.4-mini · as of 3 hours ago");
-    await expect(section).toContainText("AI credits");
-    await expect(section).toContainText("Context tokens");
+    await expect(section).toContainText(tEn("planUsage.copilot.creditsLabel"));
+    await expect(section).toContainText(tEn("planUsage.copilot.worker.contextTokens"));
   });
 
   test("drops a last-turn section older than the seven-day cutoff", async ({ page, request }) => {
@@ -292,6 +293,6 @@ test.describe.serial("Copilot SDK worker usage snapshot", () => {
     await page.waitForFunction(() => typeof window.showUsage === "function");
     await page.evaluate(() => window.showUsage());
     await expect(page.locator("#summary-modal")).toHaveClass(/visible/);
-    await expect(page.locator("#summary-modal-title")).toHaveText("Plan usage");
+    await expect(page.locator("#summary-modal-title")).toHaveText(tEn("app.usage.planTitle"));
   }
 });

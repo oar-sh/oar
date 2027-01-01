@@ -16,7 +16,8 @@
 // permission for that pairing. Who writes comes from the key (its relay) and the
 // bound origin (the session there); the arguments are checked again here.
 // The rights the caller's relay granted come as `projectRightsAllowed`, its
-// commit check as `commitCheck`, and its write id is kept apart from every
+// commit check as `commitCheck` (a check of another repository, external
+// evidence, as `externalCheck`), and its write id is kept apart from every
 // other relay's. It never calls another relay. Its log lines carry ids, the
 // action and the outcome only.
 
@@ -48,6 +49,7 @@ import {
   sliceTransitionRule,
 } from './project-service.mjs';
 import { sliceTargetBranch } from './project-slice-target.mjs';
+import { externalCheckRepo, isProjectRepo, readExternalEvidence } from './project-external-evidence.mjs';
 import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { pairedRelayKeys } from './project-usage.mjs';
 import { takeCallSnapshot } from './project-usage-snapshot.mjs';
@@ -404,7 +406,7 @@ function compactSlice(slice) {
     ...(Array.isArray(slice.contributors) && slice.contributors.length ? { contributors: slice.contributors.length } : {}),
     ...(slice.awaitingOwner ? { awaitingOwner: true } : {}),
     ...(slice.updatePending ? { updatePending: true } : {}),
-    ...(isPlainObject(slice.merged) ? { merged: { commit: slice.merged.commit, branch: slice.merged.branch, check: slice.merged.check?.result || 'none' } } : {}),
+    ...(isPlainObject(slice.merged) ? { merged: { commit: slice.merged.commit, branch: slice.merged.branch, check: slice.merged.check?.result || 'none', ...(slice.merged.external ? { external: slice.merged.external.repo } : {}) } } : {}),
     ...(slice.targetBranch ? { targetBranch: slice.targetBranch } : {}),
     ...(slice.releaseGroupId ? { releaseGroupId: slice.releaseGroupId } : {}),
     // A plan stub: its number and whether the owner answered (the full view has the card's text).
@@ -431,9 +433,22 @@ export function planProjectWrite(action, args, view, { importing = false, caller
     // The commit as the service would refuse it, before any commit check runs.
     normalizeCommit(args.commit);
     const slice = findSliceIn(view, args.slice);
+    // External evidence (repo): the commit lives in that repository; its
+    // check comes as externalCheck and goes to the service as that, never as
+    // the project's. A commitCheck given with it is dropped, and an
+    // externalCheck given without repo is never taken.
+    const external = text(args.repo) ? { repo: args.repo, branch: args.branch, note: args.check_note } : null;
+    // The project's own repository is never external: refused before any check runs.
+    if (external && isProjectRepo(args.repo, project.repo?.url)) {
+      throw refused(PROJECT_ERRORS.invalid, 'repo is this project\'s own repository: book the commit without repo, so the project\'s own check runs', { field: 'repo' });
+    }
+    const checkAs = ({ commitCheck = null, externalCheck = null }) => {
+      if (external) return externalCheck ? { externalCheck } : {};
+      return commitCheck ? { commitCheck } : {};
+    };
     // `verified` again on a verified slice whose commit check is pending: a
     // re-check of the verified commit, pinned to that verification.
-    const recheck = recheckOf(args, slice, project);
+    const recheck = external ? null : recheckOf(args, slice, project);
     // The version the agent read guards the first step that changes the
     // slice; the steps after it see the version that step made.
     let guard = args.version ?? null;
@@ -457,13 +472,14 @@ export function planProjectWrite(action, args, view, { importing = false, caller
         step: 'state',
         right: rule?.who === 'slices' || correction ? PROJECT_RIGHTS.slices : null,
         what: correction ? 'correct another session\'s implemented commit or branch' : args.state === 'dropped' ? 'drop it' : 'take it back',
-        apply: (service, actor, opts, { commitCheck = null } = {}) => service.setSliceState(actor, project.id, slice.id, {
+        apply: (service, actor, opts, checks = {}) => service.setSliceState(actor, project.id, slice.id, {
           state: args.state,
           note: args.note,
           commit: args.commit,
           branch: args.branch,
           checkNote: args.check_note,
-        }, { ...versioned(opts), ...(commitCheck ? { commitCheck } : {}), ...(recheck ? { recheckOf: recheck.verifiedAt } : {}) }),
+          ...(external ? { external } : {}),
+        }, { ...versioned(opts), ...checkAs(checks), ...(recheck ? { recheckOf: recheck.verifiedAt } : {}) }),
       });
     }
     // A merged mark (never with state: the contract refuses both at once).
@@ -474,8 +490,8 @@ export function planProjectWrite(action, args, view, { importing = false, caller
         step: 'merged',
         right: PROJECT_RIGHTS.slices,
         what: 'mark it merged',
-        apply: (service, actor, opts, { commitCheck = null } = {}) => service.markMerged(actor, project.id, slice.id, { commit: merged.commit },
-          { ...versioned(opts), ...(commitCheck ? { commitCheck } : {}) }),
+        apply: (service, actor, opts, checks = {}) => service.markMerged(actor, project.id, slice.id, { commit: merged.commit, ...(external ? { external } : {}) },
+          { ...versioned(opts), ...checkAs(checks) }),
       });
     }
     if (args.notes !== undefined) {
@@ -502,7 +518,10 @@ export function planProjectWrite(action, args, view, { importing = false, caller
         apply: (service, actor, opts) => service.addLink(actor, project.id, { kind: args.link.kind, ref: args.link.ref, title: args.link.title, slice: slice.id }, opts),
       });
     }
-    const verifies = args.state === 'verified' && slice.state === 'implemented' && !!project.repo && !!text(args.commit);
+    const verifies = !external && args.state === 'verified' && slice.state === 'implemented' && !!project.repo && !!text(args.commit);
+    // External: checked only on a remote URL with a branch (a name never is).
+    const externalRepo = external ? externalCheckRepo(readExternalEvidence(external).value) : null;
+    const externalCommit = text(args.state ? args.commit : merged?.commit);
     // Every check of the slice's commit runs on its own target branch when
     // it names one (project-slice-target.mjs), else on the project's.
     const on = { repo: project.repo, targetBranch };
@@ -511,7 +530,8 @@ export function planProjectWrite(action, args, view, { importing = false, caller
       steps,
       state,
       sliceId: slice.id,
-      verify: verifies ? { ...on, commit: args.commit }
+      verify: external ? (externalRepo && externalCommit ? { repo: externalRepo, targetBranch: null, commit: externalCommit, external: true } : null)
+        : verifies ? { ...on, commit: args.commit }
         : recheck ? { ...on, commit: recheck.commit }
           : merged && project.repo && text(merged.commit) ? { ...on, commit: merged.commit, merged: true }
             : null,
@@ -621,6 +641,19 @@ export function planProjectWrite(action, args, view, { importing = false, caller
       },
     });
   }
+  // A backfill of shipped slices: one step, filed for the owner's card
+  // (project-backfill.mjs). A paired caller's relay checks its merged
+  // commits first (plan.backfill) and sends the checks with the call.
+  const backfill = args.backfill?.slices ? backfillPlan(args.backfill.slices, view) : null;
+  if (backfill) {
+    steps.push({
+      step: 'backfill',
+      right: PROJECT_RIGHTS.slices,
+      what: 'backfill slices',
+      apply: (service, actor, opts, checks = {}) => service.proposeBackfill(actor, target(), { slices: backfill.slices },
+        { ...opts, ...(checks.backfillChecks ? { backfillChecks: checks.backfillChecks } : {}) }),
+    });
+  }
   steps.push(...moveSteps(args, view, target));
   if (args.slices?.order) {
     steps.push({ step: 'order_slices', right: PROJECT_RIGHTS.slices, what: 'reorder slices', apply: (service, actor, opts) => service.reorderSlices(actor, target(), args.slices.milestone, args.slices.order, opts) });
@@ -629,7 +662,30 @@ export function planProjectWrite(action, args, view, { importing = false, caller
     steps.push({ step: 'close_milestone', right: PROJECT_RIGHTS.milestones, what: `close milestone "${clip(args.close_milestone)}"`, apply: (service, actor, opts) => service.closeMilestone(actor, target(), args.close_milestone, opts) });
   }
   steps.push(...releaseSteps(args.releases, target));
-  return { where, steps, state, sliceId: null, verify: null, ...(ignored.length ? { ignored } : {}) };
+  return { where, steps, state, sliceId: null, verify: null, ...(backfill?.checks.length ? { backfill: backfill.checks } : {}), ...(ignored.length ? { ignored } : {}) };
+}
+
+/**
+ * A backfill's slices as the service takes them, and the commit checks a
+ * paired caller's relay runs for its merged ones: [{ index, repo,
+ * targetBranch, commit }] (none without a project repository). Refuses
+ * verified, a short commit and too many before any check runs.
+ */
+function backfillPlan(given, view) {
+  if (!Array.isArray(given)) throw refused(PROJECT_ERRORS.invalid, 'backfill.slices lists the slices to book', { field: 'backfill' });
+  const repo = view?.project?.repo || null;
+  const slices = [];
+  const checks = [];
+  for (const [index, item] of given.entries()) {
+    if (text(item?.state) === 'verified') {
+      throw refused(PROJECT_ERRORS.invalid, 'a backfill never sets verified: the owner or another session verifies a slice once it is booked', { field: `backfill.slices[${index}].state` });
+    }
+    const commit = normalizeCommit(item?.commit);
+    const targetBranch = item?.target_branch == null ? null : normalizeTargetBranch(item.target_branch);
+    slices.push({ milestone: item?.milestone, key: item?.key, title: item?.title, state: item?.state, commit: item?.commit, branch: item?.branch, note: item?.note, ...(targetBranch ? { targetBranch } : {}) });
+    if (repo && commit && text(item?.state) === 'merged') checks.push({ index, repo, targetBranch, commit });
+  }
+  return { slices, checks };
 }
 
 /**
@@ -746,7 +802,8 @@ export function commitCheckAnswer(check, { stored = true, merged = false } = {})
 export function withCommitCheck(answer, done, check) {
   const steps = Array.isArray(done) ? done : [];
   const step = steps.find((item) => item?.step === 'state') || steps.find((item) => item?.step === 'merged');
-  if (!step) return answer;
+  // External evidence answers `external` (ok or unchecked) on its step instead.
+  if (!step || step.external) return answer;
   const shown = commitCheckAnswer(check, { stored: step.unchanged !== true, merged: step.step === 'merged' });
   if (!shown) return answer;
   step.commitCheck = shown;
@@ -831,15 +888,16 @@ function moveSteps(args, readView, target) {
 }
 
 /** Runs a plan's steps in order, `writeId`.1, .2, …; each answer goes to `done`. */
-export function executeSteps(service, plan, actor, { writeId, commitCheck = null }, done) {
+export function executeSteps(service, plan, actor, { writeId, commitCheck = null, externalCheck = null, backfillChecks = null }, done) {
   for (const [index, step] of plan.steps.entries()) {
-    const { ok: _ok, ...answer } = step.apply(service, actor, { writeId: `${writeId}.${index + 1}` }, { commitCheck });
+    const { ok: _ok, ...answer } = step.apply(service, actor, { writeId: `${writeId}.${index + 1}` }, { commitCheck, externalCheck, backfillChecks });
     done.push({ step: step.step, ...answer });
   }
 }
 
 export function writeAnswer(relayName, action, plan, done) {
   const proposed = done.find((item) => item.step === 'propose_repo');
+  const backfilled = done.find((item) => item.step === 'backfill');
   // A verify's note (verified before its dependencies) at the top as well.
   const verified = action === 'update_slice'
     ? done.find((item) => item.step === 'state' && item.state === 'verified' && !item.unchanged && !item.rechecked && text(item.note))
@@ -852,6 +910,7 @@ export function writeAnswer(relayName, action, plan, done) {
     done,
     ...(verified ? { note: verified.note } : {}),
     ...(proposed ? { repoProposal: repoProposalAnswer(proposed) } : {}),
+    ...(backfilled ? { backfill: { status: 'pending', backfillId: backfilled.backfillId, count: backfilled.count, note: 'stored, not booked: the slices count once the owner confirms the backfill card in the Inbox' } } : {}),
     ...(plan.ignored ? { ignored: plan.ignored } : {}),
   };
 }
@@ -1032,7 +1091,11 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
           if (!rights.includes(right)) throw refused(PROJECT_ERRORS.rightRequired, `the calling relay did not grant the agent right "${right}" for this write`, { right });
         }
         const commitCheck = isPlainObject(body.commitCheck) ? body.commitCheck : null;
-        executeSteps(service, plan, actorFor(pairing, origin, rights), { writeId, commitCheck }, done);
+        // Another repository's check, under its own key: only evidence.
+        const externalCheck = isPlainObject(body.externalCheck) ? body.externalCheck : null;
+        // A backfill's checks by slice index, run by the calling relay; the service reads each as its relay's.
+        const backfillChecks = Array.isArray(body.backfillChecks) ? body.backfillChecks.slice(0, REMOTE_RELAY_PROJECT_LIMITS.addMax) : null;
+        executeSteps(service, plan, actorFor(pairing, origin, rights), { writeId, commitCheck, externalCheck, backfillChecks }, done);
         reply = { status: 200, body: writeAnswer(relayName, action, plan, done) };
       }
     } catch (error) {

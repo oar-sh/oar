@@ -9,6 +9,8 @@
 // Keys, names and counts come from the relay and an agent: callers put the
 // text into the page through textContent only.
 
+import { t, tp } from './i18n-core.mjs';
+
 export const PROJECT_IMPORT_KIND = 'project_import';
 export const PROJECT_IMPORT_DECIDED = 'PROJECT_IMPORT_DECIDED';
 export const PROJECT_IMPORT_DECISIONS = Object.freeze(['confirm', 'discard']);
@@ -16,16 +18,16 @@ export const PROJECT_IMPORT_DECISIONS = Object.freeze(['confirm', 'discard']);
 export const PROJECT_IMPORT_PROVIDERS = Object.freeze(['github', 'openai', 'claude']);
 
 export const PROJECT_IMPORT_TEXT = Object.freeze({
-  title: 'Import a project',
-  submit: 'Start import',
-  explanation: 'An agent reads the folder and proposes the project\'s milestones and slices as a draft. It works read only. You confirm or discard the draft.',
-  stillWorking: 'The import session is still working.',
-  asking: 'The import session asks you a question: open the session to answer it.',
-  stopped: 'The import session stopped before it proposed the draft: open the session and tell it to go on, or discard the draft.',
-  archive: 'Archive the import session',
-  archived: 'The import session is archived.',
-  decided: 'This import was already decided.',
-  noProvider: 'An import runs on Copilot, OpenAI or Claude SDK. Switch one of them on in Settings → Providers.',
+  title: t('projects.import.title', 'Import a project'),
+  submit: t('projects.import.submit', 'Start import'),
+  explanation: t('projects.import.explanation', 'An agent reads the folder and proposes the project\'s milestones and slices as a draft. It works read only. You confirm or discard the draft.'),
+  stillWorking: t('projects.import.stillWorking', 'The import session is still working.'),
+  asking: t('projects.import.asking', 'The import session asks you a question: open the session to answer it.'),
+  stopped: t('projects.import.stopped', 'The import session stopped before it proposed the draft: open the session and tell it to go on, or discard the draft.'),
+  archive: t('projects.import.archive', 'Archive the import session'),
+  archived: t('projects.import.archived', 'The import session is archived.'),
+  decided: t('projects.import.decided', 'This import was already decided.'),
+  noProvider: t('projects.import.noProvider', 'An import runs on Copilot, OpenAI or Claude SDK. Switch one of them on in Settings → Providers.'),
 });
 
 // The limits of a project's key and name on the relay (project-service.mjs).
@@ -38,12 +40,12 @@ const ID_PREFIXES = ['prj_', 'mst_', 'slc_'];
 
 // The slice states the card counts, in the order it lists them.
 const STATE_WORDS = Object.freeze([
-  ['verified', 'verified'],
-  ['implemented', 'implemented'],
-  ['in_progress', 'in progress'],
-  ['ready', 'ready'],
-  ['planned', 'planned'],
-  ['dropped', 'dropped'],
+  ['verified', (count) => t('projects.import.verified', '{count} verified', { count })],
+  ['implemented', (count) => t('projects.import.implemented', '{count} implemented', { count })],
+  ['in_progress', (count) => t('projects.import.inProgress', '{count} in progress', { count })],
+  ['ready', (count) => t('projects.import.ready', '{count} ready', { count })],
+  ['planned', (count) => t('projects.import.planned', '{count} planned', { count })],
+  ['dropped', (count) => t('projects.import.dropped', '{count} dropped', { count })],
 ]);
 
 function toText(value) {
@@ -54,9 +56,7 @@ function count(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
-function plural(n, one, many) {
-  return `${n} ${n === 1 ? one : many}`;
-}
+
 
 /** The New Chat options an import offers: the import providers among those that are on. */
 export function projectImportProviderOptions(options) {
@@ -66,10 +66,10 @@ export function projectImportProviderOptions(options) {
 /** What is wrong with a project key, as the relay checks it, or '' (it is stored lowercase). */
 export function projectKeyProblem(value) {
   const key = toText(value).toLowerCase();
-  if (!key) return 'Give the project a key.';
-  if (key.length > KEY_MAX) return `The key is longer than ${KEY_MAX} characters.`;
-  if (!KEY_RE.test(key)) return 'The key takes letters, digits, "-" and "_", and starts with a letter or digit.';
-  if (ID_PREFIXES.some((prefix) => key.startsWith(prefix))) return 'The key may not start with prj_, mst_ or slc_.';
+  if (!key) return t('projects.import.keyMissing', 'Give the project a key.');
+  if (key.length > KEY_MAX) return t('projects.import.keyLong', 'The key is longer than {max} characters.', { max: KEY_MAX });
+  if (!KEY_RE.test(key)) return t('projects.import.keyChars', 'The key takes letters, digits, "-" and "_", and starts with a letter or digit.');
+  if (ID_PREFIXES.some((prefix) => key.startsWith(prefix))) return t('projects.import.keyPrefix', 'The key may not start with prj_, mst_ or slc_.');
   return '';
 }
 
@@ -82,12 +82,12 @@ export function buildProjectImportRequest({ key = '', name = '', repo = '', bran
   const keyProblem = projectKeyProblem(key);
   if (keyProblem) return { ok: false, field: 'key', error: keyProblem };
   const cleanName = toText(name);
-  if (!cleanName) return { ok: false, field: 'name', error: 'Give the project a name.' };
-  if (cleanName.length > NAME_MAX) return { ok: false, field: 'name', error: `The name is longer than ${NAME_MAX} characters.` };
+  if (!cleanName) return { ok: false, field: 'name', error: t('projects.import.nameMissing', 'Give the project a name.') };
+  if (cleanName.length > NAME_MAX) return { ok: false, field: 'name', error: t('projects.import.nameLong', 'The name is longer than {max} characters.', { max: NAME_MAX }) };
   const cleanRepo = toText(repo);
-  if (cleanRepo.length > URL_MAX || /\s/.test(cleanRepo)) return { ok: false, field: 'repo', error: 'The repo URL is too long or has spaces.' };
+  if (cleanRepo.length > URL_MAX || /\s/.test(cleanRepo)) return { ok: false, field: 'repo', error: t('projects.import.repoBad', 'The repo URL is too long or has spaces.') };
   const cleanBranch = toText(branch);
-  if (cleanBranch.length > BRANCH_MAX || /\s/.test(cleanBranch)) return { ok: false, field: 'branch', error: 'The branch is too long or has spaces.' };
+  if (cleanBranch.length > BRANCH_MAX || /\s/.test(cleanBranch)) return { ok: false, field: 'branch', error: t('projects.import.branchBad', 'The branch is too long or has spaces.') };
   return {
     ok: true,
     projectImport: {
@@ -101,7 +101,7 @@ export function buildProjectImportRequest({ key = '', name = '', repo = '', bran
 
 /** What a refused start says in the modal: the relay's words. */
 export function projectImportStartError(error) {
-  return toText(error?.payload?.error) || toText(error?.message) || 'The import could not start.';
+  return toText(error?.payload?.error) || toText(error?.message) || t('projects.import.startFailed', 'The import could not start.');
 }
 
 /**
@@ -110,9 +110,13 @@ export function projectImportStartError(error) {
  */
 export function projectImportLine(item) {
   const counts = item?.counts && typeof item.counts === 'object' ? item.counts : {};
-  const states = STATE_WORDS.map(([state, word]) => [count(counts[state]), word]).filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`);
-  const totals = `${plural(count(counts.milestones), 'milestone', 'milestones')}, ${plural(count(counts.slices), 'slice', 'slices')}`;
-  return `Import of ${toText(item?.key) || '?'}: ${totals}${states.length ? ` (${states.join(', ')})` : ''}`;
+  const states = STATE_WORDS.map(([state, words]) => [count(counts[state]), words]).filter(([n]) => n > 0).map(([n, words]) => words(n));
+  const milestones = tp('projects.import.milestones', { one: '{count} milestone', other: '{count} milestones' }, { count: count(counts.milestones) });
+  const slices = tp('projects.import.slices', { one: '{count} slice', other: '{count} slices' }, { count: count(counts.slices) });
+  const key = toText(item?.key) || '?';
+  return states.length
+    ? t('projects.import.lineStates', 'Import of {key}: {milestones}, {slices} ({states})', { key, milestones, slices, states: states.join(', ') })
+    : t('projects.import.line', 'Import of {key}: {milestones}, {slices}', { key, milestones, slices });
 }
 
 /**
@@ -138,8 +142,8 @@ export function projectImportStateNote(item) {
 /** What the card says once answered. */
 export function projectImportOutcomeLine(decision, key) {
   const name = toText(key) || '?';
-  if (decision === 'confirm') return `Confirmed: ${name} is active.`;
-  if (decision === 'discard') return `Discarded: the draft ${name} is deleted.`;
+  if (decision === 'confirm') return t('projects.import.confirmed', 'Confirmed: {name} is active.', { name });
+  if (decision === 'discard') return t('projects.import.discarded', 'Discarded: the draft {name} is deleted.', { name });
   return '';
 }
 
@@ -153,7 +157,7 @@ export function projectImportAnswerRequest(projectId, decision) {
 /** What a refused answer says: "already decided" for its code, else the relay's words. */
 export function projectImportAnswerRefusal({ code = '', refusal = '' } = {}) {
   if (code === PROJECT_IMPORT_DECIDED) return toText(refusal) ? `${PROJECT_IMPORT_TEXT.decided} ${toText(refusal)}` : PROJECT_IMPORT_TEXT.decided;
-  return toText(refusal) || 'The answer did not go through. Try again.';
+  return toText(refusal) || t('common.error.answerFailed', 'The answer did not go through. Try again.');
 }
 
 /** The key the Inbox keeps an answered import under. */

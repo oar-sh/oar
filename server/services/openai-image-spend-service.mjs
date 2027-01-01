@@ -20,6 +20,10 @@
  *   recovery books an estimate for an attempt that was cut off.
  *
  * Every booking emits the spend state (OPENAI_IMAGE_USAGE_EVENT).
+ *
+ * Qwen image turns run on the same service with provider 'qwen' and their
+ * own cap, keys, code and event (createQwenImageSpendService,
+ * shared/qwen-image-spend.mjs); neither cap counts the other's spend.
  */
 
 import {
@@ -47,6 +51,19 @@ import {
   openAIImageCostFloor,
   priceOpenAIImageUsage,
 } from '../../shared/openai-image-prices.mjs';
+import {
+  QWEN_IMAGE_BOOKING_BILLING,
+  QWEN_IMAGE_BOOKING_PROVIDER,
+  QWEN_IMAGE_CAP_PLACE,
+  QWEN_IMAGE_COST_SOURCES,
+  QWEN_IMAGE_DAILY_CAP_DEFAULT_USD,
+  QWEN_IMAGE_DAILY_CAP_REACHED_CODE,
+  QWEN_IMAGE_SPEND_SETTING_KEYS,
+  QWEN_IMAGE_USAGE_EVENT,
+} from '../../shared/qwen-image-spend.mjs';
+import { estimateQwenImageCost, priceQwenImageUsage } from '../../shared/qwen-image-prices.mjs';
+import { DEFAULT_QWEN_SCOPE } from '../../shared/qwen-image.mjs';
+import { QWEN_SETTING_KEYS } from './qwen-provider-settings.mjs';
 
 // A try that ended this way may have been billed without a usage to show:
 // it books the estimate (a refusal only when it came after the stream had
@@ -57,7 +74,10 @@ const ESTIMATED_KINDS = new Set(['timeout', 'broken', 'stream', 'unprocessed', '
 // (token-usage-service.mjs takes the relay's clock past it).
 const AT_SKEW_MS = 24 * 60 * 60 * 1000;
 const CAP_PLACE = 'Settings → Providers → OpenAI API';
-const CAP_REMEDY = `Allow more for today in ${CAP_PLACE}, or wait until tomorrow (relay time).`;
+const capRemedy = (place) => `Allow more for today in ${place}, or wait until tomorrow (relay time).`;
+// A Qwen try whose answer was lost may have made its images: it books the
+// estimate. Any other failure is free ("Failed requests do not incur any fees").
+const QWEN_ESTIMATED_KINDS = new Set(['timeout', 'broken', 'unprocessed', 'lost']);
 
 /** The run_id of one try: `image:<attempt or claim>:try<n>`. */
 export function openAIImageTryRunId(scopeId, tryNumber) {
@@ -117,19 +137,28 @@ export function openAIImageTryCharge({ tried, request }) {
  * (`refusal`: reserveTry's). On the first try nothing went to OpenAI; on the
  * second the first may have been billed.
  */
-export function openAIImageCapRefusalText({ tryNumber = 1, refusal = {}, label = 'image', unit = 'turn' } = {}) {
+export function openAIImageCapRefusalText(options = {}) {
+  return imageCapRefusalText(options, { providerLabel: 'OpenAI', place: CAP_PLACE });
+}
+
+/** The same for a Qwen try (its own cap, its own settings). */
+export function qwenImageCapRefusalText(options = {}) {
+  return imageCapRefusalText(options, { providerLabel: 'Qwen', place: QWEN_IMAGE_CAP_PLACE });
+}
+
+function imageCapRefusalText({ tryNumber = 1, refusal = {}, label = 'image', unit = 'turn' } = {}, { providerLabel, place }) {
   const first = tryNumber <= 1;
   // A chat turn is retried as a message; a pipeline step as a step.
   const retry = unit === 'step' ? 'Retry the step.' : 'Retry the message.';
   if (refusal.unreadable) {
     return first
-      ? `The relay could not read today's OpenAI ${label} spend, so nothing was sent to OpenAI. ${retry}`
-      : `The first try may have been billed, and the relay could not read today's OpenAI ${label} spend, so the second was not sent. ${retry}`;
+      ? `The relay could not read today's ${providerLabel} ${label} spend, so nothing was sent to ${providerLabel}. ${retry}`
+      : `The first try may have been billed, and the relay could not read today's ${providerLabel} ${label} spend, so the second was not sent. ${retry}`;
   }
-  const figures = `today's estimated OpenAI ${label} spend on this relay, ${formatOpenAIImageUsd(refusal.spentUsd)}, and this ${first ? unit : 'try'}'s estimate, ${formatOpenAIImageUsd(refusal.estimateUsd)}, would pass the daily cap of ${formatOpenAIImageUsd(refusal.capUsd)}`;
+  const figures = `today's estimated ${providerLabel} ${label} spend on this relay, ${formatOpenAIImageUsd(refusal.spentUsd)}, and this ${first ? unit : 'try'}'s estimate, ${formatOpenAIImageUsd(refusal.estimateUsd)}, would pass the daily cap of ${formatOpenAIImageUsd(refusal.capUsd)}`;
   return first
-    ? `${figures.charAt(0).toUpperCase()}${figures.slice(1)}, so nothing was sent to OpenAI. ${CAP_REMEDY}`
-    : `The first try may have been billed, and the daily cap stopped the second: ${figures}. ${CAP_REMEDY}`;
+    ? `${figures.charAt(0).toUpperCase()}${figures.slice(1)}, so nothing was sent to ${providerLabel}. ${capRemedy(place)}`
+    : `The first try may have been billed, and the daily cap stopped the second: ${figures}. ${capRemedy(place)}`;
 }
 
 function dayFormatter(timeZone) {
@@ -168,6 +197,8 @@ function countGeneratedImages(attachmentsJson) {
  * billing, setting keys, default cap, refusal code, event and words.
  */
 export function createOpenAIImageSpendService({
+  // The booking's provider: 'openai', or 'qwen' (createQwenImageSpendService).
+  provider = OPENAI_IMAGE_BOOKING_PROVIDER,
   billing = OPENAI_IMAGE_BOOKING_BILLING,
   settingKeys = OPENAI_IMAGE_SPEND_SETTING_KEYS,
   defaultCapUsd = OPENAI_IMAGE_DAILY_CAP_DEFAULT_USD,
@@ -178,6 +209,11 @@ export function createOpenAIImageSpendService({
   label = 'image',
   // The model name a booking row carries.
   bookingModel = openAIImageBookingModel,
+  // The provider's name in the refusals, and where the owner lifts its cap.
+  providerLabel = 'OpenAI',
+  capPlace = CAP_PLACE,
+  // ({ ...request, model }) → { costUsd, costUnknown }: the recovery's estimate.
+  estimateRecovered = estimateOpenAIImageCost,
   tokenUsageService = null,
   // (key) → the app_settings value as text, '' when unset.
   readSetting = () => '',
@@ -230,7 +266,7 @@ export function createOpenAIImageSpendService({
   function readBooked(nowMs) {
     if (!tokenUsageService?.readPeriods) return { today: 0, month: 0 };
     try {
-      const periods = tokenUsageService.readPeriods({ provider: OPENAI_IMAGE_BOOKING_PROVIDER, now: nowMs });
+      const periods = tokenUsageService.readPeriods({ provider, now: nowMs });
       const group = periods?.groups?.find((entry) => entry.billing === billing);
       return { today: Number(group?.periods?.today?.costUsd || 0), month: Number(group?.periods?.month?.costUsd || 0) };
     } catch (error) {
@@ -349,7 +385,7 @@ export function createOpenAIImageSpendService({
       runId,
       args: {
         conversationId: String(conversationId || ''),
-        provider: OPENAI_IMAGE_BOOKING_PROVIDER,
+        provider,
         billing,
         report: {
           turnId: String(turnId || ''),
@@ -389,28 +425,34 @@ export function createOpenAIImageSpendService({
    * The recovery found an attempt cut off while it ran (`started`): its
    * estimate, as `image:<attemptId>:recovered`, unless a try of that attempt
    * was booked already. Returns whether it booked.
+   *
+   * With `runId` (a resumed Qwen task that could not be polled again) it
+   * books under that run id, unless that very row exists: the tries booked
+   * before the restart are other tasks.
    */
-  function bookRecovered({ conversationId, turnId, attemptId, model, startedAt, request }) {
+  function bookRecovered({ conversationId, turnId, attemptId, model, startedAt, request, runId = '' }) {
     if (!attemptId || !turnId) return false;
+    const exact = String(runId || '').trim();
     const prefix = `image:${attemptId}:`;
+    const taken = exact ? (id) => String(id || '') === exact : (id) => String(id || '').startsWith(prefix);
     let rows = [];
     try {
       rows = tokenUsageService?.readTurn?.(turnId)?.rows || [];
     } catch {}
-    if (rows.some((row) => String(row.runId || '').startsWith(prefix))) return false;
-    if (unbooked.some((entry) => entry.runId.startsWith(prefix))) return false;
-    const estimate = estimateOpenAIImageCost({ ...request, model });
+    if (rows.some((row) => taken(row.runId))) return false;
+    if (unbooked.some((entry) => taken(entry.runId))) return false;
+    const estimate = estimateRecovered({ ...request, model });
     book(bookingEntry({
       conversationId,
       turnId,
-      runId: openAIImageRecoveredRunId(attemptId),
+      runId: exact || openAIImageRecoveredRunId(attemptId),
       model,
       atMs: Date.parse(String(startedAt || '')),
       charge: {
         inputTokens: null,
         outputTokens: null,
         costUsd: estimate.costUsd,
-        costSource: OPENAI_IMAGE_COST_SOURCES.estimate,
+        costSource: estimateSource,
         costUnknown: estimate.costUnknown,
       },
     }));
@@ -419,7 +461,7 @@ export function createOpenAIImageSpendService({
   }
 
   function imageRows(rows) {
-    return (rows || []).filter((row) => row.provider === OPENAI_IMAGE_BOOKING_PROVIDER && row.billing === billing);
+    return (rows || []).filter((row) => row.provider === provider && row.billing === billing);
   }
 
   /**
@@ -448,7 +490,7 @@ export function createOpenAIImageSpendService({
   function readImageTurnRows(filter) {
     try {
       return imageRows(tokenUsageService?.readTurnRows?.({
-        provider: OPENAI_IMAGE_BOOKING_PROVIDER,
+        provider,
         billing,
         ...filter,
       }));
@@ -523,14 +565,14 @@ export function createOpenAIImageSpendService({
     if (state.unreadable) {
       return {
         code: reachedCode,
-        error: `The relay could not read today's OpenAI ${label} spend, so it cannot check the daily cap. Nothing was sent.`,
+        error: `The relay could not read today's ${providerLabel} ${label} spend, so it cannot check the daily cap. Nothing was sent.`,
       };
     }
     const used = state.spentUsd + state.reservedUsd;
     if (used < state.capUsd - 1e-9) return null;
     return {
       code: reachedCode,
-      error: `Today's estimated OpenAI ${label} spend on this relay, ${formatOpenAIImageUsd(used)}, has reached the daily cap of ${formatOpenAIImageUsd(state.capUsd)} (${CAP_PLACE}). Nothing was sent. Allow more for today there, or wait until tomorrow (relay time).`,
+      error: `Today's estimated ${providerLabel} ${label} spend on this relay, ${formatOpenAIImageUsd(used)}, has reached the daily cap of ${formatOpenAIImageUsd(state.capUsd)} (${capPlace}). Nothing was sent. Allow more for today there, or wait until tomorrow (relay time).`,
     };
   }
 
@@ -573,4 +615,81 @@ export function createOpenAIAudioSpendService(deps = {}) {
     bookingModel: (model) => String(model || '').trim() || 'unknown',
     ...deps,
   });
+}
+
+/**
+ * What one ended Qwen try books (adapter.price), or null for nothing:
+ * - the usage Qwen reported on a try that made images, priced at the scope's
+ *   row (shared/qwen-image-prices.mjs);
+ * - a try with its images but no usage: the estimate (`floor`);
+ * - a try whose answer was lost (a timeout, a broken or unreadable answer, a
+ *   task the relay could not read again): the estimate, or the usage when
+ *   some was read;
+ * - nothing for any other failure: Qwen does not bill a failed request.
+ * `request` is `{ model, size, count, inputImages }`; `scope` the price row's.
+ */
+export function qwenImageTryCharge({ tried, request = {}, scope = DEFAULT_QWEN_SCOPE } = {}) {
+  if (!tried) return null;
+  const lost = !tried.ok && QWEN_ESTIMATED_KINDS.has(tried.kind);
+  if (!tried.ok && !lost) return null;
+  const priced = tried.usage ? priceQwenImageUsage(tried.usage, scope) : null;
+  if (priced) {
+    return {
+      basis: 'usage',
+      inputTokens: null,
+      outputTokens: null,
+      costUsd: priced.costUsd,
+      costSource: priced.source,
+      costUnknown: priced.costUnknown,
+    };
+  }
+  const estimate = estimateQwenImageCost({ ...request, scope });
+  return {
+    basis: tried.ok ? 'floor' : 'estimate',
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: estimate.costUsd,
+    costSource: QWEN_IMAGE_COST_SOURCES.estimate,
+    costUnknown: estimate.costUnknown,
+  };
+}
+
+/**
+ * Qwen Image turns against their own daily cap: the same service, provider
+ * 'qwen', billing 'image' (shared/qwen-image-spend.mjs). The recovery's
+ * estimate prices at the scope the settings name.
+ */
+export function createQwenImageSpendService({ readScope = null, ...deps } = {}) {
+  const readSetting = typeof deps.readSetting === 'function' ? deps.readSetting : () => '';
+  // The scope the price row comes from: `readScope()` (the settings service's
+  // resolved scope) when given, else the stored setting.
+  const scopeOf = typeof readScope === 'function' ? readScope : () => {
+    try {
+      return settingText(readSetting(QWEN_SETTING_KEYS.scope)) || DEFAULT_QWEN_SCOPE;
+    } catch {
+      return DEFAULT_QWEN_SCOPE;
+    }
+  };
+  return createOpenAIImageSpendService({
+    provider: QWEN_IMAGE_BOOKING_PROVIDER,
+    billing: QWEN_IMAGE_BOOKING_BILLING,
+    settingKeys: QWEN_IMAGE_SPEND_SETTING_KEYS,
+    defaultCapUsd: QWEN_IMAGE_DAILY_CAP_DEFAULT_USD,
+    reachedCode: QWEN_IMAGE_DAILY_CAP_REACHED_CODE,
+    usageEvent: QWEN_IMAGE_USAGE_EVENT,
+    estimateSource: QWEN_IMAGE_COST_SOURCES.estimate,
+    providerLabel: 'Qwen',
+    capPlace: QWEN_IMAGE_CAP_PLACE,
+    bookingModel: (model) => String(model || '').trim() || 'unknown',
+    estimateRecovered: (request) => estimateQwenImageCost({ ...request, scope: scopeOf() }),
+    ...deps,
+  });
+}
+
+/**
+ * The image spend services of one relay, one per provider, each with its own
+ * cap: `{ openai, qwen }`.
+ */
+export function createImageSpendServices(deps = {}) {
+  return { openai: createOpenAIImageSpendService(deps), qwen: createQwenImageSpendService(deps) };
 }

@@ -39,7 +39,7 @@ import { MODEL_BRIDGE_PROVIDER_TYPES, modelBridgeProvider } from '../../shared/m
 // other's functions, never at load time.
 import { formatTokenCount, ownKeyName } from './plan-usage-tokens.mjs';
 import { shiftDay } from './token-usage-service.mjs';
-import { GEMINI_PLAN_ESTIMATE_LABEL } from './gemini-plan-cost.mjs';
+import { fmtUtcDateServer, sepListServer, tServer, tpServer } from '../i18n.mjs';
 
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const TOKEN_FIELDS = Object.freeze(['inputTokens', 'outputTokens', 'cacheWriteTokens', 'cacheReadTokens']);
@@ -52,14 +52,18 @@ export function costChartProviders() {
 }
 // A subscription billed flat: the cost is what the turns would cost at API prices.
 const API_PRICE_PROVIDERS = new Set(['claude', 'claude-cloud', 'gemini-plan']);
-// Their figure is OAR's estimate: the chart names say how sure it is.
-const ESTIMATE_LABEL = Object.freeze({ 'gemini-plan': GEMINI_PLAN_ESTIMATE_LABEL });
+// Their figure is OAR's estimate: the chart names say how sure it is (the
+// English is gemini-plan-cost.mjs's GEMINI_PLAN_ESTIMATE_LABEL).
+function estimateLabel(provider, locale) {
+  return provider === 'gemini-plan' ? tServer(locale, 'planUsage.tokenCharts.geminiEstimate', 'estimate, unconfirmed') : null;
+}
 // The tabs that name each model without a price, not only count them.
 const NAMED_UNPRICED_PROVIDERS = new Set(['gemini-plan']);
+// Product names stay as they are; the one with words in it is a text.
 const PROVIDER_NAME = Object.freeze({
-  claude: 'Claude Code',
-  'claude-cloud': 'Claude Code',
-  'claude-api': 'Claude Code',
+  claude: 'Claude Code', // i18n-ignore: product name
+  'claude-cloud': 'Claude Code', // i18n-ignore: product name
+  'claude-api': 'Claude Code', // i18n-ignore: product name
   github: 'Copilot',
   cursor: 'Cursor',
   grok: 'Grok',
@@ -67,35 +71,40 @@ const PROVIDER_NAME = Object.freeze({
   ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, modelBridgeProvider(kind).label])),
   'openai-codex': 'OpenAI API',
   'codex-plan': 'Codex',
-  'gemini-plan': 'Gemini (Google AI plan)',
 });
-const API_PRICE_NOTE = "Claude Code's figure at API prices; the subscription is billed flat, this is not charged.";
-const FIGURE_NOTE = Object.freeze({
-  claude: API_PRICE_NOTE,
-  'claude-cloud': API_PRICE_NOTE,
-  'claude-api': "Claude Code's estimate of the turns on this key.",
-  grok: "The cost Grok's agent reports per turn.",
-  openai: "OAR's estimate of each image call at OpenAI's prices.",
-  ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, `OAR's estimate of each model call at ${modelBridgeProvider(kind).label}'s dated prices.`])),
-  'gemini-plan': `OAR's ${GEMINI_PLAN_ESTIMATE_LABEL}, of each turn at Gemini API prices; the plan is billed flat, this is not charged.`,
-});
-const BACKFILL_NOTE = 'On the days copied from before the upgrade, input includes cache writes.';
+function providerName(provider, locale) {
+  if (provider === 'gemini-plan') return tServer(locale, 'planUsage.tokenCharts.provider.geminiPlan', 'Gemini (Google AI plan)');
+  return PROVIDER_NAME[provider] || provider;
+}
+// What a money chart's figure is, per tab; null for a tab without one.
+function figureNote(provider, locale) {
+  if (provider === 'claude' || provider === 'claude-cloud') {
+    return tServer(locale, 'planUsage.tokenCharts.figure.apiPrices', "Claude Code's figure at API prices; the subscription is billed flat, this is not charged.");
+  }
+  if (provider === 'claude-api') return tServer(locale, 'planUsage.tokenCharts.figure.claudeApi', "Claude Code's estimate of the turns on this key.");
+  if (provider === 'grok') return tServer(locale, 'planUsage.tokenCharts.figure.grok', "The cost Grok's agent reports per turn.");
+  if (provider === 'openai') return tServer(locale, 'planUsage.tokenCharts.figure.openaiImage', "OAR's estimate of each image call at OpenAI's prices.");
+  if (MODEL_BRIDGE_PROVIDER_TYPES.includes(provider)) {
+    return tServer(locale, 'planUsage.tokenCharts.figure.modelBridge', "OAR's estimate of each model call at {provider}'s dated prices.", { provider: modelBridgeProvider(provider).label });
+  }
+  if (provider === 'gemini-plan') {
+    return tServer(locale, 'planUsage.tokenCharts.figure.geminiPlan', "OAR's {estimate}, of each turn at Gemini API prices; the plan is billed flat, this is not charged.", { estimate: estimateLabel(provider, locale) });
+  }
+  return undefined;
+}
 // OpenAI images: money with no token equivalent.
 const IMAGE_PROVIDER = 'openai';
-const IMAGE_TOKENS_NOTE = 'Image calls are priced per image and have no token count: these figures stay in money.';
-const TWIN_NOTE = 'Input, output, cache reads and cache writes together.';
 
 /** "Oct 29" for a `YYYY-MM-DD` day (a calendar date, no zone). */
-function dayLabel(day) {
+function dayLabel(day, locale = 'en') {
   const date = new Date(`${day}T00:00:00.000Z`);
   if (Number.isNaN(date.getTime())) return day;
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return fmtUtcDateServer(locale, date);
 }
 
 const sumOf = (rows, valueOf) => rows.reduce((sum, row) => sum + valueOf(row), 0);
 const tokensOf = (row) => TOKEN_FIELDS.reduce((sum, field) => sum + (Number(row[field]) || 0), 0);
 const costOf = (row) => Number(row.costUsd) || 0;
-const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
 const unpricedTokensOf = (row) => (row.costUsd === null || row.costUsd === undefined ? tokensOf(row) : Number(row.unknownCostTokens) || 0);
 
 /**
@@ -103,11 +112,14 @@ const unpricedTokensOf = (row) => (row.costUsd === null || row.costUsd === undef
  * `rows` booked as cost unknown; '' for none. A day before the estimates
  * began has no cost either, but is not named: its model may have a price.
  */
-function unpricedModelsNote(rows, labelOf) {
+function unpricedModelsNote(rows, labelOf, locale = 'en') {
   const named = byModel(rows, labelOf)
     .map(([label, modelRows]) => [label, sumOf(modelRows, (row) => Number(row.unknownCostTokens) || 0)])
     .filter(([, tokens]) => tokens > 0);
-  return named.length ? `Without a price: ${named.map(([label, tokens]) => `${label} (${formatTokenCount(tokens)} tokens)`).join(', ')}.` : '';
+  if (!named.length) return '';
+  const models = sepListServer(locale, named
+    .map(([label, tokens]) => tServer(locale, 'planUsage.tokenCharts.unpricedModel', '{model} ({tokens} tokens)', { model: label, tokens: formatTokenCount(tokens, locale) })));
+  return tServer(locale, 'planUsage.tokenCharts.unpricedModels', 'Without a price: {models}.', { models });
 }
 
 /**
@@ -146,7 +158,7 @@ function byModel(rows, labelOf) {
  * model as the tab does, the raw id where it gives none. `[]` when the group
  * has nothing in its longest window.
  */
-export function buildTokenCharts(group, { today, modelLabel = null, windows = CHART_WINDOW_DAYS } = {}) {
+export function buildTokenCharts(group, { today, modelLabel = null, windows = CHART_WINDOW_DAYS, locale = 'en' } = {}) {
   const windowList = [...new Set((Array.isArray(windows) ? windows : []).filter((days) => CHART_WINDOW_DAYS.includes(days)))]
     .sort((a, b) => a - b);
   if (!group?.provider || !DAY_PATTERN.test(String(today || '')) || !windowList.length) return [];
@@ -167,19 +179,39 @@ export function buildTokenCharts(group, { today, modelLabel = null, windows = CH
 
   const ownKey = String(group.billing || '').startsWith('byok-');
   const idSuffix = group.billing ? `-${group.billing}` : '';
-  const labelSuffix = ownKey ? ` — own ${ownKeyName(group.billing)} key` : '';
+  const keyName = ownKey ? ownKeyName(group.billing, locale) : '';
   const apiPrices = usd && API_PRICE_PROVIDERS.has(provider);
-  const who = ownKey ? `The own ${ownKeyName(group.billing)} key` : (PROVIDER_NAME[provider] || provider);
+  const who = ownKey
+    ? tServer(locale, 'planUsage.tokenCharts.ownKeyWho', 'The own {key} key', { key: keyName })
+    : providerName(provider, locale);
   const namesUnpriced = NAMED_UNPRICED_PROVIDERS.has(provider);
-  let figureNote;
-  if (usd) figureNote = FIGURE_NOTE[provider];
-  else if (namesUnpriced) figureNote = `${who} turns here have no estimate at API prices; tokens are what they ran.`;
-  else if (costTab) figureNote = `${who} reported no cost for these turns; tokens are what they ran.`;
-  else figureNote = `${who} reports no cost per turn; tokens are what the turns ran.`;
-  const estimate = ESTIMATE_LABEL[provider] ? ` (${ESTIMATE_LABEL[provider]})` : '';
-  const names = apiPrices
-    ? { daily: `Daily use at API prices${estimate}`, split: `Where it would go at API prices${estimate}` }
-    : (usd ? { daily: 'Daily spend', split: 'Where the money goes' } : { daily: 'Daily tokens', split: 'Where the tokens go' });
+  let figure;
+  if (usd) figure = figureNote(provider, locale);
+  else if (namesUnpriced) figure = tServer(locale, 'planUsage.tokenCharts.figure.noEstimate', '{who} turns here have no estimate at API prices; tokens are what they ran.', { who });
+  else if (costTab) figure = tServer(locale, 'planUsage.tokenCharts.figure.noCostReported', '{who} reported no cost for these turns; tokens are what they ran.', { who });
+  else figure = tServer(locale, 'planUsage.tokenCharts.figure.noCostPerTurn', '{who} reports no cost per turn; tokens are what the turns ran.', { who });
+  const estimate = estimateLabel(provider, locale);
+  const dailyTokensName = tServer(locale, 'planUsage.tokenCharts.name.dailyTokens', 'Daily tokens');
+  const tokenSharesName = tServer(locale, 'planUsage.tokenCharts.name.tokenShares', 'Where the tokens go');
+  let names;
+  if (apiPrices && estimate) {
+    names = {
+      daily: tServer(locale, 'planUsage.tokenCharts.name.dailyApiEstimate', 'Daily use at API prices ({estimate})', { estimate }),
+      split: tServer(locale, 'planUsage.tokenCharts.name.sharesApiEstimate', 'Where it would go at API prices ({estimate})', { estimate }),
+    };
+  } else if (apiPrices) {
+    names = {
+      daily: tServer(locale, 'planUsage.tokenCharts.name.dailyApi', 'Daily use at API prices'),
+      split: tServer(locale, 'planUsage.tokenCharts.name.sharesApi', 'Where it would go at API prices'),
+    };
+  } else if (usd) {
+    names = {
+      daily: tServer(locale, 'planUsage.tokenCharts.name.dailySpend', 'Daily spend'),
+      split: tServer(locale, 'planUsage.tokenCharts.name.moneyShares', 'Where the money goes'),
+    };
+  } else {
+    names = { daily: dailyTokensName, split: tokenSharesName };
+  }
   const ids = usd
     ? { daily: `${provider}-daily-spend${idSuffix}`, split: `${provider}-spend-shares${idSuffix}` }
     : { daily: `${provider}-daily-tokens${idSuffix}`, split: `${provider}-token-shares${idSuffix}` };
@@ -191,15 +223,24 @@ export function buildTokenCharts(group, { today, modelLabel = null, windows = CH
   const twinSeries = twinned
     ? [...series, ...modelSeries(rows, labelOf, tokensOf).filter((entry) => !moneyKeys.has(entry.key))]
     : [];
-  const tokensNote = usd && !twinned ? IMAGE_TOKENS_NOTE : null;
-  const sinceNote = (start) => (group.since && group.since > start ? `Counting since ${dayLabel(group.since)}.` : '');
+  const tokensNote = usd && !twinned
+    ? tServer(locale, 'planUsage.tokenCharts.imageTokensNote', 'Image calls are priced per image and have no token count: these figures stay in money.')
+    : null;
+  const twinNote = tServer(locale, 'planUsage.tokenCharts.twinNote', 'Input, output, cache reads and cache writes together.');
+  const sinceNote = (start) => (group.since && group.since > start
+    ? tServer(locale, 'planUsage.tokenCharts.countingSince', 'Counting since {day}.', { day: dayLabel(group.since, locale) })
+    : '');
 
   const charts = [];
   for (const windowDays of windowList) {
     const start = shiftDay(today, -(windowDays - 1));
     const inWindow = rows.filter((row) => row.day >= start);
     if (!(sumOf(inWindow, valueOf) > 0)) continue;
-    const label = (name) => `${name}, last ${windowDays} days${labelSuffix}`;
+    // One text for every window (7, 30 and 90 days).
+    const label = (name) => (ownKey
+      ? tServer(locale, 'planUsage.tokenCharts.windowLabelOwnKey', '{name}, last {days} days — own {key} key', { name, days: windowDays, key: keyName })
+      : tServer(locale, 'planUsage.tokenCharts.windowLabel', '{name}, last {days} days', { name, days: windowDays }));
+    const windowItemLabel = tServer(locale, 'planUsage.tokenCharts.windowItem', 'Last {days} days', { days: windowDays });
 
     const items = [];
     const twinItems = [];
@@ -212,16 +253,18 @@ export function buildTokenCharts(group, { today, modelLabel = null, windows = CH
         values[key] = (values[key] || 0) + valueOf(row);
         twinValues[key] = (twinValues[key] || 0) + tokensOf(row);
       }
-      items.push({ key: day, label: dayLabel(day), values });
-      twinItems.push({ key: day, label: dayLabel(day), values: twinValues });
+      items.push({ key: day, label: dayLabel(day, locale), values });
+      twinItems.push({ key: day, label: dayLabel(day, locale), values: twinValues });
     }
     // The twin of this window: none when its turns ran no tokens.
     const twin = twinned && sumOf(inWindow, tokensOf) > 0;
     // A day without a cost counts 0; its tokens are named instead.
     const unpricedTokens = usd ? sumOf(inWindow, unpricedTokensOf) : 0;
-    let unpricedNote = unpricedTokens > 0 ? `${formatTokenCount(unpricedTokens)} tokens without a price are not in the chart.` : '';
-    if (namesUnpriced) unpricedNote = [unpricedNote, unpricedModelsNote(inWindow, labelOf)].filter(Boolean).join(' ');
-    const dailyNote = [figureNote, sinceNote(start), unpricedNote].filter(Boolean).join(' ');
+    let unpricedNote = unpricedTokens > 0
+      ? tServer(locale, 'planUsage.tokenCharts.unpricedTokens', '{tokens} tokens without a price are not in the chart.', { tokens: formatTokenCount(unpricedTokens, locale) })
+      : '';
+    if (namesUnpriced) unpricedNote = [unpricedNote, unpricedModelsNote(inWindow, labelOf, locale)].filter(Boolean).join(' ');
+    const dailyNote = [figure, sinceNote(start), unpricedNote].filter(Boolean).join(' ');
     charts.push(buildChart({
       id: `${ids.daily}-${windowDays}d`,
       label: label(names.daily),
@@ -233,10 +276,10 @@ export function buildTokenCharts(group, { today, modelLabel = null, windows = CH
       windowDays,
       tokens: twin ? {
         id: `${provider}-daily-tokens${idSuffix}-${windowDays}d`,
-        label: label('Daily tokens'),
+        label: label(dailyTokensName),
         series: twinSeries,
         items: twinItems,
-        note: [TWIN_NOTE, sinceNote(start)].filter(Boolean).join(' '),
+        note: [twinNote, sinceNote(start)].filter(Boolean).join(' '),
       } : null,
       tokensNote,
     }));
@@ -249,20 +292,27 @@ export function buildTokenCharts(group, { today, modelLabel = null, windows = CH
       shares[key] = (shares[key] || 0) + valueOf(row);
       twinShares[key] = (twinShares[key] || 0) + tokensOf(row);
     }
-    const backfillNote = inWindow.some((row) => row.backfill) ? BACKFILL_NOTE : null;
+    const backfillNote = inWindow.some((row) => row.backfill)
+      ? tServer(locale, 'planUsage.tokenCharts.backfillNote', 'On the days copied from before the upgrade, input includes cache writes.')
+      : null;
     let splitNote = null;
     if (usd) {
       const models = byModel(inWindow, labelOf);
       const unpricedModels = models.filter(([, modelRows]) => !(sumOf(modelRows, costOf) > 0) && sumOf(modelRows, tokensOf) > 0).length;
-      if (unpricedModels) splitNote = `${plural(unpricedModels, 'model')} without a cost ${unpricedModels === 1 ? 'is' : 'are'} not in the chart.`;
-      if (namesUnpriced) splitNote = [splitNote, unpricedModelsNote(inWindow, labelOf)].filter(Boolean).join(' ') || null;
+      if (unpricedModels) {
+        splitNote = tpServer(locale, 'planUsage.tokenCharts.unpricedModelCount', {
+          one: '{count} model without a cost is not in the chart.',
+          other: '{count} models without a cost are not in the chart.',
+        }, { count: unpricedModels });
+      }
+      if (namesUnpriced) splitNote = [splitNote, unpricedModelsNote(inWindow, labelOf, locale)].filter(Boolean).join(' ') || null;
     } else {
       splitNote = backfillNote;
-      if (namesUnpriced) splitNote = [splitNote, unpricedModelsNote(inWindow, labelOf)].filter(Boolean).join(' ') || null;
+      if (namesUnpriced) splitNote = [splitNote, unpricedModelsNote(inWindow, labelOf, locale)].filter(Boolean).join(' ') || null;
     }
     const split = {
       series,
-      items: [{ key: `last-${windowDays}d`, label: `Last ${windowDays} days`, values: shares }],
+      items: [{ key: `last-${windowDays}d`, label: windowItemLabel, values: shares }],
       note: splitNote,
     };
     charts.push(buildChart({
@@ -274,9 +324,9 @@ export function buildTokenCharts(group, { today, modelLabel = null, windows = CH
       windowDays,
       tokens: twin ? {
         id: `${provider}-token-shares${idSuffix}-${windowDays}d`,
-        label: label('Where the tokens go'),
+        label: label(tokenSharesName),
         series: twinSeries,
-        items: [{ key: `last-${windowDays}d`, label: `Last ${windowDays} days`, values: twinShares }],
+        items: [{ key: `last-${windowDays}d`, label: windowItemLabel, values: twinShares }],
         note: backfillNote,
       } : null,
       tokensNote,

@@ -169,3 +169,28 @@ test('image defaults are refused for a session that makes no images, and checked
   assert.equal(both.status, 200, JSON.stringify(both.body));
   assert.deepEqual(both.body.changed, ['model', 'image']);
 });
+
+// The settings contract still names OpenAI's keys alone (prompt_extend_mode
+// is QWEN-7's): what both take is checked here by Qwen's rules.
+test('a Qwen Image session takes image defaults by Qwen\'s rules: size, count, background; no quality', async () => {
+  const fx = setup();
+  const id = await fx.conversationOn('qwen', 'qwen-image-3.5');
+  const saved = await settings(fx, id, { size: '2048x2048', count: 2, background: 'transparent' });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual(saved.body.changed, ['image']);
+  assert.deepEqual(fx.stmts.readConversationImageDefaults(id), { size: '2048x2048', count: 2, background: 'transparent' });
+  const quality = await settings(fx, id, { quality: 'high' });
+  assert.equal(quality.status, 400);
+  assert.equal(quality.body.code, 'IMAGE_INPUT_REFUSED');
+  assert.match(quality.body.error, /Qwen Image has no quality setting.*Nothing was changed\.$/);
+  // With a Qwen-only field beside it, the same refusal under the same code.
+  const seeded = await settings(fx, id, { seed: 42, quality: 'high' });
+  assert.equal(seeded.status, 400);
+  assert.equal(seeded.body.code, 'IMAGE_INPUT_REFUSED');
+  assert.match(seeded.body.error, /Qwen Image session has no quality setting/);
+  // A Qwen session on a model Qwen does not serve takes none.
+  const odd = await fx.conversationOn('qwen', 'gpt-image-2');
+  const refused = await settings(fx, odd, { size: '1024x1024' });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error, 'Image defaults go to a Qwen Image session on a Qwen image model; this session runs gpt-image-2. Nothing was changed.');
+});
