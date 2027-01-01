@@ -34,10 +34,15 @@ import {
   pushRows,
   setPagesOn,
   setRefuseSends,
+  orderTable,
 } from './journal-view.own-sends-test-harness.mjs';
 
-// The order table (its 360 cases) runs from journal-view.own-sends.order-<post>.test.mjs,
-// one file per post value.
+// The order table (its 360 cases) runs from journal-view.own-sends.order-<post>-<reply>.test.mjs,
+// one file per post and reply value (24 cases each).
+
+test('the order table refuses a post and reply that match no case, so a part cannot pass with none', () => {
+  assert.throws(() => orderTable('sent', 'none'), { message: 'order table: no cases for post sent, reply none' });
+});
 
 test('after a reload, a send whose claim comes before the window around the place read keeps its row: the end is read after the send', async () => {
   store.saveConversationReadingAnchor('conv-kiln', { messageId: 'conv-kiln-012', offsetPx: 0, atTail: false });

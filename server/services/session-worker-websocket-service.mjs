@@ -22,28 +22,15 @@ export function buildAcceptedWorkerPaths(pathPrefix) {
   return Array.from(new Set([basePath, prefixed]));
 }
 
-// The worker's credential: `Authorization: Bearer …` on the upgrade. Never
-// the browser cookie (the worker socket is no browser's, agent auth §2.2).
-// A `?token=` (a token in a URL ends up in logs) counts only as the owner
-// token of a worker started before agent tokens, which has no other way to
-// send it and would otherwise be stranded after the upgrade; an agent token
-// there is refused. A new owner token closes those sockets and ends that.
-// TRANSITIONAL: this `?token=` is removed in the next version. Until then
-// every use is logged by the credential's shape, never its value, and the
-// upgrade's URL loses the value before anything else can log it
-// (redactTokenQuery).
+// The worker's credential: `Authorization: Bearer …` on the upgrade, and
+// nothing else. Never the browser cookie (the worker socket is no browser's,
+// agent auth §2.2), never a `?token=` (a token in a URL ends up in logs; the
+// old-worker fallback went in 0.9.54). A `?token=` a stale worker still
+// sends is not read: the upgrade's URL loses its value before anything can
+// log it (redactTokenQuery), and without the header the upgrade is refused.
 function readAuthTokenFromUpgrade(req) {
   const header = req?.headers?.authorization;
-  const value = String((Array.isArray(header) ? header[0] : header) || '').replace(/^Bearer(?:\s+|$)/i, '').trim();
-  if (value) return { token: value, viaQuery: false };
-  const host = String(req?.headers?.host || 'localhost');
-  let query = null;
-  try {
-    query = normalizeText(new URL(String(req?.url || ''), `http://${host}`).searchParams.get('token'));
-  } catch {
-    query = null;
-  }
-  return query ? { token: query, viaQuery: true } : { token: null, viaQuery: false };
+  return normalizeText(String((Array.isArray(header) ? header[0] : header) || '').replace(/^Bearer(?:\s+|$)/i, ''));
 }
 
 const TOKEN_QUERY_PATTERN = /([?&]token=)[^&#]*/gi;
@@ -52,12 +39,6 @@ const TOKEN_QUERY_TEST = /[?&]token=/i;
 /** A request URL with every `token=` value replaced, for anything that logs it. */
 export function redactTokenQuery(url) {
   return String(url ?? '').replace(TOKEN_QUERY_PATTERN, '$1[redacted]');
-}
-
-/** What a credential looks like, for a log line: its prefix, or that it has none. */
-export function credentialShape(token) {
-  const prefix = /^oar[a-z]1_/.exec(String(token || ''));
-  return prefix ? `${prefix[0]}…` : 'an unprefixed value';
 }
 
 function normalizeQueueSnapshot(value) {
@@ -560,7 +541,7 @@ export function createSessionWorkerWebSocketService({
   }
 
   // null to refuse; else `{ mayBind }` (null: any session).
-  function upgradeAuthorization({ token, viaQuery }, identity) {
+  function upgradeAuthorization(token, identity) {
     if (typeof authorizeUpgrade === 'function') {
       let answer = false;
       try {
@@ -571,8 +552,6 @@ export function createSessionWorkerWebSocketService({
       // true: a credential for any session, the owner token of a worker
       // started before agent tokens. A rotation drops those sockets.
       if (answer === true) return { mayBind: null, ownerToken: true };
-      // An agent token is taken from the header only.
-      if (viaQuery) return null;
       if (typeof answer !== 'function') return null;
       if (identity?.sessionId && answer(identity.sessionId) !== true) return null;
       return { mayBind: answer };
@@ -586,19 +565,18 @@ export function createSessionWorkerWebSocketService({
 
   function handleUpgrade(req, socket, head) {
     if (!matchesPath(req)) return false;
-    const presented = readAuthTokenFromUpgrade(req);
+    const token = readAuthTokenFromUpgrade(req);
     // The URL keeps no token value past this point (ws, its errors, the
     // connection handler and every log see the redacted one).
-    if (TOKEN_QUERY_TEST.test(String(req?.url || ''))) {
+    const tokenInUrl = TOKEN_QUERY_TEST.test(String(req?.url || ''));
+    if (tokenInUrl) {
       try { req.url = redactTokenQuery(req.url); } catch {}
     }
     const identity = parseUpgradeIdentity(req);
-    const authorization = upgradeAuthorization(presented, identity);
-    if (presented.viaQuery) {
+    const authorization = token ? upgradeAuthorization(token, identity) : null;
+    if (tokenInUrl && !token) {
       const who = `${String(identity.sessionId || 'unknown').slice(0, 8)} pid=${identity.pid || 'unknown'}`;
-      logWarn(authorization
-        ? `[worker-ws] worker ${who} opened its socket with the owner token in the URL (?token=, ${credentialShape(presented.token)}): a worker started before agent tokens. Transitional, removed in the next version; restarting the worker moves it to its agent token.`
-        : `[worker-ws] worker ${who} refused: a ?token= in the URL (${credentialShape(presented.token)}) is taken only as an old worker's owner token. Transitional, removed in the next version.`);
+      logWarn(`[worker-ws] worker ${who} refused: a ?token= in the URL is not read (gone since 0.9.54; the token goes in the Authorization header). Restart the worker.`);
     }
     if (!authorization) {
       rejectUpgrade(socket);
@@ -822,6 +800,20 @@ export function createSessionWorkerWebSocketService({
   }
 
   /**
+   * The same control to every connected session worker (the stop_worker of
+   * a shutdown that stops its workers first). The session ids it reached.
+   */
+  function sendControlToAllSessions(control) {
+    const reached = new Set();
+    for (const socket of clients) {
+      const sessionId = clientState.get(socket)?.sessionId;
+      if (!sessionId || reached.has(sessionId)) continue;
+      if (emitEvent(socket, { type: 'worker.control', control, timestamp: nowIso() })) reached.add(sessionId);
+    }
+    return [...reached];
+  }
+
+  /**
    * The owner token was replaced: the sockets that opened with it (workers
    * started before agent tokens) close now, as the old token no longer
    * opens anything. Sockets opened with an agent token stay. The count.
@@ -846,6 +838,7 @@ export function createSessionWorkerWebSocketService({
     emitDraining,
     handleUpgrade,
     sendControlToSession,
+    sendControlToAllSessions,
     hasWorkerSocket,
     hasLiveWorkerSocket,
   };

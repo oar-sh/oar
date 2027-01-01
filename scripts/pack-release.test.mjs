@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 
 import { clearGitConfigEnv } from '../tests/helpers/git-env.mjs';
 import { CHANGELOG, shippedChangelogProblems } from './changelog-trim.mjs';
+import { INDEX_HTML, trimIndexHtml } from './index-html-trim.mjs';
 import { collectLocked, readTree } from './npm-trust-check.mjs';
 import { SHRINKWRAP, packNpmProblem, packRelease, packedManifest, shrinkwrapOfTree } from './pack-release.mjs';
 import { PNPM_LOCK, lookup, readPnpmLock, shrinkwrapFromPnpmLock } from './pnpm-lock.mjs';
@@ -232,6 +233,23 @@ test('the tree that is packed holds the cut changelog; the checkout keeps the fu
   assert.deepEqual(shippedChangelogProblems(shipped, source, manifest), []);
   assert.ok(shipped.length < source.length, 'the packed changelog is the cut copy');
   assert.equal(fs.readFileSync(path.join(repoRoot, CHANGELOG), 'utf8'), before, 'the checkout\'s changelog is untouched');
+});
+
+test('the tree that is packed holds the trimmed index.html; the checkout keeps the commented one', async (t) => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-pack-index-test-'));
+  t.after(() => fs.rmSync(out, { recursive: true, force: true }));
+  const before = fs.readFileSync(path.join(repoRoot, INDEX_HTML), 'utf8');
+  let shipped;
+  let source;
+  const trustCheck = async (dir) => {
+    shipped = fs.readFileSync(path.join(dir, INDEX_HTML), 'utf8');
+    source = execFileSync('git', ['-C', repoRoot, 'show', `HEAD:${INDEX_HTML}`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    throw new Error('stopped by the test');
+  };
+  await assert.rejects(packRelease({ out, env: npm11(t), trustCheck }), /stopped by the test/);
+  assert.equal(shipped, trimIndexHtml(source), 'the packed index.html is the commit\'s, its style trimmed');
+  assert.ok(source.length - shipped.length > 80_000, `the packed copy is ${source.length - shipped.length} bytes smaller`);
+  assert.equal(fs.readFileSync(path.join(repoRoot, INDEX_HTML), 'utf8'), before, 'the checkout\'s index.html is untouched');
 });
 
 test('a tree ships the converter\'s shrinkwrap of its pnpm-lock.yaml, and a tree without one does not pack', (t) => {

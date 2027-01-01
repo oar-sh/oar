@@ -19,7 +19,7 @@ const ONE_PIXEL_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0
 const PNG_BYTES = Buffer.from(ONE_PIXEL_PNG_BASE64, 'base64');
 const FAKE_KEY = 'fake-qwen-key-adapter-test-0000';
 const HOST = 'https://ws-example.ap-southeast-1.maas.aliyuncs.com';
-const RESULT_URL = 'https://oss.example.test/result-1.png';
+const RESULT_URL = 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/result-1.png';
 
 function json(status, payload) {
   const text = JSON.stringify(payload);

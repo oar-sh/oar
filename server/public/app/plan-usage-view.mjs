@@ -58,7 +58,7 @@ const TAB_LABELS = Object.freeze(Object.defineProperties(Object.create(null), {
   cursor: { value: 'Cursor', enumerable: true },
   grok: { value: 'Grok', enumerable: true },
   deepseek: { value: 'DeepSeek', enumerable: true },
-  'gemini-plan': { get: () => t('usage.tab.geminiPlan', 'Gemini plan'), enumerable: true },
+  'gemini-plan': { get: () => t('usage.tab.geminiPlan', 'Antigravity'), enumerable: true },
 }));
 
 // The composer speaks 'github'/'openai'/… while the usage report keys Copilot as

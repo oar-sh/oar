@@ -36,6 +36,14 @@ test("resolveRelayServerUrl maps wildcard bind hosts to loopback", () => {
   });
 });
 
+test("resolveRelayServerUrl calls the relay on loopback whatever host the config names", () => {
+  for (const host of ["localhost", "::", "192.168.1.20", "relay.example.com", "10.0.0.5"]) {
+    withConfig({ port: 4444, host, localhostOnly: false }, (configPath) => {
+      assert.equal(resolveRelayServerUrl({ configPath, env: {} }), "http://127.0.0.1:4444", host);
+    });
+  }
+});
+
 test("resolveRelayServerUrl accepts an explicit HTTP endpoint override", () => {
   withConfig({ port: 3333 }, (configPath) => {
     assert.equal(

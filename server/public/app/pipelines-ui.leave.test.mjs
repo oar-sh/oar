@@ -512,3 +512,185 @@ test('a conflict refusal while a script save is out: its banner stays, and the n
     assert.equal(Boolean(keepMine()), action.name === 'Delete', `${action.name}: Keep mine as before`); // i18n-ignore: names of the test cases, not page text
   }
 });
+
+/** ppl_1 clean, its Revert, mirror import or Delete held; then ppl_2 opened with unsaved text. */
+async function ownWriteOutThenOther(action) {
+  resetRoutes();
+  answerYes = true;
+  if (!ui.isPipelinesViewActive()) await ui.togglePipelinesView({ focus: 'ppl_1' });
+  else await ui.openPipeline('ppl_1');
+  await ticks();
+  assert.equal(openId(), 'ppl_1');
+  const held = {};
+  route(action.route, () => new Promise((resolve) => { held.own = resolve; }));
+  const button = document.createElement('button');
+  button.dataset[action.data] = action.value;
+  messages().querySelector('.pipeline-editor').append(button);
+  button.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await ticks();
+  assert.ok(held.own, `${action.name} is out`);
+  await ui.openPipeline('ppl_2', { tab: 'text' });
+  await ticks();
+  assert.equal(openId(), 'ppl_2');
+  const text = messages().querySelector('[data-pipeline-text]');
+  text.value = `${text.value}# mine\n`;
+  text.dispatchEvent(new window.Event('input', { bubbles: true }));
+  calls.length = 0;
+  return held;
+}
+const OTHER_NOTICES = ['pipelines.editor.reverted', 'pipelines.editor.mirrorImported'].map((key) => tEn(key, { rev: 5, version: 8 }));
+
+for (const action of OWN_WRITES) {
+  test(`${action.name} of one pipeline answered after another was opened: the other's editor, text and banners stay`, async () => {
+    const outcomes = [
+      { name: 'done', answer: { ok: true, version: 8 } }, // i18n-ignore: names of the test cases, not page text
+      { name: 'conflict', answer: conflictAt(9) }, // i18n-ignore: names of the test cases, not page text
+    ];
+    for (const outcome of outcomes) {
+      const held = await ownWriteOutThenOther(action);
+      held.own(outcome.answer);
+      await ticks(8);
+      const label = `${action.name}, ${outcome.name}`;
+      assert.equal(ui.isPipelineEditorOpen(), true, `${label}: still open`);
+      assert.equal(openId(), 'ppl_2', `${label}: still ppl_2`);
+      assert.match(messages().querySelector('[data-pipeline-text]').value, /# mine\n$/, `${label}: the unsaved text stays`);
+      assert.equal(pipelineBanner(), null, `${label}: no banner of ppl_1`);
+      assert.ok(!calls.includes('GET /api/pipelines/ppl_2'), `${label}: ppl_2 not read again`);
+      for (const notice of OTHER_NOTICES) assert.doesNotMatch(messages().textContent, new RegExp(escapeRe(notice)), `${label}: no notice of ppl_1`);
+      if (action.name === 'Delete' && outcome.name === 'done') assert.ok(calls.includes('GET /api/pipelines'), 'the list is read again'); // i18n-ignore: names of the test cases, not page text
+    }
+  });
+}
+
+// Late answers reach only the editor that asked: not another pipeline opened
+// meanwhile, nor the same one opened again (a new editor).
+const unhandled = [];
+process.on('unhandledRejection', (error) => { unhandled.push(error); });
+const typeMine = () => {
+  const text = messages().querySelector('[data-pipeline-text]');
+  text.value = `${text.value}# mine\n`;
+  text.dispatchEvent(new window.Event('input', { bubbles: true }));
+};
+const textOf = () => messages().querySelector('[data-pipeline-text]')?.value || '';
+
+test('Keep mine on one pipeline answered after another was opened: the other keeps its own pipeline and text', async () => {
+  const answer = await ownWriteOut(REFUSED_WRITES[0], { unsaved: true });
+  answer(conflictAt(9));
+  await ticks(8);
+  let read;
+  route('GET /api/pipelines/ppl_1', () => new Promise((resolve) => { read = resolve; }));
+  messages().querySelector('[data-pipeline-keep-mine]').dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  await ticks();
+  assert.ok(read, 'Keep mine reads ppl_1');
+  route('GET /api/pipelines/ppl_1', { ok: true, pipeline: pipeline('ppl_1') });
+  await ui.openPipeline('ppl_2', { tab: 'text' });
+  await ticks();
+  typeMine();
+  read({ ok: true, pipeline: { ...pipeline('ppl_1', 9), title: 'ppl_1 theirs' } });
+  await ticks(8);
+  assert.equal(openId(), 'ppl_2');
+  assert.doesNotMatch(messages().textContent, /ppl_1 theirs/, 'ppl_1 not shown in ppl_2\'s editor');
+  assert.doesNotMatch(messages().textContent, new RegExp(escapeRe(tEn('pipelines.editor.keepMine', { version: 9 }))));
+  assert.match(textOf(), /# mine\n$/);
+});
+
+test('Save of one pipeline whose check answers after another was opened: no "Not saved" on the other', async () => {
+  resetRoutes();
+  answerYes = true;
+  await ui.openPipeline('ppl_1', { tab: 'text' });
+  await ticks();
+  typeMine();
+  let checked;
+  route('POST /api/pipelines/check', () => new Promise((resolve) => { checked = resolve; }));
+  click('[data-pipeline-save]');
+  await ticks();
+  assert.ok(checked, 'the check is out');
+  route('POST /api/pipelines/check', { ok: true, errors: [], problems: [], model: null });
+  await ui.openPipeline('ppl_2', { tab: 'text' });
+  await ticks();
+  typeMine();
+  calls.length = 0;
+  checked({ ok: true, errors: [], problems: [], model: null });
+  await ticks(8);
+  assert.equal(openId(), 'ppl_2');
+  assert.doesNotMatch(messages().textContent, new RegExp(escapeRe(tEn('pipelines.editor.notSavedBecause', { reason: '' }).trim())));
+  assert.ok(!calls.some((key) => key.startsWith('PATCH ')), 'nothing saved');
+  assert.match(textOf(), /# mine\n$/);
+});
+
+/** ppl_1's Revert, mirror import or Delete held; ppl_2 opened; then ppl_1 opened again (its read held when `loading`). */
+async function ownWriteOutThenReopened(action, { loading = false } = {}) {
+  const held = await ownWriteOutThenOther(action);
+  if (loading) route('GET /api/pipelines/ppl_1', () => new Promise((resolve) => { held.read = resolve; }));
+  held.opening = ui.openPipeline('ppl_1', { tab: 'text' });
+  if (!loading) {
+    await held.opening;
+    await ticks();
+    typeMine();
+  }
+  await ticks();
+  calls.length = 0;
+  return held;
+}
+
+for (const action of OWN_WRITES) {
+  test(`${action.name} of a pipeline answered after it was left and opened again: the new editor is not touched (a Delete done closes it)`, async () => {
+    for (const outcome of [{ name: 'done', answer: { ok: true, version: 8 } }, { name: 'conflict', answer: conflictAt(9) }]) { // i18n-ignore: names of the test cases, not page text
+      const held = await ownWriteOutThenReopened(action);
+      held.own(outcome.answer);
+      await ticks(8);
+      const label = `${action.name}, ${outcome.name}`;
+      if (action.name === 'Delete' && outcome.name === 'done') { // i18n-ignore: names of the test cases, not page text
+        assert.equal(ui.isPipelineEditorOpen(), false, `${label}: the deleted pipeline closes`);
+        continue;
+      }
+      assert.equal(openId(), 'ppl_1', label);
+      assert.match(textOf(), /# mine\n$/, `${label}: the text typed since stays`);
+      assert.equal(pipelineBanner(), null, `${label}: no banner of the old editor`);
+      assert.ok(!calls.includes('GET /api/pipelines/ppl_1'), `${label}: not read again`);
+      for (const notice of OTHER_NOTICES) assert.doesNotMatch(messages().textContent, new RegExp(escapeRe(notice)), `${label}: no notice of the old editor`);
+    }
+  });
+}
+
+test('the mirror import answered while the same pipeline is being opened again: no error, and it opens as read', async () => {
+  unhandled.length = 0;
+  const held = await ownWriteOutThenReopened(OWN_WRITES[1], { loading: true });
+  held.own({ ok: true, version: 8 });
+  await ticks(8);
+  held.read({ ok: true, pipeline: pipeline('ppl_1') });
+  await held.opening;
+  await ticks(8);
+  assert.deepEqual(unhandled.map(String), []);
+  assert.equal(openId(), 'ppl_1');
+  assert.doesNotMatch(messages().textContent, new RegExp(escapeRe(tEn('pipelines.editor.mirrorImported'))));
+});
+
+test('New pipeline answered after another pipeline was opened: the other keeps its editor and text; the list is read', async () => {
+  resetRoutes();
+  answerYes = true;
+  if (!ui.isPipelinesViewActive()) await ui.togglePipelinesView();
+  ui.closePipelineEditor();
+  await ticks();
+  assert.equal(ui.isPipelineEditorOpen(), false);
+  click('[data-pipeline-new]');
+  await ticks();
+  let created;
+  route('POST /api/pipelines', () => new Promise((resolve) => { created = resolve; }));
+  route('GET /api/pipelines/ppl_3', { ok: true, pipeline: pipeline('ppl_3') });
+  const form = messages().querySelector('[data-pipeline-new-form]');
+  form.elements.key.value = 'demo-3';
+  form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await ticks();
+  assert.ok(created, 'the create is out');
+  await ui.openPipeline('ppl_2', { tab: 'text' });
+  await ticks();
+  typeMine();
+  calls.length = 0;
+  created({ ok: true, pipelineId: 'ppl_3' });
+  await ticks(8);
+  assert.equal(openId(), 'ppl_2');
+  assert.match(textOf(), /# mine\n$/, 'the typed text stays');
+  assert.ok(!calls.includes('GET /api/pipelines/ppl_3'), 'the new pipeline not opened over it');
+  assert.ok(calls.includes('GET /api/pipelines'), 'the list is read again');
+});

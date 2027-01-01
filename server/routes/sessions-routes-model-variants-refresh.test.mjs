@@ -833,7 +833,7 @@ test('POST /api/model-variants/refresh: a signed-out Gemini plan says not signed
   assert.match(GEMINI_PLAN_REFRESH_SIGNED_OUT, /^not signed in\. Sign in under Settings → Providers → Gemini/);
   // The Select Models notice built from it.
   assert.deepEqual(modelDiscoveryFailureNotices({ geminiPlanModelDiscovery: await refresh() }), [
-    `Gemini (Google AI plan) model discovery failed. Cached Gemini (Google AI plan) models were kept: ${GEMINI_PLAN_REFRESH_SIGNED_OUT}`,
+    `Antigravity (Google AI plan) model discovery failed. Cached Antigravity (Google AI plan) models were kept: ${GEMINI_PLAN_REFRESH_SIGNED_OUT}`,
   ]);
   // A launch refused before agy ran: the refusal's own message.
   answer = { state: 'unknown', agy: { ok: false, code: 'gemini-plan.agy_hash', message: 'agy is not a listed build' } };

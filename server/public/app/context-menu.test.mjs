@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 
-import { MENU_SEPARATOR, bindLongPress, closeContextMenu, openContextMenu } from './context-menu.mjs';
+import { MENU_SEPARATOR, bindFilterReset, bindLongPress, closeContextMenu, filterResetHint, openContextMenu } from './context-menu.mjs';
+import { tEn } from './i18n-test-helper.mjs';
 
 const dom = new JSDOM('<!doctype html><body><div id="list"><div class="row" data-id="a">A</div><div class="row" data-id="b">B</div></div></body>', { url: 'http://localhost/' });
 const { window } = dom;
@@ -290,4 +291,43 @@ test('a lifting long press opens on release without a move, offers a move as a d
   const before = timers.length;
   press('pointerdown', 10, 10, 'mouse');
   assert.equal(timers.length, before);
+});
+
+test('a filter button: a right click or Shift+Delete resets it; at its default nothing happens; the browser menu stays elsewhere', () => {
+  const root = document.createElement('div');
+  root.innerHTML = '<button class="funnel" data-filtered="1"><span class="count">3</span></button><button class="funnel plain"></button><button class="other"></button>';
+  document.body.append(root);
+  const resets = [];
+  const unbind = bindFilterReset(root, '.funnel', {
+    isDefault: (button) => button.dataset.filtered !== '1',
+    reset: (button) => { resets.push(button); delete button.dataset.filtered; },
+  });
+  const [filtered, plain, other] = root.querySelectorAll('button');
+  const rightClick = (node) => node.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  // On the badge inside the button: the button's filter goes back to its default.
+  assert.equal(rightClick(filtered.querySelector('.count')), false, 'the browser menu is kept off');
+  assert.deepEqual(resets, [filtered]);
+  // Already at its default: no reset, and still no browser menu on it.
+  assert.equal(rightClick(filtered), false);
+  assert.equal(rightClick(plain), false);
+  assert.equal(resets.length, 1);
+  // Any other element keeps the browser's menu.
+  assert.equal(rightClick(other), true);
+  // Shift+Delete does the same; Delete alone does nothing.
+  plain.dataset.filtered = '1';
+  plain.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })); // i18n-ignore: a KeyboardEvent key name
+  assert.equal(resets.length, 1);
+  assert.equal(plain.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Delete', shiftKey: true, bubbles: true, cancelable: true })), false); // i18n-ignore: a KeyboardEvent key name
+  assert.deepEqual(resets, [filtered, plain]);
+  unbind();
+  filtered.dataset.filtered = '1';
+  assert.equal(rightClick(filtered), true, 'unbound: the browser menu again');
+  assert.equal(resets.length, 2);
+  root.remove();
+});
+
+test('the reset hint follows a filter button tooltip, or stands alone', () => {
+  const hint = tEn('common.filter.resetHint');
+  assert.equal(filterResetHint('Filter'), `Filter · ${hint}`);
+  assert.equal(filterResetHint(''), hint);
 });

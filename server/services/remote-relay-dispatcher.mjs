@@ -113,6 +113,7 @@ import {
   isMissingRelayEventRoute,
   relayWithoutCrossRelayEventsText,
 } from './relay-event-link-service.mjs';
+import { RELAY_SCHEDULE_LIST_ALL_SETTING_KEY } from '../../shared/relay-schedules.mjs';
 import { RELAY_ASK_KIND, relayAskArchiveKeptFields, relayAskArchiveKeptSuffix } from '../../shared/relay-asks.mjs';
 import { RELAY_ASK_REMOTE_PATHS, isMissingRelayAskRoute, relayWithoutAsksText } from './relay-ask-link-service.mjs';
 import { createProjectTool } from './project-tool.mjs';
@@ -2597,8 +2598,7 @@ export function createRemoteRelayDispatcher({
         `Schedules are kept by the relay you run on: use relay "${REMOTE_RELAY_LOCAL_ALIAS}" (or leave relay out). For a session on relay "${ctx.relay.name}", ask an agent there to schedule it.`);
     }
     if (!relaySchedules?.isAvailable?.()) {
-      throw new DispatchFailure(503, REMOTE_RELAY_ERROR_CODES.unsupported,
-        'Schedules are not available on this relay right now (see its server log).');
+      throw new DispatchFailure(503, REMOTE_RELAY_ERROR_CODES.unsupported, 'Schedules are not available on this relay right now (see its server log).');
     }
     return relaySchedules;
   }
@@ -2616,11 +2616,7 @@ export function createRemoteRelayDispatcher({
   /** The conversation a schedule call names (`session`), as this relay knows it; the caller's own by default. */
   function scheduleSession(ctx, args) {
     if (!toText(args.session) || isOwnConversation(ctx, args.session)) return ctx.conversationId;
-    try {
-      return toText(resolveConversationId(args.session)) || toText(args.session);
-    } catch {
-      return toText(args.session);
-    }
+    try { return toText(resolveConversationId(args.session)) || toText(args.session); } catch { return toText(args.session); }
   }
 
   /**
@@ -2642,6 +2638,10 @@ export function createRemoteRelayDispatcher({
 
   async function scheduleAction(ctx, args) {
     const service = scheduleService(ctx);
+    if (args.renew === true) {
+      const renewed = relayScheduleCall(() => service.renew({ scheduleId: args.schedule_id, byConversationId: ctx.conversationId }));
+      return { summary: `schedule → ${ctx.relay.name}: ${renewed.id} renewed, ends ${renewed.expiresAt}`, schedule_id: renewed.id, schedule: renewed };
+    }
     const session = scheduleSession(ctx, args);
     const origin = await scheduleOrigin(ctx, session);
     const schedule = relayScheduleCall(() => service.create({
@@ -2651,12 +2651,11 @@ export function createRemoteRelayDispatcher({
       at: args.at ?? null,
       everyMinutes: args.every_minutes ?? null,
       once: args.once ?? null,
+      endsAt: args.ends_at ?? null,
       title: args.title || '',
       origin,
     }));
-    const when = schedule.everyMinutes
-      ? `every ${schedule.everyMinutes} min${schedule.once ? ', once' : ''}`
-      : 'once';
+    const when = schedule.everyMinutes ? `every ${schedule.everyMinutes} min${schedule.once ? ', once' : ''}${schedule.expiresAt ? `, ends ${schedule.expiresAt}` : ''}` : 'once';
     const forOther = session !== ctx.conversationId;
     return {
       summary: `schedule → ${ctx.relay.name}${forOther ? ` session ${shortId(session)}` : ''}: ${when}, next ${schedule.nextFireAt} (${schedule.id})`,
@@ -2666,14 +2665,18 @@ export function createRemoteRelayDispatcher({
     };
   }
 
+  /** list_schedules: a session's (id or its start), or with all every session's. */
   async function listSchedulesAction(ctx, args) {
     const service = scheduleService(ctx);
-    const session = scheduleSession(ctx, args);
-    const schedules = relayScheduleCall(() => service.list({ conversationId: session }));
+    const all = args.all === true;
+    if (all && getAgentSessionsSettings()?.schedulesListAll !== true) throw new DispatchFailure(403, REMOTE_RELAY_ERROR_CODES.forbidden, `list_schedules all is off here (setting ${RELAY_SCHEDULE_LIST_ALL_SETTING_KEY}).`);
+    const named = all ? ctx.conversationId : scheduleSession(ctx, args);
+    const session = named === ctx.conversationId ? named : relayScheduleCall(() => service.resolveSession(named));
+    const schedules = relayScheduleCall(() => (all ? service.listAll() : service.list({ conversationId: session })));
     const active = schedules.filter((schedule) => !schedule.endedAt).length;
     return {
-      summary: `list_schedules → ${ctx.relay.name}${session === ctx.conversationId ? '' : ` session ${shortId(session)}`}: ${active} active`,
-      session,
+      summary: `list_schedules → ${ctx.relay.name}${all ? ', every session' : (session === ctx.conversationId ? '' : ` session ${shortId(session)}`)}: ${active} active`,
+      ...(all ? { all: true } : { session }),
       schedules,
       ...(schedules.length > active ? { note: 'Schedules with endedAt ended within the last hour (endReason says why).' } : {}),
     };
@@ -2682,10 +2685,7 @@ export function createRemoteRelayDispatcher({
   async function unscheduleAction(ctx, args) {
     const service = scheduleService(ctx);
     const schedule = relayScheduleCall(() => service.unschedule({ scheduleId: args.schedule_id, byConversationId: ctx.conversationId }));
-    return {
-      summary: `unschedule → ${ctx.relay.name}: ${schedule.id} ended`,
-      schedule,
-    };
+    return { summary: `unschedule → ${ctx.relay.name}: ${schedule.id} ended`, schedule };
   }
 
   // ─── Questions that don't block ────────────────────────────────────────────
@@ -3158,9 +3158,9 @@ export function createRemoteRelayDispatcher({
     if (!target.relay) return target.failure;
     const relay = target.relay;
     const local = relay.local === true;
-    // A schedule for another session prompts it later: it is gated like a
-    // send (approval in ask and plan mode, the write limit, the audit line).
-    // One for the caller's own conversation prompts nobody else.
+    // A schedule for another session (a renew: the one its schedule fires into) is gated like a send
+    const renewing = action === 'schedule' && args.renew === true && local ? relaySchedules?.get?.(args.schedule_id) : null;
+    if (renewing && (renewing.setBy?.id || renewing.session.id) === conversationId) args = { ...args, session: renewing.session.id };
     const ownSchedule = action === 'schedule' && (!toText(args.session) || isOwnConversation({ conversationId }, args.session));
     // An ask on behalf of another session puts a card there and wakes it with
     // the answer: a write too (hop limit, approval in ask and plan mode, the

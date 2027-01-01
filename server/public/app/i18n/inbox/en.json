@@ -185,6 +185,8 @@
   "inbox.paired.withdrawLabel": "Withdraw your answer held for {relay}",
   "inbox.paired.withdrawn": "Withdrawn: it was not sent",
   "inbox.paired.yourAnswer": "Your answer: {answer}",
+  "inbox.pipelineOrg.leftAsIs_one": "{count} change was left as it is.",
+  "inbox.pipelineOrg.leftAsIs_other": "{count} changes were left as they are.",
   "inbox.pipelineOrg.ok": "OK",
   "inbox.plan.body": "The plan",
   "inbox.plan.label": "Plan · ready for review",

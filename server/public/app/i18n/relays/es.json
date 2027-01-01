@@ -32,7 +32,6 @@
   "relays.board.defaultTitle": "Plan listo para revisar",
   "relays.board.dismissed": "Descartada",
   "relays.board.submitFailed": "No se pudo enviar la acción de la tarjeta",
-  "relays.browsers.note": "Cada relay guarda su propio inicio de sesión; esta página no puede verlo.",
   "relays.browsers.push": "Activar push allí",
   "relays.browsers.pushTitle": "Abrir los ajustes de notificaciones de {name}",
   "relays.browsers.sameHost": "Mismo host que esta página, otro puerto: los navegadores guardan un inicio de sesión por host, así que aquí los dos relays cierran la sesión el uno del otro. Abre uno de ellos con otra dirección (su túnel, o 127.0.0.1 para el otro en localhost).",

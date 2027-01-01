@@ -189,7 +189,7 @@ test.describe.serial("the 🔥 active filter in the sidebar", () => {
     await openApp(page);
     for (const id of Object.values(seeded)) await expect(row(page, id)).toHaveCount(1);
     await expect(toggle(page)).toHaveAttribute("aria-pressed", "false");
-    await expect(toggle(page)).toHaveAccessibleName(tEn("sidebar.active.filterLabel"));
+    await expect(toggle(page)).toHaveAccessibleName(`${tEn("sidebar.active.filterLabel")} · ${tEn("common.filter.resetHint")}`);
 
     await toggle(page).focus();
     await page.keyboard.press("Space");

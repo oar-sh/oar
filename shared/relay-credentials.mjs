@@ -16,6 +16,7 @@
 //   oark1_<b64url 32 B>                      a browser session's proof key (page storage, header)
 //   oarb1_<b64url 32 B>                      browser link key (the linked Chrome extension)
 //   oarbc1_<b64url 32 B>                     browser link pairing code (single use)
+//   oarrc1_<b64url 32 B>                     relay pairing code (one pairing, the pairing routes only)
 //
 // Owner tokens from before the prefix (a UUID or any other text) stay valid:
 // the relay keeps only the SHA-256 of the trimmed value and compares hashes.
@@ -36,6 +37,7 @@ export const PEER_KEY_PREFIX = 'oarp1_';
 export const SESSION_PROOF_PREFIX = 'oark1_';
 export const BROWSER_LINK_KEY_PREFIX = 'oarb1_';
 export const BROWSER_LINK_CODE_PREFIX = 'oarbc1_';
+export const RELAY_PAIR_CODE_PREFIX = 'oarrc1_';
 // The header a signed-in page sends its session's proof key in.
 export const SESSION_PROOF_HEADER = 'x-oar-session-proof';
 
@@ -49,8 +51,8 @@ export const TOOLS_POLICY_ENV = 'OAR_TOOLS_POLICY';
 export const STEP_TOKEN_ENV = 'OAR_STEP_TOKEN';
 
 // Any prefixed relay credential, for log redaction and the preview proxy.
-export const RELAY_CREDENTIAL_PATTERN = /oar(?:[oascpkbtg]1|g2|bc1)_[A-Za-z0-9_\-.]+/g;
-const RELAY_CREDENTIAL_TEST = /^oar(?:[oascpkbtg]1|g2|bc1)_[A-Za-z0-9_\-.]+$/;
+export const RELAY_CREDENTIAL_PATTERN = /oar(?:[oascpkbtg]1|g2|[br]c1)_[A-Za-z0-9_\-.]+/g;
+const RELAY_CREDENTIAL_TEST = /^oar(?:[oascpkbtg]1|g2|[br]c1)_[A-Za-z0-9_\-.]+$/;
 
 const AGENT_SUBJECT_MAX = 200;
 const AGENT_KEY_BYTES = 32;

@@ -58,15 +58,18 @@
 // the answer and where it came from.
 //
 // A paired relay's approval card that this relay's Inbox watch claimed
-// (remote-inbox-watch-service.mjs → push.notifyRemoteCard) goes to the bots
+// (remote-inbox-watch-service.mjs → push.botRemoteCard) goes to the bots
 // with forwardApprovals alone, the same text with that relay's name, when it
 // is one a press may answer from there (pairedApprovalOf: an approval of a
 // listed variant whose closed, single choices this relay may answer). Its
 // buttons are `m:<n>`; its bot_messages row keeps pairedCardKey(relay, id),
 // and a press answers through the Inbox's paired answer (relay-ask-routes.mjs
 // pairedCards). No double send: a card a bot of its own relay sent already
-// (`botSent` on the item, forwardedHere there) goes from no paired relay's
-// bot. Its close (the watch: answered there, or gone) edits the message.
+// (`botSent` on the item, forwardedHere there: a send on its way or one
+// Telegram took, never a failed one) goes from no paired relay's bot, and
+// each bot here claims a paired card before it sends it (pairedState), so
+// it goes out once per bot; a failed send is tried again on the watch's next
+// sweep, PAIRED_TRIES times per bot and card. Its close (the watch: answered there, or gone) edits the message.
 //
 // Each sent message is kept in bot_messages with its session and card, so a
 // reply to it or a button press finds its way back (the inbound slice).
@@ -89,6 +92,7 @@ import { Buffer } from 'node:buffer';
 import { TELEGRAM_CALLBACK_DATA_LIMIT, TELEGRAM_MESSAGE_LIMIT, chunkTelegramText } from '../../shared/telegram-api.mjs';
 import { markdownToTelegram } from '../../shared/telegram-markdown.mjs';
 import { BOT_SESSION_LINKS_TABLE } from '../migrations/0054-bots.mjs';
+import { BOT_MESSAGES_TABLE } from '../migrations/0055-bot-messages.mjs';
 import { REMOTE_RELAY_APPROVAL_SOURCE, isRelayAskId } from '../../shared/relay-asks.mjs';
 import { botFlags } from './telegram-bot-service.mjs';
 import { SOURCE_LOCALE } from '../public/app/i18n-core.mjs';
@@ -453,6 +457,8 @@ export const ANSWER_LINE_MAX = 300;
 // The texts as sent, kept for the edit at close; the oldest go first.
 export const SENT_TEXT_MAX = 2000;
 export const LEDGER_MAX = 5000;
+// Failed sends of a paired relay's card per bot before it gives up on it.
+export const PAIRED_TRIES = 3;
 // The socket events a card closes with: a relay_tool ask, an agent's card,
 // and the sweep's timed-out cards (by id).
 const CLOSE_EVENTS = new Set(['relay_ask_updated', 'relay_question_updated', 'relay_question_changed']);
@@ -689,18 +695,21 @@ export function createBotOutbound({ db, repository, botService, messages = null,
     while (sentTexts.size > SENT_TEXT_MAX) sentTexts.delete(sentTexts.keys().next().value);
   }
 
+  // Never throws: a send that went out stays sent (its claim is kept).
   function record(botId, result, notice, text, approval = false) {
     if (!messages || !result) return;
-    if (notice.askId && (notice.kind === BOT_NOTICE_KINDS.ask || notice.kind === BOT_NOTICE_KINDS.card)) {
-      try { keepSentTexts(botId, result, text, approval); } catch {}
-    }
-    for (const message of result.messages || []) {
-      try {
-        messages.record({ botId, chatId: result.chatId, messageId: message?.message_id, conversationId: notice.conversationId, askId: notice.askId, kind: notice.kind });
-      } catch (error) {
-        warn(`bot ${botId}: a sent message could not be recorded: ${error?.message || error}`);
+    try {
+      if (notice.askId && (notice.kind === BOT_NOTICE_KINDS.ask || notice.kind === BOT_NOTICE_KINDS.card)) {
+        try { keepSentTexts(botId, result, text, approval); } catch {}
       }
-    }
+      for (const message of Array.isArray(result.messages) ? result.messages : []) {
+        try {
+          messages.record({ botId, chatId: result.chatId, messageId: message?.message_id, conversationId: notice.conversationId, askId: notice.askId, kind: notice.kind });
+        } catch (error) {
+          warn(`bot ${botId}: a sent message could not be recorded: ${error?.message || error}`);
+        }
+      }
+    } catch {}
   }
 
   // An agent's card that timed out comes by its id alone: its prompt from its row.
@@ -825,7 +834,6 @@ export function createBotOutbound({ db, repository, botService, messages = null,
     const open = withChat.some((bot) => botFlags(bot.flags).skipWhileUiOpen) ? uiOpen() : false;
     const targets = withChat.filter((bot) => !skipped.has(bot.id) && (!notice.agentOnly || linked.get(bot.id) === 'agent') && shouldForward({ linked: linked.has(bot.id), mode: linked.get(bot.id), fromTelegram: notice.fromTelegram, marked: notice.marked, flags: bot.flags, kind: notice.kind, urgent: notice.urgent, uiOpen: open, approval: !!notice.approval }));
     if (!targets.length) return [];
-    if (notice.askId) noteForwarded(notice.askId);
     const title = conversationTitle(notice.conversationId);
     // Rendered once per language the bots speak.
     const rendered = new Map();
@@ -833,7 +841,7 @@ export function createBotOutbound({ db, repository, botService, messages = null,
       if (!rendered.has(locale)) rendered.set(locale, renderNoticeMessage(notice.kind, { ...notice.render, title, locale }));
       return rendered.get(locale);
     };
-    return targets.map((bot) => enqueue(bot.id, async () => {
+    return targets.map((bot) => sending(notice.askId, enqueue(bot.id, async () => {
       const locale = localeOf(bot);
       // An approval card, to a bot with forwardApprovals: its own text and buttons.
       const approval = !!notice.approval && botFlags(bot.flags).forwardApprovals;
@@ -844,10 +852,18 @@ export function createBotOutbound({ db, repository, botService, messages = null,
       const result = await botService.sendNotice(bot.id, sent);
       record(bot.id, result, notice, sent.text, approval);
       return result;
-    }));
+    })));
   }
 
-  // The cards a bot here took (fanOut), for forwardedHere; the oldest go first.
+  // A send went out when Telegram took at least one piece of it (sendNotice
+  // answers null when nothing went out; a `partial` send did go out). A send
+  // that timed out counts as not sent though Telegram may have taken it: a
+  // paired relay's bot may then send it too (a second message, not none).
+  const wentOut = (result) => Array.isArray(result?.messages) && result.messages.length > 0;
+
+  // The cards a bot here sent a message about (fanOut), for forwardedHere;
+  // the oldest go first. Marked only once Telegram took the send: a failed
+  // send leaves the card unmarked, so a paired relay's bots may send it.
   const forwarded = new Set();
   function noteForwarded(cardId) {
     const id = toText(cardId);
@@ -855,21 +871,78 @@ export function createBotOutbound({ db, repository, botService, messages = null,
     forwarded.add(id);
     while (forwarded.size > SENT_TEXT_MAX) forwarded.delete(forwarded.values().next().value);
   }
+  // cardId → how many of its sends are on their way: while one is, the card
+  // counts as sent (a paired relay's read in that window sends it no more);
+  // a failed one then leaves no mark.
+  const inFlight = new Map();
+  function sending(cardId, promise) {
+    const id = toText(cardId);
+    if (!id) return promise;
+    inFlight.set(id, (inFlight.get(id) || 0) + 1);
+    // enqueue never rejects (a failed task resolves null).
+    return promise.then((result) => {
+      if (wentOut(result)) noteForwarded(id);
+      const left = (inFlight.get(id) || 1) - 1;
+      if (left > 0) inFlight.set(id, left);
+      else inFlight.delete(id);
+      return result;
+    });
+  }
+
+  // The card ids kept in bot_messages for this relay's bots, read with one
+  // query and kept until the current task ends: a paired relay's Inbox read
+  // (relay-ask-routes.mjs addNotices asks once per card, in one go) costs one
+  // query, not one per bot and card.
+  let storedForwarded = null;
+  function storedForwardedIds() {
+    if (storedForwarded) return storedForwarded;
+    const bots = new Set(repository.list().map((bot) => toText(bot.id)));
+    const rows = prepared('forwardedIds', `SELECT DISTINCT bot_id, ask_id FROM ${BOT_MESSAGES_TABLE} WHERE ask_id IS NOT NULL`).all();
+    storedForwarded = new Set(rows.filter((row) => bots.has(toText(row.bot_id))).map((row) => toText(row.ask_id)));
+    queueMicrotask(() => { storedForwarded = null; });
+    return storedForwarded;
+  }
 
   /**
-   * Whether a bot of this relay sent a message about the card: taken by a
-   * send since the relay started, or kept in bot_messages (after a restart).
-   * A paired relay's bots then leave it alone (relay-ask-routes.mjs `botSent`).
+   * Whether a bot of this relay sent a message about the card: a send on its
+   * way or taken since the relay started, or one kept in bot_messages (after
+   * a restart). A paired relay's bots then leave it alone
+   * (relay-ask-routes.mjs `botSent`).
    */
   function forwardedHere(cardId) {
     const id = toText(cardId);
     if (!id) return false;
-    if (forwarded.has(id)) return true;
-    if (typeof messages?.listForAsk !== 'function') return false;
+    if (forwarded.has(id) || inFlight.has(id)) return true;
+    if (!messages) return false;
     try {
-      return repository.list().some((bot) => (messages.listForAsk(bot.id, id) || []).length > 0);
+      return storedForwardedIds().has(id);
     } catch {
       return false;
+    }
+  }
+
+  // `${botId}\n${cardKey}` → 'sending' or 'sent': the paired cards a bot here
+  // claimed. The check and the claim are one synchronous step, so two watch
+  // sweeps close together send a card once per bot; a failed send gives the
+  // claim back and counts a try (pairedTries). After a restart, bot_messages
+  // answers. A card that closes leaves both at once (remoteCardClosed).
+  const pairedClaims = new Map();
+  const pairedTries = new Map();
+  function pairedState(botId, cardKey) {
+    const key = `${toText(botId)}\n${cardKey}`;
+    if (pairedClaims.has(key)) return pairedClaims.get(key);
+    if ((pairedTries.get(key) || 0) >= PAIRED_TRIES) return 'done';
+    try {
+      if (typeof messages?.listForAsk === 'function' && (messages.listForAsk(botId, cardKey) || []).length > 0) return 'done';
+    } catch {}
+    return null;
+  }
+  function bounded(map) {
+    while (map.size > SENT_TEXT_MAX) map.delete(map.keys().next().value);
+  }
+  function forgetPaired(cardKey) {
+    for (const map of [pairedClaims, pairedTries]) {
+      for (const key of map.keys()) if (key.endsWith(`\n${cardKey}`)) map.delete(key);
     }
   }
 
@@ -883,9 +956,14 @@ export function createBotOutbound({ db, repository, botService, messages = null,
   }
 
   /**
-   * push.notifyRemoteCard: a paired relay's card this relay claimed. Sent by
-   * the bots with forwardApprovals when it is one (pairedApprovalOf) and no
-   * bot of its own relay sent it (`botSent`); resolves per bot (tests).
+   * push.botRemoteCard's part per bot: a paired relay's card this relay
+   * claimed, sent by the bots with forwardApprovals when it is one
+   * (pairedApprovalOf) and no bot of its own relay sent it or is sending it
+   * (`botSent`). Each bot claims it first (pairedState), so a second call
+   * sends nothing to a bot that has it or is sending it. One promise per bot,
+   * resolving 'sent', 'failed' (tried again on the next call), 'sending' (a
+   * call before this one is sending it) or 'done' (sent before, or given up
+   * after PAIRED_TRIES failed sends).
    */
   function remoteCard({ relay, item } = {}) {
     const relayId = toText(relay?.id);
@@ -896,27 +974,63 @@ export function createBotOutbound({ db, repository, botService, messages = null,
     const targets = pairedTargets();
     if (!targets.length) return [];
     const notice = { kind: BOT_NOTICE_KINDS.card, conversationId: null, askId: pairedCardKey(relayId, cardId) };
-    return targets.map((bot) => enqueue(bot.id, async () => {
-      const locale = localeOf(bot);
-      const replyMarkup = pairedKeyboard(approval.choices, locale);
-      const text = renderApprovalNotice({
-        title: approvalTitle(approval.key, locale) || approval.title,
-        summary: approval.summary,
-        session: toText(item.session?.title) || TEXT.aSession(locale),
-        relay: toText(relay.name) || relayId,
-        buttons: !!replyMarkup,
-        locale,
+    return targets.map((bot) => {
+      const state = pairedState(bot.id, notice.askId);
+      if (state) return Promise.resolve(state === 'sent' ? 'done' : state);
+      const claim = `${toText(bot.id)}\n${notice.askId}`;
+      pairedClaims.set(claim, 'sending');
+      bounded(pairedClaims);
+      return enqueue(bot.id, () => sendPaired(bot, item, relay, approval, notice)).then((result) => {
+        // Closed while it was on its way: remoteCardClosed forgot it.
+        if (pairedClaims.get(claim) !== 'sending') return wentOut(result) ? 'sent' : 'done';
+        if (wentOut(result)) {
+          pairedClaims.set(claim, 'sent');
+          pairedTries.delete(claim);
+          return 'sent';
+        }
+        pairedClaims.delete(claim);
+        const tries = (pairedTries.get(claim) || 0) + 1;
+        pairedTries.set(claim, tries);
+        bounded(pairedTries);
+        if (tries < PAIRED_TRIES) return 'failed';
+        warn(`bot ${toText(bot.id)}: a paired relay's approval card was not sent after ${PAIRED_TRIES} tries; not tried again`);
+        return 'done';
       });
-      const result = await botService.sendNotice(bot.id, { text, entities: null, replyMarkup });
-      record(bot.id, result, notice, text, true);
-      return result;
-    }));
+    });
+  }
+
+  /**
+   * push.botRemoteCard (remote-inbox-watch-service.mjs): remoteCard, once its
+   * sends ended. `done` is false while a bot here still owes the card (a send
+   * failed, or another call is sending it), so the watch tries it again.
+   */
+  async function remoteCardSends(args) {
+    const outcomes = await Promise.all(remoteCard(args));
+    return { done: outcomes.every((outcome) => outcome === 'sent' || outcome === 'done'), outcomes };
+  }
+
+  // One bot's message about a paired card: that relay's name, m: buttons.
+  async function sendPaired(bot, item, relay, approval, notice) {
+    const locale = localeOf(bot);
+    const replyMarkup = pairedKeyboard(approval.choices, locale);
+    const text = renderApprovalNotice({
+      title: approvalTitle(approval.key, locale) || approval.title,
+      summary: approval.summary,
+      session: toText(item.session?.title) || TEXT.aSession(locale),
+      relay: toText(relay.name) || toText(relay.id),
+      buttons: !!replyMarkup,
+      locale,
+    });
+    const result = await botService.sendNotice(bot.id, { text, entities: null, replyMarkup });
+    record(bot.id, result, notice, text, true);
+    return result;
   }
 
   /** The watch: a paired card sent from here is answered there (`answered`) or gone (`closed`). */
   function remoteCardClosed({ relay, id, status } = {}) {
     const relayId = toText(relay?.id);
     if (!relayId || !toText(id)) return [];
+    forgetPaired(pairedCardKey(relayId, id));
     return cardClosed({ id: pairedCardKey(relayId, id), status: toText(status) === 'answered' ? 'answered' : 'closed' });
   }
 
@@ -978,6 +1092,7 @@ export function createBotOutbound({ db, repository, botService, messages = null,
     /** A card closed (closedCardsOfEvent's shape): its bots' messages are edited. */
     cardClosed,
     remoteCard,
+    remoteCardSends,
     remoteCardClosed,
     /** Whether a bot here takes paired relays' approval cards (the watch then claims them). */
     takesRemoteCards: () => pairedTargets().length > 0,
@@ -1000,15 +1115,16 @@ export function createBotOutbound({ db, repository, botService, messages = null,
  * the caller's, unchanged; the bots' part is queued and its errors stay
  * here. A second call changes nothing. It also gives the push the bots'
  * part of a paired relay's cards (remote-inbox-watch-service.mjs):
- * `botsTakeRemoteCards()`, `remoteCardClosed(event)` and, for this relay's
- * Inbox read by a paired relay, `botForwarded(cardId)`.
+ * `botsTakeRemoteCards()`, `botRemoteCard({ relay, item })` (resolves the
+ * bots' outcome; notifyRemoteCard stays the web push alone),
+ * `remoteCardClosed(event)` and, for this relay's Inbox read by a paired
+ * relay, `botForwarded(cardId)`.
  */
 export function decorateBotNotices(push, outbound) {
   if (!push || typeof push !== 'object' || !outbound || push[DECORATED]) return push;
   const handlers = {
     notifyQuestion: outbound.question,
     notifyAsk: outbound.ask,
-    notifyRemoteCard: outbound.remoteCard,
     notifyTurnComplete: outbound.turnComplete,
     notifyTurnFailed: outbound.turnFailed,
   };
@@ -1018,6 +1134,7 @@ export function decorateBotNotices(push, outbound) {
   push.botsTakeRemoteCards = quiet(outbound.takesRemoteCards, false);
   push.remoteCardClosed = quiet(outbound.remoteCardClosed, []);
   push.botForwarded = quiet(outbound.forwardedHere, false);
+  push.botRemoteCard = quiet(outbound.remoteCardSends, null);
   for (const [name, handler] of Object.entries(handlers)) {
     const original = push[name];
     if (typeof original !== 'function' || typeof handler !== 'function') continue;

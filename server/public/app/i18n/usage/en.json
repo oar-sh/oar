@@ -61,8 +61,8 @@
   "usage.limit.cancelled": "Paused turn cancelled.",
   "usage.limit.dayClock": "{day}, {clock}",
   "usage.limit.fallbackLabel": "usage limit",
-  "usage.limit.geminiResetNamed": "Gemini plan limit reached? — the last quota check named the reset: {time}",
-  "usage.limit.geminiResume": "Gemini plan limit reached? — resume once it has reset",
+  "usage.limit.geminiResetNamed": "Antigravity limit reached? — the last quota check named the reset: {time}",
+  "usage.limit.geminiResume": "Antigravity limit reached? — resume once it has reset",
   "usage.limit.nonePaused": "No turn was paused.",
   "usage.limit.notSwitched": "Not switched: {reason}",
   "usage.limit.paused": "Paused at the {who} {label}",
@@ -147,6 +147,6 @@
   "usage.subtitle.none": "No usage data available",
   "usage.subtitle.reporting_one": "{count} provider reporting",
   "usage.subtitle.reporting_other": "{count} providers reporting",
-  "usage.tab.geminiPlan": "Gemini plan",
+  "usage.tab.geminiPlan": "Antigravity",
   "usage.tabs.aria": "Usage providers"
 }

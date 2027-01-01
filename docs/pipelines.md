@@ -278,7 +278,10 @@ digits, `-` and `_`, starting with a letter or `_`, at most 64.
 - A **file ref** is `{relay, path}` with optional `bytes`, `sha256`, `mime`,
   `width`, `height` and `seconds`; a **folder ref** is `{relay, path}` with
   optional `files` and `extensions`. Files stay on the relay that made them;
-  the ref says which relay that is.
+  the ref says which relay that is. A file you give as a run input takes
+  the same form, with `this` for this relay:
+  `{"relay": "this", "path": "/home/dev/work/a.png"}`. A bare path is not a
+  ref and is refused with that form in the error.
 - A local file is checked on what this relay measured itself: its size,
   type and size in pixels come from the relay's record of the file, never
   from the ref. At the run's start the relay reads them from the file when
@@ -352,10 +355,22 @@ inputs:
   for its Inputs list and for a placeholder in its prompt
   (`{{ fetch.body.subject }}`, or `{{ inputs.note }}` when the step's port
   `note` is wired from untrusted text). Such a placeholder inside a code
-  block of your own prompt ends that block early. Values that go to scripts,
-  HTTP requests and gate cards are not changed. When the relay cannot read
+  block of your own prompt ends that block early. Values that go to HTTP
+  requests and gate cards are not changed. When the relay cannot read
   the run as such a step starts, it does not know what is untrusted, so the
   step fails (`run_unreadable`) and is not started.
+- A script step refuses untrusted text in its `command`, `program`, `args`
+  and `cwd`: a placeholder there that reads an untrusted value fails the
+  step with `executor_untrusted` before the script starts. Hand such text to
+  the script through an input port instead; the script reads it from
+  `OAR_STEP_INPUTS`, as data. All outputs of a script step that reads
+  untrusted text through an input are untrusted too. An image step's
+  `size` and `quality` refuse untrusted text in the same way. When the relay
+  cannot read the run, these steps fail with `executor_untrusted` too.
+- The feedback of a step that read or wrote untrusted text (an agent,
+  check, script or image step, with or without output ports), its findings
+  or its error, goes in such a fenced block too, in the prompt of the step
+  it is sent back to, an image step's included.
 - The editor warns (`untrusted_tools_open`) when an agent or check step
   reads untrusted text and its executor's `tools` is not `decision`. That
   is a warning, not a problem: the pipeline saves and runs.
@@ -712,6 +727,10 @@ art:
 - `preset`, `size`, `quality` and `count` are the turn's image options, as
   in an image chat; a preset is one of the relay's image presets, and the
   fields named next to it win over it.
+- `size` and `quality` take placeholders (`size: "{{ inputs.size }}"`),
+  filled as the step starts; one that fills to nothing leaves the option
+  out, and one that cannot be filled fails the step with
+  `executor_placeholder`.
 - The prompt is the section text with its placeholders filled in, plus the
   feedback on a rerun. It has no `step_result` footer: the step ends when
   the turn does.
@@ -1269,7 +1288,8 @@ counts as dismissed.
 ### Controlling a run
 
 An agent controls a run with `relay_tool` action `control_run`
-(`{run, control, step?, segment?, item?}`). Five of these have buttons in
+(`{run, control, step?, segment?, item?}`; `set_segment` takes `model?, effort?, delete?`
+too). Five of these have buttons in
 the run's head in the Runs tab for you: `pause`, `resume`, `cancel`,
 `stop` and `retry_step`. The rest are for agents and the maintainer (and
 the run's cards):
@@ -1283,6 +1303,7 @@ the run's cards):
 | `send_back` | Send the held step's work back to `segment`: the step itself or one it depends on |
 | `retry_item`, `drop_item` | Retry or drop one fan-out item (`item: split#3`) |
 | `cancel_step` | End a running step; this is a failed attempt and counts against its retries |
+| `set_segment` | The `model` or `effort` (or `delete: true`) for the later steps of `segment` in this run: a retry, a send-back, the fan-out items that start after it; a running step keeps its own. It needs the run grant, not the maintainer's; a fan-out's item segment, not the fan-out; not a `permanent` or `spawned` executor. `read_run` names each step's `model` (`from`: `override`, `step` or `session`) and the run's `overrides`. On a `scope: run` session, a new model starts a new session |
 | `nudge` | The maintainer only: a message (`text`) into the running step's session, kept for later attempts of the step |
 
 Going on after the 20-jumps stop is **Continue (20 more)**, on its card or in the run's head in the Runs tab; an agent's `control_run` cannot continue it.
@@ -1490,6 +1511,12 @@ render:
   replaced by `[redacted]`, control characters taken out), so a send-back
   hands the script's reason on; stdout never goes there, and the step's log
   keeps both in full.
+- A script that fails can name its reasons: before it exits with another
+  code, it writes `{"findings": ["...", "..."]}` to the `OAR_STEP_OUTPUTS`
+  file. A send-back or retry hands those findings on (at most 50, each at
+  most 500 characters, secret values replaced and control characters taken
+  out, as for stderr) instead of the step error. Without them, the step
+  error with its stderr tail goes.
 - Everything the script started ends with the step, also processes it left
   behind.
 - `relay:` runs the script on a paired relay. That needs permission *full*
@@ -2127,7 +2154,8 @@ say:
   keep agents may run. A pipeline here that calls the changed one keeps
   its switch only when its own **Agent edits keep agents may run** is on;
   the agent needs no grant for the caller, and a caller with the setting
-  off turns off as before. Saves through a paired relay still turn it off.
+  off turns off as before. A save through a paired relay keeps it too when
+  this relay gives that relay "full" and its owner gave the edit grant.
   A kept save gives no card, and the agent's answer says
   `agentsMayRunKept` with the new revision. `list_pipelines` and
   `read_pipeline` show it as `agentEditsKeep`.

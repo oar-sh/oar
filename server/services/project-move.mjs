@@ -71,6 +71,7 @@ import {
   isValidBranchName,
   normalizeProjectKey,
 } from './project-service.mjs';
+import { lineless } from './project-owner-verify.mjs';
 import { outboxFailure } from './project-outbox.mjs';
 import { RELEASE_GROUP_ID_PREFIX, RELEASE_STATES } from './project-release-groups.mjs';
 import { PROJECT_MOVE_OFFER_LIMITS, createProjectMoveOffers, moveNote } from './project-move-offer.mjs';
@@ -246,11 +247,11 @@ function neverSent(error) {
   return text(error.code) === REMOTE_RELAY_ERROR_CODES.unauthorized && !Number(error.status);
 }
 
-// A JSON column's value with every relayName in it blanked; the same text
-// when it names none.
+// A JSON column's value with every relayName in it blanked and no lineage;
+// the same text when it names neither.
 function idsOnly(value) {
-  if (typeof value !== 'string' || !value.includes('"relayName"')) return value;
-  let changed = false;
+  if (typeof value !== 'string' || !/"(relayName|lineage)"/.test(value)) return value;
+  let changed = value.includes('"lineage"');
   const blank = (node) => {
     if (Array.isArray(node)) return node.map(blank);
     if (!isPlainObject(node)) return node;
@@ -263,7 +264,7 @@ function idsOnly(value) {
     }));
   };
   try {
-    const out = blank(JSON.parse(value));
+    const out = blank(JSON.parse(value, lineless));
     return changed ? JSON.stringify(out) : value;
   } catch {
     return value;

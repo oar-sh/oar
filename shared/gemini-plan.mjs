@@ -12,8 +12,8 @@
 
 export const GEMINI_PLAN_PROVIDER_ID = 'gemini-plan';
 export const GEMINI_PLAN_WORKER_KIND = 'gemini-plan';
-export const GEMINI_PLAN_LABEL = 'Gemini (Google AI plan)';
-export const GEMINI_PLAN_SECTION_LABEL = 'Google AI plan (agy)';
+export const GEMINI_PLAN_LABEL = 'Antigravity (Google AI plan)';
+export const GEMINI_PLAN_SECTION_LABEL = 'Antigravity (agy)';
 
 // The ACP protocol version agy speaks and OAR accepts.
 export const AGY_ACP_PROTOCOL_VERSION = 1;

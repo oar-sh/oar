@@ -299,7 +299,7 @@ export function createQwenImageAdapter({
   }
 
   async function call(url, init) {
-    return fetchImpl(url, { ...init, signal: AbortSignal.timeout(callTimeoutMs) });
+    return fetchImpl(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(callTimeoutMs) });
   }
 
   /** Creates the task: `{ taskId }`, or a failed try (no task exists). */
@@ -376,13 +376,14 @@ export function createQwenImageAdapter({
 
   /** Every result URL at once; `{ generatedImages }` or `{ error }`. */
   async function download(urls) {
-    // HTTPS only (a test relay's fake: its own loopback origin, shared/qwen-image.mjs).
+    // HTTPS on Model Studio's result hosts only (a test relay's fake: its own
+    // loopback origin, shared/qwen-image.mjs), with no redirect to elsewhere.
     const accepted = urls.filter((url) => isQwenImageDownloadUrl(url));
-    if (!accepted.length) return { error: urls.length ? 'the task named no HTTPS result URL' : 'the task named no result URL' };
+    if (!accepted.length) return { error: urls.length ? 'the task named no result URL on a Model Studio result host' : 'the task named no result URL' };
     try {
       const generatedImages = await Promise.all(accepted.map(async (url, index) => {
         // The result links are signed: they go out without the key.
-        const response = await call(url, { method: 'GET', redirect: 'error' });
+        const response = await call(url, { method: 'GET' });
         if (!response.ok) throw new Error(`the download of image ${index + 1} answered ${response.status}`);
         const bytes = await readCapped(response, downloadMaxBytes, `image ${index + 1}`);
         if (!bytes.length) throw new Error(`image ${index + 1} was empty`);

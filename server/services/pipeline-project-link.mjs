@@ -721,5 +721,11 @@ export function createPipelineProjectLink({
   /** What the link keeps in memory (tests): runs with a plan, parsed revisions, runs warned about. */
   const sizes = () => ({ plans: plans.size, models: models.size, warned: warned.size });
 
-  return { register, onStepStarted, onStepSession, onStepEnded, onRunEnded, planOf, sessionRefOf, sizes };
+  /** The pause of a linked step's project (project-service resolveSessionRef), or null: no link, not paused or not read. */
+  function pausedOf(step, run) {
+    const link = sessionRefOf(step, run);
+    try { return link ? service()?.resolveSessionRef(link.projectId)?.paused || null : null; } catch { return null; }
+  }
+
+  return { register, onStepStarted, onStepSession, onStepEnded, onRunEnded, planOf, sessionRefOf, pausedOf, sizes };
 }

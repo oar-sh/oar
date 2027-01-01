@@ -171,8 +171,9 @@ export function gateCard(ctx, { note = '', upstream = {}, relay = '' } = {}) {
   const segment = ctx.segment || {};
   const firstLine = String(segment.prompt || '').split('\n').map((line) => line.trim()).find(Boolean) || '';
   const head = `Pipeline ${ctx.pipeline?.key || ctx.run?.pipelineKey || ''}, run ${ctx.run?.seq ?? ''}: ${ctx.step?.segment || ''}`;
-  // The question's line and the section are filled alike; the question is cut after filling.
-  const fill = (value) => fillPlaceholders(value, placeholderScope(ctx, { upstream, relay })).value;
+  // One scope fills the question's line and the section alike.
+  const scope = placeholderScope(ctx, { upstream, relay });
+  const fill = (value) => fillPlaceholders(value, scope).value;
   const asked = firstLine ? fill(firstLine).replace(/\s*\n\s*/g, ' ').trim() : '';
   const question = clipNoted(asked ? `${head} — ${asked}` : head, CARD_LIMITS.question);
   const section = firstLine ? fill(String(segment.prompt)).trim() : '';
@@ -448,12 +449,21 @@ export async function localInputs(ctx, localPathFor) {
  * The prompt of an agent or check step without the executor's step_result
  * footer: { text, problems }. `inputs` are the local inputs (localInputs).
  */
-export function buildStepPrompt(ctx, { inputs = ctx.inputs, upstream = {}, marked = [], relay = '' } = {}) {
+/**
+ * The ids of the run's steps that read or wrote untrusted text (marked
+ * inputs or outputs): their findings and errors are fenced as feedback.
+ */
+export function untrustedStepIds(rows) {
+  return (Array.isArray(rows) ? rows : []).filter((row) => row?.untrusted?.inputs?.length || row?.untrusted?.outputs?.length).map((row) => row.id);
+}
+
+export function buildStepPrompt(ctx, { inputs = ctx.inputs, upstream = {}, marked = [], markedSteps = [], relay = '' } = {}) {
   const segment = ctx.segment || {};
   const scope = placeholderScope(ctx, { inputs, upstream, relay });
   // Untrusted values (shared/pipeline-untrusted.mjs) go in fenced, in the
   // Inputs list and where a placeholder fills them into the prompt.
-  // `marked`: the run-time marks of the steps it reads (upstreamMarkedRefs).
+  // `marked`: the run-time marks of the steps it reads (upstreamMarkedRefs);
+  // `markedSteps`: untrustedStepIds of the run's steps, whose feedback is fenced too.
   const marks = untrustedMarks(ctx.model, { inputs: ctx.run?.trigger?.untrusted, refs: marked });
   const reads = untrustedReads(segment, marks);
   const markedInputs = new Map(reads.filter((read) => read.via === 'input').map((read) => [read.name, read.source]));
@@ -485,7 +495,10 @@ export function buildStepPrompt(ctx, { inputs = ctx.inputs, upstream = {}, marke
     }
     if (!findings.length) continue;
     feedbackLines.push(`From ${entry.segment || 'a later step'}${entry.attempt ? ` (attempt ${entry.attempt})` : ''}:`);
-    for (const finding of findings) feedbackLines.push(`- ${finding}`);
+    const listed = findings.map((finding) => `- ${finding}`);
+    // A step that read untrusted text wrote its findings from it: they are data, as its outputs are.
+    if (markedSteps.includes(entry.fromStep)) feedbackLines.push(fenceOutsideText(listed.join('\n'), { source: 'untrusted' }));
+    else feedbackLines.push(...listed);
   }
   if (feedbackLines.length) parts.push(`This step runs again. Address this feedback:\n${feedbackLines.join('\n')}`);
   const ports = segmentOutputPorts(segment);
@@ -576,7 +589,7 @@ export function createAgentHandlers({ executors, steps = () => [], localPathFor 
       ctx.fail({ code: SEGMENT_STEP_ERRORS.runUnreadable, message: 'the run could not be read, so it is not known which of its values are untrusted; the step was not started' });
       return false;
     }
-    const prompt = buildStepPrompt(ctx, { inputs, upstream: upstreamOutputs(rows, ctx.step), marked: upstreamMarkedRefs(rows, ctx.step), relay: runRelay() });
+    const prompt = buildStepPrompt(ctx, { inputs, upstream: upstreamOutputs(rows, ctx.step), marked: upstreamMarkedRefs(rows, ctx.step), markedSteps: untrustedStepIds(rows), relay: runRelay() });
     if (prompt.problems.length) {
       ctx.fail({ code: SEGMENT_STEP_ERRORS.placeholder, message: clip(prompt.problems.map((problem) => problem.message).join('; '), 2000) });
       return false;

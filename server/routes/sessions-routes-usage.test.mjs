@@ -9,6 +9,7 @@ import { createSessionRepository } from '../repositories/session-repository.mjs'
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createPlanUsageService } from '../services/plan-usage-service.mjs';
 import { createTokenUsageService } from '../services/token-usage-service.mjs';
+import { mergeCodexPlanRateLimits } from '../services/plan-usage-codex-plan.mjs';
 import { normalizeTurnTokenUsageReport } from '../../shared/turn-token-usage.mjs';
 import { captureRoutes, invokeRoute, makeRouteDeps } from './messages-routes-test-harness.mjs';
 import { tEn } from '../public/app/i18n-test-helper.mjs';
@@ -585,6 +586,18 @@ test('a Codex card without limits has no read time: a failed first check, and a 
   assert.equal(forgotten.body.fetchedAt['codex-plan'], null);
 });
 
+test('a live Codex answer that holds an old reading (its check failed over stored limits) carries the reading\'s time', async () => {
+  const readAt = new Date(Date.now() - 60 * 60_000).toISOString();
+  const codexPlanAccount = { status: async () => ({ state: 'signed_in' }), readRateLimits: async () => { throw new Error('timeout'); } };
+  const { app, planUsageService } = setup({ cloudEnabled: false, codexPlanAccount, codexPlanEnabled: true });
+  const old = mergeCodexPlanRateLimits(null, codexLimits(42), { at: readAt });
+  planUsageService.saveSnapshot('codex-plan', old, { source: 'worker', capturedAt: readAt });
+  const res = await getUsage(app, { providers: 'codex-plan' });
+  assert.deepEqual(res.body.live, ['codex-plan']);
+  assert.equal(res.body.providers.find((entry) => entry.provider === 'codex-plan').meters[0].used, 42);
+  assert.equal(res.body.fetchedAt['codex-plan'], readAt);
+});
+
 test('without an account answer the Claude card carries its stored snapshot\'s time, the Claude Cloud card no read time', async () => {
   const { app, planUsageService } = setup({ claudeAccountUsageService: { getAccountUsage: async () => null, peekAccountUsage: () => null } });
   planUsageService.saveSnapshot('claude', { subscriptionType: 'max', windows: [] }, { source: 'worker', capturedAt: '2026-10-02T09:40:00.000Z' });
@@ -890,6 +903,38 @@ test('cached=1 with a filled relay cache reads no provider and answers the kept 
   assert.equal(github.status, filled.body.providers.find((card) => card.provider === 'github').status);
   assert.equal(github.status, 'ok');
   assert.equal(res.body.providers.find((card) => card.provider === 'codex-plan').meters[0].used, 42);
+});
+
+test('cached=1 with an empty relay cache: the Cursor, Grok and DeepSeek cards carry their stored snapshot\'s time', async () => {
+  const { app, planUsageService } = setup({
+    cloudEnabled: false,
+    grokEnabled: true,
+    deepseekEnabled: true,
+    fetchGrokBillingUsage: async () => { throw new Error('not read'); },
+    deepseekBalanceService: { getBalance: async () => { throw new Error('not read'); } },
+    extraDeps: {
+      getCursorProviderSettings: () => ({ configured: true, enabled: true, model: 'composer-2', models: ['composer-2'] }),
+      fetchCursorDashboardUsage: async () => { throw new Error('not read'); },
+    },
+  });
+  planUsageService.recordCursorUsageReport({ agentId: 'a1', agentCreated: true, model: 'composer-2.5', rawCostCents: 100, capturedAt: '2026-10-02T09:20:00.000Z' }, { resetDay: 1 });
+  planUsageService.saveSnapshot('grok', { totalCostUsd: 0.1, modelUsage: [] }, { source: 'worker', capturedAt: '2026-10-02T09:30:00.000Z' });
+  planUsageService.recordDeepSeekUsageReport({
+    conversationId: 'conv-ds',
+    nativeSessionId: 'native-1',
+    at: '2026-10-02T09:00:00.000Z',
+    totals: [{ model: 'deepseek-flash', hitTokens: 0, missTokens: 1000, outputTokens: 1000 }],
+  });
+  const res = await getUsage(app, { cached: '1' });
+  assert.deepEqual(res.body.live, []);
+  for (const id of ['cursor', 'grok', 'deepseek']) {
+    const card = res.body.providers.find((entry) => entry.provider === id);
+    assert.ok(card.capturedAt, `${id} card time`);
+    assert.notEqual(card.source, 'live', `${id}: no live figure`);
+    assert.equal(res.body.fetchedAt[id], card.capturedAt, `${id} read time`);
+  }
+  assert.equal(res.body.fetchedAt.cursor, '2026-10-02T09:20:00.000Z');
+  assert.equal(res.body.fetchedAt.grok, '2026-10-02T09:30:00.000Z');
 });
 
 test('providers=X with cached=1 reads X alone, also on a relay that has read nothing yet', async () => {

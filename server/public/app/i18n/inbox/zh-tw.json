@@ -183,6 +183,7 @@
   "inbox.paired.withdrawLabel": "撤回你為 {relay} 保留的回答",
   "inbox.paired.withdrawn": "已撤回：尚未傳送",
   "inbox.paired.yourAnswer": "你的回答：{answer}",
+  "inbox.pipelineOrg.leftAsIs_other": "{count} 項變更維持原樣。",
   "inbox.pipelineOrg.ok": "確定",
   "inbox.plan.body": "計畫",
   "inbox.plan.label": "計畫 · 待審查",

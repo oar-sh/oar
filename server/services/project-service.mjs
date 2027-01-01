@@ -38,10 +38,10 @@ import { randomBytes } from 'node:crypto';
 import { LINEAGE_MAX, readLineage } from '../../shared/remote-relay-contract.mjs';
 import { createProjectRepository } from '../repositories/project-repository.mjs';
 import { createOwnerWrites } from './project-owner-writes.mjs';
-import { createProjectActors } from './project-actors.mjs';
+import { createProjectActors, noteByline } from './project-actors.mjs';
 import { createSystemGroupDetach, historyWho } from './project-group-system.mjs';
 import { createWarningDismiss } from './project-warning-dismiss.mjs';
-import { createOwnerVerify } from './project-owner-verify.mjs';
+import { createOwnerVerify, lineless } from './project-owner-verify.mjs';
 import { createProjectBackfill } from './project-backfill.mjs';
 import { RELEASE_PROJECT_ERRORS, createReleaseGroups, mergedMarkCurrent, mergedMarkEvidence } from './project-release-groups.mjs';
 import {
@@ -57,7 +57,7 @@ import { notPerson, principalOf } from './relay-principal.mjs';
 import { newOnTop, placeOnTop } from './project-placement.mjs';
 import { PROJECT_ERROR_STATUS } from './project-error-status.mjs';
 import { checkOnSliceBranch, checkRefBranch, sliceCheckRepo } from './project-slice-target.mjs';
-import { externalRecord, isProjectRepo, readExternalEvidence } from './project-external-evidence.mjs';
+import { externalEvidenceOf } from './project-external-evidence.mjs';
 
 export const PROJECT_ID_PREFIX = 'prj_';
 export const MILESTONE_ID_PREFIX = 'mst_';
@@ -248,10 +248,10 @@ function webAddress(value) {
   }
 }
 
-function parseJson(value, fallback = null) {
+function parseJson(value, fallback = null, reviver) {
   if (value == null || value === '') return fallback;
   try {
-    return JSON.parse(value);
+    return JSON.parse(value, reviver);
   } catch {
     return fallback;
   }
@@ -361,7 +361,9 @@ export function normalizeRepo(value) {
   if (value == null) return null;
   if (typeof value !== 'object') fail(PROJECT_ERRORS.invalid, 'repo is { url, branch }', { field: 'repo' });
   const url = stripRepoUrl(value.url);
-  return { url, branch: checkedBranch(value.branch, 'repo branch') };
+  const checkedOnly = value.externalChecked ?? false;
+  if (typeof checkedOnly !== 'boolean') fail(PROJECT_ERRORS.invalid, 'repo externalChecked is true or false', { field: 'repo' });
+  return { url, branch: checkedBranch(value.branch, 'repo branch'), ...(checkedOnly ? { externalChecked: true } : {}) };
 }
 
 // A repo branch by the repo line's rules; `field` names it in the refusal.
@@ -598,7 +600,7 @@ function sliceView(row) {
     notes: row.notes_md || '',
     specRef: row.spec_ref || '',
     implemented: parseJson(row.implemented_json),
-    verified: parseJson(row.verified_json),
+    verified: parseJson(row.verified_json, null, lineless),
     commitCheck: row.commit_check,
     commitCheckedAt: row.commit_checked_at || null,
     claimed: parseJson(row.claimed_json),
@@ -635,8 +637,8 @@ function historyView(row) {
     action: row.action,
     milestoneId: row.milestone_id || null,
     sliceId: row.slice_id || null,
-    before: parseJson(row.before_json),
-    after: parseJson(row.after_json),
+    before: parseJson(row.before_json, null, lineless),
+    after: parseJson(row.after_json, null, lineless),
     writeId: row.write_id || null,
     queuedAt: row.queued_at || null,
   };
@@ -654,7 +656,7 @@ function sliceFields(row) {
     notes: row.notes_md,
     specRef: row.spec_ref,
     implemented: parseJson(row.implemented_json),
-    verified: parseJson(row.verified_json),
+    verified: parseJson(row.verified_json, null, lineless),
     commitCheck: row.commit_check,
     claimed: parseJson(row.claimed_json),
     implementers: parseJson(row.implementers_json, []),
@@ -1044,7 +1046,7 @@ export function createProjectService({
     const parked = parkedIdsOf(milestones);
     const limit = Math.max(0, Math.min(HISTORY_PAGE_MAX, Number(historyLimit) || 0));
     const history = limit ? repo.historyLatest(row.id, limit).reverse().map(historyView) : [];
-    const release = releases.releaseRead(row.id, milestones, slices, { parked });
+    const release = releases.releaseRead(row.id, milestones, slices, { parked, checkedOnly: parseJson(row.repo_json)?.externalChecked === true });
     return {
       project: { ...projectView(row), ...movingNote(row), repoProposal: repoProposalView(repoProposalsOf(repo.repoHistoryOfProject(row.id)).pending) },
       progress: draft ? null : progressOf(slices.filter((slice) => !parked.has(slice.milestone_id))),
@@ -1289,7 +1291,11 @@ export function createProjectService({
       next.pause_note = limited(changes.pauseNote, PROJECT_LIMITS.pauseNote, 'pauseNote');
     }
     if ('rules' in changes) next.rules_md = limited(changes.rules, PROJECT_LIMITS.rules, 'rules');
-    if ('repo' in changes) next.repo_json = json(normalizeRepo(changes.repo));
+    if ('repo' in changes) {
+      // A line without the switch keeps it.
+      const line = normalizeRepo(changes.repo);
+      next.repo_json = json(line && changes.repo.externalChecked === undefined && parseJson(project.repo_json)?.externalChecked ? { ...line, externalChecked: true } : line);
+    }
     if ('staleDays' in changes) {
       const days = Number(changes.staleDays);
       if (!Number.isInteger(days) || days < 1 || days > 365) fail(PROJECT_ERRORS.invalid, 'staleDays is 1 to 365', { field: 'staleDays' });
@@ -1781,10 +1787,7 @@ export function createProjectService({
       if (!paragraph) fail(PROJECT_ERRORS.invalid, 'append_note is required: the paragraph to add', { field: 'append_note' });
       const slice = findSlice(project.id, sliceRef);
       checkVersion(opts.version, slice, 'slice', ctx);
-      const record = ctx.record;
-      const who = record.kind === 'person'
-        ? 'the owner'
-        : `agent ${record.conversationId || 'unknown'}${record.relayName ? ` on ${record.relayName}` : ''}`;
+      const who = noteByline(ctx.record, { homeRelayId: self });
       const when = `${ctx.at.slice(0, 16).replace('T', ' ')}Z`;
       const before = slice.notes_md || '';
       const after = `${before ? `${before.replace(/\s+$/, '')}\n\n` : ''}_${when}, ${who}:_ ${paragraph}`;
@@ -1959,21 +1962,9 @@ export function createProjectService({
     return check;
   }
 
-  // External evidence (project-external-evidence.mjs): its record, or null
-  // without one. Its check (opts.externalCheck) never is the project's.
-  function externalOf(project, input, commit, check, relayId) {
-    if (input == null) return null;
-    const read = readExternalEvidence(input, { noteMax: PROJECT_LIMITS.checkNote });
-    if (read.error) fail(PROJECT_ERRORS.invalid, read.error, { field: read.field });
-    // The project's own repository is never external: its commits take its own check.
-    if (isProjectRepo(read.value.repo, parseJson(project.repo_json)?.url)) {
-      fail(PROJECT_ERRORS.invalid, 'repo is this project\'s own repository: book the commit without repo, so the project\'s own check runs', { field: 'repo' });
-    }
-    if (!commit) fail(PROJECT_ERRORS.evidenceRequired, 'external evidence names the full commit id', { fields: ['commit'] });
-    const out = externalRecord(read.value, readCommitCheck(check, { relayId, commit }), now());
-    if (out.failed) fail(PROJECT_ERRORS.commitCheckFailed, `the commit check in ${read.value.repo} failed: ${out.failed.evidence}`, { check: out.failed });
-    return out.record;
-  }
+  // External evidence (project-external-evidence.mjs).
+  const externalOf = (project, input, commit, check, actor, to) => externalEvidenceOf(parseJson(project.repo_json), input, { commit, to, person: isPersonActor(actor),
+    check: () => readCommitCheck(check, { relayId: actor.relayId, commit }), fail, errors: PROJECT_ERRORS, noteMax: PROJECT_LIMITS.checkNote, nowMs: now() });
 
   // A check made against another branch than the slice's target (an older
   // caller, or the target changed since) proves nothing for this slice.
@@ -2019,7 +2010,7 @@ export function createProjectService({
       const repoValue = parseJson(project.repo_json);
       const commit = normalizeCommit(input.commit);
       // External: live in its own repo, so no project repo is needed.
-      const external = externalOf(project, input.external, commit, opts.externalCheck, actor.relayId);
+      const external = externalOf(project, input.external, commit, opts.externalCheck, actor, 'merged');
       if (!repoValue && !external) fail(PROJECT_ERRORS.evidenceRequired, 'the project has no repo: a merged mark names a commit on its target branch', { fields: ['repo'] });
       if (!commit) fail(PROJECT_ERRORS.evidenceRequired, 'marking merged needs the full commit id', { fields: ['commit'] });
       let check = null;
@@ -2185,7 +2176,7 @@ export function createProjectService({
       checkVersion(opts.version, slice, 'slice', ctx);
       const from = slice.state;
       if (input.external != null && !['implemented', 'verified'].includes(to)) fail(PROJECT_ERRORS.invalid, 'external evidence goes with implemented or verified', { field: 'repo' });
-      const external = externalOf(project, input.external, commit, opts.externalCheck, actor.relayId);
+      const external = externalOf(project, input.external, commit, opts.externalCheck, actor, to);
       const answerOf = (row, extra = {}) => ({ sliceId: row.id, state: row.state, version: row.version, ...extra });
 
       if (from === 'verified' && to === 'dropped') {
@@ -2388,7 +2379,7 @@ export function createProjectService({
       slice_id: slice.id,
       slice_version: slice.version,
       evidence_json: json(evidence),
-      requested_by_json: json({ ...ctx.record, lineage: ctx.actor.lineage }),
+      requested_by_json: json(ctx.record),
       created_at: ctx.at,
     });
     ctx.log({
@@ -2429,7 +2420,7 @@ export function createProjectService({
       if (decision === 'reject' && !note) fail(PROJECT_ERRORS.noteRequired, 'rejecting needs a note', { field: 'note' });
       const milestone = repo.milestoneById(project.id, slice.milestone_id);
       const evidence = parseJson(row.evidence_json, {});
-      const requestedBy = parseJson(row.requested_by_json);
+      const requestedBy = parseJson(row.requested_by_json, null, lineless);
       repo.decideVerification(project.id, row.id, decision === 'verify' ? 'verified' : 'rejected', ctx.at, json(ctx.record));
       let next;
       if (decision === 'verify') {
@@ -2590,7 +2581,7 @@ export function createProjectService({
           sliceState: slice?.state ?? null,
           sliceVersion: row.slice_version,
           evidence: parseJson(row.evidence_json),
-          requestedBy: parseJson(row.requested_by_json),
+          requestedBy: parseJson(row.requested_by_json, null, lineless),
           createdAt: row.created_at,
         };
       }),
@@ -2616,7 +2607,7 @@ export function createProjectService({
       sliceVersion: row.slice_current_version,
       askedAtVersion: row.slice_version,
       evidence: parseJson(row.evidence_json, {}) || {},
-      requestedBy: parseJson(row.requested_by_json, {}) || {},
+      requestedBy: parseJson(row.requested_by_json, {}, lineless) || {},
       createdAt: row.created_at,
     }));
   }

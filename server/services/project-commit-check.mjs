@@ -432,15 +432,15 @@ function ageText(fromIso, toIso) {
   return `${Math.floor(hours / 24)} days`;
 }
 
-// A path as one shell word: bare when it needs no quoting.
+// A path as one shell word: bare when it needs no quoting (cmd: % unquoted, escaped).
 function shellWord(value, windows) {
   if (/^[A-Za-z0-9_./:\\@+-]+$/.test(value)) return value;
-  return windows ? `"${value.replace(/"/g, '""')}"` : `'${value.replace(/'/g, "'\\''")}'`;
+  return windows ? `"${value.replace(/"/g, '""').replace(/%/g, '"^%"')}"` : `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 /**
  * The words a missing or not_on_target refusal adds for the calling agent
- * (on the relay that ran the check only; they are never sent or stored):
+ * (on the relay that ran the check only; never sent):
  * the checkout read, the tip of its remote-tracking ref and how old that
  * tip's commit is, and the fetch to run there. Text only: nothing is run.
  * `check`: the checker's result ({ result, remote, ref, refTip?, checkedAt }).
@@ -451,7 +451,7 @@ export function commitCheckRefusalHint({ checkout, check, platform = process.pla
   const remote = typeof check.remote === 'string' ? check.remote : '';
   const ref = typeof check.ref === 'string' ? check.ref : '';
   const prefix = `${REMOTE_REF_PREFIX}${remote}/`;
-  if (typeof checkout !== 'string' || !checkout || !remote || !ref.startsWith(prefix)) return '';
+  if (typeof checkout !== 'string' || !checkout || /[\0-\x1f\x7f]/.test(checkout) || !remote || !ref.startsWith(prefix)) return '';
   const branch = ref.slice(prefix.length);
   const tracking = `${remote}/${branch}`;
   const tip = check.refTip;
@@ -463,7 +463,7 @@ export function commitCheckRefusalHint({ checkout, check, platform = process.pla
     state = `the tip of its ${tracking} could not be read`;
   }
   const word = (value) => shellWord(value, platform === 'win32');
-  return `The check read the checkout ${checkout} on this relay: ${state}. `
+  return `The check read the checkout ${JSON.stringify(checkout)} on this relay: ${state}. `
     + `A booker's working directory is to be a freshly fetched checkout of the project's repository: if the commit is on ${branch} there, run git -C ${word(checkout)} fetch ${word(remote)} ${word(branch)} and book again.`;
 }
 

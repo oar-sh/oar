@@ -655,6 +655,20 @@ test('refreshIfDue tries at most once a minute while the reading stays old', asy
   assert.equal(reads, 2, 'a minute on it tries again');
 });
 
+test('a failed check over stored limits: the live answer holds the old reading, its time is the reading\'s, not the check\'s', async () => {
+  const service = memoryService();
+  const readAt = new Date(NOW - 60 * 60_000).toISOString();
+  const old = mergeCodexPlanRateLimits(null, { rateLimits: snapshot({ primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: IN_ONE_HOUR } }) }, { at: readAt });
+  service.saveSnapshot('codex-plan', old, { source: 'worker', capturedAt: old.readAt });
+  const account = { signedInOnDisk: () => true, readRateLimits: async () => ({ ok: false, code: 'codex-plan.host_failed' }) };
+  const usage = createCodexPlanUsage({ planUsageService: service, account, now: () => NOW, logger: quietLogger() });
+  await usage.refreshIfDue({ enabled: true });
+  assert.equal(service.readSnapshot('codex-plan').payload.lastCheck.ok, false, 'the check failed');
+  const card = usage.buildCard({ enabled: true, hasTurns: false });
+  assert.equal(card.meters[0].used, 5, 'the stored limits stay');
+  assert.equal(card.capturedAt, readAt);
+});
+
 test('codexPlanLimitReset names the used-up window with a reset ahead, the latest when several are', () => {
   const nowMs = Date.parse('2026-10-02T10:00:00.000Z');
   const at = (iso) => Date.parse(iso) / 1000;

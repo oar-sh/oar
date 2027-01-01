@@ -31,6 +31,17 @@ function compareIdentifiers(l, r) {
   return l < r ? -1 : 1;
 }
 
+// A release candidate's ids in one form: RC2, rc2, RC.2 and rc.2 all read
+// ['rc', 2], so the old and the preferred names sort by their number.
+function candidateIds(ids) {
+  return ids.flatMap((id) => {
+    if (typeof id !== 'string') return [id];
+    const match = /^rc(\d*)$/i.exec(id);
+    if (!match) return [id];
+    return match[1] ? ['rc', Number(match[1])] : ['rc'];
+  });
+}
+
 /** -1 | 0 | 1; a prerelease sorts below the release with the same triple. */
 export function compareSemverIsh(a, b) {
   const left = typeof a === 'object' && a !== null ? a : parseSemverIsh(a);
@@ -42,10 +53,12 @@ export function compareSemverIsh(a, b) {
   if (!left.prerelease && !right.prerelease) return 0;
   if (!left.prerelease) return 1;
   if (!right.prerelease) return -1;
-  const length = Math.max(left.prerelease.length, right.prerelease.length);
+  const lefts = candidateIds(left.prerelease);
+  const rights = candidateIds(right.prerelease);
+  const length = Math.max(lefts.length, rights.length);
   for (let i = 0; i < length; i += 1) {
-    const l = left.prerelease[i];
-    const r = right.prerelease[i];
+    const l = lefts[i];
+    const r = rights[i];
     if (l === undefined) return -1;
     if (r === undefined) return 1;
     if (l === r) continue;

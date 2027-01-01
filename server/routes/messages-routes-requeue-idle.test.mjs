@@ -49,6 +49,7 @@ function boot({ computeRetryDelayMs = () => 0 } = {}) {
   const registry = createSessionWorkerRegistry();
   const idleMarks = [];
   const errorMarks = [];
+  const emits = [];
   const queueCounts = () => {
     const map = Object.fromEntries(
       db.prepare(`SELECT status, COUNT(*) AS cnt FROM queue GROUP BY status`).all().map((row) => [row.status, row.cnt]),
@@ -59,7 +60,7 @@ function boot({ computeRetryDelayMs = () => 0 } = {}) {
     db,
     stmts,
     io: {
-      emit: () => {},
+      emit: (event, payload) => { emits.push({ event, payload }); },
       volatile: { emit: () => {} },
     },
     uuidv4: () => crypto.randomUUID(),
@@ -100,7 +101,7 @@ function boot({ computeRetryDelayMs = () => 0 } = {}) {
   const headers = { 'x-relay-session-id': CONV };
   const post = (routePath, body) => invokeRoute(routes, 'POST', routePath, { body, headers });
   const pending = () => invokeRoute(routes, 'GET', '/api/pending', { headers });
-  return { db, stmts, registry, idleMarks, errorMarks, post, pending };
+  return { db, stmts, registry, idleMarks, errorMarks, emits, post, pending };
 }
 
 // Sends a message and has the session's worker claim it: the registry entry
@@ -259,3 +260,80 @@ test('a model-switch hand-back at the retry limit does not lift it: the row\'s n
   const row = fx.stmts.findQById.get(messageId);
   assert.equal(row.status, 'failed');
 });
+
+// The model-switch worker's note that the message runs again rides with its
+// hand-back: the relay writes it only once it took the row back under the
+// worker's attempt, so the note never lands on a newer attempt's turn.
+const NOTE = 'Claude Code could not continue this conversation on claude-beta-4: its transcript was written by claude-alpha-3.';
+const noteLines = (fx, messageId) => fx.stmts.listActivityByQueueMessage.all(messageId).map((row) => row.text);
+const noteEmits = (fx) => fx.emits.filter((entry) => entry.event === 'relay_activity').map((entry) => entry.payload);
+
+test('an accepted model-switch hand-back writes its note on the row\'s turn', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  const fx = boot();
+  const { messageId, attemptId } = await claimTurn(fx);
+
+  const res = await fx.post('/api/requeue', { messageId, attemptId, class: 'model-switch', note: NOTE });
+
+  assert.deepEqual(res.body, { ok: true, held: true });
+  assert.deepEqual(noteLines(fx, messageId), [NOTE]);
+  const [emitted] = noteEmits(fx);
+  assert.equal(emitted.messageId, messageId);
+  assert.equal(emitted.conversationId, CONV);
+  assert.equal(emitted.text, NOTE);
+});
+
+test('a model-switch hand-back under a stale attempt is refused and writes no note', async (t) => {
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const fx = boot();
+  const { messageId, attemptId } = await claimTurn(fx);
+  // The row was taken back and claimed again: a newer attempt owns it.
+  assert.deepEqual((await fx.post('/api/requeue', { messageId, attemptId, class: 'model-switch' })).body, { ok: true, held: true });
+  const claimed = await fx.pending();
+  assert.notEqual(claimed.body.message.attemptId, attemptId);
+
+  const res = await fx.post('/api/requeue', { messageId, attemptId, class: 'model-switch', note: NOTE });
+
+  assert.equal(res.status, 409);
+  assert.equal(res.body.error, 'stale_attempt');
+  assert.deepEqual(noteLines(fx, messageId), []);
+  assert.deepEqual(noteEmits(fx), []);
+  assert.equal(fx.stmts.findQById.get(messageId).status, 'processing', 'the newer attempt keeps the row');
+});
+
+for (const [label, prepare, extra, expected] of [
+  ['the relay fails (a tool already started)', () => {}, { toolStarted: true }, (body) => body.terminal === true],
+  ['the relay drops (a continuation)', (fx, messageId) => fx.db.prepare(`UPDATE queue SET kind = 'continuation' WHERE id = ?`).run(messageId), {}, (body) => body.dropped === 'continuation'],
+]) {
+  test(`a model-switch hand-back ${label} writes no note`, async (t) => {
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'warn', () => {});
+    const fx = boot();
+    const { messageId, attemptId } = await claimTurn(fx);
+    prepare(fx, messageId);
+
+    const res = await fx.post('/api/requeue', { messageId, attemptId, class: 'model-switch', note: NOTE, ...extra });
+
+    assert.ok(expected(res.body), JSON.stringify(res.body));
+    assert.deepEqual(noteLines(fx, messageId), []);
+    assert.deepEqual(noteEmits(fx), []);
+  });
+}
+
+for (const [label, body] of [
+  ['without an attempt', { class: 'model-switch', note: NOTE }],
+  ['of another class', { class: 'kind-mismatch', note: NOTE }],
+  ['with a note that is no text', { class: 'model-switch', note: { text: NOTE } }],
+]) {
+  test(`a hand-back ${label} writes no note`, async (t) => {
+    t.mock.method(console, 'log', () => {});
+    const fx = boot();
+    const { messageId, attemptId } = await claimTurn(fx);
+
+    const res = await fx.post('/api/requeue', { messageId, ...(label === 'without an attempt' ? {} : { attemptId }), ...body });
+
+    assert.deepEqual(res.body, { ok: true, held: true });
+    assert.deepEqual(noteLines(fx, messageId), []);
+  });
+}

@@ -207,9 +207,9 @@ test('a gemini-plan exhaustion failure is paused until resumed, the note asks; o
   assert.equal(plan.auto, false);
   assert.equal(plan.resumeAt, null);
   assert.equal(plan.resetsAt, null);
-  assert.match(plan.noteText, /^⏸ Gemini plan limit reached\? agy refused the turn \(RESOURCE_EXHAUSTED: quota exceeded\)\. This chat waits until you resume it\./);
+  assert.match(plan.noteText, /^⏸ Antigravity limit reached\? agy refused the turn \(RESOURCE_EXHAUSTED: quota exceeded\)\. This chat waits until you resume it\./);
   // What the turn wrote stays above the note.
-  assert.match(service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType: 'gemini-plan', partialText: 'Half done.' }).noteText, /^Half done\.\n\n⏸ Gemini plan limit reached\?/);
+  assert.match(service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType: 'gemini-plan', partialText: 'Half done.' }).noteText, /^Half done\.\n\n⏸ Antigravity limit reached\?/);
   // A gemini failure on another provider, a Claude refusal on gemini-plan, an ordinary gemini failure: no pause.
   for (const providerType of ['claude', 'claude-cloud', 'grok', 'gemini']) {
     assert.equal(service.planPause({ terminalError: geminiFailure, conversationId: 'conv-1', providerType }), null, providerType);
@@ -240,10 +240,10 @@ test('the held gemini-plan follow-up waits, is not claimed, says Gemini, and goe
   const pause = JSON.parse(followUp.usage_limit_pause);
   assert.equal(pause.provider, 'gemini-plan');
   assert.deepEqual(pause.prompts, ['build it']);
-  assert.match(followUp.text, /^Automatic message from OAR: the work was paused at what looked like the Gemini plan limit\./);
+  assert.match(followUp.text, /^Automatic message from OAR: the work was paused at what looked like the Antigravity limit\./);
   assert.doesNotMatch(followUp.text, /Claude/);
   const state = app.service.getPause('conv-1');
-  assert.deepEqual([state.provider, state.providerLabel, state.label, state.auto, state.resumeAt], ['gemini-plan', 'Gemini plan', 'limit', false, null]);
+  assert.deepEqual([state.provider, state.providerLabel, state.label, state.auto, state.resumeAt], ['gemini-plan', 'Antigravity', 'limit', false, null]);
   // Held: no worker takes it, even years later.
   const stmts = createMessageRepository(app.db);
   assert.equal(stmts.findPendingForWorker.get('2031-01-01T00:00:00.000Z', 'sid-1'), undefined);

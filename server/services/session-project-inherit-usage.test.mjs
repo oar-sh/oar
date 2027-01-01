@@ -521,6 +521,7 @@ const MENTIONS = {
   'services/project-usage-snapshot.mjs': { reads: 1, turns: 2, held: 1 },
   'services/project-usage.mjs': { reads: 3, turns: 8, links: 4, held: 1 },
   'services/project-warnings.mjs': { links: 2 },
+  'services/relay-schedule-service.mjs': { links: 3 },
   'services/session-project-ref.mjs': { turns: 5, links: 12, filings: 1, pending: 2 },
 };
 const COUNTED = {

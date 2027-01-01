@@ -116,12 +116,25 @@ function lostToFailure(card, previous) {
   return unread(card) && !!previous && !unread(previous);
 }
 
+// The cards whose live figure (Cursor's dashboard, Grok's plan quota,
+// DeepSeek's balance) is read apart from their turn snapshot, and the
+// sources a card with that figure carries.
+const LIVE_FIGURE_SOURCES = { cursor: ['live'], grok: ['live'], deepseek: ['live', 'cache'] };
+const hasLiveFigure = (id, card) => (LIVE_FIGURE_SOURCES[id] || []).includes(card?.source);
+
+// A card the relay did not read live, without the live figure the kept one
+// has: its time is its snapshot's, and a newer turn is no newer figure.
+function losesLiveFigure(id, card, previous, live) {
+  return !live.has(id) && !hasLiveFigure(id, card) && hasLiveFigure(id, previous);
+}
+
 /**
  * The next report from the kept one and a relay answer. The answer names the
  * cards there are. Per card the newer reading stays: one the answer read live
  * (`live`), else the one with the later read time; a card the relay has not
  * read yet replaces nothing we hold. An unavailable or failed card never
- * replaces a good one: that is a failed read (failedLiveCards names it).
+ * replaces a good one: that is a failed read (failedLiveCards names it). A
+ * card not read live and without its live figure keeps a kept one that has it.
  */
 export function mergeUsageReports(kept, answer, { now = Date.now() } = {}) {
   const next = usageReportToKeep(answer);
@@ -135,7 +148,7 @@ export function mergeUsageReports(kept, answer, { now = Date.now() } = {}) {
     const keptAt = kept?.fetchedAt?.[id] || null;
     const answerAt = next.fetchedAt[id] || (live.has(id) ? new Date(now).toISOString() : null);
     const newer = live.has(id) || !keptAt || (answerAt !== null && validTime(answerAt) >= validTime(keptAt));
-    if (!previous || (newer && !lostToFailure(card, previous))) {
+    if (!previous || (newer && !lostToFailure(card, previous) && !losesLiveFigure(id, card, previous, live))) {
       if (answerAt) fetchedAt[id] = answerAt;
       return card;
     }
@@ -163,10 +176,18 @@ export function usageCardAge(report, provider, now = Date.now()) {
   return at === null ? null : Math.max(0, now - at);
 }
 
-/** Whether a card is due for a live read: never read, or older than USAGE_STALE_MS. */
+/**
+ * Whether a card is due for a live read: never read, or older than
+ * USAGE_STALE_MS. A card whose time is its turn snapshot's, without its live
+ * figure, is due too: only a live read gives that figure.
+ */
 export function usageCardIsStale(report, provider, now = Date.now()) {
-  const age = usageCardAge(report, provider, now);
-  return age === null || age > USAGE_STALE_MS;
+  const id = normalizeUsageProvider(provider);
+  const age = usageCardAge(report, id, now);
+  const card = cardsById(report).get(id);
+  const snapshotOnly = !!LIVE_FIGURE_SOURCES[id] && !!card && !hasLiveFigure(id, card)
+    && !!card.capturedAt && report?.fetchedAt?.[id] === card.capturedAt;
+  return age === null || age > USAGE_STALE_MS || snapshotOnly;
 }
 
 /** "just now", "3 min ago", "2 h ago", "4 d ago". */

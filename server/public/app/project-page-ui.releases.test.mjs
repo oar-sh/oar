@@ -366,6 +366,21 @@ test('nested: an open group unfolded, a released one folded; one folded or opene
   }
 });
 
+test('nested: the Single slices of no group (added to a released group\'s milestone since) stay folded by hand through a page read; that milestone, left with none, is not drawn in its group', async () => {
+  window.localStorage.clear();
+  try {
+    await load([SHED(), BEDS()], [SHIPPED_SHED()]);
+    assert.deepEqual([foldOf('mil_s'), foldsOpen('singles:')], [null, [true]]);
+    clickHead('singles:');
+    assert.deepEqual(keptFolds().closed, ['singles:']);
+    await load([SHED(), BEDS()], [SHIPPED_SHED()]);
+    assert.deepEqual([keptFolds().closed, foldsOpen('singles:')], [['singles:'], [false]], 'the read keeps it');
+    ui.closeProjectPage();
+  } finally {
+    window.localStorage.clear();
+  }
+});
+
 test('nested: a page search opens the groups (also a folded one and its folded Single slices) to what it finds; cleared, they are as before', async () => {
   window.localStorage.clear();
   try {

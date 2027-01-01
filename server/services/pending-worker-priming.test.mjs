@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createPendingWorkerPriming } from './pending-worker-priming.mjs';
+import { setRelayStoppingWorkers } from './session-worker-stop-service.mjs';
 
 // The primer over fakes. The shutdown flag is the runtime's let: it throws if
 // read while the primer is made; afterwards it is read at each call.
@@ -46,4 +47,15 @@ test('launches no worker once the shutdown began', async () => {
   state.shutdown = true;
   await pendingWorkerPrimer('test');
   assert.deepEqual(launched, []);
+});
+
+test('launches no worker while the relay waits for its workers to stop, and again after', async (t) => {
+  t.after(() => setRelayStoppingWorkers(false));
+  const { pendingWorkerPrimer, launched } = harness();
+  setRelayStoppingWorkers(true);
+  await pendingWorkerPrimer('test');
+  assert.deepEqual(launched, []);
+  setRelayStoppingWorkers(false);
+  await pendingWorkerPrimer('test');
+  assert.deepEqual(launched, ['session-1']);
 });

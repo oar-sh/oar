@@ -45,9 +45,12 @@ test('config.json is written and kept owner-only (M3)', () => {
 });
 
 test('baseline security headers are set on every response (M7)', () => {
-  assert.match(source, /res\.setHeader\('X-Content-Type-Options', 'nosniff'\)/);
-  assert.match(source, /res\.setHeader\('X-Frame-Options', 'SAMEORIGIN'\)/);
-  assert.match(source, /res\.setHeader\('Referrer-Policy', 'no-referrer'\)/);
+  // The headers themselves are services/file-serving.mjs applyBaselineHeaders (baseline-headers.test.mjs).
+  assert.match(source, /applyBaselineHeaders\(req, res\);/);
+  const helper = fs.readFileSync(fileURLToPath(new URL('./services/file-serving.mjs', import.meta.url)), 'utf8');
+  assert.match(helper, /res\.setHeader\('X-Content-Type-Options', 'nosniff'\)/);
+  assert.match(helper, /res\.setHeader\('X-Frame-Options', 'SAMEORIGIN'\)/);
+  assert.match(helper, /res\.setHeader\('Referrer-Policy', 'no-referrer'\)/);
 });
 
 test('the app shell carries the page CSP (frame-ancestors \'self\' among it): the page, a shared link\'s reader and "Preview as shared" (§13.4)', () => {

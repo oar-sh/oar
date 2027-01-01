@@ -157,7 +157,7 @@
   "settings.windows.part.trigger": "觸發器",
   "settings.windows.part.unreadable": "無法讀取",
   "settings.windows.part.user": "帳戶",
-  "settings.windows.part.workingDirectory": "工作資料夾",
+  "settings.windows.part.workingDirectory": "工作目錄",
   "settings.windows.readError": "無法讀取開機工作：{error}",
   "settings.windows.readFailed": "無法讀取 Windows 自動啟動設定。",
   "settings.windows.readFailedWith": "無法讀取 Windows 自動啟動設定：{error}",

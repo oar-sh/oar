@@ -319,7 +319,7 @@ test('the tabs and their cards go A to Z by the tab caption, whatever order the 
     { provider: 'claude-api', label: 'Claude API' },
     { provider: 'openai', label: 'OpenAI images' }, // i18n-ignore: fixture data
     { provider: 'deepseek', label: 'DeepSeek' },
-    { provider: 'gemini-plan', label: 'Gemini (Google AI plan)' }, // i18n-ignore: fixture data
+    { provider: 'gemini-plan', label: 'Antigravity (Google AI plan)' }, // i18n-ignore: fixture data
     { provider: 'cursor', label: 'Cursor' },
     { provider: 'gemini', label: 'Gemini' },
     { provider: 'claude-cloud', label: 'Claude Cloud' },
@@ -328,11 +328,11 @@ test('the tabs and their cards go A to Z by the tab caption, whatever order the 
   const tabs = [...html.matchAll(/data-usage-tab="([^"]+)"[^>]*>([^<]*)</g)].map((match) => [match[1], match[2]]);
   const captions = tabs.map(([, caption]) => caption);
   assert.deepEqual(captions, sortTabsByLabel(captions, (caption) => caption));
-  assert.deepEqual(captions, ['Claude', 'Claude API', 'Claude Cloud', 'Copilot', 'Cursor', 'DeepSeek', 'Gemini', tEn('usage.tab.geminiPlan'), 'Grok', 'OpenAI API', 'OpenAI images']); // i18n-ignore: fixture data
+  assert.deepEqual(captions, [tEn('usage.tab.geminiPlan'), 'Claude', 'Claude API', 'Claude Cloud', 'Copilot', 'Cursor', 'DeepSeek', 'Gemini', 'Grok', 'OpenAI API', 'OpenAI images']); // i18n-ignore: fixture data
   // The cards follow, and with no chat provider the first tab is the one shown.
   const panels = [...html.matchAll(/data-usage-panel="([^"]+)"/g)].map((match) => match[1]);
   assert.deepEqual(panels, tabs.map(([id]) => id));
-  assert.doesNotMatch(panelHtml(html, 'claude'), /\shidden/);
+  assert.doesNotMatch(panelHtml(html, 'gemini-plan'), /\shidden/);
 });
 
 test('the Claude account renders as email · plan under the card title', () => {
@@ -1195,7 +1195,7 @@ test('a column in the first or last fifth opens its tooltip towards the middle, 
 test('a card action renders as a button with its tooltip; a bad id or a busy one is handled', () => {
   const card = {
     provider: 'gemini-plan',
-    label: 'Gemini (Google AI plan)', // i18n-ignore: fixture data
+    label: 'Antigravity (Google AI plan)', // i18n-ignore: fixture data
     status: 'ok',
     source: 'worker',
     meters: [],
@@ -1209,7 +1209,7 @@ test('a card action renders as a button with its tooltip; a bad id or a busy one
   // No tone: the neutral look; amber only for tone 'warn'.
   assert.match(html, /<button type="button" class="relay-toast-action plan-usage-action plan-usage-action-neutral" data-usage-action="gemini-plan-quota-check" data-provider="gemini-plan" title="That call sends Google telemetry\.">Check quota now<\/button>/);
   assert.doesNotMatch(html, /Nope|<script>/);
-  assert.match(html, /data-usage-tab="gemini-plan"[^>]*>Gemini plan</);
+  assert.match(html, /data-usage-tab="gemini-plan"[^>]*>Antigravity</);
   assert.match(html, /not reported over ACP/);
   const busy = renderPlanUsageHtml({ providers: [{ ...card, actions: [{ ...card.actions[0], label: tEn('usage.action.checkingQuota'), busy: true }] }] }, { now: NOW });
   assert.match(busy, /data-usage-action="gemini-plan-quota-check"[^>]* disabled aria-busy="true">Checking quota…/);
@@ -1226,7 +1226,7 @@ test('a card action renders as a button with its tooltip; a bad id or a busy one
 test('a card action with a hint shows it as a visible line beside the button (escaped), not only as a tooltip', () => {
   const card = {
     provider: 'gemini-plan',
-    label: 'Gemini (Google AI plan)', // i18n-ignore: fixture data
+    label: 'Antigravity (Google AI plan)', // i18n-ignore: fixture data
     status: 'ok',
     source: 'worker',
     meters: [],

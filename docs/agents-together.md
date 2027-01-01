@@ -271,7 +271,7 @@ in Settings → MCP servers on the target relay; `relay_info` lists them in `mcp
 off unless the relay's Tools defaults give it on, so an agent can switch it on only where they do
 (`TOOL_ABOVE_DEFAULT`). A name the relay does not have is refused (400, `MCP_UNKNOWN`), and so is a
 provider that is not wired yet (409, `MCP_NOT_WIRED`; Claude, Claude API, DeepSeek, the OpenAI and
-Gemini API sessions, Gemini (Google AI plan) and Grok are), a server disabled there (403, `MCP_DISABLED`) and a relay of an older OAR
+Gemini API sessions, Antigravity (Google AI plan) and Grok are), a server disabled there (403, `MCP_DISABLED`) and a relay of an older OAR
 (409, `MCP_NOT_SUPPORTED_THERE`). On applies from the next turn, off at once. `list_sessions` names
 the servers on in `mcp`; `read_session` lists each server the session could use, with `on`,
 `available` and a `reason` when it is not (`not_wired`, `disabled`, `secret_missing`,
@@ -707,6 +707,23 @@ Archiving a session ends the schedules that fire into it and the ones it set, an
 that was already queued there; compacting it moves
 them to the new conversation. A conversation holds at most 20. Schedules live on the relay that runs the session; a paired relay keeps its own.
 
+A repeating schedule an agent sets ends by itself: at its `ends_at` (an ISO time with a zone, at
+most a year ahead), or else 7 days after it was set or last renewed. 24 hours before that end, one
+*[relay schedule …]* message tells the session that set it; `schedule` with `renew: true` and
+`schedule_id` (nothing else) moves the end to 7 days from then, for schedules the agent set; one
+that fires into another session asks first, as `schedule` with `session` does.
+It also ends when the project slice its target session is linked to is verified, merged or dropped.
+That is checked each time it fires, and only for a project kept on this relay: a slice of a project
+on a paired relay ends its schedules through the 7-day lifetime. These ends send no message and
+start no turn; `list_schedules` shows `endedAt` and `endReason` (`expired`, `slice-verified`,
+`slice-merged`, `slice-dropped`) for an hour, and `expiresAt` while one runs. One-off schedules
+have no such end. A schedule an agent sets is agent-set even in the owner's own turn.
+
+`list_schedules` takes a session's full id or the start of it (an unknown one answers 404, one that
+starts more than one id 400). With `all: true` it lists every session's schedules on the relay, read
+only; that is off until the owner turns on the setting `relay_schedules_list_all` (while off, it
+answers 403). `unschedule` still ends only what it did before.
+
 ## Questions that don't block
 
 An agent's own question tool (`ask_user`, a card the session waits on) stops its work until you
@@ -895,7 +912,8 @@ Such a session shows at the milestone, on the project page and in `read_project`
 
 **Adding to a slice's notes.** `update_slice` with `append_note: "Checked the migration on a copy."`
 adds the text at the end of the slice's notes as its own paragraph, dated and signed with the
-session that wrote it (the owner's own append is signed "the owner"). It needs no agent right, as
+session that wrote it (the owner's own append is signed "the owner", a paired relay's agent's
+"agent on <relay>", with no session id). It needs no agent right, as
 it takes nothing away, and two agents' appends both land; `notes` still replaces the whole text
 and needs the right to plan, and the two do not go together in one call. The notes keep their limit
 of 20,000 characters: an append that would pass it is refused (400 `PROJECT_TOO_LONG`) with the
@@ -1258,8 +1276,9 @@ deleted; its items may still move out, its record of what shipped stays.
 
 Two safe defaults beyond the plan right: only the owner reopens a released group, and only the
 owner closes a group with no slices. Several groups may be open at once. `next_slice` takes the
-ready slices of the open groups first, in the groups' order, then the rest as before, and names
-the group in `releaseGroup`. `read_project` lists the groups (`releaseGroups`: merged counts and the
+ready slices of the open groups first, in release order (the oldest version first, by the key read
+as a version, whatever order the page shows; groups whose key is no version follow in their stored
+order), then the rest as before, and names the group in `releaseGroup`. `read_project` lists the groups (`releaseGroups`: merged counts and the
 open slices) and each slice its `releaseGroupId`; usage adds up per group too. Closing a group
 tells a `project_changed` subscription (`release_closed`). On a paired relay's project page the
 release steps are not offered: they run on the home relay's page, or through `update_project`. A

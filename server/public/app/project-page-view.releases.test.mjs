@@ -6,9 +6,10 @@ import { applySchema } from '../../db-schema.mjs';
 import { createProjectPage } from '../../services/project-page.mjs';
 import { createProjectParts } from '../../services/project-tool.mjs';
 import {
-  keyList, pageModel, releaseCloseDialogNode, releaseGroupDialogNode, releaseMembersDialogNode, releaseMenuItems, releaseMergedText, releaseNotesDialogNode, releasesModel, renderProjectPage,
+  keyList, pageModel, releaseCloseDialogNode, releaseGroupDialogNode, releaseMembersDialogNode, releaseMenuItems, releaseNotesDialogNode, releasesModel, renderProjectPage,
   sliceMenuItems, sliceReleaseGroupDialogNode,
 } from './project-page-view.mjs';
+import { releaseMergedText } from './project-page-releases.mjs';
 import { tEn } from './i18n-test-helper.mjs';
 
 // Release groups on the project page: the section above the milestones, the
@@ -67,6 +68,23 @@ test('releasesModel: each group with its state, counts, open slice keys, members
   assert.equal(open.release, null);
   assert.deepEqual(shipped.release, { releaseVersion: '1.3.0', commit: '0123456789ab', tag: 'v1.3.0', notes: '## 1.3.0\n- Shed' });
   assert.equal(shipped.notesDraft, '');
+  // A released group is frozen to its record: the head counts what it shipped, a slice sent back since has its line.
+  assert.deepEqual([shipped.mergedText, shipped.sinceText, open.sinceText], [tEn('project.release.shipped', { count: 0 }), '', '']);
+  const sentBack = SHIPPED();
+  sentBack.release.shipped = [{ sliceId: 'slc_s1', key: 's1' }, { sliceId: 'slc_s2', key: 's2' }];
+  sentBack.release.dropped = [{ sliceId: 'slc_s3', key: 's3' }];
+  sentBack.open = [{ id: 'slc_s1', key: 's1', title: 'S1', state: 'in_progress', merged: 'none' }];
+  const [later] = releasesModel([sentBack]).groups;
+  const headline = `${tEn('project.release.shipped', { count: 2 })} · ${tEn('project.release.dropped', { count: 1 })}`;
+  const since = tEn('project.release.since', { slices: tEn('project.release.notMerged', { key: 's1', state: tEn('project.state.inProgress') }) });
+  assert.equal(headline, '2 shipped · 1 dropped');
+  assert.equal(since, 'Since the release: s1 not merged (In progress)');
+  assert.equal(later.mergedText, headline);
+  assert.equal(later.sinceText, since);
+  const row = renderProjectPage(document, page({ releaseGroups: [sentBack] })).querySelector('.project-release[data-release-id="rel_s"]');
+  assert.equal(row.querySelector('.project-release-merged').textContent, headline);
+  assert.equal(row.querySelector('.project-release-since').textContent, since);
+  assert.equal(row.querySelector('.project-release-open'), null);
   const read = releasesModel([OPEN()], { can: () => false });
   assert.deepEqual([read.add, read.groups[0].menu], [false, false]);
   assert.deepEqual(releasesModel(null), { groups: [], add: false, sorted: false, hint: '' });

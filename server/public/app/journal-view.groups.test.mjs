@@ -354,7 +354,7 @@ test('a refused move says why and reloads the list', async () => {
 });
 
 test('the picker lists the groups by name and makes a new one; a pick moves the conversation', async () => {
-  journal.openConversationGroupPicker('conv-solo');
+  await journal.openConversationGroupPicker('conv-solo');
   const picker = document.getElementById('conv-group-picker');
   assert.ok(picker, 'the picker opened');
   const choices = [...picker.querySelectorAll('[data-group-choice]')].map((node) => [node.dataset.groupChoice, node.querySelector('.conv-group-choice-name').textContent]);
@@ -365,7 +365,7 @@ test('the picker lists the groups by name and makes a new one; a pick moves the 
   const moved = requests.find((request) => request.method === 'PUT' && request.path === '/api/conversation/conv-solo/group');
   assert.deepEqual(moved.body, { groupId: HAND });
 
-  journal.openConversationGroupPicker('conv-docs');
+  await journal.openConversationGroupPicker('conv-docs');
   const input = document.getElementById('conv-group-create-input');
   input.value = 'Night batch';
   document.getElementById('conv-group-create-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
@@ -375,6 +375,86 @@ test('the picker lists the groups by name and makes a new one; a pick moves the 
   assert.deepEqual(created.body, { name: 'Night batch', conversationIds: ['conv-docs'] });
 });
 
+test('the picker lists every group of the relay, also those no loaded row shows, A to Z with their total counts', async () => {
+  // The relay's list: the loaded groups with all their members, a group whose
+  // sessions are all idle and unloaded (what 🔥 leaves out), one with only
+  // archived sessions.
+  routes['/api/conversation-groups'] = () => ({ ok: true, groups: [
+    { id: 'grp_idle10', name: 'img10', memberCount: 6 },
+    { id: GROUP, name: 'Release lead', memberCount: 9 },
+    { id: 'grp_archived2', name: 'img2', memberCount: 2 },
+    { id: HAND, name: 'Sample batch', memberCount: 1 },
+  ] });
+  try {
+    await journal.openConversationGroupPicker('conv-solo');
+    const choices = [...document.querySelectorAll('#conv-group-picker [data-group-choice]')]
+      .map((node) => [node.dataset.groupChoice, node.querySelector('.conv-group-choice-count').textContent]);
+    assert.deepEqual(choices, [
+      ['grp_archived2', '2 sessions'], ['grp_idle10', '6 sessions'], [GROUP, '9 sessions'], [HAND, '1 session'],
+    ]);
+    assert.ok(requests.some((request) => request.method === 'GET' && request.path === '/api/conversation-groups'));
+  } finally {
+    delete routes['/api/conversation-groups'];
+  }
+});
+
+test('the picker opens at once with the loaded groups, refills when the relay answers, and drops a late answer', async () => {
+  const pending = [];
+  routes['/api/conversation-groups'] = () => new Promise((resolve) => pending.push(resolve));
+  const relayList = { ok: true, groups: [{ id: 'grp_idle10', name: 'img10', memberCount: 6 }, { id: GROUP, name: 'Release lead', memberCount: 9 }] };
+  const choicesNow = () => [...document.querySelectorAll('#conv-group-picker [data-group-choice]')]
+    .map((node) => [node.dataset.groupChoice, node.querySelector('.conv-group-choice-count').textContent, node.disabled]);
+  const answer = async () => { await flush(); pending.shift()(relayList); await flush(); await flush(); };
+  store.closeSummaryModal();
+  try {
+    // Drawn before the answer: the loaded groups, the current one marked.
+    const opening = journal.openConversationGroupPicker('conv-docs');
+    assert.ok(document.getElementById('conv-group-picker'), 'drawn before the relay answers');
+    assert.deepEqual(choicesNow(), [[GROUP, '3 sessions · current', true], [HAND, '1 session', false]]);
+    const input = document.getElementById('conv-group-create-input');
+    input.value = 'Night';
+    await flush(); // the picker's first focus has run
+    document.querySelector(`#conv-group-picker [data-group-choice="${HAND}"]`).focus();
+    await answer();
+    await opening;
+    // Refilled A to Z with the totals; the mark and the New group field stay,
+    // and so does the focus: an Enter now still picks the group it was on.
+    assert.deepEqual(choicesNow(), [['grp_idle10', '6 sessions', false], [GROUP, '9 sessions · current', true], [HAND, '1 session', false]]);
+    assert.equal(document.activeElement?.dataset.groupChoice, HAND, 'the focus stays on its group');
+    assert.equal(document.getElementById('conv-group-create-input'), input);
+    assert.equal(input.value, 'Night');
+    store.closeSummaryModal();
+
+    // Typing a new name: the refill leaves the focus in the field.
+    const typing = journal.openConversationGroupPicker('conv-docs');
+    await flush();
+    document.getElementById('conv-group-create-input').focus();
+    await answer();
+    await typing;
+    assert.equal(document.activeElement, document.getElementById('conv-group-create-input'));
+    store.closeSummaryModal();
+
+    // Closed before the answer: nothing opens again.
+    const closed = journal.openConversationGroupPicker('conv-solo');
+    store.closeSummaryModal();
+    await answer();
+    await closed;
+    assert.equal(document.getElementById('conv-group-picker'), null);
+    assert.equal(document.getElementById('summary-modal').classList.contains('visible'), false);
+
+    // Another modal opened meanwhile: it stays as it is.
+    const replaced = journal.openConversationGroupPicker('conv-solo');
+    store.openSummaryModal({ title: 'Other', bodyHtml: '<p id="other-modal">Other</p>' });
+    await answer();
+    await replaced;
+    assert.ok(document.getElementById('other-modal'), 'the other modal is untouched');
+    assert.equal(document.getElementById('conv-group-picker'), null);
+    store.closeSummaryModal();
+  } finally {
+    delete routes['/api/conversation-groups'];
+  }
+});
+
 test('after a dissolve the picker no longer offers the dead group', async () => {
   // The relay dissolved the hand-made group: its row is a plain row now, and
   // the next list fetch carries no such group.
@@ -382,7 +462,7 @@ test('after a dissolve the picker no longer offers the dead group', async () => 
   rows[4].groupRole = null;
   await journal.refreshConversations({ preservePagination: false });
   assert.equal(store.conversationGroups[HAND], undefined, 'the group map forgets it');
-  journal.openConversationGroupPicker('conv-solo');
+  await journal.openConversationGroupPicker('conv-solo');
   const choices = [...document.querySelectorAll('#conv-group-picker [data-group-choice]')].map((node) => node.dataset.groupChoice);
   assert.deepEqual(choices, [GROUP]);
   // The stored fold choice of a group that is merely not loaded stays.

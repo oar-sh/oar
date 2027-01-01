@@ -247,10 +247,10 @@ test('oak\'s page of tin\'s project, drawn nested: each group with its milestone
   assert.equal(byId[open].querySelector('.project-release-fold').open, true, 'an open group unfolded');
   assert.equal(byId[shipped].querySelector('.project-release-fold').open, false, 'a released group folded');
   assert.deepEqual(keysIn(byId[shipped]), [fx.milestone('m4').id]);
-  // t2: under 1.3.0's Single slices, greyed in Fencing with "→ 1.3.0".
+  // t2: under 1.3.0's Single slices; Fencing counts it on one line for 1.3.0, no greyed row.
   assert.deepEqual([...byId[late].querySelectorAll('.project-release-singles li.project-slice[data-slice-id]')].map((row) => row.dataset.sliceId), [fx.slice('t2').id]);
-  const ghost = byId[open].querySelector(`[data-elsewhere-slice-id="${fx.slice('t2').id}"]`);
-  assert.equal(ghost.querySelector('.project-slice-release').textContent, '→ 1.3.0');
+  assert.equal(byId[open].querySelector(`[data-elsewhere-slice-id="${fx.slice('t2').id}"]`), null);
+  assert.equal(byId[open].querySelector(`[data-milestone-id="${fx.milestone('m2').id}"] p.project-page-empty`).textContent, `${tEn('project.slice.elsewhere', { group: '1.3.0' })} · ${tEn('project.count.slices', { count: 1 })}`);
   assert.equal(root.querySelectorAll(`li.project-slice[data-slice-id="${fx.slice('t2').id}"]`).length, 1, 'shown once as active');
   // The milestone in no group below its heading.
   assert.equal(root.querySelector('.project-ungrouped-title').textContent, tEn('project.milestones.ungrouped'));

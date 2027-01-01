@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'child_process';
 import {
   migrateStateToOarRoot,
 } from '../server/services/oar-state-migration-service.mjs';
-import { readConfiguredDataDir, resolveDataDir, resolveUploadDir } from '../server/services/data-dir-resolution.mjs';
+import { ensureOwnerOnlyDir, openOwnerOnlyLog, readConfiguredDataDir, readableByOthersWarnings, resolveDataDir, resolveUploadDir } from '../server/services/data-dir-resolution.mjs';
 import { RELAY_STOP_EXIT_CODE } from '../server/relay-exit-codes.mjs';
 import { RELAY_SUPERVISOR_STATE_FILE } from '../server/relay-self-restart.mjs';
 import { RESCUE_DIR_NAME, TAKEOVER_PROGRESS_FILE } from '../server/services/earlier-database-service.mjs';
@@ -121,9 +121,15 @@ function readJsonFile(filePath) {
   }
 }
 
-function openAppendFileDescriptor(filePath) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  return fs.openSync(filePath, 'a');
+// The relay's output: 0600 in a 0700 folder (Linux and macOS). A chmod
+// that fails never fails the start: the file is then opened as it is.
+export function openAppendFileDescriptor(filePath, { fsImpl = fs, open = openOwnerOnlyLog } = {}) {
+  try {
+    return open(filePath);
+  } catch {
+    fsImpl.mkdirSync(path.dirname(filePath), { recursive: true });
+    return fsImpl.openSync(filePath, 'a');
+  }
 }
 
 /**
@@ -403,6 +409,8 @@ function cliContext(options = {}) {
     pid: process.pid,
     restartWaitMs: 60_000,
     stopWaitMs: 30_000,
+    // A relay that stops its session workers first gets their grace and this.
+    workerStopMarginMs: 5_000,
     // How long the Windows sweep waits for the relay's processes to end.
     treeWaitMs: 30_000,
     // How long it reads the lock again while a runtime it does not name runs.
@@ -492,6 +500,37 @@ async function recordOwnerHashInDatabase(ctx, dataDir, secretStore) {
   return false;
 }
 
+/**
+ * `oar setup --new-token --sign-out-browsers`: deletes every browser session
+ * and the push rows of their devices in the relay database. A running relay
+ * drops them when it restarts for the new token. Returns the count, or null
+ * when the database could not do it (said; the rotation stands).
+ */
+async function signOutBrowsersInDatabase(ctx, dataDir) {
+  const file = resolveDatabaseFile(dataDir);
+  if (file.created || file.dangling.length) return 0;
+  let db = null;
+  try {
+    if (linkWalRefusal(file.path)) throw new Error(`${file.path}-wal beside the link holds changes not yet written in`);
+    const Database = ctx.DatabaseImpl || (await import('better-sqlite3')).default;
+    db = new Database(sqliteFilePath(file.path), { fileMustExist: true, timeout: 5000 });
+    // IMMEDIATE: a relay write in between waits on the busy timeout, not SQLITE_BUSY_SNAPSHOT.
+    return db.transaction(() => {
+      const rows = db.prepare('SELECT id, device_id FROM browser_sessions').all();
+      const devices = new Set(rows.map((row) => String(row.device_id || '').trim()).filter(Boolean));
+      const dropPush = db.prepare('DELETE FROM push_subscriptions WHERE device_id = ?');
+      for (const device of devices) dropPush.run(device);
+      db.prepare('DELETE FROM browser_sessions').run();
+      return rows.length;
+    }).immediate();
+  } catch (error) {
+    ctx.logger.error(`[oar] The new token is in force, but the browsers could not be signed out (${error?.code || error?.message || error}): use "Sign out all other browsers" in Settings → Security.`);
+    return null;
+  } finally {
+    try { db?.close(); } catch {}
+  }
+}
+
 // The relay's port from the config, and the cli agent token the `oar` CLI
 // calls it with (derived from the relay's agent key; never the owner token).
 function endpointOf(config, token = '') {
@@ -540,17 +579,26 @@ async function pollUntil(check, { waitMs, pollMs }) {
   }
 }
 
+// A relay that stops its session workers first (`graceMs` in its answer) is
+// given their grace period and `workerStopMarginMs`, then the usual wait.
+async function pollStopped(ctx, asked, check) {
+  const grace = asked?.graceMs;
+  if (grace !== null && await pollUntil(check, { waitMs: grace + ctx.workerStopMarginMs, pollMs: ctx.pollMs })) return true;
+  return pollUntil(check, { waitMs: ctx.stopWaitMs, pollMs: ctx.pollMs });
+}
+
 /**
  * Asks the relay to stop or restart itself; it does so once no turn is
  * running, or at once with `immediate` (`--now` of a relay without a service).
- * Null when it refused; `noAnswer` when it did not answer at all.
+ * `stopWorkers`: it asks its session workers to stop first. Null when it
+ * refused; `noAnswer` when it did not answer at all.
  */
-async function requestShutdown(ctx, endpoint, restart, { immediate = false, noAnswer = null } = {}) {
+async function requestShutdown(ctx, endpoint, restart, { immediate = false, stopWorkers = false, noAnswer = null } = {}) {
   try {
     const response = await ctx.fetchImpl(`http://localhost:${endpoint.port}/api/relay/shutdown`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${endpoint.token}` },
-      body: JSON.stringify({ restart, reason: 'oar-cli', requestedBy: 'oar-cli', ...(immediate ? { immediate: true } : {}) }),
+      body: JSON.stringify({ restart, reason: 'oar-cli', requestedBy: 'oar-cli', ...(immediate ? { immediate: true } : {}), ...(stopWorkers ? { stopWorkers: true } : {}) }),
       signal: AbortSignal.timeout(5000),
     });
     if (response?.status === 403) {
@@ -559,10 +607,12 @@ async function requestShutdown(ctx, endpoint, restart, { immediate = false, noAn
       return null;
     }
     if (!response?.ok) return null;
-    const queue = (await Promise.resolve(response.json?.()).catch(() => null))?.queue || {};
+    const answer = await Promise.resolve(response.json?.()).catch(() => null);
+    const queue = answer?.queue || {};
     const busy = ['pendingCount', 'processingCount', 'parkedCount'].some((key) => Number(queue[key]) > 0);
     if (busy) ctx.logger.log('[oar] Waiting for the relay\'s running turns to finish …');
-    return { busy };
+    const grace = answer?.workerStopGraceMs;
+    return { busy, graceMs: typeof grace === 'number' && grace >= 0 ? grace : null };
   } catch {
     return noAnswer;
   }
@@ -1297,15 +1347,13 @@ async function stopWindowsRelay(ctx, paths, { now }) {
     const refused = await confirmCutOff(ctx, STOP_NOW_QUESTION, `${command} stop --now`);
     if (refused) return refused;
   }
-  if (!(await requestShutdown(ctx, relay.endpoint, false, { immediate: now }))) {
+  const asked = await requestShutdown(ctx, relay.endpoint, false, { immediate: now, stopWorkers: true });
+  if (!asked) {
     logger.error('[oar] The relay did not accept the stop request.');
     return { code: 1, reason: 'stop-refused' };
   }
   const main = [before.supervisor, before.runtime].filter(Boolean);
-  const down = await pollUntil(
-    async () => (await probeRelayPort({ ...relay.endpoint, fetchImpl: ctx.fetchImpl })) === 'none' && await tree.gone(main),
-    { waitMs: ctx.stopWaitMs, pollMs: ctx.pollMs },
-  );
+  const down = await pollStopped(ctx, asked, async () => (await probeRelayPort({ ...relay.endpoint, fetchImpl: ctx.fetchImpl })) === 'none' && await tree.gone(main));
   if (!down && !now) {
     logger.log(`[oar] The relay is still busy; it stops by itself when its running turns finish (at once: ${command} stop --now). Its session workers keep running then; ${command} stop ends them once it has stopped.`);
     return { code: 0, reason: 'stop-queued' };
@@ -1460,15 +1508,13 @@ export async function runStop(options = {}) {
     const refused = await confirmCutOff(ctx, STOP_NOW_QUESTION, `${oarCommand(paths)} stop --now`);
     if (refused) return refused;
   }
-  if (!(await requestShutdown(ctx, relay.endpoint, false, { immediate: now }))) {
+  const asked = await requestShutdown(ctx, relay.endpoint, false, { immediate: now, stopWorkers: true });
+  if (!asked) {
     if (viaService) return stopService(ctx, paths);
     logger.error('[oar] The relay did not accept the stop request.');
     return { code: 1, reason: 'stop-refused' };
   }
-  const closed = await pollUntil(
-    async () => (await probeRelayPort({ ...relay.endpoint, fetchImpl: ctx.fetchImpl })) === 'none',
-    { waitMs: ctx.stopWaitMs, pollMs: ctx.pollMs },
-  );
+  const closed = await pollStopped(ctx, asked, async () => (await probeRelayPort({ ...relay.endpoint, fetchImpl: ctx.fetchImpl })) === 'none');
   const command = oarCommand(paths);
   const enabled = viaService ? ` The service stays enabled: it starts again at the next boot, or with: ${command} start` : '';
   logger.log(closed
@@ -1580,6 +1626,7 @@ async function collectStatus(ctx, paths = installPaths(ctx)) {
   status.ownerToken = ownerTokenState({ dataDir: relayDataDir(ctx, paths) });
   const holder = createWindowsPortCheck(ctx)(port);
   if (holder) status.warnings.push(windowsPortWarning(port, holder));
+  status.warnings.push(...readableByOthersWarnings({ dataDir: relayDataDir(ctx, paths), homeDir: ctx.homeDir, platform: ctx.platform }));
   return status;
 }
 
@@ -1847,6 +1894,7 @@ function strictPort(text) {
  * folder (relay-secrets.json). A fresh install gets a new token, shown once.
  * `--new-token` makes a new one through rotateOwnerToken; it needs a terminal
  * and the typed word NEW (friction against agents, not a boundary).
+ * `--sign-out-browsers` with it also signs every browser out.
  */
 export async function runSetup(options = {}) {
   const ctx = cliContext(options);
@@ -1857,6 +1905,10 @@ export async function runSetup(options = {}) {
   if (portText !== undefined && !portFlag) {
     logger.error('[oar] --port expects a number from 1 to 65535.');
     return { code: 2, reason: 'bad-port' };
+  }
+  if (has('--sign-out-browsers') && !has('--new-token')) {
+    logger.error('[oar] --sign-out-browsers goes with --new-token.');
+    return { code: 2, reason: 'sign-out-needs-new-token' };
   }
   if (has('--lan') && has('--local')) {
     logger.error('[oar] --lan and --local exclude each other.');
@@ -1932,6 +1984,10 @@ export async function runSetup(options = {}) {
       return { code: 1, reason: 'new-token-failed' };
     }
     await recordOwnerHashInDatabase(ctx, relayDataDir(ctx, paths), secretStore);
+    if (has('--sign-out-browsers')) {
+      const signedOut = await signOutBrowsersInDatabase(ctx, relayDataDir(ctx, paths));
+      if (signedOut !== null) logger.log(`[oar] ${signedOut} browser session${signedOut === 1 ? '' : 's'} signed out${running ? ' (in force once the relay has restarted)' : ''}.`);
+    }
   }
 
   let lan = existing?.localhostOnly === false;
@@ -1983,6 +2039,10 @@ export async function runSetup(options = {}) {
   }
   logger.log(`[oar] Wrote ${paths.configPath}`);
   paths = { ...paths, config };
+  // The data and log folders owner-only (0700), made when missing.
+  for (const dir of new Set([relayDataDir(ctx, paths), paths.logDir])) {
+    try { ensureOwnerOnlyDir(dir, { platform: ctx.platform, logger }); } catch (error) { logger.log(`[oar] ${dir} could not be made owner-only (${error?.code || error?.message || error})`); }
+  }
   if (endpointChanged) {
     // Until the relay has restarted it answers only on its earlier port.
     fs.mkdirSync(paths.dataDir, { recursive: true });
@@ -2030,6 +2090,7 @@ export async function runSetup(options = {}) {
   }
   if (newToken && running && !outcome?.ok) logger.log('[oar] The new token works once the relay has restarted: oar restart');
   warnWindowsPort(ctx, port, windowsHolder);
+  logger.log(`[oar] Host checklist (home folder, SSH login, backups, heap snapshots): ${HOST_CHECKLIST_URL}`);
   if (autostart?.code) {
     logger.error('[oar] The config is written; the autostart step did not go through (see above).');
     return { code: 1, reason: autostart.reason };
@@ -2045,6 +2106,7 @@ export async function runSetup(options = {}) {
 }
 
 const PACKAGE_NAME = '@oar-sh/oar';
+const HOST_CHECKLIST_URL = 'https://github.com/oar-sh/oar/blob/main/docs/security.md#host-checklist';
 
 /**
  * The detached helper `oar uninstall` leaves behind (`node -e`, arguments:

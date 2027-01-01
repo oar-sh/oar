@@ -70,8 +70,8 @@
   "usage.limit.cancelled": "Pausierter Turn abgebrochen.",
   "usage.limit.dayClock": "{day}, {clock}",
   "usage.limit.fallbackLabel": "Nutzungslimit",
-  "usage.limit.geminiResetNamed": "Limit des Gemini-Plans erreicht? — die letzte Kontingentprüfung nannte den Reset: {time}",
-  "usage.limit.geminiResume": "Limit des Gemini-Plans erreicht? — setz fort, sobald es zurückgesetzt ist",
+  "usage.limit.geminiResetNamed": "Antigravity-Limit erreicht? — die letzte Kontingentprüfung nannte den Reset: {time}",
+  "usage.limit.geminiResume": "Antigravity-Limit erreicht? — setz fort, sobald es zurückgesetzt ist",
   "usage.limit.nonePaused": "Kein Turn war pausiert.",
   "usage.limit.notSwitched": "Nicht gewechselt: {reason}",
   "usage.limit.paused": "Pausiert: {label} von {who} erreicht",
@@ -157,6 +157,6 @@
   "usage.subtitle.none": "Keine Verbrauchsdaten verfügbar",
   "usage.subtitle.reporting_one": "{count} Provider meldet",
   "usage.subtitle.reporting_other": "{count} Provider melden",
-  "usage.tab.geminiPlan": "Gemini-Plan",
+  "usage.tab.geminiPlan": "Antigravity",
   "usage.tabs.aria": "Provider für den Verbrauch"
 }

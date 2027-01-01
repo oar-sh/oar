@@ -8456,22 +8456,6 @@
     color: var(--muted);
     font-size: var(--fs-meta-xs);
   }
-  .repo-entry-actions {
-    display: flex;
-    gap: calc(3px * var(--ui-scale));
-    flex-wrap: wrap;
-    justify-content: flex-end;
-  }
-  .repo-entry-action {
-    border: 1px solid var(--border);
-    background: var(--bg3);
-    color: var(--text);
-    border-radius: calc(7px * var(--ui-scale));
-    padding: calc(4px * var(--ui-scale)) calc(5px * var(--ui-scale));
-    font-size: var(--fs-meta-sm);
-    text-decoration: none;
-    cursor: pointer;
-  }
   .repo-card {
     border: 1px solid var(--border);
     border-radius: calc(10px * var(--ui-scale));
@@ -9285,9 +9269,6 @@
     }
     .repo-entry-row {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .repo-entry-actions {
-      justify-content: flex-start;
     }
 
     #settings-modal, #summary-modal, #new-conversation-model-modal {
@@ -11413,13 +11394,13 @@
           <section id="gemini-plan-section" class="settings-row settings-row-column settings-gap" aria-labelledby="gemini-plan-section-title">
             <!-- What a new session of this provider gets (tools-settings-ui.js fills it). -->
             <div class="settings-help settings-gap-xs tools-provider-line" data-tools-provider-line="gemini-plan" hidden><span data-tools-provider-line-text></span> (<a href="#" data-tools-settings-link data-i18n="shell.settings.gemini.changeSettingsTools">change in Settings → Tools</a>)</div>
-            <label id="gemini-plan-section-title" for="gemini-plan-enabled-toggle" data-i18n="shell.settings.gemini.googleAiPlanAgy">Google AI plan (agy)</label>
-            <div class="settings-help" data-i18n="shell.settings.gemini.geminiChatsYourOwn">Gemini chats on your own Google AI plan, through Google's agy CLI on the relay host. agy runs its own agent; OAR starts it, sends your messages and shows its answers. You install agy yourself; OAR checks its version and checksum before every start.</div>
+            <label id="gemini-plan-section-title" for="gemini-plan-enabled-toggle" data-i18n="shell.settings.gemini.googleAiPlanAgy">Antigravity (agy)</label>
+            <div class="settings-help" data-i18n="shell.settings.gemini.geminiChatsYourOwn">Antigravity chats on your own Google AI plan, through Google's agy CLI on the relay host. agy runs its own agent; OAR starts it, sends your messages and shows its answers. You install agy yourself; OAR checks its version and checksum before every start.</div>
             <div class="settings-row settings-row-full settings-row-lead">
-              <label for="gemini-plan-enabled-toggle" data-i18n="shell.settings.gemini.enableGeminiGoogleAi">Enable Gemini (Google AI plan) for New Chat</label>
+              <label for="gemini-plan-enabled-toggle" data-i18n="shell.settings.gemini.enableGeminiGoogleAi">Enable Antigravity (Google AI plan) for New Chat</label>
               <input id="gemini-plan-enabled-toggle" type="checkbox">
             </div>
-            <div id="gemini-plan-agy-status" class="settings-help settings-provider-status" role="status" data-i18n="shell.settings.gemini.loadingGoogleAiPlan">Loading Google AI plan settings…</div>
+            <div id="gemini-plan-agy-status" class="settings-help settings-provider-status" role="status" data-i18n="shell.settings.gemini.loadingGoogleAiPlan">Loading Antigravity settings…</div>
             <div id="gemini-plan-install" class="settings-help" hidden>
               <span data-i18n="shell.settings.gemini.installAgyGoogleS">Install agy with Google's installer:</span> <a id="gemini-plan-install-docs" href="#" target="_blank" rel="noopener noreferrer" data-i18n="shell.settings.gemini.installPage">install page</a> ·
               <a id="gemini-plan-install-releases" href="#" target="_blank" rel="noopener noreferrer" data-i18n="shell.settings.gemini.releases">releases</a>
@@ -11539,7 +11520,7 @@
             <input id="qwen-image-workspace-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="As Model Studio shows it" aria-label="Model Studio workspace id" data-i18n-attr="placeholder:shell.settings.qwen.modelStudioShows;aria-label:shell.settings.qwen.modelStudioWorkspaceId">
             <label for="qwen-image-region-select" class="settings-gap-sm" data-i18n="shell.settings.qwen.region">Region</label>
             <select id="qwen-image-region-select" aria-describedby="qwen-image-frankfurt-note"></select>
-            <div id="qwen-image-frankfurt-note" class="settings-help" data-i18n="shell.settings.qwen.frankfurtRunsUnderGlobal">Frankfurt runs under the Global scope; it is not an EU-only option.</div>
+            <div id="qwen-image-frankfurt-note" class="settings-help" data-i18n="common.qwenFrankfurtGlobal">Frankfurt runs under the Global scope; it is not an EU-only option.</div>
             <label for="qwen-image-scope-select" class="settings-gap-sm" data-i18n="shell.settings.qwen.scope">Scope</label>
             <select id="qwen-image-scope-select" aria-describedby="qwen-image-scope-help"></select>
             <div id="qwen-image-scope-help" class="settings-help" data-i18n="shell.settings.qwen.scopeYourAccountBills">The scope your account bills under. It only picks the price table OAR estimates with.</div>
@@ -11754,7 +11735,7 @@
         <div id="remote-relays-browser-section" class="settings-row settings-row-column settings-gap-lg" hidden>
           <label id="remote-relays-browser-title" data-i18n="shell.settings.relays.browserYourPairedRelays">This browser on your paired relays</label>
           <div id="remote-relays-browser-list" aria-labelledby="remote-relays-browser-title"></div>
-          <div class="settings-help" data-i18n="shell.settings.relays.eachRelayKeepsOwn">Each relay keeps its own sign-in; this page cannot see it.</div>
+          <div class="settings-help" data-i18n="common.relayOwnSignIn">Each relay keeps its own sign-in; this page cannot see it.</div>
         </div>
         <div id="remote-relays-add-section" class="settings-row settings-row-column settings-gap-lg">
           <label for="remote-relays-add-url-input" data-i18n="shell.settings.relays.addRelay">Add a relay</label>
@@ -11851,7 +11832,7 @@
             <button id="security-rotate-btn" class="summary-btn" type="button" data-i18n="shell.settings.security.generateNewRelayToken">Generate new relay token</button>
             <span id="security-token-recommended" class="remote-relay-tag security-recommended-tag" title="A new relay token is recommended" data-i18n="shell.settings.security.recommended" data-i18n-attr="title:shell.settings.security.newRelayTokenRecommended" hidden>Recommended</span>
           </div>
-          <div class="settings-help settings-gap" data-i18n="shell.settings.security.relayTokenSignsBrowser">The relay token signs a browser in and pairs other relays. A new one is shown once, and the current one stops working at once. Signed-in browsers stay signed in and agents keep working; paired relays need the new one.</div>
+          <div class="settings-help settings-gap" data-i18n="shell.settings.security.relayTokenSignsBrowserBox">The relay token signs a browser in and pairs other relays. A new one is shown once, and the current one stops working at once. Agents keep working; you choose whether the other signed-in browsers are signed out with it. Paired relays need the new one.</div>
         </section>
         <!-- Settings → Security → Safe folders (security-settings.js): deletes below them run without the Safety check card. -->
         <section class="settings-section" id="safe-folders-section" aria-labelledby="safe-folders-title">

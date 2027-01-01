@@ -27,7 +27,7 @@ export const QWEN_IMAGE_PROVIDER_TYPE = 'qwen';
 // Mirrors shared/qwen-image.mjs (the browser cannot import it). The relay
 // sends the same sentence and the same region and scope names in English:
 // the card shows its own words for the ids it knows, the relay's otherwise.
-export const QWEN_FRANKFURT_NOTE = t('settingsPickers.qwen.frankfurtNote', 'Frankfurt runs under the Global scope; it is not an EU-only option.');
+export const QWEN_FRANKFURT_NOTE = t('common.qwenFrankfurtGlobal', 'Frankfurt runs under the Global scope; it is not an EU-only option.');
 const FALLBACK_REGIONS = Object.freeze([
   { id: 'ap-southeast-1', scopes: ['international', 'global'] },
   { id: 'us-east-1', scopes: ['global'] },
@@ -414,7 +414,7 @@ export async function testQwenImageSettings() {
     return result;
   } catch (error) {
     if (status) {
-      status.textContent = errorText(error) || t('settingsPickers.qwen.test.failed', 'The key test failed.');
+      status.textContent = errorText(error) || t('common.keyTestFailed', 'The key test failed.');
       status.dataset.state = 'error';
     }
     return null;

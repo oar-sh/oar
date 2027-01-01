@@ -130,14 +130,23 @@ export function testQwenImageBaseUrl(hook = QWEN_IMAGE_TEST_HOOK) {
   return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
 }
 
+// Model Studio serves task results from Alibaba Cloud OSS buckets, e.g.
+// dashscope-result-bj.oss-cn-beijing.aliyuncs.com (the Qwen-Image and
+// text-to-image API references); its API hosts are under aliyuncs.com too.
+// Buckets differ by region (Beijing, Singapore, ...), so the check takes any
+// host under .aliyuncs.com: a relay never fetches a URL a task names on a
+// host outside Alibaba Cloud's domain (a LAN address, an IP, a look-alike).
+const QWEN_RESULT_DOMAIN = '.aliyuncs.com';
+
 /**
- * Whether a task's result URL may be downloaded: HTTPS, or (the test hook
- * set) a URL on the hook's own loopback origin.
+ * Whether a task's result URL may be downloaded: HTTPS on one of Model
+ * Studio's result hosts, or (the test hook set) a URL on the hook's own
+ * loopback origin.
  */
 export function isQwenImageDownloadUrl(value, hook = QWEN_IMAGE_TEST_HOOK) {
   let url;
   try { url = new URL(String(value || '')); } catch { return false; }
-  if (url.protocol === 'https:') return true;
+  if (url.protocol === 'https:') return !url.username && !url.password && !url.port && url.hostname.endsWith(QWEN_RESULT_DOMAIN);
   const test = testQwenImageBaseUrl(hook);
   return !!test && url.protocol === 'http:' && !url.username && !url.password && url.origin === new URL(test).origin;
 }

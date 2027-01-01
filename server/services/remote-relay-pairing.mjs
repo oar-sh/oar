@@ -1,5 +1,6 @@
 'use strict';
 
+import crypto from 'node:crypto';
 import {
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_INBOUND_KEY_PATH,
@@ -9,8 +10,8 @@ import {
   checkRemoteRelayUrlPolicy,
   normalizeRemoteRelayLink,
 } from '../../shared/remote-relay-contract.mjs';
-import { PEER_KEY_PREFIX } from '../../shared/relay-credentials.mjs';
-import { identityHeld, usablePeerToken } from './remote-relay-peer-keys.mjs';
+import { PEER_KEY_PREFIX, RELAY_PAIR_CODE_PREFIX } from '../../shared/relay-credentials.mjs';
+import { identityHeld, pairCodeRelayIdOk, pairingName, usablePeerToken } from './remote-relay-peer-keys.mjs';
 
 // Adding a remote relay and the mutual introduction that follows (plan §5.4).
 //
@@ -61,6 +62,111 @@ function failure(status, code, error, extra = {}) {
   return { ok: false, status, code, error, ...extra };
 }
 
+export { pairingName };
+
+// Relay pairing codes (oarrc1_, `oar url --pair`), memory only. Single use:
+// it opens PAIR_CODE_ROUTES alone, only creates (a listed relay: 409), and
+// binds to the first relay's entry. It ends on pairing, 2 min after the bind,
+// at 10 min, after 12 calls or 12 wrong values, on a refusal or a new code.
+export const PAIR_CODE_LIMITS = Object.freeze({ ttlMs: 10 * 60_000, boundMs: 2 * 60_000, calls: 12, misses: 12, mints: 3, mintWindowMs: 10 * 60_000 });
+export const PAIR_CODE_DEFAULT_PERMISSION = 'read';
+export const PAIR_CODE_LISTED_CODE = 'pair-code-relay-listed';
+export const PAIR_CODE_ENDED_CODE = 'pair-code-ended';
+
+/** One code at a time, its SHA-256 only; every step synchronous. `onEnd({ relayId, entryId }, reason)` once per code. */
+export function createRelayPairCodes({
+  now = () => Date.now(),
+  randomBytes = crypto.randomBytes,
+  limits = PAIR_CODE_LIMITS,
+  setTimer = (fn, ms) => setTimeout(fn, ms).unref?.(),
+} = {}) {
+  let slot = null;
+  let mints = [];
+  let onEnd = null;
+  const hashOf = (value) => crypto.createHash('sha256').update(String(value), 'utf8').digest();
+
+  function end(reason) {
+    const ended = slot;
+    if (!ended) return;
+    slot = null;
+    // Guessing never uses up the person's mints.
+    if (reason === 'guessed') mints = mints.filter((stamp) => stamp !== ended.mintedAt);
+    try { onEnd?.({ relayId: ended.relayId, entryId: ended.entryId }, reason); } catch {}
+  }
+
+  function live() {
+    const at = now();
+    if (slot && (at >= slot.expiresAt || (slot.boundAt && at >= slot.boundAt + limits.boundMs))) end('expired');
+    return slot;
+  }
+
+  /** `{ code, expiresAt }` (replaces the open code), or `{ limited, retryAfterSeconds }`. */
+  function mint() {
+    const at = now();
+    mints = mints.filter((stamp) => stamp + limits.mintWindowMs > at);
+    if (mints.length >= limits.mints) return { limited: true, retryAfterSeconds: Math.max(1, Math.ceil((mints[0] + limits.mintWindowMs - at) / 1000)) };
+    mints.push(at);
+    end('replaced');
+    const code = `${RELAY_PAIR_CODE_PREFIX}${randomBytes(32).toString('base64url')}`;
+    slot = { id: randomBytes(12).toString('base64url'), hash: hashOf(code), expiresAt: at + limits.ttlMs, calls: 0, misses: 0, mintedAt: at, relayId: null, entryId: null, boundAt: 0 };
+    setTimer(live, limits.ttlMs + 1);
+    return { code, expiresAt: new Date(slot.expiresAt).toISOString() };
+  }
+
+  /** `{ codeId, entryId, relayId }` for the open code (counted), else null. */
+  function resolve(value) {
+    const text = toText(value);
+    const current = live();
+    if (!current || !text.startsWith(RELAY_PAIR_CODE_PREFIX)) return null;
+    if (!crypto.timingSafeEqual(hashOf(text), current.hash)) {
+      // Wrong values burn the open code at the limit; nothing else locks.
+      current.misses += 1;
+      if (current.misses >= limits.misses) end('guessed');
+      return null;
+    }
+    current.calls += 1;
+    if (current.calls > limits.calls) {
+      end('calls');
+      return null;
+    }
+    return { codeId: current.id, entryId: current.entryId, relayId: current.relayId };
+  }
+
+  /** The open code `principal` came with, or null. */
+  function slotOf(principal) {
+    const current = live();
+    return current && principal?.kind === 'pairing' && principal.codeId === current.id ? current : null;
+  }
+
+  /** Binds the open code once; false when bound already or gone. */
+  function bind(principal, relayId, entryId) {
+    const current = slotOf(principal);
+    if (!current || current.relayId || !toText(relayId) || !toText(entryId)) return false;
+    current.relayId = toText(relayId);
+    current.entryId = toText(entryId);
+    current.boundAt = now();
+    setTimer(live, limits.boundMs + 1);
+    return true;
+  }
+
+  function endFor(principal, reason) {
+    if (slotOf(principal)) end(reason);
+  }
+
+  return {
+    mint,
+    resolve,
+    slotOf,
+    bind,
+    endFor,
+    cancel: () => end('cancelled'),
+    pending: () => (live() ? { expiresAt: new Date(slot.expiresAt).toISOString(), bound: !!slot.relayId } : null),
+    setOnEnd: (fn) => { onEnd = typeof fn === 'function' ? fn : null; },
+    permission: PAIR_CODE_DEFAULT_PERMISSION,
+    listedCode: PAIR_CODE_LISTED_CODE,
+  };
+}
+
 export function createRemoteRelayPairing({
   registry,
   client,
@@ -72,7 +178,30 @@ export function createRemoteRelayPairing({
   // The peer-key service (remote-relay-peer-keys.mjs); without it pairing
   // works as before keys.
   peerKeys = null,
+  // createRelayPairCodes, and the push once a code paired: `({ name, permission })`.
+  pairCodes = null,
+  notifyPaired = () => {},
 } = {}) {
+  // N6: a code that ends unpaired removes its unkeyed entry; a paired one tells the person.
+  pairCodes?.setOnEnd(({ entryId }, reason) => {
+    const entry = entryId ? registry.get(entryId) : null;
+    if (!entry || entry.addedVia !== 'pair-code') return;
+    if (reason === 'paired') {
+      try { logger?.log?.(`[remote-relays] "${entry.name}" was paired via a pairing code from the terminal, with ${entry.permission} access; raise it on its row in Settings → Relays.`); } catch {}
+      try { notifyPaired({ name: entry.name, permission: entry.permission }); } catch {}
+      return;
+    }
+    if ((entry.peerKeys || []).some((key) => key.checkedAt || key.confirmedAt)) return;
+    registry.remove(entry.id);
+    try { logger?.warn?.(`[remote-relays] the pairing of "${entry.name}" via a pairing code did not finish (${reason}); its entry was removed.`); } catch {}
+  });
+
+  function pairCodeRefusal(principal, status, code, error) {
+    pairCodes?.endFor(principal, 'refused');
+    try { logger?.warn?.(`[remote-relays] a pairing code was refused and ended: ${error}`); } catch {}
+    return failure(status, code, error);
+  }
+
   /**
    * Keys both ways with a relay at protocol 2: this relay's key for it
    * (delivered with the credential held for it), then a request for its key
@@ -498,31 +627,58 @@ export function createRemoteRelayPairing({
    * POST /api/remote-relays/pair: another relay introduces itself as
    * `{ relayId, name, url, protocol, token? }`. The entry is kept even when
    * that URL is not reachable from here yet (a tunnel that is not up).
+   *
+   * `principal` a relay pairing code: it only creates (a relay listed here
+   * in any way is refused, 409), binds the code to the entry it made, and
+   * the entry gets PAIR_CODE_DEFAULT_PERMISSION; a relay below protocol 2
+   * (it would keep the code as its token) is refused. Each refusal ends it.
    */
-  async function acceptPairing(body = {}) {
+  async function acceptPairing(body = {}, principal = null) {
     const input = body && typeof body === 'object' ? body : {};
     const relayId = toText(input.relayId).slice(0, 100);
-    if (!relayId) return failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, 'relayId is required');
+    const byCode = principal?.kind === 'pairing';
+    const slot = byCode ? pairCodes?.slotOf(principal) : null;
+    if (byCode && !slot) return failure(401, PAIR_CODE_ENDED_CODE, 'The pairing code has ended');
+    // A code bound already: its own introduction again changes nothing; any
+    // other relay's ends it.
+    if (slot?.relayId) {
+      if (slot.relayId === relayId && registry.get(slot.entryId)) return { ok: true, relayId: registry.instanceId(), name: registry.selfName() };
+      return pairCodeRefusal(principal, 403, PAIR_CODE_ENDED_CODE, 'The pairing code pairs another relay');
+    }
+    // Under a code, every refusal ends it (pairCodeRefusal).
+    const refuse = (status, code, error) => (byCode ? pairCodeRefusal(principal, status, code, error) : failure(status, code, error));
+    if (!relayId || (byCode && !pairCodeRelayIdOk(input.relayId))) return refuse(400, REMOTE_RELAY_ERROR_CODES.invalidInput, 'relayId is required');
     if (relayId === registry.instanceId()) {
-      return failure(400, REMOTE_RELAY_SELF_CODE, 'A relay cannot pair with itself');
+      return refuse(400, REMOTE_RELAY_SELF_CODE, 'A relay cannot pair with itself');
     }
     const link = normalizeRemoteRelayLink(input.url);
-    if (!link.ok) return failure(400, REMOTE_RELAY_ERROR_CODES.invalidInput, link.error);
+    if (!link.ok) return refuse(400, REMOTE_RELAY_ERROR_CODES.invalidInput, link.error);
 
     // A relay already listed here keeps the address and token stored for it;
     // only a new one takes the offered ones (see upsertFromPairing).
     const protocol = Number(input.protocol);
+    if (byCode && !(Number.isInteger(protocol) && protocol >= PAIR_BACK_MIN_PROTOCOL)) {
+      return pairCodeRefusal(principal, 409, REMOTE_RELAY_ERROR_CODES.unsupported, 'That relay runs an OAR older than 0.9.27, which would keep the pairing code as its token: update that relay to 0.9.27 or later, or pair by hand with the relay token');
+    }
+    const name = pairingName(input.name);
     let entry;
     try {
       entry = registry.upsertFromPairing({
         relayId,
-        name: toText(input.name).slice(0, 60),
+        name,
         url: link.baseUrl,
-        token: typeof input.token === 'string' ? input.token : '',
+        token: byCode ? '' : (typeof input.token === 'string' ? input.token : ''),
         ...(Number.isInteger(protocol) && protocol >= 0 ? { protocol } : {}),
-      });
+      }, byCode ? { permission: PAIR_CODE_DEFAULT_PERMISSION } : null);
     } catch (error) {
+      if (byCode) return pairCodeRefusal(principal, 409, error?.code === PAIR_CODE_LISTED_CODE ? PAIR_CODE_LISTED_CODE : REMOTE_RELAY_ERROR_CODES.invalidInput, toText(error?.message) || 'Pairing refused');
       return failure(Number(error?.status) || 409, REMOTE_RELAY_ERROR_CODES.invalidInput, toText(error?.message) || 'Pairing refused');
+    }
+    if (byCode) {
+      if (!pairCodes.bind(principal, relayId, entry.id)) {
+        registry.remove(entry.id);
+        return pairCodeRefusal(principal, 409, PAIR_CODE_ENDED_CODE, 'The pairing code pairs another relay');
+      }
     }
     try {
       await registry.check(entry.id, { timeoutMs: PAIR_CHECK_TIMEOUT_MS });
@@ -530,5 +686,5 @@ export function createRemoteRelayPairing({
     return { ok: true, relayId: registry.instanceId(), name: registry.selfName() };
   }
 
-  return { addFromLink, acceptPairing, repair, exchangeKeys };
+  return { addFromLink, acceptPairing, repair, exchangeKeys, pairCodes };
 }

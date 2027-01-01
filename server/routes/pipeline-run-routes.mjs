@@ -52,7 +52,7 @@ export const PIPELINE_RUN_ROUTE_PATHS = Object.freeze({
 });
 
 /** The run controls the run view has buttons for. */
-export const PIPELINE_RUN_VIEW_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step']);
+export const PIPELINE_RUN_VIEW_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step', 'set_segment']);
 
 export const PIPELINE_RUN_LOG_LINES = Object.freeze({ default: 80, max: 400 });
 
@@ -106,6 +106,8 @@ function statesOf(value) {
 export function registerPipelineRunRoutes(app, {
   auth,
   engine,
+  // () => the executors (pipeline-executors.mjs): set_segment's setSegment.
+  executors = () => null,
   dataDir = () => null,
   remoteRelayInbound = null,
   readLogTail = readTail,
@@ -198,6 +200,12 @@ export function registerPipelineRunRoutes(app, {
     const action = toText(body.action);
     if (!PIPELINE_RUN_VIEW_CONTROLS.includes(action)) {
       throw new PipelineRunError(PIPELINE_RUN_ERRORS.invalid, `action must be one of ${PIPELINE_RUN_VIEW_CONTROLS.join(', ')}`, { field: 'action' });
+    }
+    if (action === 'set_segment') {
+      const set = executors()?.setSegment;
+      if (!set) throw new PipelineRunError(PIPELINE_RUN_ERRORS.invalid, 'set_segment is unavailable on this relay', { field: 'action' });
+      const text = (key) => (body[key] == null ? undefined : toText(body[key]));
+      return { ok: true, runId: run.id, action, ...set(run.id, { segment: toText(body.segment), model: text('model'), effort: text('effort'), delete: body.delete === true, actor: { kind: 'person' } }) };
     }
     const step = toText(body.step);
     engine().controlRun(run.id, { action, ...(step ? { step } : {}), actor: { kind: 'person' } });

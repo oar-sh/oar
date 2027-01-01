@@ -13,7 +13,6 @@
   "images.api.keyAccepted_other": "OpenAI a accepté la clé ({count} modèles).",
   "images.api.keyBeforeOn": "Enregistrez une clé d’API OpenAI avant d’activer les chats du moteur Claude Code.",
   "images.api.keyRefused": "OpenAI a refusé la clé : {error}",
-  "images.api.keyTestFailed": "Le test de la clé a échoué.",
   "images.api.leversReset": "Leviers de coût remis à leurs valeurs par défaut.",
   "images.api.leversResetFailed": "Impossible de réinitialiser les leviers de coût.",
   "images.api.loadFailed": "Impossible de charger les réglages du moteur Claude Code.",

@@ -1,15 +1,15 @@
-# Gemini (Google AI plan): live checklist
+# Antigravity (Google AI plan): live checklist
 
 What only a signed-in `agy` can show. Unit tests run on fakes (`tests/fixtures/fake-agy-*.mjs`);
 this list runs on a real test relay, once for the first build and again for every agy version
-before it goes on the allow-list (see [DEVELOPING.md](../DEVELOPING.md#gemini-google-ai-plan-workers)).
+before it goes on the allow-list (see [DEVELOPING.md](../DEVELOPING.md#antigravity-google-ai-plan-workers)).
 Record each result in the table at the end: pass, fail with what was seen, or not run with the
 reason.
 
 ## Rules for the run
 
 - **The owner signs in, through the product.** The sign-in is done by the relay's owner in
-  **⚙️ Settings → Providers → Gemini → Google AI plan (agy)** → **Sign in with Google**, on the
+  **⚙️ Settings → Providers → Gemini → Antigravity (agy)** → **Sign in with Google**, on the
   test relay, from a phone. Never through a terminal, a preview page or a script. Whoever runs the
   checks does not sign in, does not handle the code and does not touch the Google account.
 - **No token is read.** Nobody opens agy's token file, its keyring entry or anything in
@@ -113,14 +113,14 @@ reason.
 
 ## 5. Usage
 
-1. Open **Check Usage** from a Gemini chat → the **Gemini plan** tab: the token figures and
+1. Open **Check Usage** from a Gemini chat → the **Antigravity** tab: the token figures and
    charts of the turns above, and that chat's context fill (it shows only when Check Usage is
    opened from a Gemini chat), with no percent meter and the note *Quota left is not reported
    over ACP; Plus has a weekly limit.*
 2. Beside **Check quota now** a line says that the call sends Google telemetry (on a phone too); on a desktop, its tooltip says so as well.
 3. Click it once: the card shows the bucket rows with share left, reset time and a new check time.
 4. Refresh the page and switch tabs: after that the check time is unchanged.
-5. Run into the limit: the turn ends with the *⏸ Gemini plan limit reached?* note and the chat
+5. Run into the limit: the turn ends with the *⏸ Antigravity limit reached?* note and the chat
    waits. **Resume now** sends the held follow-up. If the limit is not reached, record not run
    (the pause is covered by the tests' `prompt-quota` scenario).
 6. **Open:** check that `agy usage` (it runs with OAR's private home as HOME and no `--gemini-dir`)

@@ -14,7 +14,7 @@
   "explorer.delete.cancel": "キャンセル",
   "explorer.delete.confirm": "削除",
   "explorer.delete.contains": "{amount} が含まれています。",
-  "explorer.delete.counting": "項目を数えています…",
+  "explorer.delete.counting": "項目をカウント中…",
   "explorer.delete.done": "「{name}」を削除しました。",
   "explorer.delete.emptyFolderLead": "空のフォルダー <b>{name}</b> を削除しますか？",
   "explorer.delete.failed": "削除できませんでした",

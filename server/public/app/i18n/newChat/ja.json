@@ -80,7 +80,6 @@
   "newChat.models.newTag": "新規",
   "newChat.models.notChecked": "まだ確認していません",
   "newChat.models.openaiDiscoveryFailed": "GitHub のモデルは更新しましたが、OpenAI のモデルの検出に失敗しました。キャッシュした OpenAI のモデルはそのまま残しました：{error}",
-  "newChat.models.planLabel": "{provider}（{plan} プラン）",
   "newChat.picker.notReady": "{name}（{why}）",
   "newChat.vision.imageWarning_other": "{model} は画像を読めない可能性があります。画像は代わりにファイルの参照として送られます。",
   "newChat.vision.selectedModel": "選択したモデル"

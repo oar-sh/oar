@@ -243,6 +243,11 @@ test('history: revisions, one revision with its diff, revert', async () => {
   const noSuch = await call('GET', P.revision, { params: { pipelineId: 'demo', rev: '9' } });
   assert.equal(noSuch.status, 404);
   assert.equal(noSuch.body.code, E.revisionNotFound);
+  // ?from=: the diff from that earlier revision (an access card's Show diff).
+  await call('PATCH', P.one, { params: { pipelineId: 'demo' }, body: { text: TEXT.replace('title: Demo', 'title: Demo three'), version: 3 } });
+  const since = await call('GET', P.revision, { params: { pipelineId: 'demo', rev: '4' }, query: { from: '2' } });
+  assert.equal(since.body.revision.from, 2);
+  assert.match(since.body.revision.diff, /^--- demo \(revision 2\)\n[^]*^-title: Demo two$[^]*^\+title: Demo three$/m);
 });
 
 test('maintainer: the owner\'s create and PATCH allow the maintainer they name; a revert to another one only asks', async () => {

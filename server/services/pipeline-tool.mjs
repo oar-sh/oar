@@ -308,10 +308,19 @@ function createPipelineActions({ parts, logger = console } = {}) {
     return { ...read, steps };
   }
 
+  // Each executor step's model ({ id, effort, from: override|step|session }) and the run's set_segment overrides.
+  function withModels(read) {
+    if (!Array.isArray(read?.steps) || typeof parts.executors !== 'function') return read;
+    const models = parts.executors()?.stepModels?.(read.run.id) || {};
+    const overrides = read.run?.counters?.overrides;
+    const run = isPlainObject(overrides) && Object.keys(overrides).length ? { ...read.run, overrides } : read.run;
+    return { ...read, run, steps: read.steps.map((step) => (models[step.id] ? { ...step, model: models[step.id] } : step)) };
+  }
+
   async function readRun(args) {
     const engine = parts.engine();
-    if (args.run && args.view === 'compact') return withFiles(engine.readRun(args.run, { view: 'compact' }));
-    if (args.run) return withCases(await withLogTails(withFiles(engine.readRun(args.run, { view: 'full' }))));
+    if (args.run && args.view === 'compact') return withModels(withFiles(engine.readRun(args.run, { view: 'compact' })));
+    if (args.run) return withCases(await withLogTails(withModels(withFiles(engine.readRun(args.run, { view: 'full' })))));
     return engine.listRuns({ pipeline: args.pipeline, ...(args.limit ? { limit: args.limit } : {}), ...(args.before ? { before: args.before } : {}) });
   }
 
@@ -453,10 +462,11 @@ function createPipelineActions({ parts, logger = console } = {}) {
    * "Agent edits keep agents may run" decides in the service): this relay's
    * agent holding an edit grant for this pipeline (a stored one, the
    * creator's, or the owner's Allow once), or this pipeline's own allowed
-   * maintainer. Any other resolver's right and every paired relay's save
-   * (whose needGrant answers nothing) never keep.
+   * maintainer. A paired relay's save keeps with this relay's "full" for it
+   * and the edit grant its owner gave. Any other resolver's right never keeps.
    */
   function keepsAccess(call, view, decision) {
+    if (call.actor?.kind === 'peer') return call.peerEditGrant === true;
     if (call.actor?.kind !== 'agent' || text(call.actor.relayId) !== text(parts.selfRelayId?.() ?? call.actor.relayId)) return false;
     if (decision?.scope === 'session' || decision?.scope === 'once') return true;
     if (decision?.scope !== 'resolver') return false;
@@ -656,7 +666,7 @@ function createPipelineActions({ parts, logger = console } = {}) {
 
   // The maintainer's run controls: those of its case's step, while the case is open.
   function checkMaintainerControl(run, control, args) {
-    if (!MAINTAINER_CONTROLS.includes(control)) throw ownerKeeps(`${control.replace(/_/g, ' ')} a run`);
+    if (!MAINTAINER_CONTROLS.includes(control)) throw ownerKeeps(control === 'set_segment' ? 'set a segment\'s model or effort' : `${control.replace(/_/g, ' ')} a run`);
     const holds = Array.isArray(run.holds) ? run.holds : [];
     const hold = control === 'retry_item'
       ? holds.find((entry) => entry.kind === 'failure' && text(entry.itemKey) === text(args.item))
@@ -702,6 +712,10 @@ function createPipelineActions({ parts, logger = console } = {}) {
     if (asMaintainer) checkMaintainerControl(run, control, args);
     if (control === 'nudge') return nudge(call, args, run, view, asMaintainer);
     await needRunGrant(call, 'control_run', view);
+    if (control === 'set_segment') {
+      const set = parts.executors().setSegment(run.id, { segment: args.segment, model: args.model, effort: args.effort, delete: args.delete === true, actor: call.actor });
+      return { pipeline: { id: view.id, key: view.key }, run: { id: run.id, state: run.state }, control, ...set };
+    }
     const done = parts.engine().controlRun(run.id, {
       action: controlOf(args.control),
       ...(args.step ? { step: args.step } : {}),
@@ -1447,6 +1461,7 @@ export function createPipelineTool({
         relayName,
         signal,
         actor: { kind: 'peer', relayId: pairing.relayId, conversationId, relayName: peerName },
+        peerEditGrant: permission === 'full' && levels.includes('edit'),
         // The calling relay asked its owner; this relay takes its word.
         needCreate: async () => {
           if (!rights.includes(CREATE_RIGHT)) {

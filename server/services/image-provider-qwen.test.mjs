@@ -2,6 +2,7 @@
 // image request runner with an injected fetch and a fake clock: the body, the
 // async header, the poll cadence, the download, the error mapping and what
 // each try books. No call leaves the process.
+import { createServer } from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -80,12 +81,12 @@ function fetchFailure(code) {
 }
 
 /** The adapter and a runner around a recording spend stand-in, on a fake clock. */
-function harness(studio, { taskTimeoutMs = 600_000, downloadMaxBytes } = {}) {
+function harness(studio, { taskTimeoutMs = 600_000, downloadMaxBytes, settings = SETTINGS } = {}) {
   let clock = 0;
   const waits = [];
   const spend = { reserved: 0, settled: [] };
   const adapter = createQwenImageAdapter({
-    resolveSettings: () => ({ ok: true, settings: SETTINGS }),
+    resolveSettings: () => ({ ok: true, settings }),
     taskTimeoutMs,
     ...(downloadMaxBytes ? { downloadMaxBytes } : {}),
     fetchImpl: studio.fetchImpl,
@@ -125,7 +126,7 @@ function harness(studio, { taskTimeoutMs = 600_000, downloadMaxBytes } = {}) {
 const pngAttachment = (name) => ({ name, type: 'image/png', dataUrl: `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}` });
 
 test('the native body: the parent image first, one text part, W*H, direct rewriting, no negative prompt', async () => {
-  const studio = fakeModelStudio({ polls: [taskStatus('SUCCEEDED', { results: [{ url: 'https://oss.example.test/a.png' }] })] });
+  const studio = fakeModelStudio({ polls: [taskStatus('SUCCEEDED', { results: [{ url: 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/a.png' }] })] });
   const { run } = harness(studio);
 
   const result = await run({
@@ -161,7 +162,7 @@ test('the native body: the parent image first, one text part, W*H, direct rewrit
 });
 
 test('PENDING, RUNNING, SUCCEEDED: polled every 3 s, every image downloaded at once, the usage priced', async () => {
-  const urls = ['https://oss.example.test/one.png', 'https://oss.example.test/two.png'];
+  const urls = ['https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/one.png', 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/two.png'];
   const studio = fakeModelStudio({
     polls: [
       taskStatus('PENDING'),
@@ -215,7 +216,7 @@ test('a FAILED task is terminal, books nothing and is not sent again', async () 
 test('a 429 before the task exists is tried once more after 2 s, and the second try passes', async () => {
   const studio = fakeModelStudio({
     creates: [reply(429, { code: 'Throttling.RateQuota', message: 'Requests rate limit exceeded' }), created('task-demo-2')],
-    polls: [taskStatus('SUCCEEDED', { results: [{ url: 'https://oss.example.test/a.png' }] })],
+    polls: [taskStatus('SUCCEEDED', { results: [{ url: 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/a.png' }] })],
   });
   const { run, spend, runnerDelays } = harness(studio);
 
@@ -331,7 +332,7 @@ test('a create POST that broke or timed out is booked at the estimate and never 
 test('a create POST that never left is sent once more', async () => {
   const studio = fakeModelStudio({
     creates: [fetchFailure('ECONNREFUSED'), created('task-demo-2')],
-    polls: [taskStatus('SUCCEEDED', { results: [{ url: 'https://oss.example.test/a.png' }] })],
+    polls: [taskStatus('SUCCEEDED', { results: [{ url: 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/a.png' }] })],
   });
   const { run, spend, runnerDelays } = harness(studio);
 
@@ -345,8 +346,8 @@ test('a create POST that never left is sent once more', async () => {
 });
 
 test('a result image past the download limit is refused, by its Content-Length or while it streams', async () => {
-  const declared = 'https://oss.example.test/declared.png';
-  const streamed = 'https://oss.example.test/streamed.png';
+  const declared = 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/declared.png';
+  const streamed = 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/streamed.png';
   const big = new Uint8Array(4096);
   const cases = [
     // A Content-Length past the limit: refused before the body is read.
@@ -378,7 +379,7 @@ test('a result image past the download limit is refused, by its Content-Length o
 });
 
 test('a result image within the limit streams through whole', async () => {
-  const url = 'https://oss.example.test/whole.png';
+  const url = 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/whole.png';
   const studio = fakeModelStudio({
     polls: [taskStatus('SUCCEEDED', { results: [{ url }] })],
     downloads: { [url]: new Response(PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } }) },
@@ -407,7 +408,7 @@ test('the key never shows in an error text, whole or as a piece', async () => {
 });
 
 test('a resumed task is polled with no second submission and reserves nothing', async () => {
-  const studio = fakeModelStudio({ polls: [taskStatus('RUNNING'), taskStatus('SUCCEEDED', { results: [{ url: 'https://oss.example.test/a.png' }] })] });
+  const studio = fakeModelStudio({ polls: [taskStatus('RUNNING'), taskStatus('SUCCEEDED', { results: [{ url: 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/a.png' }] })] });
   const { run, spend } = harness(studio);
 
   const result = await run({ resumeTaskId: 'task-before-restart', attachments: [{ name: 'gone.png', type: 'image/png', path: '/nowhere/gone.png' }] });
@@ -420,6 +421,50 @@ test('a resumed task is polled with no second submission and reserves nothing', 
   // No usage in the answer: the estimate, with the one input image counted
   // from the attachment (not read again): 1K output $0.012 + input $0.008.
   assert.equal(spend.settled[0].charge.costUsd, 0.02);
+});
+
+/** A local HTTP server that records each request and answers with `handle`. */
+async function listen(handle) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    requests.push({ method: req.method, url: req.url, authorization: req.headers.authorization || null });
+    handle(req, res);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { requests, origin: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+test('a redirect from Model Studio is refused at the create and at the poll: nothing reaches the other origin, the key least of all', async () => {
+  const other = await listen((_req, res) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}'); });
+  let createAnswer = 'redirect';
+  const studio = await listen((req, res) => {
+    if (req.method === 'POST' && createAnswer === 'created') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ request_id: 'req-demo-1', output: { task_id: 'task-demo-1', task_status: 'PENDING' } }));
+      return;
+    }
+    res.writeHead(302, { Location: `${other.origin}/elsewhere` });
+    res.end();
+  });
+  try {
+    const settings = { ...SETTINGS, host: studio.origin };
+    const created = await harness({ fetchImpl: (url, init) => fetch(url, init) }, { settings }).run();
+    assert.equal(created.ok, false);
+    assert.ok(studio.requests.length >= 1 && studio.requests.every((request) => request.method === 'POST'));
+
+    createAnswer = 'created';
+    studio.requests.length = 0;
+    const polled = await harness({ fetchImpl: (url, init) => fetch(url, init) }, { settings, taskTimeoutMs: 10_000 }).run();
+    assert.equal(polled.ok, false);
+    assert.ok(studio.requests.some((request) => request.method === 'GET' && request.url.includes('task-demo-1')));
+    assert.ok(studio.requests.every((request) => request.authorization === `Bearer ${FAKE_KEY}`));
+
+    assert.deepEqual(other.requests, [], 'no request followed the redirect');
+    assert.equal(JSON.stringify([created, polled]).includes(FAKE_KEY), false);
+  } finally {
+    await studio.close();
+    await other.close();
+  }
 });
 
 test('inputs past the limits are refused before any request', async () => {
@@ -440,7 +485,7 @@ test('inputs past the limits are refused before any request', async () => {
 });
 
 test('a download that fails after SUCCEEDED is the relay\'s: booked, never sent again', async () => {
-  const url = 'https://oss.example.test/broken.png';
+  const url = 'https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/broken.png';
   const studio = fakeModelStudio({
     polls: [reply(200, { output: { task_id: 'task-demo-1', task_status: 'SUCCEEDED', results: [{ url }] }, usage: { output_image_count: 1, output_image_type: 'qima_output_1k', input_image_count: 0 } })],
     downloads: { [url]: fetchFailure('ECONNRESET') },
@@ -453,6 +498,20 @@ test('a download that fails after SUCCEEDED is the relay\'s: booked, never sent 
   assert.equal(result.code, 'IMAGE_REPLY_UNPROCESSED');
   assert.equal(studio.calls.creates.length, 1);
   assert.equal(spend.settled[0].charge.costUsd, 0.012);
+});
+
+test('a result on another host (a LAN address, an unknown host) is never downloaded', async () => {
+  const urls = ['https://192.168.1.20/a.png', 'https://results.example.com/b.png'];
+  const studio = fakeModelStudio({
+    polls: [reply(200, { output: { task_id: 'task-demo-1', task_status: 'SUCCEEDED', results: urls.map((url) => ({ url })) }, usage: { output_image_count: 2, output_image_type: 'qima_output_1k', input_image_count: 0 } })],
+  });
+  const { run } = harness(studio);
+
+  const result = await run();
+
+  assert.equal(result.ok, false);
+  assert.match(String(result.error), /no result URL on a Model Studio result host/);
+  assert.deepEqual(studio.calls.downloads, []);
 });
 
 test('the generate body takes Qwen options and refuses OpenAI ones', () => {

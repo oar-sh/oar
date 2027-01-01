@@ -18,6 +18,8 @@
   "push.question.generic": "智能体提出了一个问题。",
   "push.question.providerTitle": "{name} 需要你的输入",
   "push.question.title": "智能体需要你的输入",
+  "push.relayPaired.bodyRead": "{name} 已通过终端的配对码配对，权限为只读；可在设置 → 中继中提升。不是你？请在那里移除它。",
+  "push.relayPaired.title": "中继已配对",
   "push.relayRestart.action.restart": "重启",
   "push.relayRestart.action.shutdown": "关闭",
   "push.relayRestart.generic": "排队的中继重启已等待最长时间。",

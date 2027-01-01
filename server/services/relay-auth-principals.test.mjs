@@ -617,7 +617,7 @@ test('the cookie is host-only; Secure behind a trusted TLS proxy, not on LAN htt
   }
 });
 
-test('a script with no credential is told to use OAR_AGENT_TOKEN; a browser gets the plain answer', async () => {
+test('a script on this host with no credential is told to use OAR_AGENT_TOKEN; a browser, a tunnel or the LAN gets the plain answer', async () => {
   const { store, cleanup } = makeStore();
   const relay = await startPolicyApp(store);
   try {
@@ -630,13 +630,18 @@ test('a script with no credential is told to use OAR_AGENT_TOKEN; a browser gets
     const browser = await relay.call('/api/status', { headers: { 'Sec-Fetch-Site': 'same-origin' } });
     assert.equal(browser.status, 401);
     assert.equal((await browser.json()).error, 'Unauthorized');
+    for (const [how, headers] of [['a tunnel', tunnel('203.0.113.60')], ['X-Forwarded-Proto', { 'x-forwarded-proto': 'https' }]]) {
+      const answer = await relay.call('/api/status', { headers });
+      assert.equal(answer.status, 401, how);
+      assert.deepEqual(await answer.json(), { error: 'Unauthorized', code: AUTH_ERROR_CODES.unauthorized }, how);
+    }
   } finally {
     await relay.close();
     cleanup();
   }
 });
 
-test('Socket.IO: the owner token connects; an agent token is refused and not counted as a guess', async () => {
+test('Socket.IO: the owner token connects; an agent token from this host is refused and not counted as a guess, from another host it counts', async () => {
   const { store, cleanup } = makeStore();
   const relay = await startPolicyApp(store);
   try {
@@ -653,10 +658,13 @@ test('Socket.IO: the owner token connects; an agent token is refused and not cou
     assert.equal(browserSocket.data.principal.kind, 'browser');
     assert.match(browserSocket.data.browserSessionId, /^bs_/);
     const agentToken = store.mintAgentToken({ kind: 's', subject: 'conv-a' });
-    const refused = run(fakeSocket({ token: agentToken }, tunnel('203.0.113.9')));
+    const refused = run(fakeSocket({ token: agentToken }));
     assert.equal(refused.message, 'Unauthorized');
     assert.equal(refused.data.code, 'AUTH_PERSON_REQUIRED');
     assert.equal(relay.relayAuth.lockout.size(), 0, 'a genuine agent token is not a wrong guess');
+    const remote = run(fakeSocket({ token: agentToken }, tunnel('203.0.113.9')));
+    assert.equal(remote.data.code, AUTH_ERROR_CODES.agentTokenRemote);
+    assert.equal(relay.relayAuth.lockout.size(), 1, 'from another host it counts');
   } finally {
     await relay.close();
     cleanup();
@@ -833,11 +841,14 @@ test('the oar CLI\'s own token may stop the relay and restart it now, over loopb
         assert.ok(logs.includes(`[auth] cli stop/restart-now: oar-cli (${action})`), logs.join('\n'));
       }
       assert.deepEqual(shutdowns.map((args) => [args.restart, args.immediate]), [[false, false], [false, true], [true, true]]);
-      // Through the tunnel the same token is refused.
+      // Through the tunnel the same token is refused: agent tokens work only
+      // from the relay's own host (401 AUTH_AGENT_TOKEN_REMOTE).
       const tunnelled = await relay.call('/api/relay/shutdown', { method: 'POST', headers: { ...cli, ...tunnel('203.0.113.9') }, body: { restart: true, immediate: true, reason: 'x' } });
-      assert.equal(tunnelled.status, 403);
+      assert.equal(tunnelled.status, 401);
+      assert.equal((await tunnelled.json()).code, AUTH_ERROR_CODES.agentTokenRemote);
       // Loopback means really local: a same-host reverse proxy connects from
-      // 127.0.0.1 too, so any one forwarding header makes the stop a 403.
+      // 127.0.0.1 too, so any one forwarding header, X-Forwarded-Proto
+      // included, refuses the agent token before the stop is reached.
       for (const [name, value] of [
         ['X-Forwarded-For', '203.0.113.9'],
         ['Forwarded', 'for=203.0.113.9;proto=https'],
@@ -846,10 +857,9 @@ test('the oar CLI\'s own token may stop the relay and restart it now, over loopb
       ]) {
         for (const body of [{ restart: false, reason: 'x' }, { restart: true, immediate: true, reason: 'x' }]) {
           const proxied = await relay.call('/api/relay/shutdown', { method: 'POST', headers: { ...cli, [name]: value }, body });
-          assert.equal(proxied.status, 403, `${name} ${JSON.stringify(body)}`);
           const answer = await proxied.json();
-          assert.match(answer.error, /only straight over loopback/);
-          assert.match(answer.error, /POST \/api\/relay\/shutdown with \{ "restart": true, "reason": "\.\.\." \}/);
+          assert.equal(proxied.status, 401, `${name} ${JSON.stringify(body)}`);
+          assert.equal(answer.code, AUTH_ERROR_CODES.agentTokenRemote, name);
         }
       }
       // A session's token keeps the queued restart only, even over loopback,
@@ -918,7 +928,8 @@ test('the terminal sign-in code route: the cli token straight over loopback only
     assert.equal(made.headers.get('cache-control'), 'no-store');
     assert.ok(logs.some((line) => /^\[auth\] a sign-in code was made by the oar command \(terminal, single use, until /.test(line)), logs.join('\n'));
     assert.ok(!logs.some((line) => line.includes(answer.code)), 'the log never holds the code');
-    // ✗ any proxy header, an edge marker.
+    // ✗ any proxy header (X-Forwarded-Proto included), an edge marker: the
+    // agent token itself is refused off the relay host (401).
     for (const [name, value] of [
       ['X-Forwarded-For', '203.0.113.9'],
       ['Forwarded', 'for=203.0.113.9'],
@@ -927,8 +938,8 @@ test('the terminal sign-in code route: the cli token straight over loopback only
       ['cf-ray', '8a1b2c3d4e5f6789-AMS'],
     ]) {
       const proxied = await post({ ...cli, [name]: value });
-      assert.equal(proxied.status, 403, name);
-      assert.equal((await proxied.json()).code, 'AUTH_PERSON_REQUIRED', name);
+      assert.equal(proxied.status, 401, name);
+      assert.equal((await proxied.json()).code, 'AUTH_AGENT_TOKEN_REMOTE', name);
     }
     // ✗ a session's agent token, over loopback too.
     const session = await post(bearer(store.mintAgentToken({ kind: 's', subject: 'conv-a' })));
@@ -1006,13 +1017,12 @@ test('a step token passes on POST /api/remote-relays/tool alone, as its conversa
   const relay = await startStepPolicyApp(store);
   try {
     const step = store.mintStepToken('conv-step');
-    // Over the tunnel: not local, so a failure would count.
-    const tool = await relay.call('/api/remote-relays/tool', { method: 'POST', headers: { ...tunnel('203.0.113.11'), ...bearer(step) }, body: { action: 'step_result' } });
+    const tool = await relay.call('/api/remote-relays/tool', { method: 'POST', headers: bearer(step), body: { action: 'step_result' } });
     assert.equal(tool.status, 200);
     assert.deepEqual(await tool.json(), { ok: true, kind: 'step', conversationId: 'conv-step', person: false });
     // Routes an agent token may use are closed to it: the GET beside the tool route, the status.
     for (const route of ['/api/remote-relays/inflight', '/api/remote-relays/summary', '/api/status']) {
-      const refused = await relay.call(route, { headers: { ...tunnel('203.0.113.11'), ...bearer(step) } });
+      const refused = await relay.call(route, { headers: bearer(step) });
       assert.equal(refused.status, 403, route);
       assert.equal((await refused.json()).code, AUTH_ERROR_CODES.personRequired, route);
       // The agent token of the same conversation does pass there.
@@ -1021,6 +1031,11 @@ test('a step token passes on POST /api/remote-relays/tool alone, as its conversa
     }
     // A genuine step token is not a guess: none of that counted.
     assert.equal(relay.relayAuth.lockout.size(), 0);
+    // Over the tunnel it is refused, as every agent token is there, and that counts.
+    const tunnelled = await relay.call('/api/remote-relays/tool', { method: 'POST', headers: { ...tunnel('203.0.113.11'), ...bearer(step) }, body: { action: 'step_result' } });
+    assert.equal(tunnelled.status, 401);
+    assert.equal((await tunnelled.json()).code, AUTH_ERROR_CODES.agentTokenRemote);
+    assert.equal(relay.relayAuth.lockout.size(), 1);
   } finally {
     await relay.close();
     cleanup();
@@ -1065,8 +1080,8 @@ test('an unverifiable oart1_ value is 401 and counts toward the lockout; so does
     }
     assert.equal(counted, 4);
     assert.equal(relay.relayAuth.lockout.size(), 1, 'the address has failures on record');
-    // The live token still passes from another address.
-    const ok = await relay.call('/api/remote-relays/tool', { method: 'POST', headers: { ...tunnel('203.0.113.22'), ...bearer(live) }, body: { action: 'step_result' } });
+    // The live token still passes from the relay's own host.
+    const ok = await relay.call('/api/remote-relays/tool', { method: 'POST', headers: bearer(live), body: { action: 'step_result' } });
     assert.equal(ok.status, 200);
   } finally {
     await relay.close();
@@ -1089,7 +1104,7 @@ test('an unverifiable oart1_ value is 401 and counts toward the lockout; so does
   }
 });
 
-test('Socket.IO refuses a genuine step token without counting it; a wrong one counts', async () => {
+test('Socket.IO refuses a genuine step token from this host without counting it; from another host a genuine and a wrong one get one answer and count', async () => {
   const { store, cleanup } = makeStore();
   const relay = await startStepPolicyApp(store);
   try {
@@ -1099,25 +1114,26 @@ test('Socket.IO refuses a genuine step token without counting it; a wrong one co
       return outcome;
     };
     const fakeSocket = (auth, headers = {}) => ({ request: { headers, socket: { remoteAddress: '127.0.0.1' } }, handshake: { auth, query: {} } });
-    const refused = run(fakeSocket({ token: store.mintStepToken('conv-step') }, tunnel('203.0.113.31')));
+    const refused = run(fakeSocket({ token: store.mintStepToken('conv-step') }));
     assert.equal(refused.message, 'Unauthorized');
     assert.equal(refused.data.code, 'AUTH_PERSON_REQUIRED');
     assert.equal(relay.relayAuth.lockout.size(), 0, 'a genuine step token is not a wrong guess');
-    const wrong = run(fakeSocket({ token: mintStepTokenWithKey(crypto.randomBytes(32), 'conv-step') }, tunnel('203.0.113.31')));
-    assert.notEqual(wrong, 'ok');
-    assert.notEqual(wrong.data?.code, 'AUTH_PERSON_REQUIRED');
-    assert.equal(relay.relayAuth.lockout.size(), 1, 'a wrong one is');
+    const genuine = run(fakeSocket({ token: store.mintStepToken('conv-step') }, tunnel('203.0.113.31')));
+    const wrong = run(fakeSocket({ token: mintStepTokenWithKey(crypto.randomBytes(32), 'conv-step') }, tunnel('203.0.113.32')));
+    assert.deepEqual([wrong.message, wrong.data], [genuine.message, genuine.data]);
+    assert.equal(genuine.data.code, AUTH_ERROR_CODES.agentTokenRemote);
+    assert.equal(relay.relayAuth.lockout.size(), 2, 'both count');
   } finally {
     await relay.close();
     cleanup();
   }
 });
 
-test('the sign-in route refuses a genuine step token (403, no session, not counted); a wrong one is 401', async () => {
+test('the sign-in route refuses a genuine step token from this host (403, no session, not counted); from another host a genuine and a wrong one get one 401 and count', async () => {
   const { store, cleanup } = makeStore();
   const relay = await startStepPolicyApp(store);
   try {
-    const signIn = (token) => relay.call('/api/auth/session', { method: 'POST', headers: { ...tunnel('203.0.113.41'), ...bearer(token), 'Sec-Fetch-Site': 'same-origin' }, body: { deviceId: 'dev-step' } });
+    const signIn = (token, via = {}) => relay.call('/api/auth/session', { method: 'POST', headers: { ...via, ...bearer(token), 'Sec-Fetch-Site': 'same-origin' }, body: { deviceId: 'dev-step' } });
     const refused = await signIn(store.mintStepToken('conv-step'));
     assert.equal(refused.status, 403);
     assert.equal(refused.headers.get('set-cookie'), null, 'no session cookie');
@@ -1125,10 +1141,13 @@ test('the sign-in route refuses a genuine step token (403, no session, not count
     assert.equal(body.code, AUTH_ERROR_CODES.personRequired);
     assert.equal(body.proof, undefined, 'no proof key');
     assert.equal(relay.relayAuth.lockout.size(), 0);
-    const wrong = await signIn(mintStepTokenWithKey(crypto.randomBytes(32), 'conv-step'));
+    const genuine = await signIn(store.mintStepToken('conv-step'), tunnel('203.0.113.41'));
+    const wrong = await signIn(mintStepTokenWithKey(crypto.randomBytes(32), 'conv-step'), tunnel('203.0.113.42'));
     assert.equal(wrong.status, 401);
+    assert.equal(genuine.status, 401);
     assert.equal(wrong.headers.get('set-cookie'), null);
-    assert.equal(relay.relayAuth.lockout.size(), 1);
+    assert.deepEqual(await wrong.json(), await genuine.json());
+    assert.equal(relay.relayAuth.lockout.size(), 2);
   } finally {
     await relay.close();
     cleanup();

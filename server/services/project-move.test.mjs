@@ -965,6 +965,22 @@ test('the export names actors by ids only: a relay name tin gave a paired relay 
   assert.equal(JSON.parse(sent.body.export.history[0].actor_json).conversationId, 'c-b');
 });
 
+test('the export carries no session lineage: legacy verification, slice and history rows go without the third relay\'s session', () => {
+  const w = world();
+  const third = 'conv-third-root';
+  const actor = JSON.stringify({ kind: 'agent', relayId: IDS.oak, conversationId: 'c-b', lineage: [{ relayId: IDS.oak, conversationId: 'c-a' }, { relayId: 'relay-third', conversationId: third }] });
+  const id = w.quince.id;
+  w.tin.db.prepare(`UPDATE project_slices SET verified_json = json_object('proposedBy', json(?)) WHERE project_id = ?`).run(actor, id);
+  w.tin.db.prepare('UPDATE project_history SET before_json = ?, after_json = json_object(\'verified\', json_object(\'proposedBy\', json(?))) WHERE project_id = ?').run(actor, actor, id);
+  w.tin.db.prepare('UPDATE project_verifications SET requested_by_json = ? WHERE project_id = ?').run(actor, id);
+  const rows = w.tin.service().moves.rowsOf(id);
+  assert.ok(rows.verifications.length && JSON.stringify(rows.verifications).includes(third), 'a legacy verification row');
+  const bytes = JSON.stringify(exportOf(rows, IDS.tin));
+  assert.equal(bytes.includes(third), false);
+  assert.equal(bytes.includes('lineage'), false);
+  assert.equal(JSON.parse(exportOf(rows, IDS.tin).verifications[0].requested_by_json).conversationId, 'c-b');
+});
+
 test('the move has no timer of its own: the outbox\'s pass sweeps an open move, and its timer ends once none is open', async () => {
   const w = world();
   const timers = [];

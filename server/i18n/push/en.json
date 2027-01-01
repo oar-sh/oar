@@ -18,6 +18,8 @@
   "push.question.generic": "The agent asked a question.",
   "push.question.providerTitle": "{name} needs your input",
   "push.question.title": "An agent needs your input",
+  "push.relayPaired.bodyRead": "{name} was paired via a pairing code from the terminal, with read access; raise it in Settings → Relays. Not you? Remove it there.",
+  "push.relayPaired.title": "Relay paired",
   "push.relayRestart.action.restart": "restart",
   "push.relayRestart.action.shutdown": "shutdown",
   "push.relayRestart.generic": "The queued relay restart has waited its maximum time.",

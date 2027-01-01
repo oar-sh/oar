@@ -22,7 +22,9 @@
  *   NULL when a user's own turn set it for its own conversation.
  * - `held_since`: a firing into another session waits for the user (the
  *   agents' loop guard of the conversation that set it is used up).
- * - `ended_at`, `end_reason`: unscheduled, fired (once), archived, deleted.
+ * - `ended_at`, `end_reason`: unscheduled, fired (once), archived, deleted,
+ *   expired, slice-verified, slice-merged, slice-dropped.
+ * - `expires_at`, `expiry_warned_at`: a repeat's end and its warning.
  *
  * Additive and idempotent. Safe to run on every boot.
  *
@@ -57,7 +59,8 @@ export const RELAY_SCHEDULE_COLUMNS = Object.freeze([
 ]);
 
 // Added after the table's first form: added by ALTER where it lacks them.
-const LATER_COLUMNS = Object.freeze([['origin_json', 'TEXT'], ['held_since', 'TEXT']]);
+export const RELAY_SCHEDULE_LIFETIME_COLUMNS = Object.freeze(['expires_at', 'expiry_warned_at']);
+const LATER_COLUMNS = Object.freeze([['origin_json', 'TEXT'], ['held_since', 'TEXT'], ...RELAY_SCHEDULE_LIFETIME_COLUMNS.map((name) => [name, 'TEXT'])]);
 
 function tableExists(db, name) {
   return !!db

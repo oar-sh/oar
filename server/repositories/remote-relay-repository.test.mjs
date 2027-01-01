@@ -131,6 +131,7 @@ for (const [kind, role, label] of [
   ['relay-restart-resume', 'user', 'the note after a restart'],
   ['worker-launch-stopped', 'assistant', 'a worker-launch note'],
   ['relay-schedule', 'user', 'a scheduled prompt'],
+  ['host-script', 'user', 'a host script\'s direct send'],
 ]) {
   test(`${label} (${kind}) is not the user's latest message`, () => {
     const { db, repo } = setup();
@@ -144,6 +145,13 @@ for (const [kind, role, label] of [
     assert.equal(repo.latestHumanMessageId('c-1'), 'm-own');
   });
 }
+
+test('a plan card\'s follow-up is the person\'s press: it is the user\'s latest message', () => {
+  const { db, repo } = setup();
+  db.prepare(`INSERT INTO messages (id, conversation_id, role, text, timestamp, kind) VALUES ('m-card', 'c-1', 'user', 'Implement the plan.', ?, 'board-followup')`)
+    .run('2026-09-20T10:09:00.000Z');
+  assert.equal(repo.latestHumanMessageId('c-1'), 'm-card');
+});
 
 test('a damaged origin column reads as no origin', () => {
   assert.equal(parseRemoteRelayOriginJson('{not json'), null);

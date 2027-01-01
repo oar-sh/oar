@@ -9,8 +9,8 @@ import { CONTROL_LIMITS, switchValue } from './pipeline-controls.mjs';
 export const REMOTE_RELAY_PIPELINE_STATES = Object.freeze(['draft', 'active']);
 // What control_run does to a run (pipeline-engine.mjs PIPELINE_CONTROL_ACTIONS
 // without the owner's `continue` of a route-loop hold), and the maintainer's
-// close_case and nudge (pipeline-maintainer-cases.mjs).
-export const REMOTE_RELAY_PIPELINE_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step', 'send_back', 'cancel_step', 'retry_item', 'drop_item', 'close_case', 'nudge', 'keep_waiting']);
+// close_case and nudge (pipeline-maintainer-cases.mjs), and set_segment (pipeline-executors.mjs).
+export const REMOTE_RELAY_PIPELINE_CONTROLS = Object.freeze(['pause', 'resume', 'cancel', 'stop', 'retry_step', 'send_back', 'cancel_step', 'retry_item', 'drop_item', 'close_case', 'nudge', 'keep_waiting', 'set_segment']);
 // A maintainer's nudge text is clipped to this many characters.
 export const REMOTE_RELAY_NUDGE_TEXT_MAX = 2000;
 // How a maintainer closes its case.
@@ -36,7 +36,7 @@ export const REMOTE_RELAY_PIPELINE_TOOL_PROPERTIES = Object.freeze({
         + 'update_pipeline: write that script only, never the pipeline\'s text: version is the script\'s, with text (its whole code), name (renames it and the segments that use it), revert or delete; '
         + 'create:true with text makes it. The pipeline\'s edit grant covers it. A paired relay needs OAR 0.9.46 or later for it.',
     },
-    delete: { type: 'boolean', description: 'update_pipeline: delete the pipeline (its history is kept; it no longer runs or takes edits); with script, that script (refused while a segment uses it).' },
+    delete: { type: 'boolean', description: 'update_pipeline: delete the pipeline (its history is kept; it no longer runs or takes edits); with script, that script (refused while a segment uses it). control_run set_segment: remove the segment\'s model and effort set on the run.' },
     revert: { type: 'integer', minimum: 1, description: 'update_pipeline: make this revision\'s text the pipeline\'s text again, as a new revision; with script, that script\'s revision\'s code.' },
     inputs: {
       type: 'object',
@@ -51,10 +51,11 @@ export const REMOTE_RELAY_PIPELINE_TOOL_PROPERTIES = Object.freeze({
         + 'send_back the work to segment; cancel_step a running step (step); retry_item a fanout item\'s failed step, drop_item the item (item); '
         + 'close_case: the pipeline\'s maintainer closes its case on a step (step, outcome, note, recommendation); '
         + 'nudge: the pipeline\'s maintainer sends text to a running step\'s session (step, text); '
-        + 'keep_waiting: a stalled step\'s stall card goes and its quiet period starts again (step; the maintainer only on its stall case).',
+        + 'keep_waiting: a stalled step\'s stall card goes and its quiet period starts again (step; the maintainer only on its stall case); '
+        + 'set_segment: the model and/or effort the segment\'s later steps in this run start on (segment, model, effort; delete: true goes back to the file\'s); a running step keeps its own. A paired relay needs OAR 0.9.54.',
     },
     step: { type: 'string', description: 'control_run: the step (an id read_run lists). step_result: your step\'s id, as its prompt names it.' },
-    segment: { type: 'string', description: 'control_run with send_back: the segment the work goes back to.' },
+    segment: { type: 'string', description: 'control_run with send_back: the segment the work goes back to; with set_segment: the segment whose model or effort to set.' },
     item: { type: 'string', description: 'control_run with retry_item or drop_item: the fanout item, its key as read_run lists it (split#3).' },
     controls: { type: 'object', description: 'control_run with pipeline (no run): the switches to set, keyed by the control keys the pipeline declares, each "on" or "off".' },
     outcome: {
@@ -261,7 +262,18 @@ export function validatePipelineArgs(action, input, args, { invalid, views, runs
     if (args.control === 'cancel_step' && !args.step) return invalid('control_run cancel_step needs step (a step id from read_run)');
     if (args.control === 'keep_waiting' && !args.step) return invalid('control_run keep_waiting needs step (the stalled step, an id from read_run)');
     if (args.control === 'send_back' && !args.segment) return invalid('control_run send_back needs segment (the segment to send the work back to)');
-    if (args.segment !== undefined && args.control !== 'send_back') return invalid('segment goes with control send_back');
+    if (args.control === 'set_segment') {
+      error = takeAll([['model', pipelineText], ['effort', pipelineText]]);
+      if (error) return invalid(error);
+      if (pipelineFlag(input, 'delete')) args.delete = true;
+      if (!args.segment) return invalid('control_run set_segment needs segment (the segment whose later steps take the model or effort)');
+      if (!args.delete && !args.model && !args.effort) return invalid('control_run set_segment needs model, effort or delete: true. Nothing was changed.');
+      if (args.delete && (args.model || args.effort)) return invalid('control_run set_segment with delete takes no model or effort. Nothing was changed.');
+      if ([args.model, args.effort].some((value) => String(value ?? '').includes('{{'))) return invalid('control_run set_segment takes a literal model or effort, no placeholder. Nothing was changed.');
+      if (args.step !== undefined || args.item !== undefined || args.text !== undefined) return invalid('control_run set_segment takes segment, model, effort and delete only');
+      return done();
+    }
+    if (args.segment !== undefined && args.control !== 'send_back') return invalid('segment goes with control send_back or set_segment');
     if (ITEM_CONTROLS.includes(args.control) && !args.item) return invalid(`control_run ${args.control} needs item (an item key such as split#3, as read_run lists it)`);
     if (args.item !== undefined && !ITEM_CONTROLS.includes(args.control)) return invalid('item goes with control retry_item or drop_item');
     if (args.control === 'drop_item' && args.step !== undefined) return invalid('control_run drop_item takes no step: it drops the whole item');

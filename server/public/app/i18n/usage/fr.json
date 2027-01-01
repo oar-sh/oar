@@ -79,8 +79,8 @@
   "usage.limit.cancelled": "Turn en pause annulé.",
   "usage.limit.dayClock": "{day}, {clock}",
   "usage.limit.fallbackLabel": "limite d’utilisation",
-  "usage.limit.geminiResetNamed": "Limite du forfait Gemini atteinte ? — la dernière vérification du quota indiquait la réinitialisation : {time}",
-  "usage.limit.geminiResume": "Limite du forfait Gemini atteinte ? — reprenez une fois qu’elle est réinitialisée",
+  "usage.limit.geminiResetNamed": "Limite d’Antigravity atteinte ? — la dernière vérification du quota indiquait la réinitialisation : {time}",
+  "usage.limit.geminiResume": "Limite d’Antigravity atteinte ? — reprenez une fois qu’elle est réinitialisée",
   "usage.limit.nonePaused": "Aucun turn n’était en pause.",
   "usage.limit.notSwitched": "Pas de basculement : {reason}",
   "usage.limit.paused": "En pause à cause d’une limite {who} : {label}",
@@ -168,6 +168,6 @@
   "usage.subtitle.reporting_many": "Fournisseurs avec données : {count}",
   "usage.subtitle.reporting_one": "Fournisseurs avec données : {count}",
   "usage.subtitle.reporting_other": "Fournisseurs avec données : {count}",
-  "usage.tab.geminiPlan": "Forfait Gemini",
+  "usage.tab.geminiPlan": "Antigravity",
   "usage.tabs.aria": "Consommation par fournisseur"
 }

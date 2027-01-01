@@ -67,7 +67,7 @@
   "transcript.send.attachmentTitle": "Adjunto",
   "transcript.send.busy": "Espera a que termine de enviarse el mensaje actual.",
   "transcript.send.duplicate": "Ese mensaje ya se envió hace poco.",
-  "transcript.send.effortMissing": "Elige un effort de razonamiento después de actualizar los metadatos de los modelos.",
+  "transcript.send.effortMissing": "Elige un reasoning effort después de actualizar los metadatos de los modelos.",
   "transcript.send.failed": "No se pudo enviar el mensaje. Vuelve a intentarlo.",
   "transcript.send.noMetadata": "Los metadatos de los modelos no están disponibles. Actualiza los modelos para continuar.",
   "transcript.send.offlineQueued": "Estás sin conexión. Mensaje en cola: se enviará cuando vuelva la conexión.",

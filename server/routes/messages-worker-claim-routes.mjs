@@ -1018,6 +1018,7 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
     computeRetryDelayMs,
     sessionWorkerRegistry,
     sessionWorkerSupervisor,
+    sanitizeActivityText,
   } = deps;
   const {
     failQueueMessage,
@@ -1031,6 +1032,28 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
     bind,
   } = shared;
   const turnStarts = turnStartLedgerFor(db);
+
+  // One activity row on the handed-back row's turn, numbered and written as
+  // /api/activity writes one. A failed write costs the note, not the hand-back.
+  function noteHandBack(q, note) {
+    const text = sanitizeActivityText(typeof note === 'string' ? note : '');
+    if (!text) return;
+    const mode = normalizeRelayMode(q.relay_mode) || DEFAULT_RELAY_MODE;
+    const timestamp = new Date().toISOString();
+    let turnSeq = null;
+    const insert = () => {
+      turnSeq = stmts.nextTurnSeq?.(q.id) ?? null;
+      stmts.insertActivity.run(q.id, q.response_message_id || null, q.conversation_id, mode, text, timestamp, null, null, turnSeq);
+    };
+    try {
+      const tx = typeof db?.transaction === 'function' ? db.transaction(insert) : null;
+      if (typeof tx?.immediate === 'function') tx.immediate(); else insert();
+    } catch (error) {
+      console.warn(`[${ts()}] REQUEUE NOTE FAILED ${String(q.id).slice(0, 8)}: ${error?.message || error}`);
+      return;
+    }
+    io.emit('relay_activity', { messageId: q.id, conversationId: q.conversation_id, mode, text, timestamp, ...(turnSeq !== null ? { turnSeq } : {}) });
+  }
 
   // POST /api/requeue — relay re-queues a message it failed to process
   app.post('/api/requeue', auth, bind, (req, res) => {
@@ -1199,6 +1222,11 @@ export function registerMessagesWorkerRequeueRoute(app, deps, shared) {
         if (endsTurnIdle) markOwnerIdle();
         io.emit('message_status', { messageId, conversationId: q.conversation_id, status: 'pending' });
         console.log(`[${ts()}] REQUEUED  ${messageId?.slice(0,8)} class=${handBackClass} retry=${Number(q.retry_count || 0)}`);
+        // The model-switch worker's note that the message runs again, written
+        // once the hand-back is taken under the attempt check above: posted on
+        // its own after the hand-back, it could land on a newer attempt's turn.
+        // A worker without the field sends none; one without an attempt gets none.
+        if (handBackClass === 'model-switch' && claimedAttemptId) noteHandBack(q, req.body?.note);
       }
       return res.json({ ok: true, held: true });
     }

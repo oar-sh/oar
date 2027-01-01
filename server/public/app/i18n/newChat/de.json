@@ -83,7 +83,6 @@
   "newChat.models.newTag": "Neu",
   "newChat.models.notChecked": "Noch nicht geprüft",
   "newChat.models.openaiDiscoveryFailed": "GitHub-Modelle aktualisiert, aber die Modellsuche von OpenAI ist fehlgeschlagen. Die zwischengespeicherten OpenAI-Modelle bleiben: {error}",
-  "newChat.models.planLabel": "{provider} (Plan {plan})",
   "newChat.picker.notReady": "{name} ({why})",
   "newChat.vision.imageWarning_one": "{model} kann das Bild eventuell nicht lesen — es wird stattdessen als Dateiverweis gesendet.",
   "newChat.vision.imageWarning_other": "{model} kann die Bilder eventuell nicht lesen — sie werden stattdessen als Dateiverweis gesendet.",

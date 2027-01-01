@@ -65,7 +65,7 @@ function sessionToken(conversationId) {
 function makeRelay(w, name) {
   const db = new Database(':memory:');
   applySchema(db);
-  const relay = { name, db, unlocks: new Set(), checks: 0, emitted: [], logs: [], events: [] };
+  const relay = { name, db, unlocks: new Set(), checks: 0, emitted: [], logs: [], events: [], told: [] };
   const fake = {
     async checkCommit(args) {
       relay.checks += 1;
@@ -80,6 +80,7 @@ function makeRelay(w, name) {
     selfRelayId: () => IDS[name],
     checker: name === 'oak' && w.options.realChecker ? null : fake,
     emit: (event) => relay.emitted.push(event),
+    relayEvents: { recordProjectOutbox: (event) => relay.told.push(event) },
     now: () => w.clock.now,
     logger: { log: (line) => relay.logs.push(String(line)), warn: (line) => relay.logs.push(String(line)) },
   });
@@ -919,7 +920,7 @@ test('a refused verify on a paired relay\'s project names the checkout read on t
     assert.equal(answer.status, 409, JSON.stringify(answer.body));
     assert.equal(answer.body.code, E.commitCheckFailed, JSON.stringify(answer.body));
     const { error } = answer.body;
-    assert.ok(error.includes(`The check read the checkout ${workspace} on this relay`), error);
+    assert.ok(error.includes(`The check read the checkout ${JSON.stringify(workspace)} on this relay`), error);
     assert.ok(error.includes(`its origin/main is at ${'d'.repeat(12)}, committed 2026-11-30T05:00:00.000Z (29 hours before the check)`), error);
     assert.ok(error.includes(`run git -C ${workspace} fetch origin main and book again.`), error);
     // What tin got and keeps: no path, no tip.
@@ -931,6 +932,32 @@ test('a refused verify on a paired relay\'s project names the checkout read on t
     assert.equal(w.tin.history(), before, 'nothing written on the home');
     assert.equal(w.stored().state, 'implemented');
   }
+});
+
+test('a queued verify the home refuses later is told with the same words: the caller\'s checkout, the ref\'s tip, the fetch; the home learns no path', async () => {
+  const workspace = '/home/dev/src/quince';
+  const w = world({ workspace });
+  w.results = ['missing'];
+  w.refTip = { commit: 'd'.repeat(40), committedAt: '2026-11-30T05:00:00.000Z' };
+  // Read once, so the update may wait by what was read.
+  assert.equal((await w.oak.run('read_project', { relay: 'tin-test', project: w.quince.id })).status, 200);
+  w.offline.add('tin');
+  const queued = await w.verify({ slice: w.s1.id });
+  assert.equal(queued.status, 200, JSON.stringify(queued.body));
+  assert.ok(queued.body.queued, JSON.stringify(queued.body));
+  // The row here keeps the words the caller was told; only args and the check go out.
+  const row = w.oak.db.prepare(`SELECT body_json FROM project_outbox WHERE kind != 'recheck'`).get();
+  assert.ok(JSON.parse(row.body_json).hint.startsWith(`The check read the checkout ${JSON.stringify(workspace)}`), row.body_json);
+  w.offline.delete('tin');
+  await w.oak.outbox.pass();
+  assert.equal(w.oak.told.length, 1, JSON.stringify(w.oak.told));
+  const [told] = w.oak.told[0].detail.rows;
+  assert.deepEqual([told.outcome, told.code], ['refused', E.commitCheckFailed]);
+  assert.ok(told.reason.startsWith(`the commit check failed. The check read the checkout ${JSON.stringify(workspace)} on this relay: its origin/main is at ${'d'.repeat(12)}, committed 2026-11-30T05:00:00.000Z`), told.reason);
+  assert.ok(told.reason.includes(`run git -C ${workspace} fetch origin main and book again.`), told.reason);
+  const sent = JSON.stringify(w.log.filter((entry) => entry.to === 'tin'));
+  assert.equal(sent.includes(workspace) || sent.includes('book again') || sent.includes('refTip'), false, sent);
+  assert.equal(JSON.stringify(w.tin.db.prepare('SELECT * FROM project_slices').all()).includes('/home/dev'), false);
 });
 
 test('an old job whose check ran while a re-check stored ok sends nothing and makes no drift', async () => {

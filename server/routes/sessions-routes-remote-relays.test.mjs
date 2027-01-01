@@ -505,3 +505,40 @@ test('a pipeline_ref from an agent whose origin names a "full" pairing but that 
   assert.equal(signed.status, 200, JSON.stringify(signed.body));
   assert.equal(readPipelineSessionRef(fx.db.prepare('SELECT pipeline_ref_json FROM conversations WHERE id = ?').get(signed.body.conversationId)?.pipeline_ref_json)?.runId, 'run-1');
 });
+
+test('the conversation routes serve an origin without its lineage; the stored origin keeps it for the verifier', async () => {
+  const fullEntry = { id: 'entry-full', relayId: 'relay-id-full', name: 'peer-full', permission: 'full', epoch: 0 };
+  const fx = setup({
+    extraDeps: ({ db }) => ({
+      remoteRelayInbound: {
+        repository: createRemoteRelayRepository(db),
+        listRelays: () => [fullEntry],
+        getRelay: (id) => (id === fullEntry.relayId || id === fullEntry.id ? fullEntry : null),
+        selfNames: () => ['linux-test'],
+        inboundEnabled: () => true,
+        recordUnlock: () => {},
+        describeRelay: () => null,
+      },
+    }),
+  });
+  // The creator's line reaches a third relay's session (invented ids).
+  const lineage = [{ relayId: 'relay-id-full', conversationId: 'conv-source-1' }, { relayId: 'relay-id-third', conversationId: 'conv-third-root' }];
+  const origin = { ...ORIGIN, relayId: 'relay-id-full', relayName: 'peer-full', lineage };
+  const created = await fx.bootstrap({ origin }, {}, fullEntry);
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const id = created.body.conversationId;
+  assert.deepEqual(fx.repository.getConversationOrigin(id).lineage, lineage, 'stored for the verifier');
+  fx.insertMessage('msg-line-1', id, 'user', 'go on', fx.repository.getConversationOrigin(id));
+  assert.deepEqual(fx.repository.getMessageOrigin('msg-line-1').lineage, lineage);
+
+  const list = await fx.call('GET /api/conversations');
+  const single = await fx.call('GET /api/conversation/:id', { params: { id } });
+  assert.equal(single.status, 200);
+  for (const [where, body] of [['bootstrap', created.body], ['list', list.body], ['conversation', single.body]]) {
+    const served = JSON.stringify(body);
+    assert.equal(served.includes('conv-third-root'), false, where);
+    assert.equal(served.includes('"lineage"'), false, where);
+  }
+  assert.equal(single.body.origin.conversationId, 'conv-source-1');
+  assert.equal(single.body.messages.find((message) => message.id === 'msg-line-1').origin.relayId, 'relay-id-full');
+});

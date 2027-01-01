@@ -39,7 +39,7 @@ const CHAIN = lines(
 );
 const OTHER = CHAIN.replace('pipeline: chain', 'pipeline: other');
 
-function setup() {
+function setup({ executors = () => null } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   let serial = 0;
@@ -65,7 +65,7 @@ function setup() {
   const app = {};
   for (const method of ['get', 'post', 'delete', 'patch']) app[method] = (route, ...handlers) => routes.set(`${method.toUpperCase()} ${route}`, handlers.at(-1));
   const warnings = [];
-  registerPipelineRunRoutes(app, { auth: (_req, _res, next) => next(), engine: () => engine, dataDir: () => dataDir, logger: { warn: (line) => warnings.push(line) } });
+  registerPipelineRunRoutes(app, { auth: (_req, _res, next) => next(), engine: () => engine, executors, dataDir: () => dataDir, logger: { warn: (line) => warnings.push(line) } });
   async function call(route, { method = 'GET', params = {}, query = {}, body = {}, principal } = {}) {
     const handler = routes.get(`${method} ${route}`);
     assert.ok(handler, `${method} ${route} is registered`);
@@ -297,6 +297,28 @@ test('the person controls a run: pause and resume, retry the failed step, stop; 
     assert.deepEqual([ended.status, ended.body.code], [409, 'PIPELINE_RUN_STATE']);
   } finally {
     t.done();
+  }
+});
+
+test('the person sets a segment\'s model through the executors, as the person; without them it is refused', async () => {
+  const calls = [];
+  const t = setup({ executors: () => ({ setSegment: (runId, args) => { calls.push([runId, args]); return { segment: args.segment, override: { model: args.model }, appliesFrom: 'next start' }; } }) });
+  try {
+    const { runId } = await runOnce(t);
+    const params = { pipelineId: 'chain', runId };
+    const set = await t.call(P.control, { method: 'POST', params, body: { action: 'set_segment', segment: 'b', model: ' opus ', delete: 'yes' } });
+    assert.deepEqual([set.status, set.body], [200, { ok: true, runId, action: 'set_segment', segment: 'b', override: { model: 'opus' }, appliesFrom: 'next start' }]);
+    assert.deepEqual(calls, [[runId, { segment: 'b', model: 'opus', effort: undefined, delete: false, actor: { kind: 'person' } }]]);
+  } finally {
+    t.done();
+  }
+  const bare = setup();
+  try {
+    const { runId } = await runOnce(bare);
+    const refused = await bare.call(P.control, { method: 'POST', params: { pipelineId: 'chain', runId }, body: { action: 'set_segment', segment: 'b', model: 'opus' } });
+    assert.deepEqual([refused.status, refused.body.code], [400, 'PIPELINE_RUN_INVALID']);
+  } finally {
+    bare.done();
   }
 });
 

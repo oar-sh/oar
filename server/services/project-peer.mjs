@@ -53,7 +53,7 @@ import { externalCheckRepo, isProjectRepo, readExternalEvidence } from './projec
 import { currentPeerPairing, principalOf } from './relay-principal.mjs';
 import { pairedRelayKeys } from './project-usage.mjs';
 import { takeCallSnapshot } from './project-usage-snapshot.mjs';
-import { ownerOpsFor } from './project-owner-page.mjs';
+import { ownerOpsFor, sessionStripper } from './project-owner-page.mjs';
 import {
   REMOTE_INBOUND_DISABLED_RESPONSE,
   readRemoteRelayRequest,
@@ -157,6 +157,38 @@ export function findSliceIn(view, ref) {
   throw refused(PROJECT_ERRORS.sliceNotFound, 'no such slice in this project', { slice: wanted });
 }
 
+/**
+ * An update_slice depends_on list checked against `view` as the service
+ * refuses it (too many, not a slice of the project, itself, a cycle), before
+ * any step of the call runs: a refused list leaves the slice as it was.
+ */
+export function checkDependsOnIn(view, slice, refs) {
+  if (!Array.isArray(refs)) return [];
+  if (refs.length > PROJECT_LIMITS.dependsOn) throw refused(PROJECT_ERRORS.tooLong, `at most ${PROJECT_LIMITS.dependsOn} dependencies`, { field: 'dependsOn' });
+  const all = view.milestones.flatMap((milestone) => milestone.slices);
+  const ids = [];
+  for (const ref of refs) {
+    // As the service matches them: an id exactly, a key in any case.
+    const wanted = text(ref);
+    const byId = wanted.toLowerCase().startsWith(SLICE_ID_PREFIX);
+    const row = all.find((other) => (byId ? other.id === wanted : String(other.key).toLowerCase() === wanted.toLowerCase()));
+    if (!row) throw refused(PROJECT_ERRORS.sliceNotFound, 'no such slice in this project', { slice: text(ref) });
+    if (row.id === slice.id) throw refused(PROJECT_ERRORS.dependency, 'a slice cannot depend on itself', { slice: row.id });
+    if (!ids.includes(row.id)) ids.push(row.id);
+  }
+  const graph = new Map(all.map((other) => [other.id, other.id === slice.id ? ids : other.dependsOn || []]));
+  const seen = new Set();
+  const stack = [...ids];
+  while (stack.length) {
+    const next = stack.pop();
+    if (next === slice.id) throw refused(PROJECT_ERRORS.dependency, 'the dependencies would make a cycle', { slice: slice.id });
+    if (seen.has(next)) continue;
+    seen.add(next);
+    stack.push(...(graph.get(next) || []));
+  }
+  return ids;
+}
+
 /** A step's rights: its `rights` list, else its one `right` (or none). */
 export function stepRights(step) {
   if (Array.isArray(step.rights)) return step.rights.filter(Boolean);
@@ -234,13 +266,13 @@ export function proposeRuleAnswer(answer) {
  * `warnings` (project-warnings.mjs) adds each list row's count and
  * read_project's warnings; `usage` (project-usage.mjs) read_project's usage,
  * with the kept answers of `paired` relays only (their keys, when known);
- * `live` (project-live-activity.mjs) the sessions at work now, as
- * `activity` per slice and milestone and `agentsActive` per milestone.
+ * `live` (project-live-activity.mjs) the sessions at work now, as `activity` per
+ * slice and milestone and `agentsActive` per milestone; `strip` a paired relay's read.
  */
-export function readAction(service, action, args, { importing = '', warnings = null, usage = null, contributors = null, live = null, paired = null } = {}) {
+export function readAction(service, action, args, { importing = '', warnings = null, usage = null, contributors = null, live = null, paired = null, strip = (value) => value } = {}) {
   // Each slice's contributors (project-contributors.mjs), from this relay's
   // records and the paired relays' kept answers (those paired now, when known).
-  const withContributors = (view) => (live ? live.attach(worked(view)) : worked(view));
+  const withContributors = (view) => strip(live ? live.attach(worked(view)) : worked(view));
   const worked = (view) => {
     if (!contributors) return view;
     let peers = [];
@@ -275,9 +307,9 @@ export function readAction(service, action, args, { importing = '', warnings = n
     // The usage of the whole project, its lines limited to the milestone asked for.
     const whole = args.milestone ? service.readProject(view.project.id, { historyLimit: 0 }) : read;
     const counted = usage?.forRead({ view: whole, homeRelayId: String(service.selfRelayId || ''), milestone: args.milestone ? view.milestones[0]?.id || null : null, pairedRelayIds: paired }) || null;
-    return withSizeNote({ ...view, history: agentHistory(view.history), pendingVerifications: service.pendingVerifications(view.project.id).verifications, ...(counted ? { usage: counted } : {}) }, args);
+    return withSizeNote({ ...view, history: agentHistory(view.history), pendingVerifications: strip(service.pendingVerifications(view.project.id).verifications), ...(counted ? { usage: counted } : {}) }, args);
   }
-  const found = service.nextSlice(args.project);
+  const found = strip(service.nextSlice(args.project));
   if (found.draft) throw refused(PROJECT_ERRORS.draft, 'the project is a draft the owner has not confirmed', { projectId: found.projectId });
   return { projectId: found.projectId, slice: found.slice, blocked: found.blocked, releaseGroup: found.releaseGroup ?? null };
 }
@@ -463,6 +495,13 @@ export function planProjectWrite(action, args, view, { importing = false, caller
     if (args.target_branch !== undefined) {
       steps.push({ step: 'target_branch', right: PROJECT_RIGHTS.slices, what: 'change its target branch', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { targetBranch }, versioned(opts)) });
     }
+    // The whole list of its dependencies, checked here before any step runs
+    // (other projects' slices, itself, a cycle) and set before the state: a
+    // `verified` in the same call notes the open dependencies of the new list.
+    if (args.depends_on !== undefined) {
+      checkDependsOnIn(view, slice, args.depends_on);
+      steps.push({ step: 'depends_on', right: PROJECT_RIGHTS.slices, what: 'change its dependencies', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { dependsOn: args.depends_on }, versioned(opts)) });
+    }
     if (args.state) {
       // The right is read from the state seen now; the service checks it
       // again against the state it finds when it writes.
@@ -496,11 +535,6 @@ export function planProjectWrite(action, args, view, { importing = false, caller
     }
     if (args.notes !== undefined) {
       steps.push({ step: 'notes', right: PROJECT_RIGHTS.slices, what: 'change its notes', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { notes: args.notes }, versioned(opts)) });
-    }
-    // The whole list of its dependencies; the service refuses other projects'
-    // slices, itself and a cycle.
-    if (args.depends_on !== undefined) {
-      steps.push({ step: 'depends_on', right: PROJECT_RIGHTS.slices, what: 'change its dependencies', apply: (service, actor, opts) => service.editSlice(actor, project.id, slice.id, { dependsOn: args.depends_on }, versioned(opts)) });
     }
     // milestone: the same move_slice step as slices.move, with its rights;
     // the slice's version guards it like the other steps.
@@ -1070,7 +1104,7 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
         const answer = parts.service().proposeRule(actorFor(pairing, origin, []), validation.args.project, { text: validation.args.text });
         reply = { status: 200, body: { ok: true, relay: relayName, ...proposeRuleAnswer(answer) } };
       } else if (!write) {
-        const answer = readAction(parts.service(), action, validation.args, { warnings: parts.warnings?.(), usage: parts.usage?.(), contributors: parts.contributors?.(), live: parts.live?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null });
+        const answer = readAction(parts.service(), action, validation.args, { warnings: parts.warnings?.(), usage: parts.usage?.(), contributors: parts.contributors?.(), live: parts.live?.(), paired: action === 'read_project' ? await pairedRelayKeys(registry) : null, strip: sessionStripper(parts.service().selfRelayId, pairing.relayId, 12).strip });
         // The owner-page ops the asking relay's level allows here, so its
         // projects page shows only those.
         if (action === 'list_projects') answer.remoteAllowed = { ops: ownerOpsFor(pairing.entry) };
@@ -1100,7 +1134,7 @@ export function createProjectPeer({ parts, registry, selfName = async () => '', 
       }
     } catch (error) {
       if (error instanceof ProjectError) {
-        reply = projectRefusal(relayName, error, write, done);
+        reply = projectRefusal(relayName, sessionStripper(parts.service().selfRelayId, pairing.relayId, 12).refusal(error), write, done);
       } else {
         try {
           logger?.warn?.(`${LOG_PREFIX} peer ${action} failed relay=${shortId(pairing.relayId)}: ${logCode(error)}`);

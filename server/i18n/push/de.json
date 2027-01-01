@@ -18,6 +18,8 @@
   "push.question.generic": "Der Agent hat eine Frage gestellt.",
   "push.question.providerTitle": "{name} braucht deine Eingabe",
   "push.question.title": "Ein Agent braucht deine Eingabe",
+  "push.relayPaired.bodyRead": "{name} wurde mit einem Kopplungscode aus dem Terminal gekoppelt, mit Lesezugriff; erhöhen kannst du ihn unter Einstellungen → Relays. Nicht du? Entferne es dort.",
+  "push.relayPaired.title": "Relay gekoppelt",
   "push.relayRestart.action.restart": "Neustart",
   "push.relayRestart.action.shutdown": "Herunterfahren",
   "push.relayRestart.generic": "Der eingereihte Relay-Neustart hat seine maximale Wartezeit erreicht.",

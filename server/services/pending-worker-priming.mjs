@@ -1,5 +1,6 @@
 // The pending rows' worker primer, as the runtime wires it: the sessions
-// with pending rows get their worker launched, unless the relay shuts down,
+// with pending rows get their worker launched, unless the relay shuts down
+// (or waits for its workers to stop first),
 // is a test relay, or the session is kill-blocked; a session whose worker
 // could only refuse its rows (Claude API cannot run a turn, Copilot is off)
 // has them failed instead, and the rows of gone conversations are failed
@@ -9,6 +10,7 @@
 
 import { failRowsOfGoneConversations } from './ownerless-queue-rows.mjs';
 import { isCliSpawnDisabled } from './session-worker-launch-service.mjs';
+import { isRelayStoppingWorkers } from './session-worker-stop-service.mjs';
 import { createPendingWorkerPrimer } from './queue-waker.mjs';
 
 export function createPendingWorkerPriming(deps) {
@@ -30,6 +32,7 @@ export function createPendingWorkerPriming(deps) {
   const pendingWorkerPrimer = createPendingWorkerPrimer({
     failGoneRows: () => failRowsOfGoneConversations({ db, stmts, emit: (event, payload) => io.emit(event, payload), log: (line) => console.warn(`${runtimeLogPrefix()}${line}`) }),
     isEnabled: () => !deps.runtimeShutdownStarted
+      && !isRelayStoppingWorkers()
       // A test relay launches no worker, so it primes none either.
       && !isCliSpawnDisabled(sessionWorkerLaunchEnv)
       && typeof sessionWorkerSupervisor?.ensureWorker === 'function'

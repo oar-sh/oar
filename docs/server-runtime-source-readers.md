@@ -20,7 +20,7 @@ start marker a helper asserts. "other" is an assertion on the text that is neith
 a count, a value read out of it). Sections are the runtime's own `// ─── … ───` markers, each
 running to the next one, so they are coarse ("Web Push" also holds the worker launch code).
 
-Readers: 43 files, 351 assertions: 257 presence, 29 absence (3 without an anchor), 65 other.
+Readers: 44 files, 352 assertions: 257 presence, 29 absence (3 without an anchor), 66 other.
 
 ## Absence assertions without a positive anchor
 
@@ -45,8 +45,8 @@ Readers: 43 files, 351 assertions: 257 presence, 29 absence (3 without an anchor
 | Deferred host suspend | 4 | 12 | 0 | 0 |
 | Relay events | 1 | 1 | 0 | 0 |
 | Questions that don't block | 4 | 5 | 0 | 3 |
-| Express + Socket.io Setup | 11 | 16 | 0 | 0 |
-| Dead-worker detection | 8 | 25 | 1 | 3 |
+| Express + Socket.io Setup | 12 | 17 | 0 | 0 |
+| Dead-worker detection | 9 | 24 | 1 | 3 |
 | CLI Status Tracking | 4 | 5 | 0 | 0 |
 | Remote Relays | 23 | 51 | 1 | 5 |
 | Auth Middleware | 2 | 4 | 0 | 0 |
@@ -56,7 +56,7 @@ Readers: 43 files, 351 assertions: 257 presence, 29 absence (3 without an anchor
 | SSH Reverse Tunnel | 1 | 1 | 0 | 0 |
 | Preview Lane | 5 | 10 | 0 | 2 |
 | Start | 3 | 5 | 0 | 2 |
-| (whole file) | 25 | 10 | 26 | 21 |
+| (whole file) | 26 | 10 | 26 | 22 |
 
 ## Every assertion, by file
 
@@ -74,11 +74,11 @@ Readers: 43 files, 351 assertions: 257 presence, 29 absence (3 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 373 | presence | block (slice) | `memoryLog: null,` | Config |  |
-| 374 | presence | block (slice) | `memoryWatch: null,` | Config |  |
-| 375 | presence | source (file) | `runtimeTimers\.memoryLog = memoryTimers\.log;` | Remote Relays |  |
-| 376 | presence | source (file) | `runtimeTimers\.memoryWatch = memoryTimers\.check;` | Remote Relays |  |
-| 377 | presence | source (file) | `function clearRuntimeTimers\(\) \{\r?\n {2}for \(const timer of Objec…` | Preview Lane |  |
+| 384 | presence | block (slice) | `memoryLog: null,` | Config |  |
+| 385 | presence | block (slice) | `memoryWatch: null,` | Config |  |
+| 386 | presence | source (file) | `runtimeTimers\.memoryLog = memoryTimers\.log;` | Remote Relays |  |
+| 387 | presence | source (file) | `runtimeTimers\.memoryWatch = memoryTimers\.check;` | Remote Relays |  |
+| 388 | presence | source (file) | `function clearRuntimeTimers\(\) \{\r?\n {2}for \(const timer of Objec…` | Preview Lane |  |
 
 ### server/routes/cache-routes.test.mjs
 
@@ -91,7 +91,7 @@ Readers: 43 files, 351 assertions: 257 presence, 29 absence (3 without an anchor
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 37 | presence | runtime (file) | `registerRelayRestartRoutes\(app, \{[\s\S]*?getState: \(\) => relayRes…` | Remote Relays |  |
+| 38 | presence | runtime (file) | `registerRelayRestartRoutes\(app, \{[\s\S]*?getState: \(\) => relayRes…` | Remote Relays |  |
 
 ### server/routes/sessions-routes-shared-preview-cards.test.mjs
 
@@ -123,20 +123,18 @@ Readers: 43 files, 351 assertions: 257 presence, 29 absence (3 without an anchor
 | 39 | presence | source (file) | `io\.use\(relayAuth\.socketMiddleware\)` | Socket.io Auth |  |
 | 43 | presence | source (file) | `fs\.writeFileSync\(CONFIG_PATH, JSON\.stringify\(config, null, 2\), \…` | Config |  |
 | 44 | presence | source (file) | `fs\.chmodSync\(CONFIG_PATH, 0o600\)` | Config |  |
-| 48 | presence | source (file) | `res\.setHeader\('X-Content-Type-Options', 'nosniff'\)` | Dead-worker detection |  |
-| 49 | presence | source (file) | `res\.setHeader\('X-Frame-Options', 'SAMEORIGIN'\)` | Dead-worker detection |  |
-| 50 | presence | source (file) | `res\.setHeader\('Referrer-Policy', 'no-referrer'\)` | Dead-worker detection |  |
-| 55 | presence | source (file) | `import \{ APP_SHELL_CSP \} from '\.\/services\/app-shell-csp\.mjs';` | (imports and paths) |  |
-| 56 | presence | source (file) | `res\.setHeader\('Content-Security-Policy', APP_SHELL_CSP\)` | Dead-worker detection |  |
-| 61 | other | shellRenders (slice) |  | (imports and paths) |  |
-| 64 | presence | source (file) |  | (whole file) |  |
-| 79 | presence | source (file) | `app\.set\('trust proxy', config\.trustProxy \?\? 'loopback'\)` | Express + Socket.io Setup |  |
-| 84 | presence | source (file) | `resolveTunnelMarkerHeaders\(\s*config\.tunnelMarkerHeaders,\s*process…` | Express + Socket.io Setup |  |
-| 85 | absence | source (file) | `config\.tunnelMarkerHeaders\s*\\|\\|` | (whole file) | same test (line 84) |
-| 87 | presence | source (file) | `createTunnelWorkerPathGuard\(\{\s*pathPrefix: remotePath,\s*localRequ…` | Express + Socket.io Setup |  |
-| 88 | presence | source (file) | `isTrulyLocalRequest: localRequestCheck\.isTrulyLocal,` | Remote Relays |  |
-| 92 | absence | source (file) | `cors: \{ origin: '\*' \}` | (whole file) | same test (line 93) |
-| 93 | presence | source (file) | `allowRequest: \(req, callback\) => \{\s*if \(isSameOriginRequest\(exp…` | Express + Socket.io Setup |  |
+| 49 | presence | source (file) | `applyBaselineHeaders\(req, res\);` | Dead-worker detection |  |
+| 58 | presence | source (file) | `import \{ APP_SHELL_CSP \} from '\.\/services\/app-shell-csp\.mjs';` | (imports and paths) |  |
+| 59 | presence | source (file) | `res\.setHeader\('Content-Security-Policy', APP_SHELL_CSP\)` | Dead-worker detection |  |
+| 64 | other | shellRenders (slice) |  | (imports and paths) |  |
+| 67 | presence | source (file) |  | (whole file) |  |
+| 82 | presence | source (file) | `app\.set\('trust proxy', config\.trustProxy \?\? 'loopback'\)` | Express + Socket.io Setup |  |
+| 87 | presence | source (file) | `resolveTunnelMarkerHeaders\(\s*config\.tunnelMarkerHeaders,\s*process…` | Express + Socket.io Setup |  |
+| 88 | absence | source (file) | `config\.tunnelMarkerHeaders\s*\\|\\|` | (whole file) | same test (line 87) |
+| 90 | presence | source (file) | `createTunnelWorkerPathGuard\(\{\s*pathPrefix: remotePath,\s*localRequ…` | Express + Socket.io Setup |  |
+| 91 | presence | source (file) | `isTrulyLocalRequest: localRequestCheck\.isTrulyLocal,` | Remote Relays |  |
+| 95 | absence | source (file) | `cors: \{ origin: '\*' \}` | (whole file) | same test (line 96) |
+| 96 | presence | source (file) | `allowRequest: \(req, callback\) => \{\s*if \(isSameOriginRequest\(exp…` | Express + Socket.io Setup |  |
 
 ### server/server-runtime-browser-link.test.mjs
 
@@ -561,6 +559,14 @@ Reads the file; no assertion on its text was recognised.
 | 67 | presence | start (slice) |  | (whole file) |  |
 | 69 | presence | body (slice) | `applyAppShellHeaders\(res\);` | Dead-worker detection |  |
 
+### server/services/baseline-headers.test.mjs
+
+| Line | Kind | Reads | Pattern | Section | Anchor |
+| ---: | --- | --- | --- | --- | --- |
+| 61 | presence | source (file) | `const app {8}= express\(\);\napp\.disable\('x-powered-by'\);` | Express + Socket.io Setup |  |
+| 62 | presence | source (file) | `app\.use\(\(req, res, next\) => \{\n {2}applyBaselineHeaders\(req, re…` | Dead-worker detection |  |
+| 63 | other | source (file) |  | (whole file) |  |
+
 ### server/services/pipeline-parts.test.mjs
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
@@ -575,7 +581,7 @@ Reads the file; no assertion on its text was recognised.
 
 | Line | Kind | Reads | Pattern | Section | Anchor |
 | ---: | --- | --- | --- | --- | --- |
-| 861 | other | constant (slice) |  | (whole file) |  |
+| 887 | other | constant (slice) |  | (whole file) |  |
 
 ### server/services/project-session-hint.test.mjs
 

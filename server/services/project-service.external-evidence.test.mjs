@@ -241,3 +241,112 @@ test('isProjectRepo: any spelling of the project URL or a tail of its path; neve
     for (const repo of ['beta', 'dev', 'https://example.com/dev/alpha-tools']) assert.equal(isProjectRepo(repo, local), false, `${local}: ${repo}`);
   }
 });
+
+// The owner's switch (repo_json.externalChecked): verified and merged take
+// external evidence only with a passing check; implemented and the owner
+// are exempt; a release close counts older unchecked records not merged.
+
+const ALPHA = { url: 'https://example.com/demo/alpha.git', branch: 'main' };
+const switchedOn = () => seeded({ repo: { ...ALPHA, externalChecked: true } });
+const repoLine = (service) => service.readProject('alpha').project.repo;
+const refusal = (fn) => {
+  try {
+    fn();
+  } catch (error) {
+    return error instanceof ProjectError ? [error.code, error.message] : [String(error)];
+  }
+  return null;
+};
+
+test('switch on: an agent verify with a name or without a passing check is refused and changes nothing; a passing check goes through', () => {
+  const { db, service } = switchedOn();
+  assert.equal(implementExternal(service).external, 'unchecked', 'implemented records where the work lives');
+  const before = row(db);
+  const [nameCode, nameText] = refusal(() => verifyExternal(service, checker, { externalCheck: check('ok') }, { repo: 'acme-tool' }));
+  assert.equal(nameCode, E.evidenceRequired);
+  assert.match(nameText, /only with a passing check.*name alone can't be checked/);
+  for (const opts of [{}, { externalCheck: check('pending', { reason: 'no_checkout', ref: undefined }) }, { externalCheck: check('ok', { ref: 'refs/remotes/origin/dev' }) }, { commitCheck: check('ok') }]) {
+    const [urlCode, urlText] = refusal(() => verifyExternal(service, checker, opts));
+    assert.equal(urlCode, E.evidenceRequired, JSON.stringify(opts));
+    assert.doesNotMatch(urlText, /name alone/);
+  }
+  assert.deepEqual(row(db), before);
+  assert.equal(verifyExternal(service, checker, { externalCheck: check('ok') }).external, 'ok');
+});
+
+test('switch on: a paired relay\'s verify is refused the same way, the service decides', () => {
+  const { service } = switchedOn();
+  implementExternal(service);
+  const peer = { kind: 'peer', relayId: 'relay-b-instance', conversationId: 'conv-peer', relayName: 'relay B', calledAs: 'conv-peer', rights: [], lineage: [] };
+  assert.equal(refusal(() => verifyExternal(service, peer, {}))?.[0], E.evidenceRequired);
+  // Its own relay's check counts, never one it passes off as this relay's.
+  assert.equal(refusal(() => verifyExternal(service, peer, { externalCheck: check('ok') }))?.[0], E.evidenceRequired);
+  assert.equal(verifyExternal(service, peer, { externalCheck: check('ok', { relayId: 'relay-b-instance' }) }).external, 'ok');
+});
+
+test('switch on: markMerged takes the same rule; the owner is exempt from both', () => {
+  const { service } = switchedOn();
+  implementExternal(service);
+  assert.equal(refusal(() => service.markMerged(planner, 'alpha', 's1', { commit: EXT, external: external() }))?.[0], E.evidenceRequired);
+  assert.equal(refusal(() => service.markMerged(planner, 'alpha', 's1', { commit: EXT, external: external({ repo: 'acme-tool' }) }, { externalCheck: check('ok') }))?.[0], E.evidenceRequired);
+  assert.equal(service.markMerged(planner, 'alpha', 's1', { commit: EXT, external: external() }, { externalCheck: check('ok') }).external, 'ok');
+
+  const own = switchedOn();
+  implementExternal(own.service);
+  assert.equal(own.service.markMerged(owner, 'alpha', 's1', { commit: EXT, external: external({ repo: 'acme-tool' }) }).external, 'unchecked');
+  own.service.setSliceState(owner, 'alpha', 's1', { state: 'verified', commit: EXT, checkNote: 'seen live', external: external({ repo: 'acme-tool' }) });
+  assert.equal(slice(own.service).verified.external.checked, 'unchecked');
+  assert.doesNotThrow(() => own.service.closeRelease(planner, 'alpha', 'r', { commit: RELEASE_COMMIT }), 'the owner\'s own booking counts');
+});
+
+test('switch on: release close refuses records booked before it was on, says why, and the counts agree; an owner mark or a checked re-book lets it close', () => {
+  const { service } = seeded();
+  implementExternal(service);
+  verifyExternal(service);
+  const counts = () => service.readProject('alpha').releaseGroups[0].merged;
+  assert.equal(counts().merged, 1);
+  service.updateProject(owner, 'alpha', { repo: { ...ALPHA, externalChecked: true } });
+  assert.deepEqual([counts().merged, service.readProject('alpha').releaseGroups[0].open.map((item) => item.externalUnchecked)], [0, [true]]);
+  assert.doesNotMatch(service.readProject('alpha').releaseGroups[0].notesDraft, /\(s1\)/);
+  const [closeCode, closeText] = refusal(() => service.closeRelease(planner, 'alpha', 'r', { commit: RELEASE_COMMIT }));
+  assert.equal(closeCode, E.releaseNotDone);
+  assert.match(closeText, /s1 \(verified, not merged: its external evidence is unchecked\)/);
+  // The owner marks it merged by hand: it counts.
+  service.markMerged(owner, 'alpha', 's1', { commit: EXT });
+  assert.equal(counts().merged, 1);
+  assert.doesNotThrow(() => service.closeRelease(planner, 'alpha', 'r', { commit: RELEASE_COMMIT }));
+
+  // Marked merged again with a passing check: it counts too.
+  const other = seeded();
+  implementExternal(other.service);
+  verifyExternal(other.service);
+  other.service.updateProject(owner, 'alpha', { repo: { ...ALPHA, externalChecked: true } });
+  other.service.markMerged(planner, 'alpha', 's1', { commit: EXT, external: external() }, { externalCheck: check('ok') });
+  assert.doesNotThrow(() => other.service.closeRelease(planner, 'alpha', 'r', { commit: RELEASE_COMMIT }));
+});
+
+test('switch off: unchecked external evidence counts as before, and an agent may book it', () => {
+  const { service } = seeded();
+  implementExternal(service);
+  assert.equal(verifyExternal(service, checker, {}, { repo: 'acme-tool' }).external, 'unchecked');
+  assert.equal(service.readProject('alpha').releaseGroups[0].merged.merged, 1);
+  assert.equal(repoLine(service).externalChecked, undefined, 'new projects are off');
+});
+
+test('the switch is stored in the repo line: kept only when true, refused when not a boolean, kept by a repo change or an accepted proposal, cleared with the repo', () => {
+  const { service } = seeded();
+  assert.equal(refusal(() => service.updateProject(owner, 'alpha', { repo: { ...ALPHA, externalChecked: 'yes' } }))?.[0], E.invalid);
+  service.updateProject(owner, 'alpha', { repo: { ...ALPHA, externalChecked: false } });
+  assert.deepEqual(repoLine(service), ALPHA);
+  service.updateProject(owner, 'alpha', { repo: { ...ALPHA, externalChecked: true } });
+  assert.deepEqual(repoLine(service), { ...ALPHA, externalChecked: true });
+  service.updateProject(owner, 'alpha', { repo: { ...ALPHA, branch: 'trunk' } });
+  assert.deepEqual(repoLine(service), { ...ALPHA, branch: 'trunk', externalChecked: true }, 'a change without it keeps it');
+  const proposed = service.proposeRepo(planner, 'alpha', { url: 'https://example.com/demo/alpha-next.git', branch: 'main', externalChecked: false });
+  service.decideRepoProposal(owner, 'alpha', proposed.proposalId, { decision: 'confirm' });
+  assert.deepEqual(repoLine(service), { url: 'https://example.com/demo/alpha-next.git', branch: 'main', externalChecked: true }, 'an agent\'s proposal never turns it off');
+  service.updateProject(owner, 'alpha', { repo: null });
+  assert.equal(repoLine(service), null);
+  service.updateProject(owner, 'alpha', { repo: ALPHA });
+  assert.deepEqual(repoLine(service), ALPHA, 'cleared with the repo');
+});

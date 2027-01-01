@@ -143,3 +143,26 @@ export function externalRecord(value, check, nowMs = Date.now()) {
     },
   };
 }
+
+/**
+ * project-service's external evidence: its record, or null. check() is the
+ * caller relay's, never the project's. With the owner's switch
+ * (repoValue.externalChecked) verified and merged need a passing check;
+ * implemented and the owner are exempt.
+ */
+export function externalEvidenceOf(repoValue, input, { commit, check, to, person, fail, errors, noteMax, nowMs }) {
+  if (input == null) return null;
+  const read = readExternalEvidence(input, { noteMax });
+  if (read.error) fail(errors.invalid, read.error, { field: read.field });
+  // The project's own repository is never external: its commits take its own check.
+  if (isProjectRepo(read.value.repo, repoValue?.url)) {
+    fail(errors.invalid, 'repo is this project\'s own repository: book the commit without repo, so the project\'s own check runs', { field: 'repo' });
+  }
+  if (!commit) fail(errors.evidenceRequired, 'external evidence names the full commit id', { fields: ['commit'] });
+  const out = externalRecord(read.value, check(), nowMs);
+  if (out.failed) fail(errors.commitCheckFailed, `the commit check in ${read.value.repo} failed: ${out.failed.evidence}`, { check: out.failed });
+  if (!person && to !== 'implemented' && repoValue?.externalChecked === true && out.record.checked !== 'ok') {
+    fail(errors.evidenceRequired, `this project takes external evidence only with a passing check of its URL, branch and full commit${read.value.checkable ? '' : ' (a name alone can\'t be checked)'}`, { field: 'repo' });
+  }
+  return out.record;
+}

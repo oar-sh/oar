@@ -65,11 +65,14 @@ export function mergedMarkCurrent(mark, slice) {
  * A slice's merged state from its row or read view: 'merged' (an ok check,
  * the owner's mark without a check, or external evidence), 'pending' (the check could not tell
  * yet) or null (no mark, a check that did not answer ok, or a stale mark).
+ * checkedOnly: external evidence counts only if checked or the owner's.
  */
-export function releaseMergedState(slice) {
+export function releaseMergedState(slice, { checkedOnly = false } = {}) {
+  const counts = (b) => !!b?.external && (!checkedOnly || b.external.checked === 'ok' || b.by?.kind === 'person');
   // A verified slice with external evidence is live in its own repo.
-  if (slice?.state === 'verified' && (slice.verified ?? parseJson(slice.verified_json))?.external) return 'merged';
+  if (slice?.state === 'verified' && counts(slice.verified ?? parseJson(slice.verified_json))) return 'merged';
   const merged = markOf(slice);
+  if (merged?.external && !counts(merged)) return null;
   const state = markState(merged);
   if (!state || !MARKED_STATES.includes(slice?.state) || !mergedMarkCurrent(merged, slice)) return null;
   return state;

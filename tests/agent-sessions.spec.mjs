@@ -48,6 +48,7 @@ const SETTINGS_SHAPE = {
   rights: { levels: { groups: "ask", projects: "ask", slices: "ask", milestones: "ask", pipelines: "ask" }, grants: [] },
   limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
   maxActiveSessions: 4,
+  schedulesListAll: false,
 };
 const APPROVAL_TIMEOUT = 20_000;
 

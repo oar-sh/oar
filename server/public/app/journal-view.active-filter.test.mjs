@@ -114,7 +114,7 @@ test('the 🔥 toggle sits left of the title filter with a fixed name, pressed f
   assert.equal(toggle().tagName, 'BUTTON');
   assert.equal(toggle().getAttribute('type'), 'button');
   journal.initConversationFilter();
-  assert.equal(toggle().getAttribute('aria-label'), tEn('sidebar.active.filterLabel'));
+  assert.equal(toggle().getAttribute('aria-label'), `${tEn('sidebar.active.filterLabel')} · ${tEn('common.filter.resetHint')}`);
   assert.equal(toggle().getAttribute('aria-pressed'), 'true');
   assert.equal(journal.isConversationListActiveOnly(), true);
   // A paint before the first page has arrived: loading, not "Nothing active".
@@ -210,6 +210,28 @@ test('the toggle click turns 🔥 back on and stores it; the Archived view leave
   await journal.toggleArchivedConversations(false);
   assert.equal(toggle().disabled, false);
   assert.equal(listedIds().includes('conv-archived'), false);
+  journal.setConversationListActiveOnly(false);
+});
+
+test('a right click (or Shift+Delete) on 🔥 while it filters turns it off and stores that; off, it only keeps the browser menu away', async () => {
+  const rightClick = () => {
+    const event = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    toggle().dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.ok(toggle().title.endsWith(` · ${tEn('common.filter.resetHint')}`), toggle().title);
+  assert.equal(rightClick(), true, 'no browser menu on 🔥');
+  assert.equal(toggle().getAttribute('aria-pressed'), 'false', 'off stays off');
+  journal.setConversationListActiveOnly(true);
+  await settle();
+  assert.equal(rightClick(), true);
+  assert.equal(toggle().getAttribute('aria-pressed'), 'false');
+  assert.equal(window.localStorage.getItem('copilot_conv_active_filter'), '0', 'stored as its click stores it');
+  assert.ok(listedIds().includes('conv-ancient'), 'the list shows everything again');
+  journal.setConversationListActiveOnly(true);
+  await settle();
+  toggle().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Delete', shiftKey: true, bubbles: true, cancelable: true })); // i18n-ignore: a KeyboardEvent key name
+  assert.equal(toggle().getAttribute('aria-pressed'), 'false', 'Shift+Delete too');
   journal.setConversationListActiveOnly(false);
 });
 

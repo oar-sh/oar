@@ -51,10 +51,27 @@ export const MCP_BRIDGE_RENEW_PATH = '/bridge/renew';
 // The 401's words for a bridge whose code or token is not taken (a restarted relay included).
 export const MCP_BRIDGE_REFUSED = 'The MCP bridge needs a new start: its one-time code or token was not taken (used, expired or revoked).';
 
-function readPort(file) {
+// The ports fetch() refuses ("bad port"): a session's CLI could not call the
+// gateway there, so the listener never keeps one. Source: the Fetch
+// standard's list, https://fetch.spec.whatwg.org/#bad-port (as Node 22 and 24
+// apply it). tests/helpers/fetchable-port.mjs holds the same list.
+export const FETCH_BAD_PORTS = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
+  139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+  540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723,
+  2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
+  6679, 6697, 10080,
+]);
+/** Whether fetch() refuses `port` as a bad port. */
+export const isFetchBlockedPort = (port) => FETCH_BAD_PORTS.has(port);
+// A drawn port fetch() refuses is given back and another drawn, this many times at most.
+export const MCP_GATEWAY_PORT_REDRAWS = 10;
+
+function readPort(file, refused) {
   try {
     const port = JSON.parse(fs.readFileSync(file, 'utf8'))?.port;
-    return Number.isInteger(port) && port > 1024 && port < 65536 ? port : 0;
+    return Number.isInteger(port) && port > 1024 && port < 65536 && !refused(port) ? port : 0;
   } catch {
     return 0;
   }
@@ -126,8 +143,9 @@ function readBody(req) {
  * @param {Function} options.verifyToken   token => { conversationId } | null
  * @param {object} options.core            downstream.mjs's core (handle, bridgeRefusal)
  * @param {object} [options.bridge]        { verify, mint, handoff } for the bridge paths (null: they are 404)
+ * @param {Function} [options.portRefused] port => true for a port never to keep (default: fetch()'s bad ports)
  */
-export function createMcpGatewayListener({ dataDir, verifyToken, core, bridge = null, logger = console, host = '127.0.0.1', limits = {} }) {
+export function createMcpGatewayListener({ dataDir, verifyToken, core, bridge = null, logger = console, host = '127.0.0.1', limits = {}, portRefused = isFetchBlockedPort }) {
   const { maxConnections, headersTimeoutMs, requestTimeoutMs, checkIntervalMs } = { ...MCP_GATEWAY_LISTENER_LIMITS, ...limits };
   const file = path.join(dataDir || '.', MCP_GATEWAY_FILE);
   let server = null;
@@ -241,12 +259,20 @@ export function createMcpGatewayListener({ dataDir, verifyToken, core, bridge = 
     /** Listens (the kept port, else a new one); resolves the port. */
     async start() {
       if (server) return port;
-      const kept = readPort(file);
+      const kept = readPort(file, portRefused);
       try {
         server = await listen(kept);
       } catch (error) {
         if (!kept) throw error;
         logger.warn?.(`[mcp-gateway] port ${kept} is taken; the gateway takes another (sessions get it at their next turn)`);
+        server = await listen(0);
+      }
+      for (let redraws = 0; portRefused(server.address().port); redraws += 1) {
+        const refused = server.address().port;
+        const closing = server;
+        server = null;
+        await new Promise((resolve) => closing.close(() => resolve()));
+        if (redraws >= MCP_GATEWAY_PORT_REDRAWS) throw new Error(`[mcp-gateway] no port fetch() calls after ${redraws + 1} draws (the last was ${refused})`);
         server = await listen(0);
       }
       server.unref();

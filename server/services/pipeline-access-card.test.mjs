@@ -105,9 +105,9 @@ function makeRelay({ titles = {} } = {}) {
 
 const titled = (title) => (text) => (text.includes('title: ') ? text.replace(/title: .*/, `title: ${title}`) : text.replace('version: 1', `version: 1\ntitle: ${title}`));
 const longBody = (text) => `${text}${'A long line of the body.\n'.repeat(120)}`;
-const NOTICE = /^Diff clipped\. 1 agent save\(s\) since rev 1; open History from rev 1 to rev 2, and each changed script's history, to see everything\.\n/;
+const NOTICE = /^Diff clipped\. 1 agent save\(s\): kid rev 1 to rev 2\. Open History to see everything\.\n/;
 
-test('a switch-off card for many callers is raised: the clip notice first and whole, three keys named and the rest counted', () => {
+test('a switch-off card for many callers is raised: the clip notice first and whole, the keys that fit named and the rest counted', () => {
   const relay = makeRelay();
   try {
     const callers = Array.from({ length: 42 }, (unused, index) => `caller-${String(index).padStart(2, '0')}-${'n'.repeat(30)}`);
@@ -118,7 +118,7 @@ test('a switch-off card for many callers is raised: the clip notice first and wh
     assert.equal(relay.pending().length, 1, 'the card was raised');
     const { detail } = relay.card('kid');
     assert.match(detail, NOTICE);
-    assert.match(detail, /\nAgents now need a grant again to run or control kid, caller-\d\d-n{30}, caller-\d\d-n{30} and 40 more\.\n/);
+    assert.match(detail, /\nAgents now need a grant again to run or control kid(, caller-\d\d-n{30}){7} and 35 more\.\n/);
     assert.ok(detail.length <= LIMIT, `${detail.length} characters`);
     assert.match(detail, /\n…$/);
     // Four pipelines are all named.
@@ -265,6 +265,72 @@ test('Turn on again turns on a caller listed before a pipeline of the same card 
     relay.turnOnAgain('kid');
     assert.deepEqual(relay.switches(all), { kid: true, below: true, above: true });
     assert.equal(relay.pending().length, 0);
+  } finally {
+    relay.done();
+  }
+});
+
+test('Show diff compares with the base: the card\'s ref has the rev before the agents\' saves, and the revision read diffs from it', () => {
+  const relay = makeRelay();
+  try {
+    relay.make([PIPELINE('kid'), PIPELINE('top', ['kid'])]);
+    relay.agentSave('kid', titled('Kid one'));
+    relay.agentSave('kid', (text) => `${text}A body note.\n`);
+    assert.deepEqual(relay.card('kid').pipeline, { id: relay.service.read('kid').id, key: 'kid', rev: 3, baseRev: 1 });
+    const since = relay.service.revision('kid', 3, { from: 1 });
+    assert.equal(since.from, 1);
+    assert.match(since.diff, /^--- kid \(revision 1\)\n\+\+\+ kid \(revision 3\)[^]*\+title: Kid one[^]*\+A body note\./);
+    assert.doesNotMatch(relay.service.revision('kid', 3).diff, /\+title: Kid one/, 'without from: the save before');
+    for (const from of [2, 3, 0, null]) assert.equal(relay.service.revision('kid', 3, { from }).from, undefined, `from ${from}: the diff to the one before`);
+  } finally {
+    relay.done();
+  }
+});
+
+test('a script-only card names the script\'s revs, not the pipeline\'s, in its lines', () => {
+  const relay = makeRelay();
+  try {
+    relay.make([PIPELINE('kid'), PIPELINE('top', ['kid'])]);
+    relay.service.scripts.create(OWNER, 'kid', { name: 'room.py', code: 'one\n' });
+    relay.service.scripts.update(AGENT_A, 'kid', 'room.py', { code: 'two\n', version: 1 });
+    const { detail, pipeline } = relay.card('kid');
+    assert.match(detail, /\nBelow: all changes since the switch went off \(script room\.py rev 1 to rev 2\), 1 agent save\(s\)\.\n/);
+    assert.doesNotMatch(detail, /kid rev \d+ to rev|from rev/);
+    assert.equal(pipeline.baseRev, undefined, 'the pipeline\'s text did not change: History has nothing to compare');
+  } finally {
+    relay.done();
+  }
+});
+
+/** kid; holders h0..h{n-1}, each off from an agent's change; callers c{i} call kid and h{i} (and `extra`: key → calls), on again by the owner's hand. */
+function holderScene(count, extra = {}) {
+  const relay = makeRelay();
+  const holders = Array.from({ length: count }, (unused, index) => `h${index}`);
+  const callers = { ...Object.fromEntries(holders.map((key, index) => [`c${index}`, ['kid', key]])), ...extra };
+  relay.make([PIPELINE('kid'), ...holders.map((key) => PIPELINE(key)), ...Object.entries(callers).map(([key, calls]) => PIPELINE(key, calls))]);
+  for (const key of holders) relay.agentSave(key, titled(`${key} changed`));
+  for (const key of Object.keys(callers)) relay.service.setAgentsMayRun(OWNER, key, true);
+  relay.agentSave('kid', titled('Kid'));
+  return relay;
+}
+
+test('many holders: three hold lines and a count of the rest, so Turn on again and the diff stay on the card', () => {
+  const relay = holderScene(14);
+  try {
+    const { detail } = relay.card('kid');
+    assert.equal(detail.match(/ stays? off: /g).length, 3);
+    assert.match(detail, /\nAnd 11 more held back by other pipelines that are off\.\nTurn on again: agents may run and control these 15 without a grant again/);
+    assert.match(detail, /\nBelow: all changes since the switch went off \(kid rev 1 to rev 2\)[^]*\+title: Kid/);
+    assert.ok(detail.length <= LIMIT);
+  } finally {
+    relay.done();
+  }
+});
+
+test('a pipeline held by two names both', () => {
+  const relay = holderScene(2, { both: ['kid', 'h0', 'h1'] });
+  try {
+    assert.match(relay.card('kid').detail, /\nboth stays off: h0, h1 are off with unreviewed agent changes\. Turn h0, h1 on first\.\n/);
   } finally {
     relay.done();
   }

@@ -2111,7 +2111,7 @@ test('agent edits keep off (the default): an agent\'s save says it turned the sw
     const [card] = pendingAccessCards(relay);
     assert.equal(pendingAccessCards(relay).length, 1);
     assert.deepEqual(card.options, ['Turn on again', 'Show diff']);
-    assert.deepEqual(card.pipeline, { id: service.read('kid').id, key: 'kid', rev: 2 });
+    assert.deepEqual(card.pipeline, { id: service.read('kid').id, key: 'kid', rev: 2, baseRev: 1 });
     assert.equal(card.conversationId, '', 'an Inbox card');
     assert.match(card.question, /pipeline kid \(rev 2\)/);
     assert.match(card.detail, /session conv-a/);
@@ -2241,7 +2241,7 @@ test('Turn on again leaves a caller off that an agent changed after the card: it
     await saveKid(relay, 'conv-a', 'Kid six');
     turnOnAgain(relay, 'kid');
     assert.deepEqual(switches(service, ['kid', 'top']), { kid: false, top: false }, 'kid, off from an agent change, holds top back');
-    assert.match(pendingAccessCards(relay)[0].detail, /\ntop stays off: kid is off with/, 'top went off with this save: its snapshot is new, so the card comes again for it');
+    assert.match(pendingAccessCards(relay)[0].detail, /\ntop stays off: it calls kid, this card's pipeline, still off\. Turning kid on closes this card; then turn top on on its page\.\n/, 'top went off with this save: its snapshot is new, so the card comes again for it');
   } finally {
     relay.done();
   }
@@ -2334,16 +2334,16 @@ test('the switch-off card shows every agent save since the switch went off, a sc
       service.update(AGENT_A, 'kid', { version: now.version, text: `${now.text}${line}\n` });
     };
     await saveKid(relay, 'conv-a', 'Renamed');
-    assert.match(detail(), /since the switch went off \(rev 1\), 1 agent save\(s\)\./);
+    assert.match(detail(), /since the switch went off \(kid rev 1 to rev 2\), 1 agent save\(s\)\./);
     note('A body note.');
     assert.equal(pendingAccessCards(relay).length, 1);
-    assert.match(detail(), /since the switch went off \(rev 1\), 2 agent save\(s\)\./);
+    assert.match(detail(), /since the switch went off \(kid rev 1 to rev 3\), 2 agent save\(s\)\./);
     assert.match(detail(), /--- kid \(revision 1\)\n\+\+\+ kid \(revision 3\)/);
     assert.match(detail(), /\+title: Renamed/, 'the first save\'s change is on the second card');
     assert.match(detail(), /\+A body note\./);
     // A third write, of a script: the base is still rev 1, and the script's change joins the diff.
     service.scripts.update(AGENT_A, 'kid', 'room.py', { code: 'two\n', version: 1 });
-    assert.match(detail(), /\(rev 1\), 3 agent save\(s\)\./);
+    assert.match(detail(), /\(kid rev 1 to rev 3, script room\.py rev 1 to rev 2\), 3 agent save\(s\)\./);
     assert.match(detail(), /\+title: Renamed[^]*\+A body note\.[^]*--- room\.py \(revision 1\)\n\+\+\+ room\.py \(revision 2\)[^]*-one\n\+two/);
     turnOnAgain(relay, 'kid');
     assert.deepEqual(switches(service, ['kid', 'top']), { kid: true, top: true }, 'the card showed all it approved');
@@ -2351,13 +2351,13 @@ test('the switch-off card shows every agent save since the switch went off, a sc
     // A script write raises the card: its base is the script's revision before, or none for a restored script.
     service.scripts.remove(OWNER, 'kid', 'room.py', { version: 2 });
     service.scripts.restore(AGENT_A, 'kid', 'room.py', { version: 3 });
-    assert.match(detail(), /\(rev 3\), 1 agent save\(s\)\.\n\n--- room\.py \(revision 0\)\n\+\+\+ room\.py \(revision 4\)[^]*\+two/);
+    assert.match(detail(), /\(script room\.py new at rev 4\), 1 agent save\(s\)\.\n\n--- room\.py \(revision 0\)\n\+\+\+ room\.py \(revision 4\)[^]*\+two/);
     turnOnAgain(relay, 'kid');
     service.scripts.update(AGENT_A, 'kid', 'room.py', { code: 'three\n', version: 4 });
-    assert.match(detail(), /\(rev 3\), 1 agent save\(s\)\.\n\n--- room\.py \(revision 4\)\n\+\+\+ room\.py \(revision 5\)[^]*-two\n\+three/);
+    assert.match(detail(), /\(script room\.py rev 4 to rev 5\), 1 agent save\(s\)\.\n\n--- room\.py \(revision 4\)\n\+\+\+ room\.py \(revision 5\)[^]*-two\n\+three/);
     assert.doesNotMatch(detail(), /Renamed/);
     // The base revision is gone, or the card was stored without a base: the full current text, and the card says so.
-    const whole = /The revision from before the switch went off is gone: below is the full current text\.\n\n--- kid \(revision 0\)\n\+\+\+ kid \(revision \d\)[^]*\+title: Renamed[^]*\+A body note\.[^]*--- room\.py \(revision 0\)/;
+    const whole = /The revisions from before the switch went off are gone: below is the full current text and scripts\.\n\n--- kid \(revision 0\)\n\+\+\+ kid \(revision \d\)[^]*\+title: Renamed[^]*\+A body note\.[^]*--- room\.py \(revision 0\)/;
     relay.db.prepare('DELETE FROM pipeline_revisions WHERE rev = 3').run();
     note('More.');
     assert.match(detail(), whole);
@@ -2382,13 +2382,13 @@ test('the switch-off card says first when its diff is clipped, with the base rev
     await saveKid(relay, 'conv-a', 'Renamed');
     assert.doesNotMatch(detail(), /clipped/);
     long();
-    assert.match(detail(), /^Diff clipped\. 2 agent save\(s\) since rev 1; open History from rev 1 to rev 3, and each changed script's history, to see everything\.\nChanged by /);
+    assert.match(detail(), /^Diff clipped\. 2 agent save\(s\): kid rev 1 to rev 3\. Open History to see everything\.\nChanged by /);
     assert.match(detail(), /\+title: Renamed[^]*\n…$/);
     assert.ok(detail().length <= 1990);
     // Without the base revision the full text is cut the same way.
     relay.db.prepare('DELETE FROM pipeline_revisions WHERE rev = 1').run();
     long();
-    assert.match(detail(), /^Text clipped: read all of kid \(rev 4\) on its page\.\nChanged by [^]*\n…$/);
+    assert.match(detail(), /^Text clipped: read all of kid \(rev 4\) and its scripts on its page\.\nChanged by [^]*\n…$/);
   } finally {
     relay.done();
   }
@@ -2482,25 +2482,29 @@ test('agent edits keep on: the pipeline\'s own maintainer keeps it; a right of a
   }
 });
 
-test('agent edits keep on: a paired relay\'s save still turns it off and raises the card', async () => {
+test('agent edits keep on: a paired relay\'s save with "full" and its owner\'s edit grant keeps it, text and script; a caller without its own setting, keep off or a delete turn it off', async () => {
   const home = makeRelay({ relayId: 'relay-b', name: 'beta', asks: true });
   const caller = makeRelay({ relayId: 'relay-a', name: 'alpha' });
   try {
     const { callerEntry } = pair(caller, home);
     const service = home.parts.service();
-    service.create(OWNER, { state: 'active', text: CHAIN });
-    service.setAgentsMayRun(OWNER, 'chain', true);
-    service.setAgentEditsKeep(OWNER, 'chain', true);
-    const saved = await home.tool.peer({
-      req: asPeer({ body: { action: 'update_pipeline', args: { pipeline: 'chain', version: 1, text: TITLED }, origin: { relayId: 'relay-a', relayName: 'alpha', conversationId: 'conv-remote' }, grantLevels: ['edit'] }, headers: {} }, callerEntry),
-      inbound: home.inbound,
-    });
-    assert.equal(saved.status, 200, JSON.stringify(saved.body));
-    assert.deepEqual(saved.body.agentsMayRunOff.pipelines.map((entry) => entry.key), ['chain']);
-    assert.equal(saved.body.agentsMayRunKept, undefined);
-    assert.equal(service.read('chain').agentsMayRun, false);
-    const [card] = pendingAccessCards(home);
-    assert.match(card.detail, /paired relay/);
+    const origin = { relayId: 'relay-a', relayName: 'alpha', conversationId: 'conv-remote' };
+    const peer = async (args) => (await home.tool.peer({ req: asPeer({ body: { action: 'update_pipeline', args, origin, grantLevels: ['edit'] }, headers: {} }, callerEntry), inbound: home.inbound })).body;
+    for (const text of [CALLED('kid'), CALLING('top', 'kid'), SCRIPTED]) service.create(OWNER, { state: text === SCRIPTED ? 'draft' : 'active', text });
+    service.scripts.create(OWNER, service.read('demo').id, { name: 'room.py', code: 'print(1)\n' }) && service.update(OWNER, 'demo', { version: service.read('demo').version, state: 'active' });
+    for (const key of ['kid', 'demo', 'top']) { service.setAgentsMayRun(OWNER, key, true); if (key !== 'top') service.setAgentEditsKeep(OWNER, key, true); }
+    const text = await peer({ pipeline: 'kid', version: 1, text: CALLED('kid').replace('version: 1', 'version: 1\ntitle: Kid two') });
+    assert.equal(text.agentsMayRunKept.rev, 2, JSON.stringify(text));
+    assert.deepEqual(text.agentsMayRunOff.pipelines.map((entry) => entry.key), ['top'], 'the caller has its own setting off');
+    const script = await peer({ pipeline: 'demo', script: 'room.py', version: 1, text: 'print(2)\n' });
+    assert.ok(script.agentsMayRunKept && !script.agentsMayRunOff, JSON.stringify(script));
+    assert.deepEqual(['kid', 'demo', 'top'].map((key) => service.read(key).agentsMayRun), [true, true, false]);
+    service.setAgentEditsKeep(OWNER, 'kid', false);
+    const off = await peer({ pipeline: 'kid', version: 2, text: CALLED('kid') });
+    assert.deepEqual(off.agentsMayRunOff.pipelines.map((entry) => entry.key), ['kid']);
+    assert.match(pendingAccessCards(home).at(-1).detail, /paired relay/);
+    const gone = await peer({ pipeline: 'demo', version: service.read('demo').version, delete: true });
+    assert.ok(gone.deleted && !gone.agentsMayRunKept, JSON.stringify(gone));
   } finally {
     home.done();
     caller.done();

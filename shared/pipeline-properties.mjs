@@ -312,8 +312,9 @@ export const SEGMENT_TYPE_PROPERTIES = freeze({
   image: {
     properties: {
       preset: { kind: 'text', minLength: 1 },
-      size: { kind: 'text', minLength: 1 },
-      quality: { kind: 'text', minLength: 1 },
+      // Filled as the executor's model is, at the step's start (filledImage, pipeline-executors.mjs).
+      size: { kind: 'text', minLength: 1, placeholders: true },
+      quality: { kind: 'text', minLength: 1, placeholders: true },
       count: { kind: 'number', integer: true, minimum: 1 },
       timeout_minutes: stepTimeout,
     },
@@ -476,6 +477,9 @@ const MODEL_ONLY = Object.freeze({ pipeline: ['intro'], segment: ['prompt'] });
  * or other steps, or only route, so they do no cleanup of their own.
  */
 export const FINALLY_REFUSED_TYPES = Object.freeze(['owner_gate', 'maintainer_gate', 'wait_control', 'branch', 'fanout', 'join', 'relay_hold', 'relay_reboot']);
+
+/** How a step's wait on its paused project starts (pipeline-executors.mjs); the engine reads such a stored wait as taking no run.max_steps slot. */
+export const PIPELINE_PAUSED_WAIT = 'project paused:';
 
 /** Segment types that route a run with `on:`. */
 export const ROUTING_SEGMENT_TYPES = Object.freeze(SEGMENT_TYPES.filter((type) => Object.hasOwn(SEGMENT_TYPE_PROPERTIES[type].properties, 'on')));

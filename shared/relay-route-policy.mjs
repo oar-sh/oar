@@ -48,7 +48,13 @@ export const AUTH_ERROR_CODES = Object.freeze({
   fileCapability: 'AUTH_FILE_CAPABILITY',
   // The relay's own secrets, database or config: no file route serves them.
   protectedFile: 'FILE_PROTECTED',
+  // An agent or step token on a request that did not come from this host
+  // (a tunnel, a proxy, another machine): request-boundary.mjs isTrulyLocal.
+  agentTokenRemote: 'AUTH_AGENT_TOKEN_REMOTE',
+  // A relay pairing code (oarrc1_) pasted into sign-in: it is for Add a relay.
+  pairCode: 'AUTH_PAIR_CODE',
 });
+export const AUTH_PAIR_CODE_MESSAGE = 'This is a pairing code. Paste it into Add a relay on the other relay.';
 export const AUTH_PERSON_REQUIRED_MESSAGE = 'Only the person signed in to this relay can do this; an agent token is not enough. Ask the user to do it in the relay UI.';
 export const AUTH_ANSWER_PERSON_REQUIRED_MESSAGE = 'Only the person can answer questions; ask them in the relay UI.';
 export const AUTH_CROSS_SITE_MESSAGE = 'Refused: this request came from another site. Use the relay\'s own page.';
@@ -94,6 +100,8 @@ export function agentSessionRefusal(kind, sessionId) {
 }
 export const AUTH_FILE_CAPABILITY_MESSAGE ='This file link is no longer valid (expired, for another file, or its browser session was signed out). Open the file again.';
 export const FILE_PROTECTED_MESSAGE = 'Refused: OAR\'s file routes never read, change, move or delete the relay\'s own secrets file, database or config, or a folder holding them.';
+export const AUTH_AGENT_TOKEN_REMOTE_MESSAGE = 'Agent tokens work only from the relay\'s own host.';
+export const AUTH_AGENT_FILE_ROUTES_MESSAGE = 'Agents use their own tools for files; these routes are the person\'s.';
 export const AUTH_AGENT_TOKEN_HINT ='The relay token is no longer in the config; use OAR_AGENT_TOKEN';
 
 // The peer column is enforced: a paired relay's key opens its routes only.
@@ -449,29 +457,30 @@ const TABLE = [
   ['GET', '/api/settings/pipeline-root', D, D],
   ['PUT', '/api/settings/pipeline-root', D, D],
 
-  // ── Drives, files, repo, git, uploads (nothing beyond the agent's own shell)
-  ['POST', '/api/upload', A, D],
-  ['GET', '/api/files/{*splat}', A, D],
-  ['GET', '/api/files-preview/{*splat}', A, D],
-  ['GET', '/api/repo/tree', A, D],
-  ['GET', '/api/repo/list', A, D],
-  ['POST', '/api/repo/mkdir', A, D],
-  ['POST', '/api/repo/rename', A, D],
-  ['POST', '/api/repo/delete', A, D],
-  ['POST', '/api/repo/upload', A, D],
-  ['GET', '/api/drives/roots', A, D],
-  ['GET', '/api/drives/list', A, D],
-  ['GET', '/api/drives/file', A, D],
-  ['GET', '/api/drives/files-preview', A, D],
-  ['POST', '/api/drives/mkdir', A, D],
-  ['POST', '/api/drives/rename', A, D],
-  ['POST', '/api/drives/delete', A, D],
-  ['POST', '/api/drives/upload', A, D],
-  ['GET', '/api/session-root/list', A, D],
-  ['GET', '/api/git/remote', A, D],
-  ['GET', '/api/git/status', A, D],
-  ['GET', '/api/git/diff', A, D],
-  ['POST', '/api/git/pull', A, D],
+  // ── Drives, files, repo, git, uploads: the person's. An agent uses its
+  // own tools for files (AGENT_FILE_ROUTE_KEYS: their own refusal text).
+  ['POST', '/api/upload', D, D],
+  ['GET', '/api/files/{*splat}', D, D],
+  ['GET', '/api/files-preview/{*splat}', D, D],
+  ['GET', '/api/repo/tree', D, D],
+  ['GET', '/api/repo/list', D, D],
+  ['POST', '/api/repo/mkdir', D, D],
+  ['POST', '/api/repo/rename', D, D],
+  ['POST', '/api/repo/delete', D, D],
+  ['POST', '/api/repo/upload', D, D],
+  ['GET', '/api/drives/roots', D, D],
+  ['GET', '/api/drives/list', D, D],
+  ['GET', '/api/drives/file', D, D],
+  ['GET', '/api/drives/files-preview', D, D],
+  ['POST', '/api/drives/mkdir', D, D],
+  ['POST', '/api/drives/rename', D, D],
+  ['POST', '/api/drives/delete', D, D],
+  ['POST', '/api/drives/upload', D, D],
+  ['GET', '/api/session-root/list', D, D],
+  ['GET', '/api/git/remote', D, D],
+  ['GET', '/api/git/status', D, D],
+  ['GET', '/api/git/diff', D, D],
+  ['POST', '/api/git/pull', D, D],
 
   // ── Previews: the agent's own conversation only (decided in the routes)
   ['GET', '/api/previews', R, D],
@@ -500,6 +509,8 @@ const TABLE = [
   ['POST', '/api/auth/signin-codes/terminal', R, D],
   // `oar relays`: the same, the paired relays without any token
   ['GET', '/api/remote-relays/local-list', R, D],
+  // `oar url --pair`: the same, this relay's address with a pairing code
+  ['POST', '/api/remote-relays/pair-codes/terminal', R, D],
 ];
 
 // The cookie-only surface: GETs of content a browser loads by itself
@@ -869,6 +880,23 @@ function routeKey(method, routePath) {
 
 const PERSON_ONLY = Object.freeze({ agent: D, peer: D, listed: false });
 
+// The file routes above: an agent token's 403 there says to use its own tools.
+const AGENT_FILE_ROUTE_KEYS = new Set([
+  'POST /api/upload', 'GET /api/files/{*splat}', 'GET /api/files-preview/{*splat}',
+  ...['tree', 'list'].map((verb) => `GET /api/repo/${verb}`),
+  ...['mkdir', 'rename', 'delete', 'upload'].map((verb) => `POST /api/repo/${verb}`),
+  ...['roots', 'list', 'file', 'files-preview'].map((verb) => `GET /api/drives/${verb}`),
+  ...['mkdir', 'rename', 'delete', 'upload'].map((verb) => `POST /api/drives/${verb}`),
+  'GET /api/session-root/list',
+  ...['remote', 'status', 'diff'].map((verb) => `GET /api/git/${verb}`), 'POST /api/git/pull',
+]);
+
+/** Is this one of the person's file routes (drives, files, repo, git, uploads)? */
+export function isAgentFileRoute(method, routePath) {
+  if (typeof routePath !== 'string') return false;
+  return AGENT_FILE_ROUTE_KEYS.has(routeKey(method, routePath));
+}
+
 export const RELAY_ROUTE_POLICY = (() => {
   const map = new Map();
   for (const [method, routePath, agent, peer] of TABLE) {
@@ -879,6 +907,9 @@ export const RELAY_ROUTE_POLICY = (() => {
   for (const key of PERSON_ONLY_ROUTES) {
     if (map.has(key)) throw new Error(`relay-route-policy: ${key} is listed twice`);
     map.set(key, Object.freeze({ agent: D, peer: D, listed: true }));
+  }
+  for (const key of AGENT_FILE_ROUTE_KEYS) {
+    if (map.get(key)?.agent !== D) throw new Error(`relay-route-policy: ${key} is a file route an agent may use`);
   }
   return map;
 })();

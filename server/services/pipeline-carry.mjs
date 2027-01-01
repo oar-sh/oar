@@ -8,6 +8,8 @@
 // executors (pipeline-executors.mjs) add the block to the prompt of a step
 // that starts in a new session. A reused session already has them.
 
+import { BOARD_FOLLOWUP_MESSAGE_KIND, HOST_SCRIPT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
+
 export const CARRY_LIMITS = Object.freeze({
   // One nudge as kept on its attempt.
   messageChars: 2000,
@@ -15,6 +17,11 @@ export const CARRY_LIMITS = Object.freeze({
   messages: 10,
   chars: 4000,
 });
+
+// How the block names who said a carried message.
+const CARRY_BY = Object.freeze({ owner: 'owner', agent: 'agent', card: 'plan card' });
+// Only a string label names one: an inherited key (constructor, __proto__) is no string.
+const byName = (by) => (typeof by === 'string' && typeof CARRY_BY[by] === 'string' ? CARRY_BY[by] : '');
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -52,7 +59,7 @@ export function withSentMessage(executor, { at, by = 'maintainer', text: said })
 export function carriedBlock(messages) {
   const all = (Array.isArray(messages) ? messages : []).filter((one) => isMap(one) && text(one.text));
   if (!all.length) return '';
-  const line = (one) => `— ${one.by === 'owner' ? 'owner' : 'maintainer'}, ${text(one.at).slice(0, 16).replace('T', ' ')}: ${text(one.text)}`;
+  const line = (one) => `— ${byName(one.by) || 'maintainer'}, ${text(one.at).slice(0, 16).replace('T', ' ')}: ${text(one.text)}`;
   const kept = [];
   let size = 0;
   for (const one of [...all].reverse()) {
@@ -71,16 +78,22 @@ export function carriedBlock(messages) {
  */
 export function createCarry({ db, live = (id) => id }) {
   const hasColumn = (table, name) => db.prepare(`PRAGMA table_info(${table})`).all().some((column) => column.name === name);
-  const origin = hasColumn('messages', 'origin_json') ? "AND COALESCE(origin_json, '') = ''" : '';
-  // Only what the person typed: their rows carry no kind, while every kind on
-  // a user row is the relay's own (events, schedules, pipeline prompts,
-  // restart resumes, usage-limit follow-ups, worker notes).
-  const kind = hasColumn('messages', 'kind') ? "AND COALESCE(kind, '') = ''" : '';
+  const hasOrigin = hasColumn('messages', 'origin_json');
+  const hasKind = hasColumn('messages', 'kind');
+  // What reached the worker as a user's turn: the person's rows (no kind, no
+  // origin), another agent's (an origin), a host script's and a plan card's
+  // follow-up. Every other kind on a user row is the relay's own (events,
+  // schedules, pipeline prompts, restart resumes, usage-limit follow-ups,
+  // worker notes) and stays out.
+  const kept = hasKind ? `AND COALESCE(kind, '') IN ('', '${BOARD_FOLLOWUP_MESSAGE_KIND}', '${HOST_SCRIPT_MESSAGE_KIND}')` : '';
   const timeOf = db.prepare('SELECT timestamp FROM messages WHERE id = ?');
-  // The person's own messages: no kind, no other agent's origin.
-  const owners = db.prepare(`SELECT id, text, timestamp FROM messages WHERE conversation_id IN (?, ?) AND role = 'user' AND timestamp > ? AND (? = '' OR timestamp <= ?) ${kind} ${origin} ORDER BY timestamp ASC, rowid ASC`);
+  const owners = db.prepare(`SELECT id, text, timestamp, ${hasKind ? 'kind' : 'NULL AS kind'}, ${hasOrigin ? 'origin_json' : 'NULL AS origin_json'} FROM messages WHERE conversation_id IN (?, ?) AND role = 'user' AND timestamp > ? AND (? = '' OR timestamp <= ?) ${kept} ORDER BY timestamp ASC, rowid ASC`);
+  // Who a carried row is by: the person, an agent (a host script, another
+  // relay or session) or the plan card's text the person picked.
+  const byOf = (message) => (message.kind === BOARD_FOLLOWUP_MESSAGE_KIND ? 'card'
+    : message.kind === HOST_SCRIPT_MESSAGE_KIND || text(message.origin_json) ? 'agent' : 'owner');
 
-  function ownerMessages(row, executor) {
+  function ownerMessages(row, executor, nextStart) {
     const stored = text(row.conversation_id);
     if (!stored) return [];
     const first = text((Array.isArray(executor.queueMessageIds) ? executor.queueMessageIds : [])[0]);
@@ -88,15 +101,14 @@ export function createCarry({ db, live = (id) => id }) {
     if (!since) return [];
     const ids = new Set([first, ...(Array.isArray(executor.queueMessageIds) ? executor.queueMessageIds : [])].filter(Boolean));
     // A failed attempt's session waits for the owner: what they type there
-    // up to a send-back (superseded) or a Retry (now, as the new attempt
-    // starts) is said to this attempt. Any other attempt ends at its end:
-    // what was typed later (a reused session's next segment) was not.
-    const until = row.state === 'failed'
-      ? text(row.superseded_at)
-      : [text(row.ended_at), text(row.superseded_at)].filter(Boolean).sort()[0] || '';
+    // up to a send-back (superseded), the next attempt's start or a Retry
+    // (now, as the new attempt starts) is said to this attempt. Any other
+    // attempt ends at its end: what was typed later (a reused session's
+    // next segment) was not.
+    const until = [text(row.superseded_at), row.state === 'failed' ? nextStart : text(row.ended_at)].filter(Boolean).sort()[0] || '';
     return owners.all(stored, text(live(stored)) || stored, since, until, until)
       .filter((message) => !ids.has(message.id))
-      .map((message) => ({ at: message.timestamp, by: 'owner', text: clipCarried(message.text) }));
+      .map((message) => ({ at: message.timestamp, by: byOf(message), text: clipCarried(message.text) }));
   }
 
   /**
@@ -106,15 +118,17 @@ export function createCarry({ db, live = (id) => id }) {
   function collect(rows) {
     const out = [];
     const seen = new Set();
-    for (const row of [...rows].sort((a, b) => a.attempt - b.attempt)) {
+    const sorted = [...rows].sort((a, b) => a.attempt - b.attempt);
+    for (const [index, row] of sorted.entries()) {
+      const next = sorted[index + 1];
       const executor = parseJson(row.handler_json, {})?.__executor;
       const state = isMap(executor) ? executor : {};
       const mine = [];
       for (const one of Array.isArray(state.sentMessages) ? state.sentMessages : []) {
-        if (isMap(one) && text(one.text)) mine.push({ at: text(one.at), by: one.by === 'owner' ? 'owner' : 'maintainer', text: text(one.text) });
+        if (isMap(one) && text(one.text)) mine.push({ at: text(one.at), by: byName(one.by) ? one.by : 'maintainer', text: text(one.text) });
       }
       try {
-        mine.push(...ownerMessages(row, state));
+        mine.push(...ownerMessages(row, state, next ? text(next.started_at) || text(next.created_at) : ''));
       } catch {
         // The messages are not read: the kept ones still go.
       }

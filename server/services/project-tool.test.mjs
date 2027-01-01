@@ -339,7 +339,7 @@ test('a refused verify names the checkout the check read, how stale its remote r
     assert.equal(answer.status, 409, JSON.stringify(answer.body));
     assert.equal(answer.body.code, E.commitCheckFailed);
     const { error } = answer.body;
-    assert.ok(error.includes(`The check read the checkout ${WORKSPACE} on this relay`), error);
+    assert.ok(error.includes(`The check read the checkout ${JSON.stringify(WORKSPACE)} on this relay`), error);
     assert.ok(error.includes(`its origin/main is at ${'e'.repeat(12)}, committed 2026-10-22T09:00:00.000Z (40 days before the check)`), error);
     assert.ok(error.includes(`run git -C ${WORKSPACE} fetch origin main and book again.`), error);
     assert.equal(JSON.stringify(answer.body.details?.check || {}).includes(WORKSPACE), false, 'the stored check carries no path');
@@ -1160,6 +1160,65 @@ test('update_slice depends_on refuses another project\'s slice, an unknown one, 
   assert.equal(ctx.history(), before);
   assert.deepEqual([depsOf(ctx, 's1'), depsOf(ctx, 's4')], [[], []]);
   assert.deepEqual(depsOf(ctx, 'o1'), []);
+});
+
+test('update_slice depends_on: a blank entry, an unknown slice, itself or a cycle refuses the whole call before any part is made', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm1', key: 's3', title: 'Water' });
+  ctx.service.editSlice(owner, 'garden', 's2', { dependsOn: ['s1'] });
+  const s1 = ctx.slice('s1').id;
+  // An id is matched exactly, as the service does: a case-flipped one is no slice.
+  const s3Flipped = ctx.slice('s3').id.replace(/[a-z]/gi, (ch) => (ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase())).replace(/^SLC_/, 'slc_');
+  assert.notEqual(s3Flipped, ctx.slice('s3').id);
+  const before = ctx.history();
+  const { version } = ctx.slice('s2');
+  const view = (key) => ctx.service.readProject('garden').milestones[0].slices.find((row) => row.key === key);
+  for (const [dependsOn, code, pattern] of [
+    [[''], null, /a blank one is refused \(\[\] removes them all\)\. Nothing was changed\./],
+    [['  '], null, /a blank one is refused/],
+    [['s3', ''], null, /a blank one is refused/],
+    [['s3', 'nope'], E.sliceNotFound, /no such slice/i],
+    [['S3', s3Flipped], E.sliceNotFound, /no such slice/i],
+    [['s3', 's2'], E.dependency, /itself/],
+  ]) {
+    const answer = await ctx.run('update_slice', { project: 'garden', slice: 's2', target_branch: 'release', state: 'in_progress', notes: 'Rows of beans', depends_on: dependsOn, version });
+    if (code) assert.equal(answer.body.code, code, `${dependsOn}: ${JSON.stringify(answer.body)}`);
+    else assert.equal(answer.status, 400, `${dependsOn}: ${JSON.stringify(answer.body)}`);
+    assert.match(answer.body.error, pattern);
+    assert.deepEqual(answer.body.details?.done || [], [], 'no part made');
+  }
+  // s2 → s1, so s1 → s2 is a cycle: the claim in the same call is not made either.
+  const cycle = await ctx.run('update_slice', { project: 'garden', slice: 's1', state: 'in_progress', notes: 'Loam', depends_on: ['s3', 's2'] });
+  assert.equal(cycle.body.code, E.dependency, JSON.stringify(cycle.body));
+  assert.match(cycle.body.error, /cycle/);
+  assert.equal(ctx.history(), before);
+  const [s1Row, s2Row] = [view('s1'), view('s2')];
+  assert.deepEqual([s2Row.state, s2Row.notes || '', s2Row.targetBranch ?? null, s2Row.dependsOn, s2Row.version], ['ready', '', null, [s1], version]);
+  assert.deepEqual([s1Row.state, s1Row.notes || '', s1Row.dependsOn], ['planned', '', []]);
+  assert.deepEqual(ctx.rightCards, []);
+});
+
+test('update_slice verified with depends_on: the list is set first, so the verify note names the open dependencies of the new list', async () => {
+  const ctx = setup({ rightLevels: { slices: 'always' } });
+  ctx.service.addSlice(owner, 'garden', { milestone: 'm1', key: 's3', title: 'Water' });
+  ctx.service.editSlice(owner, 'garden', 's2', { dependsOn: ['s1'] });
+  for (const key of ['s2', 's3']) {
+    ctx.service.setSliceState(owner, 'garden', key, { state: 'in_progress' });
+    ctx.service.setSliceState(owner, 'garden', key, { state: 'implemented', note: 'built' });
+  }
+  // s3 had none: the new list names s1, open, so the note names it.
+  const added = await ctx.run('update_slice', { project: 'garden', slice: 's3', state: 'verified', check_note: 'looked', depends_on: ['s1'] });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  assert.deepEqual(added.body.done.map((step) => step.step), ['depends_on', 'state']);
+  assert.match(added.body.note, /^Verified, but slices it depends on are not verified: .*s1/);
+  assert.match(added.body.done[1].note, /s1/);
+  assert.deepEqual(depsOf(ctx, 's3'), [ctx.slice('s1').id]);
+  // s2 had s1: [] in the same call removes it, so no note names it.
+  const removed = await ctx.run('update_slice', { project: 'garden', slice: 's2', state: 'verified', check_note: 'looked', depends_on: [] });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.deepEqual(removed.body.done.map((step) => step.step), ['depends_on', 'state']);
+  assert.equal(removed.body.note, undefined, JSON.stringify(removed.body));
+  assert.deepEqual([ctx.slice('s2').state, depsOf(ctx, 's2')], ['verified', []]);
 });
 
 test('update_slice depends_on needs the slices right: refused, nothing changes; given once, it is written', async () => {

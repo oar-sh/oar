@@ -14,7 +14,7 @@ import { GEMINI_PLAN_CODES } from './gemini-plan.mjs';
 
 export const GEMINI_PLAN_LIMIT_KIND = 'gemini-plan-usage-limit';
 export const GEMINI_PLAN_LIMIT_CODE = GEMINI_PLAN_CODES.quota;
-export const GEMINI_PLAN_LIMIT_LABEL = 'Gemini plan';
+export const GEMINI_PLAN_LIMIT_LABEL = 'Antigravity';
 
 // What reads as exhaustion. "limit" alone would also catch a prompt that is
 // too long for the context window: those are not the plan's limit.

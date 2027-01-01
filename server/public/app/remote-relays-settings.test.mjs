@@ -773,7 +773,7 @@ test('"This browser on your paired relays": Sign in there and Turn on push there
   const section = el('remote-relays-browser-section');
   assert.equal(section.hidden, false);
   assert.equal(el('remote-relays-browser-title').textContent, tEn('shell.settings.relays.browserYourPairedRelays'));
-  assert.match(section.textContent, new RegExp(escapeRe(tEn('relays.browsers.note'))));
+  assert.match(section.textContent, new RegExp(escapeRe(tEn('common.relayOwnSignIn'))));
   const entries = [...el('remote-relays-browser-list').querySelectorAll('.remote-relays-browser-row')];
   assert.deepEqual(entries.map((node) => node.dataset.relayId), ['rr-1', 'rr-2']);
   const signIn = entries[0].querySelector('.remote-relays-browser-signin');

@@ -64,8 +64,8 @@ oar/
 │   ├── copilot-worker/             # Copilot SDK session worker for Copilot, OpenAI BYOK and OpenAI image sessions (steering, background tasks, questions)
 │   ├── cursor-worker/              # Cursor Agent SDK session worker (turn runner, mode nudges, auth retry)
 │   ├── deepseek-worker/            # DeepSeek session worker (the Claude worker against DeepSeek's Anthropic-compatible API)
-│   ├── gemini-plan/                # Gemini (Google AI plan) host: agy locate and verify, args, env, private home, sign-in, settings
-│   ├── gemini-plan-worker/         # Gemini (Google AI plan) session worker over ACP (drives the user's agy)
+│   ├── gemini-plan/                # Antigravity (Google AI plan) host: agy locate and verify, args, env, private home, sign-in, settings
+│   ├── gemini-plan-worker/         # Antigravity (Google AI plan) session worker over ACP (drives the user's agy)
 │   ├── grok-worker/                # Grok CLI session worker over ACP
 │   ├── migrations/                 # Database migrations
 │   ├── model-bridge/               # OpenAI API and Gemini session worker (the Claude worker against a local Messages bridge)
@@ -952,14 +952,14 @@ every approval Codex asks for; the user is never asked per call.
   Codex's `processId`: it is Codex's terminal id, not an OS process id. The row counts as stopped
   only once Codex confirms.
 
-### Gemini (Google AI plan) workers
+### Antigravity (Google AI plan) workers
 
 `gemini-plan` conversations run `server/gemini-plan-worker/gemini-plan-session-worker.mjs`, which
 drives the user's own `agy acp` over ACP (JSON-RPC over stdio) with Grok's hand-written client
 (`server/grok-worker/acp-client.mjs`, additive options only). agy runs its own agent loop and
 tools; the worker maps its `session/update` frames to OAR's channels and answers its permission
 requests. Its log lines read `[gemini-plan-worker …]`. The user guide is
-[docs/providers.md](docs/providers.md#gemini-google-ai-plan).
+[docs/providers.md](docs/providers.md#antigravity-google-ai-plan).
 
 **Hard limits (Antigravity Additional Terms cl.6).** Every change keeps these:
 
@@ -1012,7 +1012,7 @@ the file), `fake-agy-login.mjs` plays the sign-in and `fake-agy-acp-probe.mjs` t
 Fakes report made-up versions (9.9.9), never a listed one, so a listed build's CPU flags
 (`AGY_CPU_FLAGS`) never depend on the test host.
 
-**Cost at API prices.** The Gemini plan is billed flat; the tab still shows what each turn would
+**Cost at API prices.** The Google AI plan is billed flat; the tab still shows what each turn would
 cost at Gemini API prices, as an estimate that is not charged. The relay prices each turn when it
 books it (`server/services/gemini-plan-cost.mjs`) from the Gemini API rows of
 `shared/model-bridge-pricing.mjs`, the row in force at the turn's time, with the effort suffix
@@ -1602,13 +1602,16 @@ The hygiene guard's test-file rules walk the working tree on disk (not `git ls-f
 leftover agent worktrees under `.claude/worktrees/` get scanned too and can fail `pnpm test` in
 the main checkout. Remove them (`git worktree remove …`) before running the suite there.
 
-To run a subset, match `*.test.mjs` explicitly — pointing the runner at a directory makes it
-try to execute the implementation modules alongside the tests, which fails:
+To run a subset, use `pnpm run test:files <files>`: the same preloads and reporter as `pnpm test`,
+with the files you name instead of the globs. A bare `node --test <files>` skips the preloads, and
+on Node 22 it cancels tests that await an unref'd timer ("Promise resolution is still pending but
+the event loop has already resolved"). Match `*.test.mjs` explicitly — pointing the runner at a
+directory makes it try to execute the implementation modules alongside the tests, which fails:
 
 ```bash
-node --test server/claude-worker/*.test.mjs
-node --test shared/*.test.mjs
-node --test server/services/context-usage-view.test.mjs
+pnpm run test:files server/claude-worker/*.test.mjs
+pnpm run test:files shared/*.test.mjs
+pnpm run test:files server/services/context-usage-view.test.mjs
 ```
 
 ### End-to-end tests

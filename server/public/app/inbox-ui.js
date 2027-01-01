@@ -55,6 +55,7 @@ import {
 } from './store.js';
 import { ARCHIVE_CARDS_KEEP, ARCHIVE_CARDS_WITHDRAW, archiveCardsWarning, openCardCount } from './archive-confirm.mjs';
 import { t, tp } from './i18n-core.mjs';
+import { bindFilterReset } from './context-menu.mjs';
 
 export { archiveCardsBody } from './archive-confirm.mjs';
 import { isStatusViewActive, leaveStatusView } from './status-view.mjs';
@@ -807,6 +808,9 @@ async function answerPipelineOrg(data, answer) {
   const body = data.lastChangeId ? { answer, lastChangeId: data.lastChangeId } : { answer };
   const result = await postJson(`/api/pipeline-organizer/agent-changes/${encodeURIComponent(data.itemId || '')}`, body);
   if (!result.ok) showTransientRelayNotice(result.refusal || t('inbox.notice.nothingChanged', 'Nothing was changed. Try again.'), 6000);
+  // Undo leaves a change that was changed again since as it is.
+  const skipped = Number(result.response?.skipped) || 0;
+  if (result.ok && skipped > 0) showTransientRelayNotice(tp('inbox.pipelineOrg.leftAsIs', { one: '{count} change was left as it is.', other: '{count} changes were left as they are.' }, { count: skipped }), 6000);
   return result.ok;
 }
 
@@ -957,7 +961,7 @@ async function handleAction(target) {
     const id = String(data.pipelineId || '').trim();
     if (!id) return;
     previousConversationId = '';
-    await window.togglePipelinesView?.({ focus: id, rev: Number(data.pipelineRev) || null, script: data.scriptId || '', scriptRev: Number(data.scriptRev) || null });
+    await window.togglePipelinesView?.({ focus: id, rev: Number(data.pipelineRev) || null, ...(Number(data.pipelineBaseRev) > 0 ? { baseRev: Number(data.pipelineBaseRev) } : {}), script: data.scriptId || '', scriptRev: Number(data.scriptRev) || null });
     return;
   }
   if (data.inboxAction === 'import-open') {
@@ -1214,6 +1218,19 @@ export function bindInboxActionHost(host, { scope = '.inbox-view' } = {}) {
     picker.open = false;
     filter = { ...filter, groupsOpen: false };
     picker.querySelector('summary')?.focus?.({ preventScroll: true });
+  });
+  // A right click (or Shift+Delete) on a filter chip puts that filter back.
+  bindFilterReset(host, '[data-inbox-filter], [data-inbox-view="unanswered"], [data-inbox-view="this-relay"], .inbox-groups-toggle, .inbox-filter-archived', {
+    isDefault: (chip) => (chip.dataset.inboxFilter ? filter.who === 'all'
+      : chip.matches('.inbox-groups-toggle') ? !filter.groups.length
+        : chip.matches('.inbox-filter-archived') ? !filter.archived : chip.getAttribute('aria-pressed') !== 'true'),
+    reset: (chip) => {
+      const box = chip.querySelector('input[data-inbox-archived]');
+      if (box) return void ((box.checked = false), pickArchived(box));
+      if (!chip.dataset.inboxFilter && !chip.matches('.inbox-groups-toggle')) return void chip.click();
+      saveView(chip.dataset.inboxFilter ? { ...filter, who: 'all' } : { ...filter, groups: [] });
+      viewChanged(chip);
+    },
   });
 }
 

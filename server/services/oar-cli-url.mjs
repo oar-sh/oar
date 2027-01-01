@@ -3,7 +3,7 @@
 // commands (bindUrlCommands) and re-exports runUrl and runOpen.
 
 import {
-  describeRelayAddress, jsonOutput, loopbackSignInLink, openInBrowser, plainTunnelBase, primaryLanAddress, requestSignInCode,
+  describeRelayAddress, jsonOutput, loopbackSignInLink, openInBrowser, plainTunnelBase, primaryLanAddress, requestPairCode, requestSignInCode,
 } from './oar-cli-helpers.mjs';
 import { isWslNat } from './oar-cli-wsl.mjs';
 
@@ -72,7 +72,7 @@ async function printSignInLink(ctx, paths, json = null, suffix = '') {
     logger.error('[oar] The relay has no address to put in a sign-in link; no sign-in link. Check the tunnel address, or run: oar setup');
     return { code: 1, reason: 'no-address' };
   };
-  const minted = await signInCodeFor(ctx, paths, 'oar url --sign-in', noAddress);
+  const minted = await terminalCodeFor(ctx, paths, 'oar url --sign-in', noAddress);
   if (minted.refusal) return minted.refusal;
   const { expiresAt } = minted;
   const { reachable, relayUrl } = base;
@@ -88,6 +88,38 @@ async function printSignInLink(ctx, paths, json = null, suffix = '') {
   if (!reachable) logger.log('[oar] That address is this machine\'s only; a phone needs LAN access (oar setup --lan) or a tunnel.');
   logger.log(`[oar] Works once, until ${clockTime(expiresAt)}; a new code replaces this one. Anyone who sees this can sign in as you.`);
   return { code: 0, reason: 'sign-in-link' };
+}
+
+/**
+ * `oar url --pair`: this relay's address with a relay pairing code, for Add a
+ * relay on another relay. The same refusals as --sign-in (a terminal unless
+ * `--json`, never in an agent's shell, a running relay of this install); the
+ * relay makes the code and picks the address (its public URL, else its
+ * tunnel), 3 per 10 minutes. A new one replaces the open code; a relay
+ * restart voids it. Friction, not a boundary (docs/security.md).
+ */
+async function printPairLink(ctx, paths, json = null) {
+  const { logger } = ctx;
+  if (!json && (!ctx.stdin?.isTTY || !ctx.stdout?.isTTY)) {
+    logger.error('[oar] oar url --pair prints a pairing link only in a terminal (stdin and stdout); --yes does not change that.');
+    return { code: 1, reason: 'needs-terminal' };
+  }
+  const minted = await terminalCodeFor(ctx, paths, 'oar url --pair', () => null, {
+    request: requestPairCode,
+    what: 'pairing link',
+    elsewhere: 'pair by hand with the relay token',
+    minted: (answer) => answer.pairUrl,
+  });
+  if (minted.refusal) return minted.refusal;
+  const { pairUrl, expiresAt } = minted;
+  if (json) {
+    json.print({ url: pairUrl, expiresAt });
+    return { code: 0, reason: 'pair-link' };
+  }
+  logger.log('');
+  logger.log(`[oar] Pairing link: ${pairUrl}`);
+  logger.log(`[oar] Works for one pairing, until ${clockTime(expiresAt)}; a new code replaces this one. Paste it into Add a relay on the other relay. Anyone who has it can pair a relay with this one until then.`);
+  return { code: 0, reason: 'pair-link' };
 }
 
 /**
@@ -122,22 +154,24 @@ function signInBase(ctx, paths, relay) {
 }
 
 /**
- * The checks of `oar url --sign-in` and `oar open --sign-in` before a code
- * is made (never in an agent's shell; a running relay of this install), then
- * the code: `{ relay, signInCode, expiresAt }`, or `{ refusal }` with the
- * error printed. `check(relay)` may refuse before the code is made.
+ * The checks of `oar url --sign-in`, `oar url --pair` and `oar open
+ * --sign-in` before a code is made (never in an agent's shell; a running
+ * relay of this install), then the code: `{ relay, ...answer }` (a sign-in
+ * code's `{ signInCode, expiresAt }` by default; `request` and `minted` pick
+ * another), or `{ refusal }` with the error printed. `check(relay)` may
+ * refuse before the code is made.
  */
-async function signInCodeFor(ctx, paths, command, check = () => null) {
+async function terminalCodeFor(ctx, paths, command, check = () => null, { request = requestSignInCode, what = 'sign-in link', elsewhere = 'use Settings → Security → Sign in another device', minted: made = (answer) => answer.signInCode } = {}) {
   const { logger } = ctx;
   if (String(ctx.env?.OAR_AGENT_TOKEN || '').trim()) {
-    logger.error(`[oar] OAR_AGENT_TOKEN is set: this looks like an agent's shell. Run ${command} in a terminal of your own, or use Settings → Security → Sign in another device.`);
+    logger.error(`[oar] OAR_AGENT_TOKEN is set: this looks like an agent's shell. Run ${command} in a terminal of your own, or ${elsewhere}.`);
     return { refusal: { code: 1, reason: 'agent-env' } };
   }
   const relay = await findRelay(ctx, paths);
   if (relay.answer !== 'oar') {
     logger.error(relay.answer === 'taken'
-      ? `[oar] Port ${relay.endpoint.port} is in use by another program, or by a relay with another token; no sign-in link.`
-      : '[oar] The relay is not running, so it cannot make a sign-in link. Start it with: oar start');
+      ? `[oar] Port ${relay.endpoint.port} is in use by another program, or by a relay with another token; no ${what}.`
+      : `[oar] The relay is not running, so it cannot make a ${what}. Start it with: oar start`);
     return { refusal: { code: 1, reason: relay.answer === 'taken' ? 'port-taken' : 'not-running' } };
   }
   if (relay.stale) {
@@ -146,8 +180,8 @@ async function signInCodeFor(ctx, paths, command, check = () => null) {
   }
   const refusal = check(relay);
   if (refusal) return { refusal };
-  const minted = await requestSignInCode({ ...relay.endpoint, fetchImpl: ctx.fetchImpl });
-  if (!minted.signInCode) {
+  const minted = await request({ ...relay.endpoint, fetchImpl: ctx.fetchImpl });
+  if (!made(minted)) {
     logger.error(minted.line);
     return { refusal: { code: 1, reason: minted.reason } };
   }
@@ -178,7 +212,7 @@ export async function runOpen(options = {}) {
   const missing = requireConfig(ctx, paths);
   if (missing) return failed(missing);
   const noLoopback = (relay) => (loopbackSignInLink(Number(relay.endpoint?.port), 'x') ? null : { code: 1, reason: 'no-loopback' });
-  const minted = await signInCodeFor(ctx, paths, 'oar open --sign-in', noLoopback);
+  const minted = await terminalCodeFor(ctx, paths, 'oar open --sign-in', noLoopback);
   if (minted.refusal) {
     if (minted.refusal.reason === 'no-loopback') ctx.logger.error('[oar] The relay has no address on this machine to open; no sign-in link.');
     return failed(minted.refusal);
@@ -212,10 +246,15 @@ export async function runUrl(options = {}) {
     if (json && result.code !== 0) json.print({ error: result.reason });
     return result;
   };
+  if (ctx.argv.includes('--pair') && ctx.argv.includes('--sign-in')) {
+    ctx.logger.error('[oar] --pair and --sign-in make different links; give one: oar url --pair [--json], or oar url --sign-in [--json]');
+    return refused({ code: 2, reason: 'usage' });
+  }
   const target = signInTarget(ctx);
   if (target.refusal) return refused(target.refusal);
   const missing = requireConfig(ctx, paths);
   if (missing) return refused(missing);
+  if (ctx.argv.includes('--pair')) return refused(await printPairLink(ctx, paths, json));
   if (ctx.argv.includes('--sign-in')) return refused(await printSignInLink(ctx, paths, json, target.suffix));
   const relay = await findRelay(ctx, paths);
   const tunnelBase = reportedTunnelBase(relay.status);

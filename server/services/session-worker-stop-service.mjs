@@ -32,6 +32,13 @@ export function configureSessionWorkerStop({ requestStop = null, getGraceMs = nu
   };
 }
 
+// While a shutdown waits for its session workers to stop
+// (relay-restart-control.mjs), the primer starts no new worker
+// (pending-worker-priming.mjs).
+let relayStoppingWorkers = false;
+export function setRelayStoppingWorkers(value) { relayStoppingWorkers = value === true; }
+export function isRelayStoppingWorkers() { return relayStoppingWorkers; }
+
 /** The grace period a stop gets now: the setting, or 0 when none is set up. */
 export function currentWorkerStopGraceMs() {
   if (!stopDefaults.getGraceMs) return 0;

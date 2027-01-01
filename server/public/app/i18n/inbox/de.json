@@ -185,6 +185,8 @@
   "inbox.paired.withdrawLabel": "Deine für {relay} zurückgehaltene Antwort zurückziehen",
   "inbox.paired.withdrawn": "Zurückgezogen: Die Antwort wurde nicht gesendet",
   "inbox.paired.yourAnswer": "Deine Antwort: {answer}",
+  "inbox.pipelineOrg.leftAsIs_one": "{count} Änderung blieb, wie sie ist.",
+  "inbox.pipelineOrg.leftAsIs_other": "{count} Änderungen blieben, wie sie sind.",
   "inbox.pipelineOrg.ok": "OK",
   "inbox.plan.body": "Der Plan",
   "inbox.plan.label": "Plan · bereit zur Prüfung",

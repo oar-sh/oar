@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createSessionWorkerRegistry } from './session-worker-registry-service.mjs';
 import { createSessionWorkerSupervisor } from './session-worker-supervisor-service.mjs';
 import { createProcessIdentityReader } from './session-worker-process-service.mjs';
+import { setRelayStoppingWorkers } from './session-worker-stop-service.mjs';
 
 test('supervisor waits for startup heartbeat when launched pid is unknown', async () => {
   const registry = createSessionWorkerRegistry();
@@ -1095,4 +1096,21 @@ test('the failed-turn streak survives a relaunch and ends with the next turn tha
   supervisor.getLifecycleState('streak-1');
   clock.nowMs += 1_500;
   assert.equal(supervisor.getLifecycleState('streak-1').uiState, 'green');
+});
+
+test('while a shutdown waits for its workers to stop, ensureWorker starts none', async (t) => {
+  t.after(() => setRelayStoppingWorkers(false));
+  let spawns = 0;
+  const supervisor = createSessionWorkerSupervisor({
+    registry: createSessionWorkerRegistry(),
+    spawnWorker: async () => { spawns += 1; return { workerId: 'worker-held', pid: 12345 }; },
+  });
+  setRelayStoppingWorkers(true);
+  const held = await supervisor.ensureWorker('held-session');
+  assert.equal(held.ok, false);
+  assert.equal(held.error, 'relay-stopping');
+  assert.equal(spawns, 0);
+  setRelayStoppingWorkers(false);
+  assert.equal((await supervisor.ensureWorker('held-session')).ok, true);
+  assert.equal(spawns, 1);
 });

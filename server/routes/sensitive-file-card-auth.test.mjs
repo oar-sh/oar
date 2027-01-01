@@ -84,7 +84,7 @@ function formatQuestionRow(row) {
   };
 }
 
-async function bootRelay() {
+async function bootRelay({ ts = () => NOW, relayEventService = null, emitted = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oar-sensitive-card-'));
   const configPath = path.join(dir, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify({ authToken: OWNER_TOKEN, port: 3333 }));
@@ -143,13 +143,14 @@ async function bootRelay() {
   let questionCounter = 0;
   registerAskUserRoutes(app, {
     auth: relayAuth.auth,
-    io: { emit() {} },
+    io: { emit: (name, payload) => emitted.push([name, payload]) },
     db,
     stmts,
     runtimeState: {},
     uuidv4: () => `card-${(questionCounter += 1)}`,
-    ts: () => NOW,
+    ts,
     questionExpiresAt,
+    relayEventService,
     sanitizeRelayQuestionPrompt: ({ prompt }) => String(prompt || ''),
     sanitizeRelayQuestionRequest: (value) => JSON.stringify(value),
     sanitizeRelayQuestionContext: (raw) => sanitizeRelayQuestionContext(raw, { normalizeRelayMode: (mode) => mode || null, defaultRelayMode: 'agent' }),
@@ -174,11 +175,16 @@ async function bootRelay() {
     body: body ? JSON.stringify(body) : undefined,
   });
   const card = (id) => db.prepare(`SELECT status, answer FROM relay_questions WHERE id = ?`).get(id);
+  const activityLines = () => db.prepare(`SELECT queue_message_id, conversation_id, text FROM relay_activity ORDER BY id`).all();
   const pendingCards = () => db.prepare(`SELECT id FROM relay_questions WHERE status = 'pending'`).all().map((row) => row.id);
   return {
     base,
     call,
     card,
+    activityLines,
+    emitted,
+    stmts,
+    db,
     pendingCards,
     store,
     peerKey,
@@ -361,6 +367,121 @@ test('a sensitive-file card an agent tried to answer still denies on Deny from t
     const outcome = await decision;
     assert.equal(outcome.behavior, 'deny');
     assert.match(outcome.message, /^Not changed: Claude Code marks \/srv\/sample-app\/work\/\.git\/hooks\/pre-commit as a sensitive file/);
+  } finally {
+    turn.abort();
+    await relay.close();
+  }
+});
+
+// A Safety check card that closed with no answer (SAFETY-CARD-AUTODENY): the
+// call was denied, so the session gets a line and its watchers an event,
+// question_answered with status timed_out. An answer in time, an ordinary
+// question, a stopped turn and an early timeout get neither.
+const LIVE_TS = () => new Date().toISOString();
+const EXPIRY_LINE = 'Safety check closed after 1 min with no answer; the edit was denied';
+
+function eventRecorder() {
+  const recorded = [];
+  return { recorded, service: { record: (type, sessionId, detail) => { recorded.push([type, sessionId, detail]); return 1; } } };
+}
+
+async function expiryHarness({ timeoutMs = 200 } = {}) {
+  const events = eventRecorder();
+  const relay = await bootRelay({ ts: LIVE_TS, relayEventService: events.service });
+  const sessionToken = relay.store.mintAgentToken({ kind: 's', subject: CONV });
+  const bridge = createAskUserBridge({
+    api: workerApi(relay, sessionToken),
+    getActiveMessage: () => ({ id: QUEUE_ID, conversationId: CONV, relayMode: 'agent' }),
+    sdkSessionId: CONV,
+    questionPollMs: 10,
+  });
+  const turn = new AbortController();
+  const input = { file_path: SENSITIVE_PATH, content: 'alias ll="ls -l"' };
+  const ask = () => createCanUseTool({ askUserBridge: bridge, getSafetyCheckTimeoutMs: () => timeoutMs })('Write', input, { ...SENSITIVE_OPTIONS, signal: turn.signal });
+  return { relay, events, turn, ask, sessionToken };
+}
+
+const expiryLines = (relay) => relay.activityLines().filter((row) => /^Safety check closed/.test(row.text));
+
+test('a Safety check nobody answers: the session gets one line and its watchers one question_answered event', async () => {
+  const { relay, events, turn, ask } = await expiryHarness();
+  try {
+    const outcome = await ask();
+    assert.equal(outcome.behavior, 'deny');
+    assert.match(outcome.message, /no answer came within/);
+    assert.deepEqual(expiryLines(relay), [{ queue_message_id: QUEUE_ID, conversation_id: CONV, text: EXPIRY_LINE }]);
+    assert.equal(relay.emitted.filter(([name, payload]) => name === 'relay_activity' && payload.text === EXPIRY_LINE).length, 1);
+    assert.equal(events.recorded.length, 1);
+    const [type, sessionId, detail] = events.recorded[0];
+    assert.equal(type, 'question_answered');
+    assert.equal(sessionId, CONV);
+    assert.deepEqual(detail, { questionId: 'card-1', prompt: 'Safety check', status: 'timed_out', dismissed: true, answer: EXPIRY_LINE, personOnly: true });
+    // A second report of the same card notes nothing more.
+    const again = await relay.call('/api/relay-question/card-1/timeout', { method: 'POST', headers: bearer(OWNER_TOKEN), body: { reason: 'deadline' } });
+    assert.equal(again.status, 200);
+    assert.equal(expiryLines(relay).length, 1);
+    assert.equal(events.recorded.length, 1);
+  } finally {
+    turn.abort();
+    await relay.close();
+  }
+});
+
+test('a Safety check the sweep expired first is still noted once, from the worker\'s report', async () => {
+  const { relay, events, turn, ask } = await expiryHarness({ timeoutMs: 60_000 });
+  try {
+    const decision = ask();
+    const id = await waitForCard(relay);
+    // The sweep: the card's expiry passed before the worker's own deadline.
+    relay.db.prepare(`UPDATE relay_questions SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), id);
+    assert.equal(relay.stmts.expireQuestions.all(new Date().toISOString()).length, 1);
+    const outcome = await decision;
+    assert.equal(outcome.behavior, 'deny');
+    assert.equal(expiryLines(relay).length, 1);
+    assert.equal(events.recorded.length, 1);
+    assert.equal(events.recorded[0][2].status, 'timed_out');
+  } finally {
+    turn.abort();
+    await relay.close();
+  }
+});
+
+test('no line and no event: an answer in time, a stopped turn, an early timeout, an ordinary question', async () => {
+  const { relay, events, turn, ask, sessionToken } = await expiryHarness({ timeoutMs: 60_000 });
+  try {
+    // The person answers in time.
+    const answered = ask();
+    const first = await waitForCard(relay);
+    const { headers: browser } = await signInBrowser(relay);
+    assert.equal((await relay.call(`/api/relay-question/${first}/answer`, { method: 'POST', headers: { ...browser, 'Sec-Fetch-Site': 'same-origin' }, body: answer('Deny') })).status, 200);
+    assert.equal((await answered).behavior, 'deny');
+
+    // The person closes a card early: a timeout, but no expiry.
+    const early = ask();
+    const second = await waitForCard(relay);
+    assert.equal((await relay.call(`/api/relay-question/${second}/timeout`, { method: 'POST', headers: { ...browser, 'Sec-Fetch-Site': 'same-origin' }, body: {} })).status, 200);
+    assert.equal((await early).behavior, 'deny');
+
+    // The turn is stopped, even once the card's time has passed.
+    const stopped = ask();
+    const third = await waitForCard(relay);
+    relay.db.prepare(`UPDATE relay_questions SET expires_at = ? WHERE id = ?`).run(new Date(Date.now() - 1000).toISOString(), third);
+    turn.abort();
+    assert.equal((await stopped).behavior, 'deny');
+    assert.equal(relay.card(third).status, 'timed_out');
+
+    // An ordinary question that expires.
+    const plain = createAskUserBridge({
+      api: workerApi(relay, sessionToken),
+      getActiveMessage: () => ({ id: QUEUE_ID, conversationId: CONV, relayMode: 'agent' }),
+      sdkSessionId: CONV,
+      questionPollMs: 10,
+    });
+    const question = await plain.handleAskUserQuestion({ questions: [{ question: 'Which colour?', options: [{ label: 'Blue' }, { label: 'Green' }] }] }, { timeoutMs: 100 });
+    assert.equal(question.timedOut, true);
+
+    assert.deepEqual(expiryLines(relay), []);
+    assert.deepEqual(events.recorded, []);
   } finally {
     turn.abort();
     await relay.close();

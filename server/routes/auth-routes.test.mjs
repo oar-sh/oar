@@ -347,7 +347,8 @@ test('19/20: rotation: the token once (no-store), the old one fails at once, ses
     assert.equal(rotated.status, 200);
     assert.equal(rotated.headers.get('cache-control'), 'no-store');
     const body = await rotated.json();
-    assert.deepEqual(Object.keys(body).sort(), ['affectedRelays', 'lastNonBrowserUse', 'pairingLink', 'rotatedAt', 'token']);
+    assert.deepEqual(Object.keys(body).sort(), ['affectedRelays', 'lastNonBrowserUse', 'pairingLink', 'rotatedAt', 'signedOut', 'token']);
+    assert.equal(body.signedOut, 0, 'without signOutOthers no browser is signed out');
     assert.ok(/^oaro1_[A-Za-z0-9_-]{43}$/.test(body.token), 'an oaro1_ token');
     assert.ok(body.pairingLink === `https://relay.example.test/oar/?token=${body.token}`, 'the pairing link carries the new token');
     assert.deepEqual(body.affectedRelays, [
@@ -391,6 +392,75 @@ test('rotation by the owner token itself is logged as such; a failed write leave
     const failed = await relay.call('/api/auth/owner-token/rotate', { method: 'POST', headers: bearer(token), body: {} });
     assert.equal(failed.status, 500);
     assert.match((await failed.json()).error, /the current one still works/);
+  } finally {
+    await relay.close();
+  }
+});
+
+test('rotation with signOutOthers signs out every other browser (sockets, push rows); the current one stays', async () => {
+  const relay = await startRelay();
+  try {
+    const laptop = await relay.signIn('laptop');
+    const phone = await relay.signIn('phone');
+    const laptopSocket = relay.sockets.add({ principal: { kind: 'browser' }, browserSessionId: laptop.id });
+    const phoneSocket = relay.sockets.add({ principal: { kind: 'browser' }, browserSessionId: phone.id });
+    // Only `true` asks for it.
+    const kept = await relay.call('/api/auth/owner-token/rotate', { method: 'POST', headers: laptop.headers, body: { signOutOthers: 'yes' } });
+    assert.equal((await kept.json()).signedOut, 0);
+    assert.equal((await relay.call('/api/status', { headers: phone.headers })).status, 200);
+
+    const rotated = await relay.call('/api/auth/owner-token/rotate', { method: 'POST', headers: laptop.headers, body: { signOutOthers: true } });
+    assert.equal(rotated.status, 200);
+    const body = await rotated.json();
+    assert.equal(body.signedOut, 1);
+    assert.equal(body.signOutFailed, undefined);
+    const phoneAfter = await relay.call('/api/status', { headers: phone.headers });
+    assert.equal(phoneAfter.status, 401);
+    assert.equal((await phoneAfter.json()).code, 'AUTH_SIGNED_OUT');
+    assert.equal(phoneSocket.disconnected, true, 'its socket is disconnected');
+    assert.equal(relay.push.has('phone'), false, 'its push rows are gone');
+    assert.equal(laptopSocket.disconnected, false);
+    assert.equal((await relay.call('/api/status', { headers: laptop.headers })).status, 200);
+    assert.equal(relay.store.verifyOwnerToken(body.token), true);
+    assert.ok(relay.logs.includes(`[auth] 1 other browser session signed out with the rotation by session ${laptop.id}.`), relay.logs.join('\n'));
+  } finally {
+    await relay.close();
+  }
+});
+
+test('rotation by the owner token with signOutOthers signs out every browser', async () => {
+  const relay = await startRelay();
+  try {
+    const laptop = await relay.signIn('laptop');
+    const phone = await relay.signIn('phone');
+    const rotated = await relay.call('/api/auth/owner-token/rotate', { method: 'POST', headers: bearer(relay.legacyToken), body: { signOutOthers: true } });
+    assert.equal(rotated.status, 200);
+    const { signedOut, token } = await rotated.json();
+    assert.equal(signedOut, 2);
+    for (const browser of [laptop, phone]) {
+      const after = await relay.call('/api/status', { headers: browser.headers });
+      assert.equal(after.status, 401);
+      assert.equal((await after.json()).code, 'AUTH_SIGNED_OUT');
+    }
+    assert.equal(relay.sessions.list().length, 0);
+    assert.equal((await relay.call('/api/status', { headers: bearer(token) })).status, 200);
+  } finally {
+    await relay.close();
+  }
+});
+
+test('rotation: a sign-out that fails after the new token is stored says so and keeps the rotation', async () => {
+  const relay = await startRelay();
+  try {
+    const laptop = await relay.signIn('laptop');
+    relay.sessions.revokeAllExcept = () => { throw new Error('disk full'); };
+    const rotated = await relay.call('/api/auth/owner-token/rotate', { method: 'POST', headers: laptop.headers, body: { signOutOthers: true } });
+    assert.equal(rotated.status, 200);
+    const body = await rotated.json();
+    assert.equal(body.signedOut, 0);
+    assert.equal(body.signOutFailed, true);
+    assert.equal(relay.store.verifyOwnerToken(body.token), true);
+    assert.ok(relay.logs.some((line) => line.startsWith('[auth] signing out the other browsers after the rotation failed')));
   } finally {
     await relay.close();
   }

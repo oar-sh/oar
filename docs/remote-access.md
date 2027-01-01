@@ -129,6 +129,13 @@ Restart the relay after editing the config. A proxy on the relay host itself nee
 `trustProxy` nor `localhostOnly`; `allowedOrigins` only if it rewrites `Host`. Under a URL
 subpath, set `remotePath` too (see the [configuration reference](configuration.md#configuration-reference-serverconfigjson)).
 
+**HSTS.** An answer that reached the browser over https carries
+`Strict-Transport-Security: max-age=31536000`. This covers https straight to the relay, and
+`X-Forwarded-Proto: https` from a proxy the relay trusts, such as the tunnels above. The
+header is for the relay's host only (no `includeSubDomains`, no `preload`). Plain http,
+such as `http://192.168.1.20:3000` on the LAN, gets none. So does an untrusted proxy: the
+relay treats its request as plain http.
+
 ## Pairing relays across a tunnel or proxy
 
 [Paired relays](agents-together.md#remote-relays) reach each other at the address each one has in

@@ -396,6 +396,31 @@ test('release groups add up the slices in them now; a turn across two slices of 
   assert.equal('releaseGroups' in s.usage.summary(view, [s.local()], { milestone: 'mil_roots' }), false);
 });
 
+test('a released group adds up the slices its release recorded, wherever they are now; a slice added since counts in no group', () => {
+  const s = setup();
+  s.session('conv-parser', ref());
+  s.session('conv-docs', ref({ sliceId: 'slc_docs' }));
+  s.session('conv-lexer', ref({ sliceId: 'slc_lexer' }));
+  s.turn('conv-parser', 'turn-1', composer(100));
+  s.turn('conv-docs', 'turn-2', composer(10));
+  s.turn('conv-lexer', 'turn-3', composer(5));
+  // 1.0 shipped parser and dropped docs; docs went to 2.0 since, lexer joined m1 after the release.
+  const release = { shipped: [{ sliceId: 'slc_parser', key: 'parser' }], dropped: [{ sliceId: 'slc_docs', key: 'docs' }] };
+  const view = {
+    ...VIEW,
+    releaseGroups: [{ id: 'rel_one', key: '1.0', state: 'released', release }, { id: 'rel_two', key: '2.0', state: 'open', release: null }],
+    milestones: [
+      { id: 'mil_roots', key: 'm1', slices: [{ id: 'slc_parser', key: 'parser', releaseGroupId: 'rel_one' }, { id: 'slc_lexer', key: 'lexer', releaseGroupId: null }] },
+      { id: 'mil_beds', key: 'm2', slices: [{ id: 'slc_docs', key: 'docs', releaseGroupId: 'rel_two' }] },
+    ],
+  };
+  const out = s.usage.summary(view, [s.local()]);
+  assert.deepEqual(out.releaseGroups.map((row) => [row.releaseGroupId, row.turns, row.inputTokens]), [['rel_one', 2, 110], ['rel_two', 1, 10]]);
+  // Its record as the store keeps it (release_json) reads the same.
+  const stored = { ...view, releaseGroups: [{ id: 'rel_one', key: '1.0', state: 'released', release_json: JSON.stringify(release) }] };
+  assert.deepEqual(s.usage.summary(stored, [s.local()]).releaseGroups.map((row) => [row.releaseGroupId, row.turns, row.inputTokens]), [['rel_one', 2, 110]]);
+});
+
 test('a turn split across two slices of one milestone counts once in each slice, once in the milestone, the week and the total; tokens split', () => {
   const s = setup();
   s.session('conv-parser', ref());

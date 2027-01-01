@@ -23,7 +23,7 @@ const ITEM = {
   id: 'ask_off001', kind: 'ask', system: 'pipeline_access', session: { id: '', title: null, startedBy: 'owner' },
   question: 'An agent\'s change to pipeline demo (rev 3) turned Agents may run off',
   options: ['Turn on again', 'Show diff'], status: 'pending', createdAt: new Date().toISOString(),
-  pipeline: { id: 'ppl_1', key: 'demo', rev: 3 },
+  pipeline: { id: 'ppl_1', key: 'demo', rev: 3, baseRev: 1 },
 };
 const requests = [];
 globalThis.fetch = async (rawUrl, opts = {}) => {
@@ -42,7 +42,7 @@ window.togglePipelinesView = async (options) => { opened.push(options); return n
 const ui = await import('./inbox-ui.js');
 const settle = async () => { for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
 
-test('Show diff on a switch-off card opens the pipeline at that revision and sends nothing', async () => {
+test('Show diff on a switch-off card opens the pipeline at that revision, compared with the card\'s base, and sends nothing', async () => {
   ui.startInbox();
   await ui.toggleInboxView();
   await settle();
@@ -51,7 +51,7 @@ test('Show diff on a switch-off card opens the pipeline at that revision and sen
   requests.length = 0;
   diff.click();
   await settle();
-  assert.deepEqual(opened, [{ focus: 'ppl_1', rev: 3, script: '', scriptRev: null }]);
+  assert.deepEqual(opened, [{ focus: 'ppl_1', rev: 3, baseRev: 1, script: '', scriptRev: null }]);
   assert.equal(requests.filter((entry) => entry.method === 'POST').length, 0, 'the card is not answered');
 });
 

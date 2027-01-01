@@ -67,7 +67,7 @@ export const CLIPBOARD_HINT_TEXT = t('security.token.clipboardHint', 'Copy puts 
 // How long the QR code of a sign-in link stays up after the tap.
 export const SIGNIN_QR_SHOW_MS = 60_000;
 
-export const ROTATE_CONFIRM_TEXT = t('security.token.rotateConfirm', 'The current token stops working at once. Signed-in browsers stay signed in; agents keep working.');
+export const ROTATE_CONFIRM_TEXT = t('security.token.rotateConfirmBox', 'The current token stops working at once. Agents keep working. Signed-in browsers stay signed in unless you tick the box.');
 export const TOKEN_SHOWN_ONCE_TEXT = t('security.token.shownOnce', 'Shown once. Keep it in your password manager.');
 export const SELF_SIGNED_OUT_MESSAGE = t('security.signedOutSelf', 'You signed this browser out');
 
@@ -797,11 +797,21 @@ export function openRotateConfirm() {
   openConfirmDialog({
     title: t('security.token.generate', 'Generate new relay token'),
     kind: 'security-rotate',
-    bodyHtml: `<p>${escHtml(ROTATE_CONFIRM_TEXT)}</p>${paired}`,
+    // "Also sign out every other browser": on by default (a leaked token may have come with a session).
+    bodyHtml: `<p>${escHtml(ROTATE_CONFIRM_TEXT)}</p>${paired}
+      <p><label class="security-rotate-signout"><input id="security-rotate-signout" type="checkbox" checked> ${escHtml(t('security.token.signOutOthers', 'Also sign out every other browser'))}</label></p>`,
     confirmLabel: t('security.token.generate', 'Generate new relay token'),
     danger: true,
-    run: () => rotateOwnerToken(),
+    run: () => rotateOwnerToken({ signOutOthers: el('security-rotate-signout')?.checked === true }),
   });
+}
+
+/** The token dialog's line on the other browsers, or '' when none were asked to sign out. */
+export function signedOutText({ signedOut = 0, signOutFailed = false } = {}) {
+  if (signOutFailed) return t('security.token.signOutFailed', 'The other browsers could not be signed out: use "Sign out all other browsers".');
+  const count = Number(signedOut) || 0;
+  if (count <= 0) return '';
+  return tp('security.token.signedOut', { one: 'One other browser was signed out.', other: '{count} other browsers were signed out.' }, { count });
 }
 
 function affectedRelaysHtml(relays) {
@@ -837,8 +847,9 @@ function wipeTokenFields() {
  * what makes Chrome and Firefox offer to save. The token and the pairing
  * link live in the fields only; the Copy buttons read them there.
  */
-function openTokenDialog({ token, pairingLink, affectedRelays, lastNonBrowserUse = null }, { since = null } = {}) {
+function openTokenDialog({ token, pairingLink, affectedRelays, lastNonBrowserUse = null, signedOut = 0, signOutFailed = false }, { since = null } = {}) {
   const relays = Array.isArray(affectedRelays) ? affectedRelays.filter((relay) => relay && (relay.name || relay.id)) : [];
+  const signedOutLine = signedOutText({ signedOut, signOutFailed });
   openSummaryModal({
     title: t('security.token.newTitle', 'New relay token'),
     kind: TOKEN_DIALOG_KIND,
@@ -858,6 +869,7 @@ function openTokenDialog({ token, pairingLink, affectedRelays, lastNonBrowserUse
         </p>
         <p class="security-token-once">${escHtml(TOKEN_SHOWN_ONCE_TEXT)}</p>
         <p class="security-token-last-use">${escHtml(describeLastNonBrowserUse(lastNonBrowserUse, since))}</p>
+        ${signedOutLine ? `<p class="security-token-signed-out"${signOutFailed ? ' data-state="error"' : ''}>${escHtml(signedOutLine)}</p>` : ''}
         ${affectedRelaysHtml(relays)}
         <p class="settings-help security-clipboard-hint">${escHtml(CLIPBOARD_HINT_TEXT)}</p>
         <div class="summary-modal-actions">
@@ -911,13 +923,15 @@ export function relayAccountName(config = (typeof window !== 'undefined' ? windo
   return name || `OAR (${toText(host) || 'relay'})`;
 }
 
-export async function rotateOwnerToken() {
+export async function rotateOwnerToken({ signOutOthers = false } = {}) {
   if (busy.has('rotate')) return false;
   busy.add('rotate');
   renderOwnerToken();
   let opened = false;
+  let signedOut = 0;
   try {
-    const payload = await apiFetchOrThrow('/api/auth/owner-token/rotate', { method: 'POST', body: '{}' });
+    const payload = await apiFetchOrThrow('/api/auth/owner-token/rotate', { method: 'POST', body: JSON.stringify(signOutOthers === true ? { signOutOthers: true } : {}) });
+    signedOut = Number(payload?.signedOut) || 0;
     if (!toText(payload?.token)) throw new Error(t('security.token.noToken', 'The relay sent no token.'));
     openTokenDialog(payload, { since: ownerTokenUseSince });
     opened = true;
@@ -932,6 +946,7 @@ export async function rotateOwnerToken() {
   if (opened) {
     void loadOwnerToken().then(() => renderOwnerToken());
     void refreshSecurityNotices();
+    if (signedOut > 0) void loadBrowserSessions().then(() => renderBrowserSessions());
   }
   return opened;
 }

@@ -38,7 +38,8 @@
 //
 // The peer side (`session_lineage { conversationId }`, past project-peer's
 // gates) answers this relay's own walk of that session and asks no other
-// relay: `{ known, lineage }`.
+// relay: `{ known, lineage }`, not known unless it has the asker open
+// and names only the asker's sessions and this relay's.
 
 import { LINEAGE_MAX, REMOTE_RELAY_PROJECT_PEER_PATHS } from '../../shared/remote-relay-contract.mjs';
 import { PROJECT_ERRORS, ProjectError, readLineage } from './project-service.mjs';
@@ -126,9 +127,9 @@ export function lineageNote(reason, relayName = '', { earlier = '', tooLong = fa
  * The peer side: `handlers` for createProjectPeer. `parts` from
  * createProjectParts (its verifier walks this relay's rows).
  */
-export function createProjectLineageHandlers({ parts }) {
+export function createProjectLineageHandlers({ parts, relayAccess = () => null }) {
   return {
-    async [PROJECT_LINEAGE_ACTION]({ body }) {
+    async [PROJECT_LINEAGE_ACTION]({ body, entry }) {
       const args = isPlainObject(body?.args) ? body.args : {};
       const conversationId = text(args.conversationId);
       if (!CONVERSATION_ID_RE.test(conversationId)) {
@@ -136,7 +137,10 @@ export function createProjectLineageHandlers({ parts }) {
       }
       // This relay's own rows only: never another relay's word, never a request.
       const context = parts.verifier().verifierContext(conversationId);
-      if (context.lineageUnknown || !context.lineage.length) return { known: false, lineage: [] };
+      // Only a line of this relay's sessions and the asker's: never part of one.
+      const ours = new Set([text(parts.selfRelayId?.()), text(entry?.relayId)]);
+      if (!relayAccess(conversationId, entry) || context.lineageUnknown || !context.lineage.length
+        || context.lineage.some((step) => !ours.has(step.relayId))) return { known: false, lineage: [] };
       return { known: true, lineage: context.lineage.map((entry) => ({ relayId: entry.relayId, conversationId: entry.conversationId })) };
     },
   };

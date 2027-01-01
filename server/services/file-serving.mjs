@@ -41,6 +41,16 @@ export function applyCdnNoStoreHeaders(res) {
   res.setHeader('Cloudflare-CDN-Cache-Control', 'no-store');
 }
 
+// Every answer of the app. HSTS only over https (req.secure: direct, or from
+// a trusted proxy), this host alone. No CDN keeps anything: all is behind a login.
+export function applyBaselineHeaders(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  applyCdnNoStoreHeaders(res);
+}
+
 // A file under vendor/<package>@<version>/ never changes: a new version is a
 // new path. Nothing else in the public folder is versioned that way.
 const VERSIONED_VENDOR_FILE = /^vendor\/(?:@[^/]+\/)?[^/@]+@\d+\.\d+\.\d+\//;

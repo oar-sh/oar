@@ -167,6 +167,7 @@ async function answerOf(rawUrl, opts = {}) {
       pairingLink: `http://localhost/?token=${FAKE_TOKEN}`,
       affectedRelays: [{ id: 'rr-1', name: 'linux-test', url: 'https://relay-b.example.test' }, { id: 'rr-2', name: '<b>odd</b>', url: null }],
       rotatedAt: ownerToken.rotatedAt,
+      signedOut: body?.signOutOthers === true ? sessionRows.filter((row) => !row.current).length : 0,
     });
   }
   if (url.pathname === '/api/auth/notices' && method === 'GET') return reply(200, { notices, signins, recommendations });
@@ -457,13 +458,18 @@ test('Generate new relay token: confirm, a one-time dialog with Copy and the re-
   await freshSection();
   click(el('security-rotate-btn'));
   assert.equal(el('summary-modal-title').textContent, tEn('security.token.generate'));
-  assert.match(modalBody().textContent, enIn(tEn('security.token.rotateConfirm')));
+  assert.match(modalBody().textContent, enIn(tEn('security.token.rotateConfirmBox')));
+  // "Also sign out every other browser" is on by default; untick it to keep them.
+  assert.equal(el('security-rotate-signout').checked, true);
+  assert.match(modalBody().textContent, enIn(tEn('security.token.signOutOthers')));
+  el('security-rotate-signout').checked = false;
   assert.match(modalBody().textContent, enIn(tEn('security.token.pairedNeed', { count: 2 })));
   assert.equal(requests.filter((entry) => entry.path === '/api/auth/owner-token/rotate').length, 0, 'nothing before the confirmation');
   click(el('security-confirm-btn'));
   await settle();
-  assert.equal(requests.filter((entry) => entry.path === '/api/auth/owner-token/rotate').length, 1);
+  assert.deepEqual(requests.filter((entry) => entry.path === '/api/auth/owner-token/rotate').map((entry) => entry.body), [{}], 'unticked: no sign-out asked');
   assert.equal(el('summary-modal-title').textContent, tEn('security.token.newTitle'));
+  assert.equal(modalBody().querySelector('.security-token-signed-out'), null, 'no sign-out line when none was asked');
   const tokenField = el('security-new-token');
   const linkField = el('security-pairing-link');
   assert.equal(tokenField.value, FAKE_TOKEN);
@@ -495,6 +501,30 @@ test('Generate new relay token: confirm, a one-time dialog with Copy and the re-
   assert.equal(el('security-new-token'), null, 'the dialog is gone');
   assert.equal(document.documentElement.outerHTML.includes(FAKE_TOKEN), false);
   assert.equal([...document.querySelectorAll('input')].some((input) => input.value.includes(FAKE_TOKEN)), false);
+});
+
+test('Generate new relay token with the box ticked (the default) asks to sign out the others and says how many went', async () => {
+  await freshSection();
+  const others = sessionRows.filter((row) => !row.current).length;
+  assert.ok(others > 1, 'the fixture has other browsers');
+  click(el('security-rotate-btn'));
+  click(el('security-confirm-btn'));
+  await settle();
+  assert.deepEqual(requests.filter((entry) => entry.path === '/api/auth/owner-token/rotate').map((entry) => entry.body), [{ signOutOthers: true }]);
+  const line = modalBody().querySelector('.security-token-signed-out');
+  assert.equal(line.textContent, tEn('security.token.signedOut', { count: others }));
+  assert.equal(line.dataset.state, undefined);
+  await settle();
+  assert.ok(requests.filter((entry) => entry.path === '/api/auth/sessions' && entry.method === 'GET').length >= 2, 'the browser list is read again');
+  click(el('security-token-done-btn'));
+});
+
+test('signedOutText: the count, a failed sign-out, nothing for none', () => {
+  assert.equal(security.signedOutText({ signedOut: 0 }), '');
+  assert.equal(security.signedOutText({}), '');
+  assert.equal(security.signedOutText({ signedOut: 1 }), tEn('security.token.signedOut', { count: 1 }));
+  assert.equal(security.signedOutText({ signedOut: 3 }), tEn('security.token.signedOut', { count: 3 }));
+  assert.equal(security.signedOutText({ signedOut: 0, signOutFailed: true }), tEn('security.token.signOutFailed'));
 });
 
 test('the token dialog closed another way (another dialog replacing it) also empties its fields', async () => {

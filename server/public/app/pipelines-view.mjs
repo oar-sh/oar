@@ -555,7 +555,7 @@ export function renderAgentAccess(doc, pipeline, { busy = false } = {}) {
     box.append(el(doc, 'p', 'pipeline-agent-access-note is-warn', text));
   }
   box.append(ownerSwitch(doc, t('pipelines.view.agentEditsKeep', 'Agent edits keep agents may run'), keep, { pipelineAgentEditsKeep: toText(pipeline.id) }, busy));
-  box.append(el(doc, 'p', 'pipeline-agent-access-note', t('pipelines.view.agentEditsKeepNote', 'On: a change by an agent you gave an edit grant or made maintainer leaves Agents may run as it is. Paired relays still turn it off.')));
+  box.append(el(doc, 'p', 'pipeline-agent-access-note', t('pipelines.view.agentEditsKeepNote', 'On: a change by an agent you gave an edit grant or made maintainer leaves Agents may run as it is. So does a paired relay with full permission, with its owner’s grant.')));
   return box;
 }
 
@@ -835,6 +835,7 @@ export function renderHistory(doc, { revisions = [], version = 0, nextBefore = n
       if (open.loading) item.append(el(doc, 'p', 'pipelines-empty', t('common.status.loading', 'Loading…')));
       else if (open.failed) item.append(el(doc, 'p', 'pipelines-problem', open.failed));
       else {
+        if (Number(open.from) > 0) item.append(el(doc, 'p', 'pipeline-revision-note', t('pipelines.history.since', 'All changes since revision {from}', { from: open.from })));
         const pre = el(doc, 'pre', 'pipeline-diff');
         const diff = String(open.diff || '');
         if (!diff.trim()) pre.append(el(doc, 'span', 'pipeline-diff-line is-context', noChange));

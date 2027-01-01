@@ -14,6 +14,11 @@ import { PROJECT_ERRORS as E } from './project-service.mjs';
 import { pausedBootstrapRefusal } from './project-pause-hold.mjs';
 import { RULES_UNREAD_BLOCK } from './project-rules.mjs';
 import { PEER_HANDLER_PERMISSION, createProjectPeer, peerActionPermission } from './project-peer.mjs';
+import { createProjectActivityHandlers } from './project-activity.mjs';
+import { createProjectClaimRelease } from './project-claim-release.mjs';
+import { createProjectMove } from './project-move.mjs';
+import { createProjectRecheck } from './project-recheck.mjs';
+import { createProjectReopenHandlers } from './project-reopen-notice.mjs';
 import { createProjectParts } from './project-tool.mjs';
 import { PROJECTS_CAPABILITY, PROJECTS_WITH_SLICE_TARGET, PROJECTS_WITH_VERSIONS } from './project-remote.mjs';
 import { USAGE_LINK_UNCHECKED, USAGE_WARNING_KIND, uncheckedUsageLinks } from './project-usage-links.mjs';
@@ -1165,13 +1170,13 @@ test('an evidence correction from a paired relay asks the slices right on the ca
   assert.equal(refusing.sent({ path: PEER_PATHS.update_slice }).length, sent);
 });
 
-test('append_note on a paired home is signed by the calling session there; an older home that drops it answers that it was not applied', async () => {
+test('append_note on a paired home is signed with the calling relay alone there; an older home that drops it answers that it was not applied', async () => {
   const w = world();
   w.oak.unlock('c-b', 'tin');
   const appended = await w.oak.run('update_slice', { relay: 'tin-test', project: 'quince', slice: 's1', append_note: 'Pruned the north side.' });
   assert.equal(appended.status, 200, JSON.stringify(appended.body));
   assert.deepEqual(appended.body.done.map((step) => step.step), ['append_note']);
-  assert.match(w.tin.slice(w.quince.id, 's1').notes_md, /, agent c-b on [^:]+:_ Pruned the north side\.$/);
+  assert.match(w.tin.slice(w.quince.id, 's1').notes_md, /, agent on oak-test:_ Pruned the north side\.$/);
 
   w.before.push((record) => {
     if (record.path === PEER_PATHS.update_slice && record.body?.args) delete record.body.args.append_note;
@@ -1939,6 +1944,103 @@ test('the home\'s handler records the key\'s relay, whatever relay the body\'s o
   assert.equal(actor.relayId, IDS.oak);
   assert.equal(actor.relayName, 'oak-test');
   assert.deepEqual(w.tin.db.prepare('SELECT write_id FROM project_write_results').all().map((row) => row.write_id), [`${IDS.oak}:w-direct.1`]);
+});
+
+test('a paired agent\'s read names no session of a third relay: claims, history, notes, next_slice and refusals; the home\'s and its own stay', async () => {
+  const w = world();
+  const service = w.tin.parts.service();
+  const on = (name, conversationId) => ({ kind: 'peer', relayId: IDS[name], relayName: `${name}-test`, conversationId, rights: ['slices'] });
+  const here = { kind: 'agent', relayId: IDS.tin, relayName: 'tin-test', conversationId: 'c-here', rights: ['slices'] };
+  const oldNote = '_2026-11-30 09:00Z, agent c-elm-old on elm-test:_ Old.';
+  service.editSlice(owner, 'quince', 's1', { notes: oldNote });
+  service.setSliceState(owner, 'quince', 's1', { state: 'ready' });
+  service.setSliceState(on('elm', 'c-elm'), 'quince', 's1', { state: 'in_progress' });
+  service.appendSliceNote(on('elm', 'c-elm'), 'quince', 's1', 'Dug.');
+  service.addSlice(owner, 'quince', { milestone: 'm1', key: 's3', title: 'Stakes', state: 'ready' });
+  service.setSliceState(on('oak', 'c-oak'), 'quince', 's3', { state: 'in_progress' });
+  service.addSlice(owner, 'quince', { milestone: 'm1', key: 's4', title: 'Water', state: 'ready' });
+  service.setSliceState(here, 'quince', 's4', { state: 'in_progress' });
+  service.editSlice(owner, 'quince', 's2', { notes: oldNote });
+  const before = JSON.stringify(service.readProject('quince'));
+  const peer = createProjectPeer({ parts: w.tin.parts, registry: w.tin.registry, selfName: async () => 'tin-test', logger: quiet });
+  // The viewer is the key's relay, whatever relay the body names.
+  const ask = (action, args, extra = {}) => peer.handle({
+    action,
+    req: tagPrincipal({ headers: {}, body: { args, origin: { relayId: IDS.elm, relayName: 'elm-test', conversationId: 'c-b' }, ...extra } }, peerPrincipal(w.tin.entry('oak'))),
+    inbound: { inboundEnabled: () => true },
+  });
+  const full = await ask('read_project', { project: 'quince' });
+  assert.equal(full.status, 200, JSON.stringify(full.body));
+  const slices = Object.fromEntries(full.body.milestones[0].slices.map((slice) => [slice.key, slice]));
+  assert.deepEqual([slices.s1.claimed.relayId, slices.s1.claimed.conversationId], [IDS.elm, null]);
+  assert.equal(slices.s3.claimed.conversationId, 'c-oak', 'the viewer\'s own');
+  assert.equal(slices.s4.claimed.conversationId, 'c-here', 'the home\'s');
+  assert.match(slices.s1.notes, /^_2026-11-30 09:00Z, agent on elm-test:_ Old\.\n\n_[^_\n]+, agent on elm-test:_ Dug\.$/);
+  for (const answer of [full, await ask('read_project', { project: 'quince', slice: 's1' }), await ask('read_project', { project: 'quince', view: 'compact' }), await ask('next_slice', { project: 'quince' })]) {
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.doesNotMatch(JSON.stringify(answer.body), /c-elm/);
+  }
+  const one = await ask('read_project', { project: 'quince', slice: 's1' });
+  assert.deepEqual(one.body.slice.claimer, { session: null, relay: IDS.elm });
+  assert.match(JSON.stringify(full.body.history), /c-here/);
+  // A refusal: the conflict names the third relay's change by its relay alone.
+  const stale = await ask('update_slice', { project: w.quince.id, slice: 's1', notes: 'x', version: 1 }, { writeId: 'w-stale', projectRightsAllowed: ['slices'] });
+  assert.equal(stale.body.code, E.conflict, JSON.stringify(stale.body));
+  assert.doesNotMatch(JSON.stringify(stale.body), /c-elm/);
+  assert.match(stale.body.error, /a session on relay "elm-test"/);
+  // The home's own read is as it was, every session and the stored notes kept.
+  const local = JSON.stringify(service.readProject('quince'));
+  assert.equal(local, before);
+  assert.match(local, /"conversationId":"c-elm"/);
+  assert.ok(local.includes(JSON.stringify(oldNote).slice(1, -1)));
+});
+
+test('the other peer actions answer a paired relay no session of a third relay: re-check, activity, claims, moves and reopen notices', async () => {
+  const w = world();
+  const { parts } = w.tin;
+  const service = parts.service();
+  const elm = { kind: 'peer', relayId: IDS.elm, relayName: 'elm-test', conversationId: 'c-elm', rights: ['slices'] };
+  service.setSliceState(owner, 'quince', 's1', { state: 'ready' });
+  service.setSliceState(elm, 'quince', 's1', { state: 'in_progress' });
+  service.appendSliceNote(elm, 'quince', 's1', 'Dug.');
+  addConversation(w.tin.db, 'c-elm');
+  const s1 = w.tin.slice(w.quince.id, 's1');
+  const handlers = {
+    ...createProjectRecheck({ parts, outbox: null, logger: quiet }).handlers,
+    ...createProjectActivityHandlers({ parts, logger: quiet }),
+    ...createProjectClaimRelease({ parts, logger: quiet }).handlers,
+    ...createProjectMove({ parts, db: w.tin.db, registry: w.tin.registry, logger: quiet }).handlers,
+    ...createProjectReopenHandlers({ parts }),
+  };
+  const peer = createProjectPeer({ parts, registry: w.tin.registry, selfName: async () => 'tin-test', handlers, logger: quiet });
+  const ask = (action, body) => peer.handle({
+    action,
+    req: tagPrincipal({ headers: {}, body: { origin: { relayId: IDS.oak, relayName: 'oak-test', conversationId: 'c-b' }, ...body } }, peerPrincipal(w.tin.entry('oak'))),
+    inbound: { inboundEnabled: () => true },
+  });
+  const moveId = `mov_${'a'.repeat(24)}`;
+  const calls = [
+    ['check_commit', { projectId: w.quince.id, sliceId: s1.id }],
+    ['commit_check_result', { writeId: 'w-recheck', args: { project: w.quince.id, slice: s1.id }, commit: 'a'.repeat(40), check: { result: 'ok', checkedAt: AT } }],
+    ['project_activity', { args: { projectId: w.quince.id, homeRelayId: IDS.oak, claimers: ['c-oak-claim'] } }],
+    ['release_claims', { args: { conversationId: 'c-elm', calledAs: 'c-elm' } }],
+    ['import_project', { moveId, project: {} }],
+    ['move_status', { moveId }],
+    ['move_check', { moveId, step: 'accept' }],
+    ['project_reopened', { args: { projectId: w.quince.id, sliceId: s1.id, conversationId: 'c-elm', state: 'in_progress', homeRelayId: IDS.oak } }],
+  ];
+  const statuses = {};
+  for (const [action, body] of calls) {
+    const answer = await ask(action, body);
+    statuses[action] = answer.status;
+    assert.doesNotMatch(JSON.stringify(answer.body), /c-elm/, `${action}: ${JSON.stringify(answer.body)}`);
+  }
+  // Each reached its handler: answered, or refused by it (no re-check held, no import).
+  assert.deepEqual(statuses, { check_commit: 404, commit_check_result: 200, project_activity: 200, release_claims: 200, import_project: 409, move_status: 200, move_check: 200, project_reopened: 200 });
+  // Nothing of elm's changed: its claim and note stay as they were.
+  const after = w.tin.slice(w.quince.id, 's1');
+  assert.equal(after.state, 'in_progress');
+  assert.match(JSON.stringify(service.readProject('quince')), /"conversationId":"c-elm"/);
 });
 
 test('a relay without the tracker: REMOTE_RELAY_UNSUPPORTED naming the capability, nothing else sent', async () => {

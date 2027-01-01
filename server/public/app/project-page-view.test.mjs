@@ -64,6 +64,8 @@ const { window } = new JSDOM('<!doctype html><body></body>');
 const doc = window.document;
 const SELF = 'instance-bench';
 const NOW = Date.parse('2026-12-03T12:00:00.000Z');
+// A funnel's name and tooltip end with how to reset it.
+const HINT = ` · ${tEn('common.filter.resetHint')}`;
 const HOSTILE = '<img src=x onerror="window.hit=1">Walnut';
 const ago = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
 
@@ -1622,7 +1624,7 @@ test('the pinned bar: ← Projects on the left; Add milestone, the funnel, 📈 
   const bar = root.querySelector(':scope > .project-page-toolbar');
   assert.deepEqual([...bar.children].map((node) => node.className), ['project-page-back', 'project-page-toolbar-actions']);
   const buttons = [...bar.querySelectorAll('.project-page-toolbar-actions > button')];
-  assert.deepEqual(buttons.map((node) => [node.dataset.pageAction, node.getAttribute('aria-label'), node.type]), [['add-milestone', tEn('project.milestoneDialog.addTitle'), 'button'], ['page-filter', tEn('project.filter.button'), 'button'], ['usage', tEn('projects.usage.button'), 'button'], ['refresh', tEn('common.action.refresh'), 'button']]);
+  assert.deepEqual(buttons.map((node) => [node.dataset.pageAction, node.getAttribute('aria-label'), node.type]), [['add-milestone', tEn('project.milestoneDialog.addTitle'), 'button'], ['page-filter', tEn('project.filter.button') + HINT, 'button'], ['usage', tEn('projects.usage.button'), 'button'], ['refresh', tEn('common.action.refresh'), 'button']]);
   const [add, ...icons] = buttons;
   assert.ok(icons.every((node) => node.classList.contains('project-page-icon')));
   assert.equal(icons[1].textContent, '📈');
@@ -1643,7 +1645,7 @@ test('the pinned bar: ← Projects on the left; Add milestone, the funnel, 📈 
   const funnel = funnelOf(root);
   assert.equal(funnel.querySelector('svg').getAttribute('aria-hidden'), 'true', 'a drawn funnel, no emoji');
   assert.deepEqual([funnel.getAttribute('aria-haspopup'), funnel.getAttribute('aria-expanded'), funnel.getAttribute('aria-controls')], ['dialog', 'false', PAGE_FILTER_POPOVER_ID]);
-  assert.equal(funnel.title, 'Filter: All');
+  assert.equal(funnel.title, 'Filter: All' + HINT);
   assert.equal(funnel.classList.contains('is-filtered'), false);
   assert.equal(funnel.querySelector('.project-funnel-count'), null);
   assert.equal(root.querySelector('.project-page-head button'), null, 'no Hide finished in the head');
@@ -1684,13 +1686,13 @@ test('the funnel lights up while the list is filtered, with how many milestones 
   const unfinished = funnelOf(renderProjectPage(doc, finishedPage(), { now: NOW, filterMode: 'unfinished' }));
   assert.equal(unfinished.classList.contains('is-filtered'), true);
   assert.equal(unfinished.querySelector('.project-funnel-count').textContent, '2');
-  assert.equal(unfinished.getAttribute('aria-label'), 'Filter (filtered)');
-  assert.equal(unfinished.title, 'Filter: Unfinished · 2 milestones hidden');
+  assert.equal(unfinished.getAttribute('aria-label'), 'Filter (filtered)' + HINT);
+  assert.equal(unfinished.title, 'Filter: Unfinished · 2 milestones hidden' + HINT);
 
   const searched = funnelOf(renderProjectPage(doc, finishedPage(), { now: NOW, search: 'slice s2' }));
   assert.equal(searched.classList.contains('is-filtered'), true);
   assert.equal(searched.querySelector('.project-funnel-count').textContent, '3');
-  assert.equal(searched.title, 'Filter: All · search “slice s2” · 3 milestones and 1 slice hidden');
+  assert.equal(searched.title, 'Filter: All · search “slice s2” · 3 milestones and 1 slice hidden' + HINT);
 
   // Filtered with nothing left out: lit, no count.
   const open = page();
@@ -2076,8 +2078,8 @@ test('a milestone\'s funnel: only while it has slices, left of its ⋮, both in 
     assert.equal(strip.previousElementSibling.dataset.milestoneId, id, `${id}: beside its fold`);
     assert.ok(strip.parentElement.classList.contains(folds ? 'has-three-tools' : 'has-two-tools'), id);
     assert.deepEqual([funnel.getAttribute('aria-haspopup'), funnel.getAttribute('aria-expanded'), funnel.getAttribute('aria-controls')], ['dialog', 'false', MILESTONE_FILTER_POPOVER_ID], id);
-    assert.equal(funnel.getAttribute('aria-label'), `Milestone ${title}: filter slices`);
-    assert.equal(funnel.title, 'Filter slices: every state');
+    assert.equal(funnel.getAttribute('aria-label'), `Milestone ${title}: filter slices` + HINT);
+    assert.equal(funnel.title, 'Filter slices: every state' + HINT);
     assert.equal(funnel.classList.contains('is-filtered'), false);
     assert.ok(funnel.querySelector('svg'), 'the same drawn funnel');
   }
@@ -2153,8 +2155,8 @@ test('a milestone filtered: only its slices that pass, its funnel lit with how m
   const funnel = milestoneFunnelOf(root, 'mil_f');
   assert.ok(funnel.classList.contains('is-filtered'));
   assert.equal(funnel.querySelector('.project-funnel-count').textContent, '6');
-  assert.equal(funnel.getAttribute('aria-label'), 'Milestone Folds: filter slices (filtered)');
-  assert.equal(funnel.title, 'Filter slices: 1 of 6 states · 6 slices hidden');
+  assert.equal(funnel.getAttribute('aria-label'), 'Milestone Folds: filter slices (filtered)' + HINT);
+  assert.equal(funnel.title, 'Filter slices: 1 of 6 states · 6 slices hidden' + HINT);
   assert.equal(root.querySelector('.project-milestone-no-match'), null);
   assert.equal(funnelOf(root).classList.contains('is-filtered'), false, 'the page funnel is its own');
 

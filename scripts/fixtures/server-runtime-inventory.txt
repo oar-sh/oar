@@ -421,7 +421,9 @@ keyset K5 isTrulyLocalRequest
 keyset K5 pairing
 keyset K5 peerKeys
 keyset K5 pipelineFileCopy
+keyset K5 readyBanner
 keyset K5 registry
+keyset K5 remotePath
 keyset K5 remoteRelayInbound
 keyset K6 auth
 keyset K6 projects
@@ -429,6 +431,7 @@ keyset K6 relayEventService
 keyset K6 remoteRelayInbound
 keyset K6 storageHold
 keyset K7 auth
+keyset K7 getAgentSessionsSettings
 keyset K7 relayScheduleService
 keyset K7 remoteRelayInbound
 keyset K8 auth
@@ -811,6 +814,7 @@ route GET /api/remote-relays/peer-key/check
 route POST /api/remote-relays/peer-key/request
 route POST /api/remote-relays/peer-key/inbound
 route POST /api/remote-relays/pair
+route POST /api/remote-relays/pair-codes/terminal
 route POST /api/remote-relays/tool
 route POST /api/remote-projects/list
 route POST /api/remote-projects/read

@@ -14,7 +14,7 @@ import { createRemoteRelayRepository } from '../repositories/remote-relay-reposi
 import { createRemoteRelayClient } from './remote-relay-client.mjs';
 import { createRemoteRelayLoopbackClient } from './remote-relay-loopback.mjs';
 import { createRemoteRelayRegistry } from './remote-relay-registry-service.mjs';
-import { createRemoteRelayPairing } from './remote-relay-pairing.mjs';
+import { createRelayPairCodes, createRemoteRelayPairing } from './remote-relay-pairing.mjs';
 import { createPeerKeyService } from './remote-relay-peer-keys.mjs';
 import { INBOX_REMOTE_CHANGED_EVENT } from '../../shared/relay-asks.mjs';
 import { createRemoteRelayCallerContext } from './remote-relay-caller-context.mjs';
@@ -85,10 +85,13 @@ export function createRemoteRelayWiring(deps) {
   });
   // Peer keys: paired relays sign in with a key of their own, and the relay part
   // of a remote origin is the registry entry the key names.
+  // The open relay pairing code (`oar url --pair`), in memory only.
+  const pairCodes = createRelayPairCodes();
   const remoteRelayPeerKeys = createPeerKeyService({
     registry: remoteRelayRegistry,
     client: remoteRelayClient,
     logger: console,
+    pairCodes,
     // The local Inbox item on a relay's first refused claim.
     onRefusalNotice: () => {
       try { deps.io.emit(INBOX_REMOTE_CHANGED_EVENT); } catch {}
@@ -105,6 +108,8 @@ export function createRemoteRelayWiring(deps) {
     client: remoteRelayClient,
     basePath: deps.remotePath,
     peerKeys: remoteRelayPeerKeys,
+    pairCodes,
+    notifyPaired: (paired) => deps.pushDispatchService?.notifyRelayPaired?.(paired),
   });
   // Stored origins from before origin binding read as unverified: one line per
   // start says how many.

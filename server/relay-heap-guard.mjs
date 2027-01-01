@@ -12,6 +12,8 @@ import { loadRelayKoffi } from './services/relay-singleton-guard.mjs';
 // systemd or an autostart launcher; config.json is read by
 // every one of them.
 export const HEAP_LIMIT_CONFIG_KEY = 'heapLimitMb';
+// heapSnapshots: false turns the near-limit snapshot off (it holds secrets).
+export const HEAP_SNAPSHOTS_CONFIG_KEY = 'heapSnapshots';
 export const MIN_HEAP_LIMIT_MB = 512;
 const DEFAULT_FLOOR_MB = 2048;
 const DEFAULT_CAP_MB = 8192;
@@ -148,6 +150,11 @@ export function configuredHeapLimit({ configPath, fsImpl = fs } = {}) {
   return Number.isInteger(mb) && mb >= MIN_HEAP_LIMIT_MB ? { mb } : { invalid: value };
 }
 
+/** False when config.json sets heapSnapshots to false; an unreadable config keeps them on. */
+export function heapSnapshotsWanted({ configPath, fsImpl = fs } = {}) {
+  try { return JSON.parse(fsImpl.readFileSync(configPath, 'utf8'))?.[HEAP_SNAPSHOTS_CONFIG_KEY] !== false; } catch { return true; }
+}
+
 // Free bytes on the disk of `dir`, or null when unknown. Also used by the
 // database backup's space check (db-backup-service.mjs), with diskBytes.
 export function freeBytes(dir, fsImpl) {
@@ -269,6 +276,8 @@ export function relayRuntimeNodeFlags({
     const free = freeBytes(diagnosticDir, fsImpl);
     if (operatorArgs.some((arg) => SNAPSHOT_FLAG.test(arg))) {
       snapshot = true;
+    } else if (!heapSnapshotsWanted({ configPath: resolveConfigPath(env, serverDir), fsImpl })) {
+      log(`[relay] no heap snapshot near the limit: config ${HEAP_SNAPSHOTS_CONFIG_KEY} is false`);
     } else if (free !== null && free < 2 * heapLimitMb * MB) {
       log(`[relay] no heap snapshot near the limit: ${shownDir} has ${Math.floor(free / MB)} MB free, under twice the heap limit`);
     } else {

@@ -4,13 +4,13 @@
 // cancelled or stopped run still runs once before it ends. The engine passes
 // its own functions in `deps` and calls these through the object returned.
 
-import { FINALLY_REFUSED_TYPES } from '../../shared/pipeline-properties.mjs';
+import { FINALLY_REFUSED_TYPES, PIPELINE_PAUSED_WAIT } from '../../shared/pipeline-properties.mjs';
 
 export function createRunFinally(deps) {
   const {
     repo, iso, json, text, isMap, parseJson, scopeKey, ACTIVE_STEP_STATES,
     runRevision, graphOf, planOf, counters, currentSteps, holdsOf, holding, holdReason, dropHolds,
-    cancelStep, failStep, callHandler, insertStep, resolveInputs, beforeStart, startStep, endRun, tell, schedule, stopTurn,
+    cancelStep, failStep, callHandler, insertStep, resolveInputs, beforeStart, startStep, endStep, endRun, tell, schedule, stopTurn,
   } = deps;
 
   // -- finally: the segment a cancelled or stopped run still runs ----------------------
@@ -100,6 +100,12 @@ export function createRunFinally(deps) {
     }
     if (row.state !== 'ready' && row.state !== 'waiting') return;
     const wait = beforeStart(row, run);
+    // A paused project: it is skipped, not waited for, so the run ends now.
+    if (String(wait || '').startsWith(PIPELINE_PAUSED_WAIT)) {
+      const why = wait.slice(PIPELINE_PAUSED_WAIT.length).split(', the step')[0].trim();
+      endStep(row, 'skipped', { error_json: json({ code: 'project_paused', message: `finally segment skipped: project ${why}` }) });
+      return schedule(run.id);
+    }
     if (wait) {
       if (row.state !== 'waiting' || row.wait_reason !== wait) {
         repo.updateStep(row.id, { state: 'waiting', wait_reason: wait }, iso());

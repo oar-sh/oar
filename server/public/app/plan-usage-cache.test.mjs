@@ -169,6 +169,22 @@ test('every provider: a newer relay reading wins over the kept card, an older on
   }
 });
 
+test('a newer turn snapshot without the live figure keeps the kept card that has it (Cursor, Grok, DeepSeek)', () => {
+  for (const [provider, liveSource, without] of [['grok', 'live', 'manual'], ['grok', 'live', 'cache'], ['cursor', 'live', 'manual'], ['deepseek', 'cache', 'worker']]) {
+    const kept = report([card(provider, 10, { source: liveSource })], { [provider]: ago(5 * MIN) });
+    const snapshot = report([card(provider, 20, { source: without })], { [provider]: ago(MIN) }, { live: [] });
+    const merged = mergeUsageReports(kept, snapshot, { now: NOW });
+    assert.equal(usedOf(merged, provider), 10, `${provider}: the kept live figure stays`);
+    assert.equal(merged.fetchedAt[provider], ago(5 * MIN), `${provider}: with its read time`);
+    // A newer card with the live figure wins, and so does a live read without it.
+    assert.equal(usedOf(mergeUsageReports(kept, report([card(provider, 30, { source: 'live' })], { [provider]: ago(MIN) }, { live: [] }), { now: NOW }), provider), 30);
+    assert.equal(usedOf(mergeUsageReports(kept, report([card(provider, 40, { source: without })], { [provider]: ago(0) }, { live: [provider] }), { now: NOW }), provider), 40);
+    // Nothing live kept: the newer snapshot wins.
+    const plain = report([card(provider, 10, { source: without })], { [provider]: ago(5 * MIN) });
+    assert.equal(usedOf(mergeUsageReports(plain, snapshot, { now: NOW }), provider), 20);
+  }
+});
+
 test('age and staleness: five minutes, one rule for every card', () => {
   assert.equal(USAGE_STALE_MS, 300_000);
   const kept = report([card('github', 1)], { github: ago(5 * MIN), claude: ago(5 * MIN + 1), deepseek: new Date(NOW + MIN).toISOString() });
@@ -179,6 +195,13 @@ test('age and staleness: five minutes, one rule for every card', () => {
   assert.equal(usageCardAge(kept, 'cursor', NOW), null);
   assert.equal(usageCardAge(kept, 'deepseek', NOW), 0);
   assert.equal(usageCardIsStale(null, 'github', NOW), true);
+  // A fresh time from the turn snapshot, without the live figure, stays due;
+  // the same card read live, or with its figure, is not.
+  const turnAt = ago(MIN);
+  const stamped = (source, at) => report([card('grok', 1, { source, capturedAt: turnAt })], { grok: at });
+  assert.equal(usageCardIsStale(stamped('manual', turnAt), 'grok', NOW), true);
+  assert.equal(usageCardIsStale(stamped('manual', ago(0)), 'grok', NOW), false);
+  assert.equal(usageCardIsStale(stamped('live', turnAt), 'grok', NOW), false);
 
   assert.deepEqual([null, 0, 59_999, MIN, 3 * MIN + 5, 59 * MIN, 60 * MIN, 47 * 60 * MIN, 48 * 60 * MIN, 9 * 24 * 60 * MIN].map(usageAgeLabel), [
     tEn('usage.age.notRead'), 'read just now', 'read just now', 'read 1 min ago', 'read 3 min ago', 'read 59 min ago',

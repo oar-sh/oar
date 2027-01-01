@@ -65,3 +65,15 @@ test('numeric release-candidate ids compare as numbers', () => {
   assert.equal(compareSemverIsh('0.9.53-RC1', '0.9.53'), -1, 'below the release');
   assert.equal(compareSemverIsh('0.9.53-RC1', '0.9.52'), 1, 'above the release before');
 });
+
+test('the two release-candidate forms (RCn, rc.N) compare by their number, not by their spelling', () => {
+  assert.equal(compareSemverIsh('0.9.53-RC3', '0.9.53-rc.2'), 1);
+  assert.equal(compareSemverIsh('0.9.53-rc.2', '0.9.53-RC3'), -1);
+  assert.equal(compareSemverIsh('0.9.53-RC10', '0.9.53-rc.9'), 1);
+  // On purpose: the update check (update-install-service sameVersion) reads these as one version.
+  assert.equal(compareSemverIsh('0.9.53-RC2', '0.9.53-rc.2'), 0);
+  assert.equal(compareSemverIsh('0.9.53-RC.2', '0.9.53-rc2'), 0);
+  assert.equal(compareSemverIsh('0.9.53-RC1', '0.9.53-beta.4'), 1, 'a candidate above a beta, in either spelling');
+  assert.equal(compareSemverIsh('0.9.53-rc', '0.9.53-RC1'), -1);
+  assert.equal(compareSemverIsh('0.9.53-rc.9', '0.9.53'), -1, 'below the release');
+});

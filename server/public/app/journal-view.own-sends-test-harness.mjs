@@ -1,6 +1,6 @@
 // Shared setup of the journal-view.own-sends tests (journal-view.own-sends.test.mjs and
-// the order table's parts, journal-view.own-sends.order-<post>.test.mjs): the page in
-// JSDOM, the fake relay, the helpers, and the order table, run by post. Moved as it was
+// the order table's parts, journal-view.own-sends.order-<post>-<reply>.test.mjs): the page in
+// JSDOM, the fake relay, the helpers, and the order table, run by post and reply. Moved as it was
 // from journal-view.own-sends.test.mjs; each test file that imports it gets its own copy.
 
 import test from 'node:test';
@@ -392,9 +392,11 @@ for (const post of ['out', 'echoed', 'answered', 'late', 'failed']) { // i18n-ig
     }
   }
 }
-// The cases of one post value (out, echoed, answered, late, failed).
-export function orderTable(only) {
-for (const row of table.filter((entry) => entry.post === only)) {
+// The cases of one post value (out, echoed, answered, late, failed) and one reply value (none, before, under).
+export function orderTable(only, reply) {
+const rows = table.filter((entry) => entry.post === only && entry.reply === reply);
+if (rows.length === 0) throw new Error(`order table: no cases for post ${only}, reply ${reply}`);
+for (const row of rows) {
   const name = Object.entries(row).map(([key, value]) => `${key} ${value}`).join(', ');
   test(`order table: ${name}`, async () => {
     const { post, reply, endRead, away, reader, action } = row;

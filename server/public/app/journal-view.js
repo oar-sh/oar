@@ -42,7 +42,7 @@ import {
 import { t, tp } from './i18n-core.mjs';
 import { archiveConfirmationFor } from './archive-confirm.mjs';
 import { ownSendMark, ownSendSinceOpen, relayRowsOf, withFloatingRowsOf, withOwnSends } from './own-sends-since-open.mjs';
-import { arrangeConversationList, conversationGroupPosition, parseConversationTimeMs } from './conversation-group-order.mjs';
+import { arrangeConversationList, conversationGroupPosition, groupPickerChoices, parseConversationTimeMs, whenStillShown } from './conversation-group-order.mjs';
 import { describeDragItems, dropAnnouncement, groupMoveStep } from './conversation-group-drag.mjs';
 import { bindConversationListDrag } from './conversation-list-drag.mjs';
 import { announceConversationList, flashConversationRow } from './conversation-list-feedback.mjs';
@@ -68,7 +68,7 @@ import {
   deleteConversation as deleteConversationApi,
   archiveConversation as archiveConversationApi,
   unarchiveConversation as unarchiveConversationApi,
-  createConversationGroup as createConversationGroupApi,
+  createConversationGroup as createConversationGroupApi, listConversationGroups as listConversationGroupsApi,
   renameConversationGroup as renameConversationGroupApi,
   moveConversationToGroup as moveConversationToGroupApi,
   placeConversationInGroup as placeConversationInGroupApi,
@@ -2930,7 +2930,7 @@ export function initConversationFilter() {
   // 🔥: a native button (Enter and Space work), and the empty state's way out.
   const activeToggle = document.getElementById('conv-active-toggle');
   activeToggle?.addEventListener('click', () => toggleConversationListActiveOnly());
-  initActiveWindowSlider({ onChange: () => repaintForActiveFilterChange() });
+  initActiveWindowSlider({ onChange: () => repaintForActiveFilterChange(), onReset: () => setConversationListActiveOnly(false) });
   getConversationListElement()?.addEventListener('click', (event) => {
     const off = event.target instanceof Element ? event.target.closest('[data-active-filter-off]') : null;
     if (!off) return;
@@ -3320,38 +3320,38 @@ export function openConversationGroupRename(groupId) {
 }
 
 /**
- * The groups a conversation can join (the loaded ones, by name, with their
- * counts) and a new group with a name. Desktop and phone share it; it also
- * reaches the groups a drag cannot: on another page, or in the other view.
+ * The groups a conversation can join (every group of the relay, also those
+ * no loaded row shows, A to Z, with their total counts) and a new group with
+ * a name. Desktop and phone share it; it also reaches the groups a drag
+ * cannot: on another page, in the other view, or left out by 🔥.
  */
-export function openConversationGroupPicker(conversationId) {
+export async function openConversationGroupPicker(conversationId) {
   closeContextMenu();
   const id = String(conversationId || '').trim();
   const conversation = conversations[id];
   if (!conversation) return;
   const currentGroupId = String(conversation.groupId || '').trim();
-  const choices = Object.values(conversationGroups)
-    .map((info) => ({
-      id: info.id,
-      name: groupDisplayName(info.id),
-      count: Number(info.memberCount || groupMemberRows(info.id, { inViewOnly: false }).length || 0),
-      current: info.id === currentGroupId,
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-  const listHtml = choices.length
+  // Drawn at once from the loaded groups; the relay's full list (none offline) refills it.
+  const choicesOf = (listed) => groupPickerChoices(listed, Object.values(conversationGroups).map((info) => ({ ...info, memberCount: info.memberCount || groupMemberRows(info.id, { inViewOnly: false }).length })), {
+    currentGroupId,
+    nameOf: (group) => (conversationGroups[group.id] ? groupDisplayName(group.id) : String(group.name || '').trim() || t('journal.group.fallbackName', 'Group')),
+  });
+  const htmlOf = (choices) => (choices.length
     ? choices.map((choice) => `
-        <button class="conv-group-choice" type="button" data-group-choice="${escHtml(choice.id)}"${choice.current ? ' disabled aria-current="true"' : ''}>
+        <button class="conv-group-choice" type="button" data-group-choice="${escHtml(choice.id)}"${choice.current ? ' disabled data-keep-disabled="1" aria-current="true"' : ''}>
           <span class="conv-group-choice-name">${escHtml(choice.name)}</span>
           <span class="conv-group-choice-count">${tp('journal.group.sessionCount', { one: '{count} session', other: '{count} sessions' }, { count: choice.count })}${choice.current ? ` · ${t('journal.group.current', 'current')}` : ''}</span>
         </button>`).join('')
-    : `<p class="conv-group-picker-empty">${t('journal.group.pickerEmpty', 'No groups yet. Make one below.')}</p>`;
+    : `<p class="conv-group-picker-empty">${t('journal.group.pickerEmpty', 'No groups yet. Make one below.')}</p>`);
+  const request = listConversationGroupsApi();
+  const choices = choicesOf(null);
   openSummaryModal({
     title: currentGroupId ? t('journal.group.pickerMove', 'Move to another group') : t('journal.group.pickerAdd', 'Add to group'),
     subtitle: String(conversation.title || '').trim(),
     kind: GROUP_PICKER_KIND,
     bodyHtml: `
       <div id="conv-group-picker" class="conv-group-picker">
-        <div class="conv-group-choices">${listHtml}</div>
+        <div class="conv-group-choices">${htmlOf(choices)}</div>
         <form id="conv-group-create-form" class="conv-group-form">
           <label class="conv-group-form-label" for="conv-group-create-input">${t('journal.group.new', 'New group')}</label>
           <div class="conv-group-form-row">
@@ -3369,12 +3369,8 @@ export function openConversationGroupPicker(conversationId) {
     event.preventDefault();
     closeSummaryModal();
     const result = await moveConversationToGroupApi(id, button.dataset.groupChoice);
-    if (!result) return;
-    if (result.ok === false) {
-      groupActionFailed(result, t('journal.group.joinFailed', 'The conversation could not join that group.'));
-      return;
-    }
-    // The relay's conversation_group_changed event applies the change in place.
+    if (result?.ok === false) groupActionFailed(result, t('journal.group.joinFailed', 'The conversation could not join that group.'));
+    // Else the relay's conversation_group_changed event applies the change in place.
   });
   const form = body?.querySelector('#conv-group-create-form');
   const input = body?.querySelector('#conv-group-create-input');
@@ -3383,16 +3379,20 @@ export function openConversationGroupPicker(conversationId) {
     const name = String(input?.value || '').trim();
     closeSummaryModal();
     const result = await createConversationGroupApi({ name: name || null, conversationIds: [id] });
-    if (!result) return;
-    if (result.ok === false) {
-      groupActionFailed(result, t('journal.group.createFailed', 'The group could not be made.'));
-      return;
-    }
-    // The relay's conversation_group_changed event applies the change in place.
+    if (result?.ok === false) groupActionFailed(result, t('journal.group.createFailed', 'The group could not be made.'));
+    // Else the relay's conversation_group_changed event applies the change in place.
   });
-  requestAnimationFrame(() => {
-    (choices.length ? body?.querySelector('[data-group-choice]:not([disabled])') : input)?.focus?.({ preventScroll: true });
-  });
+  const focusFirst = (list) => (list.length ? body?.querySelector('[data-group-choice]:not([disabled])') : input)?.focus?.({ preventScroll: true });
+  requestAnimationFrame(() => focusFirst(choices));
+  const picker = body?.querySelector('#conv-group-picker'); // the relay's answer refills this same picker only
+  const listed = (await whenStillShown(request, picker, () => document.getElementById('conv-group-picker')))?.groups;
+  const list = picker?.querySelector('.conv-group-choices');
+  if (!Array.isArray(listed) || !list) return;
+  const hadFocus = list.contains(document.activeElement) || document.activeElement === document.body;
+  const was = hadFocus ? document.activeElement?.dataset?.groupChoice : null; // the focus stays on its group
+  list.innerHTML = htmlOf(choicesOf(listed));
+  const open = [...list.querySelectorAll('[data-group-choice]:not([disabled])')];
+  if (hadFocus) (open.find((node) => node.dataset.groupChoice === was) || open[0] || input)?.focus?.({ preventScroll: true });
 }
 
 /** A move inside a group's order from the row menu (Move up / Move down). */

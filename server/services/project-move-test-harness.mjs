@@ -107,7 +107,15 @@ export function makeRelay(w, name, { offers = false, atOnce = !offers } = {}) {
     client: relay.client,
     localClient: { request: async () => { throw new RemoteRelayError(CODES.offline, 'not part of this test'); } },
     getAgentSessionsSettings: () => ({ enabled: true }),
-    repository: { hasUnlock: () => true, hasContactFrom: () => false, getConversationOrigin: () => null, listActiveLocalSessions: () => [] },
+    // Every relay open to every session, unless a test names the open ones:
+    // `relay.opened` (`${conversationId}|${entryId}`, a mention) and
+    // `relay.contacts` (`${conversationId}|${relayId}`, that relay wrote to it).
+    repository: {
+      hasUnlock: (conversationId, id) => !relay.opened || relay.opened.has(`${conversationId}|${id}`),
+      hasContactFrom: (conversationId, relayId) => !!relay.contacts?.has(`${conversationId}|${relayId}`),
+      getConversationOrigin: () => null,
+      listActiveLocalSessions: () => [],
+    },
     db,
     getCallerContext: async (conversationId) => ({ conversationId, title: 'worker', provider: 'claude', mode: 'agent', hops: 0, origins: [] }),
     requestApproval: async (request) => (w.approve ? w.approve(request) : true),

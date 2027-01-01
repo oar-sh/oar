@@ -21,7 +21,7 @@ import {
   normalizeWorkspaceRootAllowList,
   normalizeWorkspaceRootKey,
 } from './services/workspace-root-path-policy.mjs';
-import { applyCdnNoStoreHeaders, publicStaticMiddleware, sendOwnFile } from './services/file-serving.mjs';
+import { applyBaselineHeaders, publicStaticMiddleware, sendOwnFile } from './services/file-serving.mjs';
 import { APP_SHELL_CSP } from './services/app-shell-csp.mjs';
 import { pickLiveTurnRowId } from './services/live-turn-picker.mjs';
 import { createConversationCompactionService } from './services/conversation-compaction-service.mjs';
@@ -362,10 +362,10 @@ const WORKSPACE_ROOT_LOCKED = true;
 const SESSION_COOKIE = 'copilot_session';
 const AUTH_COOKIE = 'copilot_auth';
 
+// The data folder is made and kept 0700 there (Linux and macOS): one that
+// was looser, 0775 under a umask of 002, is tightened and the log says so
+// once (the Host checklist in docs/security.md).
 ensureDataDirs({ dataDir: DATA_DIR, uploadDir: UPLOAD_DIR });
-if (process.platform !== 'win32') {
-  fs.chmodSync(DATA_DIR, 0o700);
-}
 // Earlier migrations put a checkout's uploads in <state root>/uploads, which
 // nothing read: merge them in (never overwriting, never deleting the source).
 mergeStrayMigratedUploads({ dataDir: DATA_DIR, uploadDir: UPLOAD_DIR, logger: console });
@@ -2305,8 +2305,8 @@ function fetchCopilotBillingUsage() {
   }
   return new Promise((resolve) => {
     resolveGitHubToken((error, token) => {
-      if (error || !token) {
-        resolve({ items: [], timePeriod: null, scope: null, error: error?.message || 'no GitHub token available', ...githubTokenErrorFields(error) });
+      if (error) {
+        resolve({ items: [], timePeriod: null, scope: null, error: error.message, ...githubTokenErrorFields(error) });
         return;
       }
       // The cached login skips the `/user` lookup; it is cleared alongside a
@@ -2389,13 +2389,8 @@ function fetchUsageSummary(cb) {
       .catch((e) => cb(new Error(e?.message || 'Failed to fetch usage data')));
   };
 
-  resolveGitHubToken((error, token) => {
-    if (error || !token) {
-      cb(error || new Error('GitHub token unavailable'));
-      return;
-    }
-    useToken(token);
-  });
+  // The resolver gives a token or an error, never neither.
+  resolveGitHubToken((error, token) => (error ? cb(error) : useToken(token)));
 }
 
 const { renderIndexHtmlWithPwaVersion, buildScopedPwaManifest } = createPwaShellPages({
@@ -2482,6 +2477,7 @@ const cursorSessionRootResolver = createCursorSessionRootResolver({ fs, path, se
 
 // ─── Express + Socket.io Setup ────────────────────────────────────────────────
 const app        = express();
+app.disable('x-powered-by'); // no "X-Powered-By: Express" on any answer
 // Trust boundary for X-Forwarded-* headers. Default 'loopback' matches the
 // localhost-first deployment (a cloudflared/caddy tunnel runs on the same host
 // and connects over 127.0.0.1), so req.protocol/req.secure/req.ip reflect the
@@ -2801,18 +2797,13 @@ function isApiRequestPath(requestPath) {
   return /^\/api(?:\/|$)/.test(String(requestPath || ''));
 }
 
-// Baseline security headers on every response. Served-file/attachment endpoints
+// Baseline security headers on every response, HSTS over https only, and no
+// CDN caching (services/file-serving.mjs applyBaselineHeaders). Served-file/attachment endpoints
 // layer a stricter sandbox CSP on top (see applySafeServedContentHeaders). The
 // shell's page policy (applyAppShellHeaders) still allows inline script: the
 // SPA relies on inline event handlers (dropping that is a follow-up).
 app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  // Nothing this relay answers belongs in a CDN's cache: it is all behind a
-  // login. These two headers bind the edge itself, whatever cache rule the
-  // zone in front of a tunnel has.
-  applyCdnNoStoreHeaders(res);
+  applyBaselineHeaders(req, res);
   // An API answer is never stored by default, errors included (a 404 or a
   // 401 for a file must not outlive the file's absence). A route that
   // serves content-addressed bytes sets its own, longer-lived value.
@@ -3459,7 +3450,7 @@ registerRemoteRelayRoutes(app, {
   pairing: remoteRelayPairing,
   dispatcher: remoteRelayDispatcher,
   remoteRelayInbound,
-  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy, db, botNotify: { call: (input) => telegramBots.notify.call(input) }, isTrulyLocalRequest: localRequestCheck.isTrulyLocal,
+  peerKeys: remoteRelayPeerKeys, pipelineFileCopy: pipelineParts.fileCopy, db, botNotify: { call: (input) => telegramBots.notify.call(input) }, isTrulyLocalRequest: localRequestCheck.isTrulyLocal, readyBanner: buildRelayReadyBannerData, remotePath,
 });
 registerRelayEventRoutes(app, {
   auth,
@@ -3467,7 +3458,7 @@ registerRelayEventRoutes(app, {
   remoteRelayInbound, storageHold, projects: projectParts,
 });
 registerRelayScheduleRoutes(app, {
-  auth,
+  auth, getAgentSessionsSettings: () => remoteRelayRegistry.getAgentSessionsSettings(),
   relayScheduleService,
   remoteRelayInbound,
 });
@@ -3736,7 +3727,7 @@ const relayAuth = createRelayAuth({
     || (req?.route?.path === '/api/remote-relays/peer-key/request' ? remoteRelayPeerKeys.resolveRetiredKey(value) : null),
   // Origin binding's refusals: a key claiming another relay, a claim of a
   // keyed relay without its key; and a key's first use confirms it.
-  afterPrincipal: (req, res, principal) => remoteRelayPeerKeys.gate(req, res, principal),
+  afterPrincipal: (req, res, principal) => remoteRelayPeerKeys.gate(req, res, principal), resolvePairCode: (value) => remoteRelayPairing.pairCodes?.resolve(value), // `oar url --pair`
   allowedOrigins: Array.isArray(config.allowedOrigins) ? config.allowedOrigins : [],
   browserSessions,
   signInCodes,

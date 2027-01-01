@@ -6,7 +6,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { REMOTE_RELAY_ERROR_CODES as CODES } from '../../shared/remote-relay-contract.mjs';
-import { RELAY_SCHEDULE_LIMITS, RELAY_SCHEDULE_MESSAGE_KIND } from '../../shared/relay-schedules.mjs';
+import { RELAY_SCHEDULE_LIMITS, RELAY_SCHEDULE_LIST_ALL_SETTING_KEY, RELAY_SCHEDULE_MESSAGE_KIND } from '../../shared/relay-schedules.mjs';
 import { executeRemoteRelayTool } from '../../shared/remote-relay-tool-core.mjs';
 import { REMOTE_RELAY_LIMITS } from '../../shared/remote-relay-contract.mjs';
 import { createRemoteRelayRepository } from '../repositories/remote-relay-repository.mjs';
@@ -39,7 +39,7 @@ function createRegistry() {
   };
 }
 
-function setup({ mode = 'agent', withService = true, approve = true, resolveConversationId = (id) => id, realCaller = false, agentPromptsBeforeAsking, loopGuard = null } = {}) {
+function setup({ mode = 'agent', withService = true, approve = true, resolveConversationId = (id) => id, realCaller = false, agentPromptsBeforeAsking, loopGuard = null, schedulesListAll = false } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   const at = new Date(Date.now() - 60_000).toISOString();
@@ -75,7 +75,7 @@ function setup({ mode = 'agent', withService = true, approve = true, resolveConv
     registry: createRegistry(),
     client: { request: async (...args) => { remoteCalls.push(args); return {}; } },
     localClient: { request: async () => ({}) },
-    getAgentSessionsSettings: () => ({ enabled: true, maxWaitSeconds: 600, agentPromptsBeforeAsking }),
+    getAgentSessionsSettings: () => ({ enabled: true, maxWaitSeconds: 600, agentPromptsBeforeAsking, schedulesListAll }),
     repository: {
       hasUnlock: (conversationId, relayId) => relayId === READER.id || relayId === PROMPTER.id,
       hasContactFrom: (conversationId, instanceId) => instanceId === THIRD.relayId,
@@ -120,7 +120,7 @@ test('schedule for the own conversation: relay "this" by default, no card even i
   assert.equal(created.body.schedule.session.id, CALLER);
   assert.equal(created.body.schedule.everyMinutes, 30);
   assert.equal(created.body.schedule.once, false);
-  assert.match(created.body.summary, /^schedule → win-test: every 30 min, next .* \(sch_/);
+  assert.match(created.body.summary, /^schedule → win-test: every 30 min, ends .*, next .* \(sch_/);
   assert.match(created.body.note, /"\[relay schedule"; .* approves nothing/);
   assert.equal(approvals.length, 0, 'scheduling itself asks nobody');
   assert.equal(events.length, 0, 'not a write');
@@ -470,4 +470,93 @@ test('the card is withdrawn once a firing of the setter goes again, after the us
   assert.equal(service.fireIfDue(scheduleId).fired, true);
   const row = db.prepare(`SELECT status, created_by FROM relay_asks WHERE id = ?`).get(card.id);
   assert.deepEqual({ ...row }, { status: 'withdrawn', created_by: null });
+});
+
+test('list_schedules with all is refused until the owner turns its setting on, then lists every session\'s', async () => {
+  const off = setup();
+  off.service.create({ conversationId: WORKER, createdBy: WORKER, text: 'theirs', everyMinutes: 60 });
+  const refused = await off.run('list_schedules', { all: true });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.code, CODES.forbidden);
+  assert.ok(refused.body.error.includes(RELAY_SCHEDULE_LIST_ALL_SETTING_KEY), refused.body.error);
+  const both = await off.run('list_schedules', { all: true, session: WORKER });
+  assert.equal(both.status, 400);
+
+  const on = setup({ schedulesListAll: true });
+  const theirs = on.service.create({ conversationId: WORKER, createdBy: WORKER, text: 'theirs', everyMinutes: 60 });
+  const mine = await on.run('schedule', { text: 'mine', every_minutes: 60 });
+  const listed = await on.run('list_schedules', { all: true });
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.equal(listed.body.all, true);
+  assert.deepEqual(listed.body.schedules.map((schedule) => schedule.id).sort(), [theirs.id, mine.body.schedule_id].sort());
+  assert.match(listed.body.summary, /every session: 2 active/);
+  // Read only: ending another conversation's schedule is still refused.
+  const notMine = await on.run('unschedule', { schedule_id: theirs.id });
+  assert.equal(notMine.status, 404);
+});
+
+test('list_schedules takes the start of a session id; an unknown one answers 404, one that starts two ids 400', async () => {
+  const { run, service } = setup();
+  const theirs = service.create({ conversationId: WORKER, createdBy: WORKER, text: 'x', everyMinutes: 60 });
+  const short = await run('list_schedules', { session: 'conv-fixture-w' });
+  assert.equal(short.status, 200, JSON.stringify(short.body));
+  assert.equal(short.body.session, WORKER);
+  assert.deepEqual(short.body.schedules.map((schedule) => schedule.id), [theirs.id]);
+  const unknown = await run('list_schedules', { session: 'conv-fixture-missing' });
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body.code, CODES.notFound);
+  const ambiguous = await run('list_schedules', { session: 'conv-fixture' });
+  assert.equal(ambiguous.status, 400);
+  assert.equal(ambiguous.body.code, CODES.invalidInput);
+});
+
+test('schedule: ends_at sets the end, the default is seven days, and renew moves the end of the own schedule only', async () => {
+  const { run, service } = setup();
+  const before = Date.now();
+  const plain = await run('schedule', { text: 'x', every_minutes: 60 });
+  assert.equal(plain.status, 200, JSON.stringify(plain.body));
+  const expires = Date.parse(plain.body.schedule.expiresAt);
+  assert.ok(expires >= before + 7 * 86_400_000 - 1000 && expires <= Date.now() + 7 * 86_400_000, plain.body.schedule.expiresAt);
+  assert.match(plain.body.summary, /every 60 min, ends /);
+  const endsAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const given = await run('schedule', { text: 'y', every_minutes: 60, ends_at: endsAt });
+  assert.equal(given.status, 200, JSON.stringify(given.body));
+  assert.equal(given.body.schedule.expiresAt, endsAt);
+
+  const renewed = await run('schedule', { renew: true, schedule_id: given.body.schedule_id });
+  assert.equal(renewed.status, 200, JSON.stringify(renewed.body));
+  assert.match(renewed.body.summary, /renewed, ends /);
+  assert.ok(Date.parse(renewed.body.schedule.expiresAt) < Date.parse(endsAt), 'renew sets now + 7 days');
+  const theirs = service.create({ conversationId: WORKER, createdBy: WORKER, text: 'x', everyMinutes: 60 });
+  const notMine = await run('schedule', { renew: true, schedule_id: theirs.id });
+  assert.equal(notMine.status, 404);
+  const mixed = await run('schedule', { renew: true, schedule_id: given.body.schedule_id, text: 'z' });
+  assert.equal(mixed.status, 400);
+});
+
+test('renew of a schedule into another session is gated like schedule {session}; the own one asks nobody', async () => {
+  for (const mode of ['ask', 'plan']) {
+    const denied = setup({ mode, approve: false });
+    const into = denied.service.create({ conversationId: WORKER, createdBy: CALLER, text: 'x', everyMinutes: 60 });
+    const own = denied.service.create({ conversationId: CALLER, createdBy: CALLER, text: 'y', everyMinutes: 60 });
+    const refused = await denied.run('schedule', { renew: true, schedule_id: into.id });
+    assert.equal(refused.status, 403, `${mode}: ${JSON.stringify(refused.body)}`);
+    assert.equal(refused.body.code, CODES.approvalDenied);
+    assert.equal(denied.approvals.length, 1);
+    assert.equal(denied.approvals[0].args.session, WORKER);
+    assert.equal(denied.service.get(into.id).expiresAt, into.expiresAt, 'a No renews nothing');
+    const mine = await denied.run('schedule', { renew: true, schedule_id: own.id });
+    assert.equal(mine.status, 200, JSON.stringify(mine.body));
+    assert.equal(denied.approvals.length, 1, 'the own schedule asks nobody');
+  }
+  const allowed = setup({ mode: 'ask' });
+  const into = allowed.service.create({ conversationId: WORKER, createdBy: CALLER, text: 'x', everyMinutes: 60 });
+  const renewed = await allowed.run('schedule', { renew: true, schedule_id: into.id });
+  assert.equal(renewed.status, 200, JSON.stringify(renewed.body));
+  assert.equal(allowed.approvals.length, 1);
+  assert.equal(allowed.events.at(-1).action, 'schedule');
+  // Someone else's schedule: no card, the service answers 404.
+  const theirs = allowed.service.create({ conversationId: WORKER, createdBy: WORKER, text: 'z', everyMinutes: 60 });
+  assert.equal((await allowed.run('schedule', { renew: true, schedule_id: theirs.id })).status, 404);
+  assert.equal(allowed.approvals.length, 1);
 });

@@ -73,20 +73,82 @@ export function resolveUploadDir({
 }
 
 /**
+ * Keeps `dir` owner-only (0700) on Linux and macOS: a folder with a looser
+ * mode (0775 under a umask of 002) is chmodded, and `logger` gets one line
+ * saying so; the next call finds it tight and says nothing. A folder of
+ * another user (a shared /tmp or /var/log, or any under root) is left as it
+ * is, with one line saying so. Windows has no modes, so nothing is done
+ * there. True when it tightened the folder.
+ */
+export function tightenToOwnerOnly(dir, { fsImpl = fs, platform = process.platform, logger = console, prefix = '[oar]', uid = process.getuid?.() } = {}) {
+  if (platform === 'win32') return false;
+  const stat = fsImpl.statSync(dir);
+  const mode = Number(stat?.mode) & 0o777;
+  if (!(mode & 0o077)) return false;
+  if (typeof uid === 'number' && typeof stat?.uid === 'number' && stat.uid !== uid) {
+    logger?.log?.(`${prefix} ${dir} belongs to another user (uid ${stat.uid}): left at ${mode.toString(8).padStart(4, '0')}, not made owner-only`);
+    return false;
+  }
+  fsImpl.chmodSync(dir, 0o700);
+  logger?.log?.(`${prefix} ${dir} was ${mode.toString(8).padStart(4, '0')}, now 0700 (owner only)`);
+  return true;
+}
+
+/** Makes `dir` (and the folders above it that are missing) 0700 and keeps it so. */
+export function ensureOwnerOnlyDir(dir, options = {}) {
+  (options.fsImpl || fs).mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return tightenToOwnerOnly(dir, options);
+}
+
+/**
+ * Opens a log file to append to, 0600 on Linux and macOS (one that was
+ * there is chmodded), in an owner-only folder. Returns the descriptor.
+ */
+export function openOwnerOnlyLog(filePath, options = {}) {
+  const fsImpl = options.fsImpl || fs;
+  ensureOwnerOnlyDir(path.dirname(filePath), options);
+  const fd = fsImpl.openSync(filePath, 'a', 0o600);
+  if ((options.platform || process.platform) !== 'win32') {
+    try { fsImpl.fchmodSync(fd, 0o600); } catch {}
+  }
+  return fd;
+}
+
+/**
+ * `oar status`'s advice on the data and home folders: one line for each
+ * that others may read (o+r) on Linux and macOS; nothing for a folder that
+ * is not there or cannot be read, nor on Windows. Changes nothing.
+ */
+export function readableByOthersWarnings({ dataDir, homeDir, fsImpl = fs, platform = process.platform } = {}) {
+  if (platform === 'win32') return [];
+  const warnings = [];
+  for (const [dir, what] of [[dataDir, 'The data folder'], [homeDir, 'Your home folder']]) {
+    if (!dir) continue;
+    let mode;
+    try { mode = Number(fsImpl.statSync(dir).mode) & 0o777; } catch { continue; }
+    if (!(mode & 0o004)) continue;
+    warnings.push(`${what} ${dir} is readable by others (${mode.toString(8).padStart(4, '0')}): chmod 700 ${dir} (see the host checklist in docs/security.md)`);
+  }
+  return warnings;
+}
+
+/**
  * Creates the data and upload folders at startup. One that cannot be created
  * (its drive is missing: a RAM disk or a drive a startup script mounts later
  * than the autostart launcher waited; a file in its place; no permission)
  * ends this runtime with a line naming it and RELAY_STOP_EXIT_CODE instead
  * of an uncaught error: the supervisors do not retry that code, so the line
  * is said once, and the code goes on to whatever started the relay. No
- * other folder is tried: the data must never go elsewhere unnoticed. False
- * when it called `exit`.
+ * other folder is tried: the data must never go elsewhere unnoticed. The
+ * data folder is kept owner-only (tightenToOwnerOnly). False when it called
+ * `exit`.
  */
 export function ensureDataDirs({
   dataDir,
   uploadDir,
   fsImpl = fs,
   logger = console,
+  platform = process.platform,
   exit = (code) => process.exit(code),
 } = {}) {
   const fail = (line) => {
@@ -109,6 +171,12 @@ export function ensureDataDirs({
       const reason = error?.code === 'ENOENT' ? 'its drive or a folder above it is missing' : (error?.message || String(error));
       return fail(`Cannot create ${dir}: ${reason}`);
     }
+  }
+  // Owner-only also when it was there already, looser.
+  try {
+    tightenToOwnerOnly(dataDir, { fsImpl, platform, logger, prefix: '[startup]' });
+  } catch (error) {
+    return fail(`Cannot make ${dataDir} owner-only: ${error?.message || error}`);
   }
   return true;
 }

@@ -32,6 +32,7 @@ import {
 } from './relay-events.mjs';
 import {
   RELAY_SCHEDULE_LIMITS,
+  RELAY_SCHEDULE_LIST_ALL_SETTING_KEY,
   normalizeRelayScheduleAt,
   normalizeRelayScheduleTitle,
 } from './relay-schedules.mjs';
@@ -985,9 +986,10 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'unlike your CLI\'s own timers; a time missed while the relay was down fires once when it is back, not once per '
   + 'missed interval, and a repeat is skipped while the one before still waits in the queue. Such a message starts with '
   + '"[relay schedule <id>"; it is automated, never from the user, and approves nothing. list_schedules (session: '
-  + 'another conversation\'s) lists the ones that fire into this conversation or that it set; unschedule {schedule_id} '
+  + 'another conversation\'s id or its start; all: true, every session\'s, if allowed) lists the ones that fire into this conversation or that it set; unschedule {schedule_id} '
   + `ends one. Archiving a session ends the schedules that fire into it and the ones it set (a compaction moves them). At most ${RELAY_SCHEDULE_LIMITS.perConversation} `
-  + 'per conversation. '
+  + `per conversation. A repeat you set ends at ends_at or after ${RELAY_SCHEDULE_LIMITS.lifetimeDays} days (you are told a day before; schedule {renew: true, schedule_id} renews it), `
+  + 'and when its session\'s slice is done. '
   + 'Questions that don\'t block (relay may be left out: "this"): ask {question, options?, recommendation?, detail?, urgency?} '
   + 'puts a question for the user into your session (a card there and in the user\'s Inbox) and returns at once with '
   + 'question_id and status "pending": keep working on what does not depend on it. When the user answers or dismisses it, '
@@ -1008,7 +1010,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'need your session\'s grant for that pipeline: the user\'s Allow on a card (once, or for this session); a run grant covers run_pipeline and control_run, an edit grant every write, and a save of a pipeline that calls others needs a run grant for each of them (on a paired relay a save that adds a call is refused); the session that created it has edit for as long as it runs; with agentsMayRun true (the owner\'s switch, list_pipelines and read_pipeline show it) run_pipeline and control_run need none; an agent\'s save turns it off (the answer says agentsMayRunOff and the owner gets a card) unless the owner\'s agentEditsKeep is on and you hold an edit grant (agentsMayRunKept). '
   + 'run_pipeline {pipeline, inputs?, dedupe_key?, wait_seconds?} starts a run of an active pipeline and answers its id (with run.autostart false it waits queued for the user\'s start); with wait_seconds it also answers status: ok, failed, cancelled or skipped with the run\'s outputs when it ends in time, held with its cards [{id, text}] or paused as soon as it holds, else queued or running; read_run {run, view?} reads a run, its steps and their '
   + 'outputs (a script step also logTail, the last lines of its log here, or logWhere, the relay that runs it) and its call tree (parent, root, children), read_run {pipeline, before?, limit?} lists its runs; control_run {run, control, step?, segment?, item?} pauses, resumes, cancels, stops, retries a failed step, '
-  + 'sends the work back to a segment, cancels a step, retries or drops a fanout item; '
+  + 'sends the work back to a segment, cancels a step, retries or drops a fanout item; control_run {run, control: set_segment, segment, model?, effort?, delete?} sets the model or effort the segment\'s later steps in the run start on (a running step keeps its own; the run grant covers it); '
   + 'a pipeline\'s maintainer (its maintainer: key, once the owner allowed it) gets each case as a prompt, sees its cases in read_run {run} (cases) and works on its own pipeline only: '
   + 'control_run {run, control: close_case, step, outcome: fixed | give_up, note, recommendation?} closes a case (give_up hands the hold\'s card to the owner with note and recommendation), '
   + 'nudge {run, step, text} writes to a running step\'s session, keep_waiting {run, step} ends a stall case and starts the quiet period again, and a maintainer_gate case is answered with step_result {outputs: {choice, note}}; '
@@ -1090,7 +1092,7 @@ export const REMOTE_RELAY_TOOL_DESCRIPTION =
   + 'it is checked only in a checkout with that remote and branch, else stored unchecked, and never counts for the project\'s repo. '
   + 'target_branch (right to plan; "" or null clears it) names the slice\'s own target branch: verified and merged check against it instead of the project\'s. '
   + 'milestone (after?) moves the slice to another milestone of the project, as slices.move does (same rights and refusals). '
-  + 'depends_on (right to plan) replaces its dependencies with slices of the same project, [] removes them; a cycle is refused. '
+  + 'depends_on (right to plan) replaces its dependencies with slices of the same project, [] removes them; a blank entry or a cycle is refused before any part of the call is made; it is set before state. '
   + 'Pass version (the slice\'s, project\'s or milestone\'s as read_project showed it) with a state change, a notes replace, a move or a '
   + 'rename: if it changed since, nothing is written (PROJECT_CONFLICT with the current slice, who changed it and when); re-read and retry if still valid. '
   + 'Another session\'s in_progress slice cannot be claimed (PROJECT_CLAIMED names the holder); a claim ends when its session is archived or deleted. '
@@ -1136,7 +1138,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     session: {
       type: 'string',
       description: 'Session (conversation) id from list_sessions or create_session. schedule: the session the prompt goes to '
-        + '(default: your own conversation). list_schedules: another conversation whose schedules to list (default: yours). '
+        + '(default: your own conversation). list_schedules: another conversation (or the start of its id) whose schedules to list (default: yours). '
         + 'ask: the session to ask on behalf of (default: yours). list_questions: another session whose asks to list.',
     },
     text: {
@@ -1192,7 +1194,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     model: {
       type: 'string',
       description: 'create_session: model id, required unless the remote offers this session\'s model (then that one; else refused with the models on offer). '
-        + 'send: switch the remote session to this model (default: it keeps its own). update_session: the session\'s model from now on. '
+        + 'send: switch the remote session to this model (default: it keeps its own). update_session: the session\'s model from now on. control_run set_segment: the model the segment\'s later steps start on (checked as each starts). '
         + 'Must be an id relay_info with provider lists (Claude and Claude API also take "opus", "sonnet", "haiku"): '
         + 'an unknown id is refused with the close matches, nothing created or sent.',
     },
@@ -1225,7 +1227,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: 'send / create_session: reasoning effort for the remote turn, e.g. low, medium, high (relay_info with provider lists '
         + 'what each model takes). create_session default: this session\'s effort when the remote model supports it, '
         + 'else the remote\'s default. send default: the remote session keeps its own. update_session: the session\'s '
-        + 'effort from now on (one its model takes).',
+        + 'effort from now on (one its model takes). control_run set_segment: the effort the segment\'s later steps start on.',
     },
     title: {
       type: 'string',
@@ -1291,7 +1293,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
     thinking_display: {
       type: 'string',
       enum: [...THINKING_DISPLAY_MODES],
-      description: 'update_session: whether the thinking text of a Claude, OpenAI API, Gemini API or Gemini plan session shows in its transcript (summarized) or not (omitted).',
+      description: 'update_session: whether the thinking text of a Claude, OpenAI API, Gemini API or Antigravity session shows in its transcript (summarized) or not (omitted).',
     },
     ...REMOTE_RELAY_IMAGE_TOOL_PROPERTIES,
     question_id: { type: 'string', description: 'answer_question: id from pendingQuestions. withdraw: the id ask returned.' },
@@ -1406,7 +1408,10 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
       description: `schedule: repeat every N minutes (${RELAY_SCHEDULE_LIMITS.everyMinutesMin} to ${RELAY_SCHEDULE_LIMITS.everyMinutesMax}); `
         + 'the first time is at, else N minutes from now.',
     },
-    schedule_id: { type: 'string', description: 'unschedule: the id schedule or list_schedules returned.' },
+    schedule_id: { type: 'string', description: 'unschedule, schedule with renew: the id schedule or list_schedules returned.' },
+    ends_at: { type: 'string', description: 'schedule, repeating: its end, an ISO time with a zone.' },
+    renew: { type: 'boolean', description: 'schedule: with schedule_id alone, renew your repeat.' },
+    all: { type: 'boolean', description: `list_schedules: every session's (setting ${RELAY_SCHEDULE_LIST_ALL_SETTING_KEY}).` },
     task_id: { type: 'string', description: 'read_task_output: the background task\'s id (taskId in read_session\'s tasks).' },
     lines: {
       type: 'integer',
@@ -1605,7 +1610,7 @@ export const REMOTE_RELAY_TOOL_INPUT_SCHEMA = Object.freeze({
             },
             required: ['key'],
           },
-          description: 'New release groups. next_slice offers the slices of open groups first, in group order.',
+          description: 'New release groups. next_slice offers the slices of open groups first, in release order (oldest version first).',
         },
         update: {
           type: 'array',
@@ -1805,8 +1810,8 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   unsubscribe: Object.freeze(['subscription_id']),
   list_subscriptions: Object.freeze(['watcher']),
   transfer_subscriptions: Object.freeze(['from']),
-  schedule: Object.freeze(['session', 'text', 'at', 'every_minutes', 'once', 'title']),
-  list_schedules: Object.freeze(['session']),
+  schedule: Object.freeze(['session', 'text', 'at', 'every_minutes', 'once', 'title', 'ends_at', 'renew', 'schedule_id']),
+  list_schedules: Object.freeze(['session', 'all']),
   unschedule: Object.freeze(['schedule_id']),
   ask: Object.freeze(['session', 'question', 'options', 'recommendation', 'detail', 'urgency', 'stub', 'project']),
   list_questions: Object.freeze(['session']),
@@ -1823,7 +1828,7 @@ export const REMOTE_RELAY_ACTION_ARGUMENTS = Object.freeze({
   update_pipeline: Object.freeze(['pipeline', 'script', 'create', 'text', 'name', 'state', 'delete', 'revert', 'note', 'version']),
   run_pipeline: Object.freeze(['pipeline', 'inputs', 'dedupe_key', 'wait_seconds']),
   read_run: Object.freeze(['run', 'pipeline', 'view', 'before', 'limit']),
-  control_run: Object.freeze(['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls', 'outcome', 'note', 'recommendation', 'text']),
+  control_run: Object.freeze(['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls', 'outcome', 'note', 'recommendation', 'text', 'model', 'effort', 'delete']),
   step_result: Object.freeze(['run', 'step', 'outputs', 'status', 'note']),
   organize_pipelines: Object.freeze(['tags', 'pipeline', 'group', 'create_group', 'rename_group', 'name']),
   ...REMOTE_RELAY_MCP_ACTION_ARGUMENTS,
@@ -2445,7 +2450,12 @@ function optionalBoolean(value) {
 
 function validateScheduleAction(action, input, args, { now = Date.now() } = {}) {
   const session = toText(input?.session);
-  if (action === 'schedule') {
+  if (action === 'schedule' && optionalBoolean(input?.renew) === true) {
+    const id = toText(input?.schedule_id);
+    if (!id || ['session', 'text', 'at', 'every_minutes', 'once', 'title', 'ends_at'].some((key) => !isEmptyArgument(input?.[key]))) return invalid('renew takes schedule_id alone');
+    args.renew = true;
+    args.schedule_id = id.slice(0, 100);
+  } else if (action === 'schedule') {
     if (session) args.session = session.slice(0, 200);
     const text = toText(input?.text);
     if (!text) return invalid('schedule needs text (the prompt to queue)');
@@ -2469,10 +2479,14 @@ function validateScheduleAction(action, input, args, { now = Date.now() } = {}) 
     if (at.value) args.at = at.value;
     if (every !== null) args.every_minutes = every;
     args.once = once ?? every === null;
+    if (!isEmptyArgument(input?.ends_at)) args.ends_at = toText(input.ends_at).slice(0, 100);
     const title = normalizeRelayScheduleTitle(input?.title);
     if (title) args.title = title;
   } else if (action === 'list_schedules') {
-    if (session) args.session = session.slice(0, 200);
+    const all = optionalBoolean(input?.all);
+    if (all === true && session) return invalid('all or session, not both');
+    if (all === true) args.all = true;
+    else if (session) args.session = session.slice(0, 200);
   } else if (action === 'unschedule') {
     const id = toText(input?.schedule_id);
     if (!id) return invalid('unschedule needs schedule_id (from schedule or list_schedules)');
@@ -2876,6 +2890,8 @@ export function summarizeRemoteRelayCall(input = {}) {
     const named = REMOTE_RELAY_SESSION_SETTINGS.filter((key) => ((key === 'group' || key === 'project') && input?.[key] === null)
       || (input?.[key] !== undefined && input?.[key] !== null && toText(input[key]) !== ''));
     text = named.length ? `: ${named.join(', ')}` : '';
+  } else if (action === 'schedule' && input?.renew === true && toText(input?.schedule_id)) {
+    text = `: renew ${toText(input.schedule_id).slice(0, 40)}`;
   } else if (action === 'schedule') {
     const every = Number(input?.every_minutes);
     const when = [toText(input?.at) ? `at ${toText(input.at)}` : '', every > 0 ? `every ${every} min` : ''].filter(Boolean).join(', ');

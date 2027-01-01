@@ -42,7 +42,7 @@
 // filter turn_end by their own queue message id (event.data.queueMessageIds).
 //
 // Hooks (use({...}); each a list called in order): beforeStart(step, run) ->
-// null | { wait } (`last: true` puts it after the others: a hook that takes
+// null | { wait } (a wait starting PIPELINE_PAUSED_WAIT takes no run.max_steps slot; `last: true` puts it after the others: a hook that takes
 // a resource asks only once every other hook let the step start, so it never
 // holds the resource while the step waits for something else),
 // onStepStarted, onStepSession (ctx.setSession named another
@@ -64,6 +64,7 @@ import { parsePipelineText } from '../../shared/pipeline-format.mjs';
 import { scriptUses } from '../../shared/pipeline-local-segments.mjs';
 import { FANOUT_ITEM_PORTS, FANOUT_TYPE, JOIN_TYPE, compareItemKeys, fanoutPlan, itemKeyOf, readItemKey } from '../../shared/pipeline-fanout.mjs';
 import { checkPortValue, readSegmentInput, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
+import { PIPELINE_PAUSED_WAIT } from '../../shared/pipeline-properties.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
 import { createPipelineActiveSessions } from './pipeline-active-sessions.mjs';
 import { CARD_LIMITS, cardDetail, clipNoted } from './pipeline-card-text.mjs';
@@ -938,16 +939,40 @@ export function createPipelineEngine({
   // A fan-out item's key is its place (split#2): after the fanout ran again
   // (a send-back upstream) another item can sit there. An earlier attempt
   // under another fanout step counts only when it held the same item.
+  // A fanout's items are parsed once, and again only when its inputs change: a parse per
+  // earlier step cost minutes at 1000 items. Each value carries its rank among equal
+  // values (A, A: 0:A, 1:A), so two equal items keep their own carry.
   let carry = null;
-  const itemValueOf = (itemKey, parentStepId) => {
-    const item = readItemKey(itemKey);
-    const items = item && parentStepId ? parseJson(repo.stepById(parentStepId)?.inputs_json, {})?.items : null;
-    return Array.isArray(items) && item.index < items.length ? JSON.stringify(items[item.index]) ?? 'null' : null;
-  };
+  const fanoutValues = new Map();
+  function valuesOfFanout(parentStepId) {
+    const raw = repo.stepById(parentStepId)?.inputs_json ?? null;
+    const known = fanoutValues.get(parentStepId);
+    if (known && known.raw === raw) return known.values;
+    const items = parseJson(raw, {})?.items;
+    const ranks = new Map();
+    const values = Array.isArray(items) ? items.map((item) => {
+      const shown = JSON.stringify(item) ?? 'null';
+      const rank = ranks.get(shown) ?? 0;
+      ranks.set(shown, rank + 1);
+      return `${rank}:${shown}`;
+    }) : null;
+    fanoutValues.delete(parentStepId);
+    if (fanoutValues.size >= 16) fanoutValues.delete(fanoutValues.keys().next().value);
+    fanoutValues.set(parentStepId, { raw, values });
+    return values;
+  }
   const itemPlace = (itemKey) => itemKey.slice(0, itemKey.lastIndexOf('#'));
   function carriedFor(run, segment, itemKey, parentStepId = null) {
     try {
       carry ||= createCarry({ db, live: (id) => live(id) });
+      const read = new Map();
+      const itemValueOf = (key, parent) => {
+        const item = readItemKey(key);
+        if (!item || !parent) return null;
+        if (!read.has(parent)) read.set(parent, valuesOfFanout(parent));
+        const values = read.get(parent);
+        return values && item.index < values.length ? values[item.index] : null;
+      };
       const mine = itemValueOf(itemKey, parentStepId);
       const earlier = (other) => {
         if (other.segment !== segment) return false;
@@ -1224,7 +1249,7 @@ export function createPipelineEngine({
    * cancelled mid-way was still spent.
    */
   function addRunCounts(runId, key, amounts = {}) {
-    if (!/^[a-z][a-z0-9_]{0,31}$/.test(String(key || '')) || ['sendbacks', 'routeLoops', 'ending'].includes(key) || !isMap(amounts)) return false;
+    if (!/^[a-z][a-z0-9_]{0,31}$/.test(String(key || '')) || ['sendbacks', 'routeLoops', 'ending', 'overrides', 'overrideLog'].includes(key) || !isMap(amounts)) return false;
     const run = repo.runById(runId);
     if (!run) return false;
     const count = counters(run);
@@ -1595,8 +1620,12 @@ export function createPipelineEngine({
     return value === null || value === waitFor ? null : controlWaitText(current || control, value);
   }
 
-  function beforeStart(step, run) {
-    for (const hook of [...hooks.beforeStart, ...hooks.beforeStartLast]) {
+  // A wait on the step's paused project takes no run.max_steps slot; read from the stored reason, it holds across a restart.
+  const freeReason = (wait) => String(wait || '').startsWith(PIPELINE_PAUSED_WAIT);
+  const freeWait = (row) => row.state === 'waiting' && freeReason(row.wait_reason);
+  // peek: only the hooks that take nothing (not the `last` ones) are asked.
+  function beforeStart(step, run, { peek = false } = {}) {
+    for (const hook of peek ? hooks.beforeStart : [...hooks.beforeStart, ...hooks.beforeStartLast]) {
       try {
         const answer = hook(stepView(step), runView(run));
         if (answer?.wait) return String(answer.wait).slice(0, 300);
@@ -1668,8 +1697,9 @@ export function createPipelineEngine({
     // run, so this cannot deadlock.
     // A wait_control step takes no slot either: it does no work and waits on
     // the owner, so a control left off never keeps other steps from starting.
+    // Nor does a step that waits on its paused project (freeWait).
     const controlGate = (row) => graph.segment(row.segment)?.type === WAIT_CONTROL_TYPE;
-    const counted = (row) => ['running', 'waiting'].includes(row.state) && !(row.state === 'running' && handlerState(row).__children) && !controlGate(row);
+    const counted = (row) => ['running', 'waiting'].includes(row.state) && !(row.state === 'running' && handlerState(row).__children) && !controlGate(row) && !freeWait(row);
 
     // A step boundary: pending holds (a pause asked while a step ran) take effect
     // once no counted step runs any more.
@@ -1709,7 +1739,15 @@ export function createPipelineEngine({
         // already waits for a resource (it holds its slot) must be asked again,
         // or the head of a GPU line never takes the slot that was freed for it.
         const gateRow = controlGate(row);
-        if (row.state === 'ready' && occupied >= limit && !gateRow) continue;
+        // A free wait holds no slot: at the limit it lines up like a ready row, and is ready again once its pause lifted.
+        const slotless = row.state === 'ready' || freeWait(row);
+        if (slotless && occupied >= limit && !gateRow) {
+          if (freeWait(row) && !freeReason(beforeStart(row, run, { peek: true }))) {
+            repo.updateStep(row.id, { state: 'ready', wait_reason: null }, iso());
+            tell('step_ready', run, repo.stepById(row.id), { from: 'waiting', to: 'ready' });
+          }
+          continue;
+        }
         const item = readItemKey(row.item_key);
         const gate = item ? inFlight.get(item.fanout) : null;
         if (gate && row.state === 'ready' && !gate.items.has(item.index)) {
@@ -1718,14 +1756,15 @@ export function createPipelineEngine({
         }
         const wait = gateRow ? controlWait(row, run) : beforeStart(row, run);
         if (wait) {
-          if (row.state === 'ready' && !gateRow) occupied += 1;
+          // A wait takes a slot unless it is free; a counted wait that turns free gives its slot back.
+          if (!gateRow) occupied += (freeReason(wait) ? 0 : 1) - (slotless ? 0 : 1);
           if (row.state !== 'waiting' || row.wait_reason !== wait) {
             repo.updateStep(row.id, { state: 'waiting', wait_reason: wait }, iso());
             tell('step_waiting', run, repo.stepById(row.id));
           }
           continue;
         }
-        if (row.state === 'ready' && !gateRow) occupied += 1;
+        if (slotless && !gateRow) occupied += 1;
         startStep(run, row, current);
         run = repo.runById(run.id);
         if (!startsAllowed(run)) return;
@@ -1801,7 +1840,7 @@ export function createPipelineEngine({
   const { endingOf, endOrFinally, cutFinally, advanceFinally } = createRunFinally({
     repo, iso, json, text, isMap, parseJson, scopeKey, ACTIVE_STEP_STATES,
     runRevision, graphOf, planOf, counters, currentSteps, holdsOf, holding, holdReason, dropHolds,
-    cancelStep, failStep, callHandler, insertStep, resolveInputs, beforeStart, startStep, endRun, tell, schedule,
+    cancelStep, failStep, callHandler, insertStep, resolveInputs, beforeStart, startStep, endStep, endRun, tell, schedule,
     stopTurn: (stepId) => turnStops.stopTurn(stepId),
   });
 

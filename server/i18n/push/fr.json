@@ -18,6 +18,8 @@
   "push.question.generic": "L’agent a posé une question.",
   "push.question.providerTitle": "{name} attend votre réponse",
   "push.question.title": "Un agent attend votre réponse",
+  "push.relayPaired.bodyRead": "{name} a été associé avec un code d’association du terminal, en lecture seule ; augmentez son accès dans Réglages → Relais. Ce n’est pas vous ? Supprimez-le là.",
+  "push.relayPaired.title": "Relais associé",
   "push.relayRestart.action.restart": "de redémarrage",
   "push.relayRestart.action.shutdown": "d’arrêt",
   "push.relayRestart.generic": "Le redémarrage du relais en file a attendu sa durée maximale.",

@@ -5,6 +5,7 @@
 // the choices are kept with the page funnel's (project-page-view.mjs).
 
 import { t, tp } from './i18n-core.mjs';
+import { filterResetHint } from './context-menu.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const toText = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -127,11 +128,11 @@ export function funnelButton(doc, { className = '', label = t('project.filter.bu
   const button = actionButton(doc, `project-funnel${className ? ` ${className}` : ''}${funnel.active ? ' is-filtered' : ''}`, undefined, data);
   button.append(funnelIcon(doc));
   if (funnel.active && funnel.count > 0) button.append(el(doc, 'span', 'project-funnel-count', String(funnel.count)));
-  button.setAttribute('aria-label', funnel.active ? t('project.filter.filtered', '{label} (filtered)', { label }) : label);
+  button.setAttribute('aria-label', filterResetHint(funnel.active ? t('project.filter.filtered', '{label} (filtered)', { label }) : label));
   button.setAttribute('aria-haspopup', 'dialog');
   button.setAttribute('aria-expanded', String(expanded));
   if (popover) button.setAttribute('aria-controls', popover);
-  button.title = funnel.title || label;
+  button.title = filterResetHint(funnel.title || label);
   return button;
 }
 

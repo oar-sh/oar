@@ -10,6 +10,7 @@ import { REMOTE_RELAY_NO_CREDENTIAL_TOKEN, createRemoteRelayRegistry } from './r
 import { RemoteRelayError, createRemoteRelayClient } from './remote-relay-client.mjs';
 import { createOwnerSecretStore } from './owner-secret-store.mjs';
 import { applySchema } from '../db-schema.mjs';
+import { RELAY_SCHEDULE_LIST_ALL_SETTING_KEY } from '../../shared/relay-schedules.mjs';
 import { createRemoteRelayRepository } from '../repositories/remote-relay-repository.mjs';
 import {
   AGENT_SESSIONS_SOCKET_EVENT,
@@ -634,6 +635,7 @@ test('agent sessions are off by default, wait 600 s at most, and say so in one s
     enabled: false,
     maxWaitSeconds: 600,
     agentPromptsBeforeAsking: 30,
+    schedulesListAll: false,
     loopGuard: { off: [] },
     rights: { levels: { groups: 'ask', projects: 'ask', slices: 'ask', milestones: 'ask', pipelines: 'ask' }, grants: [] },
     limits: { minWaitSeconds: 120, maxWaitSeconds: 3600, stepSeconds: 60, minAgentPrompts: 10, maxAgentPrompts: 500, agentPromptsStep: 10 },
@@ -657,6 +659,18 @@ test('agent sessions settings are stored as JSON values and announced with the r
   assert.equal(registry.setAgentSessionsSettings({ enabled: false }).maxWaitSeconds, 1800);
   assert.equal(registry.setAgentSessionsSettings({ maxWaitSeconds: 120 }).enabled, false);
   assert.equal(events.length, 3);
+});
+
+test('the relay-wide schedule list is off by default; the owner turns it on, and only with true or false', () => {
+  const { registry, store } = setup();
+  assert.equal(registry.getAgentSessionsSettings().schedulesListAll, false);
+  assert.equal(registry.setAgentSessionsSettings({ schedulesListAll: true }).schedulesListAll, true);
+  assert.equal(store.values.get(RELAY_SCHEDULE_LIST_ALL_SETTING_KEY), 'true');
+  const refused = registry.setAgentSessionsSettings({ schedulesListAll: 'yes' });
+  assert.equal(refused.status, 400);
+  assert.match(refused.error, /schedulesListAll must be true or false/);
+  assert.equal(registry.setAgentSessionsSettings({ schedulesListAll: false }).schedulesListAll, false);
+  assert.equal(setup({ settings: { [RELAY_SCHEDULE_LIST_ALL_SETTING_KEY]: '"on"' } }).registry.getAgentSessionsSettings().schedulesListAll, false, 'only a stored true turns it on');
 });
 
 test('agent sessions settings refuse values outside the range or off the step, and store nothing', () => {

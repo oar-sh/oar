@@ -104,11 +104,11 @@ test('an exhaustion-looking gemini-plan failure pauses the chat until Resume, th
   const refused = ctx.stmts.findQById.get(row.id);
   assert.equal(refused.status, 'done', 'not failed: paused');
   const note = ctx.db.prepare(`SELECT * FROM messages WHERE id = ?`).get(refused.response_message_id);
-  assert.match(note.text, /^Half the report\.\n\n⏸ Gemini plan limit reached\? agy refused the turn \(RESOURCE_EXHAUSTED: quota exceeded\)\. This chat waits until you resume it\./);
+  assert.match(note.text, /^Half the report\.\n\n⏸ Antigravity limit reached\? agy refused the turn \(RESOURCE_EXHAUSTED: quota exceeded\)\. This chat waits until you resume it\./);
   const held = ctx.db.prepare(`SELECT * FROM queue WHERE usage_limit_pause IS NOT NULL`).get();
   assert.equal(held.status, 'pending');
   assert.equal(held.next_attempt_at, '9999-12-31T00:00:00.000Z');
-  assert.match(held.text, /^Automatic message from OAR: the work was paused at what looked like the Gemini plan limit\.\n\nThis request was refused at the limit:\n\n> write the report/);
+  assert.match(held.text, /^Automatic message from OAR: the work was paused at what looked like the Antigravity limit\.\n\nThis request was refused at the limit:\n\n> write the report/);
   const pause = ctx.usageLimitPauseService.getPause(CONV);
   assert.deepEqual([pause.provider, pause.auto, pause.resetsAt], ['gemini-plan', false, null]);
   assert.ok(ctx.emitted.some((entry) => entry.event === 'usage_limit_pause' && entry.payload.pause?.provider === 'gemini-plan'));

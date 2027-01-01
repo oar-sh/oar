@@ -36,7 +36,7 @@ const MODEL_TAB_LABELS = Object.freeze({
   cursor: 'Cursor',
   grok: 'Grok',
   deepseek: 'DeepSeek',
-  'gemini-plan': t('newChat.models.planLabel', '{provider} ({plan} plan)', { provider: 'Gemini', plan: 'Google AI' }),
+  'gemini-plan': t('planUsage.tokens.provider.geminiPlan', 'Antigravity (Google AI plan)'),
   gemini: 'Gemini API',
   'openai-api': t('newChat.bridge.engineLabel', '{provider} ({engine} engine)', { provider: 'OpenAI API', engine: 'Claude Code' }),
   'openai-codex': t('newChat.bridge.engineLabel', '{provider} ({engine} engine)', { provider: 'OpenAI API', engine: 'Codex' }),

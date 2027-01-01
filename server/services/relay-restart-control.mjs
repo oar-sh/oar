@@ -14,7 +14,10 @@ import {
   RELAY_RESTART_MAX_WAIT_SETTING_KEY,
 } from './relay-restart-queue.mjs';
 import { createRestartPictureCollector } from './relay-restart-picture.mjs';
+import { currentWorkerStopGraceMs, setRelayStoppingWorkers, STOP_WORKER_CONTROL_TYPE } from './session-worker-stop-service.mjs';
 import { tpServer, tServer } from '../i18n.mjs';
+
+const WORKER_STOP_POLL_MS = 100;
 
 // The queued action (relay-restart-queue.mjs: restart or shutdown) as a word
 // of the locale; another word stays as it comes.
@@ -76,22 +79,57 @@ export function createRelayRestartControl(deps) {
     }
     return restartPictureCollector({ action });
   }
+  function exitRuntime({ action, reason, requestedBy, requestedAt }) {
+    const { relayEventService, sessionWorkerWebSocketService, shutdownRuntime } = deps;
+    const exitCode = action === 'restart' ? RELAY_RESTART_EXIT_CODE : 0;
+    // The next start tells the conversations that asked for relay_restarted
+    // how this one ended (services/relay-event-service.mjs).
+    try { relayEventService?.noteRelayExit({ action, reason, requestedBy, requestedAt }); } catch {}
+    sessionWorkerWebSocketService.emitDraining(`api-${action}:${reason}`);
+    void shutdownRuntime(`api-${action}:${reason}`, { exitCode });
+  }
+  // A shutdown asked with `stopWorkers` (`oar stop`) first asks each
+  // connected session worker to stop (stop_worker: it runs its own shutdown)
+  // and waits until their sockets have closed or the grace period of Settings
+  // (worker_stop_grace_ms) is over, once, on one deadline. Then it exits as
+  // any shutdown, whether a worker hangs or not. This comes before the
+  // draining event, since a worker closes its socket on that one. A restart
+  // keeps its workers.
+  let stopWorkersFirst = false;
+  let stoppingWorkers = false;
+  const shuttingDown = () => deps.runtimeShutdownStarted || stoppingWorkers;
+  async function stopWorkersBeforeExit() {
+    const sockets = deps.sessionWorkerWebSocketService;
+    const graceMs = currentWorkerStopGraceMs();
+    const asked = sockets.sendControlToAllSessions?.({ type: STOP_WORKER_CONTROL_TYPE }) || [];
+    if (!asked.length) return;
+    console.log(`${deps.runtimeLogPrefix()}Relay shutdown: asked ${asked.length} session worker(s) to stop, waiting up to ${graceMs} ms`);
+    const deadline = Date.now() + graceMs;
+    while (Date.now() < deadline && asked.some((sid) => sockets.hasWorkerSocket?.(sid))) {
+      await new Promise((resolve) => setTimeout(resolve, WORKER_STOP_POLL_MS));
+    }
+  }
   const relayRestartQueue = createRelayRestartQueue({
     getCounts: () => queueCounts(),
     collectPicture: collectRestartPicture,
-    startShutdown: ({ action, reason, requestedBy, requestedAt }) => {
-      const { relayEventService, sessionWorkerWebSocketService, shutdownRuntime } = deps;
-      const exitCode = action === 'restart' ? RELAY_RESTART_EXIT_CODE : 0;
-      // The next start tells the conversations that asked for relay_restarted
-      // how this one ended (services/relay-event-service.mjs).
-      try { relayEventService?.noteRelayExit({ action, reason, requestedBy, requestedAt }); } catch {}
-      sessionWorkerWebSocketService.emitDraining(`api-${action}:${reason}`);
-      void shutdownRuntime(`api-${action}:${reason}`, { exitCode });
+    startShutdown: (info) => {
+      const stopWorkers = stopWorkersFirst && info.action === 'shutdown';
+      stopWorkersFirst = false;
+      if (!stopWorkers) return exitRuntime(info);
+      // From here on no worker starts, until the exit (or an exit that fails).
+      stoppingWorkers = true;
+      setRelayStoppingWorkers(true);
+      void stopWorkersBeforeExit().catch(() => {}).then(() => exitRuntime(info)).catch((error) => {
+        // The exit failed: the relay runs on, so it primes and stops again.
+        stoppingWorkers = false;
+        setRelayStoppingWorkers(false);
+        console.warn(`${deps.runtimeLogPrefix()}Relay shutdown failed after the workers stopped: ${error?.message || error}`);
+      });
     },
     getMaxWaitMs: () => (relayRestartMaxWaitOverrideMs !== null
       ? relayRestartMaxWaitOverrideMs
       : getRelayRestartMaxWaitMinutes() * 60_000),
-    isShuttingDown: () => deps.runtimeShutdownStarted,
+    isShuttingDown: shuttingDown,
     onStateChange: (state) => {
       try { deps.io.emit('relay_shutdown_state', state); } catch {}
     },
@@ -118,6 +156,7 @@ export function createRelayRestartControl(deps) {
     const { relayEventService, wakeSessionWorkerQueue } = deps;
     const result = relayRestartQueue.cancel({ requestedBy });
     if (result?.cancelled) {
+      stopWorkersFirst = false;
       relayEventService?.noteRestartCancelled();
       // The queued restart held deliveries back: they go out now.
       wakeSessionWorkerQueue('restart-cancelled');
@@ -132,15 +171,21 @@ export function createRelayRestartControl(deps) {
   // runtimeShutdownStarted is read where it is used: an immediate request
   // starts the shutdown inside relayRestartQueue.request(), and the runtime's
   // shutdownRuntime() sets the flag there.
-  function requestRelayShutdown(options = {}) {
+  function requestRelayShutdown({ stopWorkers = false, ...options } = {}) {
     const { relayEventService } = deps;
     // The loop guard of relay_restarted: a conversation whose turn answers the
     // last restart is not woken by this one. Noted first, since an immediate
     // request exits from inside the call.
-    if (!deps.runtimeShutdownStarted) relayEventService?.noteRestartRequested();
+    if (!shuttingDown()) relayEventService?.noteRestartRequested();
+    if (stopWorkers === true && !shuttingDown()) stopWorkersFirst = true;
     const result = relayRestartQueue.request(options);
-    if (!relayRestartQueue.isQueued() && !deps.runtimeShutdownStarted) relayEventService?.noteRestartCancelled();
-    return result;
+    if (!relayRestartQueue.isQueued() && !shuttingDown()) {
+      stopWorkersFirst = false;
+      relayEventService?.noteRestartCancelled();
+    }
+    // The wait the caller may allow for the workers' own stop.
+    const stopsWorkers = stopWorkers === true && result?.accepted === true && result.action === 'shutdown';
+    return stopsWorkers ? { ...result, workerStopGraceMs: currentWorkerStopGraceMs() } : result;
   }
 
   return {

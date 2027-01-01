@@ -6,6 +6,7 @@ import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { agentTargetGuard, notPerson } from '../services/relay-principal.mjs';
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { AUTH_ERROR_CODES, AUTH_PERSON_REQUIRED_MESSAGE } from '../../shared/relay-route-policy.mjs';
+import { BOARD_FOLLOWUP_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 import {
   PLAN_BOARD_APPROVE_ONLY,
   isPendingPlanBoard,
@@ -382,6 +383,8 @@ export function registerRelayBoardRoutes(app, deps) {
         null,
         String(followup.model || '').trim().toLowerCase() === 'auto' ? 'auto' : 'manual',
       );
+      // The card agent's text, picked by the person: not the person's words.
+      stmts.setMessageKind?.run?.(BOARD_FOLLOWUP_MESSAGE_KIND, followup.id);
       stmts.updateConvTime.run(now, followup.convId);
       return { settled: true, ...queueIntoConversation(db, stmts, followup.queueArgs) };
     })();
@@ -418,6 +421,7 @@ export function registerRelayBoardRoutes(app, deps) {
           mode: relayMode,
           attachments: [],
           timestamp: now,
+          kind: BOARD_FOLLOWUP_MESSAGE_KIND,
         },
       });
       if (!approveOnly) followChosenMode(convId, relayMode, now);

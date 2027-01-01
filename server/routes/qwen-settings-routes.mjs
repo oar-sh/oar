@@ -56,6 +56,14 @@ export function registerQwenSettingsRoutes(app, { auth, io = null, qwenSettingsS
     try { return { ...settings, ...qwenImageCap.read() }; } catch { return settings; }
   };
 
+  // The cap fields a failed update had changed, written back as they were read.
+  const restoreCap = (change, before) => {
+    const back = { ok: true, present: true };
+    if (change.dailyCapUsd !== undefined) back.dailyCapUsd = before.imageDailyCapUsd;
+    if (change.allowToday !== undefined && change.allowToday !== before.imagesAllowedToday) back.allowToday = before.imagesAllowedToday;
+    try { qwenImageCap.write(back); } catch {}
+  };
+
   app.get('/api/settings/qwen', auth, (req, res) => {
     if (!service) return unavailable(res);
     res.setHeader('Cache-Control', 'no-store');
@@ -76,12 +84,16 @@ export function registerQwenSettingsRoutes(app, { auth, io = null, qwenSettingsS
     const capOnly = !parsed.ok && cap.present && parsed.error === 'No Qwen Image settings update provided';
     if (!parsed.ok && !capOnly) return res.status(400).json({ error: redact(parsed.error) });
     const refuse = (result) => res.status(400).json({ error: redact(result?.error || 'Failed to update the Qwen Image settings'), code: result?.code || null });
-    // Both halves are checked before either is written: a refused provider
-    // update leaves the cap as it was, and a cap that fails to save is
-    // written before the provider settings, so neither is left half saved.
+    // Both halves are checked before either is written, and the cap is
+    // written first: a cap that fails to save leaves the provider settings
+    // as they were, and an update that fails after it puts the cap back.
     if (!capOnly && cap.present && typeof service.check === 'function') {
       const checked = service.check(parsed);
       if (!checked?.ok) return refuse(checked);
+    }
+    let capBefore = null;
+    if (cap.present && !capOnly) {
+      try { capBefore = qwenImageCap.read(); } catch {}
     }
     if (cap.present) {
       try {
@@ -94,8 +106,16 @@ export function registerQwenSettingsRoutes(app, { auth, io = null, qwenSettingsS
     if (capOnly) {
       settings = service.describe();
     } else {
-      const result = service.update(parsed);
-      if (!result?.ok) return refuse(result);
+      let result;
+      try {
+        result = service.update(parsed);
+      } catch (error) {
+        result = { ok: false, error: String(error?.message || error) };
+      }
+      if (!result?.ok) {
+        if (capBefore) restoreCap(cap, capBefore);
+        return refuse(result);
+      }
       settings = result.settings;
     }
     const payload = withCap(settings);

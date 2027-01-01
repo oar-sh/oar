@@ -152,6 +152,8 @@ test('a switch-off card: Turn on again answers it; Show diff opens the change on
   assert.deepEqual({ ...diff.dataset }, { relayId: 'self', itemId: 'a1', pipelineId: 'ppl_1', pipelineRev: '3', inboxAction: 'pipeline-diff' });
   const script = buildAskCard(doc, ask('a2', { system: 'pipeline_access', options: ['Turn on again', 'Show diff'], pipeline: { id: 'ppl_1', key: 'demo', rev: 3, scriptId: 'pls_1', scriptName: 'room.py', scriptRev: 2 } }), { relay: SELF, now: NOW });
   assert.deepEqual({ ...script.querySelector('.inbox-pipeline-diff').dataset }, { relayId: 'self', itemId: 'a2', pipelineId: 'ppl_1', pipelineRev: '3', scriptId: 'pls_1', scriptRev: '2', inboxAction: 'pipeline-diff' });
+  const since = buildAskCard(doc, ask('a3', { system: 'pipeline_access', options: ['Turn on again', 'Show diff'], pipeline: { id: 'ppl_1', key: 'demo', rev: 3, baseRev: 1 } }), { relay: SELF, now: NOW });
+  assert.equal(since.querySelector('.inbox-pipeline-diff').dataset.pipelineBaseRev, '1', 'Show diff compares with the card\'s base');
   // Another card's "Show diff" is an answer like any option.
   const other = buildAskCard(doc, ask('a3', { options: ['Show diff'] }), { relay: SELF, now: NOW });
   assert.equal(other.querySelector('.inbox-choice').dataset.inboxAction, 'choice');

@@ -14,6 +14,7 @@ import { CLI_AGENT_PRINCIPAL, agentPrincipal } from '../services/relay-principal
 import { AGENT_DIRECT_SEND_RULES, setAgentSessionRefusalLogger } from '../services/agent-session-reach.mjs';
 import { writeConversationTools } from '../services/session-tools-service.mjs';
 import { AUTH_ERROR_CODES, agentDirectSendRefusal } from '../../shared/relay-route-policy.mjs';
+import { HOST_SCRIPT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 
 // An agent token's own POST /api/message: a prompt goes through relay_tool
 // send, where the loop guard, the hop and rate limits, the ask-mode card and
@@ -231,6 +232,26 @@ test('rule cliToken alone: the cli token prompts a session, a session\'s token d
   assert.equal(fx.count('queue', KILN), 1);
   assert.equal((await fx.send(WHEEL, { text: 'Wedge the clay' }, agentPrincipal(WHEEL))).status, 403);
   assert.equal((await fx.send(KILN, { text: 'Wedge the clay' }, agentPrincipal(WHEEL))).status, 403);
+});
+
+test('a direct send let through is a host script\'s: kind host-script, no origin, whatever the body claims; the person\'s has no kind', async () => {
+  const fx = boot({ rules: ONLY('cliToken') });
+  const row = (id) => fx.db.prepare('SELECT kind, origin_json AS origin FROM messages WHERE id = ?').get(id);
+  const forged = await fx.send(KILN, {
+    text: 'Wedge the clay',
+    kind: 'board-followup',
+    origin: { relayName: 'relay A', conversationId: 'conv-far', hops: 0 },
+  }, CLI_AGENT_PRINCIPAL);
+  assert.equal(forged.status, 200, JSON.stringify(forged.body));
+  assert.deepEqual(row(forged.body.messageId), { kind: HOST_SCRIPT_MESSAGE_KIND, origin: null });
+  const echo = fx.emitted.find((entry) => entry.event === 'user_message' && entry.payload.messageId === forged.body.messageId);
+  assert.equal(echo.payload.message.kind, HOST_SCRIPT_MESSAGE_KIND);
+  assert.equal('origin' in echo.payload.message, false);
+  const typed = await fx.send(KILN, { text: 'Fire the kiln', kind: 'host-script' }, undefined);
+  assert.equal(typed.status, 200, JSON.stringify(typed.body));
+  assert.deepEqual(row(typed.body.messageId), { kind: null, origin: null });
+  const own = fx.emitted.find((entry) => entry.event === 'user_message' && entry.payload.messageId === typed.body.messageId);
+  assert.equal('kind' in own.payload.message, false);
 });
 
 test('rule whileRelayToolOff alone: only a session with relay_tool off prompts directly', async () => {

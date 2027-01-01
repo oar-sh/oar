@@ -87,7 +87,7 @@ export function createGeminiPlanSettingsService(deps) {
   const quota = createAgyQuotaCheck({
     launch: () => (quotaDeps.cliSpawnDisabled
       ? { ok: false, code: 'gemini-plan.quota_check_failed', message: 'the relay runs with CLI spawns off' }
-      : (readSettings().enabled ? launch('usage') : { ok: false, code: 'gemini-plan.quota_check_failed', message: 'Gemini (Google AI plan) is switched off' })),
+      : (readSettings().enabled ? launch('usage') : { ok: false, code: 'gemini-plan.quota_check_failed', message: 'Antigravity is switched off' })),
     cwd: () => ensureProbeDir(deps.dataDir),
     now,
     ...(quotaDeps.run ? { run: quotaDeps.run } : {}),

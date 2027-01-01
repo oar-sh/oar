@@ -48,6 +48,9 @@ export async function createRelayQuestion({
  * Poll a card until it is answered, times out, is cancelled, or `signal`
  * aborts the wait. Resolves `{ answer, structuredAnswer, timedOut, aborted? }`.
  * Rejects only on the relay's own refusal (a 4xx, a card that does not exist).
+ * The timeout report names its reason ('deadline', 'aborted'); with
+ * `reportExpiry` a card the relay's sweep expired first is reported too
+ * ('expired'), so the relay can note a person-only card that closed unanswered.
  */
 export async function waitForRelayQuestion({
   api,
@@ -59,13 +62,14 @@ export async function waitForRelayQuestion({
   trimAnswer = true,
   now = Date.now,
   dbg = () => {},
+  reportExpiry = false,
 } = {}) {
   const started = now();
   const expired = { answer: QUESTION_TIMEOUT_CONTINUATION_TEXT, structuredAnswer: null, timedOut: true };
   let failedPolls = 0;
   while (true) {
     if (signal?.aborted) {
-      await api('POST', `/api/relay-question/${questionId}/timeout`, {}).catch(() => {});
+      await api('POST', `/api/relay-question/${questionId}/timeout`, { reason: 'aborted' }).catch(() => {});
       return { ...expired, aborted: true };
     }
     let question = null;
@@ -97,10 +101,13 @@ export async function waitForRelayQuestion({
           timedOut: false,
         };
       }
+      if (question.status === 'timed_out' && reportExpiry) {
+        await api('POST', `/api/relay-question/${questionId}/timeout`, { reason: 'expired' }).catch(() => {});
+      }
       if (question.status === 'timed_out' || question.status === 'cancelled') return { ...expired };
     }
     if (now() - started >= deadlineMs) {
-      await api('POST', `/api/relay-question/${questionId}/timeout`, {}).catch(() => {});
+      await api('POST', `/api/relay-question/${questionId}/timeout`, { reason: 'deadline' }).catch(() => {});
       return { ...expired };
     }
     await sleep(failedPolls ? Math.min(MAX_OUTAGE_POLL_MS, pollMs * 2 ** Math.min(failedPolls, 6)) : pollMs);

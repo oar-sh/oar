@@ -74,6 +74,16 @@ test('it needs this relay\'s instance id; a person acts with it, a peer with its
   assert.deepEqual(history.at(-1).actor, { kind: 'agent', relayId: OTHER_RELAY, conversationId: 'conv-far', calledAs: null, relayName: 'relay B' });
 });
 
+test('a note appended by a paired relay\'s agent is signed with its relay alone; the history keeps its session', () => {
+  const { service } = seeded();
+  service.appendSliceNote(peer('conv-far'), 'alpha', 's1', 'From afar.');
+  service.appendSliceNote(agent('conv-near'), 'alpha', 's1', 'From here.');
+  const notes = service.readProject('alpha').milestones[0].slices[0].notes;
+  assert.equal(notes, '_2026-12-01 10:00Z, agent on relay B:_ From afar.\n\n_2026-12-01 10:00Z, agent conv-near on relay A:_ From here.');
+  const appended = service.readHistory('alpha').entries.filter((row) => row.after?.appended);
+  assert.deepEqual(appended[0].actor, { kind: 'agent', relayId: OTHER_RELAY, conversationId: 'conv-far', calledAs: null, relayName: 'relay B' });
+});
+
 test('answers carry state, version and historySeq; onChange runs after commit, not on refusals or no-ops', () => {
   const changes = [];
   const { service, db } = seeded({ onChange: (change) => changes.push({ ...change, rows: historyCount(db) }) });

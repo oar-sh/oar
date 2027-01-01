@@ -83,7 +83,6 @@
   "newChat.models.newTag": "New",
   "newChat.models.notChecked": "Not checked yet",
   "newChat.models.openaiDiscoveryFailed": "GitHub models refreshed, but OpenAI model discovery failed. Cached OpenAI models were kept: {error}",
-  "newChat.models.planLabel": "{provider} ({plan} plan)",
   "newChat.picker.notReady": "{name} ({why})",
   "newChat.vision.imageWarning_one": "{model} may not read image — the image will be sent as a file reference instead.",
   "newChat.vision.imageWarning_other": "{model} may not read images — the images will be sent as a file reference instead.",

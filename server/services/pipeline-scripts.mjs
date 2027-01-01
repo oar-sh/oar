@@ -12,6 +12,11 @@
  *   `run.id` / `run.marker` / `run.relay` (this relay's name, read as the step
  *   starts; the script gets it as OAR_RELAY, on a paired relay too); any
  *   problem fails the step (`placeholder`) before anything runs.
+ * - Untrusted values (shared/pipeline-untrusted.mjs): a placeholder of
+ *   `command`, `program`, `args` or the executor's `cwd` that reads one fails
+ *   the step (`executor_untrusted`) before anything runs; such data goes in as
+ *   a wired input (OAR_STEP_INPUTS). A step with a marked input marks all its
+ *   outputs (UNTRUSTED_OUTPUTS_STATE), so they pick no later model or cwd.
  * - A stored script (`script:` instead of `command`): the step runs the
  *   revision its run keeps (the run's `scripts`, taken with its revision), never
  *   a newer one. Its program is found when it starts, the run's scripts are
@@ -58,6 +63,7 @@ import { SCRIPT_CMD_UNSAFE_RE, SCRIPT_REF_RELAY, scriptRefRelayText } from '../.
 import { PLACEHOLDER_RUN_FIELDS, isEmptyForDefault, placeholderDefault, placeholderPattern } from '../../shared/pipeline-placeholders.mjs';
 import { FILE_PORT_TYPES, checkPortDef, listItemPort, segmentOutputPorts } from '../../shared/pipeline-ports.mjs';
 import { stripSgr } from '../../shared/task-output-text.mjs';
+import { UNTRUSTED_OUTPUTS_STATE, untrustedMarks, untrustedPlaceholders, untrustedReads, upstreamMarkedRefs } from '../../shared/pipeline-untrusted.mjs';
 import {
   REMOTE_RELAY_ERROR_CODES,
   REMOTE_RELAY_LOCAL_ALIAS,
@@ -434,6 +440,22 @@ export function createPipelineScripts({
       ports: segmentOutputPorts(ctx.segment),
       inputs,
     };
+  }
+
+  // What runs, and where, takes no untrusted value; a marked input marks the step's outputs. The refusal, or null.
+  function checkMarks(ctx) {
+    let rows = null;
+    try { rows = engine.readRun(ctx.run.id)?.steps; } catch { rows = null; }
+    if (!Array.isArray(rows)) return 'the run could not be read, so it is not known which of its values are untrusted; the script was not started';
+    const marks = untrustedMarks(ctx.model, { inputs: ctx.run?.trigger?.untrusted, refs: upstreamMarkedRefs(rows, ctx.step) });
+    const textsOf = (value) => (typeof value === 'string' ? [value] : Array.isArray(value) ? value.flatMap(textsOf) : isMap(value) ? Object.values(value).flatMap(textsOf) : []);
+    const fields = { command: ctx.segment.command, program: ctx.segment.program, args: ctx.segment.args, cwd: resolveExecutor(ctx.model, ctx.step.segment).cwd };
+    for (const [field, value] of Object.entries(fields)) {
+      const refs = [...new Set(textsOf(value).flatMap((entry) => untrustedPlaceholders(ctx.segment, marks, entry)).map((read) => read.ref))];
+      if (refs.length) return `the ${field} reads untrusted text (${refs.join(', ')}): an untrusted value can't build what a script runs or where; wire it as an input instead`;
+    }
+    if (untrustedReads({ inputs: ctx.segment.inputs }, marks).length) ctx.setState({ [UNTRUSTED_OUTPUTS_STATE]: segmentOutputPorts(ctx.segment).map((port) => port.name) });
+    return null;
   }
 
   async function startHere(ctx, plan) {
@@ -823,6 +845,8 @@ export function createPipelineScripts({
       if (stored && !isLocalRelayName(relayName, selfName())) {
         return ctx.fail({ code: SCRIPT_REF_RELAY, message: scriptRefRelayText(relayName) });
       }
+      const untrusted = checkMarks(ctx);
+      if (untrusted) return ctx.fail({ code: 'executor_untrusted', message: untrusted });
       let plan = prepare(ctx);
       if (!plan.ok) return ctx.fail(failureOf(plan));
       const where = stored ? { local: true } : resolveRelay(plan.relayName);

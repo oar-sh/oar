@@ -12,12 +12,13 @@ import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 //   { kind: 'step', conversationId }          a step token: that session's step_result alone
 //   { kind: 'internal' }                      a call the relay makes to itself
 //   { kind: 'internal', origin: 'pipelines', conversationId }  a pipeline image step's call: that step's session alone
+//   { kind: 'pairing', codeId, entryId, relayId }  a relay pairing code: the pairing routes, for the one relay it pairs
 //
 // The tag lives in a WeakMap, so nothing sent over HTTP can claim it, and the
 // lookup walks the prototype chain: a route that re-dispatches with
 // `Object.create(req)` (the billing switch) keeps the caller it had.
 
-export const PRINCIPAL_KINDS = Object.freeze(['owner', 'browser', 'agent', 'peer', 'internal', 'step']);
+export const PRINCIPAL_KINDS = Object.freeze(['owner', 'browser', 'agent', 'peer', 'internal', 'step', 'pairing']);
 const PERSON_KINDS = new Set(['owner', 'browser']);
 const MAX_PROTOTYPE_DEPTH = 32;
 

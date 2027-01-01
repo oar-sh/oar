@@ -67,7 +67,7 @@ test('the defaults: Singapore, International, off, no key', () => {
   assert.equal(described.scope, 'international');
   assert.equal(described.host, null);
   assert.deepEqual(described.regions.map((region) => region.id), QWEN_REGION_IDS);
-  assert.equal(described.frankfurtNote, 'Frankfurt runs under the Global scope; it is not an EU-only option.');
+  assert.equal(described.frankfurtNote, 'Frankfurt runs under the Global scope; it is not an EU-only option.'); // i18n-ignore: the relay's own constant (shared/qwen-image.mjs), not a catalog text
   assert.equal('apiKey' in described, false);
 });
 

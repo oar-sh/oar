@@ -155,3 +155,69 @@ test('the kind word of a file entry shows in the UI language; an unknown kind sh
   assert.equal((source.match(/\$\{fileKindLabel\(String\(child\.previewKind \|\| 'file'\)\)\} · /g) || []).length, 2);
   assert.match(source, /fileKindLabel\(String\(payload\.kind \|\| 'text'\)\)\.toUpperCase\(\)/);
 });
+
+// The source of one exported function, runnable with the names it reads.
+function runnable(name, deps) {
+  const whole = functionBody(readSource('./attachments-view.js'), name).replace(/^export /, '');
+  const body = whole.slice(0, whole.indexOf('\n}\n') + 2);
+  return new Function(...Object.keys(deps), `${body}\nreturn ${name};`)(...Object.values(deps));
+}
+
+test('a breadcrumb drawn again with the same folder keeps its chips, so they are never swapped under a look', () => {
+  // Opening the browser re-fetches the root, walks the restore and loads the
+  // open folder's children, and each pass drew the breadcrumb anew: a crumb
+  // found a moment before was detached when it was counted.
+  let writes = 0;
+  let html = '';
+  const host = {
+    get innerHTML() { return html; },
+    set innerHTML(value) { writes += 1; html = value; },
+    get firstElementChild() { return html ? {} : null; },
+  };
+  const state = { rootName: 'repo', currentPath: 'src/app', activeRoot: 'workspace' };
+  const render = runnable('renderRepoBreadcrumb', {
+    repoBrowserState: state,
+    document: { getElementById: (id) => (id === 'repo-folder-breadcrumb' ? host : null) },
+    escHtml: (value) => String(value),
+    t: (_key, fallback) => fallback,
+  });
+  render();
+  render();
+  render();
+  assert.equal(writes, 1);
+  assert.match(html, /data-repo-nav-dir="src\/app"/);
+  state.currentPath = 'src';
+  render();
+  assert.equal(writes, 2);
+  assert.doesNotMatch(html, /data-repo-nav-dir="src\/app"/);
+});
+
+test('a folder pick answered after a newer pick draws nothing', async () => {
+  const pending = new Map();
+  const drawn = [];
+  const state = {
+    nodeMap: new Map([['a', { type: 'dir' }], ['b', { type: 'dir' }]]),
+    expandedPaths: new Set(),
+    collapsedPaths: new Set(),
+    currentPath: '',
+  };
+  const setPath = runnable('setRepoCurrentPath', {
+    repoBrowserState: state,
+    normalizeRepoPath: (value) => value,
+    repoAncestorPaths: () => [],
+    ensureRepoChildrenLoaded: (path) => new Promise((resolve) => pending.set(path, resolve)),
+    renderRepoBreadcrumb: () => drawn.push(state.currentPath),
+    renderRepoFolder: () => {},
+    updateRepoTreeSelection: () => {},
+    syncRepoTreeToCurrentPath: () => {},
+    updateRepoCwdPickBar: () => {},
+    updateRepoToolbarUi: () => {},
+  });
+  const first = setPath('a');
+  const second = setPath('b');
+  pending.get('b')(true);
+  await second;
+  pending.get('a')(true);
+  await first;
+  assert.deepEqual(drawn, ['b']);
+});

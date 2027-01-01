@@ -377,6 +377,38 @@ test('the read adds up progress and merged counts per group, and each slice name
   for (const key of ['s1', 's2', 's3']) assert.equal(sliceOf(service, key).releaseGroupId, view.id, key);
 });
 
+test('a released group is frozen to what it shipped: a slice added to its milestone later is in no group; one sent back stays and is open', () => {
+  const { service, db } = seeded();
+  service.addReleaseGroup(owner, 'alpha', { key: 'r' });
+  service.setReleaseMembers(owner, 'alpha', 'r', { add: { milestones: ['m1'] } });
+  setMerged(db, 's1', okMerged);
+  service.setSliceState(owner, 'alpha', 's2', { state: 'dropped', note: 'later' });
+  service.closeRelease(owner, 'alpha', 'r', { commit: RELEASE_COMMIT });
+  const before = group(service, 'r');
+  service.addSlice(owner, 'alpha', { milestone: 'm1', key: 's4', title: 'Four' });
+  const after = group(service, 'r');
+  assert.deepEqual([after.effective, after.merged, after.open, after.progress, after.release], [before.effective, before.merged, before.open, before.progress, before.release]);
+  assert.deepEqual(after.merged, { merged: 1, pending: 0, dropped: 1, total: 2 });
+  assert.equal(sliceOf(service, 's4').releaseGroupId, null, 'in no group until it is put in one');
+  assert.equal(sliceOf(service, 's1').releaseGroupId, after.id);
+  // An open group takes it as before.
+  service.addReleaseGroup(owner, 'alpha', { key: 'next' });
+  service.setReleaseMembers(owner, 'alpha', 'next', { add: { slices: ['s4'] } });
+  assert.equal(sliceOf(service, 's4').releaseGroupId, group(service, 'next').id);
+  assert.deepEqual(group(service, 'r').effective, before.effective);
+  // A shipped slice sent back stays in the released group and shows as open there.
+  setMerged(db, 's1', null);
+  db.prepare(`UPDATE project_slices SET state = 'in_progress' WHERE key = 's1'`).run();
+  const sentBack = group(service, 'r');
+  assert.deepEqual(sentBack.open.map((slice) => [slice.key, slice.state]), [['s1', 'in_progress']]);
+  assert.deepEqual(sentBack.release.shipped.map((slice) => slice.key), ['s1']);
+  // Reopened, the group is live again: its milestone's new slices join unless they are in another group.
+  service.addSlice(owner, 'alpha', { milestone: 'm1', key: 's5', title: 'Five' });
+  service.reopenRelease(owner, 'alpha', 'r');
+  assert.equal(sliceOf(service, 's5').releaseGroupId, group(service, 'r').id);
+  assert.equal(sliceOf(service, 's4').releaseGroupId, group(service, 'next').id);
+});
+
 test('without migration 0084 the project reads with no groups and writes refuse plainly', () => {
   const { service } = seeded({ tables: false });
   assert.deepEqual(read(service).releaseGroups, []);
@@ -415,6 +447,37 @@ test('next_slice prefers the open groups\' slices by group place, then the rest 
   service.parkMilestone(owner, 'alpha', 'm1');
   next = service.nextSlice('alpha');
   assert.equal(next.slice, null);
+});
+
+test('next_slice takes the open groups in release order, whatever their stored order; a released group is passed by', () => {
+  const { service, db } = seeded();
+  service.addSlice(owner, 'alpha', { milestone: 'm2', key: 's4', title: 'Four' });
+  for (const key of ['s1', 's2', 's3', 's4']) service.setSliceState(owner, 'alpha', key, { state: 'ready' });
+  // Added oldest first, each at the top: stored (and shown) newest first.
+  for (const key of ['0.9.53', '0.9.54', '0.9.55', '0.9.56']) {
+    service.addReleaseGroup(owner, 'alpha', { key });
+    service.updateReleaseGroup(owner, 'alpha', key, { after: '' });
+  }
+  assert.deepEqual(read(service).releaseGroups.map((g) => g.key), ['0.9.56', '0.9.55', '0.9.54', '0.9.53']);
+  const member = { '0.9.56': 's1', '0.9.55': 's2', '0.9.54': 's3', '0.9.53': 's4' };
+  for (const [key, slice] of Object.entries(member)) service.setReleaseMembers(owner, 'alpha', key, { add: { slices: [slice] } });
+  let next = service.nextSlice('alpha');
+  assert.equal(next.slice.key, 's4');
+  assert.equal(next.releaseGroup.key, '0.9.53');
+  service.setSliceState(owner, 'alpha', 's4', { state: 'in_progress' });
+  assert.equal(service.nextSlice('alpha').releaseGroup.key, '0.9.54');
+  // Released, 0.9.54 ranks no more: its slice, ready again, comes after the open groups'.
+  setMerged(db, 's3', okMerged);
+  service.closeRelease(owner, 'alpha', '0.9.54', { commit: RELEASE_COMMIT });
+  db.prepare(`UPDATE project_slices SET state = 'ready' WHERE key = 's3'`).run();
+  next = service.nextSlice('alpha');
+  assert.equal(next.slice.key, 's2');
+  assert.equal(next.releaseGroup.key, '0.9.55');
+  // A key that is no version ranks after the versions, in its stored place among such keys.
+  service.addReleaseGroup(owner, 'alpha', { key: 'someday' });
+  service.updateReleaseGroup(owner, 'alpha', 'someday', { after: '' });
+  service.setReleaseMembers(owner, 'alpha', 'someday', { add: { slices: ['s2'] } });
+  assert.equal(service.nextSlice('alpha').releaseGroup.key, '0.9.56');
 });
 
 test('deleting the project takes its groups and members with it', () => {

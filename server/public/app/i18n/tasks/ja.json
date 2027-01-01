@@ -25,7 +25,7 @@
   "tasks.console.olderNotLoaded": "古い出力は未読み込み",
   "tasks.console.snapshot": "最後の 8 KB、3 秒ごとに再読み込み",
   "tasks.console.task": "タスク",
-  "tasks.console.waiting": "ワーカーが出力を送るのを待っています…",
+  "tasks.console.waiting": "ワーカーが出力を送るのを待機中…",
   "tasks.console.workerOffline": "セッションのワーカーが接続されていないため、今は出力を読み取れません。",
   "tasks.day.today": "今日",
   "tasks.day.yesterday": "昨日",

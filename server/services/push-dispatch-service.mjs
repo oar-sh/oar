@@ -33,6 +33,7 @@ export const NEW_SIGNIN_COALESCE_MS = 5 * 60 * 1000;
 export const NEW_SIGNIN_OPEN_PATH = '?settings=security';
 // A linked browser (via `browser_link`) opens Settings → Browser link.
 export const BROWSER_LINKED_OPEN_PATH = '?settings=browser-link';
+export const RELAY_PAIRED_OPEN_PATH = '?settings=relays';
 const NEW_SIGNIN_VIA_LABELS = Object.freeze({
   token: (l) => tServer(l, 'push.signIn.viaToken', 'the relay token'),
   code: (l) => tServer(l, 'push.signIn.viaCode', 'a sign-in link'),
@@ -896,8 +897,25 @@ export function createPushDispatchService({
     });
   }
 
+  /**
+   * A relay paired via a pairing code from the terminal (`oar url --pair`),
+   * at read access: the sign-in notices' devices hear of it, as of a new
+   * sign-in. `name` is the one the other relay gave itself.
+   */
+  function notifyRelayPaired({ name = '' } = {}) {
+    const shown = String(name || '').trim() || 'OAR';
+    return dispatch({
+      type: 'newSignIn',
+      title: (l) => tServer(l, 'push.relayPaired.title', 'Relay paired'),
+      body: (l) => tServer(l, 'push.relayPaired.bodyRead', '{name} was paired via a pairing code from the terminal, with read access; raise it in Settings → Relays. Not you? Remove it there.', { name: shown }),
+      bypassActiveSuppression: true,
+      data: { count: 1, quiet: false, open: RELAY_PAIRED_OPEN_PATH },
+    });
+  }
+
   return {
     notifyNewSignIn,
+    notifyRelayPaired,
     notifyHostSuspend,
     notifyRelayRestart,
     notifyStorageHold,

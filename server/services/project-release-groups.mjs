@@ -23,9 +23,12 @@
 // right `slices` (the plan right; a peer agent with it too). The safe
 // defaults beyond that: only the owner closes a group with no slices, and
 // only the owner reopens a released group. A released group takes no new
-// items; its items may move out (its record of what shipped stays).
+// items; its items may move out (its record of what shipped stays). It is
+// frozen to that record: a slice added to a member milestone after the
+// release is in no group until it is put in one.
 
 import { mergedMarkCurrent, mergedMarkEvidence, releaseMergedStale, releaseMergedState } from '../public/app/project-merged-mark.mjs';
+import { releaseGroupsInOrder } from './project-release-display-order.mjs';
 
 export const RELEASE_GROUP_ID_PREFIX = 'rel_';
 export const RELEASE_STATES = Object.freeze(['open', 'released']);
@@ -70,8 +73,10 @@ export { mergedMarkCurrent, mergedMarkEvidence, releaseMergedStale, releaseMerge
  * Where each slice belongs: Map(sliceId → groupId | null), from the
  * project's member rows ({ group_id, kind, item_id }) and slices
  * ({ id, milestone_id }). Also the parts: milestoneGroup, sliceOwn.
+ * `frozen` (releaseSnapshots): a released group keeps only the slices its
+ * release recorded; one that came to a member milestone later is in no group.
  */
-export function releaseMembership(members, slices) {
+export function releaseMembership(members, slices, frozen = null) {
   const milestoneGroup = new Map();
   const sliceOwn = new Map();
   for (const row of members || []) {
@@ -81,21 +86,40 @@ export function releaseMembership(members, slices) {
   const effective = new Map();
   for (const slice of slices || []) {
     const milestoneId = slice.milestone_id ?? slice.milestoneId;
-    effective.set(slice.id, sliceOwn.has(slice.id) ? sliceOwn.get(slice.id) : (milestoneGroup.get(milestoneId) || null));
+    const groupId = sliceOwn.has(slice.id) ? sliceOwn.get(slice.id) : (milestoneGroup.get(milestoneId) || null);
+    effective.set(slice.id, groupId && frozen?.has(groupId) && !frozen.get(groupId).has(slice.id) ? null : groupId);
   }
   return { effective, milestoneGroup, sliceOwn };
 }
+
+/**
+ * Map(groupId → Set(sliceId)) of the released groups: the slices each
+ * release recorded (shipped and dropped). A released group without a
+ * readable record is left out (it reads live, as before).
+ */
+export function releaseSnapshots(groups) {
+  const frozen = new Map();
+  for (const group of groups || []) {
+    if (group.state !== 'released') continue;
+    const release = isPlainRecord(group.release) ? group.release : parseJson(group.release_json);
+    if (!isPlainRecord(release) || !Array.isArray(release.shipped)) continue;
+    frozen.set(group.id, new Set([...release.shipped, ...(Array.isArray(release.dropped) ? release.dropped : [])].map((item) => item?.sliceId).filter(Boolean)));
+  }
+  return frozen;
+}
+
+const isPlainRecord = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * Release notes to start from: a heading with the version (else the group's
  * key), then per milestone in project order its merged slices as
  * "- Title (KEY)". Dropped and unmerged slices are left out. Pure.
  */
-export function releaseNotesDraft({ heading, milestones = [], slices = [] }) {
+export function releaseNotesDraft({ heading, milestones = [], slices = [], checkedOnly = false }) {
   const lines = [`## ${text(heading) || 'Release'}`];
   const byMilestone = new Map();
   for (const slice of slices) {
-    if (slice.state === 'dropped' || releaseMergedState(slice) !== 'merged') continue;
+    if (slice.state === 'dropped' || releaseMergedState(slice, { checkedOnly }) !== 'merged') continue;
     const milestoneId = slice.milestone_id ?? slice.milestoneId;
     if (!byMilestone.has(milestoneId)) byMilestone.set(milestoneId, []);
     byMilestone.get(milestoneId).push(slice);
@@ -412,10 +436,12 @@ export function createReleaseGroups(frame) {
     return slices.filter((slice) => effective.get(slice.id) === groupId);
   }
 
-  function openOf(slices) {
+  function openOf(slices, checkedOnly) {
+    const merged = (slice) => releaseMergedState(slice, { checkedOnly });
     return slices
-      .filter((slice) => slice.state !== 'dropped' && releaseMergedState(slice) !== 'merged')
-      .map((slice) => ({ id: slice.id, key: slice.key, title: slice.title, state: slice.state, merged: releaseMergedState(slice), ...(releaseMergedStale(slice) ? { stale: true } : {}) }));
+      .filter((slice) => slice.state !== 'dropped' && merged(slice) !== 'merged')
+      .map((slice) => ({ id: slice.id, key: slice.key, title: slice.title, state: slice.state, merged: merged(slice),
+        ...(releaseMergedStale(slice) ? { stale: true } : {}), ...(releaseMergedState(slice) === 'merged' ? { externalUnchecked: true } : {}) }));
   }
 
   function notesText(value) {
@@ -449,15 +475,17 @@ export function createReleaseGroups(frame) {
       if (tag && !isValidBranchName(tag)) fail(errors.invalid, 'tag is not a valid git ref name', { field: 'tag' });
       const slices = groupSlices(project.id, group.id);
       if (!slices.length) needPerson(ctx.actor, 'closing a release group with no slices');
-      const open = openOf(slices);
+      const checkedOnly = parseJson(project.repo_json)?.externalChecked === true;
+      const open = openOf(slices, checkedOnly);
       if (open.length) {
-        const held = (slice) => (slice.merged === 'pending' ? 'merge pending' : (slice.stale ? 'not merged: its merged mark is of earlier work' : 'not merged'));
+        const held = (slice) => (slice.merged === 'pending' ? 'merge pending' : (slice.externalUnchecked ? 'not merged: its external evidence is unchecked'
+          : (slice.stale ? 'not merged: its merged mark is of earlier work' : 'not merged')));
         const names = open.map((slice) => `${slice.key} (${slice.state}, ${held(slice)})`).join(', ');
         fail(RELEASE_ERRORS.notDone, `not merged or dropped: ${names}`, { releaseGroupId: group.id, open });
       }
       const milestones = repo.milestonesOf(project.id);
       const milestoneOf = new Map(milestones.map((row) => [row.id, row]));
-      const draft = releaseNotesDraft({ heading: releaseVersion, milestones, slices });
+      const draft = releaseNotesDraft({ heading: releaseVersion, milestones, slices, checkedOnly });
       const notes = input.notes == null ? draft.trim() : notesText(input.notes);
       const release = {
         releaseVersion,
@@ -528,13 +556,14 @@ export function createReleaseGroups(frame) {
    * (`open`), the release (released) or the notes draft (open); and the
    * slice → group map the slice views take (`effective`).
    */
-  function releaseRead(projectId, milestones, slices, { parked = new Set() } = {}) {
+  function releaseRead(projectId, milestones, slices, { parked = new Set(), checkedOnly = false } = {}) {
     const groups = repo.releaseGroupsOf(projectId);
-    const { effective, milestoneGroup, sliceOwn } = releaseMembership(repo.releaseMembersOf(projectId), slices);
+    // A released group is frozen to what it shipped (releaseSnapshots).
+    const { effective, milestoneGroup, sliceOwn } = releaseMembership(repo.releaseMembersOf(projectId), slices, releaseSnapshots(groups));
     const views = groups.map((group) => {
       const own = slices.filter((slice) => effective.get(slice.id) === group.id);
-      const mergedCount = own.filter((slice) => slice.state !== 'dropped' && releaseMergedState(slice) === 'merged').length;
-      const pending = own.filter((slice) => slice.state !== 'dropped' && releaseMergedState(slice) === 'pending').length;
+      const mergedCount = own.filter((slice) => slice.state !== 'dropped' && releaseMergedState(slice, { checkedOnly }) === 'merged').length;
+      const pending = own.filter((slice) => slice.state !== 'dropped' && releaseMergedState(slice, { checkedOnly }) === 'pending').length;
       const dropped = own.filter((slice) => slice.state === 'dropped').length;
       const groupMilestones = milestones.filter((m) => milestoneGroup.get(m.id) === group.id).map((m) => m.id);
       return {
@@ -553,9 +582,9 @@ export function createReleaseGroups(frame) {
         effective: own.map((slice) => slice.id),
         progress: progressOf(own.filter((slice) => !parked.has(slice.milestone_id))),
         merged: { merged: mergedCount, pending, dropped, total: own.length },
-        open: openOf(own),
+        open: openOf(own, checkedOnly),
         release: group.state === 'released' ? parseJson(group.release_json) : null,
-        notesDraft: group.state === 'open' ? releaseNotesDraft({ heading: group.key, milestones, slices: own }) : null,
+        notesDraft: group.state === 'open' ? releaseNotesDraft({ heading: group.key, milestones, slices: own, checkedOnly }) : null,
       };
     });
     return { groups: views, effective, byId: new Map(groups.map((group) => [group.id, group])) };
@@ -569,11 +598,13 @@ export function createReleaseGroups(frame) {
   }
 
   /**
-   * next_slice's order: Map(sliceId → rank), the open groups' slices by the
-   * group's position (lower first); slices of no open group are not in it.
+   * next_slice's order: Map(sliceId → rank), the open groups' slices in
+   * release order (oldest version first, whatever order the page shows;
+   * keys that are no version after them in their stored order); slices of
+   * no open group are not in it.
    */
   function nextSliceRanks(projectId, slices) {
-    const groups = repo.releaseGroupsOf(projectId).filter((group) => group.state === 'open');
+    const groups = releaseGroupsInOrder(repo.releaseGroupsOf(projectId).filter((group) => group.state === 'open'), 'oldest');
     if (!groups.length) return { rank: new Map(), groups: new Map() };
     const position = new Map(groups.map((group, index) => [group.id, index]));
     const { effective } = releaseMembership(repo.releaseMembersOf(projectId), slices);

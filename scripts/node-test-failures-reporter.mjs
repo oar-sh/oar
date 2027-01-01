@@ -49,6 +49,9 @@ async function* failuresOnly(source, { isTTY, progress, now }) {
   const names = new Map(); // file -> [name at nesting 0, 1, …]
   const stderr = new Map(); // file -> text (tail)
   const failedFiles = new Set();
+  // file -> { count, where, name } of its first cancelled test: a cancel is
+  // red like a failure (a test the runner gave up on proved nothing).
+  const cancelled = new Map();
   let failures = 0;
   let summary = null;
   const startedAt = now();
@@ -75,6 +78,11 @@ async function* failuresOnly(source, { isTTY, progress, now }) {
     } else if (type === 'test:fail') {
       failedFiles.add(data.file);
       const error = data.details?.error;
+      if (error?.failureType === 'cancelledByParent') {
+        const seen = cancelled.get(data.file);
+        if (seen) seen.count += 1;
+        else cancelled.set(data.file, { count: 1, where: data.line ? `${rel(data.file)}:${data.line}` : rel(data.file), name: data.name });
+      }
       // A suite or file that failed only because a test inside it did is
       // already reported through that test.
       if (error?.failureType !== 'subtestsFailed') {
@@ -109,10 +117,13 @@ async function* failuresOnly(source, { isTTY, progress, now }) {
     if (!text) continue;
     yield `\n── stderr of ${rel(file)} (tail) ──\n${text}\n`;
   }
+  for (const [file, first] of cancelled) {
+    yield `\n✖ cancelled: ${first.count} test(s) in ${rel(file)}, the first at ${first.where}\n  ${first.name}\n`;
+  }
 
   if (summary) {
     const c = summary.counts;
-    const status = summary.success ? 'ok' : 'FAILED';
+    const status = summary.success && !c.cancelled ? 'ok' : 'FAILED';
     yield `\n${status}: ${c.passed} passed, ${c.failed} failed, ${c.cancelled} cancelled, ${c.skipped} skipped, ${c.todo} todo`
       + ` (${c.tests} tests, ${Math.round(summary.duration_ms / 1000)}s)\n`;
   } else {

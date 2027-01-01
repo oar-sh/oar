@@ -103,6 +103,19 @@ function toText(value) {
   return String(value ?? '').trim();
 }
 
+/**
+ * A relay id a pairing code may bind to: a plain token as relays make them
+ * (a UUID), given as it is; never empty, cut, spaced or with other signs.
+ */
+export function pairCodeRelayIdOk(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/.test(value);
+}
+
+/** A name another relay gives itself, as it may be shown: no line breaks or control characters, 60 at most. */
+export function pairingName(value) {
+  return toText(String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')).slice(0, 60);
+}
+
 function isoOrNull(value) {
   const text = toText(value);
   return text && !Number.isNaN(Date.parse(text)) ? text.slice(0, 40) : null;
@@ -347,6 +360,9 @@ export function createPeerKeyService({
   randomBytes = crypto.randomBytes,
   // The local Inbox item on an entry's first refused claim (a re-render).
   onRefusalNotice = () => {},
+  // Relay pairing codes (remote-relay-pairing.mjs createRelayPairCodes): a
+  // `pairing` principal delivers, asks and mints for the entry its code made alone.
+  pairCodes = null,
 } = {}) {
   // hash → { entryId, keySeq }; entryId → snapshot of the entry's fields auth needs.
   let index = new Map();
@@ -502,6 +518,8 @@ export function createPeerKeyService({
       if (!principal.checkOnly) noteKeyUse(principal);
       return false;
     }
+    // A pairing code speaks for the relay it is bound to: its routes check that.
+    if (principal?.kind === 'pairing') return false;
     if (CLAIM_NEUTRAL_ROUTES.has(route)) return false;
     // An agent token's own request speaks for no relay: its claim is
     // ignored where origins are read (readRemoteRelayRequest), so it is not
@@ -666,7 +684,7 @@ export function createPeerKeyService({
    * (the issuer holds this relay's token, or the person).
    */
   async function handleDelivery(principal, body = {}) {
-    if (principal?.kind !== 'peer' && principal?.kind !== 'owner' && principal?.kind !== 'browser') {
+    if (principal?.kind !== 'peer' && principal?.kind !== 'owner' && principal?.kind !== 'browser' && principal?.kind !== 'pairing') {
       return { status: 403, body: { error: 'Only the relay that made a key delivers it', code: REMOTE_RELAY_ERROR_CODES.peerScope } };
     }
     const input = body && typeof body === 'object' ? body : {};
@@ -674,6 +692,7 @@ export function createPeerKeyService({
     const key = toText(input.key);
     const seq = nonNegativeInt(input.seq, -1);
     if (!issuer || !isPeerKeyValue(key) || seq < 1) return { status: 400, body: { error: 'issuer, seq and key are required', code: REMOTE_RELAY_ERROR_CODES.invalidInput } };
+    if (principal.kind === 'pairing' && !pairCodeEntry(principal, issuer)) return pairCodeRefused();
     if (principal.kind === 'peer' && toText(principal.relayId) !== issuer) {
       try { logger?.warn?.(`[remote-relays] "${toText(principal.name) || principal.entryId}" delivered a key in another relay's name; refused.`); } catch {}
       return { status: 403, body: { error: 'A paired relay delivers only the keys it made itself', code: REMOTE_RELAY_ERROR_CODES.originMismatch } };
@@ -681,7 +700,7 @@ export function createPeerKeyService({
     const matches = registry.list().filter((entry) => entry.relayId === issuer);
     if (matches.length !== 1) return { status: 404, body: { error: 'No single paired relay with that id', code: REMOTE_RELAY_ERROR_CODES.notFound } };
     const entry = matches[0];
-    if (principal.kind === 'peer' && principal.entryId !== entry.id) {
+    if ((principal.kind === 'peer' || principal.kind === 'pairing') && principal.entryId !== entry.id) {
       return { status: 403, body: { error: 'A paired relay delivers only the keys it made itself', code: REMOTE_RELAY_ERROR_CODES.originMismatch } };
     }
     if (entry.identityHold) return { status: 409, body: { error: 'This relay holds that pairing until its owner confirms a changed identity', code: REMOTE_RELAY_ERROR_CODES.peerKeyRequired } };
@@ -719,6 +738,26 @@ export function createPeerKeyService({
     } finally {
       deliveriesInFlight.delete(entry.id);
     }
+  }
+
+  /**
+   * The entry a pairing code made, when `principal`'s code is still the open
+   * one, is bound, and (given) `relayId` is the relay it is bound to; else
+   * null, and the code ends (a call for another relay is a replay or a leak).
+   */
+  function pairCodeEntry(principal, relayId = null) {
+    const slot = pairCodes?.slotOf(principal);
+    const entry = slot?.entryId && slot.entryId === principal.entryId ? registry.get(slot.entryId) : null;
+    if (entry && entry.relayId === slot.relayId && (relayId == null || toText(relayId) === slot.relayId)) return entry;
+    if (slot) {
+      pairCodes.endFor(principal, 'refused');
+      try { logger?.warn?.('[remote-relays] a pairing code was used for another relay, or before its relay was introduced; it was refused and ended.'); } catch {}
+    }
+    return null;
+  }
+
+  function pairCodeRefused() {
+    return { status: 403, body: { error: 'The pairing code does not pair that relay, or has ended', code: REMOTE_RELAY_ERROR_CODES.forbidden } };
   }
 
   async function checkAndStore(entry, { key, seq, at }) {
@@ -898,6 +937,11 @@ export function createPeerKeyService({
     let person = false;
     if (principal?.kind === 'peer') {
       entry = registry.get(principal.entryId);
+    } else if (principal?.kind === 'pairing') {
+      // The entry its code made alone, at the minute's cap; the key it asks
+      // for, once answered, ends the code.
+      entry = pairCodeEntry(principal, body?.relayId == null ? null : body.relayId);
+      if (!entry) return pairCodeRefused();
     } else if (principal?.kind === 'owner' || principal?.kind === 'browser') {
       person = true;
       const relayId = toText(body?.relayId);
@@ -915,8 +959,9 @@ export function createPeerKeyService({
     lastRequestAt.set(entry.id, at);
     const result = relink
       ? await (inFlight.get(entry.id) || renew(entry.id, { reason: 'relinked' }))
-      : await issueTo(entry.id, { reason: 'requested' });
+      : await issueTo(entry.id, { reason: principal.kind === 'pairing' ? 'pairing code' : 'requested' });
     if (!result.ok) return { status: 409, body: { error: result.error, code: REMOTE_RELAY_ERROR_CODES.peerKeyRequired } };
+    if (principal.kind === 'pairing') pairCodes?.endFor(principal, 'paired');
     return { status: 200, body: { ok: true, delivered: true } };
   }
 
@@ -929,28 +974,48 @@ export function createPeerKeyService({
    * gets 409 ALREADY_LISTED: its key comes the usual way.
    */
   function mintInbound(principal, body = {}) {
-    if (principal?.kind !== 'owner' && principal?.kind !== 'browser') {
+    const byCode = principal?.kind === 'pairing';
+    if (principal?.kind !== 'owner' && principal?.kind !== 'browser' && !byCode) {
       return { status: 403, body: { error: 'Only the person signed in to this relay gives out an inbound-only key', code: REMOTE_RELAY_ERROR_CODES.forbidden } };
     }
+    // A pairing code makes one new holder and is then spent: a code that was
+    // bound already (or has ended) gives out no key.
+    const slot = byCode ? pairCodes?.slotOf(principal) : null;
+    if (byCode && (!slot || slot.relayId)) {
+      if (slot) pairCodes.endFor(principal, 'refused');
+      return pairCodeRefused();
+    }
+    const refuse = (response) => {
+      if (byCode) {
+        pairCodes.endFor(principal, 'refused');
+        try { logger?.warn?.(`[remote-relays] a pairing code was refused (${response.body.code}) and ended.`); } catch {}
+      }
+      return response;
+    };
     const input = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
     const relayId = toText(input.relayId).slice(0, 100);
-    if (!relayId) return { status: 400, body: { error: 'relayId is required', code: REMOTE_RELAY_ERROR_CODES.invalidInput } };
-    if (relayId === registry.instanceId()) return { status: 400, body: { error: tServer('en', 'errors.self', 'A relay cannot pair with itself'), code: 'SELF' } };
+    if (!relayId || (byCode && !pairCodeRelayIdOk(input.relayId))) return refuse({ status: 400, body: { error: 'relayId is required', code: REMOTE_RELAY_ERROR_CODES.invalidInput } });
+    if (relayId === registry.instanceId()) return refuse({ status: 400, body: { error: tServer('en', 'errors.self', 'A relay cannot pair with itself'), code: 'SELF' } });
     const protocol = Number(input.protocol);
     let holder;
     try {
       holder = registry.upsertInboundHolder({
         relayId,
-        name: toText(input.name).replace(/[\r\n]+/g, ' ').slice(0, 60),
+        name: pairingName(input.name),
         version: toText(input.version).slice(0, 40),
         platform: toText(input.platform).slice(0, 20),
         ...(Number.isInteger(protocol) && protocol >= 0 ? { protocol } : {}),
-      });
+      }, byCode ? { permission: pairCodes.permission } : null);
     } catch (error) {
-      if (Number(error?.status) === 409) return { status: 409, body: { error: toText(error.message), code: REMOTE_RELAY_ERROR_CODES.alreadyListed } };
-      return { status: Number(error?.status) || 400, body: { error: toText(error?.message) || 'Refused', code: REMOTE_RELAY_ERROR_CODES.invalidInput } };
+      if (byCode && error?.code === pairCodes.listedCode) return refuse({ status: 409, body: { error: toText(error.message), code: pairCodes.listedCode } });
+      if (Number(error?.status) === 409) return refuse({ status: 409, body: { error: toText(error.message), code: REMOTE_RELAY_ERROR_CODES.alreadyListed } });
+      return refuse({ status: Number(error?.status) || 400, body: { error: toText(error?.message) || 'Refused', code: REMOTE_RELAY_ERROR_CODES.invalidInput } });
     }
     const entry = holder.entry;
+    if (byCode && !pairCodes.bind(principal, relayId, entry.id)) {
+      try { registry.remove(entry.id); } catch {}
+      return pairCodeRefused();
+    }
     const key = mintPeerKey(randomBytes);
     const keyHash = hashPeerKey(key);
     const seq = (Number(entry.peerKeySeq) || 0) + 1;
@@ -969,6 +1034,7 @@ export function createPeerKeyService({
     try {
       logger?.log?.(`[remote-relays] "${entry.name}" added this relay one way: ${replaced ? 'its inbound-only key was replaced' : 'it holds an inbound-only key'} (this relay never calls it). Remove it in Settings → Relays to revoke the key.`);
     } catch {}
+    if (byCode) pairCodes.endFor(principal, 'paired');
     return { status: 200, body: { ok: true, issuer: registry.instanceId(), holder: relayId, seq, key } };
   }
 

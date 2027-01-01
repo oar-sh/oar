@@ -44,7 +44,8 @@ function makeInstall(t, { version = '9.9.9', checkout = false, db = null, wal = 
   const stateRoot = path.join(root, 'state');
   const dataDir = checkout ? path.join(packageRoot, 'server', 'data') : path.join(stateRoot, 'data');
   const configPath = checkout ? path.join(packageRoot, 'server', 'config.json') : path.join(stateRoot, 'config.json');
-  fs.mkdirSync(dataDir, { recursive: true });
+  // Owner-only, as the relay keeps it.
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(configPath, JSON.stringify({ port: 4100, localhostOnly: true }));
   fs.writeFileSync(path.join(dataDir, 'relay-secrets.json'), JSON.stringify({
     version: 1,

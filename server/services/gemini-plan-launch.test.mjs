@@ -45,7 +45,7 @@ test('the env apply: kind, the resolved data dir, model, path and copy; nothing 
   // Off: its own variables go, the rest stays.
   const cleared = applyGeminiPlanProviderEnvironment({ ...env, OTHER: 'x' });
   assert.deepEqual(cleared, { PATH: '/usr/bin', COPILOT_WEB_RELAY_DATA_DIR: path.resolve('relative/data'), OTHER: 'x' });
-  assert.match(geminiPlanDisabledMessage(), /^gemini-plan-disabled: .*Settings → Gemini → Google AI plan$/);
+  assert.match(geminiPlanDisabledMessage(), /^gemini-plan-disabled: .*Settings → Gemini → Antigravity$/);
 });
 
 test('the launch service knows the kind: its descriptor, its script by path, its variables exported under tmux', () => {

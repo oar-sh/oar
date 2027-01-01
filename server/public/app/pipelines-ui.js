@@ -704,6 +704,7 @@ function takePendingPicker() {
 
 async function createPipeline(key, title) {
   createError = '';
+  const open = editor;
   const answer = await request('POST', '/api/pipelines', { key, ...(title ? { title } : {}) });
   if (!answer.ok) {
     createError = answer.error;
@@ -712,6 +713,8 @@ async function createPipeline(key, title) {
   }
   creating = null;
   await loadList();
+  // A pipeline opened meanwhile stays: the new one is in the list.
+  if (editor !== open) return;
   await openPipeline(answer.body.pipelineId);
 }
 
@@ -765,9 +768,9 @@ function takePipeline(pipeline) {
 }
 
 /** Opens a pipeline's editor (by id or key): the read's answer, or a refusal. */
-export async function openPipeline(id, { tab = 'canvas', run = '', rev = null, script = '', scriptRev = null } = {}) {
-  editor = freshEditor(String(id));
-  // `rev`: History at that revision's diff; `script`: the Scripts tab at that script (and `scriptRev`).
+export async function openPipeline(id, { tab = 'canvas', run = '', rev = null, baseRev = null, script = '', scriptRev = null } = {}) {
+  const open = editor = freshEditor(String(id));
+  // `rev`: History at that revision's diff (from `baseRev` when given); `script`: the Scripts tab at that script (and `scriptRev`).
   const revision = Number(rev) > 0 ? Number(rev) : null;
   const scriptId = String(script || '').trim();
   if (scriptId) tab = 'scripts';
@@ -775,7 +778,7 @@ export async function openPipeline(id, { tab = 'canvas', run = '', rev = null, s
   editor.tab = run ? 'runs' : (PIPELINE_TABS.includes(tab) ? tab : 'canvas');
   renderNow();
   const [answer] = await Promise.all([request('GET', pipelineUrl(id)), loadSchema()]);
-  if (!editor || editor.id !== String(id)) return answer;
+  if (editor !== open) return answer;
   if (!answer.ok) {
     editor = null;
     showTransientRelayNotice(notHereText(answer.code) || t('pipelines.editor.openFailed', 'The pipeline could not be opened: {error}', { error: answer.error }), 6000);
@@ -788,7 +791,7 @@ export async function openPipeline(id, { tab = 'canvas', run = '', rev = null, s
   renderNow();
   fitToCanvas();
   if (editor.tab === 'history') void loadHistory();
-  if (editor.tab === 'history' && revision && !run) void openRevision(revision);
+  if (editor.tab === 'history' && revision && !run) void openRevision(revision, { from: baseRev });
   if (editor.tab === 'triggers') void triggerActions.load();
   if (editor.tab === 'scripts') void scripts.load();
   if (editor.tab === 'scripts' && scriptId && !run) void scripts.openAt({ id: scriptId, rev: Number(scriptRev) > 0 ? Number(scriptRev) : null });
@@ -896,13 +899,15 @@ function changeModel(next, { selection } = {}) {
 }
 
 // True when the check answered (its text, model and errors are the editor's now).
+// A late answer acts only on the editor that asked: another pipeline, or the
+// same one opened again meanwhile, is a new editor (`editor !== open`).
 async function checkDraft(payload) {
+  const open = editor;
   const seq = ++editor.checkSeq;
-  const id = editor.id;
   editor.checking = true;
   // Checked against this pipeline's scripts (an unknown or empty one is a problem).
-  const answer = await request('POST', '/api/pipelines/check', { ...payload, pipeline: id });
-  if (!editor || editor.id !== id || seq !== editor.checkSeq) return false;
+  const answer = await request('POST', '/api/pipelines/check', { ...payload, pipeline: open.id });
+  if (editor !== open || seq !== editor.checkSeq) return false;
   editor.checking = false;
   if (!answer.ok) {
     editor.notice = t('pipelines.editor.checkFailed', 'The change could not be checked: {error}', { error: answer.error });
@@ -937,11 +942,12 @@ function textEdited(value) {
 
 async function save({ state = editor.state } = {}) {
   if (!editor || editor.saving) return;
+  const open = editor;
   clearTimeout(textTimer);
   // The text as it is now, checked: a check still out is overtaken by this one.
   // Unchecked, a canvas or panel change has no text yet: nothing is saved.
   const checked = !editor.dirty || await checkDraft(editor.lastEdit === 'model' && editor.model ? { model: editor.model, base: editor.text } : { text: editor.text });
-  if (!editor) return;
+  if (editor !== open) return;
   if (!checked) {
     editor.notice = t('pipelines.editor.notSavedBecause', 'Not saved. {reason}', { reason: editor.notice || t('pipelines.editor.newerCheck', 'A newer change is being checked; save again.') });
     renderNow();
@@ -952,7 +958,7 @@ async function save({ state = editor.state } = {}) {
   renderNow();
   const id = editor.id;
   const answer = await request('PATCH', pipelineUrl(id), { text: editor.text, state, version: editor.pipeline.version });
-  if (!editor || editor.id !== id) return;
+  if (editor !== open) return;
   editor.saving = false;
   if (!answer.ok) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
@@ -1028,9 +1034,9 @@ function scriptsChanged({ pipelineVersion = null } = {}) {
 
 async function reload({ keepNotice = false } = {}) {
   if (!editor) return;
-  const id = editor.id;
-  const answer = await request('GET', pipelineUrl(id));
-  if (!editor || editor.id !== id) return;
+  const open = editor;
+  const answer = await request('GET', pipelineUrl(open.id));
+  if (editor !== open) return;
   // A pop-out linked again meanwhile: that tab's draft is newer than the saved revision.
   if (linked()) return;
   if (!answer.ok) {
@@ -1049,12 +1055,13 @@ async function reload({ keepNotice = false } = {}) {
 // and is no change from elsewhere (notePipelinesChanged parks what it hears
 // while it runs; a refusal weighs it, an answer reads the pipeline again).
 async function ownWrite(run) {
-  editor.saving = true;
+  const open = editor;
+  open.saving = true;
   renderNow();
   try {
     return await run();
   } finally {
-    if (editor) editor.saving = false;
+    open.saving = false;
   }
 }
 
@@ -1062,10 +1069,11 @@ async function ownWrite(run) {
 async function setAgentsMayRun(id) {
   if (!editor?.pipeline || editor.pipeline.id !== id || editor.agentAccessBusy) return;
   const on = editor.pipeline.agentsMayRun !== true;
+  const open = editor;
   editor.agentAccessBusy = true;
   renderNow();
   const answer = await request('POST', pipelineUrl(id, '/agents-may-run'), { on });
-  if (!editor || editor.id !== id) return;
+  if (editor !== open) return;
   editor.agentAccessBusy = false;
   if (answer.ok) takeAgentAccess(answer.body);
   else editor.notice = on ? t('pipelines.editor.agentsMayRunStaysOff', 'Agents may run and control stays off: {error}', { error: answer.error || refusedText() }) : t('pipelines.editor.agentsMayRunStaysOn', 'Agents may run and control stays on: {error}', { error: answer.error || refusedText() });
@@ -1076,10 +1084,11 @@ async function setAgentsMayRun(id) {
 async function setAgentEditsKeep(id) {
   if (!editor?.pipeline || editor.pipeline.id !== id || editor.agentAccessBusy) return;
   const on = editor.pipeline.agentEditsKeep !== true;
+  const open = editor;
   editor.agentAccessBusy = true;
   renderNow();
   const answer = await request('POST', pipelineUrl(id, '/agent-edits-keep'), { on });
-  if (!editor || editor.id !== id) return;
+  if (editor !== open) return;
   editor.agentAccessBusy = false;
   if (answer.ok) takeAgentAccess(answer.body);
   else editor.notice = on ? t('pipelines.editor.agentEditsKeepStaysOff', 'Agent edits keep agents may run stays off: {error}', { error: answer.error || refusedText() }) : t('pipelines.editor.agentEditsKeepStaysOn', 'Agent edits keep agents may run stays on: {error}', { error: answer.error || refusedText() });
@@ -1090,10 +1099,11 @@ async function setAgentEditsKeep(id) {
 async function setOwnerPause(id) {
   if (!editor?.pipeline || editor.pipeline.id !== id || editor.agentAccessBusy) return;
   const on = !(Array.isArray(editor.pipeline.pausedBy) && editor.pipeline.pausedBy.includes('switch'));
+  const open = editor;
   editor.agentAccessBusy = true;
   renderNow();
   const answer = await request('POST', pipelineUrl(id, '/pause'), { on });
-  if (!editor || editor.id !== id) return;
+  if (editor !== open) return;
   editor.agentAccessBusy = false;
   if (answer.ok) takePause(answer.body);
   else editor.notice = on ? t('pipelines.editor.notPaused', 'Not paused: {error}', { error: answer.error || refusedText() }) : t('pipelines.editor.stillPaused', 'Still paused: {error}', { error: answer.error || refusedText() });
@@ -1134,24 +1144,30 @@ async function deletePipeline() {
   if (!editor) return;
   const name = editor.pipeline?.key || editor.id;
   if (!globalThis.confirm?.(t('pipelines.editor.confirmDelete', 'Delete pipeline {name}? It is kept with its history, and its key is free again.', { name }))) return;
-  const answer = await ownWrite(() => request('DELETE', pipelineUrl(editor.id, `?version=${encodeURIComponent(editor.pipeline.version)}`)));
-  if (!editor) return;
+  const open = editor;
+  const id = editor.id;
+  const answer = await ownWrite(() => request('DELETE', pipelineUrl(id, `?version=${encodeURIComponent(editor.pipeline.version)}`)));
+  // Another pipeline opened meanwhile keeps its editor: only the notice and the list.
+  // The deleted one opened again closes: it is gone.
+  const still = editor?.id === id;
   if (!answer.ok) {
+    if (editor !== open) return;
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: true };
     else editor.notice = t('pipelines.editor.notDeleted', 'Not deleted: {error}', { error: answer.error });
     renderNow();
     settleRefusal(editor, answer);
     return;
   }
-  editor = null;
+  if (still) editor = null;
   showTransientRelayNotice(t('pipelines.editor.deleted', 'Pipeline {name} was deleted.', { name }), 5000);
   await loadList();
 }
 
 async function mirrorAction(kind) {
   if (!editor || editor.dirty && !globalThis.confirm?.(t('pipelines.editor.confirmLoseChanges', 'Your unsaved changes are lost. Go on?'))) return;
-  const answer = await ownWrite(() => request('POST', pipelineUrl(editor.id, `/mirror/${kind}`), { version: editor.pipeline.version }));
-  if (!editor) return;
+  const open = editor;
+  const answer = await ownWrite(() => request('POST', pipelineUrl(open.id, `/mirror/${kind}`), { version: editor.pipeline.version }));
+  if (editor !== open) return;
   if (!answer.ok) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: false };
     else editor.notice = t('pipelines.editor.mirrorFailed', 'The mirror file: {error}', { error: answer.error });
@@ -1203,11 +1219,11 @@ function removeControlAsked(key) {
 
 async function loadHistory({ before = null } = {}) {
   if (!editor) return;
-  const id = editor.id;
+  const open = editor;
   editor.history.loading = true;
   renderNow();
-  const answer = await request('GET', pipelineUrl(id, `/revisions${before ? `?before=${encodeURIComponent(before)}` : ''}`));
-  if (!editor || editor.id !== id) return;
+  const answer = await request('GET', pipelineUrl(open.id, `/revisions${before ? `?before=${encodeURIComponent(before)}` : ''}`));
+  if (editor !== open) return;
   editor.history.loading = false;
   if (!answer.ok) {
     editor.history.failed = answer.error;
@@ -1219,26 +1235,28 @@ async function loadHistory({ before = null } = {}) {
   renderNow();
 }
 
-async function openRevision(rev) {
+async function openRevision(rev, { from = null } = {}) {
   if (!editor) return;
   if (editor.history.open?.rev === rev) {
     editor.history.open = null;
     renderNow();
     return;
   }
-  const id = editor.id;
+  const open = editor;
   editor.history.open = { rev, loading: true };
   renderNow();
-  const answer = await request('GET', pipelineUrl(id, `/revisions/${encodeURIComponent(rev)}`));
-  if (!editor || editor.id !== id || editor.history.open?.rev !== rev) return;
-  editor.history.open = answer.ok ? { rev, diff: answer.body.revision.diff, text: answer.body.revision.text } : { rev, failed: answer.error };
+  const since = Number(from) > 0 ? `?from=${Number(from)}` : '';
+  const answer = await request('GET', pipelineUrl(open.id, `/revisions/${encodeURIComponent(rev)}${since}`));
+  if (editor !== open || editor.history.open?.rev !== rev) return;
+  editor.history.open = answer.ok ? { rev, diff: answer.body.revision.diff, text: answer.body.revision.text, from: answer.body.revision.from || null } : { rev, failed: answer.error };
   renderNow();
 }
 
 async function revertTo(rev) {
   if (!editor || !globalThis.confirm?.(t('pipelines.editor.confirmRevert', 'Revert to revision {rev}? This makes a new revision with its text.', { rev }))) return;
-  const answer = await ownWrite(() => request('POST', pipelineUrl(editor.id, '/revert'), { rev, version: editor.pipeline.version }));
-  if (!editor) return;
+  const open = editor;
+  const answer = await ownWrite(() => request('POST', pipelineUrl(open.id, '/revert'), { rev, version: editor.pipeline.version }));
+  if (editor !== open) return;
   if (!answer.ok) {
     if (answer.code === 'PIPELINE_CONFLICT') editor.conflict = { text: conflictText(answer.details), keep: false };
     else editor.notice = t('pipelines.editor.notReverted', 'Not reverted: {error}', { error: answer.error });
@@ -1293,10 +1311,10 @@ async function showNothingOpen() {
  * Opens the Pipelines view, or leaves it for the conversation it was opened
  * from (else `returnTo`). `focus` (a pipeline's id or key) opens its editor.
  */
-export async function togglePipelinesView({ returnTo = '', focus = '', run = '', rev = null, script = '', scriptRev = null } = {}) {
+export async function togglePipelinesView({ returnTo = '', focus = '', run = '', rev = null, baseRev = null, script = '', scriptRev = null } = {}) {
   const focusId = String(focus || '').trim();
-  // With focus and rev (or script): that revision's diff (an Inbox card's Show diff).
-  const at = { rev, script, scriptRev };
+  // With focus and rev (or script): that revision's diff (an Inbox card's Show diff), from baseRev when given.
+  const at = { rev, baseRev, script, scriptRev };
   // With focus: that run of it, in the Runs tab (a session's pipeline pill).
   const runId = String(run || '').trim();
   let cameFrom = '';
@@ -1468,8 +1486,9 @@ function onClick(event) {
     void reload();
   } else if ((node = hit('[data-pipeline-keep-mine]'))) {
     // Keep editing; the next Save is against the newest revision (theirs is in the history).
-    void request('GET', pipelineUrl(editor.id)).then((answer) => {
-      if (!editor || !answer.ok) return;
+    const open = editor;
+    void request('GET', pipelineUrl(open.id)).then((answer) => {
+      if (editor !== open || !answer.ok) return;
       editor.pipeline = { ...answer.body.pipeline };
       editor.conflict = null;
       editor.notice = t('pipelines.editor.keepMine', 'Saving now replaces revision {version}; it stays in the history.', { version: answer.body.pipeline.version });

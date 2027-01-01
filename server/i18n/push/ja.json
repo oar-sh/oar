@@ -18,6 +18,8 @@
   "push.question.generic": "エージェントが質問しました。",
   "push.question.providerTitle": "{name} が入力を待っています",
   "push.question.title": "エージェントが入力を待っています",
+  "push.relayPaired.bodyRead": "{name} がターミナルのペアリングコードでペアリングされました（読み取りアクセス）。設定 → リレー で権限を上げられます。心当たりがなければ、そこで削除してください。",
+  "push.relayPaired.title": "リレーをペアリングしました",
   "push.relayRestart.action.restart": "再起動",
   "push.relayRestart.action.shutdown": "終了",
   "push.relayRestart.generic": "キューにあるリレーの再起動が、最大の待ち時間に達しました。",

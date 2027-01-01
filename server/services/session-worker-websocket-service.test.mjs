@@ -800,6 +800,32 @@ test('notifyQueueChanged hands a row to a ready socket at once and tells only th
   service.stop();
 });
 
+test('sendControlToAllSessions sends one control to each connected session and names the sessions it reached', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000 });
+  const httpServer = new EventEmitter();
+  const service = createSessionWorkerWebSocketService({
+    WebSocketServerImpl: FakeWebSocketServer,
+    httpServer,
+    authToken: 'secret-token',
+    queueCounts: () => ({ pendingCount: 0, processingCount: 0, parkedCount: 0 }),
+    requestWork: async () => null,
+    pollIntervalMs: 10_000,
+  });
+  service.start();
+  assert.deepEqual(service.sendControlToAllSessions({ type: 'stop_worker' }), [], 'no worker, nobody reached');
+  const a = connectWorker(httpServer, 'sdk-a');
+  const b = connectWorker(httpServer, 'sdk-b');
+  await flushMicrotasks();
+  a.sent.length = 0;
+  b.sent.length = 0;
+  assert.deepEqual(service.sendControlToAllSessions({ type: 'stop_worker' }).sort(), ['sdk-a', 'sdk-b']);
+  for (const socket of [a, b]) {
+    const frames = socket.sent.map((frame) => JSON.parse(frame));
+    assert.deepEqual(frames.map(({ type, control }) => [type, control?.type]), [['worker.control', 'stop_worker']]);
+  }
+  service.stop();
+});
+
 test('the backstop tries no dequeue while nothing is pending', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1_000_000 });
   const httpServer = new EventEmitter();
@@ -1179,7 +1205,7 @@ test('a worker from before the upgrade still opens its socket with the owner tok
   assert.ok(upgrade('token=agent-of:conv-z&sessionId=conv-z&pid=9').ws, 'agent tokens survive the rotation');
 });
 
-test('the worker socket: the token from the Authorization header; never the browser cookie; a ?token= only as an old worker\'s owner token', (t) => {
+test('the worker socket: the token from the Authorization header; never the browser cookie; never a ?token=', (t) => {
   for (const request of [
     { url: '/api/session-worker/ws?sessionId=sdk-c&pid=7', headers: { host: 'localhost:3333', cookie: 'copilot_auth=secret-token' } },
     { url: '/api/session-worker/ws?sessionId=sdk-e&pid=7', headers: { host: 'localhost:3333', authorization: 'Bearer' } },
@@ -1195,22 +1221,26 @@ test('the worker socket: the token from the Authorization header; never the brow
     assert.match(rawSocket.wrote, /401 Unauthorized/, JSON.stringify(request.headers));
     assert.equal(rawSocket.destroyed, true);
   }
-  const { service, rotate } = boundService();
+  const { service } = boundService();
   t.after(() => service.stop());
-  const raw = (url) => {
+  const raw = (url, headers = {}) => {
     const rawSocket = { wrote: '', destroyed: false, write(value) { this.wrote += String(value); }, destroy() { this.destroyed = true; } };
     const before = lastWss?.sockets?.length || 0;
-    service.handleUpgrade({ url, headers: { host: 'localhost:3333' } }, rawSocket, Buffer.alloc(0));
+    service.handleUpgrade({ url, headers: { host: 'localhost:3333', ...headers } }, rawSocket, Buffer.alloc(0));
     return { rawSocket, opened: (lastWss?.sockets?.length || 0) > before };
   };
-  // An agent token in the URL is refused, its own session's too.
-  const agentInUrl = raw('/api/session-worker/ws?token=agent-of:conv-x&sessionId=conv-x&pid=7');
-  assert.equal(agentInUrl.opened, false);
-  assert.match(agentInUrl.rawSocket.wrote, /401 Unauthorized/);
-  // A worker from before agent tokens can only put the owner token there.
-  assert.equal(raw('/api/session-worker/ws?token=owner-before-upgrade&sessionId=conv-z&pid=8').opened, true);
-  rotate('owner-after-rotation');
-  assert.equal(raw('/api/session-worker/ws?token=owner-before-upgrade&sessionId=conv-z&pid=9').opened, false, 'not after a new owner token');
+  // A ?token= opens nothing: an agent token for its own session, the owner token.
+  for (const url of [
+    '/api/session-worker/ws?token=agent-of:conv-x&sessionId=conv-x&pid=7',
+    '/api/session-worker/ws?token=owner-before-upgrade&sessionId=conv-z&pid=8',
+  ]) {
+    const inUrl = raw(url);
+    assert.equal(inUrl.opened, false, url);
+    assert.match(inUrl.rawSocket.wrote, /401 Unauthorized/);
+  }
+  // The same credentials in the header open the socket.
+  assert.equal(raw('/api/session-worker/ws?sessionId=conv-x&pid=9', { authorization: 'Bearer agent-of:conv-x' }).opened, true);
+  assert.equal(raw('/api/session-worker/ws?sessionId=conv-z&pid=10', { authorization: 'Bearer owner-before-upgrade' }).opened, true);
 });
 
 test('a rotation closes the worker sockets opened with the owner token; agent-token sockets stay', (t) => {
@@ -1225,9 +1255,9 @@ test('a rotation closes the worker sockets opened with the owner token; agent-to
   assert.equal(service.dropOwnerTokenSockets(), 1, 'counted until its close event comes; closing again is harmless');
 });
 
-test('the worker socket\'s ?token= (transitional): only an old worker\'s owner token; agent tokens and the cookie refused; every use logged by shape, never the value; the URL loses the value before anything can log it', async (t) => {
+test('the worker socket\'s ?token= is never read: the owner and agent tokens there are refused and logged without their value; the URL loses the value before anything can log it; the header still opens', async (t) => {
   const crypto = await import('node:crypto');
-  const { credentialShape, redactTokenQuery } = await import('./session-worker-websocket-service.mjs');
+  const { redactTokenQuery } = await import('./session-worker-websocket-service.mjs');
   // Made at run time; compared, never printed.
   const ownerToken = `oaro1_${crypto.randomBytes(32).toString('base64url')}`;
   const legacyOwner = crypto.randomUUID();
@@ -1256,25 +1286,27 @@ test('the worker socket\'s ?token= (transitional): only an old worker\'s owner t
     return { req, rawSocket, opened: (lastWss?.sockets?.length || 0) > before };
   };
 
-  // An old worker's owner token in the URL: accepted, logged as a transition, the URL redacted.
+  // The owner token in the URL (a worker from before agent tokens): refused, logged, the URL redacted.
   const old = upgrade(`/api/session-worker/ws?sessionId=conv-o&token=${encodeURIComponent(ownerToken)}&pid=7`);
-  assert.equal(old.opened, true);
-  assert.ok(!old.req.url.includes(ownerToken));
+  assert.equal(old.opened, false);
+  assert.match(old.rawSocket.wrote, /401 Unauthorized/);
   assert.equal(old.req.url, '/api/session-worker/ws?sessionId=conv-o&token=[redacted]&pid=7');
-  assert.equal(service.hasWorkerSocket('conv-o'), true, 'the identity still binds');
-  assert.match(lines.at(-1), /owner token in the URL \(\?token=, oaro1_…\).*removed in the next version/);
-  const legacy = upgrade(`/api/session-worker/ws?token=${legacyOwner}&sessionId=conv-l&pid=8`);
-  assert.equal(legacy.opened, true);
-  assert.match(lines.at(-1), /an unprefixed value/);
+  assert.equal(service.hasWorkerSocket('conv-o'), false);
+  assert.match(lines.at(-1), /worker conv-o pid=7 refused: a \?token= in the URL is not read/);
+  assert.equal(upgrade(`/api/session-worker/ws?token=${legacyOwner}&sessionId=conv-l&pid=8`).opened, false);
 
-  // An agent token in the URL, its own session's too: refused and logged.
+  // An agent token in the URL, its own session's too: refused and logged once.
   const before = lines.length;
   const agentInUrl = upgrade(`/api/session-worker/ws?sessionId=conv-a&pid=9&token=${agentToken}`);
   assert.equal(agentInUrl.opened, false);
   assert.match(agentInUrl.rawSocket.wrote, /401 Unauthorized/);
   assert.equal(agentInUrl.req.url, '/api/session-worker/ws?sessionId=conv-a&pid=9&token=[redacted]');
   assert.equal(lines.length, before + 1);
-  assert.match(lines.at(-1), /refused: a \?token= in the URL \(oara1_…\)/);
+
+  // The header with a stale ?token= beside it: the header counts, the URL is still redacted.
+  const both = upgrade(`/api/session-worker/ws?sessionId=conv-o&pid=12&token=${encodeURIComponent(ownerToken)}`, { authorization: `Bearer ${ownerToken}` });
+  assert.equal(both.opened, true);
+  assert.equal(both.req.url, '/api/session-worker/ws?sessionId=conv-o&pid=12&token=[redacted]');
 
   // The cookie opens nothing, a session's or the owner token's.
   for (const value of [sessionCookie, ownerToken]) {
@@ -1287,11 +1319,10 @@ test('the worker socket\'s ?token= (transitional): only an old worker\'s owner t
   assert.equal(upgrade('/api/session-worker/ws?sessionId=conv-a&pid=11', { authorization: `Bearer ${agentToken}` }).opened, true);
   assert.equal(lines.length, count);
 
-  // A rotation closes the sockets the owner token opened.
-  assert.equal(service.dropOwnerTokenSockets(), 2);
+  // A rotation closes the socket the owner token opened (from the header).
+  assert.equal(service.dropOwnerTokenSockets(), 1);
 
   assert.ok(lines.length >= 3);
   assert.ok(lines.every((line) => secrets.every((secret) => !line.includes(secret))), 'no log line holds a credential');
-  assert.equal(credentialShape(''), 'an unprefixed value');
   assert.equal(redactTokenQuery('/x?a=1&TOKEN=abc#f'), '/x?a=1&TOKEN=[redacted]#f');
 });

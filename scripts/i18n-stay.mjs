@@ -12,7 +12,8 @@
  *           variant: "reasoning effort, effort"), and the "stays Latin"
  *           entries of terms-<lang>.md.
  *
- * Matching ignores case, a hyphen or space inside a term, and a plural -s.
+ * Matching ignores case, a hyphen or space inside a term, and a plural -s:
+ * 'fan-out' covers fan-out, fanout and fan out (scripts/i18n-rules.mjs).
  * A word that is the same in the language by chance (a cognate) is not on
  * the list: the glossary decides, and the rule reports what it does not
  * cover.
@@ -54,7 +55,7 @@ export const BY_LANG = Object.freeze({
     // Atribución de commits (section 2); webhook and settle (terms-es.md).
     'commit', 'webhook', 'settle',
     // The pipeline and bot words of the UI (the planner's ruling).
-    'pipeline', 'script', 'bot', 'fanout', 'branch', 'join', 'pick',
+    'pipeline', 'script', 'bot', 'fan-out', 'branch', 'join', 'pick',
   ]),
   fr: Object.freeze([
     'action', 'agent', 'budget', 'chat', 'config', 'conversation', 'menu', 'message', 'note', 'notification', 'page',
@@ -64,7 +65,7 @@ export const BY_LANG = Object.freeze({
     'commit', 'pipeline', 'webhook',
     // The pipeline and bot words of the UI (the planner's ruling), and the
     // card name Safety check, which stays English in its other strings.
-    'fanout', 'join', 'script', 'bot', 'Safety check',
+    'fan-out', 'join', 'script', 'bot', 'Safety check',
   ]),
   ja: Object.freeze(['effort', 'reasoning effort', 'settle']),
   'zh-cn': Object.freeze(['token', 'worker']),

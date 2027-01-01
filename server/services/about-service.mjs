@@ -46,7 +46,7 @@ export const ABOUT_PROVIDER_LABELS = Object.freeze({
   'claude-api': 'Claude API',
   ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, `${modelBridgeProvider(kind).label} API`])),
   'openai-api': 'OpenAI API (Claude Code engine)',
-  'gemini-plan': 'Gemini (Google AI plan)',
+  'gemini-plan': 'Antigravity (Google AI plan)',
   'openai-codex': 'OpenAI API',
   'codex-plan': 'Codex',
 });

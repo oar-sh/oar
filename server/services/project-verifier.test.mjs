@@ -731,7 +731,7 @@ test('real git, end to end: a pushed commit verifies, a local-only one and an ab
     assert.equal(commitCheck.result, expected);
     // The refusal's words for this relay's caller name the checkout and the ref's tip; the answer does not.
     const hint = verifier.refusalHint(commitCheck);
-    assert.ok(hint.startsWith(`The check read the checkout ${work} on this relay: its origin/main is at ${pushed.slice(0, 12)}, committed `), hint);
+    assert.ok(hint.startsWith(`The check read the checkout ${JSON.stringify(work)} on this relay: its origin/main is at ${pushed.slice(0, 12)}, committed `), hint);
     assert.ok(hint.includes(' fetch origin main and book again.'), hint);
     assert.equal(verifier.refusalHint({ ...commitCheck }), '', 'only the answer it gave');
     assert.equal('refTip' in commitCheck, false);

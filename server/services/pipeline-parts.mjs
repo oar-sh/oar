@@ -114,7 +114,7 @@ export function stepInputPorts(ctx) {
  * else the parts' own setting) and a run's files (pipeline-file-routes.mjs).
  */
 export function registerPipelinePartRoutes(app, { auth, parts, pipelineRoot = null, remoteRelayInbound = null, logger = console }) {
-  registerPipelineRoutes(app, { auth, service: () => parts.service(), engine: () => parts.engine(), dataDir: () => parts.dataDir(), remoteRelayInbound, logger });
+  registerPipelineRoutes(app, { auth, service: () => parts.service(), engine: () => parts.engine(), executors: () => parts.executors(), dataDir: () => parts.dataDir(), remoteRelayInbound, logger });
   registerRelaySecretRoutes(app, { auth, secrets: () => parts.secrets(), remoteRelayInbound, logger });
   registerMcpServerRoutes(app, { auth, registry: () => parts.mcpServers?.() ?? null, gateway: () => parts.mcpGateway?.() ?? null, testGateway: () => parts.mcpTestGateway?.() ?? null, agentAccess: () => parts.mcpAgentAccess?.() ?? null, remoteRelayInbound, logger });
   registerPipelineRootRoutes(app, { auth, setting: () => pipelineRoot || parts.pipelineRoot?.() || null, remoteRelayInbound, logger });
@@ -477,7 +477,7 @@ export function createPipelineParts({
       ticketFiles: (ask) => [...scripts.ticketFiles(ask), ...remoteCalls.calleeFiles(ask)],
       logger,
     });
-    const executors = createPipelineExecutors({ db, engine, selfRelayId: () => self, selfName: () => relays?.selfName?.() || '', calls: pipelineCalls, stmts, emit, wake, liveConversationId, workspaceRoot: () => pipelineRoot(), mcpServers, mcpHealthOf: (name) => gateway?.health(name)?.state ?? null, stepLink: (step, run) => projectLink.sessionRefOf(step, run), inboundEnabled: () => relays?.getSelfSettings?.()?.inboundEnabled === true, logger });
+    const executors = createPipelineExecutors({ db, engine, selfRelayId: () => self, selfName: () => relays?.selfName?.() || '', calls: pipelineCalls, stmts, emit, wake, liveConversationId, workspaceRoot: () => pipelineRoot(), mcpServers, mcpHealthOf: (name) => gateway?.health(name)?.state ?? null, stepLink: (step, run) => projectLink.sessionRefOf(step, run), stepPaused: (step, run) => projectLink.pausedOf(step, run), inboundEnabled: () => relays?.getSelfSettings?.()?.inboundEnabled === true, logger });
     executors.register();
     // The maintainer's cases on failure and route-loop holds (S16.4).
     const cases = createMaintainerCases({

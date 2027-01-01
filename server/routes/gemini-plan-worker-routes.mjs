@@ -59,7 +59,7 @@ export function registerGeminiPlanWorkerRoutes(app, { auth, stmts, io = null, to
       return null;
     }
     if (String(runtimeSession.provider_type || 'github').trim().toLowerCase() !== GEMINI_PLAN_PROVIDER_ID) {
-      res.status(409).json({ error: 'Conversation is not bound to the Gemini (Google AI plan) provider' });
+      res.status(409).json({ error: 'Conversation is not bound to the Antigravity provider' });
       return null;
     }
     return { conversationId, runtimeSession };

@@ -21,17 +21,17 @@ import { apiFetch, readableServerError } from './api-client.js';
 import { showTransientRelayNotice } from './store.js';
 import { createCoalescedRefresh } from './inbox-view.mjs';
 import { captureDrafts, restoreDrafts } from './inbox-ui.js';
-import { closeContextMenu, openContextMenu } from './context-menu.mjs';
+import { bindFilterReset, closeContextMenu, openContextMenu } from './context-menu.mjs';
 import {
   claimHolderText, closeBlockText, dependencyKeysOf, dependencyKeysText, dropDialogNode, fillMovePositions, filterPopoverNode, finishedFilter, ITEM_KEY_PATTERN, milestoneDialogNode, modeHides, removeLinkDialogNode, sliceDialogNode, sliceMenuItems, milestoneMenuItems, milestoneOfSlice, moveDialogNode, moveProjectEntries, moveTargets,
-  MILESTONE_FILTER_POPOVER_ID, pageSearch, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
+  MILESTONE_FILTER_POPOVER_ID, pageModel, pageSearch, milestoneSliceFilter, PAGE_FILTER_POPOVER_ID, PROJECT_PAGE_CSS, pruneMilestoneFolds, pruneSliceStateFilters, pruneUnfoldedSlices, readFilterMode, readLastSeen, readMilestoneFolds, readSliceStateFilters, readUnfoldedSlices, renderProjectPage,
   releaseDialogNode, releaseNote, reopenDialogNode, keyList, releaseCloseDialogNode, releaseGroupDialogNode, releaseMembersDialogNode, releaseMenuItems, releaseNotesDialogNode, sliceReleaseGroupDialogNode, dismissWarningDialogNode, searchHidesSlice, setFoldAllButton, SINCE_VISIT_PAGES_MAX, SLICE_STATES, updateFilterPopover, writeFilterMode, writeLastSeen, writeMilestoneFold, writeSliceStateFilter, writeSlicesUnfolded,
   writeSliceUnfolded, readReleaseFilter, writeReleaseFilter, verifyDialogNode, agoText,
 } from './project-page-view.mjs';
 import { releaseFilter, releaseGroupsOfSlice } from './project-page-filter.mjs';
 import { projectThereUrl } from './projects-view.mjs';
 import { bindProjectPageDrag, milestoneDropOrder, sliceDropOrder } from './project-page-drag.mjs';
-import { milestoneListOf, singlesFoldId, withListOrder } from './project-page-releases.mjs';
+import { funnelMilestoneIds, milestoneListOf, singlesFoldId, withListOrder } from './project-page-releases.mjs';
 import { createReleaseOrder, RELEASE_MOVE_DOWN, RELEASE_MOVE_UP, releaseOrderSorted, withReleaseMoves } from './project-release-order.mjs';
 import { closeSettingsDialog, openSettingsDialog, pageSettings, refreshSettingsDialog, settingsAct, settingsDialogIn } from './project-settings-ui.js';
 import { projectImportAnswerRefusal, projectImportAnswerRequest } from './project-import-view.mjs';
@@ -499,8 +499,9 @@ async function load() {
     // The milestones and slices kept that are gone from the project go too.
     if (Array.isArray(answer.milestones)) {
       const groupIds = (Array.isArray(answer.releaseGroups) ? answer.releaseGroups : []).map((group) => String(group?.id || '')).filter(Boolean);
-      pruneMilestoneFolds(storage(), relayId, storeId, [...answer.milestones.map((milestone) => milestone?.id), ...groupIds, ...groupIds.map(singlesFoldId)]);
-      pruneSliceStateFilters(storage(), relayId, storeId, answer.milestones.map((milestone) => milestone?.id));
+      pruneMilestoneFolds(storage(), relayId, storeId, [...answer.milestones.map((milestone) => milestone?.id), ...groupIds, ...['', ...groupIds].map(singlesFoldId)]);
+      const shown = pageModel(page, { filterMode: filterModeNow(), shownAnyway, releaseMode: releaseModeNow(), shownReleases }).blocks.milestones;
+      pruneSliceStateFilters(storage(), relayId, storeId, funnelMilestoneIds(shown, readMilestoneFolds(storage(), relayId, storeId)));
       pruneUnfoldedSlices(storage(), relayId, storeId, answer.milestones.flatMap((milestone) => (Array.isArray(milestone?.slices) ? milestone.slices : []).map((slice) => slice?.id)));
     }
   } else if (!page || result.code) {
@@ -1083,6 +1084,25 @@ function setSliceSearch(id, value) {
   if (String(value).trim()) sliceSearches.set(id, String(value));
   else sliceSearches.delete(id);
   paint();
+}
+
+// A right click (or Shift+Delete) on a funnel that filters puts it back to
+// showing all: the page funnel to all milestones and release groups with no
+// search, a milestone's funnel to every state with no search. An open
+// popover of that funnel closes first, so it is not left showing old choices.
+function resetFunnel(button) {
+  if (button.dataset.pageAction === 'milestone-filter') {
+    const id = String(button.dataset.milestoneId || '');
+    if (!id) return;
+    if (milestoneFilter?.milestoneId === id) closeMilestoneFilter();
+    setSliceSearch(id, '');
+    setSliceStates(id, [...SLICE_STATES]);
+    return;
+  }
+  closePageFilter();
+  setSearch('');
+  setReleaseMode('all');
+  setFilterMode('all');
 }
 
 // The Move dialog of a slice, one at a time, outside the page like Reopen's.
@@ -2185,6 +2205,10 @@ export function bindProjectPageHost(host, { back = () => {} } = {}) {
     if (!target || !target.closest('.project-page, .project-settings-dialog')) return;
     event.preventDefault();
     void act(target, { back });
+  });
+  bindFilterReset(host, '.project-page [data-page-action="page-filter"], .project-page [data-page-action="milestone-filter"]', {
+    isDefault: (button) => !button.classList.contains('is-filtered'),
+    reset: resetFunnel,
   });
   bindProjectPageDrag(host, {
     onHold: holdRepaints,

@@ -465,7 +465,7 @@ export async function testOpenAIApiSettings() {
     return result;
   } catch (error) {
     if (status) {
-      status.textContent = error?.message || t('images.api.keyTestFailed', 'The key test failed.');
+      status.textContent = error?.message || t('common.keyTestFailed', 'The key test failed.');
       status.dataset.state = 'error';
     }
     return null;

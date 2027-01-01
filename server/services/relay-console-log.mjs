@@ -16,6 +16,7 @@ import path from 'path';
 import { format } from 'util';
 
 import { RELAY_CREDENTIAL_PATTERN } from '../../shared/relay-credentials.mjs';
+import { openOwnerOnlyLog } from './data-dir-resolution.mjs';
 
 export const RELAY_CONSOLE_LOG_FILE = 'relay-console.log';
 // The supervisor's own (server.js without --relay-runtime): a file of its
@@ -94,9 +95,11 @@ export function installRelayConsoleLog({
   let secretKey = '';
   let secretPattern = null;
 
+  // Owner-only: the folder 0700, the file 0600 (Linux and macOS). What was
+  // tightened is said once the console is copied here.
+  const tightened = [];
   function open() {
-    fsImpl.mkdirSync(path.dirname(target), { recursive: true });
-    fd = fsImpl.openSync(target, 'a');
+    fd = openOwnerOnlyLog(target, { fsImpl, platform: processImpl.platform || process.platform, prefix: '[startup]', logger: { log: (line) => tightened.push(line) } });
     try {
       size = Number(fsImpl.fstatSync(fd).size) || 0;
     } catch {
@@ -195,6 +198,7 @@ export function installRelayConsoleLog({
     }
   }
   wrap();
+  for (const line of tightened.splice(0)) consoleImpl.log?.(line);
 
   // Without a handler Node prints an uncaught error natively, past the console.
   const onUncaught = (error, origin) => {

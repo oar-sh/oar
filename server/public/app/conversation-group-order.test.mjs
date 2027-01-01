@@ -7,9 +7,11 @@ import {
   conversationGroupPosition,
   conversationGroupRole,
   groupActivityTimes,
+  groupPickerChoices,
   orderConversationRows,
   pageConversationRows,
   parseConversationTimeMs,
+  whenStillShown,
 } from './conversation-group-order.mjs';
 
 const at = (minute) => `2026-10-13T10:${String(minute).padStart(2, '0')}:00.000Z`;
@@ -249,4 +251,45 @@ test('a folded group keeps the open conversation under its head, and only that r
   // An open group is unchanged.
   assert.deepEqual(shape(arrangeConversationList(rows, GROUPS, { keepVisibleId: 'child-a2' })),
     ['head:lead-a', 'member:child-a1', 'member:child-a2', 'row:solo']);
+});
+
+test('the group picker: every listed group and every loaded one, A to Z by name, numbers as numbers, total counts', () => {
+  const listed = [
+    { id: 'g-img10', name: 'img10', memberCount: 4 },
+    { id: 'g-beta', name: 'beta', memberCount: 12 },
+    { id: 'g-img2', name: 'img2', memberCount: 1 },
+    { id: 'g-alpha', name: 'Alpha', memberCount: 3 },
+  ];
+  // The page holds two groups: one the list names too (its loaded count is
+  // only the rows in view), one the list does not carry yet.
+  const loaded = [
+    { id: 'g-beta', name: 'beta', memberCount: 2 },
+    { id: 'g-zed', name: 'Zed', memberCount: 5 },
+  ];
+  const choices = groupPickerChoices(listed, loaded, { currentGroupId: 'g-img2' });
+  assert.deepEqual(choices.map((choice) => choice.name), ['Alpha', 'beta', 'img2', 'img10', 'Zed']);
+  assert.deepEqual(choices.map((choice) => choice.count), [3, 12, 1, 4, 5]);
+  assert.deepEqual(choices.filter((choice) => choice.current).map((choice) => choice.id), ['g-img2']);
+  // The name a caller gives wins (the page's own display name of a loaded group).
+  assert.deepEqual(groupPickerChoices(listed, [], { nameOf: (group) => (group.id === 'g-alpha' ? 'Omega' : group.name) }).map((choice) => choice.name),
+    ['beta', 'img2', 'img10', 'Omega']);
+  // No list (offline, an older relay): the loaded groups alone.
+  assert.deepEqual(groupPickerChoices(undefined, loaded).map((choice) => choice.id), ['g-beta', 'g-zed']);
+});
+
+test('the group list for a picker: used while that same picker is shown, else dropped', async () => {
+  const picker = { name: 'picker' };
+  let shown = picker;
+  let answer;
+  const request = new Promise((resolve) => { answer = resolve; });
+  const late = whenStillShown(request, picker, () => shown);
+  shown = { name: 'another modal' };
+  answer({ ok: true, groups: [{ id: 'g1' }] });
+  assert.equal(await late, null, 'another modal opened meanwhile');
+  shown = picker;
+  assert.deepEqual(await whenStillShown(Promise.resolve({ ok: true, groups: [] }), picker, () => shown), { ok: true, groups: [] });
+  shown = null;
+  assert.equal(await whenStillShown(Promise.resolve({ ok: true }), picker, () => shown), null, 'closed meanwhile');
+  assert.equal(await whenStillShown(Promise.reject(new Error('offline')), picker, () => picker), null, 'a failed request');
+  assert.equal(await whenStillShown(Promise.resolve({ ok: true }), null, () => null), null, 'no picker drawn');
 });

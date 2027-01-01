@@ -20,6 +20,7 @@
 // inbox-view.test.mjs asserts they match.
 
 import { activeLocale, fmtNumber, SOURCE_LOCALE, t } from './i18n-core.mjs';
+import { filterResetHint } from './context-menu.mjs';
 import { boardOutcomeLine } from './relay-board-inline.mjs';
 import { ANSWER_THERE_QID_PATTERN, answerThereUrl } from './remote-relay-links.mjs';
 import {
@@ -472,6 +473,7 @@ function accessCardDiff(item, relay) {
   return {
     pipelineId: toText(pipeline.id),
     ...(Number(pipeline.rev) > 0 ? { pipelineRev: String(pipeline.rev) } : {}),
+    ...(Number(pipeline.baseRev) > 0 ? { pipelineBaseRev: String(pipeline.baseRev) } : {}),
     ...(toText(pipeline.scriptId) ? { scriptId: toText(pipeline.scriptId) } : {}),
     ...(Number(pipeline.scriptRev) > 0 ? { scriptRev: String(pipeline.scriptRev) } : {}),
   };
@@ -1410,6 +1412,7 @@ export function buildFoldAllButton(doc, className = 'inbox-fold-all') {
 export function buildFilterChip(doc, label, viewAction, pressed) {
   const chip = button(doc, `inbox-filter-chip${pressed ? ' active' : ''}`, label, { inboxView: viewAction, focusKey: `chip:${viewAction}` });
   chip.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+  chip.title = filterResetHint(label);
   return chip;
 }
 
@@ -1442,6 +1445,7 @@ function groupsPicker(doc, choices, picked, open) {
     ? t('inbox.filter.groupsPicked', 'Groups ({count}) ▾', { count: picked.size })
     : t('inbox.filter.groups', 'Groups ▾'));
   summary.dataset.focusKey = 'groups';
+  summary.title = filterResetHint(summary.textContent);
   picker.append(summary);
   const list = el(doc, 'div', 'inbox-groups-popover');
   list.setAttribute('role', 'group');
@@ -1475,6 +1479,7 @@ function filterBar(doc, view, { relays, now, groupsOpen }) {
   for (const [value, label] of whoChoices) {
     const option = button(doc, `inbox-filter-option${view.who === value ? ' active' : ''}`, label, { inboxFilter: value, focusKey: `who:${value}` });
     option.setAttribute('aria-pressed', view.who === value ? 'true' : 'false');
+    option.title = filterResetHint(label);
     who.append(option);
   }
   bar.append(who, buildFilterChip(doc, t('inbox.filter.unanswered', 'Unanswered'), 'unanswered', view.unanswered));
@@ -1497,6 +1502,7 @@ export function buildArchivedToggle(doc, checked) {
   box.checked = checked === true;
   box.dataset.inboxArchived = '1';
   box.dataset.focusKey = 'archived';
+  row.title = filterResetHint();
   row.append(box, el(doc, 'span', 'inbox-archived-label', t('inbox.filter.archived', 'Show cards from archived sessions')));
   return row;
 }

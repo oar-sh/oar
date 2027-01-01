@@ -12,7 +12,6 @@
   "images.api.keyAccepted_other": "OpenAI hat den Key angenommen ({count} Modelle).",
   "images.api.keyBeforeOn": "Speichere einen OpenAI-API-Key, bevor du Chats mit der Claude-Code-Engine einschaltest.",
   "images.api.keyRefused": "OpenAI hat den Key abgelehnt: {error}",
-  "images.api.keyTestFailed": "Der Test des Keys ist gescheitert.",
   "images.api.leversReset": "Kostenhebel auf ihre Standards zurückgesetzt.",
   "images.api.leversResetFailed": "Die Kostenhebel konnten nicht zurückgesetzt werden.",
   "images.api.loadFailed": "Die Einstellungen der Claude-Code-Engine konnten nicht geladen werden.",

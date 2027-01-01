@@ -548,8 +548,8 @@ test('sign-in exchange: owner token or a code; a session renews; wrong values co
     assert.equal((await signIn(relay, bearer(code))).status, 401, 'a code works once');
     assert.equal((await relay.call('/api/status', { headers: bearer(relay.codes.mint().code) })).status, 401, 'a code is no API credential');
 
-    // Agents and peers are refused, and a genuine agent token is no wrong guess.
-    const agent = await relay.call('/api/auth/session', { method: 'POST', headers: { ...tunnel('203.0.113.5'), ...bearer(relay.store.mintAgentToken({ kind: 's', subject: 'conv-a' })) }, body: {} });
+    // Agents and peers are refused, and a genuine agent token from this host is no wrong guess.
+    const agent = await relay.call('/api/auth/session', { method: 'POST', headers: bearer(relay.store.mintAgentToken({ kind: 's', subject: 'conv-a' })), body: {} });
     assert.equal(agent.status, 403);
     assert.equal(await codeOf(agent), 'AUTH_PERSON_REQUIRED');
     assert.equal(relay.relayAuth.lockout.size(), 0);

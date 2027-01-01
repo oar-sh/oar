@@ -20,6 +20,8 @@
 
 export const OWNER_VERIFY_FROM = Object.freeze(['implemented', 'in_progress', 'ready']);
 const FAILED = new Set(['missing', 'not_on_target']);
+/** A JSON.parse reviver: a session's stored line (the verifier's input) is never read back out. */
+export const lineless = (key, value) => (key === 'lineage' ? undefined : value);
 
 /**
  * The service's helpers (project-service.mjs): `write`, `findSlice`,
@@ -72,7 +74,7 @@ export function createOwnerVerify({
         verified_json: json({
           by: ctx.record,
           byOwner: true,
-          ...(waiting ? { proposedBy: parseJson(waiting.requested_by_json), verificationId: waiting.id } : {}),
+          ...(waiting ? { proposedBy: parseJson(waiting.requested_by_json, null, lineless), verificationId: waiting.id } : {}),
           commit: commit || null,
           note,
           ...(check ? { check } : {}),

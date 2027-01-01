@@ -2,13 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { createRelayRestartControl, relayRestartActionText } from './relay-restart-control.mjs';
+import { createPendingWorkerPriming } from './pending-worker-priming.mjs';
+import { configureSessionWorkerStop, isRelayStoppingWorkers, setRelayStoppingWorkers } from './session-worker-stop-service.mjs';
 import { tServer } from '../i18n.mjs';
 import { tEn } from '../public/app/i18n-test-helper.mjs';
 
 // The control over fakes: the statements, the relay events, the worker
 // socket and a shutdown that only flags itself, as the runtime's does first.
-function harness({ pendingCount = 0, processingCount = 0, storedMaxWait = null } = {}) {
+// `workers`: the sessions with a worker socket; a stop_worker closes one,
+// unless `hangs`.
+function harness({ pendingCount = 0, processingCount = 0, storedMaxWait = null, workers = [], hangs = false } = {}) {
   const calls = [];
+  const open = new Set(workers);
   const settings = new Map();
   if (storedMaxWait !== null) settings.set('relay_restart_max_wait_minutes', storedMaxWait);
   const stmts = {
@@ -35,7 +40,16 @@ function harness({ pendingCount = 0, processingCount = 0, storedMaxWait = null }
       noteRestartRequested: () => calls.push(['noteRestartRequested']),
       noteRestartCancelled: () => calls.push(['noteRestartCancelled']),
     },
-    sessionWorkerWebSocketService: { emitDraining: (reason) => calls.push(['emitDraining', reason]) },
+    sessionWorkerWebSocketService: {
+      emitDraining: (reason) => calls.push(['emitDraining', reason]),
+      sendControlToAllSessions: (control) => {
+        calls.push(['control', control.type]);
+        const reached = [...open];
+        if (!hangs) setTimeout(() => open.clear(), 20);
+        return reached;
+      },
+      hasWorkerSocket: (sessionId) => open.has(sessionId),
+    },
     shutdownRuntime: async (reason, { exitCode }) => {
       deps.runtimeShutdownStarted = true;
       calls.push(['shutdownRuntime', reason, exitCode]);
@@ -106,6 +120,106 @@ test('a request during the shutdown notes nothing', () => {
   const result = control.requestRelayShutdown({ restart: true });
   assert.equal(result.accepted, false);
   assert.deepEqual(calls, []);
+});
+
+// The runtime's shutdown, once called.
+async function exited(calls, waitMs = 2000) {
+  const deadline = Date.now() + waitMs;
+  while (!calls.some(([name]) => name === 'shutdownRuntime') && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  return calls.filter(([name]) => name !== 'emit' && !name.startsWith('note'));
+}
+
+test('`stopWorkers`: the workers are asked to stop before the draining event and the exit, and the answer names the grace period', async (t) => {
+  configureSessionWorkerStop({ getGraceMs: () => 1000 });
+  t.after(() => configureSessionWorkerStop());
+  const { control, deps, calls } = harness({ workers: ['sid-a', 'sid-b'] });
+  const result = control.requestRelayShutdown({ restart: false, reason: 'oar-cli', stopWorkers: true });
+  assert.equal(result.accepted, true);
+  assert.equal(result.workerStopGraceMs, 1000);
+  // Shutting down already, before the runtime's flag: a new request is not taken.
+  assert.equal(deps.runtimeShutdownStarted, false);
+  assert.equal(control.requestRelayShutdown({ restart: true }).accepted, false);
+  const started = Date.now();
+  assert.deepEqual(await exited(calls), [
+    ['control', 'stop_worker'],
+    ['emitDraining', 'api-shutdown:oar-cli'],
+    ['shutdownRuntime', 'api-shutdown:oar-cli', 0],
+  ]);
+  assert.ok(Date.now() - started < 1000, 'the exit comes once the sockets closed, not at the deadline');
+  control.relayRestartQueue.dispose();
+});
+
+test('`stopWorkers`: a hung worker does not hold the exit past the deadline', async (t) => {
+  configureSessionWorkerStop({ getGraceMs: () => 150 });
+  t.after(() => configureSessionWorkerStop());
+  t.after(() => setRelayStoppingWorkers(false));
+  const { control, deps, calls } = harness({ workers: ['sid-a'], hangs: true });
+  const launched = [];
+  const { pendingWorkerPrimer } = createPendingWorkerPriming({
+    db: { transaction: (fn) => fn },
+    stmts: {
+      listPendingWorkerOwnerSessionIds: { all: () => [{ sdk_session_id: 'sid-b' }] },
+      listPendingRowsOfGoneConversations: { all: () => [] },
+    },
+    io: { emit: () => {} },
+    sessionWorkerLaunchEnv: {},
+    sessionWorkerSupervisor: { isKillBlocked: () => false, ensureWorker: async (sid) => { launched.push(sid); return { ok: true }; } },
+    failClaudeApiRowsWithoutLaunch: () => false,
+    failCopilotRowsWithoutLaunch: () => false,
+    pendingWorkerPrimeTimer: { arm: () => {} },
+    runtimeLogPrefix: () => '',
+    get runtimeShutdownStarted() { return deps.runtimeShutdownStarted; },
+  });
+  const started = Date.now();
+  control.requestRelayShutdown({ restart: false, reason: 'oar-cli', stopWorkers: true });
+  // A pending row during the grace period primes no worker.
+  assert.equal(isRelayStoppingWorkers(), true);
+  await pendingWorkerPrimer('grace');
+  assert.deepEqual(launched, []);
+  const order = await exited(calls);
+  assert.deepEqual(order.map(([name]) => name), ['control', 'emitDraining', 'shutdownRuntime']);
+  assert.ok(Date.now() - started >= 140, 'it waited for the grace period');
+  control.relayRestartQueue.dispose();
+});
+
+test('`stopWorkers`: an exit that throws clears the stop, and a second shutdown is taken', async (t) => {
+  configureSessionWorkerStop({ getGraceMs: () => 100 });
+  t.after(() => configureSessionWorkerStop());
+  t.after(() => setRelayStoppingWorkers(false));
+  const warn = t.mock.method(console, 'warn', () => {});
+  const { control, deps, calls } = harness({ workers: ['sid-a'] });
+  let throws = true;
+  const emitDraining = deps.sessionWorkerWebSocketService.emitDraining;
+  deps.sessionWorkerWebSocketService.emitDraining = (reason) => {
+    if (throws) throw new Error('socket gone');
+    return emitDraining(reason);
+  };
+  assert.equal(control.requestRelayShutdown({ restart: false, reason: 'oar-cli', stopWorkers: true }).accepted, true);
+  assert.equal(isRelayStoppingWorkers(), true);
+  const deadline = Date.now() + 2000;
+  while (isRelayStoppingWorkers() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(isRelayStoppingWorkers(), false);
+  assert.match(String(warn.mock.calls.at(-1)?.arguments[0]), /Relay shutdown failed after the workers stopped: socket gone/);
+  assert.equal(calls.some(([name]) => name === 'shutdownRuntime'), false);
+  throws = false;
+  assert.equal(control.requestRelayShutdown({ restart: false, reason: 'again', stopWorkers: true }).accepted, true);
+  const order = await exited(calls);
+  assert.equal(order.at(-1)[0], 'shutdownRuntime');
+  control.relayRestartQueue.dispose();
+});
+
+test('without `stopWorkers`, or for a restart, no worker is asked to stop and the answer is as before', (t) => {
+  configureSessionWorkerStop({ getGraceMs: () => 1000 });
+  t.after(() => configureSessionWorkerStop());
+  for (const args of [{ restart: false, immediate: true, reason: 'plain' }, { restart: true, immediate: true, reason: 'again', stopWorkers: true }]) {
+    const { control, calls } = harness({ workers: ['sid-a'] });
+    const result = control.requestRelayShutdown(args);
+    assert.equal(result.workerStopGraceMs, undefined, args.reason);
+    assert.equal(calls.some(([name]) => name === 'control'), false, args.reason);
+    assert.ok(calls.some(([name]) => name === 'shutdownRuntime'), args.reason);
+    assert.equal(isRelayStoppingWorkers(), false, args.reason);
+    control.relayRestartQueue.dispose();
+  }
 });
 
 test('the waited push names the queued action in ja by a key (push.relayRestart.action.*); English keeps the queue word', () => {

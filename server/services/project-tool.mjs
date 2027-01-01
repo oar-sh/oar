@@ -567,7 +567,7 @@ export function createProjectTool({
   // A move of this relay's project to a paired relay, and the import of one
   // moved here (its peer paths go past the same gates as the tracker's).
   const move = createProjectMove({ parts, db: parts?.database?.() || null, registry, client, outbox, projectRefs, auditWrite, logger, now: parts?.now });
-  const handlers = { ...recheck.handlers, ...move.handlers, ...claims.handlers, ...createProjectActivityHandlers({ parts, repoint: createUsageRepoint({ parts, registry, client, outbox, projectRefs, logger }), logger }), ...createProjectLineageHandlers({ parts }),
+  const handlers = { ...recheck.handlers, ...move.handlers, ...claims.handlers, ...createProjectActivityHandlers({ parts, repoint: createUsageRepoint({ parts, registry, client, outbox, projectRefs, logger }), logger }), ...createProjectLineageHandlers({ parts, relayAccess }),
     ...createProjectReopenHandlers({ parts, now: parts?.now }),
     // A group attached across a pairing (project-group-links.mjs).
     ...createGroupLinkHandlers({ parts }),

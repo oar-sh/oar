@@ -25,7 +25,8 @@ import { listItemPort, segmentOutputPorts } from '../../shared/pipeline-ports.mj
 import { estimateOpenAIImageCost } from '../../shared/openai-image-prices.mjs';
 import { findOpenAIImagePreset } from '../../shared/openai-image-presets.mjs';
 import { resolveExecutor } from './pipeline-executors.mjs';
-import { placeholderScope, upstreamOutputs } from './pipeline-segments.mjs';
+import { placeholderScope, untrustedStepIds, upstreamOutputs } from './pipeline-segments.mjs';
+import { fenceOutsideText } from '../../shared/pipeline-fence.mjs';
 import { replyImagesOf } from './remote-relay-replies.mjs';
 import { withGeneratedImageFiles } from './generated-image-files.mjs';
 
@@ -145,13 +146,18 @@ export function createImageHandler({
   }
 
   function promptOf(ctx) {
-    const scope = placeholderScope(ctx, { upstream: upstreamOutputs(steps(ctx) || [], ctx.step), relay: runRelay() });
+    const rows = steps(ctx) || [];
+    const scope = placeholderScope(ctx, { upstream: upstreamOutputs(rows, ctx.step), relay: runRelay() });
     const filled = fillPlaceholders(String(ctx.segment?.prompt || ''), scope);
     const parts = [filled.value.trim()];
     const lines = [];
+    const marked = untrustedStepIds(rows);
     for (const entry of (Array.isArray(ctx.feedback) ? ctx.feedback : []).filter(isMap)) {
       const findings = Array.isArray(entry.findings) ? entry.findings : (text(entry.findings) ? [entry.findings] : []);
-      for (const finding of findings.slice(0, FINDINGS_MAX)) lines.push(`- ${clip(finding, 500)}`);
+      const listed = findings.slice(0, FINDINGS_MAX).map((finding) => `- ${clip(finding, 500)}`);
+      // Findings written from untrusted text are data, as in an agent step's prompt.
+      if (marked.includes(entry.fromStep) && listed.length) lines.push(fenceOutsideText(listed.join('\n'), { source: 'untrusted' }));
+      else lines.push(...listed);
     }
     if (lines.length) parts.push(`Change this from the last image:\n${lines.join('\n')}`);
     return { text: parts.filter(Boolean).join('\n\n'), problems: filled.problems };
@@ -185,12 +191,13 @@ export function createImageHandler({
       ctx.fail({ code: capped.code, message: clip(capped.error) });
       return false;
     }
-    const image = imageOptionsOf(ctx.segment);
-    // Priced at the model the step runs with (a placeholder filled), and one the
-    // send would refuse is refused here, before any limit card.
+    let image = imageOptionsOf(ctx.segment);
+    // Priced at the model, size and quality the step runs with (placeholders filled), and
+    // one the send would refuse is refused here, before any limit card.
     let exec;
     try {
       exec = executors().filledExecutor?.(ctx) || resolveExecutor(ctx.model, ctx.step.segment);
+      if (typeof executors().filledImage === 'function') image = executors().filledImage(ctx, image);
     } catch (error) {
       ctx.fail({ code: error?.code || 'executor_placeholder', message: clip(error?.message || error) });
       return false;

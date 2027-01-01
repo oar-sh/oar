@@ -51,7 +51,7 @@ export const USAGE_LIMIT_ACCOUNT_SOCKET_EVENT = 'claude_usage_limit';
 // prompt is in the CLI's transcript, but a bare "continue" did not make the
 // model take it up again (captured 2026-09-28, Haiku 4.5).
 export const USAGE_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at the Claude usage limit.';
-export const GEMINI_PLAN_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at what looked like the Gemini plan limit.';
+export const GEMINI_PLAN_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at what looked like the Antigravity limit.';
 export const CODEX_PLAN_LIMIT_RESUME_LEAD = 'Automatic message from OAR: the work was paused at the Codex usage limit.';
 // The worker's code for a codex-plan turn refused at the plan's limit
 // (openai-codex-worker/codex-errors.mjs CODEX_PLAN_TURN_CODES.usageLimit).

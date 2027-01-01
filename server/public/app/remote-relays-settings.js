@@ -792,7 +792,7 @@ function renderRelayList() {
 // ─── This browser on the paired relays (agent auth §13.2, 1b/1c) ─────────────
 
 export function browserChecklistNote() {
-  return t('relays.browsers.note', 'Each relay keeps its own sign-in; this page cannot see it.');
+  return t('common.relayOwnSignIn', 'Each relay keeps its own sign-in; this page cannot see it.');
 }
 export function sameHostWarning() {
   return t('relays.browsers.sameHost', 'Same host as this page, another port: browsers keep one sign-in per host, so the two relays sign each other out here. Open one of them under another address (its tunnel, or 127.0.0.1 for the other on localhost).');

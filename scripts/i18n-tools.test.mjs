@@ -289,6 +289,13 @@ test('rule same-english: a translated area keeps English only where the STAY lis
   // A hyphen or space inside a term, and a plural -s, do not matter.
   assert.deepEqual(uncoveredWords('Sub-agents', 'de'), []);
   assert.deepEqual(uncoveredWords('Reasoning Effort', 'de'), []);
+  assert.deepEqual(uncoveredWords('Reasoning-Effort', 'de'), []);
+  assert.deepEqual(uncoveredWords('reasoning-effort', 'ja'), []);
+  // A hyphenated stay term matches its hyphenated, joined and spaced forms.
+  assert.deepEqual(uncoveredWords('API-Key, API Key, APIKeys', 'de'), []);
+  assert.deepEqual(uncoveredWords('Dev-Server', 'de'), []);
+  for (const lang of ['es', 'fr']) assert.deepEqual(uncoveredWords('fan-out, fanout, Fanouts, fan out', lang), [], lang);
+  assert.deepEqual(uncoveredWords('fan-out', 'de'), ['fan-out']);
   assert.deepEqual(uncoveredWords('settled by {name}', 'zh-cn'), ['settled', 'by']);
   assert.deepEqual(rulesOf({ lang: 'de', value: 'Limits', english: 'Limits', ...strict }), ['same-english']);
   assert.deepEqual(rulesOf({ lang: 'de', value: 'Relay', english: 'Relay', ...strict }), []);

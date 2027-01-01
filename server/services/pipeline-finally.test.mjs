@@ -137,6 +137,26 @@ test('a required input that has no value yet skips the finally segment; the run 
   assert.match(read.run.error.finally.error.message, /input x has no value/);
 });
 
+test('a finally step on a paused project is skipped, not waited for: the run ends cancelled at once; another wait still waits', async () => {
+  const h = setup();
+  let wait = 'project paused: "alpha" is paused until 2027-01-05, the step starts when the owner resumes it';
+  h.engine.use({ beforeStart: (step) => (step.segment === 'tidy' ? { wait } : null) });
+  const runId = await h.start();
+  await h.finish('build', { x: 'built' });
+  await h.control(runId, 'cancel');
+  const read = h.read(runId);
+  assert.equal(read.run.state, 'cancelled');
+  assert.deepEqual(h.states(runId), ['build#1:succeeded', 'deploy#1:cancelled', 'tidy#1:skipped']);
+  assert.equal(h.started.filter((ctx) => ctx.step.segment === 'tidy').length, 0);
+  assert.deepEqual(read.run.error.finally.error, { code: 'project_paused', message: 'finally segment skipped: project "alpha" is paused until 2027-01-05' });
+
+  wait = 'session busy: another step works in this session';
+  const next = await h.start();
+  await h.finish('build', { x: 'built' });
+  await h.control(next, 'cancel');
+  assert.deepEqual([h.read(next).run.state, h.states(next).at(-1)], ['running', 'tidy#1:waiting']);
+});
+
 test('stop runs the finally segment the same way and ends the run failed with code stopped', async () => {
   const h = setup();
   const runId = await h.start();
@@ -275,6 +295,8 @@ test('stop while the finally segment runs cuts it short: the step fails, its han
   assert.equal(read.run.error.finally.error.code, 'stopped_by_control');
 });
 
+// This passes with or without stopped_by_control in FAILURE_SKIP_EXEMPT_CODES: a run that is ending
+// never skips (skipsAfterFailure). The exempt code's own pin is in pipeline-failure-skip.test.mjs.
 test('a stop that cuts short a finally step with failure.skip fails it stopped_by_control, never skipped; the run ends stopped', async () => {
   const h = setup([TIDY.replace('failure: { retries: 2 }', 'failure: { skip: true, retries: 0 }')]);
   const runId = await h.start();

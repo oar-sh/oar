@@ -405,8 +405,9 @@ test('the person-only list and the agent table do not overlap', () => {
 // A cookie request that only reads is not checked for its site (§4.3), so a
 // GET must not change anything: checked on the handler's own text, for the
 // person-only GETs a browser makes. Writes through helpers are covered by
-// those routes' own tests.
-const WRITE_PATTERN = /\.run\(|\bupsert|\binsert[A-Z(]|\.delete\(|writeFile|rmSync|unlinkSync|renameSync|io\??\.emit\(|\bpersist[A-Z]|\bsave[A-Z]\w*\(|\.set[A-Z]\w*Settings?\(/;
+// those routes' own tests. Dropping an in-memory cache entry (the file
+// routes' meta cache) is not a change of state.
+const WRITE_PATTERN = /\.run\(|\bupsert|\binsert[A-Z(]|(?<!\bworkspaceFileMetaCache)\.delete\(|writeFile|rmSync|unlinkSync|renameSync|io\??\.emit\(|\bpersist[A-Z]|\bsave[A-Z]\w*\(|\.set[A-Z]\w*Settings?\(/;
 
 test('no person-only GET changes state', () => {
   const offenders = routes

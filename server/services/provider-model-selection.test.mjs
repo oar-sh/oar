@@ -189,6 +189,6 @@ test('the bridge kinds are named in refusals: "Gemini API", "OpenAI API (Claude 
   const { providerModelLabel } = await import('./provider-model-selection.mjs');
   assert.equal(providerModelLabel('gemini'), 'Gemini API');
   assert.equal(providerModelLabel('openai-api'), 'OpenAI API (Claude Code engine)');
-  assert.equal(providerModelLabel('gemini-plan'), 'Gemini (Google AI plan)');
+  assert.equal(providerModelLabel('gemini-plan'), 'Antigravity (Google AI plan)');
   assert.equal(providerModelLabel('openai-codex'), 'OpenAI API');
 });

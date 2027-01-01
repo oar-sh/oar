@@ -349,6 +349,19 @@ test('DELETE /api/relay-schedules/:id: a session token ends its own conversation
   }
 });
 
+test('DELETE /api/relay-schedules/:id: a step token and a pipeline step\'s call end their own conversation\'s schedules alone', async () => {
+  const key = 'DELETE /api/relay-schedules/:id';
+  for (const principal of [{ kind: 'step', conversationId: 'conv-a', via: 'bearer' }, { kind: 'internal', origin: 'pipelines', conversationId: 'conv-a' }]) {
+    const fx = scheduleRoutes();
+    assert.equal((await call(fx.routes, key, { params: { id: fx.ids.b }, principal })).status, 404, principal.kind);
+    assertRefused(await call(fx.routes, key, { params: { id: fx.ids.b }, principal: { ...principal, conversationId: '' } }), `${principal.kind} unbound`);
+    assert.equal(fx.service.listActive().length, 2, principal.kind);
+    assert.equal((await call(fx.routes, key, { params: { id: fx.ids.a }, principal })).status, 200, principal.kind);
+  }
+  const fx = scheduleRoutes();
+  assert.equal((await call(fx.routes, key, { params: { id: fx.ids.b }, principal: { kind: 'internal' } })).status, 200, 'the relay\'s own call');
+});
+
 function subscriptionRoutes() {
   const watchers = { 'sub-a': 'conv-a', 'sub-b': 'conv-b' };
   const ended = [];

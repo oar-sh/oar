@@ -171,7 +171,7 @@ test('Windows oar stop: the relay stops itself, then its session workers and wha
   seedRelay(host);
   const relay = fakeRelay(host);
   assert.deepEqual(await runStop(host.options({ fetchImpl: relay.fetch })), { code: 0, reason: 'stopped' });
-  assert.deepEqual(relay.shutdowns.map((body) => body.restart), [false]);
+  assert.deepEqual(relay.shutdowns.map((body) => [body.restart, body.stopWorkers]), [[false, true]]);
   // The supervisor and the runtime ended by themselves; the workers, then the CLI under one.
   assert.deepEqual(host.killed(), [110, 111, 112]);
   assert.deepEqual(host.pids(), [202], 'the other checkout\'s worker still runs');

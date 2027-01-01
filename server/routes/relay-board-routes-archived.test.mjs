@@ -9,6 +9,7 @@ import { applySchema } from '../db-schema.mjs';
 import { createSessionRepository } from '../repositories/session-repository.mjs';
 import { createMessageRepository } from '../repositories/message-repository.mjs';
 import { createQuestionRepository } from '../repositories/question-repository.mjs';
+import { BOARD_FOLLOWUP_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 
 // A board card outlives its chat's archive, so a press from the Inbox can
 // queue a follow-up into an archived chat: the press brings the chat back,
@@ -85,6 +86,9 @@ test('a press on the card of an archived chat unarchives it, says so once, and t
   assert.equal(app.cloudUnarchives.length, 1);
   assert.equal(app.cloudUnarchives[0].conversationId, CONV);
   assert.equal(app.claim()?.id, 'follow-up-1');
+  // The card agent's text, not the person's: its row and its event say so.
+  assert.equal(app.db.prepare(`SELECT kind FROM messages WHERE id = 'follow-up-1'`).get().kind, BOARD_FOLLOWUP_MESSAGE_KIND);
+  assert.equal(app.emitted.find((entry) => entry.event === 'user_message').payload.message.kind, BOARD_FOLLOWUP_MESSAGE_KIND);
 });
 
 test('"Stop here" queues nothing and leaves the chat archived', async () => {

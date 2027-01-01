@@ -18,6 +18,8 @@
   "push.question.generic": "agent 提出了一個問題。",
   "push.question.providerTitle": "{name} 需要你的輸入",
   "push.question.title": "agent 需要你的輸入",
+  "push.relayPaired.bodyRead": "{name} 已透過終端機的配對碼配對，權限為唯讀；可在設定 → 中繼中提高。若非本人，請在那裡移除。",
+  "push.relayPaired.title": "中繼已配對",
   "push.relayRestart.action.restart": "重新啟動",
   "push.relayRestart.action.shutdown": "關閉",
   "push.relayRestart.generic": "佇列中的中繼重新啟動已等待最長時間。",

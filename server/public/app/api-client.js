@@ -319,6 +319,7 @@ export function sessionNotKeptMessage() {
 /** What the sign-in form shows for a failed sign-in or session check. */
 export function resolveAuthErrorMessage(result = null) {
   if (result?.code === SESSION_NOT_KEPT) return sessionNotKeptMessage();
+  if (result?.payload?.code === 'AUTH_PAIR_CODE') return t('api.auth.pairCode', 'This is a pairing code. Paste it into Add a relay on the other relay.');
   if (result?.status === 401) return t('api.auth.invalidToken', 'Invalid token');
   if (result?.status === 429) {
     const seconds = Number(result?.payload?.retryAfterSeconds);
@@ -1052,7 +1053,7 @@ export async function updateGeminiPlanSettings({ enabled = undefined, agyPath = 
   if (typeof agyPath === 'string') payload.agyPath = agyPath.trim();
   if (typeof pinCopy === 'boolean') payload.pinCopy = pinCopy;
   if (Array.isArray(enabledModels)) payload.enabledModels = enabledModels;
-  return settingsRequest('/api/settings/gemini-plan', payload, t('api.fail.geminiPlan', 'Failed to update the Google AI plan settings'));
+  return settingsRequest('/api/settings/gemini-plan', payload, t('api.fail.geminiPlan', 'Failed to update the Antigravity settings'));
 }
 
 /** Checks the sign-in now (the relay runs agy once). */
@@ -1786,6 +1787,11 @@ async function groupRequest(url, method, body = null) {
     noteFetchFailure(url, error);
     return null;
   }
+}
+
+/** Every group of the relay: `{ ok, groups: [{ id, name, memberCount }] }`. */
+export function listConversationGroups() {
+  return groupRequest('/api/conversation-groups', 'GET');
 }
 
 export function createConversationGroup({ name = null, conversationIds = [] } = {}) {

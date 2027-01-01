@@ -89,6 +89,7 @@ test('the edit form carries the values, and hostile text stays text', () => {
     pauseNote: HOSTILE,
     repoUrl: 'https://git.example.test/orchard.git',
     repoBranch: 'main',
+    externalChecked: false,
     staleDays: '14',
     rules: '',
   });
@@ -129,6 +130,31 @@ test('a save sends only what changed, with the version shown', () => {
     repoChanged: true,
   });
   assert.deepEqual(settingsChanges(model, { ...form, repoUrl: '', repoBranch: '' }).changes, { repo: null });
+});
+
+test('the external evidence switch: shown as stored, off for a new line, disabled without a repository, sent in the repo line when it changes or is on', () => {
+  const url = 'https://git.example.test/orchard.git';
+  const box = (fold) => fold.querySelector('input[name="externalChecked"]');
+  const offFold = renderProjectSettings(doc, page());
+  assert.deepEqual([box(offFold).type, box(offFold).checked, box(offFold).disabled], ['checkbox', false, false]);
+  assert.match(offFold.textContent, /Only checked evidence from other repositories/);
+  const off = settingsModel(page());
+  const offForm = readSettingsForm(offFold);
+  assert.deepEqual(settingsChanges(off, { ...offForm, repoBranch: 'release' }).changes, { repo: { url, branch: 'release' } }, 'off stays out of the line');
+  assert.deepEqual(settingsChanges(off, { ...offForm, externalChecked: true }), { changes: { repo: { url, branch: 'main', externalChecked: true } }, version: 7, repoChanged: true });
+  const onPage = page({ repo: { url, branch: 'main', externalChecked: true } });
+  const onFold = renderProjectSettings(doc, onPage);
+  assert.equal(box(onFold).checked, true);
+  const on = settingsModel(onPage);
+  const onForm = readSettingsForm(onFold);
+  assert.deepEqual(settingsChanges(on, onForm).changes, {});
+  assert.deepEqual(settingsChanges(on, { ...onForm, externalChecked: false }).changes, { repo: { url, branch: 'main', externalChecked: false } });
+  assert.deepEqual(settingsChanges(on, { ...onForm, repoBranch: 'release' }).changes, { repo: { url, branch: 'release', externalChecked: true } });
+  assert.deepEqual(settingsChanges(on, { ...onForm, repoUrl: '', repoBranch: '' }).changes, { repo: null }, 'clearing the repo clears it');
+  const barePage = page({ repo: null });
+  const bareFold = renderProjectSettings(doc, barePage);
+  assert.equal(box(bareFold).disabled, true);
+  assert.deepEqual(settingsChanges(settingsModel(barePage), { ...readSettingsForm(bareFold), externalChecked: true }).changes, {}, 'never without a repository');
 });
 
 test('a moving project shows where to, since when, Resolve now and Cancel move on the page; the dialog says so in a line', () => {

@@ -278,3 +278,57 @@ test('a card pushed from here and no longer pending there is closed once: answer
   await fy.service.sweep();
   assert.deepEqual(fy.closed, []);
 });
+
+test('two sweeps close together push a card once, even when both reads say claimed just now', async () => {
+  const fx = setup({ bots: true, inbox: { 'r-b': [card('c1')] } });
+  await Promise.all([fx.service.sweep(), fx.service.sweep()]);
+  assert.equal(fx.calls.length, 2, 'both read');
+  assert.deepEqual(fx.pushes, ['r-b:c1'], 'one push');
+});
+
+test('the bots\' part of a card: not while its relay says a bot there has it, again until the bots are done; the web push once', async () => {
+  const fx = setup({ bots: true, inbox: { 'r-b': [card('c1', { botSent: true })] } });
+  const bots = [];
+  const outcomes = [{ done: false }, new Error('bot send broke'), { done: true }];
+  const push = { botRemoteCard: async ({ relay, item }) => {
+    bots.push(`${relay.id}:${item.id}`);
+    const next = outcomes.shift();
+    if (next instanceof Error) throw next;
+    return next;
+  } };
+  const service = createRemoteInboxWatchService({
+    registry: { list: () => fx.state.relays },
+    client: { request: async () => ({ items: fx.state.inbox['r-b'] }) },
+    push: {
+      hasQuestionSubscribers: () => true,
+      botsTakeRemoteCards: () => true,
+      notifyRemoteCard: async ({ relay, item }) => { fx.pushes.push(`${relay.id}:${item.id}`); return { outcome: 'dispatched' }; },
+      remoteCardClosed: ({ relay, id, status }) => { fx.closed.push(`${relay.id}:${id}:${status}`); return []; },
+      ...push,
+    },
+    logger: { warn() {} },
+  });
+  await service.sweep();
+  assert.deepEqual(fx.pushes, ['r-b:c1'], 'the web push goes at once');
+  assert.deepEqual(bots, [], 'a bot there has it or is sending it');
+  // Its send there failed: botSent false, and the card is claimed before now.
+  fx.state.inbox['r-b'] = [card('c1', { claimed: 'before' })];
+  await service.sweep();
+  assert.deepEqual(bots, ['r-b:c1'], 'sent from here');
+  await service.sweep();
+  assert.deepEqual(bots, ['r-b:c1', 'r-b:c1'], 'not done: tried again');
+  await service.sweep();
+  assert.equal(bots.length, 3, 'a throw: tried again');
+  await service.sweep();
+  assert.equal(bots.length, 3, 'done: not again');
+  assert.deepEqual(fx.pushes, ['r-b:c1'], 'the web push once in all');
+  // A card still owed to the bots leaves at its close.
+  fx.state.inbox['r-b'] = [card('c2', { botSent: true })];
+  await service.sweep();
+  fx.state.inbox['r-b'] = [];
+  await service.sweep();
+  fx.state.inbox['r-b'] = [card('c2', { claimed: 'before' })];
+  await service.sweep();
+  assert.equal(bots.length, 3, 'closed: nothing owed');
+  assert.deepEqual(fx.closed, ['r-b:c1:closed', 'r-b:c2:closed']);
+});

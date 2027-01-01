@@ -45,11 +45,12 @@ import { MODEL_BRIDGE_PROVIDER_TYPES } from '../../shared/model-bridge-providers
 import { OPENAI_IMAGE_DAILY_CAP_REACHED_CODE } from '../../shared/openai-image-spend.mjs';
 import { mcpUnavailableReason } from '../../shared/mcp-wiring.mjs';
 import { EXECUTOR_MCP_CODES, normalExecutorMcp, stepMcpUnavailable } from '../../shared/pipeline-mcp.mjs';
-import { EXECUTOR_TOOLS, executorRuleProblems } from '../../shared/pipeline-properties.mjs';
+import { EXECUTOR_TOOLS, PIPELINE_PAUSED_WAIT, executorRuleProblems } from '../../shared/pipeline-properties.mjs';
 import { untrustedMarks, untrustedPlaceholders, upstreamMarkedRefs } from '../../shared/pipeline-untrusted.mjs';
 import { PIPELINE_MAINTAINER_MESSAGE_KIND, PIPELINE_STEP_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 import { REMOTE_RELAY_ERROR_CODES, REMOTE_RELAY_LIMITS, normalizeRemoteRelayPermission } from '../../shared/remote-relay-contract.mjs';
 import { createPipelineRunRepository } from '../repositories/pipeline-run-repository.mjs';
+import { PIPELINE_RUN_ERRORS, PipelineRunError } from './pipeline-engine.mjs';
 import { createPipelineSessionRepository } from '../repositories/pipeline-session-repository.mjs';
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { carriedBlock } from './pipeline-carry.mjs';
@@ -167,6 +168,28 @@ export function executorSessionKey({ exec, role, pipelineId, runId, stepId, item
   return `step:${stepId}`;
 }
 
+const readJson = (raw) => { try { return JSON.parse(raw || 'null'); } catch { return null; } };
+const countersOf = (run) => (isMap(readJson(run?.counters_json)) ? readJson(run.counters_json) : {});
+const picked = (entry) => (isMap(entry) ? Object.fromEntries(['model', 'effort'].filter((key) => text(entry[key])).map((key) => [key, text(entry[key])])) : {});
+
+/**
+ * update_session's note on a pipeline step's session (conversation-settings-routes):
+ * the model and effort its later steps start on come from the pipeline, not
+ * from this session. '' when the session is no step session or its step names neither.
+ */
+export function stepSessionNote(db, conversation) {
+  const ref = readJson(conversation?.pipeline_ref_json);
+  if (!isMap(ref) || !text(ref.runId)) return '';
+  const where = `step ${text(ref.segment)} of pipeline ${text(ref.pipelineKey)} run ${Number(ref.seq ?? ref.run) || '?'}`;
+  const run = db.prepare('SELECT id FROM pipeline_runs WHERE id = ?').get(text(ref.runId));
+  if (!run) return `This session works for ${where} on another relay: the pipeline on its home relay picks the model of its later steps (control_run set_segment there).`;
+  const exec = readJson(db.prepare('SELECT executor_json FROM pipeline_steps WHERE id = ?').get(text(ref.stepId))?.executor_json);
+  const names = exec?.kind === 'permanent' ? {} : picked(exec);
+  if (!Object.keys(names).length) return '';
+  const said = Object.entries(names).map(([key, value]) => `${key} ${value}`).join(' and ');
+  return `This session works for ${where}, which names ${said} (${exec.modelFrom === 'override' ? 'set_segment' : 'the file'}). Your change holds for this session only; later ${text(ref.segment)} steps start on ${said} unless control_run set_segment changes it.`;
+}
+
 export function createPipelineExecutors({
   db,
   engine,
@@ -198,6 +221,8 @@ export function createPipelineExecutors({
   // switch for calls from other relays (pipeline-step-link.mjs).
   stepLink = () => null,
   inboundEnabled = () => false,
+  // (step, run) => { key, pausedUntil } while the step's project is paused, else null (pipeline-project-link.mjs pausedOf).
+  stepPaused = () => null,
 } = {}) {
   if (!db || !engine) throw new Error('createPipelineExecutors needs db and engine');
   const repo = repository;
@@ -211,7 +236,7 @@ export function createPipelineExecutors({
   let capTimer = null;
   // A step session's link, set at each step's dispatch (a new session's with its create).
   const links = createStepDispatchLinks({ db, selfRelayId, now, stepLink, inboundEnabled, warn, roleOf: (ctx) => plan(ctx.step, ctx.run)?.role });
-  const conversationSql = db.prepare('SELECT id, status, preferred_relay_mode, preferred_reasoning_effort, auto_compact_window FROM conversations WHERE id = ?');
+  const conversationSql = db.prepare('SELECT id, status, preferred_relay_mode, preferred_model, preferred_reasoning_effort, auto_compact_window FROM conversations WHERE id = ?');
   const windowSql = db.prepare('UPDATE conversations SET auto_compact_window = ?, updated_at = ? WHERE id = ?');
   const originSql = db.prepare('SELECT origin_json FROM conversations WHERE id = ?');
   const queueStatusSql = db.prepare('SELECT status FROM queue WHERE id = ?');
@@ -231,10 +256,84 @@ export function createPipelineExecutors({
     const { model } = engine.runRevision(run.id);
     const segment = model?.segments?.[step.segment];
     if (!segment || !PIPELINE_EXECUTOR_TYPES.includes(segment.type)) return null;
-    const exec = resolveExecutor(model, step.segment);
+    // A run's set_segment (setSegment) lays its literal model or effort over the file's.
+    const override = overrideOf(run.id, step.segment);
+    const exec = { ...resolveExecutor(model, step.segment), ...override };
     const role = executorRole(model, step.segment);
     const key = executorSessionKey({ exec, role, pipelineId: run.pipelineId, runId: run.id, stepId: step.id, itemKey: step.itemKey || '' });
-    return { model, segment, exec, role, key, local: isLocal(exec.relay) };
+    return { model, segment, exec, role, key, local: isLocal(exec.relay), override };
+  }
+
+  /** The run's set_segment for `segment` ({ model?, effort? }), or null. */
+  function overrideOf(runId, segment) {
+    const entry = picked(countersOf(runs.runById(runId)).overrides?.[segment]);
+    return Object.keys(entry).length ? entry : null;
+  }
+
+  /** What a step prompt names for its session (queuePrompt): the model and effort the step started on. */
+  function stepPick(stepId) {
+    const exec = readJson(runs.stepById(stepId)?.executor_json);
+    return isMap(exec) && exec.kind !== 'permanent' ? picked(exec) : null;
+  }
+
+  /** read_run's model of each executor step of a run: { [stepId]: { id, effort, from } }. */
+  function stepModels(runId) {
+    const out = {};
+    for (const row of db.prepare('SELECT id, executor_json FROM pipeline_steps WHERE run_id = ? AND executor_json IS NOT NULL').all(text(runId))) {
+      const exec = readJson(row.executor_json);
+      if (!isMap(exec)) continue;
+      const names = exec.kind === 'permanent' ? {} : picked(exec);
+      out[row.id] = { id: names.model || null, effort: names.effort || null, from: exec.modelFrom || (names.model ? 'step' : 'session') };
+    }
+    return out;
+  }
+
+  /**
+   * control_run set_segment: a model or an effort (or `delete`) for one
+   * segment of a run, taken from the segment's next step start on. Kept in
+   * the run's counters (`overrides`, and `overrideLog`, its last 20 changes).
+   */
+  function setSegment(runId, { segment, model = '', effort = '', delete: drop = false, actor = null } = {}) {
+    const run = runs.runById(text(runId));
+    if (!run) throw new PipelineRunError(PIPELINE_RUN_ERRORS.runNotFound, `no run ${text(runId)}`);
+    if (['succeeded', 'failed', 'cancelled', 'skipped'].includes(run.state)) throw new PipelineRunError(PIPELINE_RUN_ERRORS.runState, `run ${run.seq} is ${run.state}: an ended run takes no set_segment`, { state: run.state });
+    const invalid = (message, details = {}) => new PipelineRunError(PIPELINE_RUN_ERRORS.invalid, message, details);
+    const key = text(segment);
+    const given = picked({ model, effort });
+    if (!drop && !Object.keys(given).length) throw invalid('set_segment needs a model, an effort or delete: true');
+    if (drop && Object.keys(given).length) throw invalid('set_segment with delete takes no model or effort');
+    if (Object.values(given).some((value) => value.includes('{{') || value.length > 200)) throw invalid('set_segment takes a literal model or effort (at most 200 characters), no placeholder');
+    const { model: revision } = engine.runRevision(run.id);
+    const seg = revision?.segments?.[key];
+    if (!isMap(seg)) throw invalid(`run ${run.seq} has no segment ${key}`);
+    if (seg.type === 'fanout') {
+      const items = Object.keys(revision.segments).filter((other) => Object.values(isMap(revision.segments[other]?.inputs) ? revision.segments[other].inputs : {}).some((raw) => text(raw).startsWith(`${key}.`)));
+      throw invalid(`segment ${key} is a fanout: set the model on its item segment (${items.join(', ')}); it applies to the items that start after it`, { itemSegments: items });
+    }
+    if (seg.type === 'pipeline') {
+      const childRuns = db.prepare('SELECT r.id FROM pipeline_runs r JOIN pipeline_steps s ON s.id = r.parent_step_id WHERE r.parent_run_id = ? AND s.segment = ? ORDER BY r.created_at').all(run.id, key).map((row) => row.id);
+      throw invalid(`segment ${key} calls a pipeline: set the model on its child run${childRuns.length ? ` (${childRuns.join(', ')})` : ''}`, { childRuns });
+    }
+    if (!PIPELINE_EXECUTOR_TYPES.includes(seg.type)) throw invalid(`segment ${key} is a ${seg.type}: it has no executor`);
+    const { kind } = resolveExecutor(revision, key);
+    if (kind === 'permanent') throw invalid(`segment ${key} runs on a permanent session: its own setting picks the model (update_session)`);
+    if (kind === 'spawned') throw invalid(`segment ${key} runs on a spawned session, which other runs share: set_segment does not change it`);
+    const counts = countersOf(run);
+    const overrides = isMap(counts.overrides) ? { ...counts.overrides } : {};
+    const previous = overrideOf(run.id, key);
+    const at = iso();
+    const by = Object.fromEntries(Object.entries({ kind: text(actor?.kind) || 'person', relayId: text(actor?.relayId), conversationId: text(actor?.conversationId) }).filter(([, value]) => value));
+    if (drop) delete overrides[key];
+    else overrides[key] = { ...previous, ...given, at, by };
+    const entry = { segment: key, model: given.model || null, effort: given.effort || null, previous, by, at, ...(drop ? { delete: true } : {}) };
+    const overrideLog = [...(Array.isArray(counts.overrideLog) ? counts.overrideLog : []), entry].slice(-20);
+    runs.updateRun(run.id, { counters_json: JSON.stringify({ ...counts, overrides, overrideLog }) }, at);
+    try { engine.noteCase?.(run.id, null, 'segment_set'); } catch (error) { warn(`set_segment edge: ${error?.message || error}`); }
+    const running = db.prepare("SELECT id FROM pipeline_steps WHERE run_id = ? AND segment = ? AND state = 'running' AND superseded_at IS NULL ORDER BY rowid").all(run.id, key).map((row) => row.id);
+    return {
+      segment: key, override: drop ? null : picked(overrides[key]), previous, appliesFrom: 'next start', running,
+      note: `${running.length ? 'A running step keeps its model (update_session changes its session). ' : ''}The model is checked when a step starts: one its relay does not offer fails that step, and the run holds.`,
+    };
   }
 
   function armCapPoke() {
@@ -256,6 +355,13 @@ export function createPipelineExecutors({
   function beforeStart(step, run) {
     const planned = plan(step, run);
     if (!planned) return null;
+    // A paused project holds its steps' new turns, like its sessions at bootstrap; the poke asks again.
+    const paused = stepPaused(step, run);
+    if (paused) {
+      armCapPoke();
+      const until = typeof paused.pausedUntil === 'string' ? ` until ${paused.pausedUntil.slice(0, 10)}` : '';
+      return { wait: `${PIPELINE_PAUSED_WAIT} "${text(paused.key)}" is paused${until}, the step starts when the owner resumes it` };
+    }
     if (!planned.key.startsWith('step:')) {
       const holder = claims.get(planned.key);
       if ((holder && holder !== step.id) || repo.occupant(planned.key, step.id)) return { wait: 'session busy: another step works in this session' };
@@ -544,6 +650,29 @@ export function createPipelineExecutors({
     return planned ? fillExecutor(ctx, planned) : null;
   }
 
+  /**
+   * An image step's `image` options with the placeholders of its size and
+   * quality filled as fillExecutor fills the model: one that reads an
+   * untrusted value is refused (executor_untrusted), one left unfilled is
+   * executor_placeholder; filled empty is as not written.
+   */
+  function filledImage(ctx, image) {
+    const keys = ['size', 'quality'].filter((key) => typeof image?.[key] === 'string' && image[key].includes('{{'));
+    if (!keys.length) return image;
+    const planned = { model: ctx.model, segment: ctx.segment };
+    const marks = executorMarks(ctx, planned);
+    const scope = stepScope(ctx, planned);
+    const out = { ...image };
+    for (const key of keys) {
+      refuseMarked(planned, marks, key, image[key], 'the image size or quality');
+      const filled = fillPlaceholders(image[key], scope);
+      if (filled.problems.length) throw Object.assign(new Error(`the ${key} ${image[key]}: ${filled.problems.map((problem) => problem.message).join('; ')}`), { code: 'executor_placeholder' });
+      if (filled.value.trim()) out[key] = filled.value.trim();
+      else delete out[key];
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
   async function freshSession(ctx, exec, role) {
     const made = await createSession(ctx, exec, role);
     return { ...made, relay: made.relay.relayId || text(selfRelayId()) || null, created: true, rowId: null };
@@ -662,7 +791,7 @@ export function createPipelineExecutors({
   }
 
   /** Queues the step's prompt into its session, with its images attached: the message id. */
-  function queuePrompt(conversationId, body, images = [], kind = PIPELINE_STEP_MESSAGE_KIND, messageId = randomUUID()) {
+  function queuePrompt(conversationId, body, images = [], kind = PIPELINE_STEP_MESSAGE_KIND, messageId = randomUUID(), pick = null) {
     // Attached by path like a reference upload (no sha256: that would point the worker at the upload store).
     const attachments = (Array.isArray(images) ? images : []).map((image) => (typeof image === 'string' ? { path: image } : image))
       .filter((image) => text(image?.path))
@@ -673,13 +802,15 @@ export function createPipelineExecutors({
     const at = iso();
     const runtimeSession = stmts.getRuntimeSessionByConversation?.get?.(conversationId) || null;
     const latestModel = stmts.getLatestConversationModel?.get?.(conversationId)?.model || null;
-    const model = text(latestModel) || text(runtimeSession?.provider_model) || text(runtimeSession?.model) || null;
+    // The step's model and effort when it names them (`pick`), else the session's own (update_session's first).
+    const model = text(pick?.model) || text(conversation.preferred_model) || text(latestModel) || text(runtimeSession?.provider_model) || text(runtimeSession?.model) || null;
+    const effort = text(pick?.effort) || text(conversation.preferred_reasoning_effort) || null;
     const relayMode = text(conversation.preferred_relay_mode) || 'agent';
     const owner = text(runtimeSession?.sdk_session_id) || null;
     stmts.insertMsg.run(messageId, conversationId, 'user', body, model, relayMode, attachmentsJson, at, model, null, text(model).toLowerCase() === 'auto' ? 'auto' : 'manual');
     stmts.setMessageKind?.run?.(kind, messageId);
     stmts.updateConvTime?.run?.(at, conversationId);
-    const queueArgs = [messageId, conversationId, runtimeSession?.id || null, 0, model, model, text(conversation.preferred_reasoning_effort) || null, null, relayMode, body, attachmentsJson, at, owner, owner ? at : null, null, null];
+    const queueArgs = [messageId, conversationId, runtimeSession?.id || null, 0, model, model, effort, null, relayMode, body, attachmentsJson, at, owner, owner ? at : null, null, null];
     if (stmts.queueHasImageOperationId || stmts.insertQ?.source?.includes?.('image_operation_id')) queueArgs.push(null);
     const { unarchived } = queueIntoConversation(db, stmts, queueArgs);
     if (kind === PIPELINE_STEP_MESSAGE_KIND) links.noteTurn(conversationId, messageId); // its turn books under the link it was queued with
@@ -751,7 +882,7 @@ export function createPipelineExecutors({
         return '';
       }
       if (ctx.segment?.type === 'image') return sendImage(ctx, conversationId, prompt, chosen);
-      if (!text(stored) || isLocal(stored)) return queuePrompt(conversationId, `${prompt}${footer(ctx)}`, images, PIPELINE_STEP_MESSAGE_KIND, chosen);
+      if (!text(stored) || isLocal(stored)) return queuePrompt(conversationId, `${prompt}${footer(ctx)}`, images, PIPELINE_STEP_MESSAGE_KIND, chosen, stepPick(ctx.step.id));
       // e: a send through the pairing, no wait; the poll below follows its turn.
       relay = await relayOf(stored);
       return pairedSend(relay, ctx, conversationId, `${prompt}${footer(ctx, false)}`, chosen, 'prompt');
@@ -899,7 +1030,8 @@ export function createPipelineExecutors({
         planned.key = `step:${ctx.step.id}`;
       }
       // This relay is '' on the step (never "this"), as the engine reads a step's relay.
-      const executor = { ...planned.exec, relay: stepRelay(planned.exec.relay), key: planned.key, role: planned.role, rowId: session.rowId, created: session.created, ...(session.fresh ? { fresh: true } : {}) };
+      const modelFrom = planned.exec.kind === 'permanent' || !text(planned.exec.model) ? 'session' : planned.override?.model ? 'override' : 'step';
+      const executor = { ...planned.exec, relay: stepRelay(planned.exec.relay), key: planned.key, role: planned.role, rowId: session.rowId, created: session.created, modelFrom, ...(session.fresh ? { fresh: true } : {}) };
       if (!ctx.setSession({ conversationId: session.conversationId, relay: stepRelay(session.relay), executor })) return false;
       // A paired relay's session has no row here: its ref went with the create (d).
       const local = isLocal(session.relay || 'this');
@@ -997,7 +1129,7 @@ export function createPipelineExecutors({
       const messageId = await sendTracked(ctx.step.id, 'queueMessageIds', async (chosen) => {
         const kept = ctx.state().__executor || {};
         if (ctx.setState({ __executor: { ...kept, queueMessageIds: [...(Array.isArray(kept.queueMessageIds) ? kept.queueMessageIds : []), chosen] } }) === false) return '';
-        if (!stored || isLocal(stored)) return queuePrompt(liveConversationId(row.conversation_id), `${body}${footer(ctx)}`, [], PIPELINE_STEP_MESSAGE_KIND, chosen);
+        if (!stored || isLocal(stored)) return queuePrompt(liveConversationId(row.conversation_id), `${body}${footer(ctx)}`, [], PIPELINE_STEP_MESSAGE_KIND, chosen, stepPick(ctx.step.id));
         relay = await relayOf(stored);
         return pairedSend(relay, ctx, row.conversation_id, `${body}${footer(ctx, false)}`, chosen, 'reminder');
       });
@@ -1144,5 +1276,5 @@ export function createPipelineExecutors({
     return path.isAbsolute(raw) ? path.resolve(raw) : (root ? path.resolve(root, raw) : '');
   }
 
-  return { maintainerSession, maintainerMessage, register, start, restore, onEvent, ownTurnEnd, remind, stopTurn, beforeStart, onStepStarted, onStepEnded, onRunEnded, sessionsForItem, retireSession, archiveSession, close, repository: repo, plannedCwd, filledExecutor };
+  return { maintainerSession, maintainerMessage, register, setSegment, overrideOf, stepModels, start, restore, onEvent, ownTurnEnd, remind, stopTurn, beforeStart, onStepStarted, onStepEnded, onRunEnded, sessionsForItem, retireSession, archiveSession, close, repository: repo, plannedCwd, filledExecutor, filledImage };
 }

@@ -21,7 +21,7 @@ const noteIds = (card) => card.notes.map((note) => note.id);
 test('on, nothing checked: no meter, the not-reported note, and the Check quota now button with its telemetry tooltip', () => {
   const card = buildGeminiPlanCard({ enabled: true });
   assert.equal(card.provider, 'gemini-plan');
-  assert.equal(card.label, 'Gemini (Google AI plan)'); // i18n-ignore: product name, GEMINI_PLAN_LABEL is not translated
+  assert.equal(card.label, 'Antigravity (Google AI plan)'); // i18n-ignore: product name, GEMINI_PLAN_LABEL is not translated
   assert.equal(card.status, 'ok');
   assert.deepEqual(card.meters, [], 'no percent-left meter');
   assert.deepEqual(noteIds(card), ['gemini-plan-quota-not-reported']);
@@ -38,7 +38,7 @@ test('on, nothing checked: no meter, the not-reported note, and the Check quota 
 test('off: no card unless it has booked turns; then no button', () => {
   assert.equal(buildGeminiPlanCard({ enabled: false }), null);
   const kept = buildGeminiPlanCard({ enabled: false, hasTurns: true });
-  assert.equal(kept.message, tEn('planUsage.geminiPlan.switchedOff', { label: 'Gemini (Google AI plan)' })); // i18n-ignore: product name, GEMINI_PLAN_LABEL is not translated
+  assert.equal(kept.message, tEn('planUsage.geminiPlan.switchedOff', { label: 'Antigravity (Google AI plan)' })); // i18n-ignore: product name, GEMINI_PLAN_LABEL is not translated
   assert.deepEqual(kept.actions, []);
 });
 

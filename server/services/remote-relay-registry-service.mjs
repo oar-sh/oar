@@ -18,6 +18,7 @@ import {
   normalizeRemoteRelayPermission,
 } from '../../shared/remote-relay-contract.mjs';
 import { remoteRelayAliases } from '../../shared/remote-relay-mentions.mjs';
+import { RELAY_SCHEDULE_LIST_ALL_SETTING_KEY } from '../../shared/relay-schedules.mjs';
 import { normalizePeerKeyFields } from './remote-relay-peer-keys.mjs';
 import { isReservedRelayId } from './relay-principal.mjs';
 import { createAgentRightsService } from './agent-rights-service.mjs';
@@ -205,6 +206,8 @@ function normalizeEntry(raw) {
     // The owner lets that relay's agents use the browsers linked to this one.
     ...(raw.browserAccess === true ? { browserAccess: true } : {}),
     ...(raw.pipelineScripts === true ? { pipelineScripts: true } : {}),
+    // Made by a relay pairing code (remote-relay-pairing.mjs); older entries lack it.
+    ...(raw.addedVia === 'pair-code' ? { addedVia: 'pair-code' } : {}),
     ...peer,
     ...(inboundOnly ? { inboundOnly: true, tokenMode: 'none' } : {}),
   };
@@ -554,6 +557,7 @@ export function createRemoteRelayRegistry({
       enabled: enabled === true || enabled === 1 || ['true', '1', 'on'].includes(toText(enabled).toLowerCase()),
       maxWaitSeconds: normalizeRemoteRelayMaxWaitSeconds(readJsonSetting(REMOTE_RELAY_SETTING_KEYS.maxWaitSeconds)),
       agentPromptsBeforeAsking: normalizeRemoteRelayAgentPromptsBeforeAsking(readJsonSetting(REMOTE_RELAY_SETTING_KEYS.agentPromptsBeforeAsking)),
+      schedulesListAll: readJsonSetting(RELAY_SCHEDULE_LIST_ALL_SETTING_KEY) === true,
       loopGuard: {
         off: Object.entries(readLoopGuardOff())
           .map(([conversationId, entry]) => ({ conversationId, ...entry }))
@@ -675,7 +679,7 @@ export function createRemoteRelayRegistry({
   }
 
   /**
-   * `{ enabled?, maxWaitSeconds?, agentPromptsBeforeAsking?, loopGuardOff?:
+   * `{ enabled?, maxWaitSeconds?, agentPromptsBeforeAsking?, schedulesListAll?, loopGuardOff?:
    * { revoke: [conversationId] }, rights?: { levels?: { <right>: level },
    * revoke?: [{ conversationId, right }] } }`. Nothing is rounded or clamped here: a
    * value outside the range, or off the slider's step, is refused, so what the
@@ -698,6 +702,9 @@ export function createRemoteRelayRegistry({
       const { agentPromptsMin: min, agentPromptsMax: max, agentPromptsStep: step } = REMOTE_RELAY_LIMITS;
       return invalid(`agentPromptsBeforeAsking must be 0 (never ask) or a whole number from ${min} to ${max}, in steps of ${step}`);
     }
+    if (input.schedulesListAll !== undefined && typeof input.schedulesListAll !== 'boolean') {
+      return invalid('schedulesListAll must be true or false');
+    }
     const revoke = input.loopGuardOff?.revoke;
     if (input.loopGuardOff !== undefined
       && (!Array.isArray(revoke) || revoke.some((id) => typeof id !== 'string' || !id.trim()))) {
@@ -710,6 +717,7 @@ export function createRemoteRelayRegistry({
     if (input.enabled !== undefined) writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.agentSessionsEnabled, input.enabled);
     if (input.maxWaitSeconds !== undefined) writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.maxWaitSeconds, input.maxWaitSeconds);
     if (prompts !== undefined) writeJsonSetting(REMOTE_RELAY_SETTING_KEYS.agentPromptsBeforeAsking, prompts);
+    if (input.schedulesListAll !== undefined) writeJsonSetting(RELAY_SCHEDULE_LIST_ALL_SETTING_KEY, input.schedulesListAll);
     if (input.rights !== undefined) {
       quietRights = true;
       try {
@@ -801,6 +809,7 @@ export function createRemoteRelayRegistry({
       ...(peerFields || {}),
       permission: input.permission ?? REMOTE_RELAY_DEFAULT_PERMISSION,
       addedBy: input.addedBy,
+      addedVia: input.addedVia,
       addedAt: nowIso(),
     });
     writeList([...readList(), entry]);
@@ -959,6 +968,13 @@ export function createRemoteRelayRegistry({
     return { ok: true };
   }
 
+  function pairCodeListed() {
+    const error = new Error('This relay is already paired with that relay; use Re-pair or the relay token');
+    error.status = 409;
+    error.code = 'pair-code-relay-listed';
+    return error;
+  }
+
   function findByUrl(entries, url) {
     const target = toText(url).replace(/\/+$/, '').toLowerCase();
     return target ? entries.find((entry) => entry.url.toLowerCase() === target) || null : null;
@@ -972,13 +988,21 @@ export function createRemoteRelayRegistry({
    * introduction only refreshes what the relay says about itself, and a
    * different address or token it offers is logged, not taken.
    */
-  function upsertFromPairing({ relayId, name, url, token, version: offeredVersion, platform: offeredPlatform, protocol } = {}) {
+  function upsertFromPairing({ relayId, name, url, token, version: offeredVersion, platform: offeredPlatform, protocol } = {}, pairCode = null) {
     const entries = readList();
     const id = toText(relayId);
     refuseReservedRelayId(id);
     const baseUrl = toText(url).replace(/\/+$/, '');
     const byId = id ? entries.find((entry) => entry.relayId === id) : null;
     const byUrl = findByUrl(entries, baseUrl);
+    // A pairing code only creates (`{ permission }`): a relay listed here in
+    // any way, or its address, is never adopted, renamed or re-keyed by one.
+    if (pairCode && (byId || byUrl)) throw pairCodeListed();
+    if (pairCode) {
+      const entry = add({ ...(toText(offeredVersion) ? { version: offeredVersion } : {}), ...(Number.isInteger(protocol) && protocol >= 0 ? { protocol } : {}),
+        relayId: id, name: toText(name) || hostOf(baseUrl), url: baseUrl, tokenMode: 'none', addedBy: 'pairing', addedVia: 'pair-code', permission: pairCode.permission });
+      return patchPeerFields(entry.id, { unconfirmed: true }) || entry;
+    }
     // A relay id is unique: an introduction naming a listed relay's id at
     // another address, or a listed address under another id, changes no
     // entry (origin binding §4.3: pairing never rewrites an entry).
@@ -1055,7 +1079,7 @@ export function createRemoteRelayRegistry({
    * 409 when that relay is listed here already as a normal entry (its key
    * comes the usual way). `{ entry, created }`.
    */
-  function upsertInboundHolder({ relayId, name, version: offeredVersion, platform: offeredPlatform, protocol } = {}) {
+  function upsertInboundHolder({ relayId, name, version: offeredVersion, platform: offeredPlatform, protocol } = {}, pairCode = null) {
     const id = toText(relayId).slice(0, 100);
     if (!id) {
       const error = new Error('relayId is required');
@@ -1065,6 +1089,7 @@ export function createRemoteRelayRegistry({
     refuseReservedRelayId(id);
     const entries = readList();
     const existing = entries.find((entry) => entry.relayId === id) || null;
+    if (pairCode && existing) throw pairCodeListed();
     if (existing && !existing.inboundOnly) {
       const error = new Error('This relay lists that relay already, both ways: its key comes the usual way');
       error.status = 409;
@@ -1087,7 +1112,8 @@ export function createRemoteRelayRegistry({
       relayId: id,
       inboundOnly: true,
       tokenMode: 'none',
-      permission: REMOTE_RELAY_DEFAULT_PERMISSION,
+      permission: pairCode ? pairCode.permission : REMOTE_RELAY_DEFAULT_PERMISSION,
+      ...(pairCode ? { addedVia: 'pair-code' } : {}),
       addedBy: 'pairing',
       addedAt: nowIso(),
     });

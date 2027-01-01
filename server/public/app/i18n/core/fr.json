@@ -4,7 +4,7 @@
   "core.compact.inFlight": "Compactage de la conversation…",
   "core.compact.needsConversation": "Ouvrez une conversation active pour la compacter",
   "core.compact.title": "Compacter la conversation dans une nouvelle session",
-  "core.cwd.changeTitle": "Changer le CWD du prochain lancement",
+  "core.cwd.changeTitle": "Changer le dossier de travail du prochain lancement",
   "core.fullscreen.enter": "Passer en plein écran",
   "core.fullscreen.enterInstalled": "Passer en plein écran (recommandé pour l’app installée)",
   "core.fullscreen.exit": "Quitter le plein écran",

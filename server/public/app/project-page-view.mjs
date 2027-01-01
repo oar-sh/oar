@@ -22,7 +22,7 @@
 import { buildVerificationItem, formatInboxAge, inboxSessionUrl } from './inbox-view.mjs';
 import { formatPausedUntil, openThereUrl, progressView, projectStateText } from './projects-view.mjs';
 import { projectImportState, projectImportStateNote } from './project-import-view.mjs';
-import { RELEASES_CSS, releaseNesting, singlesFoldId } from './project-page-releases.mjs';
+import { RELEASES_CSS, releaseMergedText, releaseNesting, releaseShippedText, singlesFoldId } from './project-page-releases.mjs';
 import { markReleaseDrag, releaseOrderHint, releaseOrderSorted } from './project-release-order.mjs';
 import { releaseMergedStale } from './project-merged-mark.mjs';
 import { CONTRIBUTORS_CSS, chainRoots, contributorModel, contributorsNode, isVerifying, shownContributors } from './project-page-contributors.mjs';
@@ -616,6 +616,7 @@ function sliceModel(slice, { links, readOnly, working, workingSessions = [], roo
     checkText: checkResult && checkResult !== 'none' ? checkText({ ...check, result: checkResult }, { drifted: isVerified && !!verified.drift }) : '',
     // A pending check (on a verified slice, or one waiting on the owner).
     checkAgain: can('slice.check_again') && slice?.commitCheck === 'pending',
+    commitCheck: slice?.commitCheck,
     // The owner's Reopen of a verified slice, at the version shown.
     reopen: can('slice.reopen') && isVerified,
     // Move to milestone…: set by pageModel, which sees the other milestones.
@@ -1161,22 +1162,6 @@ export function milestoneMenuItems(milestone) {
 const shortCommit = (commit) => toText(commit).slice(0, 12);
 
 /**
- * "2 of 3 merged · 1 pending · 1 dropped": a group's merged counts
- * (`{ merged, pending, dropped, total }`); the dropped ones count out.
- */
-export function releaseMergedText(merged) {
-  const m = obj(merged);
-  const count = (value) => (Number.isSafeInteger(value) && value > 0 ? value : 0);
-  const total = count(m.total) - count(m.dropped);
-  if (!count(m.total)) return t('project.release.noSlices', 'No slices yet.');
-  return [
-    t('project.release.mergedOf', '{count} of {total} merged', { count: count(m.merged), total: Math.max(total, 0) }),
-    count(m.pending) ? t('project.release.pending', '{count} pending', { count: count(m.pending) }) : '',
-    count(m.dropped) ? t('project.release.dropped', '{count} dropped', { count: count(m.dropped) }) : '',
-  ].filter(Boolean).join(' · ');
-}
-
-/**
  * The page's release groups, in their order: key, title, goal, state,
  * progress, merged counts, the keys of the slices that hold a close
  * (`openKeys`), the release a released one records, the notes draft of an
@@ -1198,7 +1183,11 @@ export function releasesModel(groups, { can = () => false, sliceKeys = new Map()
       released,
       version: Number.isSafeInteger(group.version) ? group.version : null,
       progress: progressView(group.progress),
-      mergedText: releaseMergedText(group.merged),
+      mergedText: released ? releaseShippedText(release) : releaseMergedText(group.merged),
+      // A released group is frozen to its record: a slice of it sent back since shows here.
+      sinceText: released && list(group.open).length ? t('project.release.since', 'Since the release: {slices}', {
+        slices: list(group.open).map((slice) => t('project.release.notMerged', '{key} not merged ({state})', { key: toText(slice?.key) || sliceKeys.get(toText(slice?.id)) || toText(slice?.id), state: SLICE_STATE_TEXT[slice?.state] || toText(slice?.state) })).join(', '),
+      }) : '',
       openKeys: list(group.open).map((slice) => toText(slice?.key) || sliceKeys.get(toText(slice?.id)) || toText(slice?.id)).filter(Boolean),
       milestones: list(group.milestones).map(toText).filter(Boolean),
       milestoneKeys: list(group.milestones).map((id) => milestoneKeys.get(toText(id)) || toText(id)).filter(Boolean),
@@ -1388,7 +1377,7 @@ export function pageModel(page, { lastSeen = null, now = Date.now(), selfNow = n
         // their milestones and Single slices) and its section's choices.
         releaseFilter: releaseShown,
         // The milestones nested by group (project-page-releases.mjs), null while there is none.
-        nest: releaseNesting(milestones, releases, releaseShown.hidden),
+        nest: releaseNesting(milestones, releases, releaseShown.hidden, counted),
         // Milestones move only while two of them may.
         dragMilestones: milestones.filter((milestone) => milestone.drag).length > 1,
         emptyText: (() => {
@@ -2284,7 +2273,7 @@ function releaseMenuButton(doc, group) {
  * The release groups above the milestones: shown while there are any, or
  * while the owner may add one ("+ add Release" in the section's head). Each group is
  * a fold (an open one unfolded, a released one folded; this browser keeps
- * the choice) holding its record, its milestones and its Single slices.
+ * the choice) holding its record, its milestones and its Single slices; nest.loose below.
  */
 function releasesNode(doc, model, options) {
   const { releases, nest } = model.blocks.milestones;
@@ -2302,12 +2291,28 @@ function releasesNode(doc, model, options) {
   const rows = nest ? node.appendChild(el(doc, 'ul', 'project-release-list')) : null;
   // A group the page funnel leaves out goes with its milestones and Single slices.
   for (const item of nest?.groups || []) if (!item.hidden) rows.append(releaseGroupNode(doc, model, item, options));
+  node.append(...singlesNode(doc, model, '', nest?.loose || [], nest?.looseSummary, options));
   const { emptyText } = model.blocks.milestones.releaseFilter;
   if (emptyText) node.append(el(doc, 'p', 'project-page-empty project-releases-empty', emptyText));
   return node;
 }
 
-function releaseGroupNode(doc, model, { group, milestones, singles, open }, options) {
+// Single slices the search shows: bar, dropped count, usage.
+function singlesNode(doc, model, groupId, singles, summary, options) {
+  const shown = singles.filter((slice) => !slice.hidden);
+  if (!shown.length) return groupId && singles.length ? [el(doc, 'p', 'project-page-empty', t('project.filter.hidden', '{what} hidden', { what: sliceCount(singles.length) }))] : [];
+  const box = Object.assign(el(doc, 'details', 'project-release-singles'), { open: true });
+  box.dataset.foldId = singlesFoldId(groupId);
+  const title = t('project.releases.singles', 'Single slices ({count})', { count: shown.length });
+  const head = box.appendChild(el(doc, 'summary', 'project-release-singles-head'));
+  head.append(el(doc, 'span', 'project-release-singles-title', title), progressNode(doc, summary.progress, { tag: 'span', className: 'project-release-progress', name: progressName(title) }));
+  if (summary.droppedText) head.append(el(doc, 'span', 'project-release-merged', summary.droppedText));
+  if (summary.usageText) box.append(el(doc, 'p', 'project-item-usage project-release-usage', summary.usageText));
+  box.appendChild(el(doc, 'ol', 'project-slices')).append(...shown.map((slice) => sliceNode(doc, slice, { projectId: model.id, open: options.unfolded.has(slice.id) })));
+  return [box];
+}
+
+function releaseGroupNode(doc, model, { group, milestones, singles, summary, open }, options) {
   const row = el(doc, 'li', `project-release is-${group.state}${group.menu ? ' has-menu' : ''}`);
   row.dataset.releaseId = group.id;
   const fold = el(doc, 'details', 'project-release-fold');
@@ -2323,6 +2328,7 @@ function releaseGroupNode(doc, model, { group, milestones, singles, open }, opti
   fold.append(head);
   if (group.goal) fold.append(el(doc, 'p', 'project-release-goal', group.goal));
   if (group.usageText) fold.append(el(doc, 'p', 'project-item-usage project-release-usage', group.usageText));
+  if (group.sinceText) fold.append(el(doc, 'p', 'project-release-since', group.sinceText));
   if (!group.released && group.openKeys.length) fold.append(el(doc, 'div', 'project-release-open', t('project.releases.openKeys', 'Open: {keys}', { keys: keysText(group.openKeys) })));
   if (group.release) {
     const record = el(doc, 'div', 'project-release-record');
@@ -2340,17 +2346,7 @@ function releaseGroupNode(doc, model, { group, milestones, singles, open }, opti
     if (shown) inner.append(shown);
   }
   if (inner.childNodes.length) fold.append(inner);
-  const shownSingles = singles.filter((slice) => !slice.hidden && !slice.filtered);
-  if (shownSingles.length) {
-    const box = el(doc, 'details', 'project-release-singles');
-    box.dataset.foldId = singlesFoldId(group.id);
-    box.open = true;
-    box.append(el(doc, 'summary', 'project-release-singles-head', t('project.releases.singles', 'Single slices ({count})', { count: shownSingles.length })));
-    const list = el(doc, 'ol', 'project-slices');
-    for (const slice of shownSingles) list.append(sliceNode(doc, slice, { projectId: model.id, open: options.unfolded.has(slice.id) }));
-    box.append(list);
-    fold.append(box);
-  }
+  fold.append(...singlesNode(doc, model, group.id, singles, summary, options));
   if (!milestones.length && !singles.length) fold.append(el(doc, 'p', 'project-page-empty', t('project.releases.empty', 'Nothing in this group yet.')));
   row.append(fold);
   if (group.menu) row.append(toolsStrip(doc, 'project-release-tools', [releaseMenuButton(doc, group)]));
@@ -2422,9 +2418,10 @@ function milestoneNode(doc, model, milestone, { unfolded, milestoneFilterOpen = 
     }
     fold.append(slices);
     if (milestone.noMatchText) fold.append(el(doc, 'p', 'project-page-empty project-milestone-no-match', milestone.noMatchText));
-  } else {
+  } else if (!milestone.away) {
     fold.append(el(doc, 'p', 'project-page-empty', t('project.release.noSlices', 'No slices yet.')));
   }
+  for (const [group, count] of milestone.away || []) fold.append(el(doc, 'p', 'project-page-empty', `${t('project.slice.elsewhere', 'In release group {group}', { group })} · ${sliceCount(count)}`));
   const buttons = [];
   const folding = milestone.slices.filter((slice) => !slice.elsewhere && !slice.hidden && !slice.filtered && hasFold(slice) && !!slice.id);
   if (folding.length) buttons.push(foldAllButton(doc, milestone, { projectId: model.id, slices: folding, unfolded }));

@@ -1985,7 +1985,12 @@ export function renderRepoBreadcrumb() {
       `<button class="repo-crumb repo-copy-ref-btn" data-repo-copy-folder="${escHtml(pathValue)}" data-repo-copy-source="${escHtml(rootSource)}" title="${escHtml(t('explorer.crumb.copyTitle', 'Copy folder reference'))}">${escHtml(t('explorer.crumb.copy', 'Copy `@folder`'))}</button>`,
     );
   }
-  host.innerHTML = chips.join('');
+  // Every pass of an open (root re-fetch, restore walk, child load) draws
+  // again: the same folder keeps its chips, the same nodes.
+  const html = chips.join('');
+  if (host.__repoCrumbHtml === html && host.firstElementChild) return;
+  host.__repoCrumbHtml = html;
+  host.innerHTML = html;
 }
 
 export function renderRepoFolder() {
@@ -2576,6 +2581,8 @@ export async function setRepoCurrentPath(pathValue) {
   }
   repoBrowserState.currentPath = targetPath;
   await ensureRepoChildrenLoaded(targetPath);
+  // A newer pick took over while this one loaded: that one draws.
+  if (repoBrowserState.currentPath !== targetPath) return;
   renderRepoBreadcrumb();
   renderRepoFolder();
   updateRepoTreeSelection();

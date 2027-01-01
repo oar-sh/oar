@@ -64,6 +64,7 @@ import {
   stopIdleWorkspaceRootSession,
 } from './sessions-helpers.mjs';
 import { tServer } from '../i18n.mjs';
+import { stepSessionNote } from '../services/pipeline-executors.mjs';
 
 // The web client caps what it saves at the same length (MAX_DRAFT_TEXT_LENGTH
 // in public/app/conversation-draft-sync.mjs); a test pins them together.
@@ -613,6 +614,9 @@ export function registerConversationSettingsRoutes(app, deps, shared) {
       plan.preferences.preferredReasoningEffort = wanted.effort;
       change('effort');
     }
+    // A pipeline step's session: its later steps keep the step's own pick.
+    const stepNote = (plan.changed.includes('model') || plan.changed.includes('effort')) && db ? stepSessionNote(db, conversation) : '';
+    if (stepNote) plan.notes.push(stepNote);
     if (wanted.mode !== undefined) {
       if (!SUPPORTED_RELAY_MODES.includes(wanted.mode)) {
         return fail(400, `This relay has no mode "${wanted.mode}". Modes: ${SUPPORTED_RELAY_MODES.join(', ')}.`, { code: SESSION_SETTINGS_INVALID });

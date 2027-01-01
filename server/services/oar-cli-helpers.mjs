@@ -153,11 +153,13 @@ export function usageText() {
     '  oar status             Is the relay running, on which port, as a service, which versions;',
     '                         exit 0 running, 3 stopped or not set up, 4 not answering',
     '                         --json: one JSON object (state, url, version, pid, autostart), same exit codes',
-    '  oar url [--sign-in] [--json]',
+    '  oar url [--sign-in | --pair] [--json]',
     '                         Relay URL, with a QR code when a phone can reach it;',
     '                         --sign-in: a link (and QR code) that signs one browser in, once, for 10 minutes',
     '                         (in a terminal only; the other browsers are told); --json: { url, expiresAt }',
     '                         --target add-relay: the link opens Settings → Relays → Add a relay',
+    '                         --pair: a link for Add a relay on another relay, one pairing, 10 minutes, read access;',
+    '                         a new one replaces the open code, a relay restart voids it',
     '  oar relays [--json]    The paired relays: name, URL, online (no tokens)',
     '  oar open --sign-in [--target add-relay] [--json]',
     '                         Open a one-time sign-in link in this machine\'s browser (never printed);',
@@ -1011,9 +1013,30 @@ export function plainTunnelBase(address) {
  * error line to print.
  */
 export async function requestSignInCode({ port, token, fetchImpl = globalThis.fetch } = {}) {
+  const { response, answer } = await requestTerminalCode({ port, token, fetchImpl, path: '/api/auth/signin-codes/terminal' });
+  if (response?.ok && answer?.code) return { signInCode: String(answer.code), expiresAt: typeof answer.expiresAt === 'string' ? answer.expiresAt : null };
+  return terminalCodeRefusal(response, answer, 'sign-in link', 'use Settings → Security → Sign in another device');
+}
+
+/** `{ reason, line }` for a terminal code route that made no `what`. */
+function terminalCodeRefusal(response, answer, what, elsewhere) {
+  const status = response?.status;
+  const wait = Number(answer?.retryAfterSeconds) > 0 ? `; try again in ${Math.ceil(Number(answer.retryAfterSeconds) / 60)} min` : '';
+  const why = status === 429 ? `at most 3 ${what}s in 10 minutes${wait}`
+    : status === 403 || status === 404 ? `this relay does not make ${what}s for the oar command (an older version, or a proxy in between); ${elsewhere}`
+      : 'no answer';
+  return { reason: status === 429 ? 'rate-limited' : 'refused', line: `[oar] The relay made no ${what}: ${why}.` };
+}
+
+/**
+ * One of the routes that give the oar command a single-use code (the cli
+ * agent token over loopback, POST `path`): `{ response, answer }`, both null
+ * when the relay did not answer.
+ */
+export async function requestTerminalCode({ port, token, fetchImpl = globalThis.fetch, path } = {}) {
   let response = null;
   try {
-    response = await fetchImpl(`http://localhost:${port}/api/auth/signin-codes/terminal`, {
+    response = await fetchImpl(`http://localhost:${port}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: '{}',
@@ -1023,13 +1046,21 @@ export async function requestSignInCode({ port, token, fetchImpl = globalThis.fe
     response = null;
   }
   const answer = response ? await Promise.resolve(response.json?.()).catch(() => null) : null;
-  if (response?.ok && answer?.code) return { signInCode: String(answer.code), expiresAt: typeof answer.expiresAt === 'string' ? answer.expiresAt : null };
-  const why = response?.status === 429
-    ? `at most 3 sign-in links in 10 minutes${Number(answer?.retryAfterSeconds) > 0 ? `; try again in ${Math.ceil(Number(answer.retryAfterSeconds) / 60)} min` : ''}`
-    : response?.status === 403 || response?.status === 404
-      ? 'this relay does not make sign-in links for the oar command (an older version, or a proxy in between); use Settings → Security → Sign in another device'
-      : 'no answer';
-  return { reason: response?.status === 429 ? 'rate-limited' : 'refused', line: `[oar] The relay made no sign-in link: ${why}.` };
+  return { response, answer };
+}
+
+/**
+ * A relay pairing code from the running relay (POST
+ * /api/remote-relays/pair-codes/terminal, 3 per 10 minutes): `{ pairUrl,
+ * expiresAt }`, the relay's address with the code, or `{ reason, line }`.
+ */
+export async function requestPairCode({ port, token, fetchImpl = globalThis.fetch } = {}) {
+  const { response, answer } = await requestTerminalCode({ port, token, fetchImpl, path: '/api/remote-relays/pair-codes/terminal' });
+  if (response?.ok && typeof answer?.url === 'string' && answer.url) return { pairUrl: answer.url, expiresAt: typeof answer.expiresAt === 'string' ? answer.expiresAt : null };
+  if (response?.status === 409 && answer?.code === 'no-address') {
+    return { reason: 'no-address', line: '[oar] The relay has no address another relay reaches; no pairing link. Set its public URL in Settings → Relays, or start a tunnel.' };
+  }
+  return terminalCodeRefusal(response, answer, 'pairing link', 'pair by hand with the relay token');
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);

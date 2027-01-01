@@ -11,7 +11,6 @@
   "images.api.keyAccepted_other": "OpenAI accepted the key ({count} models).",
   "images.api.keyBeforeOn": "Save an OpenAI API key before switching Claude Code engine chats on.",
   "images.api.keyRefused": "OpenAI refused the key: {error}",
-  "images.api.keyTestFailed": "The key test failed.",
   "images.api.leversReset": "Cost levers back to their defaults.",
   "images.api.leversResetFailed": "Failed to reset the cost levers.",
   "images.api.loadFailed": "Unable to load the Claude Code engine settings.",

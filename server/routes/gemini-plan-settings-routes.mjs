@@ -27,7 +27,7 @@ async function describe(service, options) {
 }
 
 function unavailable(res) {
-  return res.status(501).json({ error: 'Gemini (Google AI plan) settings are unavailable' });
+  return res.status(501).json({ error: 'Antigravity settings are unavailable' });
 }
 
 /**
@@ -52,7 +52,7 @@ export function registerGeminiPlanSettingsRoutes(app, { auth, geminiPlanSettings
     const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
     const result = service.update(body);
     if (!result?.ok) {
-      return res.status(Number(result?.status) || 400).json({ error: result?.message || 'Gemini (Google AI plan) settings were not saved', code: result?.error || null });
+      return res.status(Number(result?.status) || 400).json({ error: result?.message || 'Antigravity settings were not saved', code: result?.error || null });
     }
     return res.json({ ok: true, settings: await describe(service) });
   });

@@ -222,6 +222,14 @@ test.describe.serial("the Inbox", () => {
     await expect(here.locator(".inbox-item")).toHaveCount(0);
     await inbox.locator('[data-inbox-filter="all"]').click();
     await expect(here.locator(".inbox-item")).toHaveCount(3);
+    // A right click on a filter chip puts it back: "who" and Unanswered.
+    await inbox.locator('[data-inbox-filter="agents"]').click();
+    await inbox.locator('[data-inbox-filter="agents"]').click({ button: "right" });
+    await expect(inbox.locator('[data-inbox-filter="all"]')).toHaveAttribute("aria-pressed", "true");
+    await inbox.locator('[data-inbox-view="unanswered"]').click();
+    await inbox.locator('[data-inbox-view="unanswered"]').click({ button: "right" });
+    await expect(inbox.locator('[data-inbox-view="unanswered"]')).toHaveAttribute("aria-pressed", "false");
+    await expect(here.locator(".inbox-item")).toHaveCount(3);
 
     // Answer with the recommended option: it moves under the divider.
     await ownCard.locator(".inbox-choice.recommended").click();

@@ -123,6 +123,32 @@ test('Groups: a ticked group narrows the list; the picker stays open across a re
   assert.equal(shownIds().length, 4);
 });
 
+test('a right click or Shift+Delete on a filter chip puts that filter back; the tooltip says so', async () => {
+  const hint = tEn('common.filter.resetHint');
+  const q = (selector) => messages.querySelector(selector);
+  const rightClick = (node) => node.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  q('[data-inbox-filter="mine"]').click();
+  q('[data-inbox-view="unanswered"]').click();
+  assert.match(q('[data-inbox-filter="all"]').title, new RegExp(`${escapeRe(hint)}$`));
+  assert.match(q('[data-inbox-view="unanswered"]').title, new RegExp(`${escapeRe(hint)}$`));
+  // On the picked "who" option or any other of the three: back to All.
+  assert.equal(rightClick(q('[data-inbox-filter="agents"]')), false, 'no browser menu');
+  assert.equal(stored().who, 'all');
+  assert.equal(stored().unanswered, true, 'only that filter');
+  q('[data-inbox-view="unanswered"]').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Delete', shiftKey: true, bubbles: true })); // i18n-ignore: a KeyboardEvent key name
+  assert.equal(stored().unanswered, false);
+  // At its default already: nothing changes.
+  rightClick(q('[data-inbox-view="this-relay"]'));
+  assert.equal(stored().thisRelay, false);
+  const box = [...messages.querySelectorAll('input[data-inbox-group-key]')].find((node) => node.dataset.inboxGroupKey === 'self\ngrp-storage');
+  box.checked = true;
+  box.dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.match(q('.inbox-groups-toggle').title, new RegExp(`${escapeRe(hint)}$`));
+  rightClick(q('.inbox-groups-toggle'));
+  assert.deepEqual(stored().groups, []);
+  assert.equal(shownIds().length, 4);
+});
+
 test('➖ folds every card in view, the folds survive a refresh and a reload, ➕ unfolds them', async () => {
   const foldAll = () => messages.querySelector('.inbox-fold-all');
   assert.equal(foldAll().textContent, '➖');

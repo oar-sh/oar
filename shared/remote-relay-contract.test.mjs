@@ -634,6 +634,8 @@ test('what the input check hands on passes it again unchanged, for every action'
     { action: 'control_run', run: 'run_fixture1', control: 'send_back', segment: 'draft' },
     { action: 'control_run', run: 'run_fixture1', control: 'retry_item', item: 'split#3', step: 'stp_fixture1' },
     { action: 'control_run', run: 'run_fixture1', control: 'drop_item', item: 'outer#0/split#1' },
+    { action: 'control_run', run: 'run_fixture1', control: 'set_segment', segment: 'draft', model: 'sonnet', effort: 'high' },
+    { action: 'control_run', run: 'run_fixture1', control: 'set_segment', segment: 'draft', delete: true },
     { action: 'step_result', run: 'run_fixture1', step: 'stp_fixture1', outputs: { summary: 'Done' }, note: 'Short' },
     { action: 'organize_pipelines', tags: { 'demo-sync': ['nightly'] }, pipeline: 'demo-sync', group: 'none', create_group: 'Reports' },
     { action: 'organize_pipelines', rename_group: 'Reports', name: 'Weekly' },
@@ -669,10 +671,28 @@ test('control_run retry_item and drop_item take item, an item key; item goes wit
   assert.match(validate({ control: 'retry_step', item: 'split#0' }).error, /item goes with control retry_item or drop_item/);
   assert.match(validate({ control: 'drop_item', item: 7 }).error, /item must be a string/);
   assert.match(validate({ control: 'drop_item', item: 'x'.repeat(201) }).error, /longer than 200/);
-  assert.deepEqual(REMOTE_RELAY_ACTION_ARGUMENTS.control_run, ['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls', 'outcome', 'note', 'recommendation', 'text']);
+  assert.deepEqual(REMOTE_RELAY_ACTION_ARGUMENTS.control_run, ['run', 'control', 'step', 'segment', 'item', 'pipeline', 'controls', 'outcome', 'note', 'recommendation', 'text', 'model', 'effort', 'delete']);
   assert.deepEqual(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.control.enum.filter((control) => control.endsWith('_item')), ['retry_item', 'drop_item']);
   assert.equal(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.item.type, 'string');
   assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /control_run \{run, control, step\?, segment\?, item\?\}/);
+});
+
+test('control_run set_segment takes segment with model, effort or delete, literal values only', () => {
+  const validate = (input) => validateRemoteRelayToolInput({ action: 'control_run', relay: 'relay-a', run: 'run_1', control: 'set_segment', ...input });
+  assert.deepEqual(validate({ segment: ' draft ', model: ' sonnet ' }).args, { relay: 'relay-a', run: 'run_1', control: 'set_segment', segment: 'draft', model: 'sonnet' });
+  assert.deepEqual(validate({ segment: 'draft', effort: 'low' }).args, { relay: 'relay-a', run: 'run_1', control: 'set_segment', segment: 'draft', effort: 'low' });
+  assert.deepEqual(validate({ segment: 'draft', delete: true }).args, { relay: 'relay-a', run: 'run_1', control: 'set_segment', segment: 'draft', delete: true });
+  assert.match(validate({ model: 'sonnet' }).error, /set_segment needs segment/);
+  assert.match(validate({ segment: 'draft' }).error, /needs model, effort or delete/);
+  assert.match(validate({ segment: 'draft', delete: true, model: 'sonnet' }).error, /with delete takes no model or effort/);
+  assert.match(validate({ segment: 'draft', model: '{{inputs.model}}' }).error, /no placeholder/);
+  assert.match(validate({ segment: 'draft', model: 'sonnet', step: 'stp_1' }).error, /takes segment, model, effort and delete only/);
+  assert.match(validate({ segment: 'draft', model: 7 }).error, /model must be a string/);
+  assert.match(validateRemoteRelayToolInput({ action: 'control_run', run: 'run_1', control: 'retry_step', segment: 'draft' }).error, /segment goes with control send_back or set_segment/);
+  assert.ok(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.control.enum.includes('set_segment'));
+  assert.match(REMOTE_RELAY_TOOL_DESCRIPTION, /control_run \{run, control: set_segment, segment, model\?, effort\?, delete\?\}/);
+  assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.model.description, /control_run set_segment/);
+  assert.match(REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.effort.description, /control_run set_segment/);
 });
 
 test('control_run takes the maintainer\'s close_case, nudge and keep_waiting arguments over the wire', () => {
@@ -1447,9 +1467,9 @@ test('update_slice takes milestone (and after with it) to move the slice; after 
   assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /milestone \(after\?\) moves the slice to another milestone/);
 });
 
-test('update_slice takes depends_on as a list of keys or ids: trimmed, deduped, [] kept; null is not given', async () => {
+test('update_slice takes depends_on as a list of keys or ids: trimmed, deduped, [] kept; a blank entry is refused; null is not given', async () => {
   const contract = await import('./remote-relay-contract.mjs');
-  const set = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's2', depends_on: [' s1 ', 's1', '', 'slc_abc'], version: 3 });
+  const set = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's2', depends_on: [' s1 ', 's1', 'slc_abc'], version: 3 });
   assert.equal(set.ok, true, set.error);
   assert.deepEqual(set.args, { project: 'garden', slice: 's2', depends_on: ['s1', 'slc_abc'], version: 3 });
   assert.equal(set.ignored, undefined);
@@ -1461,6 +1481,10 @@ test('update_slice takes depends_on as a list of keys or ids: trimmed, deduped, 
   for (const [input, error] of [
     [{ depends_on: 's1' }, /depends_on must be a list of slices of the project/],
     [{ depends_on: ['s1', 4] }, /depends_on must be a list of slices of the project/],
+    // A blank entry never clears the list: [""] is refused, not taken as [].
+    [{ depends_on: [''] }, /a blank one is refused \(\[\] removes them all\)\. Nothing was changed\./],
+    [{ depends_on: ['  '] }, /a blank one is refused/],
+    [{ depends_on: ['s1', ' '], state: 'ready' }, /a blank one is refused/],
     [{ depends_on: null }, /needs something to do/],
   ]) {
     const result = validateRemoteRelayToolInput({ action: 'update_slice', project: 'garden', slice: 's2', ...input });
@@ -1470,7 +1494,7 @@ test('update_slice takes depends_on as a list of keys or ids: trimmed, deduped, 
   const schema = REMOTE_RELAY_TOOL_INPUT_SCHEMA.properties.depends_on;
   assert.deepEqual([schema.type, schema.items.type], ['array', 'string']);
   assert.match(schema.description, /^update_slice: the slices it depends on/);
-  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /depends_on \(right to plan\) replaces its dependencies/);
+  assert.match(contract.REMOTE_RELAY_TOOL_DESCRIPTION, /depends_on \(right to plan\) replaces its dependencies.*a blank entry or a cycle is refused before any part of the call is made; it is set before state\./);
   assert.ok(contract.REMOTE_RELAY_ACTION_ARGUMENTS.update_slice.includes('depends_on'));
 });
 

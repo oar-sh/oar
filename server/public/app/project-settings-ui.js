@@ -126,7 +126,9 @@ export function restoreSettings(root, kept) {
   if (kept.version !== fold.dataset.version) keepTypedRules(fold, kept.rules);
   else {
     for (const node of fold.querySelectorAll('.project-settings-form [name]')) {
-      if (node.name in kept.form) node.value = kept.form[node.name];
+      if (!(node.name in kept.form)) continue;
+      if (node.type === 'checkbox') node.checked = kept.form[node.name] === true;
+      else node.value = kept.form[node.name];
     }
     // Kept rules stay said so until they are saved.
     if (!kept.warned || !keepTypedRules(fold, kept.rules)) syncRulesCount(fold);

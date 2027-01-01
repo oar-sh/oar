@@ -16,7 +16,9 @@
 // A bot with "Approval cards" on counts as one that can push
 // (push.botsTakeRemoteCards, set by telegram-bot-outbound.mjs
 // decorateBotNotices): the read then asks `&answer=1` too, so an approval
-// comes with its choices, and notifyRemoteCard hands the card to the bots.
+// comes with its choices, and push.botRemoteCard hands the card to the bots
+// (sendToBots: only while no bot of its own relay sent it, tried again until
+// each bot here sent it or gave up).
 // A card pushed from here that is no longer pending there is handed to
 // push.remoteCardClosed (`answered`, or `closed` once it is gone), which
 // edits the bots' messages about it.
@@ -79,6 +81,9 @@ export function createRemoteInboxWatchService({
   // Cards pushed from here, and cards claimed here but held back by the cap.
   const pushed = new Set();
   const deferred = new Set();
+  // Cards claimed here whose bots' part is still owed, and the ones being sent now.
+  const botsOwed = new Set();
+  const botsBusy = new Set();
   let timer = null;
   let running = false;
   let stopped = true;
@@ -105,36 +110,71 @@ export function createRemoteInboxWatchService({
     }
   }
 
-  async function pushCards(relay, items) {
+  // Waits for fn's promise at most pushWaitMs: rejects on a throw or no answer.
+  async function waitFor(fn) {
+    let waitTimer = null;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(fn),
+        new Promise((_resolve, reject) => {
+          waitTimer = setTimer(() => reject(new Error(`no answer from the push service in ${Math.round(pushWaitMs / 1000)} s`)), pushWaitMs);
+          waitTimer?.unref?.();
+        }),
+      ]);
+    } finally {
+      if (waitTimer) clearTimer(waitTimer);
+    }
+  }
+
+  function warnPush(relay, what, error) {
+    try { logger?.warn?.(`[remote-inbox] ${what} for relay ${toText(relay.name) || relay.id} failed: ${error?.message || error}`); } catch {}
+  }
+
+  async function pushCards(relay, items, withBots) {
     let sent = 0;
     for (const item of items) {
       if (toText(item?.status) !== 'pending' || !PUSHED_KINDS.has(toText(item?.kind))) continue;
       if (item.notice !== REMOTE_INBOX_NOTICES.you) continue;
       const key = `${relay.id}:${toText(item.id)}`;
-      if (pushed.has(key)) continue;
-      // Claimed by this request, or claimed earlier and held back by the cap.
-      if (item.claimed !== REMOTE_INBOX_CLAIMS.now && !deferred.has(key)) continue;
-      if (sent >= PUSHES_PER_RELAY) {
-        deferred.add(key);
-        continue;
+      if (!pushed.has(key)) {
+        // Claimed by this request, or claimed earlier and held back by the cap.
+        if (item.claimed !== REMOTE_INBOX_CLAIMS.now && !deferred.has(key)) continue;
+        if (sent >= PUSHES_PER_RELAY) {
+          deferred.add(key);
+          continue;
+        }
+        sent += 1;
+        // Marked before the push, in the same synchronous step as the check:
+        // a sweep that overlaps this one finds it and pushes it no more.
+        pushed.add(key);
+        deferred.delete(key);
+        if (withBots && typeof push?.botRemoteCard === 'function') botsOwed.add(key);
+        try {
+          await waitFor(() => push.notifyRemoteCard({ relay, item }));
+        } catch (error) {
+          warnPush(relay, 'push', error);
+        }
       }
-      sent += 1;
-      pushed.add(key);
-      deferred.delete(key);
-      let waitTimer = null;
-      try {
-        await Promise.race([
-          Promise.resolve().then(() => push.notifyRemoteCard({ relay, item })),
-          new Promise((_resolve, reject) => {
-            waitTimer = setTimer(() => reject(new Error(`no answer from the push service in ${Math.round(pushWaitMs / 1000)} s`)), pushWaitMs);
-            waitTimer?.unref?.();
-          }),
-        ]);
-      } catch (error) {
-        try { logger?.warn?.(`[remote-inbox] push for relay ${toText(relay.name) || relay.id} failed: ${error?.message || error}`); } catch {}
-      } finally {
-        if (waitTimer) clearTimer(waitTimer);
-      }
+      await sendToBots(relay, item, key);
+    }
+  }
+
+  // The bots' part of a card claimed here, on the read the sweep already did:
+  // not while its relay says a bot there sent it or is sending it (`botSent`),
+  // so a send there that fails turns it false and the next sweep sends it from
+  // here. Done once every bot here sent it, gave up on it (telegram-bot-outbound.mjs
+  // pairedSends: three tries per bot and card) or takes no such card; else it
+  // is tried again on the next sweep.
+  async function sendToBots(relay, item, key) {
+    if (!botsOwed.has(key) || item.botSent === true || botsBusy.has(key)) return;
+    botsBusy.add(key);
+    try {
+      const outcome = await waitFor(() => push.botRemoteCard({ relay, item }));
+      if (outcome?.done !== false) botsOwed.delete(key);
+    } catch (error) {
+      warnPush(relay, 'bot send', error);
+    } finally {
+      botsBusy.delete(key);
     }
   }
 
@@ -160,7 +200,7 @@ export function createRemoteInboxWatchService({
         const keys = new Set(pending.map((item) => `${relay.id}:${toText(item.id)}`));
         pendingByRelay.set(relay.id, keys);
         const prefix = `${relay.id}:`;
-        for (const key of [...pushed, ...deferred]) {
+        for (const key of [...pushed, ...deferred, ...botsOwed]) {
           if (key.startsWith(prefix) && !keys.has(key)) {
             if (pushed.has(key)) {
               const id = key.slice(prefix.length);
@@ -169,9 +209,10 @@ export function createRemoteInboxWatchService({
             }
             pushed.delete(key);
             deferred.delete(key);
+            botsOwed.delete(key);
           }
         }
-        if (withPush) await pushCards(relay, pending);
+        if (withPush) await pushCards(relay, pending, withBots);
       }
     }
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));

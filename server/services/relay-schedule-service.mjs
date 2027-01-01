@@ -22,6 +22,8 @@
  *   session it fires into or the conversation that set it is archived or
  *   deleted (checked again when it comes due). A compaction carries it to
  *   the successor instead, in both directions (carryToCompacted).
+ * - A repeat also ends, silently, at `expires_at` and when its session's
+ *   slice here is done (docs/agents-together.md).
  * - A conversation holds at most RELAY_SCHEDULE_LIMITS.perConversation
  *   active schedules firing into it, and may set as many.
  * - A firing into another session is a prompt of the conversation that set
@@ -69,6 +71,10 @@ const MAX_TIMER_MS = 6 * 60 * 60_000;
 const ENDED_KEEP_MS = 7 * 24 * 60 * 60_000;
 const ENDED_LISTED_MS = 60 * 60_000;
 const TEXT_PREVIEW_CHARS = 200;
+const LIFETIME_MS = RELAY_SCHEDULE_LIMITS.lifetimeDays * 24 * 60 * 60_000;
+const WARN_BEFORE_MS = RELAY_SCHEDULE_LIMITS.expiryWarnHours * 60 * 60_000;
+const AHEAD_MAX_MS = RELAY_SCHEDULE_LIMITS.aheadMaxDays * 24 * 60 * 60_000;
+const SLICE_DONE_REASONS = Object.freeze({ verified: 'slice-verified', merged: 'slice-merged', dropped: 'slice-dropped' });
 // Live schedule rows per pipeline (the property check refuses more).
 export const RELAY_SCHEDULE_PIPELINE_LIMIT = 10;
 // A firing held for the user's approval is looked at again this often.
@@ -165,6 +171,7 @@ export function createRelayScheduleService({
     `),
     get: db.prepare(`SELECT * FROM relay_schedules WHERE id = ?`),
     listActive: db.prepare(`SELECT * FROM relay_schedules WHERE ended_at IS NULL${onlyConversations} ORDER BY created_at ASC, rowid ASC`),
+    listAll: db.prepare(`SELECT * FROM relay_schedules WHERE (ended_at IS NULL OR ended_at >= ?)${onlyConversations} ORDER BY created_at ASC, rowid ASC`),
     // Every live row, pipeline rows too: the timers.
     listArmed: db.prepare(`SELECT * FROM relay_schedules WHERE ended_at IS NULL ORDER BY created_at ASC, rowid ASC`),
     listOf: db.prepare(`
@@ -192,11 +199,15 @@ export function createRelayScheduleService({
     markSkipped: db.prepare(`
       UPDATE relay_schedules SET skipped_count = skipped_count + 1, next_fire_at = ? WHERE id = ? AND ended_at IS NULL
     `),
+    setExpiry: db.prepare(`UPDATE relay_schedules SET expires_at = ?, expiry_warned_at = NULL WHERE id = ?`),
+    markWarned: db.prepare(`UPDATE relay_schedules SET expiry_warned_at = ? WHERE id = ?`),
+    slice: db.prepare(`SELECT s.state, s.merged_json FROM conversations c JOIN project_slices s ON s.project_id = json_extract(c.project_ref_json, '$.projectId') AND s.id = json_extract(c.project_ref_json, '$.sliceId') WHERE c.id = ? AND json_valid(c.project_ref_json)`),
     pruneEnded: db.prepare(`DELETE FROM relay_schedules WHERE ended_at IS NOT NULL AND ended_at < ?`),
     getConversation: db.prepare(`
       SELECT id, title, archived, status, preferred_relay_mode, preferred_reasoning_effort
       FROM conversations WHERE id = ?
     `),
+    conversationsLike: db.prepare(`SELECT id FROM conversations WHERE id LIKE ? LIMIT 2`),
     queueStatus: db.prepare(`SELECT status FROM queue WHERE id = ?`),
     setNextAttempt: db.prepare(`UPDATE queue SET next_attempt_at = ? WHERE id = ? AND status = 'pending'`),
     // Migration 0005's provenance column; without it a message carries none.
@@ -312,6 +323,7 @@ export function createRelayScheduleService({
       // Due, but held until the user writes in the conversation that set it.
       ...(row.held_since && !row.ended_at ? { heldForApproval: true, heldSince: row.held_since } : {}),
       createdAt: row.created_at,
+      ...(row.expires_at ? { expiresAt: row.expires_at, ...(row.expiry_warned_at ? { expiryWarnedAt: row.expiry_warned_at } : {}) } : {}),
       ...(row.ended_at ? { endedAt: row.ended_at, endReason: row.end_reason || null } : {}),
     };
   }
@@ -339,9 +351,10 @@ export function createRelayScheduleService({
     const dueMs = msOf(row.next_fire_at);
     if (dueMs === null) return;
     // A held firing is due already: it is looked at again after a while.
-    const delay = row.held_since
-      ? RELAY_SCHEDULE_HOLD_RECHECK_MS
-      : Math.max(0, Math.min(dueMs - now(), MAX_TIMER_MS));
+    const expiresMs = msOf(row.expires_at);
+    const times = [row.held_since ? now() + RELAY_SCHEDULE_HOLD_RECHECK_MS : dueMs];
+    if (expiresMs !== null) times.push(row.expiry_warned_at ? expiresMs : expiresMs - WARN_BEFORE_MS);
+    const delay = Math.max(0, Math.min(Math.min(...times) - now(), MAX_TIMER_MS));
     timers.set(row.id, setTimer(() => {
       timers.delete(row.id);
       try {
@@ -370,7 +383,7 @@ export function createRelayScheduleService({
    * its messages carry (a remote-relay origin with the setting turn's hops,
    * or null). Returns the schedule.
    */
-  function create({ conversationId, createdBy, text, at = null, everyMinutes = null, once = null, title = '', origin = null } = {}) {
+  function create({ conversationId, createdBy, text, at = null, everyMinutes = null, once = null, title = '', origin = null, endsAt = null } = {}) {
     requireAvailable();
     const target = toText(conversationId);
     const creator = toText(createdBy) || target;
@@ -387,6 +400,11 @@ export function createRelayScheduleService({
     if (atMs === null && every === null) throw new RelayScheduleError('invalid', 'A schedule needs at or every_minutes.');
     const isOnce = once === null || once === undefined ? every === null : once === true;
     if (!isOnce && every === null) throw new RelayScheduleError('invalid', 'A schedule that repeats needs every_minutes.');
+    const endsMs = msOf(endsAt);
+    if (toText(endsAt) && (endsMs === null || isOnce || endsMs <= now() || endsMs > now() + AHEAD_MAX_MS)) {
+      throw new RelayScheduleError('invalid', `ends_at: an ISO time within ${RELAY_SCHEDULE_LIMITS.aheadMaxDays} days, for a repeating schedule.`);
+    }
+    const expiresAt = endsMs !== null ? new Date(endsMs).toISOString() : (!isOnce ? new Date(now() + LIFETIME_MS).toISOString() : null);
     if (!isLive(conversation(target))) {
       throw new RelayScheduleError('notFound', `No live session ${target} on this relay; use an id from list_sessions (archived sessions take no schedules).`, { session: target });
     }
@@ -402,12 +420,31 @@ export function createRelayScheduleService({
       id = newId();
       const originJson = origin && typeof origin === 'object' ? JSON.stringify(origin) : null;
       sql.insert.run(id, target, creator, normalizeRelayScheduleTitle(title) || null, body, at0, every, isOnce ? 1 : 0, next, createdAt, originJson);
+      if (expiresAt) sql.setExpiry.run(expiresAt, id);
     })();
     const row = sql.get.get(id);
     arm(row);
     log(`${id} set for conv=${shortId(target)}${creator !== target ? ` by conv=${shortId(creator)}` : ''}: next ${next}${every ? `, every ${every} min` : ''}${isOnce ? ', once' : ''}`);
     broadcast();
     return shape(row);
+  }
+
+  /** Its setter moves a repeat's end to lifetimeDays from now. */
+  function renew({ scheduleId, byConversationId } = {}) {
+    requireAvailable();
+    const id = toText(scheduleId);
+    const row = id ? sql.get.get(id) : null;
+    const by = toText(byConversationId);
+    if (!row || row.target_kind === 'pipeline' || !by || row.created_by_conversation_id !== by) {
+      throw new RelayScheduleError('notFound', `No schedule ${id} set by this conversation.`, { schedule_id: id });
+    }
+    if (row.ended_at || Number(row.once) === 1) throw new RelayScheduleError('invalid', `Schedule ${id} is not a running repeat.`, { schedule_id: id });
+    const expiresAt = new Date(now() + LIFETIME_MS).toISOString();
+    sql.setExpiry.run(expiresAt, id);
+    const after = sql.get.get(id);
+    arm(after);
+    broadcast();
+    return shape(after);
   }
 
   /**
@@ -418,6 +455,24 @@ export function createRelayScheduleService({
     requireAvailable();
     const id = toText(conversationId);
     return sql.listOf.all(id, id, new Date(now() - ENDED_LISTED_MS).toISOString()).map(shape);
+  }
+
+  function listAll() {
+    requireAvailable();
+    return sql.listAll.all(new Date(now() - ENDED_LISTED_MS).toISOString()).map(shape);
+  }
+
+  /** A session by its id or the start of it; none or several is refused. */
+  function resolveSession(value) {
+    requireAvailable();
+    const id = toText(value);
+    if (id && conversation(id)) return id;
+    const matches = /^[0-9A-Za-z-]{4,}$/.test(id) ? sql.conversationsLike.all(`${id}%`) : [];
+    if (matches.length === 1) return matches[0].id;
+    if (matches.length > 1) {
+      throw new RelayScheduleError('invalid', `Session ${id} starts several ids; use the full id.`, { session: id });
+    }
+    throw new RelayScheduleError('notFound', `No session ${id} here.`, { session: id });
   }
 
   function get(scheduleId) {
@@ -540,6 +595,77 @@ export function createRelayScheduleService({
     return { messageId, model, relayMode, owner, timestamp: at, text, origin, unarchived };
   }
 
+  function announce(target, queued) {
+    if (queued.unarchived) {
+      try { emit(...unarchivedConversationEvent(target.id)); } catch {}
+    }
+    try {
+      emit('user_message', {
+        conversationId: target.id,
+        messageId: queued.messageId,
+        senderClientId: null,
+        message: {
+          role: 'user',
+          text: queued.text,
+          model: queued.model,
+          mode: queued.relayMode,
+          attachments: [],
+          timestamp: queued.timestamp,
+          kind: RELAY_SCHEDULE_MESSAGE_KIND,
+          ...(queued.origin ? { origin: queued.origin } : {}),
+        },
+      });
+    } catch {}
+    try { emit('message_status', { messageId: queued.messageId, conversationId: target.id, status: 'pending' }); } catch {}
+    try { wake({ conversationId: target.id, ownerSessionId: queued.owner, messageId: queued.messageId }); } catch {}
+  }
+
+  /** The end reason when the session's slice (a project kept here) is done, or ''. */
+  function sliceDoneReason(conversationId) {
+    try {
+      const slice = sql.slice.get(conversationId);
+      if (!slice) return '';
+      if (slice.state === 'dropped') return SLICE_DONE_REASONS.dropped;
+      if (slice.merged_json) return SLICE_DONE_REASONS.merged;
+      return slice.state === 'verified' ? SLICE_DONE_REASONS.verified : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** An agent's repeat ends at `expires_at`; a day before, its setter is told once. */
+  function keepLifetime(row) {
+    const expiresMs = msOf(row.expires_at);
+    if (expiresMs === null || row.target_kind === 'pipeline') return row;
+    if (expiresMs <= now()) {
+      endRow(row, 'expired');
+      log(`${row.id} expired`);
+      broadcast();
+      return null;
+    }
+    if (row.expiry_warned_at || expiresMs - WARN_BEFORE_MS > now()) return row;
+    const setter = conversation(row.created_by_conversation_id);
+    db.transaction(() => {
+      if (isLive(setter)) {
+        const into = row.conversation_id === row.created_by_conversation_id ? 'this session' : `session ${row.conversation_id}`;
+        const text = buildRelayScheduleMessageText({
+          id: row.id,
+          title: row.title,
+          text: `This repeat into ${into} ends at ${row.expires_at}. To keep it: schedule {renew: true, schedule_id: "${row.id}"}.`,
+        });
+        const queued = queueMessage(setter, text, isoNow(), parseJson(row.origin_json));
+        sql.markWarned.run(isoNow(), row.id);
+        row = { ...row, queued };
+      } else {
+        sql.markWarned.run(isoNow(), row.id);
+      }
+    })();
+    if (row.queued) announce(setter, row.queued);
+    log(`${row.id} expiry warned`);
+    broadcast();
+    return sql.get.get(row.id);
+  }
+
   function goneReason(row) {
     return toText(row?.status) === 'deleted' || !row ? 'deleted' : 'archived';
   }
@@ -550,8 +676,10 @@ export function createRelayScheduleService({
    */
   function fireIfDue(scheduleId) {
     if (!available || isHeld()) return null;
-    const row = sql.get.get(toText(scheduleId));
-    if (!row || row.ended_at) return null;
+    const stored = sql.get.get(toText(scheduleId));
+    if (!stored || stored.ended_at) return null;
+    const row = keepLifetime(stored);
+    if (!row) return { fired: false, skipped: false, held: false, ended: true, messageId: null };
     const dueMs = msOf(row.next_fire_at);
     if (dueMs === null) return null;
     if (dueMs > now()) {
@@ -566,6 +694,13 @@ export function createRelayScheduleService({
     const creator = forOther ? conversation(row.created_by_conversation_id) : target;
     if (!isLive(target) || !isLive(creator)) {
       endRow(row, goneReason(!isLive(target) ? target : creator));
+      broadcast();
+      return { fired: false, skipped: false, held: false, ended: true, messageId: null };
+    }
+    const done = Number(row.once) === 1 ? '' : sliceDoneReason(target.id);
+    if (done) {
+      endRow(row, done);
+      log(`${row.id} ended: ${done}`);
       broadcast();
       return { fired: false, skipped: false, held: false, ended: true, messageId: null };
     }
@@ -621,28 +756,7 @@ export function createRelayScheduleService({
       broadcast();
       return { fired: false, skipped: true, held: false, ended: false, messageId: null };
     }
-    if (queued.unarchived) {
-      try { emit(...unarchivedConversationEvent(target.id)); } catch {}
-    }
-    try {
-      emit('user_message', {
-        conversationId: target.id,
-        messageId: queued.messageId,
-        senderClientId: null,
-        message: {
-          role: 'user',
-          text: queued.text,
-          model: queued.model,
-          mode: queued.relayMode,
-          attachments: [],
-          timestamp: queued.timestamp,
-          kind: RELAY_SCHEDULE_MESSAGE_KIND,
-          ...(queued.origin ? { origin: queued.origin } : {}),
-        },
-      });
-    } catch {}
-    try { emit('message_status', { messageId: queued.messageId, conversationId: target.id, status: 'pending' }); } catch {}
-    try { wake({ conversationId: target.id, ownerSessionId: queued.owner, messageId: queued.messageId }); } catch {}
+    announce(target, queued);
     log(`${row.id} fired into conv=${shortId(target.id)}${once ? ' (ended: once)' : `; next ${next}`}`);
     broadcast();
     return { fired: true, skipped: false, held: false, ended: once, messageId: queued.messageId };
@@ -825,7 +939,10 @@ export function createRelayScheduleService({
     isAvailable: () => available,
     create,
     list,
+    listAll,
     listActive,
+    resolveSession,
+    renew,
     get,
     unschedule,
     noteConversationGone,

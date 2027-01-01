@@ -310,11 +310,15 @@ export function registerAuthRoutes(app, deps) {
   });
 
   // §5: a new owner token. The old one fails at once (Bearer and cookie);
-  // browser sessions, agents and the worker sockets keep working. The token
-  // is in this answer once, and nowhere else.
+  // agents and the worker sockets keep working, and so do browser sessions
+  // unless the body asks `{ signOutOthers: true }`: then every browser but the
+  // caller's is signed out once the new token is stored (a Bearer call
+  // without a session cookie: all; with one, its session is kept). The token is in this answer once.
   app.post('/api/auth/owner-token/rotate', auth, (req, res) => {
     noStore(res);
-    const actor = actorOf(req);
+    const current = currentRowOf(req);
+    const actor = actorOf(req, current);
+    const signOutOthers = req.body?.signOutOthers === true;
     let rotated;
     try {
       rotated = ownerSecretStore.rotateOwnerToken({ reason: `by ${actor}` });
@@ -325,7 +329,23 @@ export function registerAuthRoutes(app, deps) {
     // The old token's uses become `previous`; the answer names its last one.
     try { ownerTokenUse?.syncOwner?.(); } catch {}
     logger?.log?.(`[auth] owner token rotated by ${actor}.`);
+    // The new token is stored: a sign-out that fails now says so, it does not undo the rotation.
+    let signedOut = 0;
+    let signOutFailed = signOutOthers && !browserSessions;
+    if (signOutOthers && browserSessions) {
+      try {
+        const revoked = browserSessions.revokeAllExcept(current?.id || '').filter(Boolean);
+        afterRevoke(revoked);
+        signedOut = revoked.length;
+        logger?.log?.(`[auth] ${signedOut} other browser session${signedOut === 1 ? '' : 's'} signed out with the rotation by ${actor}.`);
+      } catch (error) {
+        signOutFailed = true;
+        logger?.warn?.(`[auth] signing out the other browsers after the rotation failed: ${error?.message || error}`);
+      }
+    }
     res.json({
+      signedOut,
+      ...(signOutFailed ? { signOutFailed: true } : {}),
       token: rotated.token,
       pairingLink: signInLink(publicBaseUrl(req), 'token', rotated.token),
       affectedRelays: affectedRelaysOf(pairedRelays()),

@@ -92,6 +92,36 @@ test('a tag an agent added carries 🤖 on its row; the owner\'s does not', () =
   assert.deepEqual([...root.querySelectorAll('.pipeline-row-org [data-pipeline-org-chip]')].map((node) => [node.textContent, node.title]), [['nightly', ''], ['ops 🤖', tEn('pipelines.org.tagByAgent', { tag: 'ops' })]]);
 });
 
+test('a header chip that filters lets go on a right click or Shift+Delete, by its own click; one that does not only keeps the browser menu off; each says so in its name', () => {
+  const list = [row('alpha', { org: { pinned: null, tags: ['nightly', 'ops'] }, attention: ['last_run_failed'] })]; // i18n-ignore: state, attention and group-by values are data
+  const root = renderPipelineList(doc, { pipelines: list, org: orgState({ quick: [], sort: 'name', tagCounts: { nightly: 1, ops: 1 } }, { search: '', tags: ['nightly'], attention: true }) });
+  doc.body.replaceChildren(root);
+  const clicked = [];
+  root.addEventListener('click', (event) => clicked.push(event.target.dataset.pipelineOrgChip || event.target.dataset.pipelineOrgAttention));
+  const chip = (name) => root.querySelector(`.pipelines-org-chips [data-pipeline-org-chip="${name}"]`);
+  const attention = root.querySelector('.pipelines-org-chips [data-pipeline-org-attention]');
+  const rightClick = (node) => {
+    const event = new doc.defaultView.MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+    node.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const hint = tEn('common.filter.resetHint');
+  assert.deepEqual([chip('nightly').title, chip('nightly').getAttribute('aria-label')], [`nightly 1 · ${hint}`, `nightly 1 · ${hint}`]);
+  assert.equal(attention.title, `${tEn('pipelines.org.needsAttention', { count: 1 })} · ${hint}`);
+  assert.equal(rightClick(chip('ops')), true, 'no browser menu on a chip');
+  assert.deepEqual(clicked, [], 'not chosen: nothing to let go');
+  assert.equal(rightClick(chip('nightly')), true);
+  assert.equal(rightClick(attention), true);
+  assert.deepEqual(clicked, ['nightly', '1'], 'each by its own click');
+  chip('nightly').dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Delete', shiftKey: true, bubbles: true, cancelable: true })); // i18n-ignore: a KeyboardEvent key name
+  assert.deepEqual(clicked, ['nightly', '1', 'nightly']);
+  assert.equal(rightClick(root.querySelector('[data-pipeline-org-search]')), false, 'elsewhere the browser menu stays');
+  const rowChip = root.querySelector('.pipeline-row-org [data-pipeline-org-chip="nightly"]');
+  assert.equal(rightClick(rowChip), false, 'a row\'s tag is no filter');
+  assert.equal(rowChip.title, '');
+  doc.body.replaceChildren();
+});
+
 test('the header: chips with counts, the attention chip with its count, the sort read back; Clear on an empty result', () => {
   const list = [
     row('alpha', { org: { pinned: null, tags: ['nightly'] }, attention: ['last_run_failed'], runs: { last: { state: 'failed', at: '2026-12-01T09:00:00.000Z' } } }), // i18n-ignore: state, attention and group-by values are data

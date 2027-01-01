@@ -14,7 +14,7 @@ import crypto from 'node:crypto';
 import Database from 'better-sqlite3';
 
 import {
-  exitWhenIdle, main, runAutostart, runBackup, runDoctor, runOpen, runRelays, runRestart, runService, runSetup, runStart, runStatus, runStop, runUninstall, runUrl,
+  exitWhenIdle, main, openAppendFileDescriptor, runAutostart, runBackup, runDoctor, runOpen, runRelays, runRestart, runService, runSetup, runStart, runStatus, runStop, runUninstall, runUrl,
 } from '../bin/oar.js';
 import { CLI_LONG_PROBE_TIMEOUT_MS } from './services/cli-process-runner.mjs';
 import { PromptAborted } from './services/oar-cli-menu.mjs';
@@ -32,7 +32,8 @@ import { agentKeyBytes, hashOwnerToken, mintAgentTokenWithKey, verifyAgentTokenW
 // and the agent key. The commands call the relay with the `cli` agent token
 // derived from that key, never with the owner token.
 function writeRelaySecrets(dataDir, ownerToken = 'old-token') {
-  fs.mkdirSync(dataDir, { recursive: true });
+  // Owner-only, as the relay keeps it.
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const agentKey = crypto.randomBytes(32).toString('base64url');
   fs.writeFileSync(path.join(dataDir, 'relay-secrets.json'), JSON.stringify({
     version: 1,
@@ -65,11 +66,15 @@ const LAN = { eth0: [{ family: 'IPv4', internal: false, address: '192.168.7.20' 
 // takes only a queued restart from it (one from before that). `foreign`: a
 // relay of another agent key (another install), which refuses this install's
 // tokens.
-function fakeRelay(install, { port, lan = false, running = true, busy = false, fixed = false, foreign = false, refuseStop = false } = {}) {
+// `workerGraceMs`: a relay that stops its session workers first answers a
+// stop with `stopWorkers` with that grace period (null: one from before it,
+// which answers without it). `closeAfterMs`: a stop closes its port that
+// long after the request (null: at once; Infinity: never).
+function fakeRelay(install, { port, lan = false, running = true, busy = false, fixed = false, foreign = false, refuseStop = false, workerGraceMs = null, closeAfterMs = null } = {}) {
   // `signInAnswer`: what POST /api/auth/signin-codes/terminal answers (null: a
   // made-up code, valid 10 minutes).
   // `pairedRelays`: what GET /api/remote-relays/local-list answers the cli token.
-  const relay = { port, running, busy, foreign, refuseStop, requests: [], shutdowns: [], shutdown: 'idle', lan, readyBanner: null, signInAnswer: null, signInCodes: [], pairedRelays: [] };
+  const relay = { port, running, busy, foreign, refuseStop, requests: [], shutdowns: [], shutdown: 'idle', lan, readyBanner: null, signInAnswer: null, signInCodes: [], pairedRelays: [], stopAt: null };
   relay.loadConfig = () => {
     const config = JSON.parse(fs.readFileSync(install.configPath, 'utf8'));
     Object.assign(relay, { port: config.port, lan: config.localhostOnly === false, running: true, shutdown: 'idle' });
@@ -78,6 +83,7 @@ function fakeRelay(install, { port, lan = false, running = true, busy = false, f
     const target = new URL(String(url));
     const auth = String(options.headers?.Authorization || '');
     relay.requests.push({ port: Number(target.port), path: target.pathname, auth });
+    if (relay.stopAt !== null && Date.now() >= relay.stopAt) Object.assign(relay, { running: false, stopAt: null });
     if (!relay.running || Number(target.port) !== relay.port) throw new Error('connect ECONNREFUSED');
     const key = agentKeyBytes(readRelaySecrets(install.dataDir)?.agentKey);
     const agent = key && !relay.foreign ? verifyAgentTokenWithKey(key, auth.replace(/^Bearer /, '')) : null;
@@ -104,8 +110,10 @@ function fakeRelay(install, { port, lan = false, running = true, busy = false, f
       if (relay.refuseStop && (!body.restart || body.immediate)) return { ok: false, status: 403, json: async () => ({ code: 'AUTH_PERSON_REQUIRED' }) };
       if (relay.busy && !body.immediate) relay.shutdown = 'queued';
       else if (body.restart && !fixed) relay.loadConfig();
+      else if (!body.restart && closeAfterMs !== null) relay.stopAt = Date.now() + closeAfterMs;
       else if (!body.restart) relay.running = false;
-      return { ok: true, json: async () => ({ ok: true, queue: { processingCount: relay.busy ? 1 : 0 } }) };
+      const grace = body.stopWorkers && workerGraceMs !== null && !body.restart ? { workerStopGraceMs: workerGraceMs } : {};
+      return { ok: true, json: async () => ({ ok: true, queue: { processingCount: relay.busy ? 1 : 0 }, ...grace }) };
     }
     if (target.pathname === '/api/auth/signin-codes/terminal' && options.method === 'POST') {
       if (agent.kind !== 'c') return { ok: false, status: 403, json: async () => ({ code: 'AUTH_PERSON_REQUIRED' }) };
@@ -113,6 +121,13 @@ function fakeRelay(install, { port, lan = false, running = true, busy = false, f
       const code = `oarc1_${crypto.randomBytes(32).toString('base64url')}`;
       relay.signInCodes.push(code);
       return { ok: true, status: 200, json: async () => ({ code, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() }) };
+    }
+    if (target.pathname === '/api/remote-relays/pair-codes/terminal' && options.method === 'POST') {
+      if (agent.kind !== 'c') return { ok: false, status: 403, json: async () => ({ code: 'AUTH_PERSON_REQUIRED' }) };
+      if (relay.pairAnswer) return relay.pairAnswer;
+      const code = `oarrc1_${crypto.randomBytes(32).toString('base64url')}`;
+      relay.pairCodes = [...(relay.pairCodes || []), code];
+      return { ok: true, status: 200, json: async () => ({ url: `https://relay.example.com/?token=${code}`, expiresAt: new Date(Date.now() + 10 * 60_000).toISOString() }) };
     }
     if (target.pathname === '/api/remote-relays/local-list') {
       if (agent.kind !== 'c') return { ok: false, status: 403, json: async () => ({}) };
@@ -567,6 +582,35 @@ test('--new-token records the new hash in the relay database itself: its next st
   const store = createOwnerSecretStore({ dataDir: install.dataDir, logger: { log() {}, warn() {} } });
   store.bootstrap({ config: {}, configPath: install.configPath });
   assert.equal(store.reconcileWithSettings({ readSetting: (key) => settings.get(key) ?? null, writeSetting: (key, value) => settings.set(key, value) }).alert, null);
+});
+
+test('--new-token --sign-out-browsers deletes every browser session and its push rows; without --new-token it is refused', async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100 });
+  const dbPath = path.join(install.dataDir, 'oar.db');
+  {
+    const db = new Database(dbPath);
+    db.exec(`CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT NOT NULL);
+      CREATE TABLE browser_sessions (id TEXT PRIMARY KEY, device_id TEXT);
+      CREATE TABLE push_subscriptions (id TEXT PRIMARY KEY, device_id TEXT);`);
+    db.exec(`INSERT INTO browser_sessions VALUES ('s1', 'dev-a'), ('s2', 'dev-b'), ('s3', NULL);
+      INSERT INTO push_subscriptions VALUES ('p1', 'dev-a'), ('p2', 'dev-b'), ('p3', 'dev-other');`);
+    db.close();
+  }
+  const count = (db, table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
+  assert.deepEqual(await runSetup(install.options({ argv: ['--sign-out-browsers'], stdin: TTY, stdout: TTY, fetchImpl: relay.fetch })), { code: 2, reason: 'sign-out-needs-new-token' });
+  {
+    const db = new Database(dbPath, { readonly: true });
+    assert.equal(count(db, 'browser_sessions'), 3, 'refused: nothing changed');
+    db.close();
+  }
+  const result = await runSetup(install.options({ argv: ['--new-token', '--sign-out-browsers'], stdin: TTY, stdout: TTY, prompter: scripted(['NEW', false]), fetchImpl: relay.fetch }));
+  assert.equal(result.code, 0);
+  const db = new Database(dbPath, { readonly: true });
+  assert.equal(count(db, 'browser_sessions'), 0);
+  assert.deepEqual(db.prepare('SELECT id FROM push_subscriptions').all().map((row) => row.id), ['p3'], 'only the push rows of the signed-out devices go');
+  db.close();
+  assert.match(install.output(), /\[oar\] 3 browser sessions signed out \(in force once the relay has restarted\)\./);
 });
 
 // A better-sqlite3 that notes the file each open names.
@@ -1238,6 +1282,35 @@ test('status tells running, stopped, a foreign port holder and a missing config 
   assert.match(fresh.output(), /Not set up yet — run: oar setup/);
 });
 
+test('status warns once each when the data folder or the home folder can be read by others, and changes neither', { skip: process.platform === 'win32' }, async (t) => {
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100, token: 'old-token' });
+  fs.mkdirSync(install.homeDir, { recursive: true });
+  fs.chmodSync(install.homeDir, 0o755);
+  fs.chmodSync(install.dataDir, 0o755);
+  assert.deepEqual(await runStatus(install.options({ fetchImpl: relay.fetch })), { code: 0, reason: 'relay-running' });
+  const warnings = install.lines.filter((line) => line.includes('readable by others'));
+  assert.deepEqual(warnings, [
+    `[oar] The data folder ${install.dataDir} is readable by others (0755): chmod 700 ${install.dataDir} (see the host checklist in docs/security.md)`,
+    `[oar] Your home folder ${install.homeDir} is readable by others (0755): chmod 700 ${install.homeDir} (see the host checklist in docs/security.md)`,
+  ]);
+  assert.equal(fs.statSync(install.dataDir).mode & 0o777, 0o755, 'advice only');
+});
+
+test('the launcher opens its log even when the owner-only open fails, as it did before', () => {
+  const calls = [];
+  const fsImpl = {
+    mkdirSync: (dir, options) => calls.push(['mkdir', dir, options]),
+    openSync: (file, flags) => { calls.push(['open', file, flags]); return 9; },
+  };
+  const eperm = () => { throw Object.assign(new Error('EPERM: chmod'), { code: 'EPERM' }); };
+  assert.equal(openAppendFileDescriptor('/var/log/oar/server.log', { fsImpl, open: eperm }), 9);
+  assert.deepEqual(calls, [['mkdir', '/var/log/oar', { recursive: true }], ['open', '/var/log/oar/server.log', 'a']]);
+  // It works: the owner-only open is used.
+  assert.equal(openAppendFileDescriptor('/home/dev/.oar/logs/server.log', { fsImpl, open: () => 4 }), 4);
+  assert.equal(calls.length, 2);
+});
+
 // ─── --json, the tray's channel ──────────────────────────────────────────────
 
 // What a --json command printed: its one line on stdout, parsed. The logger
@@ -1355,6 +1428,45 @@ test('url --json: the address, no expiry; --sign-in --json: the one-time link an
   const fresh = makeInstall(t);
   assert.deepEqual(await runUrl(fresh.options({ argv: ['--json'] })), { code: 1, reason: 'no-config' });
   assert.deepEqual(jsonOf(fresh), { error: 'no-config' });
+});
+
+// `oar url --pair`: a pairing link for another relay's Add a relay. The
+// relay makes the link (its own address); the command prints it.
+test('url --pair prints the pairing link in a terminal, --json without one, refusals as with --sign-in', async (t) => {
+  const lan = makeInstall(t, { config: { ...EXISTING, localhostOnly: false } });
+  const relay = fakeRelay(lan, { port: 4100, lan: true });
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--pair'], stdin: TTY, stdout: TTY })), { code: 0, reason: 'pair-link' });
+  assert.ok(lan.output().includes(`Pairing link: https://relay.example.com/?token=${relay.pairCodes[0]}`));
+  assert.match(lan.output(), /Works for one pairing, until .+; a new code replaces this one\./);
+  assert.deepEqual(lan.qrCodes, [], 'no QR code: the link is pasted on another relay');
+
+  lan.lines.length = 0;
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--pair'], stdin: { isTTY: false }, stdout: { isTTY: false } })), { code: 1, reason: 'needs-terminal' });
+  assert.equal(relay.pairCodes.length, 1, 'no code made without a terminal');
+
+  lan.lines.length = 0;
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--pair', '--json'], stdin: { isTTY: false }, stdout: { isTTY: false } })), { code: 0, reason: 'pair-link' });
+  const link = jsonOf(lan);
+  assert.deepEqual(link, { url: `https://relay.example.com/?token=${relay.pairCodes.at(-1)}`, expiresAt: link.expiresAt });
+  assert.ok(Number.isFinite(Date.parse(link.expiresAt)));
+
+  lan.lines.length = 0;
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--pair', '--sign-in'], stdin: TTY, stdout: TTY })), { code: 2, reason: 'usage' });
+  assert.equal(relay.pairCodes.length, 2, 'no code on a usage error');
+
+  const agentShell = lan.options({ fetchImpl: relay.fetch, argv: ['--pair', '--json'], stdin: TTY, stdout: TTY });
+  agentShell.env = { ...agentShell.env, OAR_AGENT_TOKEN: 'oara1_made-up' };
+  lan.lines.length = 0;
+  assert.deepEqual(await runUrl(agentShell), { code: 1, reason: 'agent-env' });
+  assert.deepEqual(jsonOf(lan), { error: 'agent-env' });
+
+  relay.pairAnswer = { ok: false, status: 409, json: async () => ({ code: 'no-address' }) };
+  lan.lines.length = 0;
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--pair'], stdin: TTY, stdout: TTY })), { code: 1, reason: 'no-address' });
+  relay.pairAnswer = { ok: false, status: 429, json: async () => ({ retryAfterSeconds: 400 }) };
+  lan.lines.length = 0;
+  assert.deepEqual(await runUrl(lan.options({ fetchImpl: relay.fetch, argv: ['--pair'], stdin: TTY, stdout: TTY })), { code: 1, reason: 'rate-limited' });
+  assert.ok(!lan.output().includes('token='), 'no link on a refusal');
 });
 
 test('url: the relay\'s remotePath survives a query on the tunnel address; relayUrl never carries credentials, a query or a fragment', async (t) => {
@@ -1713,7 +1825,7 @@ test('stop asks the relay to stop (the cli agent token, over loopback) and waits
   const relay = fakeRelay(install, { port: 4100, token: 'old-token' });
   assert.deepEqual(await runStop(install.options({ fetchImpl: relay.fetch })), { code: 0, reason: 'stopped' });
   assert.deepEqual(relay.shutdowns, [
-    { port: 4100, auth: install.cliAuth(), restart: false, reason: 'oar-cli', requestedBy: 'oar-cli' },
+    { port: 4100, auth: install.cliAuth(), restart: false, reason: 'oar-cli', requestedBy: 'oar-cli', stopWorkers: true },
   ]);
   assert.match(install.output(), /The relay is stopped\./);
   assert.equal(relay.running, false);
@@ -1729,6 +1841,39 @@ test('stop asks the relay to stop (the cli agent token, over loopback) and waits
   assert.deepEqual(await runStop(older.options({ fetchImpl: olderRelay.fetch })), { code: 1, reason: 'stop-refused' });
   assert.match(older.output(), /The relay refused: stopping it is for you to do in the web UI/);
   assert.equal(olderRelay.running, true);
+});
+
+test('stop waits for the session workers\' grace period a relay names, then falls back to the usual wait; an older relay takes the usual path', async (t) => {
+  // A relay that names a grace period is given it plus the margin, even with no usual wait left.
+  const install = makeInstall(t, { config: EXISTING });
+  const relay = fakeRelay(install, { port: 4100, workerGraceMs: 40, closeAfterMs: 80 });
+  const quick = { fetchImpl: relay.fetch, stopWaitMs: 0, workerStopMarginMs: 400 };
+  assert.deepEqual(await runStop(install.options(quick)), { code: 0, reason: 'stopped' });
+  assert.equal(relay.shutdowns[0].stopWorkers, true);
+  assert.match(install.output(), /The relay is stopped\./);
+
+  // A relay that does not close within grace and margin: the usual wait, then the usual message.
+  const slow = makeInstall(t, { config: EXISTING });
+  const slowRelay = fakeRelay(slow, { port: 4100, workerGraceMs: 20, closeAfterMs: Infinity });
+  const started = Date.now();
+  assert.deepEqual(await runStop(slow.options({ fetchImpl: slowRelay.fetch, stopWaitMs: 30, workerStopMarginMs: 20 })), { code: 0, reason: 'stop-queued' });
+  assert.ok(Date.now() - started >= 60, 'grace, margin and the usual wait');
+  assert.match(slow.output(), /The relay is still busy; it stops by itself when its running turns finish/);
+
+  // A relay from before this: no grace in its answer, so only the usual wait.
+  const older = makeInstall(t, { config: EXISTING });
+  const olderRelay = fakeRelay(older, { port: 4100, closeAfterMs: 80 });
+  assert.deepEqual(await runStop(older.options({ ...quick, fetchImpl: olderRelay.fetch })), { code: 0, reason: 'stop-queued' });
+  Object.assign(olderRelay, { running: true, stopAt: null });
+  assert.deepEqual(await runStop(older.options({ fetchImpl: olderRelay.fetch, stopWaitMs: 400 })), { code: 0, reason: 'stopped' });
+
+  // The token is sent in the header only: never in the output or a command line.
+  for (const each of [install, slow, older]) {
+    const token = each.cliAuth().replace(/^Bearer /, '');
+    assert.ok(token.length > 0);
+    assert.ok(!each.output().includes(token));
+    assert.ok(each.spawned.every(({ command, args }) => ![command, ...(args || [])].join(' ').includes(token)));
+  }
 });
 
 test('stop --now, restart --now and uninstall ask y/N on a terminal; a script needs --yes', async (t) => {

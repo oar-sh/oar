@@ -135,7 +135,7 @@ export const TOOLS_PROVIDER_LABELS = Object.freeze({
   github: 'Copilot',
   cursor: 'Cursor',
   grok: 'Grok',
-  'gemini-plan': 'Gemini plan',
+  'gemini-plan': 'Antigravity',
   'openai-codex': 'OpenAI API · Codex engine',
   'codex-plan': 'Codex',
 });

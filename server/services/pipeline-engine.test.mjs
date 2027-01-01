@@ -1210,6 +1210,47 @@ test('hooks: a beforeStart marked last is asked after every other one, and only 
   assert.deepEqual(asked.filter((entry) => entry.endsWith(':a')), ['cap:a', 'last:a']);
 });
 
+// A wait on the step's paused project, as pipeline-executors.mjs words it (PIPELINE_PAUSED_WAIT).
+const PAUSED_WAIT = { wait: 'project paused: "alpha" is paused, the step starts when the owner resumes it' };
+
+test('hooks: a wait on a paused project takes no max_steps slot; once it lifts, the step is ready again and lines up', async () => {
+  const h = setup();
+  let paused = true;
+  h.engine.use({ beforeStart: (step) => (paused && step.segment === 'a' ? PAUSED_WAIT : null) });
+  const { runId } = await start(h);
+  assert.deepEqual(h.states(runId), ['a#1:waiting', 'side#1:running'], 'max_steps 1: side takes the slot a does not');
+  paused = false;
+  h.engine.poke();
+  await h.engine.idle();
+  assert.deepEqual(h.states(runId), ['a#1:ready', 'side#1:running'], 'a waits for the slot side holds, no longer as paused');
+  assert.equal(h.run(runId).steps[0].waitReason, null);
+  const told = h.changes.filter((change) => change.segment === 'a' && change.change === 'step_ready');
+  assert.deepEqual(told.map((change) => [change.from, change.to, change.level]), [['waiting', 'ready', 'step']], 'an open run view hears of it');
+  assert.ok(h.sockets.some((entry) => entry.change === 'step_ready' && entry.segment === 'a' && entry.stepState === 'ready'), 'and its socket');
+  await h.finish('side', { s: 's' });
+  assert.equal(h.ctxOf('a').step.state, 'running');
+});
+
+const TRIO = header('trio', 'run: { max_steps: 1 }', 'segments:', '  a:', '    type: agent', '  b:', '    type: agent', '  c:', '    type: agent');
+
+test('restart: a wait on a paused project still takes no slot after a restart; a pause lifted meanwhile starts one step, the others ready', async () => {
+  const h = setup({ texts: [TRIO] });
+  let paused = true;
+  const hook = { beforeStart: () => (paused ? PAUSED_WAIT : null) };
+  h.engine.use(hook);
+  const { runId } = await start(h, 'trio', {});
+  assert.deepEqual(h.states(runId), ['a#1:waiting', 'b#1:waiting', 'c#1:waiting']);
+  h.engine.close();
+  paused = false;
+  const back = h.made();
+  h.register(back);
+  back.use(hook);
+  h.engine = back;
+  back.recover();
+  await back.idle();
+  assert.deepEqual(h.states(runId), ['a#1:running', 'b#1:ready', 'c#1:ready'], 'max_steps 1 holds across the restart');
+});
+
 test('hooks: beforeStart waits, beforeOwnerCard defers the card, onStall fires once, a re-pin leaves a running step on its revision', async () => {
   let activityMs = null;
   const h = setup({ activityOf: () => activityMs });

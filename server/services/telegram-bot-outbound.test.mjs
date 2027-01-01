@@ -8,6 +8,7 @@ import { createBotRepository } from '../repositories/bot-repository.mjs';
 import { createBotSessionLinkRepository } from '../repositories/bot-session-link-repository.mjs';
 import { TELEGRAM_CALLBACK_DATA_LIMIT, TELEGRAM_MESSAGE_LIMIT } from '../../shared/telegram-api.mjs';
 import { createRelayAskService } from './relay-ask-service.mjs';
+import { createRemoteInboxWatchService } from './remote-inbox-watch-service.mjs';
 import {
   APPROVAL_ASK_SYSTEMS,
   APPROVAL_QUESTION_VARIANTS,
@@ -1053,13 +1054,200 @@ test('the decorated push hands a paired card to the bots and answers for them', 
   assert.equal(push.botsTakeRemoteCards(), true);
   assert.equal(await push.notifyRemoteCard({ relay: RELAY_B, item: PAIRED() }), value, 'the push\'s own value');
   await settle(ctx);
+  assert.deepEqual(ctx.sentTo(), [], 'the web push alone');
+  assert.deepEqual(await push.botRemoteCard({ relay: RELAY_B, item: PAIRED() }), { done: true, outcomes: ['sent'] }, 'the bots\' outcome');
   assert.deepEqual(push.calls, [['remote', 'card-p1']]);
   assert.deepEqual(ctx.sentTo(), [CHAT_B]);
+  assert.deepEqual(await push.botRemoteCard({ relay: RELAY_B, item: PAIRED({ id: 'card-x', kind: 'ask' }) }), { done: true, outcomes: [] }, 'none for the bots');
   assert.equal(push.botForwarded('card-p1'), false, 'a paired card is not this relay\'s');
   ctx.outbound.question(APPROVAL('write'));
   assert.equal(push.botForwarded(APPROVAL_ID), true);
   push.remoteCardClosed({ relay: RELAY_B, id: 'card-p1', status: 'answered' });
   await settle(ctx);
   assert.equal(ctx.telegram.calls.filter((call) => call.method === 'editMessageText').length, 1);
+  ctx.botService.stop();
+});
+
+// ── Paired follow-ups: mark after a sent message, one claim per card, one query per read ──
+
+const BLOCKED = { ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' };
+
+test('a card counts as sent by a bot here only once Telegram took it: a failed send leaves no mark', async () => {
+  const ctx = approvalBots();
+  ctx.telegram.fail = BLOCKED;
+  ctx.outbound.question(APPROVAL('write'));
+  assert.equal(ctx.outbound.forwardedHere(APPROVAL_ID), true, 'while its send is on its way');
+  await settle(ctx);
+  assert.equal(ctx.sends().length, 1, 'it was tried');
+  assert.equal(ctx.outbound.forwardedHere(APPROVAL_ID), false, 'a failed send: a paired relay\'s bots may send it');
+  ctx.telegram.fail = null;
+  ctx.outbound.question(APPROVAL('write'));
+  await settle(ctx);
+  assert.equal(ctx.outbound.forwardedHere(APPROVAL_ID), true, 'sent now');
+  ctx.botService.stop();
+});
+
+test('a paired card goes out once per bot: two calls close together send it once, a failed send gives the claim back', async () => {
+  const ctx = approvalBots();
+  const gate = deferred();
+  ctx.telegram.hold = gate.promise;
+  const first = ctx.outbound.remoteCard({ relay: RELAY_B, item: PAIRED() });
+  const second = ctx.outbound.remoteCard({ relay: RELAY_B, item: PAIRED() });
+  assert.equal(first.length, 1, 'bot B claims it');
+  assert.deepEqual(await Promise.all(second), ['sending'], 'the second call finds the claim: nothing queued');
+  gate.resolve();
+  assert.deepEqual(await Promise.all(first), ['sent']);
+  await settle(ctx);
+  ctx.telegram.hold = null;
+  assert.deepEqual(ctx.sentTo(), [CHAT_B]);
+  assert.deepEqual(await Promise.all(ctx.outbound.remoteCard({ relay: RELAY_B, item: PAIRED() })), ['done']);
+  await settle(ctx);
+  assert.equal(ctx.sends().length, 1, 'sent: no second message');
+
+  // A failed send: tried again on the next call, then not after.
+  ctx.telegram.fail = BLOCKED;
+  assert.deepEqual(await Promise.all(ctx.outbound.remoteCard({ relay: RELAY_B, item: PAIRED({ id: 'card-p2' }) })), ['failed']);
+  await settle(ctx);
+  assert.equal(ctx.sends().length, 2);
+  ctx.telegram.fail = null;
+  ctx.outbound.remoteCard({ relay: RELAY_B, item: PAIRED({ id: 'card-p2' }) });
+  await settle(ctx);
+  assert.equal(ctx.sends().length, 3, 'the failed send gave its claim back');
+  ctx.outbound.remoteCard({ relay: RELAY_B, item: PAIRED({ id: 'card-p2' }) });
+  await settle(ctx);
+  assert.equal(ctx.sends().length, 3);
+
+  // After a restart, bot_messages holds the claim.
+  const again = createBotOutbound({ db: ctx.db, repository: ctx.repository, botService: ctx.botService, messages: ctx.messages, logger: { log() {}, warn() {} } });
+  assert.deepEqual(await Promise.all(again.remoteCard({ relay: RELAY_B, item: PAIRED() })), ['done']);
+  await again.settled();
+  assert.equal(ctx.sends().length, 3);
+  ctx.botService.stop();
+});
+
+test('a paired relay\'s Inbox read asks bot_messages once, not once per bot and card', async () => {
+  const ctx = approvalBots();
+  ctx.outbound.question(APPROVAL('write'));
+  await settle(ctx);
+  let reads = 0;
+  let perCard = 0;
+  const db = {
+    prepare(sql) {
+      const statement = ctx.db.prepare(sql);
+      if (!sql.includes('bot_messages')) return statement;
+      return { all: (...args) => { reads += 1; return statement.all(...args); }, get: (...args) => { reads += 1; return statement.get(...args); } };
+    },
+  };
+  const messages = { ...ctx.messages, record: ctx.messages.record, listForAsk: (...args) => { perCard += 1; return ctx.messages.listForAsk(...args); } };
+  const again = createBotOutbound({ db, repository: ctx.repository, botService: ctx.botService, messages, logger: { log() {}, warn() {} } });
+  // One read: every card of it in one go, as addNotices asks.
+  const ids = [APPROVAL_ID, 'card-a', 'card-b', 'card-c', 'card-d'];
+  assert.deepEqual(ids.map((id) => again.forwardedHere(id)), [true, false, false, false, false]);
+  assert.equal(reads, 1, 'one query for the whole read');
+  assert.equal(perCard, 0, 'no query per bot and card');
+  // The next read asks again: a message kept since is seen.
+  await Promise.resolve();
+  ctx.messages.record({ botId: 'bot_b', chatId: String(CHAT_B), messageId: 990, conversationId: null, askId: 'card-a', kind: BOT_NOTICE_KINDS.card });
+  assert.equal(again.forwardedHere('card-a'), true);
+  assert.equal(reads, 2);
+  ctx.botService.stop();
+});
+
+// ── Through the Inbox watch: the bots' part rides on the sweep's own read ──
+
+// This relay's watch of relay B, with the real outbound behind the decorated push.
+function pairedWatch(ctx, inbox, outbound = ctx.outbound) {
+  const push = fakePush();
+  const reads = [];
+  push.hasQuestionSubscribers = () => false;
+  push.notifyRemoteCard = async ({ item }) => { push.calls.push(['remote', item.id]); return { outcome: 'dispatched' }; };
+  decorateBotNotices(push, outbound);
+  const watch = createRemoteInboxWatchService({
+    registry: { list: () => [{ ...RELAY_B, lastStatus: 'online' }] },
+    client: { request: async (_relay, _method, path) => { reads.push(path); return { items: inbox() }; } },
+    push,
+    logger: { warn() {}, log() {} },
+  });
+  return { push, watch, reads };
+}
+
+test('through the watch: relay B\'s own send failed (botSent turns false), so a bot here sends it, once', async () => {
+  const ctx = approvalBots();
+  let item = PAIRED({ botSent: true });
+  const { push, watch, reads } = pairedWatch(ctx, () => [item]);
+  await watch.sweep();
+  assert.deepEqual(push.calls, [['remote', 'card-p1']], 'the web push');
+  assert.deepEqual(ctx.sentTo(), [], 'a bot there is sending it');
+  item = PAIRED({ claimed: 'before' });
+  await watch.sweep();
+  assert.deepEqual(ctx.sentTo(), [CHAT_B]);
+  await watch.sweep();
+  assert.deepEqual(ctx.sentTo(), [CHAT_B], 'sent: not again');
+  assert.equal(reads.length, 3, 'one read per sweep, no other');
+  assert.deepEqual(push.calls, [['remote', 'card-p1']]);
+  ctx.botService.stop();
+});
+
+test('through the watch: a card relay B\'s bot sent never goes from here; its close drops it', async () => {
+  const ctx = approvalBots();
+  let items = [PAIRED({ botSent: true })];
+  const { watch } = pairedWatch(ctx, () => items);
+  await watch.sweep();
+  items = [PAIRED({ botSent: true, claimed: 'before' })];
+  await watch.sweep();
+  await watch.sweep();
+  items = [];
+  await watch.sweep();
+  // Listed again (it should not be), and no bot there has it: nothing is owed any more.
+  items = [PAIRED({ claimed: 'before' })];
+  await watch.sweep();
+  await settle(ctx);
+  assert.deepEqual(ctx.sentTo(), []);
+  ctx.botService.stop();
+});
+
+test('through the watch: a bot here that sends nothing is tried on the next sweeps, three times, then logged once and let go', async () => {
+  const ctx = approvalBots();
+  ctx.telegram.fail = BLOCKED;
+  let item = PAIRED();
+  const { watch } = pairedWatch(ctx, () => [item]);
+  await watch.sweep();
+  assert.equal(ctx.sends().length, 1, 'tried; sendNotice answered null');
+  item = PAIRED({ claimed: 'before' });
+  await watch.sweep();
+  assert.equal(ctx.sends().length, 2, 'tried again');
+  await watch.sweep();
+  assert.equal(ctx.sends().length, 3);
+  await watch.sweep();
+  await watch.sweep();
+  assert.equal(ctx.sends().length, 3, 'given up after three');
+  const capped = ctx.lines.filter((line) => line.includes('not sent after 3 tries'));
+  assert.equal(capped.length, 1);
+  for (const secret of [TOKEN_A, TOKEN_B, SECRET_A, String(CHAT_A), String(CHAT_B)]) assert.equal(capped[0].includes(secret), false);
+  ctx.botService.stop();
+});
+
+test('through the watch: after a restart here, bot_messages stands in for the claim', async () => {
+  const ctx = approvalBots();
+  const { watch } = pairedWatch(ctx, () => [PAIRED()]);
+  await watch.sweep();
+  assert.deepEqual(ctx.sentTo(), [CHAT_B]);
+  const again = createBotOutbound({ db: ctx.db, repository: ctx.repository, botService: ctx.botService, messages: ctx.messages, logger: { log() {}, warn() {} } });
+  // Relay B restarted too: it says claimed just now again.
+  const next = pairedWatch(ctx, () => [PAIRED()], again);
+  await next.watch.sweep();
+  await again.settled();
+  assert.deepEqual(next.push.calls, [['remote', 'card-p1']], 'the web push knows no better');
+  assert.deepEqual(ctx.sentTo(), [CHAT_B], 'no second message');
+  ctx.botService.stop();
+});
+
+test('a send that went out whose record throws keeps its claim: no second message', async () => {
+  const ctx = approvalBots();
+  const messages = { ...ctx.messages, listForAsk: () => [], record: () => { throw new Error('disk full'); } };
+  const outbound = createBotOutbound({ db: ctx.db, repository: ctx.repository, botService: ctx.botService, messages, logger: { log() {}, warn() {} } });
+  assert.deepEqual(await outbound.remoteCardSends({ relay: RELAY_B, item: PAIRED() }), { done: true, outcomes: ['sent'] });
+  assert.deepEqual(await outbound.remoteCardSends({ relay: RELAY_B, item: PAIRED() }), { done: true, outcomes: ['done'] });
+  assert.deepEqual(ctx.sentTo(), [CHAT_B]);
   ctx.botService.stop();
 });

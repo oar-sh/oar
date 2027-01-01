@@ -60,10 +60,10 @@
 //
 // The owner's "Agent edits keep agents may run" (migration 0085, off by
 // default, setAgentEditsKeep, the person only): with it on, a save of this
-// relay's agent whose caller says it holds an edit grant for the pipeline
-// (`keepAccess`: a session grant, an Allow once, or the pipeline's own
-// maintainer) leaves the switch as it is. A caller keeps its switch only
-// with its own setting on too. Paired relays' saves, deletes and new
+// relay's agent or a paired relay whose caller says it holds an edit grant
+// (`keepAccess`: a session grant, an Allow once, the pipeline's maintainer;
+// a peer: "full" and its owner's grant) leaves the switch as it is. A caller
+// keeps its switch only with its own setting on too. Deletes and new
 // pipelines never keep. A switch-off raises one owner card per pipeline
 // (system `pipeline_access`, Inbox only: "Turn on again", "Show diff"); a
 // newer switch-off replaces it, the owner turning the switch on takes it
@@ -292,13 +292,15 @@ export function createPipelineService({
     if (actor.kind !== 'person' && !conversationId) {
       fail(PIPELINE_ERRORS.readOnlyCaller, 'an agent without a session may read pipelines but not change them');
     }
-    return {
+    const record = {
       kind: actor.kind === 'person' ? 'person' : 'agent',
       relayId,
       conversationId,
       calledAs: trimmed(actor.calledAs) || null,
       relayName: trimmed(actor.relayName),
     };
+    // A paired relay's write is stored as an agent's; the mark (not stored) lets its keepAccess count.
+    return actor.kind === 'peer' ? Object.defineProperty(record, 'peer', { value: true }) : record;
   }
 
   // -- reading --------------------------------------------------------------
@@ -759,8 +761,8 @@ export function createPipelineService({
    * the write). With `keepAccess` (the caller checked this relay's agent
    * holds an edit grant for it, or is its maintainer) and the owner's
    * "Agent edits keep agents may run" on, the changed pipeline keeps it, and
-   * so does each caller whose own setting is on. A paired relay's write, a
-   * delete and a new pipeline never keep. The switch-off card is prepared
+   * so does each caller whose own setting is on (a paired relay's write
+   * too, as pipeline-tool allows). A delete and a new pipeline never keep. The switch-off card is prepared
    * here (one per pipeline: a newer switch-off replaces it; a delete takes it
    * back) and raised after the commit (afterAgentEdit). It keeps a snapshot
    * per pipeline it names (`seen`, accessSnapshot). A pipeline carried over
@@ -773,7 +775,7 @@ export function createPipelineService({
   function agentEditAccess(row, key, record, at, { keepAccess = false, rev = row.version, script = null, deleted = false } = {}) {
     const outcome = { pipelineId: row.id, key, rev, script, off: [], kept: false, card: null };
     if (record.kind === 'person') return outcome;
-    const editedKeeps = !deleted && keepAccess === true && record.relayId === self && edits.keeps(row.id);
+    const editedKeeps = !deleted && keepAccess === true && (record.relayId === self || record.peer === true) && edits.keeps(row.id);
     const offIds = [];
     if (access.anyOn()) {
       const seen = new Set();
@@ -863,17 +865,24 @@ export function createPipelineService({
 
   const sameSnapshot = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.entries(a).every(([name, state]) => Object.hasOwn(b, name) && b[name] === state);
 
-  /** The first pipeline `id` calls, directly or further down, that an agent's change turned off (none of `but`), or ''. */
+  /** The keys of the pipelines `id` calls, directly or further down, that an agent's change turned off (none of `but`), joined, or ''. */
   function heldBy(id, but = []) {
+    const out = [];
     for (const name of Object.keys(accessSnapshot([id]))) {
       const found = repo.pipelineByKey(name);
       const state = found && found.id !== id && !but.includes(found.id) ? access.state(found.id) : null;
-      if (state && !state.agentsMayRun && state.agentsMayRunChange?.reason === 'agent_edit') return found.key;
+      if (state && !state.agentsMayRun && state.agentsMayRunChange?.reason === 'agent_edit') out.push(found.key);
     }
-    return '';
+    return keyList(out);
   }
 
   const keyList = (keys) => (keys.length > 4 ? `${keys.slice(0, 3).join(', ')} and ${keys.length - 3} more` : keys.join(', '));
+  /** Every key while they fit in about 300 characters, else as many as fit and "and N more". */
+  function allKeys(keys) {
+    let n = keys.length;
+    while (n > 1 && keys.slice(0, n).join(', ').length > 300) n -= 1;
+    return n < keys.length ? `${keys.slice(0, n).join(', ')} and ${keys.length - n} more` : keys.join(', ');
+  }
 
   /** The rows of a switch-off card's pipelines, the changed one first. */
   function cardRows(pipelineId, ids) {
@@ -916,7 +925,14 @@ export function createPipelineService({
       if ((now?.version || 0) !== (was[id] || 0)) parts.push([before?.code, now && scripts.revisionCode(id, now.version)?.code, (now || before)?.name, was[id], now?.version]);
     }
     const diff = parts.map(([a, b, name, from, to]) => unifiedLineDiff(whole ? '' : a || '', b || '', { oldLabel: `${name} (revision ${(!whole && from) || 0})`, newLabel: `${name} (revision ${to || 0})` }));
-    return { whole, diff: diff.filter(Boolean).join('\n') };
+    // What changed, for the card's lines: "kid rev 2 to rev 4", "script s new at rev 1", "script t rev 3 deleted".
+    const spans = parts.map(([, , name, from, to], index) => {
+      const what = index ? `script ${name}` : name;
+      if ((from || 0) === (to || 0)) return '';
+      if (!from) return `${what} new at rev ${to}`;
+      return to ? `${what} rev ${from} to rev ${to}` : `${what} rev ${from} deleted`;
+    }).filter(Boolean);
+    return { whole, diff: diff.filter(Boolean).join('\n'), spans };
   }
 
   function cardText(pipelineId, key, stored) {
@@ -928,23 +944,31 @@ export function createPipelineService({
       ? `an agent of the paired relay ${by.relayName || by.relayId}`
       : `the agent of session ${conversationTitle(by.conversationId) || by.conversationId || '?'}`;
     const question = `An agent's change to ${what} turned Agents may run off`.slice(0, 480);
-    const { diff, whole } = cardDiff(pipelineId, stored);
+    const { diff, whole, spans } = cardDiff(pipelineId, stored);
     const holds = new Map();
     for (const entry of rows) {
       const by = heldBy(entry.id, stored.ids);
       if (by) holds.set(by, [...(holds.get(by) || []), entry.key]);
     }
+    // The card's own pipeline holds a caller when an earlier card's answer left that caller off: turning it on closes this card.
+    const holdLine = ([by, held]) => (by === key
+      ? `${keyList(held)} stay${held.length > 1 ? '' : 's'} off: ${held.length > 1 ? 'they call' : 'it calls'} ${key}, this card's pipeline, still off. Turning ${key} on closes this card; then turn ${keyList(held)} on on ${held.length > 1 ? 'their pages' : 'its page'}.`
+      : `${keyList(held)} stay${held.length > 1 ? '' : 's'} off: ${by} ${by.includes(',') ? 'are' : 'is'} off with unreviewed agent changes. Turn ${by} on first.`);
+    const held = [...holds];
+    const since = spans.length ? keyList(spans) : `rev ${stored.base?.rev}`;
     let head = [
       `Changed by ${who}.`,
-      `Agents now need a grant again to run or control ${keyList(keys)}.`,
-      ...[...holds].map(([by, held]) => `${keyList(held)} stay${held.length > 1 ? '' : 's'} off: ${by} is off with unreviewed agent changes. Turn ${by} on first.`),
-      `Turn on again: agents may run and control ${keys.length > 1 ? 'them' : 'it'} without a grant again (only while ${key} is still at rev ${stored.rev}${stored.script ? ` and the script at rev ${stored.script.version}` : ''}). A pipeline that changed after the card was raised, or that calls one that did, stays off.`,
-      whole ? 'The revision from before the switch went off is gone: below is the full current text.' : `Below: all changes since the switch went off (rev ${stored.base.rev}), ${stored.saves} agent save(s).`,
+      `Agents now need a grant again to run or control ${allKeys(keys)}.`,
+      // Many holders would push the rest off the card.
+      ...held.slice(0, 3).map(holdLine),
+      ...(held.length > 3 ? [`And ${held.length - 3} more held back by other pipelines that are off.`] : []),
+      `Turn on again: agents may run and control ${keys.length > 1 ? `these ${keys.length}` : 'it'} without a grant again (only while ${key} is still at rev ${stored.rev}${stored.script ? ` and the script at rev ${stored.script.version}` : ''}). A pipeline that changed after the card was raised, or that calls one that did, stays off.`,
+      whole ? 'The revisions from before the switch went off are gone: below is the full current text and scripts.' : `Below: all changes since the switch went off (${since}), ${stored.saves} agent save(s).`,
     ].join('\n');
     // A diff that does not fit is cut: the card says so first, where no cut reaches it.
     const notice = whole
-      ? `Text clipped: read all of ${key} (rev ${stored.rev}) on its page.`
-      : `Diff clipped. ${stored.saves} agent save(s) since rev ${stored.base.rev}; open History from rev ${stored.base.rev} to rev ${stored.rev}, and each changed script's history, to see everything.`;
+      ? `Text clipped: read all of ${key} (rev ${stored.rev}) and its scripts on its page.`
+      : `Diff clipped. ${stored.saves} agent save(s): ${since}. Open History${spans.length > 1 ? ' and the scripts\' history' : ''} to see everything.`;
     if (diff.length > 1988 - head.length) head = `${notice}\n${head}`;
     const room = 1990 - head.length;
     const clipped = diff && room > 40 ? (diff.length > room - 2 ? `${diff.slice(0, room - 4)}\n…` : diff) : '';
@@ -971,7 +995,7 @@ export function createPipelineService({
         question,
         options: [...PIPELINE_ACCESS_CARD_OPTIONS],
         detail,
-        ref: { key: row.key, rev: stored.rev, ...(stored.script ? { scriptId: stored.script.id, scriptName: stored.script.name, scriptRev: stored.script.version } : {}) },
+        ref: { key: row.key, rev: stored.rev, ...(stored.base?.rev > 0 ? { baseRev: stored.base.rev } : {}), ...(stored.script ? { scriptId: stored.script.id, scriptName: stored.script.name, scriptRev: stored.script.version } : {}) },
       }) || null;
     } catch (error) {
       logger?.warn?.(`[pipelines] the agents-may-run card for ${row.key} was not raised: ${error?.message || error}`);
@@ -1036,6 +1060,8 @@ export function createPipelineService({
    * the log names them. So nothing is turned on once the changed pipeline
    * (or a script of it) is past the card's rev, and a caller with a change
    * the card never showed, its own or of a pipeline it calls, stays off.
+   * A pipeline that calls one an agent's change turned off (heldBy) stays
+   * off too, and the card comes again for those, naming the holders.
    * "Show diff" answered from elsewhere (a bot's button) raises the card
    * again: the web Inbox opens the diff without answering. Answers true when
    * the card was this service's.
@@ -1468,11 +1494,14 @@ export function createPipelineService({
   }
 
   /** One revision with its text and its diff from the revision before. */
-  function revision(ref, rev, { deleted = true } = {}) {
+  /** One revision; `from` (an earlier rev): its diff from that rev instead of the one before (an access card's base). */
+  function revision(ref, rev, { deleted = true, from = null } = {}) {
     const row = locate(ref, { deleted });
     const found = repo.revision(row.id, Number(rev));
     if (!found) fail(PIPELINE_ERRORS.revisionNotFound, `the pipeline has no revision ${rev}`, { pipelineId: row.id, rev });
-    return { pipelineId: row.id, ...revisionSummary(found), text: found.text_md, diff: found.diff_text };
+    const old = Number.isInteger(from) && from > 0 && from < found.rev - 1 ? repo.revision(row.id, from) : null;
+    const diff = old ? unifiedLineDiff(old.text_md || '', found.text_md || '', { oldLabel: `${row.key} (revision ${from})`, newLabel: `${row.key} (revision ${found.rev})` }) : found.diff_text;
+    return { pipelineId: row.id, ...revisionSummary(found), text: found.text_md, diff, ...(old ? { from } : {}) };
   }
 
   /** Looks at the mirror file without writing it: the state, with `mirror_changed` when it was edited on disk. */

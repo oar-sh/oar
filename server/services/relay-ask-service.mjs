@@ -119,17 +119,20 @@ function systemOf(row) {
   return SYSTEMS.has(raw.system) ? raw.system : null;
 }
 
-/** The pipeline a 'pipeline_access' card is about: { id, key, rev, scriptId?, scriptName?, scriptRev? }, else null. */
+/** The pipeline a 'pipeline_access' card is about: { id, key, rev, baseRev?, scriptId?, scriptName?, scriptRev? }, else null. */
 function accessRefOf(row) {
   const raw = parseJson(row?.creator_json, null);
   if (!raw || typeof raw !== 'object' || raw.system !== PIPELINE_ACCESS_SYSTEM || !toText(raw.pipelineId)) return null;
   const ref = raw.ref && typeof raw.ref === 'object' && !Array.isArray(raw.ref) ? raw.ref : {};
   const rev = Number(ref.rev);
   const scriptRev = Number(ref.scriptRev);
+  const baseRev = Number(ref.baseRev);
   return {
     id: toText(raw.pipelineId),
     key: toText(ref.key) || null,
     rev: Number.isInteger(rev) && rev > 0 ? rev : null,
+    // The rev before the agents' saves: Show diff compares against it.
+    ...(Number.isInteger(baseRev) && baseRev > 0 && baseRev < rev ? { baseRev } : {}),
     ...(toText(ref.scriptId) ? { scriptId: toText(ref.scriptId), scriptName: toText(ref.scriptName) || null, scriptRev: Number.isInteger(scriptRev) && scriptRev > 0 ? scriptRev : null } : {}),
   };
 }
@@ -522,11 +525,12 @@ export function createRelayAskService({
     return id;
   }
 
-  /** A switch-off card's `ref`, kept small: the key, the revs and the script's id and name. */
+  /** A switch-off card's `ref`, kept small: the key, the revs (the base one too) and the script's id and name. */
   function refOf(ref) {
     const out = {};
     if (clip(ref.key, 200)) out.key = clip(ref.key, 200);
     if (Number.isInteger(ref.rev) && ref.rev > 0) out.rev = ref.rev;
+    if (Number.isInteger(ref.baseRev) && ref.baseRev > 0) out.baseRev = ref.baseRev;
     if (clip(ref.scriptId, 200)) {
       out.scriptId = clip(ref.scriptId, 200);
       if (clip(ref.scriptName, 200)) out.scriptName = clip(ref.scriptName, 200);

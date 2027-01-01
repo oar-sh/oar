@@ -5,7 +5,7 @@
 // (server/gemini-plan-worker/gemini-plan-models.mjs; the test compares).
 
 export const GEMINI_PLAN_PROVIDER = 'gemini-plan';
-export const GEMINI_PLAN_PICKER_LABEL = 'Gemini (Google AI plan)'; // i18n-ignore: provider name
+export const GEMINI_PLAN_PICKER_LABEL = 'Antigravity (Google AI plan)'; // i18n-ignore: provider name
 export const GEMINI_PLAN_PICKER_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh']);
 
 const SUFFIX = new RegExp(`^(.+)-(${GEMINI_PLAN_PICKER_EFFORTS.join('|')})$`, 'i');

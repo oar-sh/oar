@@ -136,6 +136,15 @@ test('the agent-changes route stops at the card\'s lastChangeId; a later change 
   assert.deepEqual(service.organizer.agentNotices().map((n) => n.changes.map((c) => c.added)), [[['ops']]]);
   const stale = await call('POST', P.agentChange, { params: { changeId: drawn.id }, body: { answer: 'undo', lastChangeId: drawn.id } });
   assert.deepEqual([stale.status, stale.body.code], [409, 'PIPELINE_ORG_STALE']);
+  // A lastChangeId that is not a string is refused, and the notice stays open.
+  const [open] = service.organizer.agentNotices();
+  for (const lastChangeId of [42, [open.changes.at(-1).id], { id: open.changes.at(-1).id }, true]) {
+    for (const answer of ['undo', 'ok']) {
+      const refused = await call('POST', P.agentChange, { params: { changeId: open.id }, body: { answer, lastChangeId } });
+      assert.deepEqual([refused.status, refused.body.code], [409, 'PIPELINE_ORG_STALE'], JSON.stringify(lastChangeId));
+    }
+  }
+  assert.deepEqual(service.organizer.agentNotices().map((n) => n.changes.map((c) => c.added)), [[['ops']]]);
 });
 
 test('the groups route: create, move a pipeline in, rename, collapse, delete; extra fields are not passed on', async () => {

@@ -449,3 +449,91 @@ test('held for maintenance no schedule fires; after the release what came due fi
   assert.equal(scheduledMessages(db, AGENT).length, 1, 'fired once, not once per missed interval');
   assert.equal(service.get(created.id).firedCount, 1);
 });
+
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+
+function linkToSlice(db, conversationId, { projectId = 'prj_fixture', sliceId, state = 'in_progress', merged = null } = {}) {
+  const at = iso(T0 - MIN);
+  db.pragma('foreign_keys = OFF');
+  db.prepare(`
+    INSERT OR REPLACE INTO project_slices (id, project_id, milestone_id, position, key, title, state, merged_json, created_at, updated_at)
+    VALUES (?, ?, 'mst_fixture', 1, ?, 'Fixture slice', ?, ?, ?, ?)
+  `).run(sliceId, projectId, sliceId, state, merged ? JSON.stringify(merged) : null, at, at);
+  db.prepare(`UPDATE conversations SET project_ref_json = ? WHERE id = ?`).run(JSON.stringify({ homeRelayId: 'local', projectId, sliceId }), conversationId);
+}
+
+test(`an agent's repeating schedule ends ${RELAY_SCHEDULE_LIMITS.lifetimeDays} days on, is told once a day before, and renew moves the end`, () => {
+  const { service, db, clock } = setup();
+  const created = service.create({ conversationId: WORKER, createdBy: AGENT, text: 'sweep', everyMinutes: 60 });
+  assert.equal(created.expiresAt, iso(T0 + 7 * DAY));
+  const once = service.create({ conversationId: AGENT, createdBy: AGENT, text: 'once', at: iso(T0 + HOUR) });
+  assert.equal(once.expiresAt, undefined);
+  assert.throws(() => service.renew({ scheduleId: created.id, byConversationId: WORKER }), (error) => error.code === 'notFound');
+
+  clock.advance(6 * DAY - MIN);
+  assert.equal(scheduledMessages(db, AGENT).length, 1, 'only the one-off fired into the setter so far');
+  clock.advance(MIN);
+  const warned = scheduledMessages(db, AGENT).filter((message) => / ends at /.test(message.text));
+  assert.equal(warned.length, 1);
+  assert.match(warned[0].text, new RegExp(`^\\[relay schedule ${created.id}`));
+  assert.match(warned[0].text, new RegExp(`renew: true, schedule_id: "${created.id}"`));
+  assert.ok(service.get(created.id).expiryWarnedAt);
+  clock.advance(12 * HOUR);
+  assert.equal(scheduledMessages(db, AGENT).filter((message) => / ends at /.test(message.text)).length, 1, 'told once');
+
+  const renewed = service.renew({ scheduleId: created.id, byConversationId: AGENT });
+  assert.equal(renewed.expiresAt, iso(clock.now() + 7 * DAY));
+  assert.equal(renewed.expiryWarnedAt, undefined);
+  clock.advance(7 * DAY + MIN);
+  const ended = service.get(created.id);
+  assert.equal(ended.endReason, 'expired');
+  assert.equal(scheduledMessages(db, AGENT).filter((message) => / ends at /.test(message.text)).length, 2, 'told again before the renewed end');
+  const into = scheduledMessages(db, WORKER).length;
+  clock.advance(DAY);
+  assert.equal(scheduledMessages(db, WORKER).length, into, 'an expired schedule sends nothing more');
+  assert.throws(() => service.renew({ scheduleId: created.id, byConversationId: AGENT }), (error) => error.code === 'invalid');
+  assert.throws(() => service.renew({ scheduleId: once.id, byConversationId: AGENT }), (error) => error.code === 'invalid');
+});
+
+test('ends_at is kept as given within a year, past the 7-day default', () => {
+  const { service, clock } = setup();
+  const far = service.create({ conversationId: AGENT, createdBy: AGENT, text: 'x', everyMinutes: 60, endsAt: iso(T0 + 30 * DAY) });
+  assert.equal(far.expiresAt, iso(T0 + 30 * DAY));
+  assert.throws(() => service.create({ conversationId: AGENT, createdBy: AGENT, text: 'x', everyMinutes: 60, endsAt: iso(T0 + 367 * DAY) }), (error) => error.code === 'invalid');
+  assert.throws(() => service.create({ conversationId: AGENT, createdBy: AGENT, text: 'x', everyMinutes: 60, endsAt: iso(T0 - MIN) }), (error) => error.code === 'invalid');
+  assert.throws(() => service.create({ conversationId: AGENT, createdBy: AGENT, text: 'x', at: iso(T0 + HOUR), endsAt: iso(T0 + DAY) }), (error) => error.code === 'invalid');
+  clock.advance(10 * DAY);
+  assert.equal(service.get(far.id).endedAt, undefined);
+});
+
+for (const [state, merged, reason] of [['verified', null, 'slice-verified'], ['implemented', { commit: 'a'.repeat(40) }, 'slice-merged'], ['dropped', null, 'slice-dropped']]) {
+  test(`a repeating schedule ends without a message when its session's slice is ${reason.replace('slice-', '')}`, () => {
+    const { service, db, clock } = setup();
+    linkToSlice(db, WORKER, { sliceId: 'slc_fixture1' });
+    const repeat = service.create({ conversationId: WORKER, createdBy: AGENT, text: 'go on', everyMinutes: 60 });
+    const oneOff = service.create({ conversationId: WORKER, createdBy: AGENT, text: 'once', at: iso(T0 + 2 * HOUR) });
+    clock.advance(HOUR);
+    assert.equal(scheduledMessages(db, WORKER).length, 1);
+    linkToSlice(db, WORKER, { sliceId: 'slc_fixture1', state, merged });
+    clock.advance(HOUR);
+    assert.equal(service.get(repeat.id).endReason, reason);
+    assert.equal(service.get(oneOff.id).endReason, 'fired', 'a one-off schedule is left as it is');
+    assert.deepEqual(scheduledMessages(db, WORKER).map((message) => /go on$/.test(message.text)), [true, false]);
+    assert.deepEqual(scheduledMessages(db, AGENT), []);
+    const listed = service.list({ conversationId: AGENT }).find((schedule) => schedule.id === repeat.id);
+    assert.equal(listed.endReason, reason);
+  });
+}
+
+test('listAll lists every conversation\'s schedules; resolveSession takes the start of an id', () => {
+  const { service } = setup();
+  const a = service.create({ conversationId: WORKER, createdBy: AGENT, text: 'x', everyMinutes: 60 });
+  const b = service.create({ conversationId: OTHER, createdBy: OTHER, text: 'x', everyMinutes: 60 });
+  assert.deepEqual(service.listAll().map((schedule) => schedule.id).sort(), [a.id, b.id].sort());
+  assert.equal(service.resolveSession(WORKER), WORKER);
+  assert.equal(service.resolveSession('conv-fixture-w'), WORKER);
+  assert.throws(() => service.resolveSession('conv-fixture'), (error) => error.code === 'invalid' && /several/.test(error.message));
+  assert.throws(() => service.resolveSession('nope-fixture'), (error) => error.code === 'notFound');
+  assert.throws(() => service.resolveSession('c%'), (error) => error.code === 'notFound');
+});

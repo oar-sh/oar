@@ -73,7 +73,7 @@ const PROVIDER_NAME = Object.freeze({
   'codex-plan': 'Codex',
 });
 function providerName(provider, locale) {
-  if (provider === 'gemini-plan') return tServer(locale, 'planUsage.tokenCharts.provider.geminiPlan', 'Gemini (Google AI plan)');
+  if (provider === 'gemini-plan') return tServer(locale, 'planUsage.tokenCharts.provider.geminiPlan', 'Antigravity (Google AI plan)');
   return PROVIDER_NAME[provider] || provider;
 }
 // What a money chart's figure is, per tab; null for a tab without one.

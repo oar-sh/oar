@@ -3,7 +3,7 @@
 import { createAskUserRoutingService } from '../services/ask-user-routing-service.mjs';
 import { admitRemoteRelayRequest, readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
-import { isRelayAskId, relayQuestionKind } from '../../shared/relay-asks.mjs';
+import { isPersonOnlyQuestion, isRelayAskId, relayQuestionKind, SENSITIVE_FILE_QUESTION_KIND } from '../../shared/relay-asks.mjs';
 import { isRemoteRelayApprovalRow, isUserOnlyRow } from '../services/user-only-card.mjs';
 import { agentConversationOf, agentTargetGuard, isAgent, isPerson, notPerson } from '../services/relay-principal.mjs';
 import { AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
@@ -448,6 +448,49 @@ export function registerAskUserRoutes(app, deps) {
     return res.status(status).json(body);
   });
 
+  // A Safety check card that closed with no answer: the tool call was denied,
+  // so the session gets a line and its watchers an event (question_answered,
+  // status timed_out). Only on a real expiry — the worker's deadline or the
+  // sweep's, never a stopped turn or an early timeout — and once per card.
+  const EXPIRY_SKEW_MS = 5_000;
+  const notedExpiries = new Set();
+  function noteSafetyCheckExpired(row, reason) {
+    if (reason === 'aborted' || !row || row.status !== 'timed_out' || notedExpiries.has(row.id)) return;
+    const context = parseQuestionRequest(row.request)?.context;
+    if (!isPersonOnlyQuestion(context)) return;
+    const createdAt = Date.parse(row.created_at);
+    const expiresAt = Date.parse(row.expires_at);
+    if (!Number.isFinite(expiresAt) || Date.now() < expiresAt - EXPIRY_SKEW_MS) return;
+    if (notedExpiries.size >= 500) notedExpiries.clear();
+    notedExpiries.add(row.id);
+    const minutes = Math.max(1, Math.round((expiresAt - (Number.isFinite(createdAt) ? createdAt : expiresAt)) / 60_000));
+    const denied = context.kind === SENSITIVE_FILE_QUESTION_KIND ? 'the edit was denied' : 'the command was denied';
+    const text = `Safety check closed after ${minutes} min with no answer; ${denied}`;
+    const conversationId = String(row.conversation_id || '');
+    try {
+      const mode = normalizeRelayMode(row.relay_mode) || DEFAULT_RELAY_MODE;
+      const timestamp = new Date().toISOString();
+      let turnSeq = null;
+      const insert = () => {
+        turnSeq = stmts.nextTurnSeq?.(row.message_id) ?? null;
+        const responseMessageId = stmts.findQById?.get?.(row.message_id)?.response_message_id || null;
+        stmts.insertActivity.run(row.message_id, responseMessageId, conversationId, mode, text, timestamp, null, null, turnSeq);
+      };
+      const tx = typeof db?.transaction === 'function' ? db.transaction(insert) : null;
+      if (typeof tx?.immediate === 'function') tx.immediate(); else insert();
+      io.emit('relay_activity', {
+        messageId: row.message_id, conversationId, mode, text, timestamp, ...(turnSeq !== null ? { turnSeq } : {}),
+      });
+    } catch (error) {
+      console.warn(`[${ts()}] QUESTION  ${String(row.id).slice(0, 8)} expiry line failed: ${error?.message || error}`);
+    }
+    // dismissed: an older relay that does not read status shows a dismissal,
+    // never "the user answered".
+    relayEventService?.record?.('question_answered', conversationId, {
+      questionId: row.id, prompt: 'Safety check', status: 'timed_out', dismissed: true, answer: text, personOnly: true,
+    });
+  }
+
   app.post('/api/relay-question/:id/timeout', auth, (req, res) => {
     const row = stmts.getQuestion.get(req.params.id);
     if (!row) return res.status(404).json({ error: 'Not found' });
@@ -467,13 +510,20 @@ export function registerAskUserRoutes(app, deps) {
     if (isUserOnlyRow(row) && remote && !ownAgentCard) {
       return res.status(403).json({ error: AUTH_ANSWER_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
     }
-    if (row.status !== 'pending') return res.json({ ok: true, question: formatQuestionRow(row) });
+    const reason = String(req.body?.reason || '');
+    if (row.status !== 'pending') {
+      // The sweep expired it first; the worker reports that it saw so.
+      noteSafetyCheckExpired(row, reason);
+      return res.json({ ok: true, question: formatQuestionRow(row) });
+    }
 
     const result = stmts.timeoutQuestion.run(row.id);
     if (result.changes > 0) {
-      const question = formatQuestionRow(stmts.getQuestion.get(row.id));
+      const closed = stmts.getQuestion.get(row.id);
+      const question = formatQuestionRow(closed);
       console.log(`[${ts()}] QUESTION  ${row.id.slice(0,8)} timed out`);
       io.emit('relay_question_updated', { question });
+      noteSafetyCheckExpired(closed, reason);
       return res.json({ ok: true, question });
     }
 

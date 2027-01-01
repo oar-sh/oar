@@ -64,7 +64,7 @@
   "journal.group.stopRequested": "已请求停止 {what}。",
   "journal.group.stopRequestedBoth": "已请求停止 {turns} 和 {tasks}。",
   "journal.group.stopTasks_other": "{count} 个后台任务",
-  "journal.group.stopTurns_other": "{count} 个轮次",
+  "journal.group.stopTurns_other": "{count} 轮",
   "journal.group.stopUnstoppable_other": "{count} 个任务没有停止按钮；请在那里使用“强制结束会话”。",
   "journal.group.unfold": "展开分组",
   "journal.group.unfoldAll": "展开全部分组",

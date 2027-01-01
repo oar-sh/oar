@@ -3,7 +3,7 @@
   "commands.ago.hours_other": "{count} 時間前",
   "commands.ago.minutes_other": "{count} 分前",
   "commands.cards.closed": "閉じました",
-  "commands.cards.closing": "閉じています…",
+  "commands.cards.closing": "閉じる処理中…",
   "commands.cards.lastOpened": "最終アクセス：{age}",
   "commands.cards.neverOpened": "まだ開かれていません",
   "commands.cards.notShared": "プレビューのリンクは共有されていません",

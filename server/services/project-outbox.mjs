@@ -459,7 +459,8 @@ export function createProjectOutbox({
       outcome: state,
       ...(code ? { code } : {}),
       ...(outcome.duplicate ? { duplicate: true } : {}),
-      ...(reason ? { reason } : {}),
+      // A refused check: as the caller was told at the call.
+      ...(reason ? { reason: code === PROJECT_ERRORS.commitCheckFailed && body.hint ? `${reason}. ${body.hint}` : reason } : {}),
     };
   }
 

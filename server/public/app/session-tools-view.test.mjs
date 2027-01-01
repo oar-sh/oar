@@ -39,7 +39,7 @@ test('the matrix: a row per key, Global On/Off, each provider Global/On/Off, bui
   const payload = payloadOf({ global: { preview: false }, providers: { claude: { relay_tool: false, 'builtin.web': true } } });
   const root = fragment(renderToolsMatrixHtml(payload));
   assert.deepEqual([...root.querySelectorAll('tbody tr[data-tools-row]')].map((row) => row.dataset.toolsRow), SESSION_TOOL_KEYS);
-  assert.deepEqual([...root.querySelectorAll('thead th')].map((cell) => cell.textContent), [tEn('tasks.tools.matrixTool'), tEn('tasks.tools.global'), 'Claude', 'Claude API', 'DeepSeek', 'OpenAI API (Claude Code engine)', 'Gemini API', 'Gemini plan', 'OpenAI API · Codex engine', 'Codex', 'Copilot', 'Cursor', 'Grok']);
+  assert.deepEqual([...root.querySelectorAll('thead th')].map((cell) => cell.textContent), [tEn('tasks.tools.matrixTool'), tEn('tasks.tools.global'), 'Claude', 'Claude API', 'DeepSeek', 'OpenAI API (Claude Code engine)', 'Gemini API', 'Antigravity', 'OpenAI API · Codex engine', 'Codex', 'Copilot', 'Cursor', 'Grok']);
   assert.equal(selectValue(root, 'global', 'preview'), 'off');
   assert.equal(selectValue(root, 'global', 'relay_tool'), 'on', 'not set: the built-in default, on');
   assert.deepEqual([...root.querySelector('select[data-tools-scope="global"]').options].map((option) => option.value), ['on', 'off']);

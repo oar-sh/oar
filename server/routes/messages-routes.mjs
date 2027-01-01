@@ -1603,6 +1603,9 @@ export function registerMessagesRoutes(app, deps) {
     // The banner's "Restart now" names the queued request it saw (see
     // services/relay-restart-queue.mjs); a stale one is refused.
     const expectRequestedAt = String(req.body?.expectRequestedAt || '').trim().slice(0, 40) || null;
+    // `stopWorkers` (`oar stop`): the session workers are asked to stop and get
+    // their grace period before the relay exits (relay-restart-control.mjs).
+    const stopWorkers = req.body?.stopWorkers === true;
     // An agent may queue a restart, nothing else (agent auth §0.3): it waits
     // for idle as always. A restart now, a plain shutdown, anything that
     // would cut running turns, is the person's. One exception: the `oar`
@@ -1615,7 +1618,7 @@ export function registerMessagesRoutes(app, deps) {
     // (X-Forwarded-For, Forwarded, X-Real-IP, X-Forwarded-Proto) means a proxy
     // in front, which connects from 127.0.0.1 for every public request too.
     const principal = principalOf(req);
-    const cutsOff = !restart || immediate || !!expectRequestedAt;
+    const cutsOff = !restart || immediate || !!expectRequestedAt || stopWorkers;
     const cliToken = principal?.kind === 'agent' && principal.agentKind === 'c';
     const cliOverLoopback = isCliOverLoopback(principal, req, { isTrulyLocal: isTrulyLocalRequest });
     if (cliOverLoopback && cutsOff) {
@@ -1633,7 +1636,7 @@ export function registerMessagesRoutes(app, deps) {
       const caller = principal?.conversationId ? String(principal.conversationId) : principalLabel(principal);
       console.log(`[auth] agent restart queued by ${caller}: ${reason}`);
     }
-    const result = requestRelayShutdown({ reason, requestedBy, restart, immediate, expectRequestedAt });
+    const result = requestRelayShutdown({ reason, requestedBy, restart, immediate, expectRequestedAt, ...(stopWorkers ? { stopWorkers } : {}) });
     return res.json({ ok: true, ...result });
   });
 

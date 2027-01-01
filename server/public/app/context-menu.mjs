@@ -137,6 +137,37 @@ export function openContextMenu(x, y, items, { documentRef = document, windowRef
   return menu;
 }
 
+/**
+ * A filter button's reset: a right click, or Shift+Delete, on a button under
+ * `root` that matches `selector` puts its filter back to its default through
+ * `reset(button)`; one already there (`isDefault(button)`) is left as it is.
+ * The browser's menu is kept off those buttons only. One listener per root,
+ * so buttons drawn again keep it. Returns a function that unbinds it.
+ */
+export function bindFilterReset(root, selector, { isDefault = () => false, reset = () => {} } = {}) {
+  const onEvent = (event) => {
+    if (event.type === 'keydown' && !(event.key === 'Delete' && event.shiftKey)) return;
+    const button = event.target?.closest?.(selector);
+    if (!button || !root.contains(button)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!isDefault(button)) reset(button);
+  };
+  root.addEventListener('contextmenu', onEvent);
+  root.addEventListener('keydown', onEvent);
+  return () => {
+    root.removeEventListener('contextmenu', onEvent);
+    root.removeEventListener('keydown', onEvent);
+  };
+}
+
+/** A filter button's tooltip or name, with the way to reset it after it. */
+export function filterResetHint(text = '') {
+  const hint = t('common.filter.resetHint', 'Right click: reset filter');
+  const base = String(text ?? '').trim();
+  return base ? `${base} · ${hint}` : hint;
+}
+
 // After a long press opened its menu on release, the click the release makes
 // must not reach the element underneath (it would open the row). Only that
 // click: the next press ends the guard.

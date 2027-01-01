@@ -23,7 +23,7 @@ const USAGE_LABELS = Object.freeze({
   grok: 'Grok',
   deepseek: 'DeepSeek',
   ...MODEL_BRIDGE_KIND_LABELS,
-  'gemini-plan': 'Gemini (Google AI plan)', // i18n-ignore: the provider's product name, as the picker shows it
+  'gemini-plan': 'Antigravity (Google AI plan)', // i18n-ignore: the provider's product name, as the picker shows it
   'openai-codex': 'OpenAI API',
   'codex-plan': 'Codex',
 });

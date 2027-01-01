@@ -31,7 +31,9 @@
  *   process tree killed) are failed attempts. A `script_exit` or `timeout`
  *   message ends with the last of the script's stderr (stderrTail: at most
  *   20 lines and 2000 characters, secrets replaced, control characters
- *   out); stdout never goes there, and the log stays whole.
+ *   out); stdout never goes there, and the log stays whole. A failed script may
+ *   leave `{ "findings": [text, ...] }` in OAR_STEP_OUTPUTS: the step error
+ *   carries them (failureFindings), so a send-back passes its reasons on.
  * - processes: what a script starts ends with its step, a process whose
  *   parent has exited included: on POSIX its process group, on Windows its
  *   job object (pipeline-script-job.mjs), which also ends with this relay.
@@ -68,6 +70,8 @@ export const SCRIPT_ARGS_MAX = 200;
 export const STDERR_TAIL_MAX_LINES = 20;
 export const STDERR_TAIL_MAX_CHARS = 2000;
 export const SCRIPT_ERROR_MESSAGE_MAX = 2000;
+export const SCRIPT_FINDINGS_MAX = 50;
+export const SCRIPT_FINDING_MAX_CHARS = 500;
 export const STDERR_TAIL_LABEL = '; its stderr ended with:\n';
 // What is held of stderr while the script runs: a fixed bound above the
 // tail's, so a secret cut at the tail's start is still whole in what is held.
@@ -397,6 +401,20 @@ async function readResult(file) {
 }
 
 /**
+ * The findings a script that exited non-zero left in OAR_STEP_OUTPUTS
+ * (`findings`: texts), within the result's size cap: at most
+ * SCRIPT_FINDINGS_MAX of SCRIPT_FINDING_MAX_CHARS each, on one line, secrets
+ * replaced and control characters out as in the stderr tail; [] for none.
+ */
+export async function failureFindings(file, secrets = []) {
+  const result = await readResult(file);
+  const list = result.ok && Array.isArray(result.outputs.findings) ? result.outputs.findings : [];
+  return list.filter((entry) => typeof entry === 'string').slice(0, SCRIPT_FINDINGS_MAX)
+    .map((entry) => redactSecretsInText(stripSgr(redactSecretsInText(entry, secrets)).replace(STDERR_CONTROL_PATTERN, ''), secrets).replace(/\s+/g, ' ').trim().slice(0, SCRIPT_FINDING_MAX_CHARS))
+    .filter(Boolean);
+}
+
+/**
  * The last of a script's stderr as it comes, held within a fixed bound.
  * `text(secrets)` is its end for the step error: every secret replaced
  * (redactSecretsInText), escape codes and control characters other than
@@ -565,15 +583,17 @@ export async function startScript({
   child.stderr?.on('data', heard);
   child.stderr?.on('data', (chunk) => errors.add(chunk));
   // A failure message with the stderr tail, scrubbed before it is kept; as it is when the secrets cannot be read.
-  const withReason = (message) => {
+  // The secrets to scrub, null when they cannot be read (then no stderr tail and no findings).
+  const secretList = () => {
     let given;
     try {
       given = typeof secrets === 'function' ? secrets() : secrets;
     } catch {
-      return message;
+      return null;
     }
-    return withStderr(message, errors.text([...(Array.isArray(given) ? given : []), ...readEnvProviderKeys(env)]));
+    return [...(Array.isArray(given) ? given : []), ...readEnvProviderKeys(env)];
   };
+  const withReason = (message, list = secretList()) => (list ? withStderr(message, errors.text(list)) : message);
 
   const done = new Promise((resolve) => {
     let startError = null;
@@ -588,7 +608,11 @@ export async function startScript({
         if (stopped === 'timeout') return resolve(failure('timeout', withReason(`the script ran past its ${Math.round(Number(timeoutMs) / 60_000) || 1} min timeout; its processes were ended`)));
         if (stopped) return resolve(failure('cancelled', 'the script was stopped'));
         if (startError) return resolve(failure('script_start', `the command could not start: ${startError.message}`));
-        if (code !== 0) return resolve(failure('script_exit', withReason(`the script exited with ${code === null ? `signal ${signal}` : `code ${code}`}`)));
+        if (code !== 0) {
+          const list = secretList();
+          const findings = list ? await failureFindings(paths.outputs, list) : [];
+          return resolve({ ...failure('script_exit', withReason(`the script exited with ${code === null ? `signal ${signal}` : `code ${code}`}`, list)), ...(findings.length ? { findings } : {}) });
+        }
         const result = await readResult(paths.outputs);
         if (!result.ok) return resolve(result);
         try {

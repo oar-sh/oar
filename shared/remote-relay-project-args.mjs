@@ -324,12 +324,15 @@ export function validateProjectArgs(action, input, args, { invalid, isEmptyArgum
     args.target_branch = toText(input.target_branch);
   }
   // The slice's dependencies: the whole list replaces what it has, [] removes
-  // them all; null is not given.
+  // them all; null is not given. A blank entry is refused, never dropped: it
+  // would turn [""] into [] and clear the list.
   if (input?.depends_on !== undefined && input.depends_on !== null) {
     if (!Array.isArray(input.depends_on) || input.depends_on.some((item) => typeof item !== 'string')) {
       return invalid('depends_on must be a list of slices of the project (keys or ids), or [] to remove them all');
     }
-    args.depends_on = [...new Set(input.depends_on.map(toText).filter(Boolean))];
+    const refs = input.depends_on.map(toText);
+    if (refs.some((ref) => !ref)) return invalid('depends_on entries name slices (keys or ids); a blank one is refused ([] removes them all). Nothing was changed.');
+    args.depends_on = [...new Set(refs)];
   }
   if (args.notes !== undefined && args.append_note !== undefined) {
     return invalid('update_slice takes notes (replaces them) or append_note (adds a paragraph), not both. Nothing was changed.');

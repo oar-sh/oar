@@ -68,7 +68,7 @@ function providerName(provider, locale) {
   if (provider === 'claude-api') return tServer(locale, 'planUsage.tokens.provider.claudeApi', 'The Claude API');
   if (provider === 'claude-cloud') return tServer(locale, 'planUsage.tokens.provider.claudeCloud', 'Claude cloud');
   if (provider === 'openai-api') return tServer(locale, 'planUsage.tokens.provider.openaiApi', 'OpenAI API (Claude Code engine)');
-  if (provider === 'gemini-plan') return tServer(locale, 'planUsage.tokens.provider.geminiPlan', 'Gemini (Google AI plan)');
+  if (provider === 'gemini-plan') return tServer(locale, 'planUsage.tokens.provider.geminiPlan', 'Antigravity (Google AI plan)');
   return PROVIDER_NAME[provider] || provider;
 }
 

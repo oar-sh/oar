@@ -1,7 +1,7 @@
 {
   "core.cli.offline": "CLI オフライン",
   "core.cli.online": "CLI オンライン",
-  "core.compact.inFlight": "会話をコンパクト化しています…",
+  "core.compact.inFlight": "会話をコンパクト化中…",
   "core.compact.needsConversation": "コンパクト化するには、アクティブな会話を開いてください",
   "core.compact.title": "会話をコンパクト化して新しいセッションにする",
   "core.cwd.changeTitle": "次回の起動時の作業フォルダーを変更",

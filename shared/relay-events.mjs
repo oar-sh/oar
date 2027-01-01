@@ -411,6 +411,11 @@ export function isRelayEventDelivery(pending) {
 export const PIPELINE_STEP_MESSAGE_KIND = 'pipeline-step';
 // A pipeline maintainer's case prompt (server/services/pipeline-maintainer-cases.mjs).
 export const PIPELINE_MAINTAINER_MESSAGE_KIND = 'pipeline-maintainer';
+// User rows that are not the person's words yet reach the worker as a user's
+// turn: a plan card's follow-up (the card agent's text) and an agent token's
+// own direct send (a host script). Pipeline carry labels them.
+export const BOARD_FOLLOWUP_MESSAGE_KIND = 'board-followup';
+export const HOST_SCRIPT_MESSAGE_KIND = 'host-script';
 export const RELAY_AUTOMATED_MESSAGE_KINDS = Object.freeze([RELAY_EVENT_MESSAGE_KIND, RELAY_SCHEDULE_MESSAGE_KIND, PIPELINE_STEP_MESSAGE_KIND, PIPELINE_MAINTAINER_MESSAGE_KIND]);
 
 export function isRelayAutomatedMessageKind(kind) {
@@ -1075,7 +1080,11 @@ export function formatRelayEventLine(event) {
     case 'question_answered': {
       const id = oneLine(detail.questionId, 80);
       const parts = [`${head}${id ? ` (question_id ${id})` : ''} ${quote(detail.prompt, RELAY_EVENT_LIMITS.questionChars)}`];
-      if (detail.dismissed === true) {
+      if (detail.status === 'timed_out') {
+        // A Safety check nobody answered in time: the relay denied the call.
+        // Before dismissed, which it also carries for older relays.
+        parts.push(`→ no answer came in time: ${quote(oneLine(detail.answer, RELAY_EVENT_LIMITS.answerChars), RELAY_EVENT_LIMITS.answerChars)}`);
+      } else if (detail.dismissed === true) {
         parts.push('→ the user dismissed it without an answer; decide yourself or ask again later');
       } else {
         const choice = oneLine(detail.choice, 120);

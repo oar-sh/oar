@@ -68,7 +68,9 @@ const CEILINGS = new Map([
   // -17: the relay-question body sanitizers moved to services/relay-question-context.mjs (-25), and Gemini on the Google AI plan joined the binding chain, the model, the settings service, About, shutdown and compaction (+8).
   // -29: the ready banner's data moved to services/relay-tunnels.mjs (buildReadyBannerData), with the full tunnel host and LAN address.
   // -3: the Copilot billing denial read returns the stored fields by spread, with the new errorCode.
-  ['server/server-runtime.mjs', 4384],
+  // -5: the two GitHub token reads keep no fallback for a callback with neither a token nor an error (the resolver never gives one).
+  // -4: the baseline headers (and HSTS) moved to services/file-serving.mjs applyBaselineHeaders, net of app.disable('x-powered-by').
+  ['server/server-runtime.mjs', 4375],
   // -36: Select Models keeps no default model on; Grok's model save went.
   // +6: the Pipelines view (its import, open entry and view wiring).
   // -8: the preference write keeps its picks in conversation-preferences.mjs.

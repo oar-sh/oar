@@ -61,8 +61,8 @@
   "usage.limit.cancelled": "已取消暂停的轮次。",
   "usage.limit.dayClock": "{day}，{clock}",
   "usage.limit.fallbackLabel": "用量上限",
-  "usage.limit.geminiResetNamed": "达到 Gemini 套餐上限？——最近一次配额检查指出了重置时间：{time}",
-  "usage.limit.geminiResume": "达到 Gemini 套餐上限？——重置后再恢复",
+  "usage.limit.geminiResetNamed": "达到 Antigravity 上限？——最近一次配额检查指出了重置时间：{time}",
+  "usage.limit.geminiResume": "达到 Antigravity 上限？——重置后再恢复",
   "usage.limit.nonePaused": "没有轮次被暂停。",
   "usage.limit.notSwitched": "未切换：{reason}",
   "usage.limit.paused": "因达到 {who} {label} 而暂停",
@@ -146,6 +146,6 @@
   "usage.subtitle.noLimits": "尚未报告套餐上限",
   "usage.subtitle.none": "无可用用量数据",
   "usage.subtitle.reporting_other": "{count} 个提供商正在报告",
-  "usage.tab.geminiPlan": "Gemini 套餐",
+  "usage.tab.geminiPlan": "Antigravity",
   "usage.tabs.aria": "用量提供商"
 }

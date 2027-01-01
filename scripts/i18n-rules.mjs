@@ -63,7 +63,11 @@ const norm = (word) => word.toLowerCase().replace(/[-\s]+/g, '');
 const stayCache = new Map();
 function stayPhrases(lang) {
   if (!stayCache.has(lang)) {
-    const phrases = [...GLOBAL, ...(BY_LANG[lang] || [])].map((term) => term.split(/[\s-]+/).map(norm));
+    // A text word keeps its hyphens (norm drops them), so a term is matched in
+    // each form: word by word ("fan out"), joined at its hyphens ("fan-out",
+    // "fanout") and joined whole ("Reasoning-Effort" for "reasoning effort").
+    const forms = (term) => [term.split(/[\s-]+/).map(norm), term.split(/\s+/).map(norm), [norm(term)]];
+    const phrases = [...new Map([...GLOBAL, ...(BY_LANG[lang] || [])].flatMap(forms).map((terms) => [terms.join(' '), terms])).values()];
     stayCache.set(lang, phrases.sort((a, b) => b.length - a.length));
   }
   return stayCache.get(lang);

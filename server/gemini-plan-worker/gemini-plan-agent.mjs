@@ -72,7 +72,7 @@ export function isAcpAuthRequired(error) {
 function authError() {
   return new GeminiPlanAgentError(
     GEMINI_PLAN_ERROR_CODES.authenticationRequired,
-    'Gemini (Google AI plan) is not signed in. Sign in under Settings → Gemini → Google AI plan.',
+    'Antigravity is not signed in. Sign in under Settings → Gemini → Antigravity.',
   );
 }
 

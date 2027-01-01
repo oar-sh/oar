@@ -24,7 +24,7 @@ function normalizeText(value) {
 
 /** The launch's refusal for the provider switched off in Settings. */
 export function geminiPlanDisabledMessage() {
-  return `gemini-plan-disabled: ${GEMINI_PLAN_LABEL} is switched off in Settings → Gemini → Google AI plan`;
+  return `gemini-plan-disabled: ${GEMINI_PLAN_LABEL} is switched off in Settings → Gemini → Antigravity`;
 }
 
 /**

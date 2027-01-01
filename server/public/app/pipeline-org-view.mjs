@@ -11,6 +11,7 @@
 // the sort menu above it and the small row tools (🏷 📌 ⚡, Agents may run).
 
 import { t } from './i18n-core.mjs';
+import { bindFilterReset, filterResetHint } from './context-menu.mjs';
 
 const toText = (value) => (typeof value === 'string' ? value.trim() : '');
 const VIEW_KEY = 'oar-pipelines-organizer-view';
@@ -185,15 +186,19 @@ export function renderOrgHeader(doc, { view, organizer, arranged }) {
     chips.setAttribute('role', 'group');
     chips.setAttribute('aria-label', t('pipelines.org.filterLabel', 'Filter pipelines'));
     if (arranged.attentionCount > 0) {
-      const chip = button(doc, 'pipeline-org-chip is-attention', t('pipelines.org.needsAttention', 'Needs attention {count}', { count: arranged.attentionCount }), { pipelineOrgAttention: '1' });
+      const text = t('pipelines.org.needsAttention', 'Needs attention {count}', { count: arranged.attentionCount });
+      const chip = button(doc, 'pipeline-org-chip is-attention', text, { pipelineOrgAttention: '1' }, filterResetHint(text));
       chip.setAttribute('aria-pressed', view.attention ? 'true' : 'false');
       chips.append(chip);
     }
     for (const tag of tags) {
-      const chip = button(doc, 'pipeline-org-chip', `${tag} ${counts[tag]}`, { pipelineOrgChip: tag });
+      const text = `${tag} ${counts[tag]}`;
+      const chip = button(doc, 'pipeline-org-chip', text, { pipelineOrgChip: tag }, filterResetHint(text));
       chip.setAttribute('aria-pressed', view.tags.includes(tag) ? 'true' : 'false');
       chips.append(chip);
     }
+    // A right click (or Shift+Delete) on a chip that filters lets it go, by the chip's own click.
+    bindFilterReset(chips, '[data-pipeline-org-chip], [data-pipeline-org-attention]', { isDefault: (chip) => chip.getAttribute('aria-pressed') !== 'true', reset: (chip) => chip.click() });
     head.append(chips);
   }
   return head;

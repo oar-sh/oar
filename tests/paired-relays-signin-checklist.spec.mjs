@@ -67,7 +67,7 @@ test.describe.serial("this browser on the paired relays", () => {
     const section = page.locator("#remote-relays-browser-section");
     await expect(section).toBeVisible();
     await expect(page.locator("#remote-relays-browser-title")).toHaveText(tEn("shell.settings.relays.browserYourPairedRelays"));
-    await expect(section).toContainText(tEn("relays.browsers.note"));
+    await expect(section).toContainText(tEn("common.relayOwnSignIn"));
     await expect(page.locator("#remote-relays-browser-list .remote-relays-browser-row")).toHaveCount(2);
 
     const b = rowOf("linux-test");

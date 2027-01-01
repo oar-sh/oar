@@ -44,7 +44,7 @@
   "media.text.missing_other": "見つからないファイル {count} 件は表示されません。",
   "media.text.openInSession": "セッションで開く",
   "media.text.providerLabel": "プロバイダー",
-  "media.text.remoteNote": "ここでは読み込みません：他のサイトの画像や動画は、そのサイトに置かれたままです。",
+  "media.text.remoteNote": "ここでは読み込みません：ほかのサイトの画像や動画は、そのサイトに置かれたままです。",
   "media.text.remoteOpen": "{host} で開く",
   "media.text.remoteOpenGeneric": "リンクを開く",
   "media.text.search": "名前、代替テキスト、セッションを検索",

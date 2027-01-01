@@ -134,3 +134,30 @@ test('a relay that stays away fails the create after its retries', async () => {
   await assert.rejects(createRelayQuestion({ api, payload: {}, sleep: noSleep, retryDelaysMs: [1, 1] }), /fetch failed/);
   assert.equal(api.calls.length, 3);
 });
+
+test('the timeout report names its reason; with reportExpiry a card the relay expired first is reported too', async () => {
+  const timeouts = (api) => api.calls.filter((call) => call.method === 'POST' && call.routePath === '/api/relay-question/card-1/timeout').map((call) => call.body);
+  let at = 0;
+  const deadline = scriptedApi([{ status: 'pending' }]);
+  await waitForRelayQuestion({ api: deadline, questionId: 'card-1', deadlineMs: 50, sleep: async (ms) => { at += ms; }, now: () => at, pollMs: 10 });
+  assert.deepEqual(timeouts(deadline), [{ reason: 'deadline' }]);
+
+  const controller = new AbortController();
+  controller.abort();
+  const aborted = scriptedApi([{ status: 'pending' }]);
+  await waitForRelayQuestion({ api: aborted, questionId: 'card-1', deadlineMs: 600_000, signal: controller.signal, sleep: noSleep });
+  assert.deepEqual(timeouts(aborted), [{ reason: 'aborted' }]);
+
+  const expiredFirst = scriptedApi([{ status: 'timed_out' }]);
+  const result = await waitForRelayQuestion({ api: expiredFirst, questionId: 'card-1', deadlineMs: 600_000, sleep: noSleep, reportExpiry: true });
+  assert.equal(result.timedOut, true);
+  assert.deepEqual(timeouts(expiredFirst), [{ reason: 'expired' }]);
+
+  // Without it (an ordinary question), and for a cancelled card, nothing is sent.
+  const plain = scriptedApi([{ status: 'timed_out' }]);
+  await waitForRelayQuestion({ api: plain, questionId: 'card-1', deadlineMs: 600_000, sleep: noSleep });
+  assert.deepEqual(timeouts(plain), []);
+  const cancelled = scriptedApi([{ status: 'cancelled' }]);
+  await waitForRelayQuestion({ api: cancelled, questionId: 'card-1', deadlineMs: 600_000, sleep: noSleep, reportExpiry: true });
+  assert.deepEqual(timeouts(cancelled), []);
+});

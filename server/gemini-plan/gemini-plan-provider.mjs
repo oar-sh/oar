@@ -18,7 +18,7 @@ import { createGeminiPlanSettingsService } from './gemini-plan-settings-service.
 import { isCliSpawnDisabled } from '../services/session-worker-launch-service.mjs';
 import { GEMINI_PLAN_EFFORTS, splitGeminiPlanModelId } from '../gemini-plan-worker/gemini-plan-models.mjs';
 
-export const GEMINI_PLAN_SETTINGS_PATH = 'Settings → Gemini → Google AI plan';
+export const GEMINI_PLAN_SETTINGS_PATH = 'Settings → Gemini → Antigravity';
 // The stem of its refusal codes (GEMINI_PLAN_NOT_CONFIGURED, ..._MODEL_UNAVAILABLE).
 export const GEMINI_PLAN_CODE_STEM = 'GEMINI_PLAN';
 // The effort a new chat takes when it names none (agy's ids carry it).

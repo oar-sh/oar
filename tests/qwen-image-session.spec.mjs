@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 import { createApiClient } from "../shared/worker-runtime/api-client.mjs";
 import { runDirectImageTurn, shouldUseDirectImageApi } from "../shared/worker-runtime/direct-image-turn.mjs";
 import { estimateQwenImageCost } from "../shared/qwen-image-prices.mjs";
+import { QWEN_IMAGE_MODERATION_NOTE } from "../server/services/image-provider-qwen.mjs";
 import { closeComposerSettings, selectComposerOption } from "./composer-settings-helpers.mjs";
 import { FAKE_QWEN_COLOURS, FAKE_QWEN_KEY, FAKE_QWEN_MODEL, FAKE_QWEN_WORKSPACE, startFakeQwenImages } from "./fake-qwen-images.mjs";
 import { qwenFakeOverrides } from "./qwen-fake-preload.mjs";
@@ -203,7 +204,7 @@ test.describe("Qwen Image sessions", () => {
     // D2: Singapore and International by default; the Frankfurt sentence.
     await expect(page.locator(SEL.qwenRegion)).toHaveValue("ap-southeast-1");
     await expect(page.locator(SEL.qwenScope)).toHaveValue("international");
-    await expect(page.locator(SEL.qwenFrankfurtNote)).toHaveText(tEn("settingsPickers.qwen.frankfurtNote"));
+    await expect(page.locator(SEL.qwenFrankfurtNote)).toHaveText(tEn("common.qwenFrankfurtGlobal"));
     await expect(page.locator(SEL.qwenToggle)).toBeDisabled();
 
     await page.locator(SEL.qwenKey).fill(FAKE_QWEN_KEY);
@@ -412,7 +413,7 @@ test.describe("Qwen Image sessions", () => {
     await expect.poll(async () => (await qwenUsage())?.spentUsd).toBeCloseTo(bookedUsd, 6);
   });
 
-  test("a moderation refusal (DataInspectionFailed) ends the turn with its note and books nothing", async () => {
+  test("a moderation refusal (DataInspectionFailed) ends the turn with its note and books nothing", async ({ page }) => {
     fake.moderateNext();
     const sent = await api("/api/message", {
       method: "POST",
@@ -424,6 +425,9 @@ test.describe("Qwen Image sessions", () => {
     const refused = fake.creates().at(-1);
     expect(refused).toEqual(expect.objectContaining({ status: 400 }));
     expect(fake.creates()).toHaveLength(6);
+    // The note the chat shows is the relay's own text (no catalog string).
+    await openQwenChat(page);
+    await expect(page.locator(SEL.replyMessage).last()).toContainText(QWEN_IMAGE_MODERATION_NOTE, { timeout: TURN_TIMEOUT_MS });
     const usage = await qwenUsage();
     expect(usage.spentUsd).toBeCloseTo(bookedUsd, 6);
     expect(usage.reservedUsd ?? 0).toBe(0);

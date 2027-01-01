@@ -21,7 +21,7 @@ import { discoverModelBridgeModels } from './model-bridge-settings-routes.mjs';
 import { GEMINI_PLAN_LOGIN_STATES } from '../../shared/gemini-plan.mjs';
 
 // Select Models → Refresh with agy signed out (the notice reads "… models were kept: <this>").
-export const GEMINI_PLAN_REFRESH_SIGNED_OUT = 'not signed in. Sign in under Settings → Providers → Gemini → Google AI plan (agy) → Sign in with Google';
+export const GEMINI_PLAN_REFRESH_SIGNED_OUT = 'not signed in. Sign in under Settings → Providers → Gemini → Antigravity → Sign in with Google';
 import { MODEL_REFRESH_INTERVAL_HOURS_CHOICES, MODEL_REFRESH_PROVIDERS, DEFAULT_MODEL_REFRESH_AUTO, DEFAULT_MODEL_REFRESH_INTERVAL_HOURS } from '../../shared/model-refresh-schedule.mjs';
 
 export function buildReasoningByModelFromVariantRows(rows = []) {
@@ -889,13 +889,15 @@ export function registerModelRoutes(app, deps, shared) {
       [CODEX_PLAN_PROVIDER_ID]: codexPlanCard?.meters?.length ? (codexPlanCard.capturedAt || null) : null,
       ...Object.fromEntries(BRIDGE_USAGE_IDS.map((kind) => [kind, nowIso()])),
     };
-    // A Claude card without an account answer takes its snapshot's time: the
-    // page keeps the newer reading per card. The cards read through the cache
-    // above keep null when never read (their card time is no reading). The
-    // Claude Cloud card does not: its snapshot holds no credit, which only
-    // the account read gives, so that card stays due for a live read.
+    // A Claude, Cursor, Grok or DeepSeek card the relay has no live answer for
+    // takes its stored snapshot's time (the last turn, or the stored balance):
+    // the page keeps the newer reading per card, and keeps a kept live figure
+    // over a card without one (plan-usage-cache.mjs). A card with no snapshot
+    // keeps null: it was never read. The Claude Cloud card does not: its
+    // snapshot holds no credit, which only the account read gives, so that
+    // card stays due for a live read.
     for (const card of Array.isArray(report.providers) ? report.providers : []) {
-      if (card?.provider === 'claude' && !fetchedAt.claude && card.capturedAt) {
+      if (['claude', 'cursor', 'grok', 'deepseek'].includes(card?.provider) && !fetchedAt[card.provider] && card.capturedAt) {
         fetchedAt[card.provider] = card.capturedAt;
       }
     }

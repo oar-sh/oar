@@ -155,7 +155,7 @@ function realPorts(db, { sessionsOff, usage, created, loopback, clock, groups })
   return dispatcher.pipelineCalls;
 }
 
-function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0, sessionsOff = false, excludeOthers = false, real = false, usage = null, defaultProvider = 'claude', peerPermission = 'full', peerStores = (asked) => asked || null, workspaceRoot = '', groups = null, images = null, agents = false, mcpServers = () => null, mcpHealthOf = () => null, stepLink = null, inboundEnabled = () => true, peerLevel = 0, peerHold = false, stopping = 'stops', stopGraceMs } = {}) {
+function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0, sessionsOff = false, excludeOthers = false, real = false, usage = null, defaultProvider = 'claude', peerPermission = 'full', peerStores = (asked) => asked || null, workspaceRoot = '', groups = null, images = null, agents = false, mcpServers = () => null, mcpHealthOf = () => null, stepLink = null, stepPaused = null, inboundEnabled = () => true, peerLevel = 0, peerHold = false, stopping = 'stops', stopGraceMs } = {}) {
   const db = new Database(':memory:');
   applySchema(db);
   let clock = Date.parse('2026-12-18T08:00:00.000Z');
@@ -369,6 +369,7 @@ function setup(text, { cap = 4, storedWindow = (asked) => asked, archiveBusy = 0
     mcpServers,
     mcpHealthOf,
     ...(stepLink ? { stepLink } : {}),
+    ...(stepPaused ? { stepPaused } : {}),
     ...(inboundEnabled ? { inboundEnabled } : {}),
     ...(stopGraceMs === undefined ? {} : { stopGraceMs }),
   });
@@ -1728,7 +1729,7 @@ const failStep = async (h, runId, step) => {
   await h.settle();
 };
 
-test('carry: a send-back tells the new attempt in its new session what the maintainer and the owner sent to the earlier one; not an agent\'s, the pipeline\'s own or another segment\'s', async () => {
+test('carry: a send-back tells the new attempt in its new session what the maintainer, the owner and an agent sent to the earlier one, each by its label; not the pipeline\'s own or another segment\'s', async () => {
   const h = setup(CHAIN('{ provider: claude, model: opus }'));
   const runId = await h.trigger('chain');
   const a1 = h.step(runId, 'a');
@@ -1752,16 +1753,17 @@ test('carry: a send-back tells the new attempt in its new session what the maint
   const prompt = promptOf(h, a2);
   assert.match(prompt, /^work on a\n/);
   const block = prompt.slice(prompt.indexOf(CARRY_HEAD));
-  assert.equal(block.split('\n').slice(0, 3).join('\n'), [
+  assert.equal(block.split('\n').slice(0, 4).join('\n'), [
     CARRY_HEAD,
     '— maintainer, 2026-12-18 08:00: Use the cached input.',
     '— owner, 2026-12-18 08:00: Take the short route.',
+    '— agent, 2026-12-18 08:00: Another agent says hello.',
   ].join('\n'));
-  assert.doesNotMatch(prompt, /Another agent|A reminder|Only for b|Typed to b/);
+  assert.doesNotMatch(prompt, /A reminder|Only for b|Typed to b/);
   // The record is in the database: a relay started again reads the same (a fresh reader).
   const { createCarry } = await import('./pipeline-carry.mjs');
   const rows = h.db.prepare("SELECT * FROM pipeline_steps WHERE run_id = ? AND segment = 'a' AND id <> ?").all(runId, a2.id);
-  assert.deepEqual(createCarry({ db: h.db }).collect(rows).map((one) => `${one.by}: ${one.text}`), ['maintainer: Use the cached input.', 'owner: Take the short route.']);
+  assert.deepEqual(createCarry({ db: h.db }).collect(rows).map((one) => `${one.by}: ${one.text}`), ['maintainer: Use the cached input.', 'owner: Take the short route.', 'agent: Another agent says hello.']);
 });
 
 test('carry: retry_step carries every earlier attempt, oldest first; past 10 messages the oldest are left out and counted', async () => {
@@ -1907,6 +1909,71 @@ test('carry: after the fanout ran again, an item is told what was sent to the sa
   assert.match(zero, /about r-two/, 'r-two moved to the first place and keeps its message');
   assert.doesNotMatch(zero, /about r-one/, 'not the message of the item that sat there');
   assert.ok(!promptOf(h, at(second.itemKey)).includes(CARRY_HEAD), 'r-three is new: told nothing');
+});
+
+const REFAN = (parallel) => header('refan',
+  'executor: { provider: claude, model: opus }',
+  `run: { max_steps: 16, parallel: ${parallel} }`,
+  'segments:',
+  '  list: { type: agent, outputs: [{ name: refs, type: list, items: { type: text } }] }',
+  `  split: { type: fanout, inputs: { items: list.refs }, max_parallel: ${parallel} }`,
+  '  sheet: { type: agent, inputs: { ref: split.item }, outputs: [{ name: out, type: text }] }',
+  '  collect: { type: join, fanout: split, inputs: { outs: sheet.out } }',
+);
+
+test('carry: after the fanout ran again, two equal items each keep their own carry, not the earlier one\'s', async () => {
+  const h = setup(REFAN(2));
+  const runId = await h.trigger('refan');
+  await h.result(runId, 'list', { refs: ['r-same', 'r-same'] });
+  const [first, second] = h.run(runId).steps.filter((step) => step.segment === 'sheet' && !step.supersededAt);
+  assert.ok(first && second, JSON.stringify(h.states(runId)));
+  h.engine.noteSentMessage(first.id, { text: 'to the first r-same' });
+  h.engine.noteSentMessage(second.id, { text: 'to the second r-same' });
+  await failStep(h, runId, first);
+  h.engine.controlRun(runId, { action: 'send_back', step: first.id, segment: 'list', actor: OWNER });
+  await h.settle();
+  await h.result(runId, 'list', { refs: ['r-same', 'r-same'] });
+  const fresh = h.run(runId).steps.filter((step) => step.segment === 'sheet' && ![first.id, second.id].includes(step.id));
+  const at = (key) => fresh.find((step) => step.itemKey === key);
+  assert.ok(at(first.itemKey) && at(second.itemKey), JSON.stringify(h.states(runId)));
+  const zero = promptOf(h, at(first.itemKey));
+  const one = promptOf(h, at(second.itemKey));
+  assert.match(zero, /to the first r-same/);
+  assert.doesNotMatch(zero, /to the second r-same/);
+  assert.match(one, /to the second r-same/);
+  assert.doesNotMatch(one, /to the first r-same/, 'not the earlier equal item\'s carry');
+});
+
+test('carry: after the fanout ran again, its item list is parsed once per fanout, not once per earlier step', async () => {
+  const n = 6;
+  const h = setup(REFAN(n), { cap: 32 });
+  const runId = await h.trigger('refan');
+  const refs = Array.from({ length: n }, (_, i) => `r-${i}`);
+  await h.result(runId, 'list', { refs });
+  const sheets = h.run(runId).steps.filter((step) => step.segment === 'sheet' && !step.supersededAt);
+  assert.equal(sheets.length, n, JSON.stringify(h.states(runId)));
+  h.engine.noteSentMessage(sheets[3].id, { text: 'about r-3' });
+  await failStep(h, runId, sheets[0]);
+  h.engine.controlRun(runId, { action: 'send_back', step: sheets[0].id, segment: 'list', actor: OWNER });
+  await h.settle();
+  const parse = JSON.parse;
+  let itemListParses = 0;
+  JSON.parse = function counted(value, ...rest) {
+    if (typeof value === 'string' && value.startsWith('{"items":')) itemListParses += 1;
+    return parse.call(this, value, ...rest);
+  };
+  try {
+    await h.result(runId, 'list', { refs: [...refs].reverse() });
+  } finally {
+    JSON.parse = parse;
+  }
+  const fresh = h.run(runId).steps.filter((step) => step.segment === 'sheet' && !sheets.some((old) => old.id === step.id));
+  assert.equal(fresh.length, n, JSON.stringify(h.states(runId)));
+  const moved = fresh.find((step) => step.itemKey === sheets[n - 4].itemKey);
+  assert.match(promptOf(h, moved), /about r-3/, 'r-3 moved and keeps its message');
+  // One parse per item for its own inputs (F.item) and a few for the two fanouts; a parse
+  // per earlier step would be about n * (2n + 2).
+  assert.ok(itemListParses <= 2 * n + 4, `${itemListParses} parses of a fanout's item list for ${n} items`);
 });
 
 // -- a turn that ends without step_result: one reminder per attempt ------------
@@ -2386,6 +2453,62 @@ test('a session a later step runs in again follows to that step\'s slice', async
   await h.result(runId, 'a', { x: '1' });
   assert.equal(h.step(runId, 'b').conversationId, conv, 'b runs in a\'s session');
   assert.deepEqual([linkOf(conv).homeRelayId, linkOf(conv).projectId, linkOf(conv).sliceId], ['relay-a', h.ids.project, h.ids.b]);
+});
+
+// The step's project as pipeline-project-link.mjs pausedOf answers it: paused, or null once resumed.
+function pauseSwitch(facts = { key: 'alpha', pausedUntil: '2027-02-01T00:00:00.000Z' }) {
+  const asked = [];
+  const pause = { on: true, asked, stepPaused: (step) => { asked.push(step.segment); return pause.on ? facts : null; } };
+  return pause;
+}
+
+test('a step on a paused project waits, fresh or in a reused session, and is not stalled; resume starts it', async () => {
+  const pause = pauseSwitch();
+  const h = setup(CHAIN('{ provider: claude, model: opus, scope: run }'), { stepLink: LINKED, stepPaused: pause.stepPaused });
+  const runId = await h.trigger('chain');
+  assert.deepEqual(h.states(runId), ['a:waiting(project paused)']);
+  assert.equal(h.step(runId, 'a').waitReason, 'project paused: "alpha" is paused until 2027-02-01, the step starts when the owner resumes it');
+  assert.equal(h.created.length, 0, 'no session is created');
+  await h.tick(60 * 60_000);
+  assert.deepEqual(h.states(runId), ['a:waiting(project paused)'], 'an hour on: still waiting');
+  assert.deepEqual([h.engine.checkStalls(), h.raised.length], [0, 0], 'not stalled, no card');
+  pause.on = false;
+  await h.tick(5_000);
+  assert.deepEqual(h.states(runId), ['a:running']);
+  const conv = h.step(runId, 'a').conversationId;
+  pause.on = true;
+  await h.result(runId, 'a', { x: '1' });
+  assert.deepEqual(h.states(runId), ['a:succeeded', 'b:waiting(project paused)'], 'the reused session waits too');
+  assert.equal(h.messages.length, 1, 'no prompt for b');
+  pause.on = false;
+  await h.tick(5_000);
+  assert.equal(h.step(runId, 'b').state, 'running');
+  assert.equal(h.step(runId, 'b').conversationId, conv);
+});
+
+test('a step waiting on a paused project takes no run slot: a step of another project runs meanwhile', async () => {
+  const pause = pauseSwitch();
+  const PAIR = header('pair', 'run: { max_steps: 1 }', 'executor: { provider: claude, model: opus }', 'segments:', '  a:', '    type: agent', '    outputs: [{ name: x, type: text }]', '  b:', '    type: agent', '    outputs: [{ name: y, type: text }]');
+  const h = setup(PAIR, { stepLink: LINKED, stepPaused: (step) => (step.segment === 'a' ? pause.stepPaused(step) : null) });
+  const runId = await h.trigger('pair');
+  assert.deepEqual(h.states(runId), ['a:waiting(project paused)', 'b:running']);
+  pause.on = false;
+  await h.tick(5_000);
+  assert.equal(h.step(runId, 'a').state, 'ready', 'the slot is b\'s: a lines up behind it');
+  await h.result(runId, 'b', { y: '1' });
+  assert.equal(h.step(runId, 'a').state, 'running');
+});
+
+test('a step on a paired relay waits on its home project\'s pause; nothing is sent there', async () => {
+  const pause = pauseSwitch({ key: 'alpha', pausedUntil: null });
+  const h = setup(ONE('{ relay: peer-b, provider: claude, model: opus }'), { stepLink: LINKED, stepPaused: pause.stepPaused, peerLevel: PROJECTS_WITH_STEP_LINKS });
+  const runId = await h.trigger('one');
+  assert.equal(h.step(runId, 'a').waitReason, 'project paused: "alpha" is paused, the step starts when the owner resumes it');
+  assert.deepEqual([h.created.length, h.far.sent.length], [0, 0]);
+  pause.on = false;
+  await h.tick(5_000);
+  assert.equal(h.step(runId, 'a').state, 'running');
+  assert.equal(h.far.sent.length, 1);
 });
 
 test('a permanent executor here serves two slices one after the other: each slice gets exactly its own turns, a late report of the first too', async () => {

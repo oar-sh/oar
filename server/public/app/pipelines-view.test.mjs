@@ -196,6 +196,10 @@ test('the history: rows, the open diff coloured, Revert only for an older revisi
   assert.equal(view.querySelector('[data-pipeline-older]').dataset.pipelineOlder, '1');
   assert.equal(renderHistory(doc, { revisions, version: 3, open: { rev: 3, diff } }).querySelector('[data-pipeline-revert]'), null, 'not the current one');
   assert.equal(renderHistory(doc, { revisions, version: 3, open: { rev: 2, diff }, readOnly: true }).querySelector('[data-pipeline-revert]'), null);
+  // Opened from a switch-off card: the diff is from the card's base, and the row says so.
+  const since = renderHistory(doc, { revisions, version: 3, open: { rev: 3, diff, from: 1 } });
+  assert.equal(since.querySelector('.is-open .pipeline-revision-note:last-of-type').textContent, tEn('pipelines.history.since', { from: 1 }));
+  assert.equal(renderHistory(doc, { revisions, version: 3, open: { rev: 2, diff } }).querySelector('.is-open .pipeline-revision-note'), null);
   assert.equal(diffLineKind('+x'), 'added');
 });
 

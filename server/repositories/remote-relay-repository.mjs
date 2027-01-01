@@ -88,10 +88,11 @@ export function createRemoteRelayRepository(db) {
   // the relay's (a relay event, a scheduled prompt, the usage-limit follow-up,
   // the note after a restart): it must not reset the loop guard that counts
   // agents' prompts since the user wrote, or two agents could keep each other
-  // going through events.
+  // going through events. A plan card's follow-up is the person's press, so
+  // it does reset it.
   const getLatestHumanMessage = db.prepare(`
     SELECT id FROM messages
-    WHERE conversation_id = ? AND role = 'user' AND origin_json IS NULL AND NULLIF(kind, '') IS NULL
+    WHERE conversation_id = ? AND role = 'user' AND origin_json IS NULL AND (NULLIF(kind, '') IS NULL OR kind = 'board-followup')
     ORDER BY timestamp DESC LIMIT 1
   `);
   // The owner's "agents in this conversation may start sessions" (migration
@@ -255,7 +256,9 @@ export function createRemoteRelayRepository(db) {
   };
 }
 
-/** Parses an `origin_json` column value read by other queries. */
+/** Parses an `origin_json` column value read by other queries, without the line only the verifier reads (its own parser). */
 export function parseRemoteRelayOriginJson(json) {
-  return parseOrigin(json);
+  const origin = parseOrigin(json);
+  if (origin) delete origin.lineage;
+  return origin;
 }

@@ -160,6 +160,24 @@ export function createSessionHistoryRefreshService({
         WHERE conversation_id = ? AND id = ?
       `)
     : null;
+  // A row's kind and origin (a relay event, an agent's prompt, a card's
+  // follow-up) are kept across the replace too, or a rebuilt row reads as the
+  // person's words.
+  const marks = ['kind', 'origin_json'].filter((name) => messageColumns.has(name));
+  const listMessageSources = marks.length
+    ? db.prepare(`
+        SELECT id, role, text, timestamp, ${marks.join(', ')}
+        FROM messages
+        WHERE conversation_id = ? AND (${marks.map((name) => `${name} IS NOT NULL`).join(' OR ')})
+      `)
+    : null;
+  const restoreMessageSource = marks.length
+    ? db.prepare(`
+        UPDATE messages
+        SET ${marks.map((name) => `${name} = ?`).join(', ')}
+        WHERE conversation_id = ? AND id = ?
+      `)
+    : null;
   const restoreHiddenMessageVisibility = messagesSupportShareVisibility
     ? db.prepare(`
         UPDATE messages
@@ -445,6 +463,7 @@ export function createSessionHistoryRefreshService({
   const replaceRetrievableHistoryTx = db.transaction((conversationId, messages = []) => {
     const hiddenMessages = listHiddenMessageVisibility?.all(conversationId) || [];
     const pinnedMessages = listPinnedMessageMarks?.all(conversationId) || [];
+    const sourcedMessages = listMessageSources?.all(conversationId) || [];
     const attachmentCandidates = collectAttachmentCandidates(conversationId);
     deleteConversationMessages.run(conversationId);
     deleteConversationActivity.run(conversationId);
@@ -471,6 +490,12 @@ export function createSessionHistoryRefreshService({
       const resolvedId = resolveHiddenMessageId(pinnedMessage, rebuiltMessages, consumedPinnedIds);
       if (!resolvedId) continue;
       restoreMessagePin.run(pinnedMessage.pinned_at, conversationId, resolvedId);
+    }
+    const consumedSourceIds = new Set();
+    for (const sourced of sourcedMessages) {
+      const resolvedId = resolveHiddenMessageId(sourced, rebuiltMessages, consumedSourceIds);
+      if (!resolvedId) continue;
+      restoreMessageSource.run(...marks.map((name) => sourced[name]), conversationId, resolvedId);
     }
   });
 

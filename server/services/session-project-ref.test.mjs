@@ -528,3 +528,52 @@ test('an inherited link keeps its mark until settleInherited checks it: no call\
   const named = projectCreateOutcome({ project: link.projectId }, { projectRef: { ...link, unverified: true } }, { relay: self, relays });
   assert.match(named.warning, /could not be reached/);
 });
+
+test('three relays: the line reaches the verifier, never a stored or served verification, slice or history entry', () => {
+  // Relay C's conv-root made relay A's conv-maker, which made relay B's conv-child.
+  const RELAY_C = 'relay-c-instance';
+  const lineage = [{ relayId: RELAY_A, conversationId: 'conv-maker' }, { relayId: RELAY_C, conversationId: 'conv-root' }];
+  const db = database();
+  const projects = withProjects(db, RELAY_B);
+  projects.addSlice(owner, 'alpha', { milestone: 'm1', key: 'ov', title: 'Owner checks', ownerVerifies: true });
+  addConversation(db, 'conv-child');
+  const bound = readRemoteRelayRequest(asPeer({ headers: {}, body: { origin: { relayId: RELAY_A, conversationId: 'conv-maker', hops: 1, lineage } } }, ENTRY_A), { inboundEnabled: () => true, listRelays: () => [] });
+  createRemoteRelayRepository(db).setConversationOrigin('conv-child', bound.origin);
+  const verifier = createProjectVerifier({ db, selfRelayId: RELAY_B });
+  const child = sessionActor(verifier, RELAY_B, 'conv-child');
+  assert.deepEqual(child.lineage.map((entry) => entry.conversationId), ['conv-child', 'conv-maker', 'conv-root']);
+
+  // The self-verify guard still reads the whole line: conv-root implemented beta's b1.
+  projects.setSliceState(peerActor(RELAY_C, 'conv-root'), 'beta', 'b1', { state: 'in_progress' });
+  projects.setSliceState(peerActor(RELAY_C, 'conv-root'), 'beta', 'b1', { state: 'implemented' });
+  assert.throws(() => projects.setSliceState(child, 'beta', 'b1', { state: 'verified', checkNote: 'ran the tests' }), code(E.sameSession));
+
+  projects.setSliceState(peerActor(RELAY_A, 'conv-impl'), 'alpha', 'ov', { state: 'in_progress' });
+  projects.setSliceState(peerActor(RELAY_A, 'conv-impl'), 'alpha', 'ov', { state: 'implemented', commit: 'c'.repeat(40) });
+  const asked = projects.setSliceState(child, 'alpha', 'ov', { state: 'verified', checkNote: 'ran the tests', commit: 'c'.repeat(40) },
+    { commitCheck: { result: 'ok', commit: 'c'.repeat(40), checkedAt: AT, relayId: RELAY_B, ref: 'refs/remotes/origin/main' } });
+  assert.equal(asked.status, 'awaiting_owner');
+  const stored = () => JSON.stringify(db.prepare('SELECT requested_by_json AS by FROM project_verifications').all());
+  assert.equal(stored().includes('conv-root'), false, 'not stored');
+  assert.equal(JSON.parse(db.prepare('SELECT requested_by_json AS by FROM project_verifications').get().by).conversationId, 'conv-child');
+
+  // An older row that stored the line: every read drops it, and the decision does not carry it on.
+  db.prepare('UPDATE project_verifications SET requested_by_json = ?').run(JSON.stringify({ kind: 'agent', relayId: RELAY_B, conversationId: 'conv-child', lineage: child.lineage }));
+  const served = (when) => {
+    const reads = { pending: projects.pendingVerifications('alpha'), inbox: projects.inboxVerifications(), project: projects.readProject('alpha'), history: projects.readHistory('alpha') };
+    for (const [read, value] of Object.entries(reads)) assert.equal(JSON.stringify(value).includes('conv-root'), false, `${when}: ${read}`);
+  };
+  served('while it waits');
+  assert.equal(projects.pendingVerifications('alpha').verifications[0].requestedBy.conversationId, 'conv-child');
+  projects.decideVerification(owner, 'alpha', asked.verificationId, { decision: 'verify' });
+  assert.equal(JSON.stringify(db.prepare("SELECT s.verified_json, (SELECT group_concat(h.after_json) FROM project_history h WHERE h.slice_id = s.id) AS h FROM project_slices s WHERE s.key = 'ov'").get()).includes('conv-root'), false, 'not stored on the slice or its history');
+  assert.equal(JSON.parse(db.prepare("SELECT verified_json FROM project_slices WHERE key = 'ov'").get().verified_json).proposedBy.conversationId, 'conv-child');
+
+  // A slice and history row stored before: read without the line.
+  const slice = db.prepare("SELECT id, verified_json FROM project_slices WHERE key = 'ov'").get();
+  const old = JSON.parse(slice.verified_json);
+  db.prepare('UPDATE project_slices SET verified_json = ? WHERE id = ?').run(JSON.stringify({ ...old, proposedBy: { ...old.proposedBy, lineage: child.lineage } }), slice.id);
+  db.prepare('UPDATE project_history SET after_json = ? WHERE seq = (SELECT MAX(seq) FROM project_history)').run(JSON.stringify({ state: 'verified', verified: { proposedBy: { conversationId: 'conv-child', lineage: child.lineage } } }));
+  served('old rows');
+  assert.equal(projects.readProject('alpha').milestones[0].slices.find((s) => s.key === 'ov').verified.proposedBy.conversationId, 'conv-child');
+});

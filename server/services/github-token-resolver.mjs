@@ -21,7 +21,9 @@ export function githubTokenErrorFields(error) {
 
 /**
  * Resolve a GitHub token for quota/billing reads: an explicit environment
- * token wins, otherwise the CLI's own `gh auth token`.
+ * token wins, otherwise the CLI's own `gh auth token`. It calls back with
+ * `(null, token)`, the token never empty, or with a GITHUB_TOKEN_UNAVAILABLE
+ * error: never with neither, so its callers keep no fallback for that.
  */
 export function createGitHubTokenResolver({ env = process.env, execFile = nodeExecFile, now = Date.now } = {}) {
   let githubTokenCache = null;

@@ -105,6 +105,17 @@ test('by default the runtime gets a heap limit, one snapshot near it, and the di
   assert.ok(!logs.some((line) => line.includes(path.resolve(HOME))), 'no home path in the log');
 });
 
+test('config heapSnapshots: false adds no snapshot flag and says why', () => {
+  const fs = fakeFs({ config: { heapSnapshots: false } });
+  const { flags, logs, snapshot } = flagsFor({ fs, totalMem: 3.9 * GB });
+  assert.equal(snapshot, false);
+  assert.ok(!flags.some((flag) => flag.startsWith('--heapsnapshot')), flags.join(' '));
+  assert.ok(logs.includes('[relay] no heap snapshot near the limit: config heapSnapshots is false'), logs.join('\n'));
+  assert.ok(!logs.some((line) => line.startsWith('[relay] heap snapshots near the limit go to')), logs.join('\n'));
+  // Any other value keeps the default.
+  assert.ok(flagsFor({ fs: fakeFs({ config: { heapSnapshots: 'no' } }) }).flags.includes('--heapsnapshot-near-heap-limit=1'));
+});
+
 test('on Windows the folder keeps the permissions it inherits', () => {
   const fs = fakeFs();
   flagsFor({ fs, platform: 'win32' });

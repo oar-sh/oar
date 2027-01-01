@@ -718,6 +718,24 @@ test('sessionRefOf: the link of a step\'s session is the run\'s project and its 
   assert.equal(h.link.sessionRefOf(null, null), null);
 });
 
+test('pausedOf: a linked step\'s project pause as the bootstrap hold reads it; null when active, unlinked or not read', async () => {
+  const h = setup({ texts: [CHAIN, UNLINKED] });
+  const run = await h.start();
+  const row = h.engine.readRun(run.runId).run;
+  const step = { runId: run.runId, segment: 'a', itemKey: '' };
+  assert.equal(h.link.pausedOf(step, row), null, 'active');
+  h.projects.updateProject(OWNER, 'alpha', { state: 'paused', pausedUntil: '2027-02-01' });
+  assert.deepEqual(h.link.pausedOf(step, row), h.projects.resolveSessionRef('alpha').paused);
+  assert.equal(h.link.pausedOf(step, row).key, 'alpha');
+  assert.equal(h.link.pausedOf({ ...step, segment: 'nowhere' }, row), null, 'no slice, no link');
+  const plain = await h.start('plain', {});
+  assert.equal(h.link.pausedOf(h.ctxOf('a').step, h.engine.readRun(plain.runId).run), null, 'a run with no project');
+  h.projects.updateProject(OWNER, 'alpha', { state: 'active' });
+  assert.equal(h.link.pausedOf(step, row), null, 'resumed');
+  h.projects.updateProject(OWNER, 'alpha', { state: 'paused', archived: true });
+  assert.equal(h.link.pausedOf(step, row), null, 'an archived project is no wait: its create reports it');
+});
+
 test('contributors of a run\'s slices: each step\'s session once, with its relay and its segment as the role; a paired relay\'s answer counts only for the session this relay\'s step names', async () => {
   const h = setup();
   const run = await h.start();

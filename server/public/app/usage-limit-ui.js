@@ -71,8 +71,8 @@ export function usageLimitPauseText(pause, nowMs = Date.now()) {
   // guess from the error, and the turn waits for Resume.
   if (pause.provider === 'gemini-plan') {
     return isFuture(pause.resetsAt, nowMs)
-      ? `⏸ ${t('usage.limit.geminiResetNamed', 'Gemini plan limit reached? — the last quota check named the reset: {time}', { time: formatUsageLimitTime(pause.resetsAt, nowMs) })}`
-      : `⏸ ${t('usage.limit.geminiResume', 'Gemini plan limit reached? — resume once it has reset')}`;
+      ? `⏸ ${t('usage.limit.geminiResetNamed', 'Antigravity limit reached? — the last quota check named the reset: {time}', { time: formatUsageLimitTime(pause.resetsAt, nowMs) })}`
+      : `⏸ ${t('usage.limit.geminiResume', 'Antigravity limit reached? — resume once it has reset')}`;
   }
   // The relay's label of the limit ("weekly limit"), as it sent it.
   const label = String(pause.label || t('usage.limit.fallbackLabel', 'usage limit'));

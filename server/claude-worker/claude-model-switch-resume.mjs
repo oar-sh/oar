@@ -134,8 +134,8 @@ export function carryOverPreamble({ from, to, text }) {
 
 /**
  * The runner's part of it. `spawnResume` is asked at every spawn, `withCarryOver`
- * for the content of every push, `takeFreshStart` at the end of every turn
- * that failed.
+ * for the content of every push, `rearm` before the respawn of a push that
+ * raced, `takeFreshStart` at the end of every turn that failed.
  */
 export function createModelSwitchResume({
   api,
@@ -158,6 +158,7 @@ export function createModelSwitchResume({
   function spawnResume(processRef, resume, { model, message } = {}) {
     processRef.crossModelResume = null;
     processRef.carryOver = '';
+    processRef.freshStartTaken = null;
     const to = claudeModelBase(model);
     if (!enabled || !resume || !to.startsWith('claude-')) return resume;
     const pending = freshStart;
@@ -169,6 +170,11 @@ export function createModelSwitchResume({
       processRef.crossModelResume = { from, to };
       return resume;
     }
+    // Kept with the process until its CLI has really started (rearm).
+    processRef.freshStartTaken = pending;
+    // The respawn of a push that raced (rearm): the content it pushes already
+    // leads with the carry-over, and the line below was posted for it.
+    if (pending.carriedOver) return '';
     const text = carryOverText(entries);
     processRef.carryOver = text ? carryOverPreamble({ from, to, text }) : '';
     dbg(`model switch ${from} -> ${to}: fresh CLI in place of resuming ${resume}`);
@@ -186,6 +192,19 @@ export function createModelSwitchResume({
     processRef.carryOver = '';
     if (typeof content === 'string') return `${carryOver}\n\n${content}`;
     return [{ type: 'text', text: carryOver }, ...(Array.isArray(content) ? content : [])];
+  }
+
+  /**
+   * The push into `racedRef` raced its teardown and the caller respawns for
+   * the same content. A fresh start that process took is not spent while its
+   * CLI never started a session (no init, so no session id of its own): the
+   * respawn takes it again, or it would resume the old transcript with the
+   * carry-over in front.
+   */
+  function rearm(racedRef) {
+    const taken = racedRef?.freshStartTaken;
+    if (!taken || String(racedRef.nativeSessionId || '').trim()) return;
+    freshStart = { ...taken, carriedOver: true };
   }
 
   /**
@@ -209,16 +228,19 @@ export function createModelSwitchResume({
     if (!FRESH_START_CODES.has(classifyClaudeResultFailure(result).code)) return false;
     const nativeSessionId = String(processRef.resumedSessionId || '').trim();
     if (!nativeSessionId) return false;
-    // Noted before the requeue: the attempt it belongs to ends there. It
-    // promises no new run: the relay decides that (an older relay fails a
-    // row at its retry limit), and the run says so itself when it starts.
-    await postActivity(ctx.message, `Claude Code could not continue this conversation on ${cross.to}: its transcript was written by ${cross.from}. `
-      + `When the message runs again, it starts a fresh session on ${cross.to}.`);
     // A hand-back (`model-switch`): no retry is counted, so a row at the
-    // retry limit gets the run the note promises.
+    // retry limit gets the run the note promises. The note rides with the
+    // hand-back, and the relay writes it once it took the row back under this
+    // attempt, so it never lands on a newer attempt's turn (a hand-back
+    // without an attempt carries none). It promises no new run: the relay
+    // decides that (an older relay ignores the note, and fails a row at its
+    // retry limit), and the run says so itself when it starts.
+    const attempt = attemptFields(ctx.message);
+    const note = `Claude Code could not continue this conversation on ${cross.to}: its transcript was written by ${cross.from}. `
+      + `When the message runs again, it starts a fresh session on ${cross.to}.`;
     let answer;
     try {
-      answer = await api('POST', '/api/requeue', { messageId: ctx.message.id, ...attemptFields(ctx.message), ...requeue, class: 'model-switch' });
+      answer = await api('POST', '/api/requeue', { messageId: ctx.message.id, ...attempt, ...requeue, class: 'model-switch', ...(attempt.attemptId ? { note } : {}) });
     } catch (error) {
       dbg('model switch requeue failed', error?.message || String(error));
       return false;
@@ -232,10 +254,12 @@ export function createModelSwitchResume({
     // would fail the same way. Such a relay answers `{ ok: true }` too when it
     // failed the row at its retry limit; the next message then starts fresh,
     // and its run says so.
+    // Such a row shows the relay's own failure, with no note above it that
+    // the message runs again.
     if (answer?.terminal === true || answer?.dropped) return true;
     freshStart = { nativeSessionId, from: cross.from, to: cross.to };
     return true;
   }
 
-  return { spawnResume, withCarryOver, takeFreshStart };
+  return { spawnResume, withCarryOver, rearm, takeFreshStart };
 }

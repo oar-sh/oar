@@ -11,6 +11,9 @@ import {
   shouldRequireNewOpenAIConversation,
 } from './messages-intake-routes.mjs';
 import { validateSubagentRunBinding } from './messages-worker-output-routes.mjs';
+import { createSessionWorkerRegistry } from '../services/session-worker-registry-service.mjs';
+import { createSessionWorkerSupervisor } from '../services/session-worker-supervisor-service.mjs';
+import { setRelayStoppingWorkers } from '../services/session-worker-stop-service.mjs';
 import {
   normalizeOpenAIImageApiGeneratedImages,
   normalizeOpenAIImageGenerateRequestBody,
@@ -332,4 +335,25 @@ test('isTransientRequeue keeps the long ladder once a turn made progress', () =>
     relayStreamCount: 0,
     nowMs: Date.parse('2026-08-11T16:28:30.000Z'),
   }), false);
+});
+
+test('dequeuePendingMessageForWorkerLoop hands out no row and starts no worker while a shutdown waits for its workers', async (t) => {
+  t.after(() => setRelayStoppingWorkers(false));
+  let spawns = 0;
+  const supervisor = createSessionWorkerSupervisor({
+    registry: createSessionWorkerRegistry(),
+    spawnWorker: async () => { spawns += 1; return { workerId: 'worker-held', pid: 12345 }; },
+  });
+  setRelayStoppingWorkers(true);
+  // Any statement read would throw: the row is neither claimed nor touched.
+  const result = await dequeuePendingMessageForWorkerLoop({
+    db: null,
+    stmts: {},
+    nowIso: new Date().toISOString(),
+    requesterSessionId: 'held-session',
+    sessionWorkerSupervisor: supervisor,
+  });
+  assert.equal(result.message, null);
+  assert.equal(result.blockedReason, 'relay-stopping');
+  assert.equal(spawns, 0);
 });

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 
-import { RELAY_SCHEDULE_COLUMNS, migrateRelaySchedules, relaySchedulesTableProblem } from './0022-relay-schedules.mjs';
+import { RELAY_SCHEDULE_COLUMNS, RELAY_SCHEDULE_LIFETIME_COLUMNS, migrateRelaySchedules, relaySchedulesTableProblem } from './0022-relay-schedules.mjs';
 import { applySchema } from '../db-schema.mjs';
 
 const columns = (db, table) => db.prepare(`PRAGMA table_info(${table})`).all().map((column) => column.name);
@@ -11,8 +11,8 @@ const indexes = (db) => db.prepare(`SELECT name FROM sqlite_master WHERE type = 
 test('creates the table and its indexes once', () => {
   const db = new Database(':memory:');
   assert.equal(relaySchedulesTableProblem(db), 'no relay_schedules table');
-  assert.deepEqual(migrateRelaySchedules(db), { applied: true, tablesAdded: 1, columnsAdded: 0 });
-  assert.deepEqual(columns(db, 'relay_schedules'), [...RELAY_SCHEDULE_COLUMNS]);
+  assert.deepEqual(migrateRelaySchedules(db), { applied: true, tablesAdded: 1, columnsAdded: 2 });
+  assert.deepEqual(columns(db, 'relay_schedules'), [...RELAY_SCHEDULE_COLUMNS, ...RELAY_SCHEDULE_LIFETIME_COLUMNS]);
   for (const name of ['idx_relay_schedules_active', 'idx_relay_schedules_conversation', 'idx_relay_schedules_creator']) {
     assert.ok(indexes(db).includes(name), name);
   }
@@ -31,8 +31,18 @@ test('a table of the first form gets the provenance and hold columns', () => {
     )
   `);
   assert.equal(relaySchedulesTableProblem(db), 'relay_schedules lacks origin_json, held_since');
-  assert.deepEqual(migrateRelaySchedules(db), { applied: true, tablesAdded: 0, columnsAdded: 2 });
+  assert.deepEqual(migrateRelaySchedules(db), { applied: true, tablesAdded: 0, columnsAdded: 4 });
   assert.equal(relaySchedulesTableProblem(db), '');
+});
+
+test('a table without the lifetime columns is usable, and gets them once', () => {
+  const db = new Database(':memory:');
+  migrateRelaySchedules(db);
+  for (const name of RELAY_SCHEDULE_LIFETIME_COLUMNS) db.exec(`ALTER TABLE relay_schedules DROP COLUMN ${name}`);
+  assert.equal(relaySchedulesTableProblem(db), '', 'an older db is still usable');
+  assert.deepEqual(migrateRelaySchedules(db), { applied: true, tablesAdded: 0, columnsAdded: 2 });
+  assert.deepEqual(migrateRelaySchedules(db), { applied: false, tablesAdded: 0, columnsAdded: 0 });
+  assert.ok(RELAY_SCHEDULE_LIFETIME_COLUMNS.every((name) => columns(db, 'relay_schedules').includes(name)));
 });
 
 test('a repeating schedule needs its interval, and the interval is positive', () => {

@@ -54,6 +54,30 @@ test('on a terminal: one line rewritten in place, cleared before a failure and t
   assert.match(out, /\n\r\x1b\[K… 2 tests done, 1 failed \(4s\)\r\x1b\[K… 3 tests done, 1 failed \(6s\)\r\x1b\[K\nFAILED: 2 passed, 1 failed/);
 });
 
+test('a cancelled test is red: the summary says FAILED and names each file with its first cancelled test', async () => {
+  const cancel = (name, line, file = '/r/a.test.mjs') => [0, 'test:fail', {
+    name, file, nesting: 0, line,
+    details: {
+      type: 'test',
+      error: Object.assign(new Error('Promise resolution is still pending but the event loop has already resolved'), {
+        failureType: 'cancelledByParent',
+      }),
+    },
+  }];
+  const out = await run([
+    pass('a'), cancel('waits', 12), cancel('next', 30), cancel('other', 5, '/r/b.test.mjs'),
+    [0, 'test:summary', {
+      // The summary's success is not what decides: a cancel alone is red.
+      success: true,
+      duration_ms: 61_000,
+      counts: { tests: 4, passed: 1, failed: 0, cancelled: 3, skipped: 0, todo: 0 },
+    }],
+  ], { isTTY: false, progress: false });
+  assert.match(out, /\n✖ cancelled: 2 test\(s\) in \S*a\.test\.mjs, the first at \S*a\.test\.mjs:12\n {2}waits\n/);
+  assert.match(out, /\n✖ cancelled: 1 test\(s\) in \S*b\.test\.mjs, the first at \S*b\.test\.mjs:5\n {2}other\n/);
+  assert.match(out, /\nFAILED: 1 passed, 0 failed, 3 cancelled, 0 skipped, 0 todo \(4 tests, 61s\)\n$/);
+});
+
 test('suites are not counted, and OAR_TEST_PROGRESS=0 (progress false) prints only failures and the summary', async () => {
   const suite = [40_000, 'test:pass', { name: 's', file: '/r/a.test.mjs', nesting: 0, details: { type: 'suite' } }];
   const counted = await run([pass('a', 1_000), suite, pass('b', 0), summary(2, 0)], { isTTY: false, progress: true });

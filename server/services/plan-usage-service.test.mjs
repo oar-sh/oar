@@ -853,6 +853,32 @@ test('a missing GitHub token is worded by its code, the same English as its erro
   assert.equal(other.message, tEn('planUsage.copilot.billingUnavailable', { error: 'HTTP 502: bad gateway' }));
 });
 
+test('the GitHub token resolver calls back with a token or a coded error, never with neither', async () => {
+  const call = (resolve) => new Promise((done) => resolve((...args) => done(args)));
+  const gh = (err, stdout, stderr = '') => (file, args, options, cb) => cb(err, stdout, stderr);
+  const assertToken = ([error, token], expected) => {
+    assert.equal(error, null);
+    assert.equal(token, expected);
+  };
+  const assertCodedError = ([error, token]) => {
+    assert.ok(error instanceof Error);
+    assert.equal(error.code, GITHUB_TOKEN_UNAVAILABLE);
+    assert.equal(token, undefined);
+  };
+  assertToken(await call(createGitHubTokenResolver({ env: { GH_TOKEN: ' ghp_example ' }, execFile: () => assert.fail('no spawn') })), 'ghp_example');
+  assertToken(await call(createGitHubTokenResolver({ env: { GITHUB_TOKEN: 'ghp_example2' }, execFile: () => assert.fail('no spawn') })), 'ghp_example2');
+  let spawns = 0;
+  const cached = createGitHubTokenResolver({ env: {}, execFile: (...args) => { spawns += 1; gh(null, 'gho_example\n')(...args); } });
+  assertToken(await call(cached), 'gho_example');
+  assertToken(await call(cached), 'gho_example');
+  assert.equal(spawns, 1);
+  // gh exits 0 with nothing (or only blanks) on stdout: still a coded error, not (null, '').
+  assertCodedError(await call(createGitHubTokenResolver({ env: {}, execFile: gh(null, '') })));
+  assertCodedError(await call(createGitHubTokenResolver({ env: { GH_TOKEN: '  ' }, execFile: gh(null, ' \n') })));
+  assertCodedError(await call(createGitHubTokenResolver({ env: {}, execFile: gh(new Error('exit 1'), 'gho_example') })));
+  assertCodedError(await call(createGitHubTokenResolver({ env: {}, execFile: gh(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }), undefined, undefined) })));
+});
+
 test('"Copilot is not set up" is worded in the card\'s locale, the relay\'s constant the same English', async () => {
   const { readFile } = await import('node:fs/promises');
   const source = await readFile(new URL('../server-runtime.mjs', import.meta.url), 'utf8');

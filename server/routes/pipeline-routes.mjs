@@ -30,6 +30,7 @@
 //                                            (`?before=<rev>&limit=`)
 //   GET    /api/pipelines/:pipelineId/revisions/:rev
 //                                            one revision: its text and diff
+//                                            (?from=N: the diff from rev N)
 //   POST   /api/pipelines/:pipelineId/revert ({ rev, version, note? })
 //   GET    /api/pipelines/:pipelineId/mirror the mirror file looked at now
 //   POST   /api/pipelines/:pipelineId/mirror/import
@@ -191,6 +192,7 @@ export function registerPipelineRoutes(app, {
   auth,
   service,
   engine = null,
+  executors = () => null,
   dataDir = () => null,
   remoteRelayInbound = null,
   logger = console,
@@ -296,7 +298,7 @@ export function registerPipelineRoutes(app, {
 
   app.get(PIPELINE_ROUTE_PATHS.revision, auth, handle('revision', (req) => ({
     ok: true,
-    revision: service().revision(req.params.pipelineId, Number(req.params.rev)),
+    revision: service().revision(req.params.pipelineId, Number(req.params.rev), { from: Number(req.query?.from) || null }),
   })));
 
   app.post(PIPELINE_ROUTE_PATHS.revert, auth, handle('revert', (req) => {
@@ -336,5 +338,5 @@ export function registerPipelineRoutes(app, {
 
   registerPipelineStoredScriptRoutes(app, { auth, scripts: () => service().scripts, handle });
 
-  if (engine) registerPipelineRunRoutes(app, { auth, engine, dataDir, remoteRelayInbound, logger });
+  if (engine) registerPipelineRunRoutes(app, { auth, engine, executors, dataDir, remoteRelayInbound, logger });
 }

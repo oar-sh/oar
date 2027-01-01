@@ -97,6 +97,7 @@ import {
 import { queueIntoConversation, unarchivedConversationEvent } from '../repositories/queue-insert.mjs';
 import { newSessionTools, writeConversationTools } from '../services/session-tools-service.mjs';
 import { tServer } from '../i18n.mjs';
+import { HOST_SCRIPT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 
 const DUPLICATE_USER_MESSAGE_WINDOW_MS = 10 * 60 * 1000;
 
@@ -188,7 +189,7 @@ const BOOTSTRAP_ONLY_PROVIDER_LABELS = Object.freeze({
   deepseek: 'DeepSeek',
   'claude-api': 'Claude API',
   ...Object.fromEntries(MODEL_BRIDGE_PROVIDER_TYPES.map((kind) => [kind, modelBridgeProvider(kind).label])),
-  'gemini-plan': 'Gemini (Google AI plan)',
+  'gemini-plan': 'Antigravity (Google AI plan)',
   'openai-codex': 'OpenAI API',
   'codex-plan': 'Codex',
   qwen: 'Qwen Image',
@@ -1504,14 +1505,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
     let normalizedContextTier = requestedContextTier;
     if (runtimeUsesQwen) {
       normalizedContextTier = qwenContextTierSize(requestedContextTier) || 'auto';
-      if (!normalizedContextTier) {
-        return res.status(400).json({ error: 'Unsupported image size option' });
-      }
     } else if (openAIImageModel) {
       normalizedContextTier = normalizeOpenAIImageSize(requestedContextTier) || 'auto';
-      if (!normalizedContextTier) {
-        return res.status(400).json({ error: 'Unsupported image size option' });
-      }
     } else if (!['default', 'long_context'].includes(requestedContextTier)) {
       return res.status(400).json({ error: 'Unsupported context tier' });
     } else if (runtimeUsesClaudeCloud || runtimeUsesDeepSeek) {
@@ -1884,6 +1879,8 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
         requestedModelOrigin,
       );
       if (remoteRequest.origin) remoteRelayInbound?.repository?.setMessageOrigin?.(msgId, remoteRequest.origin);
+      // An agent token's own send (a host script): not the person's words.
+      if (isDirectAgentRequest(req)) stmts.setMessageKind?.run?.(HOST_SCRIPT_MESSAGE_KIND, msgId);
       if (sentStepLink.link) applySentStepLink({ db }, convId, msgId, sentStepLink.link); // its turn books under its step's slice
       // Telegram's prompt: its turn's reply goes back there (telegram-bot-outbound.mjs).
       if (remoteRequest.via) remoteRelayInbound?.repository?.setMessageVia?.(msgId, remoteRequest.via);
@@ -2159,6 +2156,7 @@ export function registerMessagesIntakeRoutes(app, deps, shared) {
           timestamp: now,
           attachments,
           ...(remoteRequest.origin ? { origin: remoteRequest.origin } : {}),
+          ...(isDirectAgentRequest(req) ? { kind: HOST_SCRIPT_MESSAGE_KIND } : {}),
         },
       },
       sessionId,

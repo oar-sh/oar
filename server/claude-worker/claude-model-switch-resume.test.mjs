@@ -179,8 +179,10 @@ test('the first failed turn of a cross-model resume goes back to the queue once,
   const { modelSwitch, proc, calls, activity, nextResume } = resumedSwitch();
   assert.equal(await modelSwitch.takeFreshStart(proc, failedTurn()), true);
   assert.deepEqual(calls.map((call) => call.routePath), ['/api/requeue']);
-  assert.deepEqual(calls[0].body, { messageId: 'q-1', attemptId: 'attempt-1', class: 'model-switch' });
-  assert.equal(activity.length, 1);
+  const { note, ...fields } = calls[0].body;
+  assert.deepEqual(fields, { messageId: 'q-1', attemptId: 'attempt-1', class: 'model-switch' });
+  assert.match(note, /could not continue this conversation/, 'the note rides with the hand-back');
+  assert.deepEqual(activity, [], 'the worker posts no note of its own');
   assert.equal(nextResume(), '');
   // The mark is spent: a later failure of the same process is its own.
   assert.equal(await modelSwitch.takeFreshStart(proc, failedTurn()), false);
@@ -209,11 +211,11 @@ test('a relay without the model-switch class requeues the row as before: the fre
 // its retry limit: the worker cannot tell the two apart from the answer, so
 // its note promises no new run; the run that comes says so itself.
 test('a relay without the model-switch class: the note promises no run the relay may not give', async () => {
-  const { modelSwitch, proc, activity } = resumedSwitch({ answer: { ok: true } });
+  const { modelSwitch, proc, calls } = resumedSwitch({ answer: { ok: true } });
   assert.equal(await modelSwitch.takeFreshStart(proc, failedTurn()), true);
-  assert.equal(activity.length, 1);
-  assert.match(activity[0], /could not continue this conversation/);
-  assert.doesNotMatch(activity[0], /Running the message again/);
+  const { note } = calls[0].body;
+  assert.match(note, /could not continue this conversation/);
+  assert.doesNotMatch(note, /Running the message again/);
 });
 
 // A later row of the session can run first while the requeued one waits out
@@ -315,8 +317,8 @@ test('a resume on another model that fails before any output runs again in a fre
   assert.equal(requeue.body.messageId, 'q-1');
   assert.equal(requeue.body.attemptId, 'attempt-1');
   assert.equal(stub.calls.filter((call) => call.routePath === '/api/response').length, 0, 'the failure is not published');
-  const note = stub.calls.find((call) => call.routePath === '/api/activity' && /could not continue/.test(call.body.text));
-  assert.ok(note.body.text.includes(OLD_MODEL) && note.body.text.includes(NEW_MODEL), note.body.text);
+  const { note } = requeue.body;
+  assert.ok(note.includes(OLD_MODEL) && note.includes(NEW_MODEL), note);
   await settled(runner);
 
   // The relay delivers the row again under a new attempt.

@@ -149,6 +149,7 @@ export function settingsModel(page, { formatDate = formatPausedUntil } = {}) {
       pauseNote: typeof project.pauseNote === 'string' ? project.pauseNote : '',
       repoUrl: toText(repo.url),
       repoBranch: toText(repo.branch),
+      externalChecked: repo.externalChecked === true,
       staleDays: Number.isSafeInteger(project.staleDays) ? String(project.staleDays) : '',
       rules: typeof project.rules === 'string' ? project.rules : '',
     },
@@ -197,7 +198,11 @@ export function settingsChanges(model, form) {
   }
   const url = 'repoUrl' in typed ? toText(String(typed.repoUrl)) : shown.repoUrl;
   const branch = 'repoBranch' in typed ? toText(String(typed.repoBranch)) : shown.repoBranch;
-  if (url !== shown.repoUrl || branch !== shown.repoBranch) changes.repo = url || branch ? { url, branch } : null;
+  const was = shown.externalChecked === true;
+  const checkedOnly = ('externalChecked' in typed ? typed.externalChecked === true : was) && !!url;
+  if (url !== shown.repoUrl || branch !== shown.repoBranch || checkedOnly !== was) {
+    changes.repo = url || branch ? { url, branch, ...(checkedOnly || was ? { externalChecked: checkedOnly } : {}) } : null;
+  }
   if ('staleDays' in typed && String(typed.staleDays).trim() !== shown.staleDays) changes.staleDays = Number(String(typed.staleDays).trim());
   return { changes, version: model?.version ?? null, repoChanged: 'repo' in changes };
 }
@@ -435,6 +440,9 @@ export function renderProjectSettings(doc, page, { targets = null, formatDate } 
   if (model.proposal) form.append(proposalNode(doc, model));
   form.append(field(doc, t('projects.settings.repoUrl', 'Repository URL'), input(doc, 'repoUrl', f.repoUrl), t('projects.settings.repoUrlHint', 'A user name or password in the URL is not kept.')));
   form.append(field(doc, t('projects.settings.branch', 'Branch'), input(doc, 'repoBranch', f.repoBranch)));
+  const checked = doc.createElement('input');
+  Object.assign(checked, { type: 'checkbox', name: 'externalChecked', className: 'project-settings-check', checked: f.externalChecked, disabled: !f.repoUrl });
+  form.append(field(doc, t('projects.settings.externalChecked', 'Only checked evidence from other repositories'), checked));
   if (model.repoWarning) form.append(el(doc, 'p', 'project-settings-warning', model.repoWarning));
   form.append(field(doc, t('projects.settings.staleDays', 'Stale after (days)'), input(doc, 'staleDays', f.staleDays, { type: 'number' })));
   form.append(rulesNode(doc, f.rules));
@@ -513,7 +521,7 @@ function proposalNode(doc, model) {
 /** The inputs of the fold by name (what the person typed). */
 export function readSettingsForm(fold) {
   const form = {};
-  for (const node of fold?.querySelectorAll?.('.project-settings-form [name]') || []) form[node.name] = node.value;
+  for (const node of fold?.querySelectorAll?.('.project-settings-form [name]') || []) form[node.name] = node.type === 'checkbox' ? node.checked === true : node.value;
   return form;
 }
 
@@ -558,6 +566,7 @@ export const PROJECT_SETTINGS_CSS = `
   .project-settings-label { font-size: var(--fs-meta-sm); color: var(--muted); }
   .project-settings-input { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: calc(6px * var(--ui-scale)); padding: calc(4px * var(--ui-scale)); font: inherit; min-width: 0; max-width: 100%; }
   textarea.project-settings-input { min-height: calc(48px * var(--ui-scale)); resize: vertical; }
+  .project-settings-check { justify-self: start; margin: 0; }
   .project-settings-hint, .project-settings-moving, .project-settings-home-line { margin: 0; color: var(--muted); font-size: var(--fs-meta-sm); }
   .project-settings-warning, .project-settings-stuck { margin: 0; color: var(--danger); font-size: var(--fs-meta-sm); }
   .project-settings-actions { display: flex; flex-wrap: wrap; gap: calc(8px * var(--ui-scale)); }

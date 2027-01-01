@@ -1,5 +1,7 @@
 'use strict';
 
+import { isRelayStoppingWorkers } from './session-worker-stop-service.mjs';
+
 function normalizeSessionId(value) {
   const text = String(value || '').trim();
   return text || null;
@@ -711,6 +713,9 @@ export function createSessionWorkerSupervisor({
     if (!sessionId) {
       return { ok: false, error: 'missing-session-id', worker: null };
     }
+    // A shutdown waits for its workers to stop (relay-restart-control.mjs):
+    // no worker starts meanwhile, and the rows stay queued for the next start.
+    if (isRelayStoppingWorkers()) return { ok: false, error: 'relay-stopping', worker: registry.getWorker(sessionId) || null };
 
     const killedResult = () => ({
       ok: false,

@@ -124,7 +124,7 @@ const SESSION_LOCK_LABELS = {
   'openai-api': 'OpenAI API (Claude Code engine)', // i18n-ignore: a product name
   gemini: 'Gemini API',
   'claude-cloud': `${CLAUDE_CLOUD_MARKER} Claude Cloud`, // i18n-ignore: a product name
-  'gemini-plan': 'Gemini (Google AI plan)', // i18n-ignore: a product name
+  'gemini-plan': 'Antigravity (Google AI plan)', // i18n-ignore: a product name
   'openai-codex': 'OpenAI API',
   'codex-plan': 'Codex',
   qwen: 'Qwen Image', // i18n-ignore: a product name

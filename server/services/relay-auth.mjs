@@ -4,28 +4,33 @@ import crypto from 'node:crypto';
 
 import { createFixedWindowRateLimiter } from './rate-limit-service.mjs';
 import { cookieValues as defaultCookieValues } from './cookie-header.mjs';
-import { createLocalRequestCheck, expressRequestView, isSameOriginRequest } from './request-boundary.mjs';
+import { cliForwardingHeaderOf, createLocalRequestCheck, expressRequestView, isSameOriginRequest } from './request-boundary.mjs';
 import { principalLabel, principalOf, tagPrincipal } from './relay-principal.mjs';
 import {
   AGENT_TOKEN_KINDS,
   AGENT_TOKEN_PREFIX,
   BROWSER_SESSION_PREFIX,
   PEER_KEY_PREFIX,
+  RELAY_PAIR_CODE_PREFIX,
   SESSION_PROOF_HEADER,
   SIGNIN_CODE_PREFIX,
   STEP_TOKEN_PREFIX,
 } from '../../shared/relay-credentials.mjs';
 import {
+  AUTH_AGENT_FILE_ROUTES_MESSAGE,
   AUTH_AGENT_TOKEN_HINT,
+  AUTH_AGENT_TOKEN_REMOTE_MESSAGE,
   AUTH_COOKIE_UPGRADE_MESSAGE,
   AUTH_CROSS_SITE_MESSAGE,
   AUTH_ERROR_CODES,
   AUTH_FILE_CAPABILITY_MESSAGE,
+  AUTH_PAIR_CODE_MESSAGE,
   AUTH_PERSON_REQUIRED_MESSAGE,
   AUTH_SESSION_PROOF_MESSAGE,
   AUTH_SIGNED_OUT_MESSAGE,
   AUTH_UPGRADE_PENDING_MESSAGE,
   ROUTE_ACCESS,
+  isAgentFileRoute,
   isCookieOnlyRoute,
   isFileCapabilityRoute,
   internalCallAllowed,
@@ -99,6 +104,16 @@ const PEER_KEY_CHECK_ROUTE = 'GET /api/remote-relays/peer-key/check';
 // The one route a step token opens; the route itself admits step_result for
 // this relay alone (remote-relay-routes.mjs).
 const STEP_TOKEN_ROUTE = 'POST /api/remote-relays/tool';
+// The routes a relay pairing code (oarrc1_) opens, whatever the policy says:
+// the probe, the introduction and the keys of the one relay it pairs.
+export const PAIR_CODE_ROUTES = Object.freeze([
+  'GET /api/relay/identity',
+  'POST /api/remote-relays/pair',
+  'POST /api/remote-relays/peer-key',
+  'POST /api/remote-relays/peer-key/request',
+  'POST /api/remote-relays/peer-key/inbound',
+]);
+const PAIR_CODE_ROUTE_SET = new Set(PAIR_CODE_ROUTES);
 const PEER_SCOPE_MESSAGE = 'A paired relay\'s key opens only the routes relays call each other on; this is not one of them.';
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // The old-cookie trade: one session per old cookie and device. A second
@@ -185,6 +200,9 @@ export function createRelayAuth({
   verifyStepToken = () => null,
   // Peer keys: `(value, req) => ({ entryId, relayId, name, url, epoch, ... }) | null`.
   resolvePeerKey = null,
+  // Relay pairing codes: `(value) => ({ codeId, entryId, relayId }) | null`
+  // (createRelayPairCodes in remote-relay-pairing.mjs). Never a peer.
+  resolvePairCode = null,
   // Runs once a principal passed the route policy: `(req, res, principal)`
   // → true after it answered a refusal (origin binding's claim checks).
   afterPrincipal = null,
@@ -215,6 +233,11 @@ export function createRelayAuth({
   allowedOrigins = [],
   localRequestCheck = createLocalRequestCheck(),
   lockout = createAuthFailureLockout(),
+  // Wrong relay pairing codes (oarrc1_) count here, per client address, and
+  // never in `lockout`: a flood of them locks out neither the person's
+  // sign-in nor any other credential (the open code counts them too, and
+  // ends at its limit: remote-relay-pairing.mjs).
+  pairCodeLockout = createAuthFailureLockout(),
   policyFor = routePolicyFor,
   cookieOnlyRoute = isCookieOnlyRoute,
   fileCapabilityRoute = isFileCapabilityRoute,
@@ -294,6 +317,14 @@ export function createRelayAuth({
     return peer ? { ...peer, kind: 'peer', via: 'bearer' } : null;
   }
 
+  // Its own kind, set here: never through peerPrincipal (a peer's routes).
+  function pairCodePrincipal(value) {
+    if (typeof resolvePairCode !== 'function') return null;
+    let code = null;
+    try { code = resolvePairCode(value); } catch { code = null; }
+    return code?.codeId ? { codeId: code.codeId, entryId: code.entryId || null, relayId: code.relayId || null, kind: 'pairing', via: 'bearer' } : null;
+  }
+
   function ownerMatches(value) {
     try { return ownerCheck(value) === true; } catch { return false; }
   }
@@ -302,6 +333,7 @@ export function createRelayAuth({
     return value.startsWith(AGENT_TOKEN_PREFIX)
       || value.startsWith(STEP_TOKEN_PREFIX)
       || value.startsWith(PEER_KEY_PREFIX)
+      || value.startsWith(RELAY_PAIR_CODE_PREFIX)
       || value.startsWith(BROWSER_SESSION_PREFIX)
       || value.startsWith(SIGNIN_CODE_PREFIX);
   }
@@ -312,6 +344,7 @@ export function createRelayAuth({
     if (value.startsWith(AGENT_TOKEN_PREFIX)) return agentPrincipal(value);
     if (value.startsWith(STEP_TOKEN_PREFIX)) return stepPrincipal(value);
     if (value.startsWith(PEER_KEY_PREFIX)) return peerPrincipal(value, req);
+    if (value.startsWith(RELAY_PAIR_CODE_PREFIX)) return pairCodePrincipal(value);
     // Browser sessions and sign-in codes are never Bearer credentials (a
     // code is taken by the sign-in route alone).
     if (value.startsWith(BROWSER_SESSION_PREFIX) || value.startsWith(SIGNIN_CODE_PREFIX)) return null;
@@ -567,11 +600,19 @@ export function createRelayAuth({
       res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
       return true;
     }
+    // A relay pairing code: PAIR_CODE_ROUTES alone, whatever the policy says.
+    if (principal.kind === 'pairing') {
+      if (PAIR_CODE_ROUTE_SET.has(routeKeyOf(req))) return false;
+      logRefusal('pairing code', req, principal);
+      res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
+      return true;
+    }
     const policy = policyFor(req?.method, req?.route?.path);
     if (principal.kind === 'agent') {
       if (policy.agent !== ROUTE_ACCESS.deny) return false;
       logRefusal('agent', req, principal);
-      res.status(403).json({ error: AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
+      const files = isAgentFileRoute(req?.method, req?.route?.path);
+      res.status(403).json({ error: files ? AUTH_AGENT_FILE_ROUTES_MESSAGE : AUTH_PERSON_REQUIRED_MESSAGE, code: AUTH_ERROR_CODES.personRequired });
       return true;
     }
     if (principal.kind === 'peer') {
@@ -611,10 +652,53 @@ export function createRelayAuth({
     return true;
   }
 
+  // A pairing-code bearer from a client past its own limit (429); the
+  // person's lockout is not consulted for it, nor added to.
+  function pairCodeLockoutRefusal(res, lockoutKey, presented) {
+    if (!lockoutKey || !String(presented || '').startsWith(RELAY_PAIR_CODE_PREFIX)) return false;
+    const state = pairCodeLockout.check(lockoutKey);
+    if (state.ok) return false;
+    res.setHeader('Retry-After', String(state.retryAfterSeconds));
+    res.status(429).json(lockedPayload(state.retryAfterSeconds));
+    return true;
+  }
+
   function countFailure(req, lockoutKey, presented) {
     if (!lockoutKey || !presented) return;
-    const state = lockout.recordFailure(lockoutKey, presented);
+    const limiter = String(presented).startsWith(RELAY_PAIR_CODE_PREFIX) ? pairCodeLockout : lockout;
+    const state = limiter.recordFailure(lockoutKey, presented);
     if (!state.ok) noteLocked(lockoutKey, state, `${req.method || 'request'} ${req.path || req.url || ''}`.trim());
+  }
+
+  // An agent or step token works only from the relay's own host: not over a
+  // tunnel, a proxy or from another machine (request-boundary.mjs
+  // isTrulyLocal), and with no proxy header at all, X-Forwarded-Proto
+  // included (a same-host proxy may send only that). Judged by the token's
+  // shape before it is checked, so a valid token and a wrong one get the same
+  // answer everywhere (the gate, the sign-in route, the socket handshake):
+  // counted like a wrong token, logged once a minute per reason.
+  function agentTokenShaped(value) {
+    const text = String(value || '');
+    return text.startsWith(AGENT_TOKEN_PREFIX) || text.startsWith(STEP_TOKEN_PREFIX);
+  }
+
+  /** Why an agent-shaped token is refused here (logged), or null when the request is from this host. */
+  function remoteAgentRefusal(req, lockoutKey, presented) {
+    const proxied = cliForwardingHeaderOf(req);
+    if (!proxied && localRequestCheck.isTrulyLocal(req)) return null;
+    countFailure(req, lockoutKey, presented);
+    let why = null;
+    try { why = localRequestCheck.explain(req); } catch { why = null; }
+    why ??= { reason: 'forwarded', header: proxied };
+    const reason = why?.header ? `${why.reason}: ${why.header}` : (why?.reason || 'not local');
+    if (refusalLog.consume(`agent token remote ${reason}`).ok) logger?.warn?.(`[auth] agent token refused: not from this host (${reason})`);
+    return reason;
+  }
+
+  function refuseRemoteAgent(req, res, lockoutKey, presented) {
+    if (!agentTokenShaped(presented) || !remoteAgentRefusal(req, lockoutKey, presented)) return false;
+    res.status(401).json({ error: AUTH_AGENT_TOKEN_REMOTE_MESSAGE, code: AUTH_ERROR_CODES.agentTokenRemote });
+    return true;
   }
 
   function refuseFileCapability(req, res, principal) {
@@ -675,8 +759,11 @@ export function createRelayAuth({
     }
     const lockoutKey = lockoutKeyOf(req);
     if (lockoutRefusal(res, lockoutKey)) return;
+    if (pairCodeLockoutRefusal(res, lockoutKey, bearerToken(req?.headers))) return;
     // The token is intentionally NOT read from req.body (an easy CSRF/logging
     // vector) nor from the query string (see the top of this file).
+    // On the shape, before any lookup: as fast for a valid token as a wrong one.
+    if (refuseRemoteAgent(req, res, lockoutKey, bearerToken(req?.headers))) return;
     const { principal, presented, source, cookie, row, proofOk } = resolvePrincipal(req);
     countMisses(req, lockoutKey, cookie);
     if (principal) {
@@ -729,10 +816,11 @@ export function createRelayAuth({
       res.status(401).json({ error: AUTH_SIGNED_OUT_MESSAGE, code: AUTH_ERROR_CODES.signedOut });
       return;
     }
-    // A script that read the token from the config gets told where it went.
-    // A browser (it sends Sec-Fetch-*) just gets the sign-in answer.
+    // A script on this host is told where the token went; anyone else, and a
+    // browser (it sends Sec-Fetch-*), gets the plain answer.
     if (!presented && !headerText(req?.headers?.['sec-fetch-site'])) {
-      res.status(401).json({ error: AUTH_AGENT_TOKEN_HINT, code: AUTH_ERROR_CODES.unauthorized });
+      const local = !cliForwardingHeaderOf(req) && localRequestCheck.isTrulyLocal(req);
+      res.status(401).json({ error: local ? AUTH_AGENT_TOKEN_HINT : 'Unauthorized', code: AUTH_ERROR_CODES.unauthorized });
       return;
     }
     res.status(401).json({ error: 'Unauthorized' });
@@ -752,8 +840,10 @@ export function createRelayAuth({
    *     gets 409 AUTH_UPGRADE_PENDING and makes nothing (the browser's other
    *     tab is getting the first one), a later one replaces the first.
    * A sign-in by token or code over this browser's earlier session signs
-   * that one out. Wrong values count toward the lockout; an agent or a
-   * paired relay is refused (403), not counted.
+   * that one out. Wrong values count toward the lockout. An agent or step
+   * token from another host gets the gate's 401 AUTH_AGENT_TOKEN_REMOTE,
+   * valid or not, and counts; from this host a valid one, or a paired
+   * relay, is refused (403), not counted.
    */
   function signIn(req, res) {
     res.setHeader('Cache-Control', 'no-store');
@@ -826,6 +916,12 @@ export function createRelayAuth({
       if (used?.ok !== true) return fail(bearer);
       return issue(used.via === 'terminal' ? 'terminal' : 'code');
     }
+    // A relay pairing code pasted here: said so, not counted, not spent.
+    if (bearer.startsWith(RELAY_PAIR_CODE_PREFIX)) {
+      res.status(400).json({ error: AUTH_PAIR_CODE_MESSAGE, code: AUTH_ERROR_CODES.pairCode });
+      return;
+    }
+    if (refuseRemoteAgent(req, res, lockoutKey, bearer)) return;
     if (bearer.startsWith(AGENT_TOKEN_PREFIX)) {
       const agent = agentPrincipal(bearer);
       if (!agent) return fail(bearer);
@@ -877,7 +973,8 @@ export function createRelayAuth({
   function socketAuth(socket) {
     const handshakeToken = String(socket?.handshake?.auth?.token || '').trim();
     if (handshakeToken) {
-      const principal = bearerPrincipal(handshakeToken);
+      // A pairing code is not looked up here (it would spend one of its calls).
+      const principal = handshakeToken.startsWith(RELAY_PAIR_CODE_PREFIX) ? null : bearerPrincipal(handshakeToken);
       return { principal: principal?.kind === 'owner' ? principal : null, cookieWithoutProof: false, oldCookie: false, misses: [] };
     }
     const cookie = sessionCookie(socket?.request?.headers, String(socket?.handshake?.auth?.proof || '').trim());
@@ -918,6 +1015,13 @@ export function createRelayAuth({
         return;
       }
     }
+    const handshakeToken = String(socketAuthToken(socket) || '').trim();
+    if (agentTokenShaped(handshakeToken) && remoteAgentRefusal(rawReq, lockoutKey, handshakeToken)) {
+      const error = new Error('Unauthorized');
+      error.data = { code: AUTH_ERROR_CODES.agentTokenRemote };
+      next(error);
+      return;
+    }
     const { principal, cookieWithoutProof, oldCookie, misses } = socketAuth(socket);
     if (lockoutKey) {
       for (const value of misses) {
@@ -940,10 +1044,20 @@ export function createRelayAuth({
       return;
     }
     const token = String(socketAuthToken(socket) || '').trim();
-    // A genuine agent token, step token or peer key is not a wrong guess: refused, not
-    // counted (paired relays use HTTP only).
+    // From this host, a genuine agent token, step token or peer key is not a
+    // wrong guess: refused, not counted (paired relays use HTTP only).
     if ((token.startsWith(AGENT_TOKEN_PREFIX) && agentPrincipal(token)) || (token.startsWith(STEP_TOKEN_PREFIX) && stepPrincipal(token))
       || (token.startsWith(PEER_KEY_PREFIX) && peerPrincipal(token))) {
+      const error = new Error('Unauthorized');
+      error.data = { code: AUTH_ERROR_CODES.personRequired };
+      next(error);
+      return;
+    }
+    // A pairing code never opens a socket (HTTP pairing routes only) and is
+    // not looked up: one there counts on the pairing codes' limiter, never
+    // the person's.
+    if (token.startsWith(RELAY_PAIR_CODE_PREFIX)) {
+      if (lockoutKey) pairCodeLockout.recordFailure(lockoutKey, token);
       const error = new Error('Unauthorized');
       error.data = { code: AUTH_ERROR_CODES.personRequired };
       next(error);
@@ -973,5 +1087,6 @@ export function createRelayAuth({
     socketPrincipal,
     tagSocket,
     lockout,
+    pairCodeLockout,
   };
 }

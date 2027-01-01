@@ -23,7 +23,9 @@
 //
 // prints the tarball's path; publish exactly that file (`npm publish <tgz>`).
 // The tarball's CHANGELOG.md is the commit's, cut to [Unreleased] and the
-// newest releases with a link to the full one (changelog-trim.mjs).
+// newest releases with a link to the full one (changelog-trim.mjs); its
+// server/public/index.html has the inline style without comments,
+// indentation and blank lines (index-html-trim.mjs).
 // Before it packs, it runs the trust-downgrade check (npm-trust-check.mjs)
 // on that commit's locks and refuses to pack on a finding or a registry
 // document it cannot read; there is no switch to skip it.
@@ -36,6 +38,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { CHANGELOG, trimChangelog } from './changelog-trim.mjs';
+import { INDEX_HTML, trimIndexHtml } from './index-html-trim.mjs';
 import { assertTrustedTree } from './npm-trust-check.mjs';
 import { PNPM_LOCK, readPnpmLock, shrinkwrapFromPnpmLock } from './pnpm-lock.mjs';
 
@@ -139,6 +142,10 @@ export async function packRelease({
     if (manifest.files.includes(CHANGELOG) && fs.existsSync(changelog)) {
       fs.writeFileSync(changelog, trimChangelog(fs.readFileSync(changelog, 'utf8'), manifest));
     }
+    // The app shell ships its inline style trimmed (index-html-trim.mjs); the
+    // commit keeps the commented source.
+    const indexHtml = path.join(src, INDEX_HTML);
+    if (fs.existsSync(indexHtml)) fs.writeFileSync(indexHtml, trimIndexHtml(fs.readFileSync(indexHtml, 'utf8')));
     for (const line of await trustCheck(src, { fetchImpl, ...trustOptions }) || []) log(line);
 
     const dest = path.resolve(out || repo);

@@ -22,6 +22,7 @@ import path from 'path';
 
 import { diskBytes, freeBytes } from '../relay-heap-guard.mjs';
 import { RETRY_CODES, oneLine, renameWithRetry, sleepSync } from './database-file.mjs';
+import { tightenToOwnerOnly } from './data-dir-resolution.mjs';
 import { defaultIsProcessAlive, lockHolderMayRun, processIdentity } from './relay-singleton-guard.mjs';
 
 export const BACKUP_MANIFEST_FILE = 'db-backups.json';
@@ -555,11 +556,13 @@ export async function backupDatabase({
     });
   }
   try {
-    // Only the owner may look into a new backup folder.
+    // Only the owner may look into the backup folder.
     fsImpl.mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch (error) {
     return settled({ status: 'failed', reason: `${dir} could not be made (${error?.message || error})` });
   }
+  // One that was there looser is tightened, and said once; a backup is made either way.
+  try { tightenToOwnerOnly(dir, { fsImpl, platform, prefix: '[backup]', logger: { log: (line) => logger.warn?.(line) } }); } catch {}
   const name = backupName({ version, at, reason });
   const started = clock();
   let pendingFile = null;

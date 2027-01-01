@@ -77,7 +77,7 @@
   "journal.group.stopTurns_many": "{count} turns",
   "journal.group.stopTurns_one": "{count} turn",
   "journal.group.stopTurns_other": "{count} turns",
-  "journal.group.stopUnstoppable_many": "{count} tareas no tienen botón Detener; usa Terminar la sesión allí.",
+  "journal.group.stopUnstoppable_many": "{count} tareas no tienen botón Detener; usa Matar la sesión allí.",
   "journal.group.stopUnstoppable_one": "{count} tarea no tiene botón Detener; usa Matar la sesión allí.",
   "journal.group.stopUnstoppable_other": "{count} tareas no tienen botón Detener; usa Matar la sesión allí.",
   "journal.group.unfold": "Desplegar el grupo",

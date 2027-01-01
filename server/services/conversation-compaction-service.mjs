@@ -187,7 +187,7 @@ export function createConversationCompactionService({
     if (providerType === 'gemini-plan') {
       const settings = typeof getGeminiPlanSettings === 'function' ? getGeminiPlanSettings() : null;
       return settings?.enabled === true ? null : refusal(providerType, 'GEMINI_PLAN_NOT_CONFIGURED',
-        `Gemini (Google AI plan) is switched off on this relay, ${NOT_COMPACTED} Switch it on in Settings → Gemini → Google AI plan.`);
+        `Antigravity is switched off on this relay, ${NOT_COMPACTED} Switch it on in Settings → Gemini → Antigravity.`);
     }
     return refusal(providerType, COMPACT_NOT_SUPPORTED_CODE,
       `This chat's provider (${providerType.slice(0, 40)}) cannot start a new chat on this relay, so it cannot be compacted. Nothing was changed.`);

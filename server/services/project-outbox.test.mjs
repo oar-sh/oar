@@ -1664,6 +1664,33 @@ test('a row refused earlier in a queue is told once when the queue fails later i
   assert.equal(told.length, 1, 'told once, not again on the next pass');
 });
 
+test('a refused commit check is told with the words stored at the call; other codes, or none stored, keep the fixed reason', async () => {
+  const db = schemaDatabase();
+  const told = [];
+  const outbox = createProjectOutbox({
+    db,
+    relayEvents: () => ({ recordProjectOutbox: (entry) => told.push(entry) }),
+    now: () => Date.parse(AT),
+    setTimer: () => ({}),
+    clearTimer: () => {},
+    logger: quiet,
+  });
+  const codes = { 'w-1': E.commitCheckFailed, 'w-2': E.transition, 'w-3': E.commitCheckFailed };
+  outbox.setReplayer({ replay: async (row) => ({ applied: false, status: 409, code: codes[row.write_id] }), relayName: () => 'tin-test' });
+  const commitCheck = { result: 'missing', remote: 'origin', ref: 'refs/remotes/origin/main', commit: 'a'.repeat(40), checkedAt: AT };
+  const hint = 'The check read the checkout "/home/dev/src/quince" on this relay.';
+  outbox.enqueue({ home: IDS.tin, projectId: 'prj_a', writeId: 'w-1', action: 'update_slice', body: { args: {}, sliceId: 'slc_a', commitCheck, hint }, conversationId: 'c-b' });
+  outbox.enqueue({ home: IDS.tin, projectId: 'prj_b', writeId: 'w-2', action: 'update_slice', body: { args: {}, sliceId: 'slc_a', commitCheck, hint }, conversationId: 'c-b' });
+  outbox.enqueue({ home: IDS.tin, projectId: 'prj_c', writeId: 'w-3', action: 'update_slice', body: { args: {}, sliceId: 'slc_a', commitCheck, hint: '' }, conversationId: 'c-b' });
+  await outbox.pass();
+  const reasons = Object.fromEntries(told.map((entry) => [entry.detail.rows[0].writeId, entry.detail.rows[0].reason]));
+  assert.deepEqual(reasons, {
+    'w-1': `the commit check failed. ${hint}`,
+    'w-2': 'the slice is in another state now',
+    'w-3': 'the commit check failed',
+  });
+});
+
 test('telling a fate that throws ends no pass: the other queues are told and settled', async () => {
   const db = schemaDatabase();
   const tried = [];

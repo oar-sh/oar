@@ -22,6 +22,8 @@ import { AUTH_ERROR_CODES } from '../../shared/relay-route-policy.mjs';
 import { REMOTE_INBOUND_DISABLED_RESPONSE, readRemoteRelayRequest, remoteRelayInboundEnabled } from '../services/remote-relay-inbound.mjs';
 import { currentPeerPairing, principalOf } from '../services/relay-principal.mjs';
 import { createLocalRequestCheck, isCliOverLoopback } from '../services/request-boundary.mjs';
+import { reportedTunnelBase } from '../services/oar-cli-url.mjs';
+const AUTH_TERMINAL_ONLY_CODE = 'AUTH_TERMINAL_ONLY'; // auth-routes.mjs, the sign-in twin
 import { createSessionToolGate } from '../services/session-tool-gate.mjs';
 import { REMOTE_RELAY_NOTIFY_ACTION } from '../../shared/remote-relay-notify.mjs';
 import { importRelayRefusal } from '../services/project-import.mjs';
@@ -96,6 +98,11 @@ export function registerRemoteRelayRoutes(app, deps) {
     botNotify = null,
     // Straight over loopback (request-boundary.mjs): GET /api/remote-relays/local-list.
     isTrulyLocalRequest = createLocalRequestCheck().isTrulyLocal,
+    // The ready banner's data and the remote path: the tunnel address a
+    // pairing code's link uses when no public URL is set.
+    readyBanner = () => null,
+    remotePath = '',
+    logger = console,
   } = deps;
   // An import session's marker (session-project-ref.mjs): notify is refused there, as the dispatcher refuses its other actions.
   const projectRefs = db ? createSessionProjectRefs({ db, selfRelayId: () => registry?.instanceId?.() }) : null;
@@ -239,11 +246,53 @@ export function registerRemoteRelayRoutes(app, deps) {
   // POST /api/remote-relays/pair — another relay introduces itself.
   app.post('/api/remote-relays/pair', auth, async (req, res) => {
     try {
-      sendResult(res, await pairing.acceptPairing(req.body || {}));
+      sendResult(res, await pairing.acceptPairing(req.body || {}, principalOf(req)));
     } catch (error) {
       internalError(res, error, 'Pairing');
     }
   });
+
+  // `oar url --pair`: the cli agent token, straight over loopback, gets this
+  // relay's address with a pairing code for another relay's Add a relay. The
+  // address is the public URL set in Settings → Relays, else the tunnel's;
+  // never one from the request's headers. A new code replaces the open one.
+  app.post('/api/remote-relays/pair-codes/terminal', auth, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const principal = principalOf(req);
+    if (principal?.kind === 'owner' || principal?.kind === 'browser') {
+      return res.status(403).json({ error: 'Pairing codes are for the oar command on the relay\'s host (oar url --pair). In the web UI, add the other relay with its link in Settings → Relays.', code: AUTH_TERMINAL_ONLY_CODE });
+    }
+    if (!isCliOverLoopback(principal, req, { isTrulyLocal: isTrulyLocalRequest })) {
+      logger?.warn?.('[remote-relays] a pairing code was refused: not the oar command straight over loopback.');
+      return res.status(403).json({ error: 'Only the oar command, straight over loopback with no proxy in between, makes pairing codes (oar url --pair).', code: AUTH_ERROR_CODES.personRequired });
+    }
+    const pairCodes = pairing?.pairCodes;
+    if (!pairCodes) return res.status(503).json({ error: 'Pairing codes are unavailable' });
+    const address = pairCodeAddress();
+    if (!address) {
+      return res.status(409).json({ error: 'This relay has no address another relay reaches: set its public URL in Settings → Relays, or start a tunnel.', code: 'no-address' });
+    }
+    const minted = pairCodes.mint();
+    if (minted.limited) {
+      res.setHeader('Retry-After', String(minted.retryAfterSeconds));
+      logger?.warn?.('[remote-relays] a pairing code was refused: more than 3 in 10 minutes.');
+      return res.status(429).json({ error: `At most 3 pairing codes in 10 minutes. Try again in ${minted.retryAfterSeconds} s.`, retryAfterSeconds: minted.retryAfterSeconds });
+    }
+    logger?.log?.(`[remote-relays] a pairing code was made by the oar command (single use, until ${minted.expiresAt})`);
+    const url = new URL(address);
+    url.searchParams.set('token', minted.code);
+    res.json({ url: url.href, expiresAt: minted.expiresAt });
+  });
+
+  function pairCodeAddress() {
+    const publicUrl = String(registry.getSelfSettings?.()?.publicUrl || '').trim();
+    if (publicUrl) return publicUrl;
+    try {
+      return reportedTunnelBase({ readyBanner: readyBanner(), remotePath });
+    } catch {
+      return '';
+    }
+  }
 
   // POST /api/remote-relays/tool — every provider adapter's relay_tool call.
   app.post('/api/remote-relays/tool', auth, async (req, res) => {

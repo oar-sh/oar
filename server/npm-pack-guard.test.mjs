@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CHANGELOG, trimChangelog } from '../scripts/changelog-trim.mjs';
+import { INDEX_HTML, trimIndexHtml } from '../scripts/index-html-trim.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -28,7 +29,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const MAX_ENTRIES = 1302;
 // The size ceiling (20 MiB) is the same kind of budget, raised the same way.
 // It counts the shipped bytes: the dry run's unpacked size with the cut
-// changelog in place of the full one (shippedUnpackedSize). At this change
+// changelog in place of the full one and the trimmed index.html in place of
+// the checkout's (shippedUnpackedSize). At this change
 // the pack had 19,427,542 shipped bytes (1,543,978 free, 92.64 % used).
 // History: 6.25 MiB until 2026-10-07; 14 MiB with server/public/vendor
 // (2026-11-23); 18 MiB on 2026-12-25; then a few hundred bytes above each
@@ -227,13 +229,19 @@ const FORBIDDEN = [
   { name: 'secret-shaped file', pattern: /(token|secret|credential|apikey|api-key)[^/]*\.(json|txt|pem|key)$/i },
 ];
 
-/** The unpacked size of the release tarball: the dry run's, with the cut changelog. */
+/**
+ * The unpacked size of the release tarball: the dry run's, with the cut
+ * changelog and the trimmed index.html.
+ */
 function shippedUnpackedSize(pack) {
   const full = pack.files.find((f) => f.path === CHANGELOG);
   assert.ok(full, `the pack list has no ${CHANGELOG}`);
+  const shell = pack.files.find((f) => f.path === INDEX_HTML);
+  assert.ok(shell, `the pack list has no ${INDEX_HTML}`);
   const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
   const cut = Buffer.byteLength(trimChangelog(fs.readFileSync(path.join(repoRoot, CHANGELOG), 'utf8'), manifest));
-  return pack.unpackedSize - full.size + cut;
+  const trimmed = Buffer.byteLength(trimIndexHtml(fs.readFileSync(path.join(repoRoot, INDEX_HTML), 'utf8')));
+  return pack.unpackedSize - full.size + cut - shell.size + trimmed;
 }
 
 /**
@@ -356,9 +364,9 @@ test('npm tarball contains no secrets, state, or tests, and stays lean', () => {
     pack.entryCount <= MAX_ENTRIES,
     `tarball grew to ${pack.entryCount} entries (ceiling ${MAX_ENTRIES}) — raise deliberately or trim 'files'`,
   );
-  // The dry run packs the checkout with the full changelog; the release pack
-  // (scripts/pack-release.mjs) ships the cut copy instead, so the ceiling
-  // counts that copy's size in place of the full file's.
+  // The dry run packs the checkout with the full changelog and the commented
+  // index.html; the release pack (scripts/pack-release.mjs) ships the cut and
+  // trimmed copies instead, so the ceiling counts their sizes.
   const shipped = shippedUnpackedSize(pack);
   assert.ok(
     shipped <= MAX_UNPACKED_BYTES,

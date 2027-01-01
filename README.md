@@ -108,7 +108,7 @@ The runtime (the *provider* in the UI) is chosen in **New Chat** and stays fixed
 | [**Cursor**](docs/providers.md#cursor-agent-sdk) | Cursor's agent | A Cursor API key |
 | [**Grok**](docs/providers.md#grok-cli-acp) | xAI's Grok CLI | A Grok sign-in, made from **⚙️ Settings** |
 | [**DeepSeek**](docs/providers.md#deepseek) | Claude Code on your machine, thinking with DeepSeek's models | A DeepSeek API key |
-| [**Gemini (Google AI plan)**](docs/providers.md#gemini-google-ai-plan) | Google's agy CLI on your own Plus, Pro or Ultra plan, with a usage card and a quota check on a click (Linux x64 and Windows x64) | agy installed by you on the relay host, signed in from **⚙️ Settings** |
+| [**Antigravity (Google AI plan)**](docs/providers.md#antigravity-google-ai-plan) | Google's agy CLI on your own Plus, Pro or Ultra plan, with a usage card and a quota check on a click (Linux x64 and Windows x64) | agy installed by you on the relay host, signed in from **⚙️ Settings** |
 | [**Gemini API**](docs/providers.md#gemini-api) | Claude Code on your machine, thinking with Google's Gemini models | A Gemini API key from Google AI Studio |
 
 API keys are entered in **⚙️ Settings** and stay on the relay host. The Copilot, Claude and Grok CLIs can be [installed and updated from the browser](docs/providers.md#installing-a-provider-cli-from-the-relay), and Claude and Grok signed in to there too, so for them no shell on the host is needed; Copilot still wants one `copilot` login in a terminal. Each runtime discovers its own [models](docs/providers.md#models). The full picture of each runtime is in [Providers](docs/providers.md).

@@ -212,10 +212,35 @@ test.describe.serial("Settings → Security", () => {
 
   test("a new relay token: shown once, the old one refused, this browser stays signed in", async ({ browser }) => {
     const oldToken = relay.token;
-    await mainPage.locator("#security-rotate-btn").click();
-    await expect(mainPage.locator("#summary-modal-body")).toContainText(tEn("security.token.rotateConfirm"));
-    await mainPage.locator("#security-confirm-btn").click();
-    await expect(mainPage.locator("#summary-modal-title")).toHaveText(tEn("security.token.newTitle"));
+    // Another browser, signed in with a sign-in link: the ticked default signs it out.
+    const minted = await fetch(`${relay.baseUrl}/api/auth/signin-codes`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${oldToken}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    const { code } = await minted.json();
+    const another = await browser.newContext();
+    const anotherPage = await another.newPage();
+    try {
+      await anotherPage.goto(`${relay.baseUrl}/?signin=${encodeURIComponent(code)}`);
+      await waitForApp(anotherPage);
+      await openSecurity(mainPage);
+      await expect(sessionRows(mainPage)).toHaveCount(2);
+
+      await mainPage.locator("#security-rotate-btn").click();
+      await expect(mainPage.locator("#summary-modal-body")).toContainText(tEn("security.token.rotateConfirmBox"));
+      const box = mainPage.locator("#security-rotate-signout");
+      await expect(box).toBeChecked();
+      await expect(box.locator("xpath=..")).toContainText(tEn("security.token.signOutOthers"));
+      await mainPage.locator("#security-confirm-btn").click();
+      await expect(mainPage.locator("#summary-modal-title")).toHaveText(tEn("security.token.newTitle"));
+      await expect(mainPage.locator(".security-token-signed-out")).toHaveText(tEn("security.token.signedOut", { count: 1 }));
+      await anotherPage.evaluate(() => window.openSettingsModal("security"));
+      await expect(anotherPage.locator("#auth-gate")).toBeVisible();
+      await expect(anotherPage.locator("#auth-error")).toHaveText(tEn("app.auth.signedOut"));
+    } finally {
+      await another.close();
+    }
     await expect(mainPage.locator("#summary-modal-body")).toContainText(tEn("security.token.shownOnce"));
     await expect(mainPage.locator("#summary-modal-body")).toContainText(tEn("security.token.noAffected"));
     // The harness's own calls used the token without a browser page.

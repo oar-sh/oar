@@ -13,6 +13,7 @@ import {
   launchSessionCli,
   normalizeTmuxSessionName,
   resolveOpenAIWireApi,
+  tmuxSocketPathProblem,
   WORKER_SECRET_ENV_VARS,
   workerSecretEnvVarsFor,
 } from './session-worker-launch-service.mjs';
@@ -264,6 +265,101 @@ test('launchSessionCli uses tmux on posix and returns discovered worker pid', as
     shellCommand.endsWith(`exec ${shq(process.execPath)} ${shq(WORKER_SCRIPT)} --session-id ${shq('abc-123')}`),
     `unexpected tmux command: ${shellCommand}`,
   );
+});
+
+// A TMUX_TMPDIR that makes the socket path (<dir>/tmux-1000/default) this long.
+const tmuxTmpdirFor = (socketLength) => `/home/dev/${'d'.repeat(socketLength - '/home/dev//tmux-1000/default'.length)}`;
+// A realpath under which every absolute folder is there as written.
+const realAsWritten = (dir) => dir.replace(/(.)\/+$/, '$1');
+
+test('tmuxSocketPathProblem: 107 bytes are fine on Linux, 108 are not; macOS stops at 103', () => {
+  const problem = (dir, platform = 'linux') => tmuxSocketPathProblem({
+    env: dir === undefined ? {} : { TMUX_TMPDIR: dir }, platform, uid: 1000, realpathImpl: realAsWritten,
+  });
+  assert.equal(problem(tmuxTmpdirFor(107)), null);
+  assert.equal(problem(`${tmuxTmpdirFor(107)}/`), null);
+  const dir = tmuxTmpdirFor(108);
+  assert.equal(
+    problem(dir),
+    `tmux-socket-path-too-long: the tmux socket path ${dir}/tmux-1000/default is 108 bytes, `
+      + 'at most 107 (the Unix socket limit); set a shorter TMUX_TMPDIR',
+  );
+  assert.equal(problem(tmuxTmpdirFor(103), 'darwin'), null);
+  assert.match(problem(tmuxTmpdirFor(104), 'darwin'), /is 104 bytes, at most 103/);
+  assert.equal(problem(undefined), null);
+});
+
+test('tmuxSocketPathProblem leaves Windows and a process without a uid alone', () => {
+  const long = { TMUX_TMPDIR: tmuxTmpdirFor(300) };
+  assert.equal(tmuxSocketPathProblem({ env: long, platform: 'win32', uid: 1000, realpathImpl: realAsWritten }), null);
+  assert.equal(tmuxSocketPathProblem({ env: long, platform: 'linux', uid: undefined, realpathImpl: realAsWritten }), null);
+});
+
+test('tmuxSocketPathProblem takes /tmp, as tmux does, for a TMUX_TMPDIR that does not resolve or is not absolute', () => {
+  assert.equal(tmuxSocketPathProblem({
+    env: { TMUX_TMPDIR: `/nonexistent/${'a'.repeat(110)}` }, platform: 'linux', uid: 1000,
+  }), null);
+  const asked = [];
+  const realpathImpl = (dir) => { asked.push(dir); return dir; };
+  assert.equal(tmuxSocketPathProblem({
+    env: { TMUX_TMPDIR: `relative/${'a'.repeat(110)}` }, platform: 'linux', uid: 1000, realpathImpl,
+  }), null);
+  assert.deepEqual(asked, ['/tmp']);
+  const nothingResolves = () => { throw new Error('ENOENT'); };
+  assert.equal(tmuxSocketPathProblem({ env: {}, platform: 'linux', uid: 1000, realpathImpl: nothingResolves }), null);
+});
+
+test('tmuxSocketPathProblem measures the real path behind a symlinked TMUX_TMPDIR', { skip: process.platform === 'win32' }, () => {
+  const realDir = path.join(SCRATCH_DIR, 'r'.repeat(100));
+  fs.mkdirSync(realDir);
+  const link = path.join(SCRATCH_DIR, 'l');
+  fs.symlinkSync(realDir, link);
+  const problem = tmuxSocketPathProblem({ env: { TMUX_TMPDIR: link }, platform: 'linux', uid: 1000 });
+  assert.ok(problem?.includes(`${fs.realpathSync(realDir)}/tmux-1000/default`), problem);
+  assert.equal(tmuxSocketPathProblem({ env: { TMUX_TMPDIR: SCRATCH_DIR }, platform: 'linux', uid: 1000 }), null);
+});
+
+test('a tmux launch with a socket path over the limit fails at once, before tmux is asked to start anything', async () => {
+  const calls = [];
+  const logged = [];
+  await assert.rejects(launchSessionCli({
+    targetSessionId: 'abc-123',
+    processCwd: '/relay',
+    workspaceRoot: '/repo',
+    env: { ...WORKER_ENV, TMUX_TMPDIR: tmuxTmpdirFor(108) },
+    platform: 'linux',
+    getUid: () => 1000,
+    realpathImpl: realAsWritten,
+    execFileSyncImpl(command, args) {
+      calls.push(args[0]);
+      if (args[0] === '-V') return Buffer.from('tmux 3.6');
+      throw new Error(`unexpected tmux args: ${args.join(' ')}`);
+    },
+    spawnImpl() { throw new Error('no direct spawn under tmux'); },
+    allowProcessReuse: false,
+    createSecretEnvFileImpl() { throw new Error('no secret file for a launch that cannot start'); },
+    log: (line) => logged.push(line),
+  }), /^Error: tmux-socket-path-too-long: .* is 108 bytes, at most 107/);
+  assert.deepEqual(calls, ['-V']);
+  assert.match(logged.join('\n'), /cannot start: tmux-socket-path-too-long/);
+});
+
+test('a launch without tmux never checks the tmux socket path', async () => {
+  const asked = [];
+  const launched = await launchSessionCli({
+    targetSessionId: 'abc-123',
+    processCwd: '/relay',
+    workspaceRoot: '/repo',
+    env: { ...WORKER_ENV, PATH: process.env.PATH || '', TMUX_TMPDIR: tmuxTmpdirFor(300) },
+    platform: 'linux',
+    getUid: () => 1000,
+    realpathImpl: (dir) => { asked.push(dir); return dir; },
+    execFileSyncImpl() { throw new Error('missing tmux'); },
+    processInspector: { findProcessForSessionAsync: () => null },
+    spawnImpl: () => ({ pid: 4242, unref() {} }),
+  });
+  assert.equal(launched.launchMode, 'detached');
+  assert.deepEqual(asked, []);
 });
 
 test('buildTmuxWorkerShellCommand forwards the OAR MCP kill switch to workers', () => {

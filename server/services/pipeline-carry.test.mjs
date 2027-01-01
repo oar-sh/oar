@@ -4,7 +4,7 @@ import Database from 'better-sqlite3';
 
 import { applySchema } from '../db-schema.mjs';
 import { CARRY_LIMITS, carriedBlock, clipCarried, createCarry, withSentMessage } from './pipeline-carry.mjs';
-import { PIPELINE_MAINTAINER_MESSAGE_KIND, PIPELINE_STEP_MESSAGE_KIND, RELAY_EVENT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
+import { BOARD_FOLLOWUP_MESSAGE_KIND, HOST_SCRIPT_MESSAGE_KIND, PIPELINE_MAINTAINER_MESSAGE_KIND, PIPELINE_STEP_MESSAGE_KIND, RELAY_EVENT_MESSAGE_KIND } from '../../shared/relay-events.mjs';
 import { RELAY_SCHEDULE_MESSAGE_KIND } from '../../shared/relay-schedules.mjs';
 import { USAGE_LIMIT_KIND } from '../../shared/claude-usage-limit.mjs';
 import { RESTART_RESUME_KIND } from './restart-resume-service.mjs';
@@ -64,7 +64,7 @@ function relay() {
   return { db, message };
 }
 
-test('collect: after the step prompt, the owner\'s messages of the attempt\'s session (and of the session it continues in), not its prompt, an agent\'s, a reply or the pipeline\'s', () => {
+test('collect: after the step prompt, the user turns of the attempt\'s session (and of the session it continues in), not its prompt, a reply or the pipeline\'s', () => {
   const { db, message } = relay();
   message('conv-old', 'before the step', '2026-12-20T09:59:00.000Z');
   const prompt = message('conv-old', 'work on a', '2026-12-20T10:00:00.000Z', { kind: 'pipeline-step' });
@@ -83,12 +83,13 @@ test('collect: after the step prompt, the owner\'s messages of the attempt\'s se
   };
   assert.deepEqual(carry.collect([row]).map((one) => `${one.by}: ${one.text}`), [
     'owner: typed by the owner',
+    'agent: an agent',
     'maintainer: the maintainer',
     'owner: after a compaction',
   ]);
   // No prompt id: from the step's start.
   const started = { ...row, handler_json: '{}', started_at: '2026-12-20T09:58:00.000Z' };
-  assert.deepEqual(carry.collect([started]).map((one) => one.text), ['before the step', 'typed by the owner', 'after a compaction']);
+  assert.deepEqual(carry.collect([started]).map((one) => one.text), ['before the step', 'typed by the owner', 'an agent', 'after a compaction']);
   // No session (a script step): nothing.
   assert.deepEqual(carry.collect([{ ...row, conversation_id: null, handler_json: null }]), []);
 });
@@ -136,6 +137,25 @@ test('collect: a failed attempt keeps what the owner typed after its end, up to 
   assert.deepEqual(texts({ ...failed, state: 'succeeded', superseded_at: '2026-12-20T10:04:00.000Z' }), ['during the attempt']);
 });
 
+test('collect: a failed attempt ends where the next attempt starts, so a later segment\'s text in the same session is not carried', () => {
+  // A1 fails, Retry, A2 succeeds, B runs in the same conversation, the owner
+  // types to B, B sends back to A (superseding A1 and A2): A3 is not told "to B".
+  const { db, message } = relay();
+  message('conv-old', 'to A1', '2026-12-20T10:03:00.000Z');
+  message('conv-old', 'to B', '2026-12-20T10:20:00.000Z');
+  const carry = createCarry({ db });
+  const sent = '2026-12-20T10:30:00.000Z';
+  const a1 = { attempt: 1, state: 'failed', conversation_id: 'conv-old', started_at: '2026-12-20T10:00:00.000Z', ended_at: '2026-12-20T10:02:00.000Z', superseded_at: sent, handler_json: '{}' };
+  const a2 = { attempt: 2, state: 'succeeded', conversation_id: 'conv-old', created_at: '2026-12-20T10:04:00.000Z', started_at: '2026-12-20T10:05:00.000Z', ended_at: '2026-12-20T10:10:00.000Z', superseded_at: sent, handler_json: '{}' };
+  const texts = (rows) => carry.collect(rows).map((one) => one.text);
+  assert.deepEqual(texts([a2, a1]), ['to A1']);
+  // A next attempt cancelled before it started: bounded by its created_at.
+  message('conv-old', 'between', '2026-12-20T10:04:30.000Z');
+  assert.deepEqual(texts([a1, { ...a2, started_at: null }]), ['to A1']);
+  // A lone failed attempt (the Retry that is starting now) stays open up to its send-back.
+  assert.deepEqual(texts([a1]), ['to A1', 'between', 'to B']);
+});
+
 test('collect: a user row with any kind is the relay\'s own and stays out, whatever the kind', () => {
   const kinds = [
     RELAY_EVENT_MESSAGE_KIND,
@@ -153,4 +173,34 @@ test('collect: a user row with any kind is the relay\'s own and stays out, whate
     const row = { attempt: 1, conversation_id: 'conv-old', started_at: '2026-12-20T10:00:00.000Z', handler_json: '{}' };
     assert.deepEqual(createCarry({ db }).collect([row]).map((one) => one.text), ['typed by the owner'], kind);
   }
+});
+
+test('collect: a host script\'s send and another agent\'s are "agent", a plan card\'s follow-up "plan card", never "owner"', () => {
+  const { db, message } = relay();
+  message('conv-old', 'typed by the owner', '2026-12-20T10:01:00.000Z');
+  message('conv-old', 'from a host script', '2026-12-20T10:02:00.000Z', { kind: HOST_SCRIPT_MESSAGE_KIND });
+  message('conv-old', 'the card text', '2026-12-20T10:03:00.000Z', { kind: BOARD_FOLLOWUP_MESSAGE_KIND });
+  message('conv-old', 'from another relay', '2026-12-20T10:04:00.000Z', { origin: '{"relayName":"relay A"}' });
+  message('conv-old', 'an event', '2026-12-20T10:05:00.000Z', { kind: RELAY_EVENT_MESSAGE_KIND, origin: '{"relayName":"relay A"}' });
+  message('conv-old', 'a step prompt', '2026-12-20T10:06:00.000Z', { kind: PIPELINE_STEP_MESSAGE_KIND });
+  const row = { attempt: 1, conversation_id: 'conv-old', started_at: '2026-12-20T10:00:00.000Z', handler_json: '{}' };
+  const carried = createCarry({ db }).collect([row]);
+  assert.deepEqual(carried.map((one) => `${one.by}: ${one.text}`), [
+    'owner: typed by the owner',
+    'agent: from a host script',
+    'card: the card text',
+    'agent: from another relay',
+  ]);
+  assert.deepEqual(carriedBlock(carried).split('\n').slice(1), [
+    '— owner, 2026-12-20 10:01: typed by the owner',
+    '— agent, 2026-12-20 10:02: from a host script',
+    '— plan card, 2026-12-20 10:03: the card text',
+    '— agent, 2026-12-20 10:04: from another relay',
+  ]);
+  // A kept message keeps its label; an unknown or inherited one is the maintainer's.
+  const kept = (by) => JSON.stringify({ __executor: { sentMessages: [{ at: '2026-12-20T09:00:00.000Z', by, text: 'kept' }] } });
+  for (const [by, want] of [['agent', 'agent'], ['card', 'card'], ['constructor', 'maintainer'], ['someone', 'maintainer']]) {
+    assert.equal(createCarry({ db }).collect([{ attempt: 1, conversation_id: '', handler_json: kept(by) }])[0].by, want, by);
+  }
+  assert.equal(carriedBlock([{ at: 'a', by: 'toString', text: 'x' }]), `${HEAD}\n— maintainer, a: x`);
 });

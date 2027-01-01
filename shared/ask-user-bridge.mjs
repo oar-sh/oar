@@ -55,7 +55,9 @@ export function createAskUserBridge({
   // elicitation may carry its own deadline). Additive: existing callers pass
   // only `signal` and behave exactly as before.
   // The wait survives a relay that is briefly not there (question-wait.mjs).
-  function waitForRelayQuestionAnswer(questionId, { signal, timeoutMs } = {}) {
+  // `reportExpiry`: a person-only card the relay expired first is reported
+  // back, so the relay notes it closed unanswered (question-wait.mjs).
+  function waitForRelayQuestionAnswer(questionId, { signal, timeoutMs, reportExpiry = false } = {}) {
     return waitForRelayQuestion({
       api,
       questionId,
@@ -64,6 +66,7 @@ export function createAskUserBridge({
       sleep,
       signal,
       dbg,
+      reportExpiry,
     });
   }
 
@@ -114,7 +117,7 @@ export function createAskUserBridge({
     };
     const questionId = await createRelayQuestion({ api, payload: questionPayload, sleep, signal, dbg });
     dbg('relay question created', questionId, 'prompt=', entry.question.slice(0, 80));
-    return waitForRelayQuestionAnswer(questionId, { signal, timeoutMs: askTimeoutMs });
+    return waitForRelayQuestionAnswer(questionId, { signal, timeoutMs: askTimeoutMs, reportExpiry: personOnly === true });
   }
 
   async function handleAskUserQuestion(input, { signal, source, rationale, allowFreeform, kind, personOnly, timeoutMs } = {}) {

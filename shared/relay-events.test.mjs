@@ -140,6 +140,26 @@ test('question_answered is urgent, taken under question_asked, and never named i
   assert.equal(relayEventTypesTake(['turn_end', 'error'], { type: 'question_answered' }), false);
 });
 
+test('a Safety check that closed unanswered reads as such, not as the user\'s answer', () => {
+  const expiry = {
+    questionId: 'card-fixture-1',
+    prompt: 'Safety check',
+    status: 'timed_out',
+    dismissed: true,
+    answer: 'Safety check closed after 10 min with no answer; the command was denied',
+    personOnly: true,
+  };
+  const line = formatRelayEventLine(event('question_answered', expiry));
+  assert.equal(line, '[relay event] session "Orbit camera" (conv-fixture-orbit): question_answered (question_id card-fixture-1) "Safety check" → no answer came in time: "Safety check closed after 10 min with no answer; the command was denied"');
+  assert.doesNotMatch(line, /the user answered/);
+  // An older relay's formatter does not read status: it sees the dismissal.
+  const { status, ...asOlderRelayReadsIt } = expiry;
+  assert.equal(status, 'timed_out');
+  const older = formatRelayEventLine(event('question_answered', asOlderRelayReadsIt));
+  assert.match(older, /→ the user dismissed it without an answer/);
+  assert.doesNotMatch(older, /the user answered/);
+});
+
 test('a question_answered line names the question, the answer and the option, on one line', () => {
   const answered = formatRelayEventLine(event('question_answered', {
     questionId: 'ask_fixture01',

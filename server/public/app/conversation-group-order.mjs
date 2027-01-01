@@ -71,6 +71,35 @@ export function compareGroupMembers(a, b) {
   return rowId(b).localeCompare(rowId(a));
 }
 
+const groupNameCollator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+
+/**
+ * The groups "Add to group" and "Move to another group" offer: every group
+ * the relay lists (idle, unloaded and archived-only ones too) and the loaded
+ * ones it lacks, A to Z by name (case aside, img2 before img10). A count is
+ * the relay's total where it has one. `nameOf` names a group.
+ */
+export function groupPickerChoices(listed, loaded, { currentGroupId = '', nameOf = (group) => toText(group?.name) } = {}) {
+  const byId = new Map();
+  for (const group of [...(Array.isArray(loaded) ? loaded : []), ...(Array.isArray(listed) ? listed : [])]) {
+    const id = toText(group?.id);
+    if (id) byId.set(id, { ...byId.get(id), ...group, id });
+  }
+  return [...byId.values()]
+    .map((group) => ({ id: group.id, name: nameOf(group), count: Number(group.memberCount) || 0, current: group.id === toText(currentGroupId) }))
+    .sort((a, b) => groupNameCollator.compare(a.name, b.name) || a.id.localeCompare(b.id));
+}
+
+/**
+ * A request's answer for a picker drawn before it came: the answer while
+ * `shown()` is still that same picker node, else null (closed, or another
+ * modal in its place; a failed request too).
+ */
+export async function whenStillShown(request, picker, shown) {
+  const answer = await Promise.resolve(request).catch(() => null);
+  return picker && shown() === picker ? answer : null;
+}
+
 function groupOf(groups, groupId) {
   if (!groups || !groupId) return null;
   if (typeof groups.get === 'function') return groups.get(groupId) || null;

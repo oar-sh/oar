@@ -903,8 +903,11 @@ test('a plain message from the linked Telegram chat reaches the agent as the use
   assert.equal(fx.repository.getMessageOrigin(body.messageId), null);
   // Kept as Telegram's, so the turn's reply goes back there in mode agent.
   assert.equal(fx.messageRow(body.messageId).via, 'telegram');
+  // The person's words: no kind, so a carried step labels them the owner's.
+  assert.equal(fx.messageRow(body.messageId).kind, null);
   const [userMessage] = fx.eventsNamed('user_message');
   assert.equal('origin' in userMessage.message, false);
+  assert.equal('kind' in userMessage.message, false);
   assert.equal(buildConversationMessages({ dbMessages: [fx.messageRow(body.messageId)] })[0].origin ?? null, null);
   // No unverified-origin answer fields.
   assert.equal('originVerified' in body, false);

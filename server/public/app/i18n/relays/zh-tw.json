@@ -26,7 +26,6 @@
   "relays.board.defaultTitle": "計畫已就緒，待審閱",
   "relays.board.dismissed": "已略過",
   "relays.board.submitFailed": "無法提交看板動作",
-  "relays.browsers.note": "每個中繼各自保有登入；此頁面無法看見它。",
   "relays.browsers.push": "在那裡開啟推播",
   "relays.browsers.pushTitle": "開啟 {name} 的通知設定",
   "relays.browsers.sameHost": "與此頁面同一主機、不同連接埠：瀏覽器對每個主機只保留一個登入，因此兩個中繼會在這裡互相登出。請用另一個位址開啟其中一個（其 tunnel，或本機上的另一個用 127.0.0.1）。",

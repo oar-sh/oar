@@ -13,7 +13,6 @@
   "images.api.keyAccepted_other": "OpenAI aceptó la clave ({count} modelos).",
   "images.api.keyBeforeOn": "Guarda una clave de API de OpenAI antes de activar los chats con el motor de Claude Code.",
   "images.api.keyRefused": "OpenAI rechazó la clave: {error}",
-  "images.api.keyTestFailed": "La prueba de la clave falló.",
   "images.api.leversReset": "Palancas de coste restablecidas a sus valores predeterminados.",
   "images.api.leversResetFailed": "No se pudieron restablecer las palancas de coste.",
   "images.api.loadFailed": "No se pudieron cargar los ajustes del motor de Claude Code.",

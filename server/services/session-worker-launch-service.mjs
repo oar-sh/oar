@@ -640,6 +640,37 @@ export function isTmuxAvailable({
   }
 }
 
+// A Unix socket path holds at most 108 bytes on Linux and 104 on macOS, the
+// NUL included (the relay smoke script checks its scratch folder the same way).
+const TMUX_SOCKET_PATH_MAX = { linux: 107, darwin: 103 };
+
+// The tmux server's socket under this environment, found as tmux finds it:
+// the first of TMUX_TMPDIR and /tmp that is absolute and resolves, taken as
+// its real path, then tmux-<uid>/default. A path over the limit makes
+// `tmux new-session` fail with no useful word; this says why first (null: no
+// problem, no tmux socket on this platform or without a uid, or no folder
+// that resolves, which tmux reports itself).
+export function tmuxSocketPathProblem({
+  env = process.env,
+  platform = process.platform,
+  uid = null,
+  realpathImpl = fs.realpathSync,
+} = {}) {
+  if (platform === 'win32' || uid === undefined || uid === null) return null;
+  let base = null;
+  for (const dir of [String(env?.TMUX_TMPDIR || ''), '/tmp']) {
+    if (!dir.startsWith('/')) continue;
+    try { base = String(realpathImpl(dir)); break; } catch {}
+  }
+  if (!base) return null;
+  const socketPath = `${base}/tmux-${uid}/default`;
+  const limit = TMUX_SOCKET_PATH_MAX[platform] ?? TMUX_SOCKET_PATH_MAX.linux;
+  const length = Buffer.byteLength(socketPath);
+  if (length <= limit) return null;
+  return `tmux-socket-path-too-long: the tmux socket path ${socketPath} is ${length} bytes, `
+    + `at most ${limit} (the Unix socket limit); set a shorter TMUX_TMPDIR`;
+}
+
 export function tmuxSessionExists(sessionName, {
   execFileSyncImpl = execFileSync,
 } = {}) {
@@ -1142,6 +1173,10 @@ export async function launchSessionCli({
   // Under a systemd user service: puts the worker in a scope of its own
   // (worker-scope.mjs). None: the worker starts as it is.
   workerScope = null,
+  // The user id in the tmux socket path (none: no socket check).
+  getUid = () => process.getuid?.(),
+  // Resolves the tmux socket folder as tmux does (fs.realpathSync).
+  realpathImpl = fs.realpathSync,
 } = {}) {
   const target = String(targetSessionId || '').trim();
   if (!target) throw new Error('missing-target-session-id');
@@ -1260,6 +1295,11 @@ export async function launchSessionCli({
     for (const key of WORKER_SECRET_ENV_VARS) delete tmuxEnv[key];
     for (const key of TMUX_WORKER_EXPORTED_ENV_VARS) delete tmuxEnv[key];
     delete tmuxEnv.PWD;
+    const socketProblem = tmuxSocketPathProblem({ env: tmuxEnv, platform, uid: getUid(), realpathImpl });
+    if (socketProblem) {
+      explain(`cannot start: ${socketProblem}`);
+      throw new Error(socketProblem);
+    }
     if (allowProcessReuse && !listedProcessIsNoWorker) {
       const existingPanePid = getTmuxPanePid(sessionName, { execFileSyncImpl });
       if (existingPanePid && isPidAlive(existingPanePid)) {

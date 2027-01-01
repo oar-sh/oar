@@ -9,6 +9,7 @@ import {
   itemUsage,
   itemUsageText,
   selectUsageTab,
+  sumsOf,
   usageCostText,
   usageModalBody,
   usageModalModel,
@@ -74,6 +75,15 @@ const modal = (data, options = {}) => usageModalModel(data, { now: NOW, ...optio
 const body = (data, options = {}) => usageModalBody(doc, { model: modal(data, options) });
 const tabsOf = (root) => [...root.querySelectorAll('[data-usage-tab]')].map((tab) => [tab.dataset.usageTab, tab.textContent, tab.getAttribute('aria-selected')]);
 const shownPanels = (root) => [...root.querySelectorAll('[data-usage-panel]')].filter((panel) => !panel.hidden).map((panel) => panel.dataset.usagePanel);
+
+test('usage: sumsOf adds items\' sums as one: turns add up, a token or cost field only where one counted it, part of the cost unknown if any', () => {
+  assert.deepEqual(sumsOf([
+    { turns: 2, inputTokens: 100, outputTokens: null, costUsd: 0.5, noCostTurns: 1 },
+    null,
+    { turns: 1, inputTokens: 50, estimateUsd: 0.25, costIncomplete: true },
+  ]), { turns: 3, inputTokens: 150, outputTokens: null, cacheTokens: null, costUsd: 0.5, estimateUsd: 0.25, noCostTurns: 1, costIncomplete: true });
+  assert.deepEqual(sumsOf([]), { turns: 0, inputTokens: null, outputTokens: null, cacheTokens: null, costUsd: null, estimateUsd: null, noCostTurns: 0, costIncomplete: false });
+});
 
 test('usage: counts and costs read short, an estimate says so, and no cost reads as a dash', () => {
   assert.deepEqual([null, 0, 980, 12_500, 999_999, 4_500_000, 2_000_000_000].map(usageTokenText), ['—', '0', '980', '12.5k', '1000k', '4.5M', '2B']);
@@ -141,13 +151,15 @@ test('usage: each relay\'s share; a sleeping one with its last known values and 
   assert.equal(model(unknown).relays[1], 'relay A: asleep, no usage known yet.');
   const cut = usagePage({}, (relays) => [relays[0], { ...relays[1], reachable: true, usage: share({ truncated: true }) }]);
   assert.equal(model(cut).relays[1], 'relay A: 2 turns · 900 input · 40 output · — cache · $0.40. Its oldest turns without a slice are left out.');
-  // A paired relay's view of the home's page: the home's share shows; a third relay's is on the home's page.
+  // A paired relay's view of the home's page: the home's share shows; a third relay's is on the home's
+  // page only if the home has one (it may need a newer OAR there, or know none yet), so the line promises none.
   const viewed = usagePage({}, (relays) => [{ ...relays[0], self: true }, { relayId: 'rly_home', name: 'relay B', home: true, reachable: true, usage: share() }, { relayId: 'rly_c', name: 'relay C', reachable: false, seenAt: null }, { relayId: 'rly_d', name: 'relay D', reachable: true, seenAt: null }]);
   assert.deepEqual(model({ ...viewed, homeRelayId: 'rly_home' }).relays.slice(1), [
     'relay B: 2 turns · 900 input · 40 output · — cache · $0.40.',
-    'relay C: asleep; its share shows on the home relay\'s page.',
-    'relay D: its share shows on the home relay\'s page.',
+    tEn('projects.usage.asleepOnHome', { name: 'relay C' }),
+    tEn('projects.usage.onHome', { name: 'relay D' }),
   ]);
+  for (const key of ['projects.usage.asleepOnHome', 'projects.usage.onHome']) assert.match(tEn(key, { name: 'relay C' }), /if the home relay has one/, key);
   // This relay alone: no share lines, and no Relays tab.
   assert.deepEqual(model(usagePage({}, (relays) => [relays[0]])).relays, []);
   assert.equal(modal(usagePage({}, (relays) => [relays[0]])).tabs.some((tab) => tab.id === 'relays'), false);

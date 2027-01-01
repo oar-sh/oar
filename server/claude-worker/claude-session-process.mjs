@@ -4412,14 +4412,14 @@ export function createClaudeSessionRunner({
         try {
           procRef.turn.pushUserMessage(pushedContent);
         } catch (pushError) {
-          // The stream ended under us (process wound down between the
-          // liveness check and the push): retire this context and respawn.
+          // The stream ended under us (process wound down between the liveness
+          // check and the push): retire this context and respawn, a fresh start included.
           procRef.pendingDelivered = procRef.pendingDelivered.filter((entry) => entry.ctx !== ctx);
           dbg('push raced process teardown', pushError?.message || String(pushError));
           if (proc === procRef) proc = null;
-          // Belt and braces: the stream was already ending, but make sure the
-          // superseded CLI cannot linger next to its replacement.
+          // Belt and braces: the superseded CLI cannot linger next to its replacement.
           try { procRef.turn.close?.(); } catch {}
+          modelSwitch.rearm(procRef);
           spawnProcess(message, { resume: delivery.resume() });
           continue;
         }

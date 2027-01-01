@@ -758,7 +758,7 @@ export function createProjectRemote({
       body: {
         args: { ...rest, project: ids.projectId, slice: ids.sliceId },
         rights: [],
-        ...(commitCheck ? { commitCheck, repo, ...(ids.targetBranch ? { targetBranch: ids.targetBranch } : {}) } : {}),
+        ...(commitCheck ? { commitCheck, repo, hint: refusalHint(commitCheck), ...(ids.targetBranch ? { targetBranch: ids.targetBranch } : {}) } : {}),
         sliceId: ids.sliceId,
         sliceKey: ids.sliceKey,
       },
@@ -823,7 +823,7 @@ export function createProjectRemote({
       body: {
         args: payload.args,
         rights: [],
-        ...(payload.commitCheck ? { commitCheck: payload.commitCheck, repo: plan.verify?.repo || null, ...(plan.verify?.targetBranch ? { targetBranch: plan.verify.targetBranch } : {}) } : {}),
+        ...(payload.commitCheck ? { commitCheck: payload.commitCheck, repo: plan.verify?.repo || null, hint: refusalHint(payload.commitCheck), ...(plan.verify?.targetBranch ? { targetBranch: plan.verify.targetBranch } : {}) } : {}),
         // A write with repo may not wait today (mayQueueSlice); should it,
         // its check waits under its own key, with no repo, and never becomes
         // the project's commit check on replay.

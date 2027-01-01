@@ -811,7 +811,8 @@ const MEASURED_FILE_LIMITS = Object.freeze(['maxBytes', 'mime', 'minWidth', 'max
 
 function checkFileRef(type, value, constraints, add, measure = null) {
   if (!isMap(value) || typeof value.relay !== 'string' || !value.relay || typeof value.path !== 'string' || !value.path) {
-    add(`expected a ${type === 'folder' ? 'folder' : 'file'} ref with relay and path`);
+    const bare = typeof value === 'string' ? '; a bare path is not one' : '';
+    add(`expected a ${type === 'folder' ? 'folder' : 'file'} ref with relay and path, as {"relay": "this", "path": "/home/dev/work/a.png"}${bare}`);
     return;
   }
   // A file this relay measures itself: its size, type and pixels from the

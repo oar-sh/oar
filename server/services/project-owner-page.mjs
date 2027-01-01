@@ -13,7 +13,8 @@
 //   counts }`. The home's registry ids and the relays' addresses are dropped.
 // - A third relay's session, card or group is never named: links to it keep
 //   their kind and the relay's name; claims, implementers and every other
-//   record of a session there keep the relay; group rows keep the relay.
+//   record of a session there keep the relay; group rows keep the relay. A
+//   note signed by an agent on another relay keeps that relay alone.
 // - Group rows: the home's carry their names; the viewer names its own
 //   (project-remote-page.mjs); a third relay's keep its name alone.
 // - What only the home does (the import, the repository proposal's session)
@@ -21,6 +22,7 @@
 //   against it.
 
 import { REMOTE_OWNER_WRITE_OPS, normalizeRemoteRelayPermission } from '../../shared/remote-relay-contract.mjs';
+import { AGENT_BYLINE_WITH_SESSION } from './project-actors.mjs';
 
 // The kinds of link that point at a session or a card on a relay.
 const SESSION_LINK_KINDS = new Set(['session', 'ask', 'question', 'board']);
@@ -29,8 +31,8 @@ const PROJECT_FIELDS = [
   'id', 'key', 'name', 'goal', 'state', 'pausedUntil', 'pauseNote', 'rules', 'repo', 'staleDays', 'stubFloor',
   'createdAt', 'updatedAt', 'archived', 'archivedAt', 'moving', 'version', 'moveStuck',
 ];
-// A record of a session (an actor, a claim, an implementer) names it by these.
-const SESSION_FIELDS = ['conversationId', 'calledAs', 'title', 'sessionTitle'];
+// A record of a session (an actor, a claim, an implementer, a live row) names it by these.
+const SESSION_FIELDS = ['conversationId', 'calledAs', 'title', 'sessionTitle', 'session', 'root'];
 // How deep a record is walked for sessions of a third relay.
 const DEPTH_MAX = 6;
 
@@ -71,6 +73,38 @@ export function ownerOpsFor(entry) {
 }
 
 /**
+ * What the home `homeId` answers the paired relay `viewer` names no session
+ * of a third relay: `strip` copies a value (null past `depthMax`), `refusal`
+ * a ProjectError; a note's signature names no other relay's session.
+ */
+export function sessionStripper(homeId, viewer, depthMax = DEPTH_MAX) {
+  const isThird = (relayId) => {
+    const id = text(relayId);
+    return !!id && id !== text(homeId) && id !== text(viewer);
+  };
+  function strip(value, depth = 0) {
+    if (Array.isArray(value)) return value.map((item) => strip(item, depth + 1));
+    if (!isPlainObject(value)) return value;
+    if (depth > depthMax) return null;
+    const out = {};
+    for (const [field, item] of Object.entries(value)) {
+      out[field] = field === 'notes' && typeof item === 'string' ? item.replace(AGENT_BYLINE_WITH_SESSION, '$1 on ') : strip(item, depth + 1);
+    }
+    if (isThird(value.relayId)) {
+      for (const field of SESSION_FIELDS) if (field in out) out[field] = null;
+      if (SESSION_LINK_KINDS.has(text(value.kind)) && 'ref' in out) out.ref = null;
+    }
+    return out;
+  }
+  const refusal = ({ status, code, message, details }) => {
+    const by = details?.by;
+    if (isThird(by?.relayId) && by.conversationId) message = message.split(`session ${by.conversationId}`).join('a session');
+    return { status, code, message, details: strip(details) };
+  };
+  return { isThird, strip, refusal };
+}
+
+/**
  * `page` from createProjectPage().read on the home; `home` `{ relayId, name }`
  * (this relay); `viewerRelayId` the paired relay the page is for;
  * `relayNameOf(relayId)` a paired relay's name here; `now` the home's ISO
@@ -81,12 +115,8 @@ export function cleanOwnerPage(page, { home, viewerRelayId, relayNameOf = () => 
   const homeId = text(home?.relayId);
   const homeName = text(home?.name);
   const viewer = text(viewerRelayId);
-  // A relay other than the home and the viewer. A record without a relay is
-  // the home's own (this relay's person, or an agent here).
-  const isThird = (relayId) => {
-    const id = text(relayId);
-    return !!id && id !== homeId && id !== viewer;
-  };
+  // A record without a relay is the home's own (its person, or an agent there).
+  const { isThird, strip: withoutThirdSessions } = sessionStripper(homeId, viewer);
   const nameOf = (relayId) => {
     const id = text(relayId);
     if (!id || id === homeId) return homeName;
@@ -96,19 +126,6 @@ export function cleanOwnerPage(page, { home, viewerRelayId, relayNameOf = () => 
       return '';
     }
   };
-
-  // A copy of `value` in which no record names a session of a third relay.
-  function withoutThirdSessions(value, depth = 0) {
-    if (Array.isArray(value)) return value.map((item) => withoutThirdSessions(item, depth + 1));
-    if (!isPlainObject(value)) return value;
-    if (depth > DEPTH_MAX) return null;
-    const out = {};
-    for (const [field, item] of Object.entries(value)) out[field] = withoutThirdSessions(item, depth + 1);
-    if (isThird(value.relayId)) {
-      for (const field of SESSION_FIELDS) if (field in out) out[field] = null;
-    }
-    return out;
-  }
 
   // "this relay" in a warning's text is the home.
   const homeText = (value) => text(value).replace(/\bthis relay\b/g, homeName || 'the home relay');

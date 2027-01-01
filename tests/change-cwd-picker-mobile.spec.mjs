@@ -28,6 +28,34 @@ const RECENT_ROOTS = Array.from(
   (_, index) => `C:\\workspaces\\recent-${String(index + 1).padStart(2, "0")}`,
 );
 
+// /api/status with the test's recent roots. The response is fetched once and
+// its body read once; the fulfill uses only those copies, never the fetched
+// response object, which is disposed when the page or context closes while a
+// status poll is still in flight ("Fetch response has been disposed"). A
+// fetch or fulfill that fails because the page went away is dropped.
+async function fulfillStatusWithRecentRoots(route) {
+  try {
+    const response = await route.fetch();
+    const status = response.status();
+    const headers = response.headers();
+    const body = await response.body();
+    let payload = null;
+    if (response.ok()) {
+      try {
+        payload = JSON.parse(body.toString("utf8"));
+      } catch {
+        payload = null;
+      }
+    }
+    if (!payload || typeof payload !== "object") return await route.fulfill({ status, headers, body });
+    payload.recentWorkspaceRoots = RECENT_ROOTS;
+    return await route.fulfill({ status, headers, contentType: "application/json", body: JSON.stringify(payload) });
+  } catch (error) {
+    if (/disposed|closed|Target page, context or browser has been closed/i.test(String(error?.message || error))) return;
+    throw error;
+  }
+}
+
 /**
  * Seeds one conversation and reuses it for every case in this file, so the suite
  * stays inside the shared prompt budget documented in tests/AGENTS.md.
@@ -55,18 +83,7 @@ test.describe.serial("Change CWD picker on mobile", () => {
   test.beforeEach(async ({ page }) => {
     posted = null;
 
-    await page.route("**/api/status", async (route) => {
-      const response = await route.fetch();
-      if (!response.ok()) return route.fulfill({ response });
-      let body = null;
-      try {
-        body = await response.json();
-      } catch {
-        return route.fulfill({ response });
-      }
-      body.recentWorkspaceRoots = RECENT_ROOTS;
-      return route.fulfill({ response, contentType: "application/json", body: JSON.stringify(body) });
-    });
+    await page.route("**/api/status", fulfillStatusWithRecentRoots);
 
     const captureSubmit = async (route) => {
       const payload = route.request().postDataJSON();
@@ -283,18 +300,7 @@ test.describe("Change CWD picker keyboard access", () => {
     const messageId = String(started.messageId || "");
 
     try {
-      await page.route("**/api/status", async (route) => {
-        const response = await route.fetch();
-        if (!response.ok()) return route.fulfill({ response });
-        let payload = null;
-        try {
-          payload = await response.json();
-        } catch {
-          return route.fulfill({ response });
-        }
-        payload.recentWorkspaceRoots = RECENT_ROOTS;
-        return route.fulfill({ response, contentType: "application/json", body: JSON.stringify(payload) });
-      });
+      await page.route("**/api/status", fulfillStatusWithRecentRoots);
       await page.route("**/api/conversation/*/workspace-root", (route) => route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -337,6 +343,8 @@ test.describe("Change CWD picker keyboard access", () => {
       await expect(menu).toBeHidden();
       await expect(page.locator("#change-cwd-selected-path")).toHaveValue(expectedPath);
     } finally {
+      // No handler may still run against a closing context.
+      await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
       if (messageId && conversationId) {
         await completeTurn({ conversationId, messageId }, { text: "done", status: "completed" }).catch(() => {});
       }

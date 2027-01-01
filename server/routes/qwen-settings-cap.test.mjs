@@ -16,7 +16,7 @@ import { tagPrincipal } from '../services/relay-principal.mjs';
 // saved by POST /api/settings/qwen under QWEN-5's keys and read back by GET
 // and by the Qwen spend service. The OpenAI image cap's keys stay untouched.
 
-function relay(db) {
+function relay(db, { updateFails = () => false } = {}) {
   const stmts = createSessionRepository(db);
   const readSetting = (key) => String(db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? '');
   const qwenImageSpend = createQwenImageSpendService({ readSetting });
@@ -26,7 +26,11 @@ function relay(db) {
   const updates = [];
   const qwenSettingsService = {
     describe: () => ({ configured: true, keyStatus: 'configured', enabled: true }),
-    update: (parsed) => { updates.push(parsed); return { ok: true, settings: { configured: true, keyStatus: 'configured', enabled: parsed.enabled !== false } }; },
+    update: (parsed) => {
+      if (updateFails()) throw new Error('disk full');
+      updates.push(parsed);
+      return { ok: true, settings: { configured: true, keyStatus: 'configured', enabled: parsed.enabled !== false } };
+    },
     getSettings: () => ({ configured: true }),
   };
   const routes = new Map();
@@ -166,4 +170,20 @@ test('a settings change with cap fields is all or nothing: a refused switch writ
   assert.equal(saved.statusCode, 200, JSON.stringify(saved.body));
   assert.equal(table.get('qwen_workspace_id'), 'ws-example0001');
   assert.equal(capWrites.at(-1).dailyCapUsd, 7);
+});
+
+test('an update that fails after the cap was written puts the cap back as it was', async () => {
+  const db = new Database(':memory:');
+  applySchema(db);
+  let fails = false;
+  const r = relay(db, { updateFails: () => fails });
+  const post = r.routes.get('POST /api/settings/qwen');
+  assert.equal((await call(post, { body: { imageDailyCapUsd: 4 } })).statusCode, 200);
+  fails = true;
+  const failed = await call(post, { body: { workspaceId: 'ws-example0001', imageDailyCapUsd: 9, allowImagesToday: true } });
+  assert.equal(failed.statusCode, 400);
+  assert.match(failed.body.error, /disk full/);
+  assert.equal(r.readSetting(QWEN_IMAGE_SPEND_SETTING_KEYS.dailyCapUsd), '4');
+  assert.equal(r.qwenImageSpend.buildState().allowedToday, false);
+  assert.equal(r.updates.length, 0);
 });

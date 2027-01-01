@@ -22,7 +22,7 @@ const USAGE_COLUMNS = Object.freeze([
   { id: 'cost', title: t('projects.usage.cost', 'Cost'), cost: true },
 ]);
 export const USAGE_GROK_NOTE = t('projects.usage.grokNote', 'Grok costs count as an estimate: a run on an API key can\'t be told apart from one on the subscription.');
-export const USAGE_GEMINI_PLAN_NOTE = t('projects.usage.geminiPlanNote', 'Gemini plan costs count as an estimate, unconfirmed: OAR prices each turn at Gemini API prices; the plan is billed flat.');
+export const USAGE_GEMINI_PLAN_NOTE = t('projects.usage.geminiPlanNote', 'Antigravity costs count as an estimate, unconfirmed: OAR prices each turn at Gemini API prices; the plan is billed flat.');
 export const USAGE_BUTTON_LABEL = t('projects.usage.button', 'Usage');
 export const USAGE_LOADING_TEXT = t('projects.usage.loading', 'Loading the usage…');
 
@@ -136,7 +136,8 @@ function relayLabel(relay) {
 // Each relay's share: this relay's, then each paired relay's, with what is
 // known of it (asleep: its last known values and their time). On a paired
 // relay's view of the home's page (`remote`) a third relay comes without
-// its share: the home's page has it.
+// its share, and without what the home knows of it (a newer OAR needed, none
+// known yet): its line says the home's page has it, if the home has one.
 function usageRelayLines(relays, columns, { now, formatTime, remote }) {
   const all = list(relays);
   if (!all.some((relay) => relay?.self !== true)) return [];
@@ -148,8 +149,8 @@ function usageRelayLines(relays, columns, { now, formatTime, remote }) {
     if (!self && relay?.usageMissing === true) return t('projects.usage.needsNewer', '{name}: usage needs a newer OAR there.', { name });
     if (!self && remote && relay?.home !== true) {
       return relay?.reachable === false
-        ? t('projects.usage.asleepOnHome', "{name}: asleep; its share shows on the home relay's page.", { name })
-        : t('projects.usage.onHome', "{name}: its share shows on the home relay's page.", { name });
+        ? t('projects.usage.asleepOnHome', "{name}: asleep; its share, if the home relay has one, shows on the home relay's page.", { name })
+        : t('projects.usage.onHome', "{name}: its share, if the home relay has one, shows on the home relay's page.", { name });
     }
     if (!self && relay?.reachable === false) {
       const at = formatTime(relay?.usageAt, now);
@@ -263,6 +264,14 @@ export function itemUsage(data) {
     milestones: byId(usage?.milestones, 'milestoneId'),
     releaseGroups: byId(usage?.releaseGroups, 'releaseGroupId'),
   };
+}
+
+/** Items' sums as one (a field null where none counts it). */
+export function sumsOf(items) {
+  const all = items.filter(isPlainObject);
+  const add = (f) => all.reduce((sum, s) => (Number.isFinite(s[f]) ? (sum || 0) + s[f] : sum), null);
+  const out = Object.fromEntries(['turns', 'inputTokens', 'outputTokens', 'cacheTokens', 'costUsd', 'estimateUsd', 'noCostTurns'].map((f) => [f, add(f)]));
+  return { ...out, turns: out.turns || 0, noCostTurns: out.noCostTurns || 0, costIncomplete: all.some((s) => s.costIncomplete === true) };
 }
 
 /** One item's usage line ("Usage: 3 turns · 1.2k input · …"), or '' with none counted. */

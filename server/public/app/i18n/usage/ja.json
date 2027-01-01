@@ -3,7 +3,7 @@
   "usage.account.signedOut": "未サインイン",
   "usage.action.checkNow": "今すぐ確認",
   "usage.action.checkQuota": "今すぐクォータを確認",
-  "usage.action.checkingQuota": "クォータを確認しています…",
+  "usage.action.checkingQuota": "クォータを確認中…",
   "usage.age.liveFailed": "ライブの読み取りに失敗",
   "usage.age.liveFailedAt": "{clock} にライブの読み取りに失敗",
   "usage.age.notRead": "まだ読み取っていません",
@@ -61,8 +61,8 @@
   "usage.limit.cancelled": "一時停止中のターンをキャンセルしました。",
   "usage.limit.dayClock": "{day}、{clock}",
   "usage.limit.fallbackLabel": "使用量の上限",
-  "usage.limit.geminiResetNamed": "Gemini プランの上限に達した可能性があります。前回のクォータ確認で示されたリセット：{time}",
-  "usage.limit.geminiResume": "Gemini プランの上限に達した可能性があります。リセットされたら再開してください",
+  "usage.limit.geminiResetNamed": "Antigravity の上限に達した可能性があります。前回のクォータ確認で示されたリセット：{time}",
+  "usage.limit.geminiResume": "Antigravity の上限に達した可能性があります。リセットされたら再開してください",
   "usage.limit.nonePaused": "一時停止中のターンはありませんでした。",
   "usage.limit.notSwitched": "切り替えていません：{reason}",
   "usage.limit.paused": "{who} の {label} で一時停止中",
@@ -146,6 +146,6 @@
   "usage.subtitle.noLimits": "プランの上限はまだ報告されていません",
   "usage.subtitle.none": "使用量のデータはありません",
   "usage.subtitle.reporting_other": "{count} 件のプロバイダーが報告中",
-  "usage.tab.geminiPlan": "Gemini プラン",
+  "usage.tab.geminiPlan": "Antigravity",
   "usage.tabs.aria": "使用量のプロバイダー"
 }

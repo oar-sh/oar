@@ -15,6 +15,22 @@ function text(value) {
 }
 
 /**
+ * How a note appended by `record` (actorRecord) is signed: the owner; an agent
+ * here by its session id; a paired relay's agent by its relay alone, so a
+ * third relay's owner page never shows its session (the history keeps it).
+ */
+export function noteByline(record, { homeRelayId } = {}) {
+  if (record?.kind === 'person') return 'the owner';
+  const name = text(record?.relayName);
+  if (text(record?.relayId) !== text(homeRelayId)) return name ? `agent on ${name}` : 'agent of a paired relay';
+  return `agent ${text(record?.conversationId) || 'unknown'}${name ? ` on ${name}` : ''}`;
+}
+
+// An older signature of a note by an agent on another relay, at a line start:
+// `_<date> <time>Z, agent <session> on <relay>:_`; $1 ends at "agent".
+export const AGENT_BYLINE_WITH_SESSION = /^(_\d{4}-\d{2}-\d{2} \d{2}:\d{2}Z, agent) (?:(?!:_)[^\n])+? on (?=(?:(?!:_)[^\n])*:_)/gm;
+
+/**
  * The service's actor helpers. `self`: this relay's id; `fail(code, message,
  * details)` throws the service's error; `errors`: its error codes; `kinds`:
  * the actor kinds it takes; `idMax`: the longest id kept of a step.

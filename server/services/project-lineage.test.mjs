@@ -396,11 +396,112 @@ test('session_lineage answers the relay\'s own walk and asks no other relay', as
   assert.deepEqual([none.status, none.body.known], [200, false]);
   assert.equal(w.log.length, 0, 'oak asked nobody');
 
+  // A line of the asker's sessions and oak's: as relay and session alone.
+  createdBy(w, 'oak', 'c-kid', 'tin', 'c-a');
+  setOrigin(w, 'oak', 'c-kid', { ...originOf(w, 'oak', 'c-kid'), title: 'Secret plan', lineage: [{ ...at('tin', 'c-a'), title: 'Secret plan', calledAs: 'c-alias' }] });
+  const line = await w.oak.peerFrom('tin', 'session_lineage', { args: { conversationId: 'c-kid' } });
+  assert.equal(line.status, 200, JSON.stringify(line.body));
+  assert.deepEqual(line.body.lineage, [at('oak', 'c-kid'), at('tin', 'c-a')]);
+  assert.doesNotMatch(JSON.stringify(line.body), /Secret|c-alias/);
+
   for (const conversationId of ['', 'has space', 'x'.repeat(201), 7]) {
     const bad = await w.oak.peerFrom('tin', 'session_lineage', { args: { conversationId } });
     assert.equal(bad.status, 400, String(conversationId));
     assert.equal(bad.body.code, E.invalid);
   }
+});
+
+test('session_lineage answers a relay only for a session that has it open, and never a line that reaches a third relay', async () => {
+  // oak's c-kid was created by elm's c-a; tin and elm both ask oak for its line.
+  const w = world();
+  createdBy(w, 'oak', 'c-kid', 'elm', 'c-a');
+  setOrigin(w, 'oak', 'c-kid', { ...originOf(w, 'oak', 'c-kid'), lineage: [at('elm', 'c-a')] });
+  const ask = (from) => w.oak.peerFrom(from, 'session_lineage', { args: { conversationId: 'c-kid' } });
+  const closed = { known: false, lineage: [] };
+  const answer = (reply) => ({ known: reply.body.known, lineage: reply.body.lineage });
+  const noElm = (reply) => assert.doesNotMatch(JSON.stringify(reply.body), /c-a\b|relay-elm-id/);
+
+  // Open to nobody: nothing.
+  w.oak.opened = new Set();
+  const none = await ask('tin');
+  assert.equal(none.status, 200, JSON.stringify(none.body));
+  assert.deepEqual(answer(none), closed);
+  noElm(none);
+
+  // Open to elm (a mention of elm): elm gets its own session's line; tin nothing.
+  w.oak.opened.add(`c-kid|${w.oak.entry('elm').id}`);
+  assert.deepEqual(answer(await ask('tin')), closed);
+  assert.deepEqual(answer(await ask('elm')), { known: true, lineage: [at('oak', 'c-kid'), at('elm', 'c-a')] });
+
+  // Open to tin by a mention, or because a tin agent wrote to it: still
+  // nothing, the line reaches elm (not the whole line, and no part of it).
+  w.oak.opened.add(`c-kid|${w.oak.entry('tin').id}`);
+  const mentioned = await ask('tin');
+  assert.deepEqual(answer(mentioned), closed);
+  noElm(mentioned);
+  w.oak.opened = new Set();
+  w.oak.contacts = new Set([`c-kid|${IDS.tin}`]);
+  const contacted = await ask('tin');
+  assert.deepEqual(answer(contacted), closed);
+  noElm(contacted);
+  assert.deepEqual(answer(await ask('elm')), closed);
+  assert.equal(w.log.length, 0, 'oak asked nobody');
+});
+
+test('the home\'s lanes and checkers on two paired relays, each created from the home, keep their lines and book verified', async () => {
+  // tin keeps quince; oak's lane c-lane was created by tin's c-h1, elm's
+  // c-chk by tin's c-h2, and elm's c-chk2 by c-chk on elm itself.
+  const w = tinWorld();
+  for (const id of ['c-h1', 'c-h2']) addConversation(w.tin.db, id);
+  createdBy(w, 'oak', 'c-lane', 'tin', 'c-h1');
+  createdBy(w, 'elm', 'c-chk', 'tin', 'c-h2');
+  addConversation(w.elm.db, 'c-chk2');
+  setOrigin(w, 'elm', 'c-chk2', { local: true, relayId: IDS.elm, conversationId: 'c-chk' });
+  const book = (on, conversationId, args) => w[on].run('update_slice', { relay: 'tin-test', project: w.quince.id, slice: 's2', ...args }, { conversationId });
+  for (const state of ['in_progress', 'implemented']) {
+    const reply = await book('oak', 'c-lane', state === 'implemented' ? { state, commit: COMMIT, branch: 'main' } : { state });
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  }
+  const reply = await book('elm', 'c-chk2', { state: 'verified', commit: COMMIT, check_note: 'ran it' });
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  const row = w.tin.slice(w.quince.id, 's2');
+  assert.deepEqual([row.state, row.commit_check], ['verified', 'ok']);
+  assert.equal(JSON.parse(row.implemented_json).conversationId, 'c-lane');
+  assert.ok(!JSON.stringify(reply.body).includes(E.lineageUnknown));
+  // Asked by the home afterwards, both lines stay known.
+  for (const [on, id, line] of [['oak', 'c-lane', [at('oak', 'c-lane'), at('tin', 'c-h1')]], ['elm', 'c-chk2', [at('elm', 'c-chk2'), at('elm', 'c-chk'), at('tin', 'c-h2')]]]) {
+    const asked = await w[on].peerFrom('tin', 'session_lineage', { args: { conversationId: id } });
+    assert.deepEqual([asked.body.known, asked.body.lineage], [true, line], id);
+  }
+});
+
+test('an implementer on a third relay cannot verify through a line oak will not give: unknown, never passed', async () => {
+  // elm's c-impl implemented s2 and created oak's c-b, which created tin's c-old before lines were recorded.
+  const w = tinWorld();
+  const actor = { kind: 'agent', relayId: IDS.elm, conversationId: 'c-impl', rights: [], lineage: [at('elm', 'c-impl')], lineageUnknown: false };
+  w.tin.service().setSliceState(actor, 'quince', 's2', { state: 'in_progress' });
+  w.tin.service().setSliceState(actor, 'quince', 's2', { state: 'implemented', commit: COMMIT, branch: 'main' });
+  setOrigin(w, 'oak', 'c-b', { relayId: IDS.elm, conversationId: 'c-impl', verified: true, entryId: 'r-elm', epoch: 0, lineage: [at('elm', 'c-impl')] });
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  const raw = rawOrigin(w, 'tin', 'c-old');
+  refused(await verifyHere(w, 'c-old', 's2'), E.lineageUnknown, /does not know the line/);
+  assert.equal(w.sent(LINE).length, 1);
+  assert.equal(rawOrigin(w, 'tin', 'c-old'), raw);
+  assert.equal(w.tin.slice(w.quince.id, 's2').state, 'implemented');
+});
+
+test('a tin session whose oak creator has tin closed stays unknown: nothing is stored, the call is refused; open, it verifies', async () => {
+  const w = tinWorld();
+  createdBy(w, 'tin', 'c-old', 'oak', 'c-b');
+  const raw = rawOrigin(w, 'tin', 'c-old');
+  w.oak.opened = new Set([`c-b|${w.oak.entry('elm').id}`]);
+  refused(await verifyHere(w, 'c-old'), E.lineageUnknown, /does not know the line/);
+  assert.equal(rawOrigin(w, 'tin', 'c-old'), raw);
+  assert.equal(w.tin.slice(w.quince.id, 's1').state, 'implemented');
+  w.oak.opened.add(`c-b|${w.oak.entry('tin').id}`);
+  const reply = await verifyHere(w, 'c-old');
+  assert.equal(reply.status, 200, JSON.stringify(reply.body));
+  assert.deepEqual(originOf(w, 'tin', 'c-old').lineage, [at('oak', 'c-b')]);
 });
 
 // ─── The walk ────────────────────────────────────────────────────────────────

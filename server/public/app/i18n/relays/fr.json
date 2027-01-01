@@ -32,7 +32,6 @@
   "relays.board.defaultTitle": "Plan prêt à relire",
   "relays.board.dismissed": "Ignorée",
   "relays.board.submitFailed": "Impossible d’envoyer l’action de la carte de plan",
-  "relays.browsers.note": "Chaque relais garde sa propre connexion ; cette page ne peut pas la voir.",
   "relays.browsers.push": "Activer le push là-bas",
   "relays.browsers.pushTitle": "Ouvrir les réglages Notifications de {name}",
   "relays.browsers.sameHost": "Même hôte que cette page, autre port : les navigateurs gardent une connexion par hôte, donc ici les deux relais se déconnectent l’un l’autre. Ouvrez l’un d’eux sous une autre adresse (son tunnel, ou 127.0.0.1 pour l’autre sur localhost).",

@@ -18,6 +18,8 @@
   "push.question.generic": "El agente hizo una pregunta.",
   "push.question.providerTitle": "{name} necesita tu respuesta",
   "push.question.title": "Un agente necesita tu respuesta",
+  "push.relayPaired.bodyRead": "{name} se emparejó con un código de emparejamiento del terminal, con acceso de lectura; amplíalo en Ajustes → Relays. ¿No fuiste tú? Elimínalo allí.",
+  "push.relayPaired.title": "Relay emparejado",
   "push.relayRestart.action.restart": "reinicio",
   "push.relayRestart.action.shutdown": "apagado",
   "push.relayRestart.generic": "El reinicio del relay en cola ya esperó su tiempo máximo.",

@@ -1097,7 +1097,8 @@ export function registerConversationBootstrapRoutes(app, deps, shared) {
         ok: true,
         ...remoteOriginAnswerFields(remoteRequest),
         conversationId,
-        conversation,
+        // The row's raw origin_json holds the creator's line; `origin` is its served form.
+        conversation: conversation && { ...conversation, origin_json: undefined },
         origin: parseRemoteRelayOriginJson(conversation?.origin_json),
         cloud: bootstrapCloudSource
           ? buildConversationCloudPayload({ cloudSourceJson: bootstrapCloudSource })

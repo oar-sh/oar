@@ -26,7 +26,7 @@ test('the provider id, label and defaults (D1, D2)', () => {
   assert.equal(QWEN_PROVIDER_LABEL, 'Qwen Image');
   assert.equal(DEFAULT_QWEN_REGION, 'ap-southeast-1');
   assert.equal(DEFAULT_QWEN_SCOPE, 'international');
-  assert.equal(QWEN_FRANKFURT_NOTE, 'Frankfurt runs under the Global scope; it is not an EU-only option.');
+  assert.equal(QWEN_FRANKFURT_NOTE, 'Frankfurt runs under the Global scope; it is not an EU-only option.'); // i18n-ignore: the relay's own constant (shared/qwen-image.mjs), not a catalog text
 });
 
 test('the host per region', () => {
@@ -104,9 +104,27 @@ test('the test hook: unset in the relay, and taken only as a loopback http URL w
   }
 });
 
-test('result downloads: HTTPS, or the test hook\'s own loopback origin only', () => {
-  assert.equal(isQwenImageDownloadUrl('https://results.example.com/a.png'), true);
-  assert.equal(isQwenImageDownloadUrl('http://results.example.com/a.png'), false);
+test('result downloads: HTTPS on Model Studio\'s result hosts, or the test hook\'s own loopback origin only', () => {
+  for (const host of ['dashscope-result-bj.oss-cn-beijing.aliyuncs.com', 'dashscope-result-wlcb.oss-cn-wulanchabu.aliyuncs.com', 'other-bucket.oss-cn-hangzhou.aliyuncs.com', 'dashscope-result-sgp.oss-ap-southeast-1.aliyuncs.com']) {
+    assert.equal(isQwenImageDownloadUrl(`https://${host}/a.png?Expires=1`), true, host);
+  }
+  assert.equal(isQwenImageDownloadUrl('http://dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.png'), false, 'no http');
+  // An unknown host, an IP literal, a LAN host, a look-alike, a port or user info: refused.
+  for (const url of [
+    'https://results.example.com/a.png',
+    'https://192.168.1.20/a.png',
+    'https://[::1]/a.png',
+    'https://nas.local/a.png',
+    'https://aliyuncs.com/a.png',
+    'https://evilaliyuncs.com/a.png',
+    'https://aliyuncs.com.example.com/a.png',
+    'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com.example.com/a.png',
+    'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com@example.com/a.png',
+    'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com:8443/a.png',
+    'https://user:@dashscope-result-bj.oss-cn-beijing.aliyuncs.com/a.png',
+  ]) {
+    assert.equal(isQwenImageDownloadUrl(url), false, url);
+  }
   assert.equal(isQwenImageDownloadUrl('http://127.0.0.1:4100/files/a.png'), false, 'no hook: no http');
   const hook = { baseUrl: 'http://127.0.0.1:4100' };
   assert.equal(isQwenImageDownloadUrl('http://127.0.0.1:4100/files/a.png', hook), true);

@@ -9,7 +9,7 @@
 import { REMOTE_RELAY_ERROR_CODES } from '../../shared/remote-relay-contract.mjs';
 import { readRemoteRelayRequest } from '../services/remote-relay-inbound.mjs';
 import { RelayScheduleError } from '../services/relay-schedule-service.mjs';
-import { agentConversationOf, agentMayAct, refuseOtherSession } from '../services/relay-principal.mjs';
+import { principalOf, refuseOtherSession } from '../services/relay-principal.mjs';
 
 const RELAY_SCHEDULE_ERROR_STATUS = Object.freeze({
   invalid: [400, REMOTE_RELAY_ERROR_CODES.invalidInput],
@@ -18,11 +18,21 @@ const RELAY_SCHEDULE_ERROR_STATUS = Object.freeze({
   unavailable: [503, REMOTE_RELAY_ERROR_CODES.unsupported],
 });
 
+// Whose schedules a caller lists and ends: '' for the person, the cli token and
+// the relay's own call; a session's, step's or pipeline step's own conversation;
+// null (403) for one of those bound to none.
+function scopeOf(req) {
+  const p = principalOf(req);
+  const bound = p?.kind === 'step' || (p?.kind === 'agent' && p.agentKind !== 'c') || (p?.kind === 'internal' && p.origin);
+  return bound ? String(p.conversationId || '') || null : '';
+}
+
 export function registerRelayScheduleRoutes(app, deps) {
   const {
     auth,
     relayScheduleService = null,
     remoteRelayInbound = null,
+    getAgentSessionsSettings = null,
   } = deps;
 
   function refuseRemote(req, res) {
@@ -32,18 +42,23 @@ export function registerRelayScheduleRoutes(app, deps) {
     return true;
   }
 
-  // GET /api/relay-schedules — every active schedule.
+  // GET /api/relay-schedules — every active schedule; a session's token
+  // its own conversation's, or all once the owner turned list-all on.
   app.get('/api/relay-schedules', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
+    const scope = scopeOf(req);
+    if (scope === null) return refuseOtherSession(res);
+    const own = getAgentSessionsSettings?.()?.schedulesListAll === true ? '' : scope;
     if (!relayScheduleService?.isAvailable?.()) return res.json({ available: false, schedules: [] });
-    res.json({ available: true, schedules: relayScheduleService.listActive() });
+    const schedules = relayScheduleService.listActive();
+    res.json({ available: true, schedules: own ? schedules.filter((row) => row.session?.id === own || row.setBy?.id === own) : schedules });
   });
 
   // DELETE /api/relay-schedules/:id — the user cancels a schedule.
   app.delete('/api/relay-schedules/:id', auth, (req, res) => {
     if (refuseRemote(req, res)) return;
-    // A session's token ends its own conversation's only.
-    const by = agentMayAct(req, '', null) ? '' : agentConversationOf(req) || null;
+    // A session's or step's token ends its own conversation's only.
+    const by = scopeOf(req);
     if (by === null) return refuseOtherSession(res);
     try {
       const schedule = relayScheduleService

@@ -33,8 +33,8 @@ test('a queued shutdown fires once nothing is processing, whatever is pending or
   assert.match(runtimeSource, /const relayRestartControl = createRelayRestartControl\(\{/);
   assert.match(runtimeSource, /\nconst \{\n  queueCounts,\n[\s\S]*?\n\} = relayRestartControl;\n/);
   assert.match(controlSource, /const relayRestartQueue = createRelayRestartQueue\(\{\s*getCounts: \(\) => queueCounts\(\),/);
-  const request = sliceBetween(controlSource, 'function requestRelayShutdown(options = {}) {', '\n  }\n');
-  assert.match(request, /const result = relayRestartQueue\.request\(options\);[\s\S]*return result;/);
+  const request = sliceBetween(controlSource, 'function requestRelayShutdown({ stopWorkers = false, ...options } = {}) {', '\n  return {');
+  assert.match(request, /const result = relayRestartQueue\.request\(options\);[\s\S]*return stopsWorkers \? \{ \.\.\.result, workerStopGraceMs: currentWorkerStopGraceMs\(\) \} : result;/);
   assert.doesNotMatch(runtimeSource, /countPendingRowsOfStoppedSessions/);
   assert.doesNotMatch(controlSource, /countPendingRowsOfStoppedSessions/);
 });
@@ -44,14 +44,14 @@ test('relay_restarted is wired: the loop guard before the request, the end on th
   // change after it is made.
   assert.match(runtimeSource, /get runtimeShutdownStarted\(\) \{ return runtimeShutdownStarted; \},/);
   assert.match(runtimeSource, /get relayEventService\(\) \{ return relayEventService; \},/);
-  const request = sliceBetween(controlSource, 'function requestRelayShutdown(options = {}) {', '\n  }\n');
+  const request = sliceBetween(controlSource, 'function requestRelayShutdown({ stopWorkers = false, ...options } = {}) {', '\n  return {');
   const guard = request.indexOf('relayEventService?.noteRestartRequested()');
   assert.notEqual(guard, -1);
   assert.ok(guard < request.indexOf('relayRestartQueue.request('), 'noted first: an immediate request exits inside the call');
-  assert.match(request, /if \(!relayRestartQueue\.isQueued\(\) && !deps\.runtimeShutdownStarted\) relayEventService\?\.noteRestartCancelled\(\);/);
+  assert.match(request, /if \(!relayRestartQueue\.isQueued\(\) && !shuttingDown\(\)\) \{\n      stopWorkersFirst = false;\n      relayEventService\?\.noteRestartCancelled\(\);/);
   const cancel = sliceBetween(controlSource, 'function cancelRelayShutdown(', '\n  }\n');
-  assert.match(cancel, /if \(result\?\.cancelled\) \{\n      relayEventService\?\.noteRestartCancelled\(\);/);
-  const startShutdown = sliceBetween(controlSource, 'startShutdown: ({ action, reason, requestedBy, requestedAt }) => {', 'void shutdownRuntime(');
+  assert.match(cancel, /if \(result\?\.cancelled\) \{\n      stopWorkersFirst = false;\n      relayEventService\?\.noteRestartCancelled\(\);/);
+  const startShutdown = sliceBetween(controlSource, 'function exitRuntime({ action, reason, requestedBy, requestedAt }) {', 'void shutdownRuntime(');
   assert.match(startShutdown, /relayEventService\?\.noteRelayExit\(\{ action, reason, requestedBy, requestedAt \}\)/);
   const shutdown = sliceBetween(runtimeSource, 'function shutdownRuntime(', 'runtimeShutdownPromise = new Promise(');
   // The control only reads the flag; an immediate request sets it through

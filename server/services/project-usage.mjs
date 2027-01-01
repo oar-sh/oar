@@ -49,7 +49,8 @@
  *   answers again.
  * - The usage block of read_project and of the project page: totals, per
  *   milestone (the sum of its slices' tokens and cost), per release group
- *   (the slices in it now; whole-project reads only), per slice, without
+ *   (an open group's slices now, a released group's recorded ones; whole-
+ *   project reads only), per slice, without
  *   a slice (a session without one, or with a slice that is not in the
  *   project), per week. Each line counts the turns that have usage in it,
  *   once each: a turn split across slices or weeks counts in each line it
@@ -66,6 +67,7 @@ import { readProjectRef } from './session-project-ref.mjs';
 import { stepTurnLinks } from './step-turn-links.mjs';
 import { cleanSessions, createProjectContributors, heldFilingSql } from './project-contributors.mjs';
 import { addNullable, normalizeTurnTokenBilling, tokenCount } from '../../shared/turn-token-usage.mjs';
+import { releaseSnapshots } from './project-release-groups.mjs';
 
 /**
  * What the usage counts: 'tokens+cost', 'tokens' or 'cost'. Read only in
@@ -753,7 +755,11 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
     let loose = false;
     const bySlice = new Map();
     const byMilestone = new Map();
-    // A release group's line: the sum of the slices in it now (0.9.50).
+    // A release group's line: an open group's slices as they are now, a
+    // released group's the slices its release recorded (shipped and dropped),
+    // wherever they are now.
+    const releaseGroups = Array.isArray(view?.releaseGroups) ? view.releaseGroups : [];
+    const frozen = releaseSnapshots(releaseGroups);
     const byRelease = new Map();
     const byWeek = new Map(weekList.map((week) => [week, emptySums()]));
     const lineOf = (map, key) => {
@@ -772,7 +778,10 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
         } else {
           lines.add(lineOf(bySlice, sliceId));
           lines.add(lineOf(byMilestone, at.milestoneId));
-          if (at.releaseGroupId) lines.add(lineOf(byRelease, at.releaseGroupId));
+          if (at.releaseGroupId && !frozen.has(at.releaseGroupId)) lines.add(lineOf(byRelease, at.releaseGroupId));
+          for (const [groupId, recorded] of frozen) {
+            if (recorded.has(sliceId)) lines.add(lineOf(byRelease, groupId));
+          }
         }
       }
       return lines;
@@ -803,7 +812,6 @@ export function createProjectUsage({ db, now = () => Date.now(), timeZone = unde
       }
     }
     const shown = (m) => !milestone || m.id === milestone;
-    const releaseGroups = Array.isArray(view?.releaseGroups) ? view.releaseGroups : [];
     return {
       measure: USAGE_MEASURES.includes(asked) ? asked : USAGE_MEASURES[0],
       since,

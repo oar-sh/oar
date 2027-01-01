@@ -490,7 +490,7 @@ test('missing and not_on_target carry the tip of the ref read and its commit tim
   assert.deepEqual([pending.result, 'refTip' in pending], ['pending', false]);
   // The words name the checkout read, that tip and its age, and the fetch.
   const hint = commitCheckRefusalHint({ checkout: project.work, check: local });
-  assert.ok(hint.includes(`The check read the checkout ${project.work} on this relay: its origin/main is at ${project.pushed.slice(0, 12)}, committed ${tipAt}`), hint);
+  assert.ok(hint.includes(`The check read the checkout ${JSON.stringify(project.work)} on this relay: its origin/main is at ${project.pushed.slice(0, 12)}, committed ${tipAt}`), hint);
   assert.match(hint, /run git -C \S+ fetch origin main and book again\.$/);
 });
 
@@ -519,21 +519,28 @@ test('readRefTip and the refusal words: the exact ref, its age, a quoted path; n
   // The quoting is the platform's (passed in), so every assert reads the same on a Linux and a Windows host.
   const posix = 'linux';
   assert.equal(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check, platform: posix }),
-    'The check read the checkout /home/dev/src/demo on this relay: its origin/main is at dddddddddddd, committed 2025-12-01T09:00:00.000Z (40 days before the check). '
+    'The check read the checkout "/home/dev/src/demo" on this relay: its origin/main is at dddddddddddd, committed 2025-12-01T09:00:00.000Z (40 days before the check). '
     + "A booker's working directory is to be a freshly fetched checkout of the project's repository: if the commit is on main there, run git -C /home/dev/src/demo fetch origin main and book again.");
   const fresh = { ...check, checkedAt: '2025-12-01T14:30:00.000Z' };
   assert.match(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check: fresh, platform: posix }), /\(5 hours before the check\)/);
   assert.match(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check: { ...check, checkedAt: '2025-12-01T09:10:00.000Z' }, platform: posix }), /\(under an hour before the check\)/);
   const { refTip: _tip, ...untipped } = check;
   const missing = commitCheckRefusalHint({ checkout: "/home/dev/my demo's", check: { ...untipped, result: 'missing' }, platform: posix });
-  assert.match(missing, /^The check read the checkout \/home\/dev\/my demo's on this relay: the tip of its origin\/main could not be read\. /);
+  assert.match(missing, /^The check read the checkout "\/home\/dev\/my demo's" on this relay: the tip of its origin\/main could not be read\. /);
   assert.ok(missing.includes(`run git -C '/home/dev/my demo'\\''s' fetch origin main and book again.`), missing);
   // The same path on win32: double quotes, the ' inside them as it is.
   const missingWindows = commitCheckRefusalHint({ checkout: "/home/dev/my demo's", check: { ...untipped, result: 'missing' }, platform: 'win32' });
-  assert.match(missingWindows, /^The check read the checkout \/home\/dev\/my demo's on this relay: the tip of its origin\/main could not be read\. /);
+  assert.match(missingWindows, /^The check read the checkout "\/home\/dev\/my demo's" on this relay: the tip of its origin\/main could not be read\. /);
   assert.ok(missingWindows.includes(`run git -C "/home/dev/my demo's" fetch origin main and book again.`), missingWindows);
   assert.ok(commitCheckRefusalHint({ checkout: 'C:\\dev\\my demo', check, platform: 'win32' }).includes('run git -C "C:\\dev\\my demo" fetch origin main'));
   assert.ok(commitCheckRefusalHint({ checkout: 'C:\\dev\\say "hi"', check, platform: 'win32' }).includes('run git -C "C:\\dev\\say ""hi""" fetch origin main'));
+  // The path in the sentence is quoted and escaped (JSON), as the agent reads it.
+  assert.ok(commitCheckRefusalHint({ checkout: 'C:\\dev\\say "hi"', check, platform: 'win32' }).startsWith(`The check read the checkout ${JSON.stringify('C:\\dev\\say "hi"')} on this relay: `));
+  // cmd expands %NAME% inside double quotes too: each % stands outside them, caret-escaped, so the line pastes into cmd as it is.
+  assert.ok(commitCheckRefusalHint({ checkout: 'C:\\dev\\100%PATH%', check, platform: 'win32' }).includes('run git -C "C:\\dev\\100"^%"PATH"^%"" fetch origin main'));
+  assert.ok(commitCheckRefusalHint({ checkout: '/home/dev/100%', check, platform: posix }).includes("run git -C '/home/dev/100%' fetch origin main"));
+  // A path with a control character (a line break) gets no words at all.
+  assert.equal(commitCheckRefusalHint({ checkout: '/home/dev/a\nb', check, platform: posix }), '');
   // A remote or branch name with shell characters is quoted too: the words are text, never run.
   const odd = { ...check, remote: 'a;b', ref: 'refs/remotes/a;b/x$y' };
   assert.ok(commitCheckRefusalHint({ checkout: '/home/dev/src/demo', check: odd, platform: posix }).endsWith("fetch 'a;b' 'x$y' and book again."));

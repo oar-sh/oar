@@ -57,7 +57,7 @@ const CATALOG = {
   grokModels: { availableModels: ['grok-9'], enabledModels: [], ...modelRefreshBlockFields({}) },
 };
 
-const GEMINI_PLAN_LABEL = tEn('newChat.models.planLabel', { provider: 'Gemini', plan: 'Google AI' });
+const GEMINI_PLAN_LABEL = tEn('planUsage.tokens.provider.geminiPlan');
 const OPENAI_API_CLAUDE_LABEL = tEn('newChat.bridge.engineLabel', { provider: 'OpenAI API', engine: 'Claude Code' });
 const OPENAI_API_CODEX_LABEL = tEn('newChat.bridge.engineLabel', { provider: 'OpenAI API', engine: 'Codex' });
 const toastOn = (count, provider) => tEn('newChat.models.newModelsOn', { count, provider });
@@ -466,7 +466,7 @@ test('Select Models\' provider tabs go A to Z by caption; a tab without models i
   const tabs = modelProviderTabs();
   assert.deepEqual(tabs, sortTabsByLabel(tabs));
   assert.deepEqual(tabs.map((entry) => entry.label), [
-    'Claude API', 'Claude SDK', 'Codex', 'Copilot', 'Cursor SDK', 'DeepSeek', GEMINI_PLAN_LABEL, 'Gemini API', 'Grok',
+    GEMINI_PLAN_LABEL, 'Claude API', 'Claude SDK', 'Codex', 'Copilot', 'Cursor SDK', 'DeepSeek', 'Gemini API', 'Grok',
     'OpenAI', OPENAI_API_CLAUDE_LABEL, OPENAI_API_CODEX_LABEL,
   ]);
   const html = renderModelProviderTabsHtml({ grok: true, 'openai-codex': true }, 'grok');
@@ -507,4 +507,15 @@ test('modelDiscoveryFailureNotices: one notice per failed refresh, the 0.9.49 pr
   assert.deepEqual(modelDiscoveryFailureNotices(null), []);
   assert.deepEqual(modelDiscoveryFailureNotices({ claudeApiModelDiscovery: { ok: false, error: 'x' } }), [discoveryFailed('Claude API', 'x')]);
   assert.match(bootstrapSource, /for \(const notice of modelDiscoveryFailureNotices\(payload\)\) showTransientRelayNotice\(notice, 8000\);/);
+});
+
+test('in de and es the picker\'s Antigravity tab reads the Usage label of the glossary', async (t) => {
+  t.after(() => setActiveLocale('en'));
+  for (const locale of ['de', 'es']) {
+    const catalog = JSON.parse(await readFile(fileURLToPath(new URL(`./i18n/dist/${locale}.json`, import.meta.url)), 'utf8'));
+    setActiveLocale(locale, catalog);
+    // The tab labels are read when the module loads: a fresh copy per locale.
+    const { modelTabLabel } = await import(`./model-refresh-ui.mjs?locale=${locale}`);
+    assert.equal(modelTabLabel('gemini-plan'), catalog['planUsage.tokens.provider.geminiPlan'], locale);
+  }
 });

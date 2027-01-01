@@ -95,7 +95,7 @@ export function geminiPlanLoginStatus(settings = {}) {
     case 'signed_in':
       return { text: t('providers.geminiPlan.loginSignedIn', 'Signed in to Google. agy keeps the login in its own store on the relay host; OAR never reads it.'), state: 'active' };
     case 'signed_out':
-      return { text: t('providers.geminiPlan.loginSignedOut', 'Not signed in. Sign in to use Gemini on your Google AI plan.'), state: 'saved' };
+      return { text: t('providers.geminiPlan.loginSignedOut', 'Not signed in. Sign in to use Antigravity on your Google AI plan.'), state: 'saved' };
     default:
       return { text: t('providers.geminiPlan.loginUnchecked', 'Sign-in not checked yet.'), state: 'unconfigured' };
   }
@@ -234,7 +234,7 @@ export async function refreshGeminiPlanSettingsState({ probe = false } = {}) {
 /** Settings opened: the payload with the (cached) sign-in check. */
 export async function refreshGeminiPlanSection() {
   const settings = await refreshGeminiPlanSettingsState({ probe: true });
-  if (!settings) setText('gemini-plan-agy-status', t('providers.geminiPlan.loadFailed', 'Unable to load the Google AI plan settings.'), 'error');
+  if (!settings) setText('gemini-plan-agy-status', t('providers.geminiPlan.loadFailed', 'Unable to load the Antigravity settings.'), 'error');
 }
 
 async function run(action, { failure, success = '' } = {}) {
@@ -257,8 +257,8 @@ async function run(action, { failure, success = '' } = {}) {
 
 export async function toggleGeminiPlanProvider(enabled) {
   await run(() => updateGeminiPlanSettings({ enabled: enabled === true }), {
-    failure: t('providers.geminiPlan.toggleFailed', 'Failed to switch the Google AI plan.'),
-    success: enabled ? t('providers.geminiPlan.switchedOn', 'Gemini on the Google AI plan switched on.') : t('providers.geminiPlan.switchedOff', 'Gemini on the Google AI plan switched off.'),
+    failure: t('providers.geminiPlan.toggleFailed', 'Failed to switch Antigravity.'),
+    success: enabled ? t('providers.geminiPlan.switchedOn', 'Antigravity switched on.') : t('providers.geminiPlan.switchedOff', 'Antigravity switched off.'),
   });
 }
 
@@ -266,8 +266,8 @@ export async function saveGeminiPlanSettings() {
   const agyPath = String(element('gemini-plan-agy-path-input')?.value || '').trim();
   const pinCopy = element('gemini-plan-pin-copy-toggle')?.checked === true;
   await run(() => updateGeminiPlanSettings({ agyPath, pinCopy }), {
-    failure: t('providers.geminiPlan.saveFailed', 'Failed to save the Google AI plan settings.'),
-    success: t('providers.geminiPlan.saved', 'Google AI plan settings saved.'),
+    failure: t('providers.geminiPlan.saveFailed', 'Failed to save the Antigravity settings.'),
+    success: t('providers.geminiPlan.saved', 'Antigravity settings saved.'),
   });
 }
 

@@ -270,6 +270,22 @@ test('it can be switched off, and a file that cannot be opened stops nothing', (
     fsImpl: { mkdirSync() { throw new Error('read-only'); } },
   });
   assert.equal(broken, null);
+  // A log folder that cannot be made owner-only: no console log, and the relay goes on.
+  const shown = [];
+  const unchmoddable = installRelayConsoleLog({
+    logPath: '/home/dev/logs/relay-console.log',
+    env: {},
+    consoleImpl: { log: (line) => shown.push(line) },
+    processImpl: Object.assign(new EventEmitter(), { platform: 'linux' }),
+    fsImpl: {
+      mkdirSync() {},
+      statSync: () => ({ mode: 0o40775 }),
+      chmodSync() { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); },
+      openSync: () => assert.fail('not opened'),
+    },
+  });
+  assert.equal(unchmoddable, null);
+  assert.deepEqual(shown, []);
 });
 
 test('the log goes where the relay keeps its logs', () => {

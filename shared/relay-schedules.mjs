@@ -31,7 +31,13 @@ export const RELAY_SCHEDULE_LIMITS = Object.freeze({
   // An `at` this little in the past is taken as "now" (a clock between the
   // worker's check and the relay's).
   pastGraceMs: 60_000,
+  // An agent's repeat ends lifetimeDays after it was set or renewed.
+  lifetimeDays: 7,
+  expiryWarnHours: 24,
 });
+
+// app_settings key for list_schedules {all:true}; off unless set.
+export const RELAY_SCHEDULE_LIST_ALL_SETTING_KEY = 'relay_schedules_list_all';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;

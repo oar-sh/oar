@@ -7,8 +7,8 @@
 // release_version once released, else its key, read as a version
 // (shared/update-semver.mjs: 0.9.53, v0.9.53, 0.9.53-RC2). Groups whose
 // version can't be read keep their stored order after the others; equal
-// versions keep theirs too. Only the page's order: the stored positions,
-// and what next_slice picks, stay as they are.
+// versions keep theirs too. Only the page's order: the stored positions stay
+// as they are, and next_slice always takes the open groups 'oldest' first.
 
 import { compareSemverIsh, parseSemverIsh } from '../../shared/update-semver.mjs';
 

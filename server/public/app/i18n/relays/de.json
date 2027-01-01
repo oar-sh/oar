@@ -29,7 +29,6 @@
   "relays.board.defaultTitle": "Plan bereit zur Prüfung",
   "relays.board.dismissed": "Geschlossen",
   "relays.board.submitFailed": "Die Aktion auf der Karte konnte nicht gesendet werden",
-  "relays.browsers.note": "Jedes Relay hat seine eigene Anmeldung; diese Seite kann sie nicht sehen.",
   "relays.browsers.push": "Push dort einschalten",
   "relays.browsers.pushTitle": "Benachrichtigungseinstellungen von {name} öffnen",
   "relays.browsers.sameHost": "Gleicher Host wie diese Seite, anderer Port: Browser behalten eine Anmeldung pro Host, also melden sich die beiden Relays hier gegenseitig ab. Öffne eines davon unter einer anderen Adresse (seinem Tunnel oder 127.0.0.1 für das andere auf localhost).",

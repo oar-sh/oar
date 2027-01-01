@@ -460,6 +460,31 @@ test('replaceRetrievableHistory keeps a pin by message id and when SDK message i
   assert.equal(pinnedAt('sdk-plain'), null);
 });
 
+test('replaceRetrievableHistory keeps a row\'s kind and origin by message id and when SDK message ids change', () => {
+  const db = makeDb();
+  const stmts = makeStmts(db);
+  insertConversation(db, 'conv-sources');
+  const origin = '{"relayName":"relay A","conversationId":"conv-far","hops":1}';
+  db.prepare(`
+    INSERT INTO messages (id, conversation_id, role, text, kind, origin_json, timestamp) VALUES
+      ('same-id', 'conv-sources', 'user', 'from a host script', 'host-script', NULL, '2026-01-01T00:00:00.000Z'),
+      ('relay-agent', 'conv-sources', 'user', 'from another relay', NULL, ?, '2026-01-01T00:00:05.000Z'),
+      ('relay-plain', 'conv-sources', 'user', 'typed by the owner', NULL, NULL, '2026-01-01T00:01:00.000Z')
+  `).run(origin);
+
+  const service = createSessionHistoryRefreshService({ db, stmts });
+  service.replaceRetrievableHistory('conv-sources', [
+    { id: 'same-id', role: 'user', text: 'from a host script', timestamp: '2026-01-01T00:00:00.000Z' },
+    { id: 'sdk-agent', role: 'user', text: 'from another relay', timestamp: '2026-01-01T00:00:06.000Z' },
+    { id: 'sdk-plain', role: 'user', text: 'typed by the owner', timestamp: '2026-01-01T00:01:01.000Z' },
+  ]);
+
+  const source = (id) => ({ ...db.prepare(`SELECT kind, origin_json AS origin FROM messages WHERE id = ?`).get(id) });
+  assert.deepEqual(source('same-id'), { kind: 'host-script', origin: null });
+  assert.deepEqual(source('sdk-agent'), { kind: null, origin });
+  assert.deepEqual(source('sdk-plain'), { kind: null, origin: null });
+});
+
 test('replaceRetrievableHistory keeps both marks of a hidden and pinned message', () => {
   const db = makeDb();
   const stmts = makeStmts(db);

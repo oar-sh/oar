@@ -61,8 +61,8 @@
   "usage.limit.cancelled": "已取消暫停的回合。",
   "usage.limit.dayClock": "{day} {clock}",
   "usage.limit.fallbackLabel": "用量上限",
-  "usage.limit.geminiResetNamed": "已達 Gemini 方案上限？——上次配額檢查指出了重設時間：{time}",
-  "usage.limit.geminiResume": "已達 Gemini 方案上限？——重設後即可恢復",
+  "usage.limit.geminiResetNamed": "已達 Antigravity 上限？——上次配額檢查指出了重設時間：{time}",
+  "usage.limit.geminiResume": "已達 Antigravity 上限？——重設後即可恢復",
   "usage.limit.nonePaused": "沒有回合被暫停。",
   "usage.limit.notSwitched": "未切換：{reason}",
   "usage.limit.paused": "於 {who} {label} 暫停",
@@ -146,6 +146,6 @@
   "usage.subtitle.noLimits": "尚未回報任何方案上限",
   "usage.subtitle.none": "沒有可用的用量資料",
   "usage.subtitle.reporting_other": "{count} 個供應商回報中",
-  "usage.tab.geminiPlan": "Gemini 方案",
+  "usage.tab.geminiPlan": "Antigravity",
   "usage.tabs.aria": "用量供應商"
 }

@@ -107,7 +107,7 @@ export function classifyGeminiPlanError(error) {
   // agy's error text goes to the transcript, the log and the DB only scrubbed.
   const message = scrubAgyText(String(error?.message || error || '')).trim() || 'Gemini turn failed';
   if (isAcpAuthRequired(error)) {
-    return { code: GEMINI_PLAN_ERROR_CODES.authenticationRequired, message: 'Gemini (Google AI plan) is not signed in. Sign in under Settings → Gemini → Google AI plan.', isAuth: true };
+    return { code: GEMINI_PLAN_ERROR_CODES.authenticationRequired, message: 'Antigravity is not signed in. Sign in under Settings → Gemini → Antigravity.', isAuth: true };
   }
   // OAR's own refusals keep their links (the official release pages and
   // Google's install command of an agy_hash refusal); agy's text does not.

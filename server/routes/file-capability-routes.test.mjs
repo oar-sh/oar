@@ -281,11 +281,15 @@ test('the relay\'s secrets, database and config are refused to everyone, a valid
     path.join(relay.workspace, 'innocent.bin'),
   ];
   for (const filePath of refused) {
-    for (const headers of [owner, agent, { Cookie: session.cookie, [PROOF]: session.proof }]) {
+    for (const headers of [owner, { Cookie: session.cookie, [PROOF]: session.proof }]) {
       const response = await relay.call(driveUrl(filePath), { headers });
       assert.equal(response.status, 403, filePath);
       assert.equal(await codeOf(response), 'FILE_PROTECTED', filePath);
     }
+    // An agent token never reaches the file routes (they are the person's).
+    const byAgent = await relay.call(driveUrl(filePath), { headers: agent });
+    assert.equal(byAgent.status, 403, filePath);
+    assert.equal(await codeOf(byAgent), 'AUTH_PERSON_REQUIRED', filePath);
   }
   // No capability is made for them; one made by hand for them is refused too.
   const minted = await relay.mint(session, refused.map(driveUrl));
@@ -296,9 +300,10 @@ test('the relay\'s secrets, database and config are refused to everyone, a valid
   assert.equal(response.status, 403);
   assert.equal(await codeOf(response), 'FILE_PROTECTED');
   assert.equal((await relay.call('/api/files/secrets-link.json', { headers: owner })).status, 403);
-  // Any other file still reads with the owner token and an agent token.
+  // Any other file still reads with the owner token; not with an agent token.
   assert.equal((await relay.call(driveUrl(path.join(relay.workspace, 'pic.png')), { headers: owner })).status, 200);
-  assert.equal((await relay.call('/api/files/pic.png', { headers: agent })).status, 200);
+  assert.equal((await relay.call('/api/files/pic.png', { headers: owner })).status, 200);
+  assert.equal((await relay.call('/api/files/pic.png', { headers: agent })).status, 403);
 });
 
 test('the capability route: a browser session with its key; not the cookie alone, not an agent; the owner token gets the addresses back as they are', async (t) => {
@@ -377,6 +382,19 @@ test('the explorer changes: the relay\'s own files, and folders holding them, ar
     headers: { ...headers, 'Content-Type': 'application/octet-stream' },
     rawBody: 'replaced bytes',
   });
+  // An agent token is refused before the route looks at any path.
+  const agentHeaders = principals.agent;
+  delete principals.agent;
+  for (const [route, body] of refused) {
+    const response = await relay.call(route, { method: 'POST', headers: agentHeaders, body });
+    assert.equal(response.status, 403, `agent ${route}`);
+    assert.equal(await codeOf(response), 'AUTH_PERSON_REQUIRED', `agent ${route}`);
+  }
+  for (const [route, query] of refusedUploads) {
+    const response = await upload(route, query, agentHeaders);
+    assert.equal(response.status, 403, `agent ${route}`);
+    assert.equal(await codeOf(response), 'AUTH_PERSON_REQUIRED', `agent ${route}`);
+  }
   for (const [who, headers] of Object.entries(principals)) {
     for (const [route, body] of refused) {
       const response = await relay.call(route, { method: 'POST', headers, body });
@@ -416,7 +434,8 @@ test('the explorer changes: the relay\'s own files, and folders holding them, ar
     const response = await relay.call(route, { method: 'POST', headers: principals.owner, body });
     assert.equal(response.status, 200, `${route} ${JSON.stringify(body)}`);
   }
-  assert.equal((await relay.call('/api/repo/rename', { method: 'POST', headers: principals.agent, body: { path: 'made', newName: 'made-2' } })).status, 200);
+  assert.equal((await relay.call('/api/repo/rename', { method: 'POST', headers: agentHeaders, body: { path: 'made', newName: 'made-2' } })).status, 403);
+  assert.equal((await relay.call('/api/repo/rename', { method: 'POST', headers: principals.owner, body: { path: 'made', newName: 'made-2' } })).status, 200);
   assert.equal((await relay.call('/api/repo/delete', { method: 'POST', headers: principals.browser, body: { path: 'made-2' } })).status, 200);
   assert.ok(!fs.existsSync(path.join(relay.dataDir, 'plain')));
 });

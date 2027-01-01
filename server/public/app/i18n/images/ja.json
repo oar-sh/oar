@@ -11,7 +11,6 @@
   "images.api.keyAccepted_other": "OpenAI がキーを受け付けました（モデル {count} 個）。",
   "images.api.keyBeforeOn": "Claude Code エンジンのチャットをオンにする前に、OpenAI API キーを保存してください。",
   "images.api.keyRefused": "OpenAI がキーを拒否しました：{error}",
-  "images.api.keyTestFailed": "キーのテストに失敗しました。",
   "images.api.leversReset": "コスト設定を既定値に戻しました。",
   "images.api.leversResetFailed": "コスト設定を既定値に戻せませんでした。",
   "images.api.loadFailed": "Claude Code エンジンの設定を読み込めません。",

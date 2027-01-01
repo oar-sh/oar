@@ -270,7 +270,7 @@ export async function testGeminiApiSettings() {
     return result;
   } catch (error) {
     if (status) {
-      status.textContent = error?.message || t('providers.geminiApi.testFailed', 'The key test failed.');
+      status.textContent = error?.message || t('common.keyTestFailed', 'The key test failed.');
       status.dataset.state = 'error';
     }
     return null;

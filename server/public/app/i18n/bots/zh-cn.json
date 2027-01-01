@@ -217,7 +217,7 @@
   "bots.suspend.suspendingNow": "主机正在进入睡眠。",
   "bots.suspend.turnPaused": "轮次因 Claude {label} 暂停，直到 {time}",
   "bots.suspend.turnRunning": "轮次正在运行",
-  "bots.suspend.turnsRunning_other": "{count} 个轮次正在运行",
+  "bots.suspend.turnsRunning_other": "{count} 轮正在运行",
   "bots.suspend.unsupported": "主机睡眠仅在中继运行于 Windows 时可用。",
   "bots.suspend.whenIdle": "空闲时睡眠",
   "bots.task.attempt": "第 {attempt} 次尝试",

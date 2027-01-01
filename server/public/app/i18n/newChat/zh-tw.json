@@ -80,7 +80,6 @@
   "newChat.models.newTag": "新",
   "newChat.models.notChecked": "尚未檢查",
   "newChat.models.openaiDiscoveryFailed": "已重新整理 GitHub 模型，但 OpenAI 模型探索失敗。已保留快取的 OpenAI 模型：{error}",
-  "newChat.models.planLabel": "{provider}（{plan} 方案）",
   "newChat.picker.notReady": "{name}（{why}）",
   "newChat.vision.imageWarning_other": "{model} 可能無法讀取圖片——圖片將改以檔案參照方式傳送。",
   "newChat.vision.selectedModel": "所選模型"

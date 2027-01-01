@@ -11,7 +11,6 @@
   "images.api.keyAccepted_other": "OpenAI 已接受此金鑰（{count} 個模型）。",
   "images.api.keyBeforeOn": "請先儲存 OpenAI API 金鑰，再開啟 Claude Code 引擎對話。",
   "images.api.keyRefused": "OpenAI 拒絕此金鑰：{error}",
-  "images.api.keyTestFailed": "金鑰測試失敗。",
   "images.api.leversReset": "成本控制項已還原為預設值。",
   "images.api.leversResetFailed": "重設成本控制項失敗。",
   "images.api.loadFailed": "無法載入 Claude Code 引擎設定。",

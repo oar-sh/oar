@@ -589,7 +589,7 @@ const PROVIDER_LABELS = {
   grok: 'Grok',
   deepseek: 'DeepSeek',
   ...MODEL_BRIDGE_KIND_LABELS,
-  'gemini-plan': 'Gemini (Google AI plan)', // i18n-ignore: product names
+  'gemini-plan': 'Antigravity (Google AI plan)', // i18n-ignore: product names
   'openai-codex': 'OpenAI API', 'codex-plan': 'Codex', // i18n-ignore: product names
   'github-copilot': 'GitHub Copilot', // i18n-ignore: product names
   // Vendor grouping for Copilot-served rows, distinct from the Claude SDK runtime.
@@ -2426,7 +2426,6 @@ function applyConversationPreferences({
   const modeSelect = document.getElementById('mode-select');
   const modelSelect = document.getElementById('model-select');
   if (!modeSelect || !modelSelect) return;
-
   // Options first, so the preference clamp below sees the provider's modes and
   // models. Clamping before the model rebuild let the previous conversation's
   // provider decide which models were "supported" for this one.
@@ -2468,6 +2467,7 @@ function applyConversationPreferences({
     suppressConversationPreferenceSync = false;
   }
   syncModeSelectPlanOnlyHint();
+  syncModelMetadataBlocker(document.getElementById('model-metadata-blocker-text')?.textContent); // Qwen Image needs no metadata.
   // Values set here fire no change event: the composer's label reads them.
   scheduleComposerSettingsSync();
   // Nothing is written to the shared "last used" storage here. Applying a

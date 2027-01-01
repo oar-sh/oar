@@ -162,13 +162,6 @@ export function loadRelayConfig(configPath) {
   }
 }
 
-function normalizeLoopbackHost(value) {
-  const host = String(value || "").trim();
-  if (!host || host === "0.0.0.0" || host === "::") return "127.0.0.1";
-  if (host === "localhost") return "127.0.0.1";
-  return host;
-}
-
 export function resolveRelayServerUrl({ configPath, env = process.env } = {}) {
   const explicitUrl = String(env.COPILOT_WEB_RELAY_SERVER_URL || "").trim();
   if (explicitUrl) {
@@ -187,9 +180,11 @@ export function resolveRelayServerUrl({ configPath, env = process.env } = {}) {
   const port = Number.isInteger(configuredPort) && configuredPort > 0 && configuredPort <= 65535
     ? configuredPort
     : 3333;
-  const host = normalizeLoopbackHost(config.host);
-  const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-  return `http://${formattedHost}:${port}`;
+  // The relay listens on 127.0.0.1 or on every address, never on the
+  // config's host alone, and agent tokens work only from its own host: a
+  // worker calls it on loopback, whatever host (a LAN address too) the
+  // config names.
+  return `http://127.0.0.1:${port}`;
 }
 
 export function loadRelayInstructionsFromFile(relayToolsPath) {

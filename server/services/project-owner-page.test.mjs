@@ -186,3 +186,38 @@ test('an open move names the relay it goes to', () => {
   const page = clean({ ...homePage(), move: { toRelayId: THIRD, toRelayName: '', since: NOW } });
   assert.deepEqual(page.move, { toRelayId: THIRD, toRelayName: 'relay C' });
 });
+
+test('a note signed by an agent on another relay keeps the relay, not the session; the viewer\'s too', () => {
+  const page = homePage();
+  page.milestones[0].slices[0].notes = [
+    '_2026-12-01 09:00Z, agent conv-c on relay C:_ From the third.',
+    '_2026-12-01 09:01Z, agent conv-b on relay B:_ From the viewer.',
+    '_2026-12-01 09:02Z, agent conv-a:_ Here, agent x on y:_ mid-line.',
+    '_2026-12-01 09:03Z, the owner:_ Owner.',
+    '\\_2026-12-01 09:04Z, agent conv-z on relay Z:_ escaped look-alike.',
+    // Signed with a relay's name, the home's own too: the name cannot tell.
+    '_2026-12-01 09:05Z, agent conv-a on relay A:_ Home, named.',
+  ].join('\n\n');
+  const notes = clean(page).milestones[0].slices[0].notes.split('\n\n');
+  assert.deepEqual(notes, [
+    '_2026-12-01 09:00Z, agent on relay C:_ From the third.',
+    '_2026-12-01 09:01Z, agent on relay B:_ From the viewer.',
+    '_2026-12-01 09:02Z, agent conv-a:_ Here, agent x on y:_ mid-line.',
+    '_2026-12-01 09:03Z, the owner:_ Owner.',
+    '\\_2026-12-01 09:04Z, agent conv-z on relay Z:_ escaped look-alike.',
+    '_2026-12-01 09:05Z, agent on relay A:_ Home, named.',
+  ]);
+  assert.equal(clean().milestones[0].slices[0].notes, undefined, 'no notes, none added');
+});
+
+test('a live row of a third relay keeps its relay, not its session; the viewer\'s keeps its own', () => {
+  const page = homePage();
+  page.milestones[0].slices[2].activity = [
+    { session: 'conv-c-live', root: 'conv-c', relayId: THIRD, relay: 'relay C', role: 'implementer' },
+    { session: 'conv-b-live', root: 'conv-b', relayId: VIEWER, relay: 'relay B', role: 'helper' },
+  ];
+  assert.deepEqual(clean(page).milestones[0].slices[2].activity, [
+    { session: null, root: null, relayId: THIRD, relay: 'relay C', role: 'implementer' },
+    { session: 'conv-b-live', root: 'conv-b', relayId: VIEWER, relay: 'relay B', role: 'helper' },
+  ]);
+});

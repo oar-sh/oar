@@ -26,7 +26,7 @@ globalThis.setTimeout = (...args) => {
 // Obviously fake.
 const TEST_KEY = 'fake-qwen-key-ui-test-0000000000';
 const WORKSPACE = 'ws-example0001';
-const D2_SENTENCE = tEn('settingsPickers.qwen.frankfurtNote');
+const D2_SENTENCE = tEn('common.qwenFrankfurtGlobal');
 
 // The relay's own region and scope names (shared/qwen-image.mjs): data.
 const REGIONS = [

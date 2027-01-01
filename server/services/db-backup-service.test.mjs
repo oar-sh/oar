@@ -864,6 +864,32 @@ test('the .partial is 0600 from its first byte, a new folder 0700; a chmod a fil
   }
 });
 
+test('a backup folder of another user is left as it is, with one warning; the backup is made', { skip: process.platform === 'win32' }, async () => {
+  const install = makeInstall();
+  try {
+    fs.mkdirSync(install.backupDir);
+    fs.chmodSync(install.backupDir, 0o775);
+    const chmods = [];
+    const warnings = [];
+    const foreign = {
+      ...roomy,
+      statSync: (p, options) => {
+        const stat = fs.statSync(p, options);
+        return path.resolve(String(p)) === path.resolve(install.backupDir) ? Object.assign(stat, { uid: process.getuid() + 1 }) : stat;
+      },
+      chmodSync: (p, mode) => { chmods.push(String(p)); return fs.chmodSync(p, mode); },
+    };
+    const result = await backupDatabase(backupArgs(install, { fsImpl: foreign, logger: { log() {}, warn: (line) => warnings.push(line) } }));
+    assert.equal(result.status, 'written');
+    assert.deepEqual(chmods.filter((p) => path.resolve(p) === path.resolve(install.backupDir)), []);
+    assert.equal(fs.statSync(install.backupDir).mode & 0o777, 0o775);
+    assert.equal(warnings.filter((line) => line.includes('belongs to another user')).length, 1, warnings.join('\n'));
+  } finally {
+    install.db.close();
+    install.cleanup();
+  }
+});
+
 test('a final name another relay takes at the last moment: the next number, nothing replaced; without hard links a checked rename', async () => {
   const install = makeInstall();
   try {

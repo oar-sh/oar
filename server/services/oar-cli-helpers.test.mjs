@@ -591,7 +591,7 @@ test('--json goes with status, url, relays and autostart only', () => {
   assert.match(parseCliArgs(['relays', '--frobnicate']).error, /Unknown option for oar relays: --frobnicate/);
   assert.match(parseCliArgs(['status', '--jsn']).error, /Unknown option for oar status: --jsn/);
   const usage = usageText();
-  for (const line of ['oar url [--sign-in] [--json]', 'oar relays [--json]', '--json: one JSON object (state, url, version, pid, autostart)', 'status --json: { mode }']) assert.ok(usage.includes(line), line);
+  for (const line of ['oar url [--sign-in | --pair] [--json]', 'oar relays [--json]', '--json: one JSON object (state, url, version, pid, autostart)', 'status --json: { mode }']) assert.ok(usage.includes(line), line);
 });
 
 test('jsonOutput: nothing but the one JSON line on stdout, errors still on stderr', () => {
